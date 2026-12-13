@@ -808,7 +808,6 @@ pub(super) unsafe fn storage<const CREATE: bool>(value: Json) -> *mut u8 {
     unsafe {
         let (origin, schema) = (pointer(value, 8), pointer(value, 12));
         match word(schema, 0) {
-            d::ARRAY => crate::weak::properties::<CREATE>(value),
             d::RECORD => {
                 let graph = pointer(origin, record::JSON as usize);
                 if !graph.is_null() || !CREATE {
@@ -827,7 +826,8 @@ pub(super) unsafe fn storage<const CREATE: bool>(value: Json) -> *mut u8 {
                 }
                 view.properties
             }
-            _ => null_mut(),
+            d::JSON_DICTIONARY | d::JSON_VARIANT | d::JSON_TUPLE | d::JSON_PROMISE => null_mut(),
+            _ => crate::weak::properties::<CREATE>(value),
         }
     }
 }
@@ -836,58 +836,46 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
     unsafe {
         let (origin, schema) = (pointer(value, 8), pointer(value, 12));
         let count = word(schema, 4);
-        // Records, byte views and variants keep their other properties in a member graph.
-        let graph = match word(schema, 0) {
+        match word(schema, 0) {
             d::RECORD => {
                 let index = order::lookup_field(field_table(schema, count), count, name);
-                if index < count {
-                    return order::field_present(origin, count, index, name)
-                        .then(|| field(origin, schema, index));
-                }
-                pointer(origin, record::JSON as usize)
+                (index < count && order::field_present(origin, count, index, name))
+                    .then(|| field(origin, schema, index))
             }
-            kind @ (d::JSON_BYTES | d::JSON_INT32_ARRAY) => {
-                if let Some(i) = array_index(name) {
-                    return elements(origin, kind)?.get(i).map(std_json_from_number);
-                }
-                // SAFETY: a byte view's origin is a live `Bytes`.
-                (*origin.cast::<perry_rt_sys::Bytes>()).properties
-            }
-            d::JSON_DATA_VIEW => {
-                // SAFETY: a DataView's origin is a live `Bytes`.
-                (*origin.cast::<perry_rt_sys::Bytes>()).properties
-            }
+            kind @ (d::JSON_BYTES | d::JSON_INT32_ARRAY) => elements(origin, kind)?
+                .get(array_index(name)?)
+                .map(std_json_from_number),
             d::ARRAY | d::JSON_TUPLE => {
                 let length = array_length(value)?;
                 if name == b"length" {
                     return Some(std_json_from_number(f64::from(length)));
                 }
-                return indexed_slot(origin, schema, array_index(name).filter(|&i| i < length)?);
+                indexed_slot(origin, schema, array_index(name).filter(|&i| i < length)?)
             }
             d::JSON_DICTIONARY => {
                 let schema = node(count);
                 let data = pointer(origin, array::DATA as usize);
-                return (0..word(origin, array::LEN as usize)).rev().find_map(|i| {
+                (0..word(origin, array::LEN as usize)).rev().find_map(|i| {
                     let entry = pointer(data, i as usize * 8);
                     let key = reflection::std_json_display_plain(field(entry, schema, 0));
                     (bytes(key) == name).then(|| field(entry, schema, 1))
-                });
+                })
             }
             d::JSON_VARIANT => {
                 let case = variant_case(origin, schema)?;
                 match name {
-                    b"tag" => return Some(pointer(case, 0)),
+                    b"tag" => Some(pointer(case, 0)),
                     b"val" if word(case, 4) != 0 => {
-                        return Some(read_slot(origin, variant::VALUE, pointer(case, 4)));
+                        Some(read_slot(origin, variant::VALUE, pointer(case, 4)))
                     }
-                    _ => variant_graph(origin, schema),
+                    // The decoder retains the input graph, including superseded payloads.
+                    _ => member_entry(variant_graph(origin, schema), name)
+                        .filter(|entry| tag(entry.data()) != ABSENT)
+                        .map(Entry::value),
                 }
             }
-            _ => return None,
-        };
-        member_entry(graph, name)
-            .filter(|entry| tag(entry.data()) != ABSENT)
-            .map(Entry::value)
+            _ => None,
+        }
     }
 }
 
@@ -916,9 +904,6 @@ pub(super) unsafe fn key_graph(value: Json) -> *mut u8 {
         let count = word(schema, 4);
         match word(schema, 0) {
             d::RECORD => order::order_graph(origin, field_table(schema, count), count),
-            d::ARRAY | d::JSON_BYTES | d::JSON_INT32_ARRAY | d::JSON_DATA_VIEW => {
-                storage::<false>(value)
-            }
             d::JSON_DICTIONARY => dictionary_graph(origin, node(count), false),
             d::JSON_VARIANT => {
                 let Some(case) = variant_case(origin, schema) else {
@@ -936,7 +921,7 @@ pub(super) unsafe fn key_graph(value: Json) -> *mut u8 {
                 }
                 graph
             }
-            _ => null_mut(),
+            _ => storage::<false>(value),
         }
     }
 }
@@ -1087,12 +1072,9 @@ pub(crate) extern "C" fn std_json_snapshot(value: Json) -> *mut u8 {
 
         snapshot(
             OBJECT,
-            own_keys(value, Keys::Enumerable).values().map(|name| {
-                let Some(item) = property(value, bytes(name)) else {
-                    panic!("an own key without a value");
-                };
-                (item, name)
-            }),
+            own_keys(value, Keys::Enumerable)
+                .values()
+                .map(|name| (properties::read_own(value, Name::of(name)), name)),
         )
     }
 }

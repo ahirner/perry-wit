@@ -17,6 +17,7 @@ pub(crate) enum ClassOp<'a> {
     Reference,
     Home(bool),
     Parent(&'a Expr),
+    StaticField(FieldKey<'a>, &'a Expr),
     Member(&'a Expr, u32, bool, crate::source::MemberKind),
     Fresh {
         parent: Option<&'a Expr>,
@@ -41,9 +42,7 @@ pub(crate) struct FreshStatics<'a> {
 
 /// A static initializer of a class definition.
 pub(crate) enum StaticInit<'a> {
-    /// A static field: its name or the class environment slot of its computed key, and its
-    /// value.
-    Field(std::result::Result<&'a str, &'a str>, &'a Expr),
+    Field(FieldKey<'a>, &'a Expr),
     /// The static method that holds a static block.
     Block(String),
 }
@@ -54,11 +53,11 @@ impl<'a> FreshStatics<'a> {
         self.order.iter().map(move |init| match *init {
             Named(index) => {
                 let (name, value) = self.named.get(usize::try_from(index).ok()?)?;
-                Some(StaticInit::Field(Ok(name), value))
+                Some(StaticInit::Field(FieldKey::named(name), value))
             }
             Computed(index) => {
                 let (slot, value) = self.computed.get(usize::try_from(index).ok()?)?;
-                Some(StaticInit::Field(Err(slot), value))
+                Some(StaticInit::Field(FieldKey::Computed(slot), value))
             }
             Block(index) => Some(StaticInit::Block(static_block(index))),
         })
@@ -120,6 +119,17 @@ pub(crate) fn class_op(expr: &Expr) -> Option<(&str, ClassOp<'_>)> {
                 },
             },
         ),
+        Expr::ClassStaticSymbolSet {
+            class_name,
+            key,
+            value,
+        } if let Expr::PropertyGet {
+            property, object, ..
+        } = key.as_ref()
+            && matches!(object.as_ref(),Expr::ClassRef(owner) if owner==class_name) =>
+        {
+            (class_name, StaticField(FieldKey::Computed(property), value))
+        }
         Expr::RegisterClassComputedMethod {
             class_name,
             key_expr,
@@ -154,20 +164,91 @@ pub(crate) fn class_op(expr: &Expr) -> Option<(&str, ClassOp<'_>)> {
     })
 }
 
-pub(crate) fn super_method(expr: &Expr) -> Option<(&str, &[Expr])> {
-    match expr {
-        Expr::SuperMethodCall { method, args } => Some((method, args)),
+pub(crate) enum SuperAccess<'h> {
+    Get,
+    Set(&'h Expr),
+    Call(&'h [Expr]),
+}
+
+impl<'h> SuperAccess<'h> {
+    pub(crate) fn arguments(&self) -> &'h [Expr] {
+        match self {
+            Self::Get => &[],
+            Self::Set(value) => std::slice::from_ref(value),
+            Self::Call(args) => args,
+        }
+    }
+}
+
+pub(crate) struct SuperMember<'h> {
+    /// Object methods capture the home object. A class method can use its class environment.
+    pub(crate) home: Option<(&'h Expr, &'h Expr)>,
+    pub(crate) key: MemberKey<'h>,
+    pub(crate) access: SuperAccess<'h>,
+}
+
+pub(crate) fn super_member(expr: &Expr) -> Option<SuperMember<'_>> {
+    use SuperAccess::*;
+    let captured =
+        |home, receiver, key, access| (Some((home, receiver)), MemberKey::computed(key, 0), access);
+    let (home, key, access) = match expr {
+        Expr::SuperMethodCall { method, args } => (None, MemberKey::Named(method, 0), Call(args)),
+        Expr::SuperPropertyGet { property } => (None, MemberKey::Named(property, 0), Get),
+        Expr::SuperPropertySet { key, value, .. } => {
+            (None, MemberKey::computed(key, 0), Set(value))
+        }
         Expr::ObjectSuperMethodCall {
+            home,
             key,
             receiver,
             args,
             ..
-        } if matches!(receiver.as_ref(), Expr::This)
-            && let Expr::String(name) = key.as_ref() =>
-        {
-            Some((name, args))
+        } => captured(home.as_ref(), receiver.as_ref(), key, Call(args)),
+        Expr::ObjectSuperPropertyGet {
+            home,
+            key,
+            receiver,
+        } => captured(home.as_ref(), receiver.as_ref(), key, Get),
+        Expr::ObjectSuperPropertySet {
+            home,
+            key,
+            value,
+            receiver,
+        } => captured(home.as_ref(), receiver.as_ref(), key, Set(value)),
+        _ => return None,
+    };
+    Some(SuperMember { home, key, access })
+}
+
+/// Perry merges named class members of the same spelling. A public "#x" must
+/// reach computed-key lowering before it could replace the private `#x`.
+pub(super) fn preserve_public_keys(class: &mut ast::Class) {
+    for item in &mut class.body {
+        let key = match item {
+            ast::ClassMember::ClassProp(field) => &mut field.key,
+            ast::ClassMember::Method(method) => &mut method.key,
+            _ => continue,
+        };
+        let text = match &*key {
+            ast::PropName::Str(text) => text,
+            ast::PropName::Computed(computed)
+                if let ast::Expr::Lit(ast::Lit::Str(text)) = computed.expr.unwrap_parens() =>
+            {
+                text
+            }
+            _ => continue,
+        };
+        if text.value.as_str().is_some_and(|s| s.starts_with('#')) {
+            let span = text.span;
+            let expr = ast::Expr::Lit(ast::Lit::Str(text.clone()));
+            *key = ast::PropName::Computed(ast::ComputedPropName {
+                span,
+                expr: Box::new(ast::Expr::Seq(ast::SeqExpr {
+                    span,
+                    exprs: vec![Box::new(expr)],
+                })),
+            });
         }
-        _ => None,
     }
 }
 
@@ -195,18 +276,99 @@ pub(super) fn preserve_field(property: &mut ast::ClassProp) {
     }
 }
 
-/// Whether no reflection lists `field`: a private name, or a variable of the defining function,
-/// which HIR stores on each instance of a class with private or computed fields.
+#[derive(Clone, Copy)]
+pub(crate) struct PrivateName<'a> {
+    pub(crate) owner: crate::source::ClassId,
+    pub(crate) text: &'a str,
+    pub(crate) is_static: bool,
+    kind: u8,
+}
+
+impl<'a> PrivateName<'a> {
+    pub(crate) fn of(expr: &'a Expr) -> Option<(Self, &'a Expr)> {
+        let (class_id, field_name, kind, is_static, object) = match expr {
+            Expr::PrivateBrandCheck {
+                class_id,
+                field_name,
+                kind,
+                is_static,
+                object,
+                ..
+            } => (class_id, field_name, kind, *is_static, object),
+            Expr::PrivateGuard {
+                class_id,
+                field_name,
+                kind,
+                op,
+                object,
+                ..
+            } => (class_id, field_name, kind, *op >= 2, object),
+            _ => return None,
+        };
+        Some((
+            Self {
+                owner: crate::source::ClassId(*class_id),
+                text: field_name,
+                is_static,
+                kind: *kind,
+            },
+            object,
+        ))
+    }
+
+    pub(crate) fn field(self) -> bool {
+        self.kind == 0
+    }
+
+    pub(crate) fn setter_only(self) -> bool {
+        self.kind == 3
+    }
+
+    pub(crate) fn key(self) -> std::borrow::Cow<'a, str> {
+        if self.field() && !self.is_static {
+            perry_hir::private_names::private_value_key(self.owner.0, self.text).into()
+        } else {
+            self.text.into()
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum FieldKey<'a> {
+    Public(&'a str),
+    Private(&'a str),
+    Capture(&'a str),
+    Computed(&'a str),
+}
+
+impl<'a> FieldKey<'a> {
+    fn named(name: &'a str) -> Self {
+        if name.starts_with('#') {
+            Self::Private(name)
+        } else {
+            Self::Public(name)
+        }
+    }
+
+    pub(crate) fn of(field: &'a ClassField) -> Self {
+        if field.key_expr.is_some() {
+            Self::Computed(&field.name)
+        } else if matches!(field.origin, perry_hir::ir::ClassFieldOrigin::Capture) {
+            Self::Capture(&field.name)
+        } else if field.is_private {
+            Self::named(&field.name)
+        } else {
+            Self::Public(&field.name)
+        }
+    }
+
+    pub(crate) fn hidden(self) -> bool {
+        matches!(self, Self::Private(_) | Self::Capture(_))
+    }
+}
+
 pub(crate) fn hidden_field(field: &ClassField) -> bool {
-    private_field(field) || matches!(field.origin, perry_hir::ir::ClassFieldOrigin::Capture)
-}
-
-pub(crate) fn private_key(class: perry_hir::ir::ClassId, field: &ClassField) -> Option<String> {
-    private_field(field).then(|| perry_hir::private_names::private_value_key(class, &field.name))
-}
-
-fn private_field(field: &ClassField) -> bool {
-    field.is_private && field.name.starts_with('#')
+    FieldKey::of(field).hidden()
 }
 
 pub(crate) fn direct_constructor(class: &Class) -> bool {

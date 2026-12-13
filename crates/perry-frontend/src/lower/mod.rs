@@ -77,7 +77,7 @@ use std::collections::{HashMap, HashSet};
 use crate::shapes::Imported;
 use builder::{EXIT_STATUS, FunctionBuilder, LocalBinding};
 use coerce::{Kind, is_integer64, kind, void_type};
-use frame::{Control, Handler, Jump};
+use frame::{Control, Handler, Jump, This};
 use program::{Body, Functions, Signature};
 
 /// The function `wasi:cli/run` binds to: the top-level statements of a module without exported

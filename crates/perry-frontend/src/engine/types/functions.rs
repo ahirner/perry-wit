@@ -218,7 +218,9 @@ impl TypeTable {
                 let mut resolver =
                     shapes::generics::Resolver::new(context.ctx, context.decls, self);
                 let members = resolver.flatten(&members, 0);
-                if resolver.union_family(&members) == shapes::generics::UnionFamily::Boxed {
+                if resolver.union_family(&members, |_| false)
+                    == shapes::generics::UnionFamily::Boxed
+                {
                     return true;
                 }
             }

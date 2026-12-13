@@ -215,97 +215,57 @@ impl<'h, 'a> Solver<'h, 'a> {
         })
     }
 
-    /// `#name in value` for the private name `name` of the class `class`. An instance of
-    /// `class` or of a subclass holds a private method from the start, and a private field once
-    /// the field's initializer has run, which code can observe unless the constructor only
-    /// assigns its parameters. Only the class itself holds a static private name, and a plain
-    /// object holds none. Where the types leave the test open, lowering tests the field slot of
-    /// an instance, compares the value with the class, or tests the value, made dynamic, for the
-    /// own member. A class that a function defines has new private names on each call, which
-    /// no type tells apart, so there a dynamic value is no receiver.
-    pub(super) fn eval_brand_check(
+    pub(super) fn eval_private(
         &mut self,
         s: &mut EvalState<'h>,
         expr: &'h Expr,
-        value: &'h Expr,
-        (class, name): (perry_hir::ir::ClassId, &str),
+        name: hir_compat::PrivateName<'h>,
+        object: &'h Expr,
     ) -> Result<Ty> {
-        #[derive(Clone, Copy, PartialEq)]
-        enum Brand {
-            Known(bool),
-            Slot,
-            Dynamic,
-        }
         self.clear_site(s.inst, expr);
-        let value = self.eval_expr(s, value)?;
-        let id = ClassId(class);
-        let info = (self.index.classes.get(&id))
-            .ok_or_else(|| perry_wit_diagnostics::internal!("private name of an unknown class"))?;
-        let static_method = info
-            .members
-            .iter()
-            .any(|(member, _)| member.home == ClassHome::Constructor && member.name == name);
-        let is_static = static_method
-            || info
-                .declaration
-                .static_fields
-                .iter()
-                .any(|f| f.name == name);
-        let key = perry_hir::private_names::private_value_key(class, name);
-        let late = !info.direct_constructor && info.fields.iter().any(|(f, _)| f.name == key);
-        let per_evaluation = info.per_evaluation;
-        let mut outcomes = Vec::new();
-        for alternative in self.types.alternatives(&value).to_vec() {
-            outcomes.push(match self.types.kind(alternative) {
-                TyKind::ClassConstructor(other) if static_method => Brand::Known(other == id),
-                TyKind::ClassConstructor(other) if !is_static || other != id => Brand::Known(false),
-                TyKind::ClassInst(_) if is_static => Brand::Known(false),
-                TyKind::ClassInst(instance) => {
-                    match (self.index.ancestry(self.class_insts[instance].class))
-                        .any(|ancestor| self.index.class(ancestor).declaration.id == class)
-                    {
-                        true if late => Brand::Slot,
-                        declares => Brand::Known(declares),
-                    }
-                }
-                _ if self.types.closed_record(alternative).is_some() => Brand::Known(false),
-                _ => Brand::Dynamic,
-            });
+        let value = self.eval_expr(s, object)?;
+        if value == Ty::BOTTOM {
+            return Ok(value);
         }
-        let resolution = match outcomes.split_first() {
-            Some((&Brand::Known(known), rest))
-                if rest.iter().all(|&o| o == Brand::Known(known)) =>
-            {
-                self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
-                return Ok(self.types.boolean_literal(known));
+        let id = name.owner;
+        let info =
+            self.index.classes.get(&id).ok_or_else(|| {
+                perry_wit_diagnostics::internal!("private name of an unknown class")
+            })?;
+        let check = matches!(expr, Expr::PrivateBrandCheck { .. });
+        // A derived class can install its private names on any object returned by super().
+        if !name.is_static
+            && !info.per_evaluation
+            && let TyKind::ClassInst(instance) = self.types.kind(value)
+            && self.class_insts[instance].class == id
+            && !self.reflective_instance(s.inst, instance)
+        {
+            if check && (!name.field() || info.direct_constructor) {
+                self.record_site(s.inst, expr, SiteResolution::FoldBool(true));
+                return Ok(self.types.boolean_literal(true));
             }
-            Some((Brand::Slot, [])) => SiteResolution::PrivateSlot,
-            _ if per_evaluation && outcomes.contains(&Brand::Dynamic) => {
-                return Err(Diagnostic::unsupported(format!(
-                    "receiver of private name '{name}' must be an instance of its declaring class known at compile time, since a function defines the class"
-                )));
+            if name.field() {
+                self.record_site(s.inst, expr, SiteResolution::NativeSlot);
+                return Ok(if check { Ty::BOOLEAN } else { value });
             }
-            _ if static_method => {
-                let ctor = self.index.class(id).ctor;
-                let args =
-                    vec![Ty::DYNAMIC; ctor.map_or(0, |tid| self.index.view(tid).params.len())];
-                let class = self.construct_class(id, &args, Vec::new(), 0, Some(s.inst))?;
-                self.class_arm(class)?;
-                let constructor = self.types.class_constructor(id);
-                self.make_dynamic(constructor);
-                self.make_dynamic(value);
-                SiteResolution::IsClass(class)
-            }
-            _ => {
-                if is_static {
-                    self.facts.escape_constructor(self.index, id);
+        }
+        if !name.field() {
+            let read = if check {
+                MemberRead::Presence
+            } else {
+                MemberRead::Exact
+            };
+            for &(member, template) in &info.members {
+                if member.name == name.text {
+                    self.template_uses[template].observe(s.inst, read);
                 }
-                self.make_dynamic(value);
-                return Ok(Ty::BOOLEAN);
             }
-        };
-        self.record_site(s.inst, expr, resolution);
-        Ok(Ty::BOOLEAN)
+        }
+        if name.is_static {
+            self.facts.escape_constructor(self.index, id);
+        }
+        self.read_dynamic(s.inst, object, value);
+        Ok(if check { Ty::BOOLEAN } else { Ty::DYNAMIC })
     }
 
     pub(super) fn eval_compare(

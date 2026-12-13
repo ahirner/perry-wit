@@ -366,22 +366,21 @@ fn member_value(value: *mut u8) -> *mut u8 {
 /// `value[index]` of an array, or `undefined`.
 #[inline(always)]
 pub(super) fn json_index(value: *mut u8, index: f64, inherited: bool) -> *mut u8 {
-    if tag(value) != ARRAY {
-        let mut text = [0; 40];
-        let name = Name::from_bytes(crate::runtime::number_format(index, &mut text));
+    if tag(value) == ARRAY
+        && let Some(index) = perry_rt_sys::json::numeric_index(index)
+    {
         return if inherited {
-            properties::read(value, name, false)
+            array_element(value, index)
         } else {
-            properties::read_own(value, name)
+            own_array_element(value, index).unwrap_or(core::ptr::null_mut())
         };
     }
-    if !(index >= 0.0 && libm::trunc(index) == index && index < f64::from(u32::MAX)) {
-        return core::ptr::null_mut();
-    }
+    let mut text = [0; 40];
+    let name = Name::from_bytes(crate::runtime::number_format(index, &mut text));
     if inherited {
-        array_element(value, index as u32)
+        properties::read(value, name, false)
     } else {
-        own_array_element(value, index as u32).unwrap_or(core::ptr::null_mut())
+        properties::read_own(value, name)
     }
 }
 

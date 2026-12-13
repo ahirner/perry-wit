@@ -219,6 +219,13 @@ impl Solver<'_, '_> {
         while let Some(row) = rows {
             let Projection { key, slot, next } = self.facts.origins.slots[row];
             rows = next;
+            if let Selector::Lookup(name) = key {
+                if !self.field_absent(caller, base, name) {
+                    self.facts
+                        .write_slot(self.types, slot, Value::scalar(Ty::DYNAMIC));
+                }
+                continue;
+            }
             let value = self.import_value(app, slot);
             self.store(caller, base, key, value);
             if matches!(self.facts.origins.objects[id].name, Origin::Alloc(_)) {
@@ -239,25 +246,6 @@ impl Solver<'_, '_> {
                 && view != value.ty
             {
                 self.constrain_record(caller, value.origin, view);
-            }
-            if key == Selector::Element {
-                self.for_origins(base, |solver,id| {
-                    if let Some(array) = solver.allocation_layout(id)
-                        && let TyKind::Cell { loc, kind } = solver.types.kind(array)
-                        && kind.is_array()
-                    {
-                        // Only an inferred element needs a recursive type equation.
-                        // A shared allocation site alone cannot establish one.
-                        let ty = if matches!(solver.types.kind(value.ty), TyKind::Cell { kind, .. } if kind.is_array())
-                            && value.origin == Provenance::one(id)
-                        {
-                            array
-                        } else {
-                            value.ty
-                        };
-                        solver.write_cell(loc, ty);
-                    }
-                });
             }
         }
     }

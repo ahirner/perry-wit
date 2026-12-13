@@ -173,13 +173,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 self.guest_intrinsic(ctx, op, values)?
             }
-            Expr::PrivateGuard { kind: 0, .. }
+            Expr::PrivateGuard { .. }
             | Expr::PrivateBrandCheck { .. }
             | Expr::RegisterClassCaptures { .. }
             | Expr::RefreshClassExprCaptures { .. }
             | Expr::ClassCaptureValue { .. }
             | Expr::ClassEnvGet { .. }
-            | Expr::ClassEnvSet { .. } => match self.class_expression(ctx, expr, expected)? {
+            | Expr::ClassEnvSet { .. } => match self.class_expression(ctx, expr)? {
                 Some(value) => value,
                 None => return Ok(None),
             },
@@ -537,34 +537,67 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let Body::Constructor(class, _) = self.signature(id)?.body else {
                     bail_internal!("super outside constructor")
                 };
-                let slot = self
-                    .frame
-                    .this_slot
-                    .ok_or_else(|| internal!("missing super receiver"))?;
+                let This::Derived { allocation, slot } = self.frame.this else {
+                    bail_internal!("super outside derived constructor")
+                };
                 let env = self.frame.class_env()?;
                 let constructor = self.json_get(ctx, env, "class");
                 let base = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![constructor]);
-                let this = self.load(ctx, slot)?;
                 let packed = self.pack_arguments(ctx, args)?;
-                let instance = self.construct_parent(ctx, base, this, packed)?;
+                let instance = self.construct_parent(ctx, base, allocation, packed)?;
+                let current = self.load(ctx, slot)?;
+                let missing = self.is_undefined(ctx, current)?;
+                let duplicate = self.not(ctx, missing);
+                let next = self.enter_case(ctx, duplicate);
+                self.raise_error(
+                    ctx,
+                    ErrorKind::ReferenceError,
+                    "Super constructor may only be called once",
+                );
+                self.switch_to(next);
                 self.store(ctx, slot, instance);
                 self.initialize_class_fields(ctx, instance, class)?;
                 instance
             }
-            _ if let Some((method, args)) = hir_compat::super_method(expr) => {
-                let home = if let Expr::ObjectSuperMethodCall { home, .. } = expr {
-                    self.dynamic_operand(ctx, home)?
+            _ if let Some(member) = hir_compat::super_member(expr) => {
+                use crate::engine::solve::Runtime;
+                use hir_compat::SuperAccess;
+                let (home, receiver) = if let Some((home, receiver)) = member.home {
+                    let receiver = self.dynamic_operand(ctx, receiver)?;
+                    (self.dynamic_operand(ctx, home)?, receiver)
+                } else if let Some(class) = self.shapes.symbol(expr).and_then(|s| s.reflective) {
+                    let constructor = if class.per_evaluation {
+                        let env = self.frame.class_env()?;
+                        self.json_get(ctx, env, "class")
+                    } else {
+                        self.class_object(ctx, class)?
+                    };
+                    (constructor, constructor)
                 } else {
                     let env = self.frame.class_env()?;
                     let class = self.json_get(ctx, env, "class");
-                    self.json_get(ctx, class, "prototype")
+                    let this = self.class_this(ctx)?;
+                    (
+                        self.json_get(ctx, class, "prototype"),
+                        self.box_json(ctx, this)?,
+                    )
                 };
-                let key = self.string(ctx, method);
+                let key = self.member_key(ctx, member.key)?;
                 let base = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![home]);
-                let callee = self.dynamic_property(ctx, base, key, None)?;
-                let receiver = self.class_this(ctx)?;
-                let packed = self.pack_arguments(ctx, Arguments::Plain(args))?;
-                self.dispatch_packed(ctx, callee, Some(receiver), packed, false)?
+                let value = if let SuperAccess::Set(rhs) = member.access {
+                    let value = self.dynamic_operand(ctx, rhs)?;
+                    self.runtime_call(ctx, Runtime::SetSuper, &[base, key, value, receiver])?
+                } else {
+                    let key = self.primitive_operand(ctx, key, "string")?;
+                    self.runtime_call(ctx, Runtime::OrdinaryGet, &[base, key, receiver])?
+                }
+                .ok_or_else(|| internal!("missing super member operation"))?;
+                if let SuperAccess::Call(args) = member.access {
+                    let packed = self.pack_arguments(ctx, Arguments::Plain(args))?;
+                    self.dispatch_packed(ctx, value, Some(receiver), packed, false)?
+                } else {
+                    value
+                }
             }
             Expr::This => self.class_this(ctx)?,
             Expr::ThisProvenClass(class_name) => {
@@ -574,9 +607,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 match self.static_field(expr) {
                     Some(StaticField::Class(class, definition)) => {
                         let constructor = self.class_object(ctx, class)?;
-                        let private = definition
-                            .and_then(|field| hir_compat::private_key(class.declaration.id, field));
-                        let key = self.string(ctx, private.as_deref().unwrap_or(field_name));
                         let assigned = match expr {
                             Expr::StaticFieldSet { value, .. } => {
                                 Some(self.dynamic_operand(ctx, value)?)
@@ -584,9 +614,16 @@ impl<'s> FunctionBuilder<'s, '_> {
                             _ => None,
                         };
                         if let (Some(field), Some(value)) = (definition, assigned) {
-                            self.define_field(ctx, constructor, key, value, field);
+                            self.define_field(
+                                ctx,
+                                class,
+                                constructor,
+                                hir_compat::FieldKey::of(field),
+                                value,
+                            )?;
                             value
                         } else {
+                            let key = self.string(ctx, field_name);
                             let read = self.dynamic_property(ctx, constructor, key, assigned)?;
                             assigned.unwrap_or(read)
                         }

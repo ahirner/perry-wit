@@ -439,10 +439,85 @@ export function argumentList(target: unknown, list: unknown): unknown[] {
   return result;
 }
 
+export function hasProperty(target: unknown, key: unknown, inherited: boolean): boolean {
+  const valid = inherited ? isObject(target) : target !== null && target !== undefined;
+  return json_has_property(target, valid ? propertyKey(key) : key, inherited);
+}
+
 /** ToPropertyKey of `key`. */
 export function propertyKey(key: unknown): any {
   const value: any = primitive(key, "string", []);
   return typeof value === "symbol" ? value : "" + value;
+}
+
+/**
+ * Whether `key` names an element of the byte view `holder` or none: a canonical numeric
+ * string, whose [[Get]] and [[Set]] never reach the prototype. A DataView has no elements.
+ */
+function numericKey(holder: unknown, key: unknown): boolean {
+  return isUint8Array(holder) && typeof key === "string" && (key === "-0" || "" + +key === key);
+}
+
+declare function json_property_read(target: unknown, key: unknown, resolve: boolean): any;
+declare function json_property_write(target: unknown, key: unknown, value: unknown, resolve: boolean): any;
+declare function json_accessor(slot: unknown, setter: boolean): any;
+
+/** The native lookup returns either a value or the getter and setter for guest dispatch. */
+export function ordinaryGet(target: unknown, name: unknown, receiver: unknown): any {
+  const slot = json_property_read(target, name, true);
+  const getter = json_accessor(slot, false);
+  return getter === undefined ? slot : Reflect.apply(getter, receiver, []);
+}
+
+export function assignProperty(target: unknown, name: unknown, value: unknown): any {
+  const slot = json_property_write(target, name, value, true);
+  const setter = json_accessor(slot, true);
+  if (setter !== undefined) Reflect.apply(setter, target, [value]);
+  return value;
+}
+
+export function ordinarySet(target: unknown, key: unknown, value: unknown, self: any): boolean {
+  if (target === null) throw new TypeError("Cannot set properties of null");
+  const name: any = propertyKey(key);
+  let holder: any = target;
+  let own: any = undefined;
+  while (holder !== null) {
+    // A byte view's [[Set]] writes its own element, converting the value, and ignores an index
+    // it lacks; for another receiver only an element it has continues as an own data property.
+    const indexed = numericKey(holder, name);
+    if (indexed && holder === self) {
+      holder[name] = value;
+      return true;
+    }
+    own = Object.getOwnPropertyDescriptor(holder, name);
+    if (own !== undefined) break;
+    if (indexed) return true;
+    holder = Object.getPrototypeOf(holder);
+  }
+  if (own !== undefined && !("value" in own)) {
+    const setter: any = own.set;
+    if (setter === undefined) {
+      return false;
+    }
+    Reflect.apply(setter, self, [value]);
+    return true;
+  }
+  if ((own !== undefined && !own.writable) || !isObject(self)) {
+    return false;
+  }
+  const existing: any = Object.getOwnPropertyDescriptor(self, name);
+  if (existing === undefined) {
+    return Reflect.defineProperty(self, name, { value: value, writable: true, enumerable: true, configurable: true });
+  }
+  if (!("value" in existing) || !existing.writable) {
+    return false;
+  }
+  return Reflect.defineProperty(self, name, { value: value });
+}
+
+export function setSuper(target: unknown, key: unknown, value: unknown, receiver: unknown): any {
+  if (!ordinarySet(target, key, value, receiver)) throw new TypeError("Cannot set property");
+  return value;
 }
 
 /**

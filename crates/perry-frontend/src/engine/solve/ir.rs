@@ -426,6 +426,7 @@ pub(crate) enum SiteResolution {
     DynamicMember(Option<FunctionTarget>),
     TypedArray(Ty),
     NullishReceiver,
+    MissingProperty,
     ZeroSizedFieldSet,
     Literal(&'static perry_hir::ir::Expr),
     Local(perry_hir::types::LocalId),
@@ -437,11 +438,8 @@ pub(crate) enum SiteResolution {
     Cell(LocId),
     FoldBool(bool),
     ResolvedIntrinsic(perry_mir::Intrinsic),
-    /// A private name test that the receiver's field slot answers: whether the field's
-    /// initializer has run.
-    PrivateSlot,
-    /// A static private name test: whether the receiver is the class.
-    IsClass(ClassInstId),
+    /// The receiver's native element or private field slot answers the presence check.
+    NativeSlot,
     Promise {
         value_loc: LocId,
         settlers: [TemplateId; 2],
@@ -547,9 +545,8 @@ pub(crate) struct Solved {
     pub(crate) dict_reads: BitSet,
     pub(crate) self_nested_locs: BitSet,
     pub(crate) flags: super::ProgramFlags,
-    /// The built-in members installed without their values ([super::MemberRead::Presence]).
-    pub(crate) present_builtins: Vec<&'static super::Builtin>,
+    pub(in crate::engine) builtins: Vec<super::super::InstalledBuiltin>,
     /// Per instance, the [super::Runtime] functions its code calls, a bit each.
     pub(crate) generated_calls: IdxVec<InstanceId, super::GeneratedCalls>,
-    pub(crate) init_calls: std::collections::BTreeMap<super::Runtime, InstanceId>,
+    pub(crate) shared_calls: std::collections::BTreeMap<super::Runtime, InstanceId>,
 }

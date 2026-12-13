@@ -117,7 +117,11 @@ impl<'h> TemplateView<'h> {
     pub(crate) fn class_environment(&self) -> Option<ClassId> {
         use TemplateKind::*;
         match self.kind {
-            ClassConstructor(id) | ClassMember(id, _) if self.uses_class_environment => Some(id),
+            ClassConstructor(id) | FieldInitializers(id) | ClassMember(id, _)
+                if self.uses_class_environment =>
+            {
+                Some(id)
+            }
             _ => None,
         }
     }
@@ -449,7 +453,9 @@ impl<'h> ModuleIndex<'h> {
                     .class(id)
                     .members
                     .iter()
-                    .filter(move |(member, _)| member.home == home && member.name == name)
+                    .filter(move |(member, _)| {
+                        !member.private() && member.home == home && member.name == name
+                    })
                     .peekable();
                 matching.peek()?;
                 Some(matching)
@@ -587,6 +593,7 @@ impl<'h> ModuleIndex<'h> {
 struct ScanCtx<'h, 'a> {
     locations: &'a hir_compat::Locations<'a>,
     static_uses: Vec<(ExprIdx, &'h str, &'h str)>,
+    static_home: Option<&'h str>,
     /// The classes that a function defines on each call.
     per_evaluation: Vec<&'h str>,
     /// Fields of object-literal classes by name, the only identity `new` has for them. These

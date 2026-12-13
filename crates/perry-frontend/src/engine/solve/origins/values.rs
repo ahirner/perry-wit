@@ -39,6 +39,18 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
+    pub(super) fn receiver_origin(&mut self, owner: InstanceId) -> Provenance {
+        let input = self.facts.input(owner, Port::Receiver);
+        let instance = &self.instances[owner];
+        if let TemplateKind::ClassConstructor(class) = self.index.view(instance.template).kind
+            && crate::source::has_parent(self.index.class(class).declaration)
+        {
+            let returned = self.subscribed_value(owner, instance.return_loc).origin;
+            return self.facts.origins.join(input, returned);
+        }
+        input
+    }
+
     fn closure_origin(&mut self, site: Site, resolution: Option<SiteResolution>) -> Provenance {
         let base = self.facts.allocation(site);
         if let Some(SiteResolution::Closure(identity) | SiteResolution::Boxed { identity, .. }) =
@@ -55,7 +67,7 @@ impl<'h> Solver<'h, '_> {
                 );
             }
             if self.index.view(identity.template).captures_this {
-                let origin = self.facts.input(site.owner, Port::Receiver);
+                let origin = self.receiver_origin(site.owner);
                 self.store(site.owner, base, Selector::This, Value::dynamic(origin));
             }
         }
@@ -357,19 +369,39 @@ impl<'h> Solver<'h, '_> {
         });
     }
 
-    /// The literal reads its projected writes, including those through a different formal.
-    pub(in crate::engine::solve) fn has_projection(
+    pub(in crate::engine::solve) fn field_absent(
         &mut self,
         reader: InstanceId,
         objects: Provenance,
-        key: Selector,
+        name: NameId,
     ) -> bool {
-        self.facts.origins.ids(objects).any(|base| {
-            self.facts
-                .projections(&mut self.subscriptions, reader, base, key)
-                .next()
-                .is_some()
-        })
+        if objects.is_open() || objects == Provenance::EMPTY {
+            return false;
+        }
+        let mut absent = true;
+        self.for_origins(objects, |solver, base| {
+            let object = &solver.facts.origins.objects[base];
+            if object.visibility.exposed()
+                || solver
+                    .facts
+                    .projections(
+                        &mut solver.subscriptions,
+                        reader,
+                        base,
+                        Selector::Field(name),
+                    )
+                    .next()
+                    .is_some()
+            {
+                absent = false;
+            } else if !matches!(object.name, Origin::Alloc(_)) {
+                let slot = solver
+                    .facts
+                    .slot(Target::Named(base), Selector::Lookup(name));
+                absent &= solver.read_loc(slot, reader) == Ty::BOTTOM;
+            }
+        });
+        absent
     }
 
     pub(super) fn field_layout(
@@ -689,7 +721,7 @@ impl<'h> Solver<'h, '_> {
         }
         match expr {
             Expr::LocalGet(id) => self.local_origin(site, *id),
-            Expr::This => self.facts.input(reader, Port::Receiver),
+            Expr::This => self.receiver_origin(reader),
             Expr::Conditional {
                 then_expr: a,
                 else_expr: b,

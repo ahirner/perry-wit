@@ -54,15 +54,9 @@ impl Shapes<'_, Preparing<'_>> {
         members: &[Ty],
         visiting: &mut Vec<LocId>,
     ) -> Result<TypeHandle> {
-        let types = &self.types.source;
-        if members.iter().any(|&ty| match types.kind(ty) {
-            TyKind::ClassInst(id) => self.specialization.bodies.classes[id].mode.reflective(),
-            TyKind::Named(id) => self.decls.symbol(id).and_then(|s| s.reflective).is_some(),
-            _ => ty == Ty::SYMBOL,
-        }) {
-            return Ok(perry_mir::JsonType::get(ctx).into());
-        }
-        let family = Resolver::new(ctx, self.decls, self.types.source).union_family(members);
+        let classes = &self.specialization.bodies.classes;
+        let family = Resolver::new(ctx, self.decls, self.types.source)
+            .union_family(members, |id| classes[id].mode.reflective());
         if family == UnionFamily::Boxed {
             return Ok(perry_mir::JsonType::get(ctx).into());
         }

@@ -279,32 +279,22 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             ty
         };
-        match self.types.kind(ty) {
-            TyKind::Dynamic | TyKind::Symbol | TyKind::ClassConstructor(_) => true,
-            TyKind::Generic { .. }
-                if builtins::generator(self.ctx, self.decls, self.types, ty).is_some() =>
-            {
-                true
-            }
-            TyKind::ClassInst(id) => self.class_insts[id].mode.reflective(),
-            TyKind::Union(span) => {
-                let members = self.types.ty_slice(span).to_vec();
-                Resolver::new(self.ctx, self.decls, self.types).union_family(&members)
-                    == UnionFamily::Boxed
-                    || members.iter().any(|&m| self.boxed_members(m))
-                    || members.iter().all(|&m| {
-                        self.types.instance_test(self.ctx, m, "Array") == Some(true)
-                            || self.types.kind(m).nominal().is_some_and(|(name, _)| {
-                                self.decls.unshadowed(name)
-                                    && crate::source::CollectionKind::from_type_name(
-                                        name.get(self.ctx),
-                                    )
-                                    .is_some()
-                            })
+        let classes = &self.class_insts;
+        let mut resolver = Resolver::new(self.ctx, self.decls, self.types);
+        let reflective = |id: ClassInstId| classes[id].mode.reflective();
+        let TyKind::Union(span) = resolver.types.kind(ty) else {
+            return resolver.boxed_member(ty, reflective);
+        };
+        let members = resolver.types.ty_slice(span).to_vec();
+        resolver.union_family(&members, reflective) == UnionFamily::Boxed
+            || members.iter().all(|&m| {
+                self.types.instance_test(self.ctx, m, "Array") == Some(true)
+                    || self.types.kind(m).nominal().is_some_and(|(name, _)| {
+                        self.decls.unshadowed(name)
+                            && crate::source::CollectionKind::from_type_name(name.get(self.ctx))
+                                .is_some()
                     })
-            }
-            _ => false,
-        }
+            })
     }
 
     pub(super) fn dict_cell(&self, ty: Ty) -> bool {
@@ -333,66 +323,59 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.resolve_cell_read(inst, ty)
     }
 
+    pub(super) fn record_shape(&mut self, ty: Ty) -> Option<Ty> {
+        let shape =
+            shapes::generics::Resolver::new(self.ctx, self.decls, self.types).structure(ty)?;
+        self.types.closed_record(shape).map(|_| shape)
+    }
+
     pub(super) fn empty_record(&self, ty: Ty) -> bool {
         self.types
             .closed_record(ty)
             .is_some_and(|props| self.types.object_slice(props).is_empty())
     }
 
-    /// A closed record whose fields differ in type and include a non-scalar, which a computed
-    /// key reads as a dynamic value. Differing scalar fields read as the union of their types.
-    fn dynamic_record_read(&mut self, ty: Ty) -> bool {
-        let Some(props) = self.types.closed_record(ty) else {
-            return false;
-        };
-        let mut first = None;
-        let mut mixed = false;
-        let mut scalar = true;
-        let fields = self
-            .types
-            .object_slice(props)
-            .iter()
-            .map(|p| p.ty)
-            .collect::<Vec<_>>();
-        for field in fields {
-            let (inner, _) = self.types.strip_nullish(field);
-            let ty = self.types.widened(inner);
-            scalar &= self.types.kind(ty).scalar().is_some();
-            mixed |= *first.get_or_insert(ty) != ty;
+    pub(super) fn eval_key(
+        &mut self,
+        s: &mut EvalState<'h>,
+        key: hir_compat::MemberKey<'h>,
+    ) -> Result<Ty> {
+        match key {
+            hir_compat::MemberKey::Named(name, _) => Ok(self.types.literal(self.ctx, name)),
+            hir_compat::MemberKey::Computed(index, _) => {
+                let ty = self.eval_expr(s, index)?;
+                self.convert_to_primitive(s.inst, ty)?;
+                Ok(self.literal_type(index).unwrap_or(ty))
+            }
         }
-        mixed && !scalar
-    }
-
-    pub(super) fn eval_key(&mut self, s: &mut EvalState<'h>, index: &'h Expr) -> Result<Ty> {
-        let ty = self.eval_expr(s, index)?;
-        self.convert_to_primitive(s.inst, ty)?;
-        Ok(match index {
-            Expr::String(name) => self.types.literal(self.ctx, name),
-            _ => ty,
-        })
     }
 
     pub(super) fn builtin_member(&self, receiver: Ty, property: &str) -> Option<Homes> {
-        let homes = self.direct_homes(self.types.kind(receiver));
-        (homes != Homes::default()
-            && self.index.builtins().any(|id| {
+        let mut homes = self.direct_homes(self.types.kind(receiver));
+        homes.insert(Homes::of(&[Home::ObjectPrototype]));
+        self.index
+            .builtins()
+            .any(|id| {
                 matches!(self.index.view(id).kind, TemplateKind::Builtin(b)
-                    if b.homes().intersects(homes) && b.matches(&|key| key.named(property)))
-            }))
-        .then_some(homes)
+                if b.homes().intersects(homes) && b.matches(&|key| key.named(property)))
+            })
+            .then_some(homes)
     }
 
-    pub(super) fn indexed_object(&self, receiver: Ty) -> bool {
+    pub(super) fn native_properties(&self, receiver: Ty) -> bool {
+        use perry_mir::ValueKind::*;
         let kind = self.types.kind(receiver);
-        kind.is_array() || builtins::typed_array(self.ctx, self.decls, kind).is_some()
-    }
-
-    pub(super) fn dynamic_index(&self, receiver: Ty, index: &Expr, key: Ty) -> bool {
-        self.indexed_object(receiver)
-            && key != Ty::BOTTOM
-            && hir_compat::tuple_position(index).is_none()
-            && (matches!(index, Expr::Number(_) | Expr::Integer(_))
-                || self.types.kind(key).scalar() != Some(perry_mir::ValueKind::Number))
+        kind.is_array()
+            || kind.nominal().is_some_and(|(name, _)| {
+                self.decls.unshadowed(name)
+                    && (crate::source::CollectionKind::from_type_name(name.get(self.ctx)).is_some()
+                        || matches!(
+                            perry_mir::ValueKind::builtin(name.get(self.ctx)),
+                            Some(
+                                Bytes | Int32Array | Date | ByteBuffer | DataView | WeakCollection
+                            )
+                        ))
+            })
     }
 
     pub(super) fn eval_index(
@@ -405,7 +388,8 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Ty> {
         let (obj_def, _) = self.types.strip_nullish(obj_ty);
         self.check_timer_member(obj_def, byte_offset)?;
-        let idx_ty = self.eval_key(s, index)?;
+        let key = hir_compat::MemberKey::Computed(index, byte_offset);
+        let idx_ty = self.eval_key(s, key)?;
         if idx_ty == Ty::NEVER {
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
             return Ok(Ty::NEVER);
@@ -434,17 +418,28 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let receiver = self.types.strip_nullish(obj_ty).0;
         let position = hir_compat::tuple_position(index);
-        let indexed = builtins::index_type(self.ctx, self.decls, self.types, obj_ty, position);
-        if self.dynamic_index(receiver, index, idx_ty)
+        let record = self.record_shape(receiver);
+        if record.is_some()
+            && let Some(n) = position
+            && let Some(ty) =
+                builtins::property_type(self.ctx, self.decls, self.types, receiver, &n.to_string())
+        {
+            return Ok(ty);
+        }
+        let indexed = builtins::index_type(self.ctx, self.decls, self.types, receiver, position);
+        if record.is_some()
+            || self.dynamic_index(receiver, index, idx_ty)
             || self.native_error(receiver)
             || self.types.has_func(receiver)
             || indexed.is_none() && !self.may_be_object(receiver)
             || idx_ty == Ty::SYMBOL
             || matches!(index, Expr::WellKnownSymbol(_))
-            || receiver == self.types.named(self.ctx, "DataView")
         {
+            if let Some(shape) = record {
+                self.make_dynamic(shape);
+            }
             self.reach_homes(receiver);
-            self.read_key(s.inst, index, idx_ty);
+            self.record_key(s.inst, receiver, (key, idx_ty), MemberRead::Exact);
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
             return Ok(Ty::DYNAMIC);
         }
@@ -456,11 +451,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         });
         let boxed = self.boxed_members(receiver);
         if boxed || is_class {
-            if self.is_index(idx_ty) {
-                self.record_numeric_class_reads(s.inst, MemberRead::Exact);
-            } else {
+            self.record_key(s.inst, receiver, (key, idx_ty), MemberRead::Exact);
+            if !self.is_index(idx_ty) {
                 self.reach_homes(receiver);
-                self.read_key(s.inst, index, idx_ty);
                 if !matches!(
                     self.types.kind(idx_ty),
                     TyKind::String | TyKind::Literal(_) | TyKind::Symbol
@@ -469,11 +462,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
         }
-        if boxed
-            || receiver == Ty::OPEN && self.dict_cell(obj_def)
-            || self.empty_record(receiver)
-            || is_class
-        {
+        if boxed || receiver == Ty::OPEN && self.dict_cell(obj_def) || is_class {
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
         }
         if let TyKind::Array(element) = self.types.kind(receiver)
@@ -482,13 +471,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .is_some_and(|read| std::ptr::eq(read, site))
         {
             return Ok(element);
-        }
-        if position.is_none() && self.dynamic_record_read(receiver) {
-            if let Some(fields) = indexed {
-                self.make_dynamic(fields);
-            }
-            self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
-            return Ok(Ty::DYNAMIC);
         }
         if is_class {
             self.make_dynamic(obj_def);
@@ -642,24 +624,19 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return Ok(ty);
         }
-        if let Some(receiver_homes) = self.builtin_member(stripped, property) {
-            self.facts.flags.homes.insert(receiver_homes);
-            self.read_builtins(s.inst, |key| key.named(property));
-            self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
-            return Ok(Ty::DYNAMIC);
-        }
-        if self.own_error_property(stripped, property) || self.indexed_object(stripped) {
+        if self.own_error_property(stripped, property) || self.native_properties(stripped) {
             self.make_dynamic(stripped);
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
             return Ok(Ty::DYNAMIC);
         }
-        if self.types.closed_record(stripped).is_some() {
-            let key = Selector::Field(self.types.intern_name(property));
-            if self.has_projection(s.inst, self.operand(object).origin, key)
-                || matches!(object, Expr::LocalGet(id) if self.index.locals.row(*id).is_some_and(|r| r.flags.contains(LocalFlags::PARAM)))
-            {
+        if self.record_shape(stripped).is_some() {
+            let name = self.types.intern_name(property);
+            if !self.field_absent(s.inst, self.operand(object).origin, name) {
                 self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
-            } else if self.hir.locations.is_pattern_key(byte_offset) {
+            } else if self.hir.locations.is_pattern_key(byte_offset)
+                || self.hir.locations.is_javascript(byte_offset)
+            {
+                self.record_site(s.inst, site, SiteResolution::MissingProperty);
                 return Ok(Ty::VOID);
             }
             return Ok(Ty::DYNAMIC);
@@ -802,6 +779,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .index
                 .prototype_member(cid, property, MemberKind::Method)
                 .is_some()
+                || self.builtin_member(stripped, property).is_some()
             {
                 self.make_dynamic(stripped);
                 self.read_builtins(inst, |key| key.named(property));
@@ -822,9 +800,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             );
             return Ok(Some(ret));
         }
-        Ok(builtins::property_type(
-            self.ctx, self.decls, self.types, stripped, property,
-        ))
+        let ty = builtins::property_type(self.ctx, self.decls, self.types, stripped, property);
+        if ty.is_none()
+            && let Some(homes) = self.builtin_member(stripped, property)
+        {
+            self.facts.flags.homes.insert(homes);
+            self.read_builtins_at(inst, homes, property);
+            self.record_site(inst, site, SiteResolution::DynamicMember(None));
+            return Ok(Some(Ty::DYNAMIC));
+        }
+        Ok(ty)
     }
 
     pub(super) fn class_declaration(&self, id: ClassInstId) -> &'h perry_hir::ir::Class {
@@ -841,22 +826,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.index.template_of_func(method.function.id)
     }
 
-    /// `key in object` and `Object.hasOwn(object, key)` observe whether a built-in function is
-    /// installed on what `object` reaches, so they read the name as a property read does.
-    pub(super) fn eval_presence(
-        &mut self,
-        s: &mut EvalState<'h>,
-        object: &'h Expr,
-        key: &'h Expr,
-    ) -> Result<Ty> {
-        let object = self.eval_object(s, object, hir_compat::MemberKey::Computed(key, 0))?;
-        self.reach_homes(object);
-        let key_ty = self.eval_expr(s, key)?;
-        self.convert_to_primitive(s.inst, key_ty)?;
-        self.read_key(s.inst, key, key_ty);
-        Ok(Ty::BOOLEAN)
-    }
-
     fn eval_delete(
         &mut self,
         s: &mut EvalState<'h>,
@@ -864,19 +833,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         obj_ty: Ty,
         key: hir_compat::MemberKey<'h>,
     ) -> Result<Ty> {
-        // A dynamic receiver may be a frozen built-in prototype, whose delete throws only if
-        // the member is present.
-        if let hir_compat::MemberKey::Named(name, _) = key
-            && obj_ty == Ty::DYNAMIC
-        {
-            self.read_builtins(s.inst, |builtin| builtin.named(name));
+        let ty = self.eval_key(s, key)?;
+        if obj_ty == Ty::DYNAMIC {
+            self.record_key(s.inst, obj_ty, (key, ty), MemberRead::Integrity);
         }
         if let hir_compat::MemberKey::Computed(index, _) = key {
-            let idx_ty = self.eval_key(s, index)?;
-            if obj_ty == Ty::DYNAMIC {
-                self.read_key(s.inst, index, idx_ty);
-            }
-            self.note_symbol_key(s.inst, obj_ty, Some(index), idx_ty);
+            self.note_symbol_key(s.inst, obj_ty, Some(index), ty);
         }
         // A delete from an error removes an own property of its dynamic view.
         if self.types.alternatives(&obj_ty).iter().any(|&a| {
@@ -993,9 +955,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let TyKind::Object { props, .. } = self.types.kind(stripped) {
             return Some(self.types.object_slice(props).to_vec());
         }
-        let shape = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-            .structure(stripped)?;
-        let props = self.types.closed_record(shape)?;
+        let props = shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+            .record(stripped, 0)?;
         let mut props = self.types.object_slice(props).to_vec();
         for p in &mut props {
             if p.optional {
@@ -1055,7 +1016,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 let mut resolver =
                     crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
-                if resolver.dictionary(stripped).is_some() {
+                if resolver.index_signature(stripped).is_some() {
                     is_dynamic = true;
                     continue;
                 }

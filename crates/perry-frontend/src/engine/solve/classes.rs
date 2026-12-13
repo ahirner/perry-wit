@@ -177,7 +177,19 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.class_insts[instance].mode = ClassMode::Reflective(arm);
             let class = self.index.class(cid);
             for &(member, template) in &class.members {
-                if member.kind != MemberKind::Method
+                if member.private() {
+                    // A parent may return the same object twice. Installation itself can throw.
+                    if member.home == ClassHome::Prototype
+                        && crate::source::has_parent(class.declaration)
+                    {
+                        let read = if member.kind == MemberKind::Method {
+                            MemberRead::Presence
+                        } else {
+                            MemberRead::Exact
+                        };
+                        self.template_uses[template].observe(reader, read);
+                    }
+                } else if member.kind != MemberKind::Method
                     || member.home == ClassHome::Prototype
                         && matches!(member.name, "toJSON" | "toString" | "valueOf")
                 {
@@ -277,7 +289,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    pub(super) fn class_arm(&mut self, class: ClassInstId) -> Result<BoxedId> {
+    fn class_arm(&mut self, class: ClassInstId) -> Result<BoxedId> {
         let ci = &mut self.class_insts[class];
         if let Some(arm) = ci.mode.arm() {
             return Ok(arm);
@@ -306,12 +318,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn instance_type(&mut self, reader: InstanceId, class: ClassInstId) -> Ty {
-        if self
-            .index
-            .class(self.class_insts[class].class)
-            .identity_template()
-            .is_some_and(|id| self.is_dynamic(id, reader))
-        {
+        if self.reflective_instance(reader, class) {
             Ty::DYNAMIC
         } else {
             self.types.class_inst(class)
@@ -401,6 +408,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(cinst_id)
     }
 
+    pub(super) fn materialize_class(
+        &mut self,
+        reader: InstanceId,
+        id: ClassId,
+    ) -> Result<ClassInstId> {
+        let ctor = self.index.class(id).ctor;
+        let args = vec![Ty::DYNAMIC; ctor.map_or(0, |tid| self.index.view(tid).params.len())];
+        let class = self.construct_class(id, &args, Vec::new(), 0, Some(reader))?;
+        self.class_arm(class)?;
+        Ok(class)
+    }
+
     /// The class operation `op` of the class `id` at `expr`: its parent, a computed member, a
     /// definition that each evaluation runs, or a reference to its constructor.
     pub(super) fn eval_class_op(
@@ -417,6 +436,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             Parent(parent) => {
                 self.eval_coerced(s, parent, Ty::DYNAMIC)?;
                 self.demand_heritage(s, parent)?;
+                Ty::VOID
+            }
+            StaticField(_, value) => {
+                self.eval_coerced(s, value, Ty::DYNAMIC)?;
                 Ty::VOID
             }
             Member(key, function, _, _) => {
@@ -458,18 +481,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         match op {
             Reference => {}
             Parent(_) | Home(false) => {
-                if let Some(template) = self.index.class(id).identity_template()
-                    && self.facts.dynamic.insert(template.index())
-                {
-                    self.facts.mark(Fact::Dynamic(template));
-                }
+                self.facts
+                    .mark_dynamic(self.index.class(id).identity_template());
             }
             _ => self.make_dynamic(constructor),
         }
-        let ctor = self.index.class(id).ctor;
-        let args = vec![Ty::DYNAMIC; ctor.map_or(0, |tid| self.index.view(tid).params.len())];
-        let class = self.construct_class(id, &args, Vec::new(), 0, Some(s.inst))?;
-        self.class_arm(class)?;
+        let class = self.materialize_class(s.inst, id)?;
         self.record_site(s.inst, expr, SiteResolution::ClassValue(class, member));
         Ok(result)
     }

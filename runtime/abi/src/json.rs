@@ -46,6 +46,14 @@ pub const NON_EXTENSIBLE: u32 = 16;
 pub const INTRINSIC: u32 = 2;
 /// Node flag of `Array.prototype`, which is an array with no elements.
 pub const ARRAY_PROTOTYPE: u32 = 4;
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum PrivateAccess {
+    BrandCheck,
+    Read,
+    Write,
+}
+
 pub mod member {
     pub const VALUE: usize = 8;
     pub const SETTER: usize = 16;
@@ -106,6 +114,12 @@ pub fn remove_field(mut order: u32, field: u32) -> u32 {
         order >>= 4;
     }
     kept
+}
+
+/// ToPropertyKey turns `-0` into `"0"`. Array indices stop before `u32::MAX`.
+pub fn numeric_index(value: f64) -> Option<u32> {
+    let index = value as u32;
+    (index < u32::MAX && f64::from(index) == value).then_some(index)
 }
 
 /// The array index a key names (a canonical decimal below 2³² − 1), if any.

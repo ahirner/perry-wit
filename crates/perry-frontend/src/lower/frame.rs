@@ -8,10 +8,21 @@ pub(super) struct PatternIterator {
     pub(super) position: Value,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum This {
+    Unbound,
+    Bound(Value),
+    /// The allocation is passed to the parent. Only its result initializes the binding.
+    Derived {
+        allocation: Value,
+        slot: Value,
+    },
+}
+
 pub(super) struct Frame<'s> {
     pub(super) owner: BodyOwner,
     pub(super) patterns: Vec<PatternIterator>,
-    pub(super) this_slot: Option<Value>,
+    pub(super) this: This,
     /// The own properties of the generator function expression's evaluation that runs
     /// ([FunctionBuilder::generator_properties]).
     pub(super) generator_properties: Option<Value>,
@@ -23,10 +34,10 @@ pub(super) struct Frame<'s> {
 }
 
 impl<'s> Frame<'s> {
-    pub(super) fn new(owner: BodyOwner, this_slot: Option<Value>) -> Self {
+    pub(super) fn new(owner: BodyOwner, this: This) -> Self {
         Self {
             owner,
-            this_slot,
+            this,
             generator_properties: None,
             class_environment: None,
             class_members: HashMap::new(),
@@ -87,10 +98,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         owner: FuncId,
-        this_slot: Option<Value>,
         lower: impl FnOnce(&mut Self, &mut Context) -> Result<T>,
     ) -> Result<T> {
-        let callee = Frame::new(BodyOwner::Function(owner), this_slot);
+        let callee = Frame::new(BodyOwner::Function(owner), self.frame.this);
         let caller = std::mem::replace(&mut self.frame, callee);
         let bindings = self.shapes.bindings.scope();
         let result = lower(self, ctx);

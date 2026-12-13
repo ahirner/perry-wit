@@ -1007,13 +1007,8 @@ impl TypeTable {
 
     pub(crate) fn is_promise_ty(&self, ty: Ty) -> bool {
         match self.kind(ty) {
-            TyKind::Promise(..)
-            | TyKind::Cell {
-                kind: CellKind::Promise,
-                ..
-            } => true,
             TyKind::Union(span) => self.ty_slice(span).iter().any(|&m| self.is_promise_ty(m)),
-            _ => false,
+            kind => kind.is_promise(),
         }
     }
 

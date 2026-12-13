@@ -244,57 +244,6 @@ impl Shapes<'_> {
     }
 }
 
-/// Check if a closed `RecordType` has fields that can all be unified or read as values.
-fn record_uniform_field_type(ctx: &Context, rec: TypedHandle<RecordType>) -> Option<TypeHandle> {
-    let rec_ref = rec.deref(ctx);
-    if rec_ref.is_tuple() {
-        return None;
-    }
-    let fields = rec_ref.fields().ok()?;
-    let first_ty = present_type(ctx, fields.first()?.1);
-    let all_same = fields
-        .iter()
-        .all(|(_, ty)| present_type(ctx, *ty) == first_ty);
-    if !all_same {
-        return None;
-    }
-    Some(
-        fields
-            .iter()
-            .find_map(|(_, ty)| optional_value(ctx, *ty).map(|_| *ty))
-            .unwrap_or(first_ty),
-    )
-}
-
-/// The value union of a closed record's differing field types, one per JavaScript type, with
-/// the absences of its fields.
-fn record_field_union(ctx: &Context, rec: TypedHandle<RecordType>) -> Result<TypeHandle> {
-    let fields = rec.deref(ctx).fields().to_diag(ctx)?.to_vec();
-    let mut cases: Vec<(String, Option<TypeHandle>)> = Vec::with_capacity(fields.len());
-    for &(_, ty) in &fields {
-        let present = present_type(ctx, ty);
-        let tag = perry_mir::value_tag(ctx, present).ok_or_else(|| {
-            Diagnostic::unsupported(
-                "dynamic indexing on a closed record requires fields of one type or of distinct scalar types, or use Record<string, V>",
-            )
-        })?;
-        match cases.iter().find(|(name, _)| name == tag) {
-            Some((_, payload)) => ensure_unsupported!(
-                *payload == Some(present),
-                "dynamic indexing on a closed record requires one field shape per JavaScript type"
-            ),
-            None => cases.push((tag.to_owned(), Some(present))),
-        }
-    }
-    let variants = perry_mir::VariantType::get(ctx, cases).into();
-    let union = perry_mir::ValueUnionType::get(ctx, variants).into();
-    Ok(fields.iter().fold(union, |union, &(_, ty)| {
-        absence(ctx, ty).map_or(union, |state| {
-            crate::lower::coerce::admitting(ctx, union, state)
-        })
-    }))
-}
-
 impl Yield<Value> {
     pub(super) fn into_value(self, b: &mut FunctionBuilder, ctx: &mut Context) -> Result<Value> {
         self.materialize(Ok, |[key, value]| b.pair(ctx, key, value))
@@ -397,22 +346,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::ObjectKeys(obj) if matches!(**obj, Expr::ProcessEnv) => {
                 Ok(Some(self.intrinsic(ctx, Intrinsic::EnvKeys, vec![])))
             }
-            Expr::ForInKeys(obj) => Ok(Some(self.for_in_keys(ctx, obj)?)),
-            Expr::ObjectHasOwn(object, key) => {
-                let object = self.dynamic_operand(ctx, object)?;
-                let key = match key.as_ref() {
-                    Expr::Null | Expr::Undefined => self.dynamic_operand(ctx, key)?,
-                    _ => {
-                        let key = self.expression(ctx, key)?;
-                        let key = self.primitive_operand(ctx, key, "string")?;
-                        self.box_json(ctx, key)?
-                    }
-                };
-                let inherited = self.boolean(ctx, false);
+            Expr::ForInKeys(obj) => {
+                let view = self.dynamic_operand(ctx, obj)?;
                 Ok(Some(self.intrinsic(
                     ctx,
-                    Intrinsic::JsonHasProperty,
-                    vec![object, key, inherited],
+                    Intrinsic::JsonForInKeys,
+                    vec![view],
                 )))
             }
             Expr::ObjectIs(a, b) => {
@@ -428,7 +367,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     crate::lower::operators::Equality::SameValue,
                 )?))
             }
-            Expr::In { property, object } => Ok(Some(self.in_operator(ctx, property, object)?)),
             Expr::Delete(inner) => {
                 self.discard_function_operand(ctx, inner)?;
                 Ok(Some(self.boolean(ctx, true)))

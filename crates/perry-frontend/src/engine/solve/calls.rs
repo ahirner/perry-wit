@@ -584,7 +584,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                         return Ok(Ty::VOID);
                     }
-                    Uninitialized(_) => return Ok(Ty::NEVER),
+                    ThisBeforeSuper | Uninitialized(_) => return Ok(Ty::NEVER),
                     Unresolved(_) | CollectionEpoch | CollectionCursor { .. } | ExitCode(_) => {}
                 }
             }

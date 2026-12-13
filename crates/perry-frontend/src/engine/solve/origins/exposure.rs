@@ -55,6 +55,19 @@ impl Solver<'_, '_> {
             if !solver.facts.write_slot(solver.types, slot, value) {
                 return;
             }
+            // Typed element writes already constrain the receiver's view. An erased
+            // key and payload together can invalidate a proof but supply no layout.
+            if key.overlaps(Selector::Element)
+                && (key != Selector::Any || value.ty != Ty::DYNAMIC)
+                && let Some(array) = solver.allocation_layout(base)
+                && let Some(loc) = solver.types.array_storage_loc(array)
+                && (key != Selector::Element || matches!(solver.types.kind(array), TyKind::Cell { .. }))
+            {
+                let recursive = matches!(solver.types.kind(array), TyKind::Cell { .. })
+                    && matches!(solver.types.kind(value.ty), TyKind::Cell { kind, .. } if kind.is_array())
+                    && value.origin == Provenance::one(base);
+                solver.write_cell(loc, if recursive { array } else { value.ty });
+            }
             if (key == Selector::Index || matches!(key, Selector::Field(_)) && value.ty == Ty::VOID)
                 && let Some(SiteResolution::ClassNew(class)) = solver.allocation_site(base)
             {

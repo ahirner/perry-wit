@@ -126,32 +126,58 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                     class,
                     class.direct_constructor.then_some(inputs.as_slice()),
                 )?;
+                let mut result = instance;
                 if !class.direct_constructor {
-                    if !class.runtime_parent() || class.declaration.constructor.is_none() {
+                    let explicit = class.declaration.constructor.is_some();
+                    let derived = class.runtime_parent() && explicit;
+                    if derived {
+                        let unbound = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+                        self.frame.this = This::Derived {
+                            allocation: instance,
+                            slot: self.initialized_local(ctx, unbound).slot,
+                        };
+                    } else {
                         self.initialize_class_fields(ctx, instance, class)?;
                     }
                     for (param, &value) in arguments.filter(|(p, _)| !p.binds_before_defaults()) {
                         self.bind_argument(ctx, param, value)?;
                     }
-                    self.inline_body(
+                    use super::inline::InlineResult;
+                    let returned = if explicit && class.mode.reflective() {
+                        InlineResult::Declared(JsonType::get(ctx).into())
+                    } else {
+                        InlineResult::Void
+                    };
+                    if let Some(value) = self.inline_body(
                         ctx,
                         self.shapes.specialization.templates[function.template].body,
-                        super::inline::InlineResult::Void,
-                    )?;
+                        returned,
+                    )? {
+                        // Ordinary constructors use the receiver fallback in dispatch_packed.
+                        result = if derived {
+                            let implicit = self.is_undefined(ctx, value)?;
+                            self.choose(
+                                ctx,
+                                value.get_type(ctx),
+                                implicit,
+                                |b, ctx| b.class_this(ctx),
+                                |b, ctx| {
+                                    b.intrinsic_void(ctx, Intrinsic::JsonCheckObject, vec![value]);
+                                    Ok(value)
+                                },
+                            )?
+                        } else {
+                            value
+                        };
+                    }
                 }
-                let instance = if class.mode.reflective() {
-                    self.class_this(ctx)?
-                } else {
-                    instance
-                };
-                self.emit(ReturnOp::new(ctx, vec![instance]), ctx);
+                self.emit(ReturnOp::new(ctx, vec![result]), ctx);
                 return Ok(());
             }
             Body::Native(body) => {
                 use crate::engine::NativeBody;
                 let args = self.entry.deref(ctx).arguments().collect::<Vec<_>>();
                 match body {
-                    NativeBody::Property(access) => self.property_body(ctx, *access, &args)?,
                     NativeBody::Export(target) => self.export_adapter(ctx, *target, args)?,
                     NativeBody::BoxedDispatcher => self.boxed_dispatch(ctx, &args)?,
                     NativeBody::Dispatcher(dispatch) => {
@@ -213,7 +239,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             entry,
             ins: IRInserter::new_at_block_end(entry),
             block: entry,
-            frame: frame::Frame::new(BodyOwner::Initializer, None),
+            frame: frame::Frame::new(BodyOwner::Initializer, This::Unbound),
             handler: None,
             unbound,
             never_values: HashSet::new(),

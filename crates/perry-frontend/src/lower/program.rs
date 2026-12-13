@@ -348,13 +348,7 @@ pub(crate) fn build_module<'r>(
                 base,
             });
         }
-        let class_environment = declaration.class_environment().or_else(|| {
-            let class = class.filter(|c| {
-                c.runtime_parent() || c.declaration.fields.iter().any(|f| f.key_expr.is_some())
-            })?;
-            crate::source::ClassId::of(class.declaration)
-        });
-        if let Some(id) = class_environment {
+        if let Some(id) = declaration.class_environment() {
             params.push(ParamSig::native(
                 &shapes,
                 crate::engine::NativeParam::Value(crate::engine::types::Ty::DYNAMIC),

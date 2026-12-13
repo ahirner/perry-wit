@@ -41,6 +41,12 @@ pub(crate) struct NamedMember<'s> {
     pub(crate) home: ClassHome,
 }
 
+impl NamedMember<'_> {
+    pub(crate) fn private(self) -> bool {
+        self.name.starts_with('#')
+    }
+}
+
 pub(crate) fn has_parent(class: &perry_hir::ir::Class) -> bool {
     class.extends.is_some() || class.extends_name.is_some() || class.extends_expr.is_some()
 }

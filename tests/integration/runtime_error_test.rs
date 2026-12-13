@@ -251,7 +251,6 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
     let native_wit = "package test:errors; world boundary { record failure {name:string,message:string} export run:func(which:f64)->result<string,failure>; }";
     let native_source = r#"
         interface Pair { z: number; missing?: number }
-        class Later extends Date {}
         function boom() { throw new RangeError('never returns'); return { a: 1, b: [2] }; }
         export function run(which: number) {
             const locked: Pair = { z: 7 };
@@ -265,14 +264,12 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
             if (which === 7) Object.defineProperty(locked, 'z', { value: 9, writable: false });
             if (which === 8) Object.defineProperty(locked, 'missing', { value: 3 });
             if (which === 9) Object.setPrototypeOf([1, 2], null);
-            if (which === 10) Object.defineProperty(new Map<string, number>(), 'k', { value: 1 });
-            if (which === 11) new Later(0);
             const Constructor: any = Date;
-            if (which === 12) new Constructor();
-            if (which === 13) Temporal.PlainDate.from('2024-01-01').add({ hours: 1 });
-            if (which === 14) { const { a, b: [c], ...rest } = boom(); return `${a}${c}${rest}`; }
-            if (which === 15) new DataView(new ArrayBuffer(4)).getUint32(2);
-            if (which === 16) new Uint8Array(2).set([1, 2, 3]);
+            if (which === 10) new Constructor();
+            if (which === 11) Temporal.PlainDate.from('2024-01-01').add({ hours: 1 });
+            if (which === 12) { const { a, b: [c], ...rest } = boom(); return `${a}${c}${rest}`; }
+            if (which === 13) new DataView(new ArrayBuffer(4)).getUint32(2);
+            if (which === 14) new Uint8Array(2).set([1, 2, 3]);
             return 'unexpected success';
         }
     "#;
@@ -310,30 +307,20 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
         (
             10.0,
             "TypeError",
-            "Own properties and prototype changes of this statically typed value are not supported",
-        ),
-        (
-            11.0,
-            "TypeError",
-            "Own properties and prototype changes of this statically typed value are not supported",
-        ),
-        (
-            12.0,
-            "TypeError",
             "Date.now() needs the WIT world to import wasi:clocks/system-clock@0.3.0",
         ),
         (
-            13.0,
+            11.0,
             "RangeError",
             "Temporal durations with time fields are not supported; use years, months, weeks, or days",
         ),
-        (14.0, "RangeError", "never returns"),
+        (12.0, "RangeError", "never returns"),
         (
-            15.0,
+            13.0,
             "RangeError",
             "Offset is outside the bounds of the DataView",
         ),
-        (16.0, "RangeError", "offset is out of bounds"),
+        (14.0, "RangeError", "offset is out of bounds"),
     ] {
         assert_eq!(
             run.call(&mut store, (which,))?.0,

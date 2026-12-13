@@ -146,30 +146,29 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// The prototype homes that a value of `kind` directly reaches.
+    pub(super) fn prototypes(&self, kind: TyKind) -> &'static [Home] {
+        use perry_mir::ValueKind;
+        match kind {
+            kind if kind.is_promise() => &[Home::PromisePrototype],
+            TyKind::Regex(_) => &[Home::RegExpPrototype],
+            kind if kind.is_array() || matches!(kind, TyKind::Tuple(_)) => &[Home::ArrayPrototype],
+            _ => match kind.scalar() {
+                Some(ValueKind::String) => &[Home::StringPrototype],
+                Some(ValueKind::Number) => &[Home::NumberPrototype],
+                Some(ValueKind::BigInt) => &[Home::BigIntPrototype],
+                _ => kind
+                    .nominal()
+                    .filter(|(name, _)| self.decls.unshadowed(*name))
+                    .map_or(&[], |(name, _)| Home::prototype(name.get(self.ctx))),
+            },
+        }
+    }
+
     pub(super) fn direct_homes(&self, kind: TyKind) -> Homes {
+        // A caught value may be an error or any other thrown value.
         match kind {
             TyKind::Caught(_) => Homes::of(&[Home::ErrorPrototype]),
-            TyKind::Promise(..)
-            | TyKind::Cell {
-                kind: CellKind::Promise,
-                ..
-            } => Homes::of(&[Home::PromisePrototype]),
-            TyKind::Named(name) | TyKind::Generic { base: name, .. }
-                if self.decls.unshadowed(name) =>
-            {
-                Homes::instance(name.get(self.ctx))
-            }
-            kind if kind.is_array() || matches!(kind, TyKind::Tuple(_)) => {
-                Homes::of(&[Home::ArrayPrototype])
-            }
-            TyKind::String | TyKind::Literal(_) => Homes::of(&[Home::StringPrototype]),
-            TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 => {
-                Homes::of(&[Home::NumberPrototype])
-            }
-            TyKind::BigInt => Homes::of(&[Home::BigIntPrototype]),
-            TyKind::Regex(_) => Homes::of(&[Home::RegExpPrototype]),
-            _ => Homes::default(),
+            _ => Homes::reachable(self.prototypes(kind)),
         }
     }
 
@@ -272,11 +271,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     _ => continue,
                 };
-                if let Some(template) = template
-                    && self.facts.dynamic.insert(template.index())
-                {
-                    self.facts.mark(Fact::Dynamic(template));
-                }
+                self.facts.mark_dynamic(template);
             }
         }
         // A dynamic date converts to a string only through its `builtins.ts` `toString`.
@@ -331,7 +326,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         key: hir_compat::MemberKey<'h>,
     ) -> Result<Ty> {
         if hir_compat::global_name(object) != Some("globalThis") {
-            return self.eval_expr(s, object);
+            let value = self.eval_expr(s, object)?;
+            if let Some(key) = key.name()
+                && !matches!(object, Expr::PrivateGuard { .. })
+                && self.types.alternatives(&value).iter().any(|&ty| matches!(self.types.kind(ty),TyKind::ClassInst(id) if self.class_declaration(id).fields.iter().any(|field|field.name==key && hir_compat::hidden_field(field))))
+            {
+                self.read_dynamic(s.inst, object, value);
+                return Ok(Ty::DYNAMIC);
+            }
+            return Ok(value);
         }
         self.facts.flags.uses_global_this = true;
         let key = match key {

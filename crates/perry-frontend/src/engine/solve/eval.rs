@@ -424,6 +424,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.require_layout(self.facts[root], val_ty);
             return;
         }
+        // A boxed element holds a reference without embedding its layout.
+        if stored == Ty::DYNAMIC {
+            return;
+        }
         let self_nested = self
             .types
             .contains_cell(val_ty, root, |loc| self.facts.resolve(loc));
@@ -931,6 +935,19 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 self.facts
                     .write_origin(self.instances[s.inst].return_loc, origin);
+                if let TemplateKind::ClassConstructor(class) =
+                    self.index.view(self.instances[s.inst].template).kind
+                {
+                    if let Some(expr) = value
+                        && !matches!(expr, Expr::This)
+                        && self.may_be_object(returned.ty)
+                    {
+                        self.facts
+                            .mark_dynamic(self.index.class(class).identity_template());
+                        self.read_dynamic(s.inst, expr, returned.ty);
+                    }
+                    return Ok(RETURN);
+                }
                 let mut ty = returned.ty;
                 if self.pending_runtime_value(s.inst, ty) {
                     s.deferred = true;
@@ -1228,7 +1245,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let live_instances = self.live_instances(installed, |id| {
             live_helpers.insert(id);
         });
-        let present_builtins = self.present_builtins(&live_instances);
+        let builtins = self.installed_builtins(&live_instances);
         let facts = self.facts.finish();
         Solved {
             last_func_id: self.last_func_id,
@@ -1251,9 +1268,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             dict_reads: self.dict_reads,
             self_nested_locs: facts.self_nested_locs,
             flags: facts.flags,
-            present_builtins,
+            builtins,
             generated_calls: self.generated_calls,
-            init_calls: self.init_calls,
+            shared_calls: self.shared_calls,
         }
     }
 

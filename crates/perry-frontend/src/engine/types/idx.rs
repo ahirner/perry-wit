@@ -495,6 +495,17 @@ impl TyKind {
         )
     }
 
+    pub(in crate::engine) fn is_promise(self) -> bool {
+        matches!(
+            self,
+            Self::Promise(..)
+                | Self::Cell {
+                    kind: CellKind::Promise,
+                    ..
+                }
+        )
+    }
+
     pub(crate) fn scalar(self) -> Option<perry_mir::ValueKind> {
         use perry_mir::ValueKind as K;
         Some(match self {

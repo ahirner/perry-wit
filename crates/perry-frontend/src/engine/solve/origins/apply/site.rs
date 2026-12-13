@@ -32,21 +32,26 @@ impl<'h> Solver<'h, '_> {
         (values, spread)
     }
 
-    fn apply_constructor(&mut self, class: ClassInstId, actuals: Actuals<'_>) {
+    fn apply_constructor(&mut self, class: ClassInstId, mut actuals: Actuals<'_>) -> Provenance {
         let instance = &self.class_insts[class];
         let (initializer, constructor, parent) =
             (instance.initializer, instance.ctor_inst, instance.parent);
         if constructor.is_none()
             && let Some(parent) = parent
         {
-            self.apply_constructor(parent, actuals);
+            actuals.receiver = self.apply_constructor(parent, actuals);
         }
-        // The prototype dispatcher is registered for later use. Only the
-        // initializer and constructor execute here.
-        for (role, target) in [initializer, constructor].into_iter().enumerate() {
-            if let Some(target) = target {
-                self.apply_instance(actuals, role, target);
-            }
+        // A derived constructor with a body initializes its fields at the super call.
+        if (parent.is_none() || constructor.is_none())
+            && let Some(init) = initializer
+        {
+            self.apply_instance(actuals, 0, init);
+        }
+        if let Some(target) = constructor {
+            let returned = self.apply_instance(actuals, 1, target);
+            self.facts.origins.join(actuals.receiver, returned)
+        } else {
+            actuals.receiver
         }
     }
 
@@ -69,14 +74,12 @@ impl<'h> Solver<'h, '_> {
             spread: None,
         };
         if let Some(args) = hir_compat::super_arguments(expr)
-            && let Some(parent) = self.instances[owner]
-                .receiver
-                .and_then(Receiver::class)
-                .and_then(|id| self.class_insts[id].parent)
+            && let Some(class) = self.instances[owner].receiver.and_then(Receiver::class)
+            && let Some(parent) = self.class_insts[class].parent
         {
             let (args, spread) = self.operands_for(site, args);
             actuals.receiver = self.facts.input(owner, Port::Receiver);
-            self.apply_constructor(
+            actuals.receiver = self.apply_constructor(
                 parent,
                 Actuals {
                     args: &args,
@@ -84,6 +87,11 @@ impl<'h> Solver<'h, '_> {
                     ..actuals
                 },
             );
+            self.facts
+                .write_origin(self.instances[owner].return_loc, actuals.receiver);
+            if let Some(init) = self.class_insts[class].initializer {
+                self.apply_instance(actuals, 0, init);
+            }
             return Some(actuals.receiver);
         }
         let resolution = resolution?;
@@ -95,15 +103,14 @@ impl<'h> Solver<'h, '_> {
                 };
                 let (args, spread) = self.operands_for(site, Arguments::Plain(args));
                 actuals.receiver = self.facts.allocation(site);
-                self.apply_constructor(
+                Some(self.apply_constructor(
                     class,
                     Actuals {
                         args: &args,
                         spread,
                         ..actuals
                     },
-                );
-                Some(actuals.receiver)
+                ))
             }
             Primitive { conversions, .. } => {
                 let operands = match expr {
@@ -362,6 +369,12 @@ impl<'h> Solver<'h, '_> {
                     } else {
                         call.args
                     }
+                } else if let Some(member) = hir_compat::super_member(expr) {
+                    actuals.receiver = match member.home {
+                        Some((_, receiver)) => self.operand(receiver).origin,
+                        None => self.receiver_origin(owner),
+                    };
+                    Arguments::Plain(member.access.arguments())
                 } else if let Expr::ReflectApply {
                     func,
                     this_arg,

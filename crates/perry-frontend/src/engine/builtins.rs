@@ -515,16 +515,6 @@ pub(crate) fn leaf_expr_type(ctx: &Context, types: &mut TypeTable, expr: &Expr) 
     }
 }
 
-fn dict_value_ty(
-    ctx: &Context,
-    decls: &Declarations<'_>,
-    types: &mut TypeTable,
-    ty: Ty,
-) -> Option<Ty> {
-    let (_, val_ty) = crate::shapes::generics::Resolver::new(ctx, decls, types).dictionary(ty)?;
-    Some(types.with_absences(val_ty, Absence::Undefined))
-}
-
 pub(crate) fn property_type(
     ctx: &Context,
     decls: &Declarations<'_>,
@@ -533,6 +523,18 @@ pub(crate) fn property_type(
     property: &str,
 ) -> Option<Ty> {
     let (stripped, _) = types.strip_nullish(source);
+    let field = |types: &mut TypeTable| {
+        let (ty, optional) =
+            shapes::generics::Resolver::new(ctx, decls, types).property(stripped, property)?;
+        let ty = types
+            .integer_domain(ctx, decls, ty)
+            .map_or(ty, Ty::integer_value);
+        Some(if optional {
+            types.with_absences(ty, Absence::Undefined)
+        } else {
+            ty
+        })
+    };
     match types.kind(stripped) {
         TyKind::Dynamic | TyKind::Func(_) => Some(Ty::DYNAMIC),
         TyKind::Symbol if property == "description" => {
@@ -547,22 +549,7 @@ pub(crate) fn property_type(
         {
             Some(Ty::NUMBER)
         }
-        TyKind::Object { props, index } => {
-            let target = types.intern_name(property);
-            if let Some(p) = types
-                .object_slice(props)
-                .iter()
-                .find(|p| p.name == target)
-                .copied()
-            {
-                return Some(if p.optional {
-                    types.with_absences(p.ty, Absence::Undefined)
-                } else {
-                    p.ty
-                });
-            }
-            index.map(|idx| types.with_absences(idx, Absence::Undefined))
-        }
+        TyKind::Object { .. } => field(types),
         kind if let Some((id, gargs)) = kind.nominal() => {
             let base_name = id.get(ctx);
             if let Some(args) = gargs
@@ -593,17 +580,7 @@ pub(crate) fn property_type(
                     };
                 }
             }
-            if let Some((ty, optional)) = crate::shapes::generics::Resolver::new(ctx, decls, types)
-                .property(stripped, property)
-            {
-                let ty = if optional {
-                    types.with_absences(ty, Absence::Undefined)
-                } else {
-                    ty
-                };
-                if let Some(domain) = types.integer_domain(ctx, decls, ty) {
-                    return Some(Ty::integer_value(domain));
-                }
+            if let Some(ty) = field(types) {
                 return Some(ty);
             }
             if gargs.is_none()
@@ -616,7 +593,7 @@ pub(crate) fn property_type(
                     return Some(found);
                 }
             }
-            dict_value_ty(ctx, decls, types, stripped)
+            None
         }
         TyKind::Union(span) => {
             let res: Vec<Ty> = types
@@ -656,24 +633,14 @@ pub(crate) fn index_type(
     match types.kind(stripped) {
         TyKind::Dynamic | TyKind::Func(_) => Some(Ty::DYNAMIC),
         TyKind::String => Some(Ty::STRING),
-        kind if typed_array(ctx, decls, kind).is_some() => {
-            Some(types.with_absences(Ty::NUMBER, Absence::Undefined))
-        }
-        TyKind::Named(_) => dict_value_ty(ctx, decls, types, stripped),
-        TyKind::Object { props, index: idx } => {
-            if let Some(idx_ty) = idx {
-                return Some(types.with_absences(idx_ty, Absence::Undefined));
-            }
-            let items: Vec<Ty> = types.object_slice(props).iter().map(|p| p.ty).collect();
-            Some(if items.is_empty() {
-                Ty::DYNAMIC
-            } else {
-                types.union(&items)
+        kind if typed_array(ctx, decls, kind).is_some() => Some(Ty::NUMBER),
+        TyKind::Generic { .. } if generator(ctx, decls, types, stripped).is_none() => {
+            iterated_element(ctx, decls, types, stripped).or_else(|| {
+                shapes::generics::Resolver::new(ctx, decls, types).index_signature(stripped)
             })
         }
-        TyKind::Generic { .. } if generator(ctx, decls, types, stripped).is_none() => {
-            iterated_element(ctx, decls, types, stripped)
-                .or_else(|| dict_value_ty(ctx, decls, types, stripped))
+        TyKind::Named(_) | TyKind::Object { .. } => {
+            shapes::generics::Resolver::new(ctx, decls, types).index_signature(stripped)
         }
         _ => None,
     }

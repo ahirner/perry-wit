@@ -11,10 +11,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         value: &'h Expr,
     ) -> Result<Ty> {
         let receiver = self.types.strip_nullish(receiver).0;
-        let key_type = match key {
-            hir_compat::MemberKey::Named(name, _) => self.types.literal(self.ctx, name),
-            hir_compat::MemberKey::Computed(index, _) => self.eval_key(s, index)?,
-        };
+        let key_type = self.eval_key(s, key)?;
         let ty = if self.is_index(key_type)
             && let TyKind::Array(element) = self.types.kind(receiver)
             && matches!(value, Expr::Array(..) | Expr::Object(..))
@@ -29,7 +26,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             // Compiled built-in method calls require the original prototype member.
             hir_compat::MemberKey::Named(name, _) => {
-                self.indexed_object(receiver)
+                self.native_properties(receiver)
                     && name != "length"
                     && self.builtin_member(receiver, name).is_none()
             }
@@ -58,15 +55,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         // makes it throw: the chain of a dynamic value, or of a class that extends a built-in.
         let reaches_builtins = receiver == Ty::DYNAMIC || inherits_builtin;
         if reaches_builtins {
-            match key {
-                hir_compat::MemberKey::Named(name, _) => {
-                    let homes = self.member_homes(receiver);
-                    self.observe_builtins(s.inst, homes, name);
-                }
-                hir_compat::MemberKey::Computed(index, _) => {
-                    self.observe_key(s.inst, index, key_type);
-                }
-            }
+            self.record_key(s.inst, receiver, (key, key_type), MemberRead::Integrity);
         }
         if receiver == Ty::DYNAMIC || self.types.has_func(receiver) || constructor {
             self.note_function_write(receiver, key_type);
@@ -97,9 +86,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if let Some(name) = key.name() {
             self.assign_property(s, expr, receiver, name, value, ty)?;
-        } else if let Some((_, entry)) =
+        } else if let Some(entry) =
             crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-                .dictionary(receiver)
+                .index_signature(receiver)
         {
             self.record_coercion(s.inst, value, ty, entry);
         } else if self.is_index(key_type) || key_type == Ty::DYNAMIC {

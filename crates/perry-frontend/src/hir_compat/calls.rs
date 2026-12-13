@@ -318,6 +318,7 @@ pub(crate) enum RuntimeCall<'a> {
     Literal(LiteralOp, &'a [Expr]),
     Unresolved(&'a str),
     Uninitialized(&'a str),
+    ThisBeforeSuper,
     Iterator(&'a Expr, crate::collections::IteratorMethod, bool),
     CollectionEpoch,
     CollectionCursor {
@@ -419,6 +420,7 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
             | "js_global_update",
             [Expr::String(name), ..],
         ) => RuntimeCall::Unresolved(name),
+        ("js_throw_reference_error_this_before_super", []) => RuntimeCall::ThisBeforeSuper,
         (TDZ_THROW, [Expr::String(name)]) => RuntimeCall::Uninitialized(name),
         ("js_map_compaction_epoch" | "js_set_compaction_epoch", _) => RuntimeCall::CollectionEpoch,
         ("js_map_cursor_next" | "js_set_cursor_next", [collection, index, _]) => {

@@ -75,6 +75,15 @@ const alias: (number | undefined)[] = box.list
 alias[0] = undefined
 console.log(original === alias, original[0], alias[0])
 
+class Reuse { constructor(target: any) { return target } }
+class Edit extends Reuse {
+    constructor(target: any, i: number) { super(target); this[i] = undefined }
+}
+const values = [5, 6]
+const returned: any = new Edit(values, 0)
+returned[1] = "changed"
+console.log(values === returned, values[0], values[1])
+
 function makeState() { return { output: [], issues: undefined } }
 function finish(state) { state.issues = [1] }
 const state = makeState(), other = makeState()
@@ -125,7 +134,7 @@ console.log(numbers[0], current.first === object)
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "undefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n"
+        "undefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n"
     );
     Ok(())
 }
@@ -414,12 +423,15 @@ console.log(read(false), read(true))
 class Counter {
   static before = #n in Counter;
   static #n = 7;
+  static '#n' = 19;
   static get count() { return this.#n; }
   static set count(n) { this.#n = n; }
 }
-console.log(Counter.before, Counter.count++, Counter.count, Object.keys(Counter).join());
+console.log(Counter.before, Counter.count++, Counter.count, Counter['#n'], Object.keys(Counter).join());
+class Early { #x = (this.#y = (console.log("rhs"), 1)); #y = 3; }
+try { new Early(); } catch (e) { console.log(e instanceof TypeError); }
 "#,
-            "false 7 8 before\n",
+            "false 7 8 19 before,#n\nrhs\ntrue\n",
         ),
         (
             "static_generic_and_implicit_classes",
@@ -675,6 +687,26 @@ console.log(show({ a: 1 }), show([1, 2]), show("s"), show(3), show({ f: () => 1 
 console.log(count([]), count(empty), count(empty), empty.length);
 "#,
             "object:{\"a\":1} object:[1,2] string:\"s\" number:3 object:{}\n1 1 2 2\n",
+        ),
+        (
+            "closed_record_reads_follow_the_actual_receiver",
+            r#"
+let defaults = 0;
+function read(box) {
+    const {value = ++defaults} = box.item;
+    return value;
+}
+const item = {n: 7};
+const other = {n: 9};
+console.log(read({item}));
+Object.setPrototypeOf(item, {get value() { return this.n; }});
+console.log(read({item}), read({item: other}), defaults);
+const record = {a: 1, b: 2};
+for (const name in record) if (record.hasOwnProperty(name)) console.log(name);
+function method(name: string) { return record[name]; }
+console.log(method("propertyIsEnumerable").call(record, "a"), typeof record.constructor);
+"#,
+            "1\n7 2 2\na\nb\ntrue function\n",
         ),
         (
             "builtin_function_values_without_closures",

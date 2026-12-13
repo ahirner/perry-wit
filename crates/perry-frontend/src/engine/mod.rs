@@ -74,7 +74,6 @@ pub(crate) struct TimerSchedule {
 }
 
 pub(crate) enum NativeBody {
-    Property(perry_mir::Intrinsic),
     /// An export adapter: converts resource handles and the WIT result around a call.
     Export(crate::hir_compat::Target<types::InstanceId>),
     Settle {
@@ -186,7 +185,7 @@ impl<T: Copy> CallTargets<T> {
 #[derive(Default)]
 pub(crate) struct InstancePlans<'s> {
     pub(crate) generated_calls: types::IdxVec<types::InstanceId, solve::GeneratedCalls>,
-    pub(crate) init_calls: std::collections::BTreeMap<solve::Runtime, types::InstanceId>,
+    pub(crate) shared_calls: std::collections::BTreeMap<solve::Runtime, types::InstanceId>,
     pub(crate) boxed: Vec<(types::BoxedId, solve::DispatchArm)>,
     pub(crate) builtin_value_reads: BitSet,
     pub(crate) dispatch_arms: solve::DispatchArms,
@@ -201,6 +200,11 @@ pub(crate) struct InstancePlans<'s> {
     pub(crate) environments: indexmap::IndexMap<types::FuncIdentity, Environment>,
 }
 
+pub(crate) struct InstalledBuiltin {
+    pub(crate) builtin: &'static boundary::Builtin,
+    pub(crate) arm: Option<types::BoxedId>,
+}
+
 pub(crate) struct Specialization<'s> {
     pub(crate) exception_displays: solve::ExceptionDisplays,
     pub(crate) templates: types::IdxVec<types::TemplateId, boundary::TemplateView<'s>>,
@@ -208,9 +212,7 @@ pub(crate) struct Specialization<'s> {
     pub(crate) bodies: crate::source::InstanceBodies<'s>,
     pub(crate) freezes_objects: bool,
     pub(crate) flags: solve::ProgramFlags,
-    /// The built-in members that code observes only as installed, which the initializer
-    /// installs without their values.
-    pub(crate) present_builtins: Vec<&'static boundary::Builtin>,
+    pub(crate) builtins: Vec<InstalledBuiltin>,
     pub(crate) locations: types::IdxVec<types::LocId, types::Ty>,
     pub(crate) dict_reads: BitSet,
     pub(crate) capture_free: BitSet,
@@ -246,40 +248,29 @@ impl<'s> Specialization<'s> {
     /// built-in object once it reads a prototype, `globalThis` or a built-in member's value.
     pub(crate) fn freezes_intrinsics(&self) -> bool {
         let mut members = self
-            .builtin_arms()
-            .map(|(_, _, builtin)| builtin)
+            .builtins
+            .iter()
+            .filter(|member| member.arm.is_some())
             .peekable();
         let flags = &self.flags;
         let holds = flags.reads_prototype || flags.uses_global_this || members.peek().is_some();
-        holds && (flags.observes_integrity() || members.any(|builtin| builtin.writes_receiver()))
+        holds
+            && (flags.observes_integrity()
+                || members.any(|member| member.builtin.writes_receiver()))
     }
 
     /// Whether the initializer installs built-in objects: built-in members, the prototypes,
     /// `Symbol.toStringTag` values, or the getter and setter of an error's `stack`.
     pub(crate) fn initializes_builtins(&self) -> bool {
-        self.builtin_arms().next().is_some()
-            || !self.present_builtins.is_empty()
+        !self.builtins.is_empty()
             || self.flags.uses_global_this
             || self.flags.error_views()
             || self.flags.reads_prototype
             || self.flags.reads_to_string_tag
             || self
                 .instances
-                .init_calls
+                .shared_calls
                 .contains_key(&solve::Runtime::StackAccessors)
-    }
-
-    /// The live boxed arms that call builtins.
-    pub(crate) fn builtin_arms(
-        &self,
-    ) -> impl Iterator<Item = (types::BoxedId, solve::DispatchArm, &'s boundary::Builtin)> + '_
-    {
-        self.instances.boxed.iter().filter_map(|&(id, arm)| {
-            match self.templates[arm.identity.template].kind {
-                boundary::TemplateKind::Builtin(builtin) => Some((id, arm, builtin)),
-                _ => None,
-            }
-        })
     }
 
     pub(crate) fn closure_value(&self, owner: BodyOwner, id: FuncId) -> Option<ClosureValue> {
@@ -344,7 +335,7 @@ pub(crate) fn lower_module<'r>(
     )?;
     drop(solved.inst_sites);
     instances.generated_calls = solved.generated_calls;
-    instances.init_calls = solved.init_calls;
+    instances.shared_calls = solved.shared_calls;
     instances.boxed = solved
         .boxed
         .iter_enumerated()
@@ -363,7 +354,7 @@ pub(crate) fn lower_module<'r>(
         function_templates: index.functions,
         bodies,
         flags: solved.flags,
-        present_builtins: solved.present_builtins,
+        builtins: solved.builtins,
         locations: solved.locations,
         dict_reads: solved.dict_reads,
         capture_free,

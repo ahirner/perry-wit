@@ -341,6 +341,19 @@ pub(super) fn define_key(value: Json, key: Json, data: Json, setter: Json, flags
     };
     let entry = prior.map(|member| Entry::member(object, member));
     let merge = entry.is_some_and(|entry| flags & entry.attributes & ACCESSOR != 0);
+    if private
+        && tag(key) == SYMBOL
+        && let Some(entry) = entry
+        && (!merge
+            || !data.is_null() && !entry.data().is_null()
+            || !setter.is_null() && !entry.setter().is_null())
+    {
+        perry_rt_sys::raise_static!(
+            TYPE_ERROR,
+            "Cannot initialize a private member twice on the same object"
+        );
+        return;
+    }
     let preserve = |value: Json, stored: fn(Entry) -> Json| match entry {
         Some(entry) if merge && value.is_null() => stored(entry),
         _ => value,
@@ -757,6 +770,31 @@ pub(crate) extern "C" fn accessor(pair: Json, write: bool) -> Json {
         return null_mut();
     }
     member_value(if write { setter(pair) } else { data(pair) })
+}
+
+/// A private name is an own symbol. Diagnostics show its lexical spelling.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn std_json_has_private(
+    value: Json,
+    key: Json,
+    text: Json,
+    access: perry_rt_sys::json::PrivateAccess,
+) -> bool {
+    use perry_rt_sys::json::PrivateAccess::*;
+    if is_object(value) {
+        return own_entry(value, unsafe { Name::of(key) }).is_some();
+    }
+    let name = unsafe { Name::of(text) };
+    match access {
+        BrandCheck => raise_in(name, value),
+        Read => {
+            checked(value, Access::Read(name));
+        }
+        Write => {
+            settable(value, name);
+        }
+    }
+    false
 }
 
 #[unsafe(no_mangle)]

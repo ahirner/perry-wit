@@ -28,7 +28,7 @@ impl Value {
         }
     }
 
-    fn dynamic(origin: Provenance) -> Self {
+    pub(super) fn dynamic(origin: Provenance) -> Self {
         Self {
             ty: Ty::DYNAMIC,
             origin,
@@ -104,6 +104,8 @@ impl Provenance {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Selector {
     Field(NameId),
+    /// Caller evidence for a read outside the declared fields. Never a write.
+    Lookup(NameId),
     Item(usize),
     Element,
     Index,

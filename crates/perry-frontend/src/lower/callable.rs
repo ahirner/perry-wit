@@ -272,16 +272,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mut install_to_string_tags = spec.flags.reads_to_string_tag;
         let mut typed_array_tag_getter = None;
         let mut constructors = Vec::<(&Builtin, Value)>::new();
-        // Install in descriptor order: constructors precede their statics and property keys
-        // retain Node's enumeration order.
-        let mut members: Vec<_> = spec
-            .builtin_arms()
-            .map(|(id, _, b)| (b, Some(id)))
-            .chain(spec.present_builtins.iter().map(|&b| (b, None)))
-            .collect();
-        members.sort_by_key(|&(builtin, _)| std::ptr::from_ref(builtin).addr());
         let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
-        for (builtin, arm) in members {
+        for &crate::engine::InstalledBuiltin { builtin, arm } in &spec.builtins {
             let value = if let Some(id) = arm {
                 let value = self.builtin_function(ctx, id, builtin)?;
                 if builtin.home == Home::Global {
@@ -452,9 +444,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
         }
         // A global slot keeps the pair alive; the runtime holds the same pointer.
-        if let Some(&target) = spec.instances.init_calls.get(&Runtime::StackAccessors)
-            && let Some(pair) = self.call_instance(ctx, target, &[])?
-        {
+        if let Some(pair) = self.runtime_call(ctx, Runtime::StackAccessors, &[])? {
             let slot =
                 self.named_global_slot(ctx, "error_stack_accessors".into(), pair.get_type(ctx))?;
             self.store(ctx, slot, pair);
@@ -467,10 +457,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         if !spec.freezes_intrinsics() {
             return Ok(());
         }
-        let overrides = match spec.instances.init_calls.get(&Runtime::Overrides) {
-            Some(&target) => {
+        let overrides = match self.runtime_target(Runtime::Overrides) {
+            Some(target) => {
                 let members = self.intrinsic(ctx, Intrinsic::JsonOverrideMembers, vec![]);
-                self.call_instance(ctx, target, &[members])?
+                self.invoke_runtime(ctx, target, (&[members]).into())?
             }
             None => None,
         };

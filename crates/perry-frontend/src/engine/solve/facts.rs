@@ -183,16 +183,20 @@ impl Facts {
 
     /// Marks `id` and every superclass in its heritage chain as an escaped constructor whose
     /// statics and prototype methods may be observed or mutated dynamically.
+    pub(super) fn mark_dynamic(&mut self, template: Option<TemplateId>) {
+        if let Some(template) = template
+            && self.dynamic.insert(template.index())
+        {
+            self.mark(Fact::Dynamic(template));
+        }
+    }
+
     pub(super) fn escape_constructor(&mut self, index: &ModuleIndex<'_>, id: ClassId) {
         for ancestor in index.ancestry(id) {
             if self.escaped_constructors.insert(ancestor.0 as usize) {
                 self.mark(Fact::EscapedConstructor(ancestor));
             }
-            if let Some(template) = index.class(ancestor).identity_template()
-                && self.dynamic.insert(template.index())
-            {
-                self.mark(Fact::Dynamic(template));
-            }
+            self.mark_dynamic(index.class(ancestor).identity_template());
         }
     }
     pub(super) fn len(&self) -> usize {

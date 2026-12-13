@@ -432,56 +432,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.initialize_binding(s, local, Some(value))?;
                     Ok(self.operand(value).ty)
                 }
-                field => self.assign_binding(s, field.map(|(local, _)| local), value),
-            },
-            Expr::PrivateBrandCheck {
-                class_id,
-                object,
-                field_name,
-                ..
-            } => self.eval_brand_check(s, expr, object, (*class_id, field_name)),
-            Expr::PrivateGuard {
-                class_id,
-                object,
-                field_name,
-                kind: 0,
-                ..
-            } => {
-                let ty = self.eval_expr(s, object)?;
-                // An instance of a subclass holds the private fields of its ancestors, which
-                // their declaring class names apart; lowering checks that a dynamic value
-                // holds the field. A class that a function defines has new private names on
-                // each call, which no type tells apart.
-                let declares = |id: ClassInstId| {
-                    (self.index.ancestry(self.class_insts[id].class))
-                        .any(|class| self.index.class(class).declaration.id == *class_id)
-                };
-                let per_evaluation = (self.index.classes.get(&ClassId(*class_id)))
-                    .is_some_and(|class| class.per_evaluation);
-                if (self.types.alternatives(&ty).iter()).all(|&alternative| {
-                    match self.types.kind(alternative) {
-                        TyKind::ClassInst(id) => declares(id),
-                        TyKind::ClassConstructor(_) | TyKind::Dynamic => !per_evaluation,
-                        _ => false,
-                    }
-                }) {
-                    if self
-                        .types
-                        .alternatives(&ty)
-                        .iter()
-                        .any(|&value| matches!(self.types.kind(value), TyKind::ClassConstructor(_)))
-                    {
-                        self.make_dynamic(ty);
-                    }
-                    return Ok(ty);
+                Some((local, None)) => self.assign_binding(s, Some(local), value),
+                None => {
+                    let key = self.eval_coerced(s, value, Ty::DYNAMIC)?;
+                    self.convert_to_primitive(s.inst, key)?;
+                    Ok(key)
                 }
-                let reason = match per_evaluation {
-                    true => ", since a function defines the class",
-                    false => "",
-                };
-                Err(Diagnostic::unsupported(format!(
-                    "receiver of private field '{field_name}' must be an instance of its declaring class known at compile time{reason}"
-                )))
+            },
+            expr if let Some((name, object)) = hir_compat::PrivateName::of(expr) => {
+                self.eval_private(s, expr, name, object)
             }
             expr if let Some((_, op)) = hir_compat::class_op(expr)
                 && let Some(id) = self
@@ -840,21 +799,46 @@ impl<'h, 'a> Solver<'h, 'a> {
                 byte_offset,
                 ..
             } => self.eval_new(s, expr, class_name, type_args, *byte_offset),
-            _ if let Some(args) = hir_compat::super_arguments(expr).or_else(|| {
-                hir_compat::super_method(expr).map(|(_, args)| Arguments::Plain(args))
-            }) =>
-            {
-                if let Some((method, _)) = hir_compat::super_method(expr) {
-                    self.member_type(s.inst, expr, Ty::DYNAMIC, method, None)?;
-                }
-                if let Expr::ObjectSuperMethodCall { home, .. } = expr {
+            _ if let Some(member) = hir_compat::super_member(expr) => {
+                use hir_compat::{MemberKey, SuperAccess};
+                if let Some((home, receiver)) = member.home {
+                    self.eval_coerced(s, receiver, Ty::DYNAMIC)?;
                     self.eval_coerced(s, home, Ty::DYNAMIC)?;
+                } else if let Some(class) = self
+                    .index
+                    .expressions
+                    .symbol(self.decls, expr)
+                    .and_then(|s| s.class_id())
+                {
+                    self.facts.escape_constructor(self.index, class);
+                    self.materialize_class(s.inst, class)?;
                 }
-                if hir_compat::super_arguments(expr).is_some()
-                    && let Some(parent) = self.instances[s.inst]
-                        .receiver
-                        .and_then(Receiver::class)
-                        .and_then(|class| self.class_insts[class].parent)
+                match member.key {
+                    MemberKey::Named(name, _) => {
+                        self.member_type(s.inst, expr, Ty::DYNAMIC, name, None)?;
+                    }
+                    MemberKey::Computed(key, _) => {
+                        let ty = self.eval_coerced(s, key, Ty::DYNAMIC)?;
+                        self.record_key(s.inst, Ty::DYNAMIC, (member.key, ty), MemberRead::Exact);
+                        self.convert_to_primitive(s.inst, ty)?;
+                    }
+                }
+                self.facts.flags.reads_prototype = true;
+                if let SuperAccess::Set(_) = member.access {
+                    self.demand_runtime(s.inst, Runtime::SetSuper)?;
+                }
+                for arg in member.access.arguments() {
+                    self.eval_coerced(s, arg, Ty::DYNAMIC)?;
+                }
+                let target = self.boxed_dispatcher();
+                self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
+                Ok(Ty::DYNAMIC)
+            }
+            _ if let Some(args) = hir_compat::super_arguments(expr) => {
+                if let Some(parent) = self.instances[s.inst]
+                    .receiver
+                    .and_then(Receiver::class)
+                    .and_then(|class| self.class_insts[class].parent)
                 {
                     let mut inputs = (Vec::new(), None);
                     for (argument, spread) in args {
@@ -1049,7 +1033,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 property: key,
                 object,
             }
-            | Expr::ObjectHasOwn(object, key) => self.eval_presence(s, object, key),
+            | Expr::ObjectHasOwn(object, key) => self.eval_presence(s, expr, object, key),
             Expr::Update { id, .. } => {
                 let prev = self.eval_local_get(s, *id, None)?;
                 self.convert_to_primitive(s.inst, prev)?;

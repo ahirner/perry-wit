@@ -206,6 +206,8 @@ impl Home {
             "ReadableStreamReadResult" => &[Self::ReadableStreamReadResultPrototype],
             "Array" => &[Self::ArrayPrototype],
             "Number" => &[Self::NumberPrototype],
+            "Object" => &[Self::ObjectPrototype],
+            "String" => &[Self::StringPrototype],
             "BigInt" => &[Self::BigIntPrototype],
             "RegExp" => &[Self::RegExpPrototype],
             "Generator" => &[Self::GeneratorPrototype, Self::IteratorPrototype],
@@ -367,13 +369,19 @@ impl Homes {
 
     /// The prototype homes reachable through a built-in value and its own fields.
     pub(crate) fn instance(name: &str) -> Self {
-        let mut homes = Self::of(Home::prototype(name));
-        match name {
-            "ReadableStreamReadResult" => homes.insert(Self::instance("Uint8Array")),
-            "Uint8Array" | "Int32Array" | "DataView" => {
-                homes.insert(Self::of(&[Home::ArrayBufferPrototype]));
-            }
-            _ => {}
+        Self::reachable(Home::prototype(name))
+    }
+
+    pub(crate) fn reachable(prototypes: &[Home]) -> Self {
+        let mut homes = Self::of(prototypes);
+        if homes.intersects(Self::of(&[Home::ReadableStreamReadResultPrototype])) {
+            homes.insert(Self::of(Home::prototype("Uint8Array")));
+        }
+        if homes.intersects(Self::of(&[
+            Home::TypedArrayPrototype,
+            Home::DataViewPrototype,
+        ])) {
+            homes.insert(Self::of(&[Home::ArrayBufferPrototype]));
         }
         homes
     }
@@ -450,7 +458,7 @@ impl Builtin {
     }
 
     fn is_global_constructor(&self) -> bool {
-        self.home == Home::Global && self.constructible
+        self.home == Home::Global && !Home::prototype(self.key.name()).is_empty()
     }
 
     /// The global constructor whose statics this one inherits as its prototype: `Error` for the

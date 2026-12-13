@@ -93,8 +93,50 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.closure_value(ctx, value, expected).map(Some);
         }
         use SiteResolution::*;
+        if let Expr::ObjectHasOwn(left, right)
+        | Expr::In {
+            property: left,
+            object: right,
+        } = expr
+        {
+            let native = matches!(site, Some(NativeSlot));
+            let read = if native {
+                Self::expression
+            } else {
+                Self::dynamic_operand
+            };
+            let left = read(self, ctx, left)?;
+            let right = read(self, ctx, right)?;
+            let inherited = matches!(expr, Expr::In { .. });
+            let (object, key) = if inherited {
+                (right, left)
+            } else {
+                (left, right)
+            };
+            if native {
+                return Ok(Some(self.emit_value(
+                    perry_mir::ArrayPresentOp::new(ctx, object, key),
+                    ctx,
+                )));
+            }
+            let inherited = self.boolean(ctx, inherited);
+            return self
+                .guest_intrinsic(
+                    ctx,
+                    Intrinsic::JsonHasProperty,
+                    vec![object, key, inherited],
+                )
+                .map(Some);
+        }
         match site {
-            None | Some(Accessor(_) | Cell(_) | DynamicMember(_) | DisplayException { .. }) => {}
+            None
+            | Some(
+                Accessor(_)
+                | Cell(_)
+                | MissingProperty
+                | DynamicMember(_)
+                | DisplayException { .. },
+            ) => {}
             Some(site) => {
                 return self
                     .solved_value(ctx, expr, expected, site, required)
@@ -258,6 +300,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 use hir_compat::ClassOp::*;
                 let source = &self.shapes.specialization.bodies.classes[id];
                 let own = crate::source::ClassId(source.declaration.id);
+                if let StaticField(key, value) = op {
+                    let class = self.class_object(ctx, source)?;
+                    let value = self.dynamic_operand(ctx, value)?;
+                    self.define_field(ctx, source, class, key, value)?;
+                    return Ok(None);
+                }
                 if let (Some(arm), Member(key, _, is_static, kind)) = (member, op) {
                     let key = self.dynamic_operand(ctx, key)?;
                     let key = self.property_key(ctx, key)?;
@@ -563,7 +611,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.boolean(ctx, value)
             }
             (
-                PrivateSlot,
+                NativeSlot,
                 Expr::PrivateBrandCheck {
                     object,
                     class_id,
@@ -576,12 +624,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let present = FieldPresentOp::new(ctx, record, key).to_diag(ctx)?;
                 self.emit_value(present, ctx)
             }
-            (IsClass(id), Expr::PrivateBrandCheck { object, .. }) => {
-                let value = self.dynamic_operand(ctx, object)?;
-                let source = (self.shapes.specialization.bodies.classes.get(id))
-                    .ok_or_else(|| internal!("missing class of a static private name"))?;
-                let class = self.class_object(ctx, source)?;
-                self.intrinsic(ctx, Intrinsic::JsonStrictEqual, vec![value, class])
+            (NativeSlot, Expr::PrivateGuard { object, .. }) => {
+                self.expression_with(ctx, object, expected)?
             }
             (FoldBool(value), Expr::NativeMethodCall { args, .. } | Expr::Call { args, .. }) => {
                 for arg in args {

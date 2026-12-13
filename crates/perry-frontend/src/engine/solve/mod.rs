@@ -27,8 +27,7 @@ mod unify;
 mod writes;
 use super::BitSet;
 use super::boundary::{
-    Builtin, BuiltinKey, GenericOwner, Home, Homes, LocalFlags, ModuleIndex, TemplateKind,
-    global_parent,
+    BuiltinKey, GenericOwner, Home, Homes, LocalFlags, ModuleIndex, TemplateKind, global_parent,
 };
 use super::builtins;
 use super::types::{
@@ -83,9 +82,9 @@ struct ResultContract<'h> {
 /// What a reader observes of a property, from least to most.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum MemberRead {
-    /// Whether a member is installed, and its attributes: a write looks a key up along the
-    /// prototype chain, where a frozen member makes it throw, and a key test or a deletion shows
-    /// whether one is installed. Such a member is installed without its value.
+    /// Assignment and deletion can encounter a frozen built-in member.
+    Integrity,
+    /// A key test observes presence without reading the value.
     Presence,
     /// The value of a member under a key the reader does not name.
     Wildcard,
@@ -108,7 +107,10 @@ impl TemplateUse {
     }
 
     pub(in crate::engine) fn installed(self) -> bool {
-        self.arm.is_some() || matches!(self.reader, Some((_, MemberRead::Presence)))
+        self.arm.is_some()
+            || self
+                .reader
+                .is_some_and(|(_, read)| read <= MemberRead::Presence)
     }
 }
 
@@ -322,7 +324,7 @@ struct Solver<'h, 'a> {
     callback_results: HashMap<InstanceId, Ty>,
     last_func_id: perry_hir::types::FuncId,
     generated_calls: IdxVec<InstanceId, GeneratedCalls>,
-    init_calls: std::collections::BTreeMap<Runtime, InstanceId>,
+    shared_calls: std::collections::BTreeMap<Runtime, InstanceId>,
     active_site: Option<(InstanceId, super::types::ExprIdx)>,
     operands: rustc_hash::FxHashMap<super::types::ExprIdx, Value>,
     /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
@@ -387,7 +389,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         if hir.sparse_arrays {
             facts.observe_dynamic_source(DynamicSource::SparseArrays);
         }
-        for class in index.classes.values().filter(|c| c.hierarchy) {
+        for class in index.classes.values().filter(|c| {
+            c.hierarchy
+                || c.declaration
+                    .fields
+                    .iter()
+                    .any(|field| field.key_expr.is_some())
+        }) {
             if let Some(template) = class.identity_template() {
                 facts.dynamic.insert(template.index());
             }
@@ -434,7 +442,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             callback_results: HashMap::new(),
             last_func_id: index.max_func_id,
             generated_calls: IdxVec::default(),
-            init_calls: Default::default(),
+            shared_calls: Default::default(),
             active_site: None,
             operands: Default::default(),
             places_dynamic: false,

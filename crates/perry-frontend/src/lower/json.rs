@@ -34,10 +34,17 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn runtime_target(&self, function: Runtime) -> Option<GeneratedCall> {
+        let plans = &self.shapes.specialization.instances;
+        if let Some(&target) = plans.shared_calls.get(&function) {
+            return Some(GeneratedCall {
+                target,
+                hooks: None,
+            });
+        }
         if self.runtime {
             return None;
         }
-        self.shapes.specialization.instances.runtime_target(
+        plans.runtime_target(
             self.frame.owner,
             self.runtime_arm,
             self.runtime_site,
@@ -85,6 +92,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             (Intrinsic::JsonToNumber | Intrinsic::JsonNumberCall, &[value]) => {
                 let primitive = self.primitive_operand(ctx, value, "number")?;
                 return Ok(self.intrinsic(ctx, op, vec![primitive]));
+            }
+            (Intrinsic::JsonHasProperty, _)
+                if let Some(target) = self.runtime_target(Runtime::HasProperty) =>
+            {
+                return self
+                    .invoke_runtime(ctx, target, values.into())?
+                    .ok_or_else(|| internal!("missing HasProperty value"));
             }
             // ToPropertyKey of an object key calls its methods.
             (Intrinsic::JsonDescriptor, &[target, key]) => {

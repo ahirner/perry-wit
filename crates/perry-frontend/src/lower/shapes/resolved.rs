@@ -125,9 +125,9 @@ impl Shapes<'_, Preparing<'_>> {
                 OptionalType::get_with(ctx, FP64Type::get(ctx).into(), perry_mir::Absence::Null)
                     .into()
             }
-            TyKind::Number | TyKind::Int32 => FP64Type::get(ctx).into(),
+            TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 => FP64Type::get(ctx).into(),
             TyKind::BigInt => perry_mir::BigIntType::get(ctx).into(),
-            TyKind::String => StringType::get(ctx).into(),
+            TyKind::String | TyKind::Literal(_) => StringType::get(ctx).into(),
             TyKind::Boolean | TyKind::BooleanLiteral(_) => {
                 IntegerType::get(ctx, 1, Signedness::Signless).into()
             }
@@ -136,7 +136,10 @@ impl Shapes<'_, Preparing<'_>> {
                     "an exception reason summary reached a value layout",
                 ));
             }
-            TyKind::ClassConstructor(_) | TyKind::Dynamic => perry_mir::JsonType::get(ctx).into(),
+            TyKind::Symbol
+            | TyKind::ClassConstructor(_)
+            | TyKind::Signature { .. }
+            | TyKind::Dynamic => perry_mir::JsonType::get(ctx).into(),
             TyKind::Timer => {
                 if let Some(timer) = self.types.timer {
                     timer
@@ -163,16 +166,12 @@ impl Shapes<'_, Preparing<'_>> {
                 let cases = self.types.source.variant_cases(span).to_vec();
                 self.variant_layout(ctx, cases, visiting)?
             }
-            TyKind::Symbol => perry_mir::JsonType::get(ctx).into(),
             TyKind::Named(id) | TyKind::Generic { base: id, .. }
                 if matches!(id.get(ctx).as_str(), "WeakMap" | "WeakSet")
                     && self.decls.symbol(id).is_none() =>
             {
                 perry_mir::WeakCollectionType::get(ctx).into()
             }
-            TyKind::NumberLiteral(_) => FP64Type::get(ctx).into(),
-            TyKind::Literal(_) => StringType::get(ctx).into(),
-            TyKind::Signature { .. } => perry_mir::JsonType::get(ctx).into(),
             TyKind::TypeVar(id) => bail_diag!(
                 codes::UNSUPPORTED_TYPE,
                 "type TypeVar({:?}) is not supported yet",

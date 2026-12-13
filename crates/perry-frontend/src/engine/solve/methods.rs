@@ -22,18 +22,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return Ok(Some(target));
         }
-        let homes = match self.types.kind(receiver) {
-            TyKind::String | TyKind::Literal(_) => &[Home::StringPrototype],
-            TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 => &[Home::NumberPrototype],
-            TyKind::BigInt => &[Home::BigIntPrototype],
-            TyKind::Regex(_) => &[Home::RegExpPrototype],
-            kind if kind.is_array() || matches!(kind, TyKind::Tuple(_)) => &[Home::ArrayPrototype],
-            kind => kind
-                .nominal()
-                .filter(|(name, _)| self.decls.unshadowed(*name))
-                .map_or(&[][..], |(name, _)| Home::prototype(name.get(self.ctx))),
-        };
-        (crate::engine::boundary::script_member(homes, key))
+        crate::engine::boundary::script_member(self.prototypes(self.types.kind(receiver)), key)
             .map(|function| self.index.runtime_template(function))
             .transpose()
     }
@@ -202,11 +191,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let obj_ty = self.eval_object(s, object, hir_compat::MemberKey::Named(name, 0))?;
         let present = self.types.strip_nullish(obj_ty).0;
         let obj_ty = if matches!(self.types.kind(present), TyKind::Tuple(_))
-            && crate::engine::boundary::script_member(
-                &[Home::ArrayPrototype],
-                BuiltinKey::Name(name),
-            )
-            .is_some()
+            && self
+                .member_function(present, BuiltinKey::Name(name))?
+                .is_some()
         {
             if matches!(
                 name,
@@ -335,14 +322,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
         if let Some(args) = call.args.plain()
             && matches!(name, "then" | "catch" | "finally")
-            && matches!(
-                self.types.kind(stripped),
-                TyKind::Promise(..)
-                    | TyKind::Cell {
-                        kind: CellKind::Promise,
-                        ..
-                    }
-            )
+            && self.types.kind(stripped).is_promise()
         {
             return self.eval_promise_reaction(s, expr, stripped, name, args, byte_offset);
         }
@@ -380,10 +360,20 @@ impl<'h, 'a> Solver<'h, 'a> {
         let stripped = self.read_dict(s.inst, stripped);
         let (arg_tys, spread) = self.call_inputs(s, call.args)?;
         if let Some(args) = call.args.plain()
-            && matches!(name, "push" | "unshift")
-            && self.push_values(s.inst, stripped, args, &arg_tys)
+            && hir_compat::is_array_insertion(name)
         {
-            return Ok(Ty::NUMBER);
+            if self.push_values(s.inst, stripped, args, &arg_tys) {
+                return Ok(Ty::NUMBER);
+            }
+            if stripped == Ty::DYNAMIC {
+                let base = self.operand(object);
+                for arg in args {
+                    let item = self.operand(arg);
+                    if !matches!(item.ty, Ty::BOTTOM | Ty::DYNAMIC | Ty::OPEN) {
+                        self.store(s.inst, base.origin, Selector::Any, item);
+                    }
+                }
+            }
         }
         if matches!(object, Expr::GlobalGet(0))
             && matches!(name, "addEventListener" | "removeEventListener")

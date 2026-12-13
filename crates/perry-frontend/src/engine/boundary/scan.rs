@@ -271,12 +271,14 @@ impl<'h> ModuleIndex<'h> {
                 .get_or_insert(crate::engine::builtins::GeneratorKind::Sync);
             view.constructible = false;
         }
+        let super_member = hir_compat::super_member(expr);
         view.uses_class_environment |= matches!(
             expr,
             Expr::ClassEnvGet { .. }
                 | Expr::ClassEnvSet { .. }
                 | Expr::ClassCaptureValue { fallback: None, .. }
-        ) || hir_compat::super_method(expr).is_some();
+        ) || super_member.is_some()
+            || hir_compat::PrivateName::of(expr).is_some();
         // Any use of the `arguments` value other than its length needs the full object.
         let counted = view.argc.filter(|&arguments| {
             matches!(expr, Expr::PropertyGet { object, property, .. }
@@ -335,6 +337,7 @@ impl<'h> ModuleIndex<'h> {
                 class_name: name, ..
             } => Some(name.as_str()),
             expr if let Some((name, _)) = hir_compat::class_op(expr) => Some(name),
+            _ if super_member.is_some_and(|member| member.home.is_none()) => scan.static_home,
             _ => crate::source::SourceCall::of(expr).and_then(|call| match call.callee {
                 crate::source::Callee::Static { class, .. } => Some(class),
                 _ => None,
@@ -551,7 +554,17 @@ impl<'h> ModuleIndex<'h> {
         {
             self.scan_operand(scan, value, owner, LocalFlags::TYPED_USE);
         } else {
+            let outer = scan.static_home;
+            if let Expr::StaticFieldSet { class_name, .. }
+            | Expr::ClassExprFresh {
+                template: class_name,
+                ..
+            } = expr
+            {
+                scan.static_home = Some(class_name);
+            }
             walk_expr_children(expr, &mut |child| self.scan_expr(scan, child, owner));
+            scan.static_home = outer;
         }
         if counted.is_some() {
             self.views[owner].argc = counted;

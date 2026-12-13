@@ -46,6 +46,7 @@ impl<'h> ModuleIndex<'h> {
             decls,
             strings: Default::default(),
             static_uses: Vec::new(),
+            static_home: None,
             per_evaluation: Vec::new(),
             literals: bodies
                 .classes
@@ -144,12 +145,14 @@ impl<'h> ModuleIndex<'h> {
                     Setter => ("set_", format!("set {name}").into()),
                 };
                 let qualified = format!("{}::{prefix}{name}", class.name);
+                scan.static_home = hir_compat::is_static_block(name).then_some(&class.name);
                 let tid = idx.register_member(
                     &mut scan,
                     TemplateKind::ClassMember(cid, kind),
                     function,
                     locations.has_explicit_return(&qualified),
                 );
+                scan.static_home = None;
                 idx.views[tid].name = qualified.into();
                 idx.views[tid].js_name = js_name;
                 idx.classes[&cid]
@@ -226,11 +229,15 @@ impl<'h> ModuleIndex<'h> {
         }
         let mut static_fields = HashMap::new();
         for class in idx.classes.values_mut() {
-            let fields = &class.declaration.static_fields;
+            let fields = class
+                .declaration
+                .static_fields
+                .iter()
+                .filter(|f| f.key_expr.is_none());
             class.static_fields = idx
                 .location_types
-                .append_locations(std::iter::repeat_n(Ty::BOTTOM, fields.len()));
-            for (field, loc) in fields.iter().zip(class.static_fields.locations()) {
+                .append_locations(std::iter::repeat_n(Ty::BOTTOM, fields.clone().count()));
+            for (field, loc) in fields.zip(class.static_fields.locations()) {
                 let declared = scan.types.intern_hir(scan.ctx, &field.ty, true);
                 let id = idx.locals.next_id();
                 let local = idx.locals.insert(LocalInfo {
@@ -255,6 +262,15 @@ impl<'h> ModuleIndex<'h> {
         for name in scan.per_evaluation {
             if let Some(class) = class_named(name).and_then(|id| idx.classes.get_mut(&id)) {
                 class.per_evaluation = true;
+            }
+        }
+        for class in idx.classes.values() {
+            let declaration = class.declaration;
+            if let Some(owner) = class.identity_template() {
+                idx.views[owner].uses_class_environment |= crate::source::has_parent(declaration)
+                    || class.per_evaluation
+                        && (declaration.has_private_instance_elements()
+                            || declaration.fields.iter().any(|f| f.key_expr.is_some()));
             }
         }
         for (site, class, field) in scan.static_uses {

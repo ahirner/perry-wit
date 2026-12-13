@@ -300,7 +300,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.frame.class_environment = Some((id, value))
             }
             program::Parameter::Receiver => {
-                self.frame.this_slot = Some(self.initialized_local(ctx, value).slot);
+                self.frame.this = This::Bound(value);
             }
             program::Parameter::Environment(identity) => {
                 let layout = self.shapes.environment(identity)?;
@@ -313,7 +313,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     match *field {
                         EnvironmentField::Receiver(_) => {
                             let receiver = self.capture_field(ctx, value, slot)?;
-                            self.frame.this_slot = Some(self.initialized_local(ctx, receiver).slot);
+                            self.frame.this = This::Bound(receiver);
                         }
                         EnvironmentField::ClassEnvironment(id) => {
                             self.frame.class_environment =
@@ -554,6 +554,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                     byte_offset,
                     ident.len() as u32,
                 )),
+                RuntimeCall::ThisBeforeSuper => {
+                    self.this_before_super(ctx);
+                    Ok(Some(self.never_value(ctx)))
+                }
                 RuntimeCall::Uninitialized(name) => {
                     self.raise_error(
                         ctx,
@@ -739,22 +743,21 @@ impl<'s> FunctionBuilder<'s, '_> {
                 function.name
             );
             self.inline_functions.push(function.id);
-            let result =
-                self.with_inline_scope(ctx, function.id, self.frame.this_slot, |this, ctx| {
-                    for (index, param) in signature.binding_order() {
-                        this.bind_argument(ctx, param, values[index])?;
-                    }
-                    let result = expected.unwrap_or_else(|| {
-                        signature
-                            .result
-                            .map_or(InlineResult::Void, |ty| InlineResult::Declared(ty.carrier))
-                    });
-                    this.inline_body(
-                        ctx,
-                        this.shapes.specialization.templates[function.template].body,
-                        result,
-                    )
+            let result = self.with_inline_scope(ctx, function.id, |this, ctx| {
+                for (index, param) in signature.binding_order() {
+                    this.bind_argument(ctx, param, values[index])?;
+                }
+                let result = expected.unwrap_or_else(|| {
+                    signature
+                        .result
+                        .map_or(InlineResult::Void, |ty| InlineResult::Declared(ty.carrier))
                 });
+                this.inline_body(
+                    ctx,
+                    this.shapes.specialization.templates[function.template].body,
+                    result,
+                )
+            });
             self.inline_functions.pop();
             return result;
         }

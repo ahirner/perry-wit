@@ -59,6 +59,10 @@ runtime_functions! {
     /// `heritage(parent, constructor)`, the prototype that a class whose `extends` clause gives
     /// `parent` inherits, after ClassDefinitionEvaluation's checks.
     Heritage = "heritage",
+    HasProperty = "hasProperty",
+    OrdinaryGet = "ordinaryGet",
+    AssignProperty = "assignProperty",
+    SetSuper = "setSuper",
 }
 
 impl Runtime {
@@ -113,7 +117,7 @@ impl<'h> Solver<'h, '_> {
         self.record_runtime_call(caller, function, &[], None)
     }
 
-    fn record_runtime_call(
+    pub(super) fn record_runtime_call(
         &mut self,
         caller: InstanceId,
         function: Runtime,
@@ -145,10 +149,10 @@ impl<'h> Solver<'h, '_> {
         Ok(())
     }
 
-    pub(super) fn request_init_runtime(&mut self, function: Runtime) -> Result<()> {
-        if !self.init_calls.contains_key(&function) {
+    pub(super) fn require_shared(&mut self, function: Runtime) -> Result<()> {
+        if !self.shared_calls.contains_key(&function) {
             let target = self.runtime_instance(function, None, [], None)?;
-            self.init_calls.insert(function, target);
+            self.shared_calls.insert(function, target);
         }
         Ok(())
     }
