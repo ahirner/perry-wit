@@ -223,13 +223,10 @@ impl Solver<'_, '_> {
             self.store(caller, base, key, value);
             if matches!(self.facts.origins.objects[id].name, Origin::Alloc(_)) {
                 if let Selector::Field(_) = key
-                    && !self.types.may_reference(value.ty)
                     && !matches!(self.allocation_site(id), Some(SiteResolution::ClassNew(_)))
                     && let Provenance::Known(Members::One(object)) = base
                 {
-                    let target = self.facts.slot(Target::Named(object), key);
-                    let stored = self.read_loc(target, caller);
-                    let needed = self.types.field_storage(value.ty, stored);
+                    let needed = self.field_layout(caller, object, key, value.ty);
                     if needed != value.ty {
                         self.write_loc(slot, needed);
                     }
@@ -395,6 +392,28 @@ impl Solver<'_, '_> {
         result
     }
 
+    fn apply_boxed(
+        &mut self,
+        actuals: Actuals<'_>,
+        role: usize,
+        mut origin: Provenance,
+    ) -> Provenance {
+        self.for_origins(actuals.function, |solver, id| {
+            if let Some(SiteResolution::Boxed { arm, .. }) = solver.allocation_site(id) {
+                let known = solver.apply_instance(
+                    Actuals {
+                        function: Provenance::one(id),
+                        ..actuals
+                    },
+                    role,
+                    solver.boxed[arm].target,
+                );
+                origin = solver.facts.origins.join(origin, known);
+            }
+        });
+        origin
+    }
+
     fn apply_target(
         &mut self,
         actuals: Actuals<'_>,
@@ -416,21 +435,8 @@ impl Solver<'_, '_> {
             Some(FunctionTarget::Boxed) => {
                 // A boxed dispatcher can still reach a specific guest closure.
                 // Keep its writes and fresh allocations alongside the open arm.
-                let mut origin = self.opaque_call(actuals);
-                self.for_origins(actuals.function, |solver, id| {
-                    if let Some(SiteResolution::Boxed { arm, .. }) = solver.allocation_site(id) {
-                        let known = solver.apply_instance(
-                            Actuals {
-                                function: Provenance::one(id),
-                                ..actuals
-                            },
-                            role,
-                            solver.boxed[arm].target,
-                        );
-                        origin = solver.facts.origins.join(origin, known);
-                    }
-                });
-                origin
+                let origin = self.opaque_call(actuals);
+                self.apply_boxed(actuals, role, origin)
             }
             None => Provenance::EMPTY,
         }

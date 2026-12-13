@@ -62,9 +62,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                         |b, ctx| b.absent_literal(ctx, false, Some(element_ty)),
                     )?;
                     let binding = self.initialized_local(ctx, value);
-                    self.locals.insert(element.id, binding)?;
+                    self.shapes.bindings.insert(element.id, binding)?;
                     let done = self.not(ctx, available);
-                    self.store(ctx, self.local(element.done)?, done);
+                    let slot = self.local(ctx, element.done)?;
+                    self.store(ctx, slot, done);
                     rest
                 }
                 None => {
@@ -363,7 +364,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             } => self.try_(ctx, body, catch.as_ref(), finally.as_deref())?,
             Stmt::PreallocateBoxes(ids) | Stmt::PreallocateTdzBoxes(ids) => {
                 for &id in ids {
-                    if self.locals.get(id).is_none()
+                    if self.shapes.bindings.get(id).is_none()
                         && let Some(
                             storage @ Storage::Boxed {
                                 init: CellInit::Hoisted,
@@ -496,8 +497,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let value = self.fit(ctx, value, payload)?;
             let value = self.emit_value(AllocOp::new(ctx, record, vec![value]), ctx);
             let ty = record.into();
-            let layout =
-                LocalBinding::slot(ty, BindingType::plain(ty), false).captured(payload, deferred);
+            let layout = LocalBinding::slot(ty, BindingType::plain(ty), false).captured(payload);
             let slot = self.declare_slot(ctx, id, layout)?;
             self.store(ctx, slot, value);
             return Ok(());
@@ -632,13 +632,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(result.filter(|value| !self.never_values.contains(value)))
     }
 
-    pub(super) fn getter(&self, expr: &Expr) -> Result<Option<crate::engine::types::InstanceId>> {
-        Ok(match self.site(expr)?.resolution {
-            Some(crate::engine::solve::SiteResolution::ReadMember(id)) => Some(id),
-            _ => None,
-        })
-    }
-
     pub(super) fn discard_function_operand(
         &mut self,
         ctx: &mut Context,
@@ -659,7 +652,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             } if !matches!(
                 resolution,
                 Some(
-                    crate::engine::solve::SiteResolution::ReadMember(_)
+                    crate::engine::solve::SiteResolution::Accessor(_)
                         | crate::engine::solve::SiteResolution::DynamicMember(_)
                 )
             ) =>
@@ -669,7 +662,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     && !crate::engine::boundary::inert(object)
                 {
                     let receiver = self.expression(ctx, object)?;
-                    self.receiver(ctx, receiver, *byte_offset)?;
+                    self.receiver(ctx, expr, receiver, *byte_offset)?;
                 }
                 Ok(())
             }

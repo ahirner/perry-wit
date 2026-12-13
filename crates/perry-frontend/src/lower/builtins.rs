@@ -222,13 +222,19 @@ impl<'s> FunctionBuilder<'s, '_> {
         let ty = value.get_type(ctx);
         match Kind::of(ctx, ty) {
             Some(Kind::Number) => Ok(value),
-            Some(Kind::Boolean) => self.boolean_number(ctx, value),
+            Some(Kind::Boolean) => self.choose(
+                ctx,
+                FP64Type::get(ctx).into(),
+                value,
+                |b, ctx| Ok(b.number(ctx, 1.0)),
+                |b, ctx| Ok(b.number(ctx, 0.0)),
+            ),
             Some(Kind::String) => Ok(self.intrinsic(ctx, Intrinsic::StringToNumber, vec![value])),
             Some(Kind::BigInt) if conversion == Intrinsic::JsonNumberCall => {
                 Ok(self.intrinsic(ctx, Intrinsic::BigIntToNumber, vec![value]))
             }
             _ if optional_value(ctx, ty).is_some_and(|inner| inner.deref(ctx).is::<FP64Type>()) => {
-                self.arithmetic(ctx, value)
+                Ok(self.emit_value(ToNumberOp::new(ctx, value), ctx))
             }
             _ => {
                 let json = self.box_json(ctx, value)?;
@@ -384,7 +390,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.dispatch_packed(ctx, receiver, Some(first), args, false)?
             }
             BoxedBuiltin::SetIntegrity(level) => {
-                self.set_integrity(ctx, first, level)?;
+                self.set_integrity(ctx, first, level);
                 first
             }
         })

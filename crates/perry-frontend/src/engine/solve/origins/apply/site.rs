@@ -55,6 +55,7 @@ impl<'h> Solver<'h, '_> {
         site: Site,
         resolution: Option<SiteResolution>,
         expr: &'h Expr,
+        result: Ty,
     ) -> Option<Provenance> {
         use crate::source::Callee;
         use SiteResolution::*;
@@ -104,27 +105,7 @@ impl<'h> Solver<'h, '_> {
                 );
                 Some(actuals.receiver)
             }
-            UpdateMember { get, set } => {
-                let Expr::PropertyUpdate { object, .. } = expr else {
-                    return None;
-                };
-                actuals.receiver = self.operand(object).origin;
-                if let Some(get) = get {
-                    self.apply_instance(actuals, 0, get);
-                }
-                if let Some(set) = set {
-                    self.apply_instance(
-                        Actuals {
-                            args: &[Value::scalar(Ty::NUMBER)],
-                            ..actuals
-                        },
-                        1,
-                        set,
-                    );
-                }
-                Some(Provenance::EMPTY)
-            }
-            Primitive(conversions) => {
+            Primitive { conversions, .. } => {
                 let operands = match expr {
                     Expr::Binary { left, right, .. } | Expr::Compare { left, right, .. } => {
                         [Some(left), Some(right)]
@@ -266,20 +247,17 @@ impl<'h> Solver<'h, '_> {
                 }
                 Some(dest)
             }
+            NullishReceiver => Some(Provenance::EMPTY),
             DynamicMember(None) => {
-                let (base, key, value) =
-                    if let Some((base, key, value)) = hir_compat::member_assignment(expr) {
-                        (base, key, Some(self.operand(value)))
-                    } else {
-                        let (base, key) = hir_compat::member(expr)?;
-                        (base, key, None)
-                    };
-                let name = key.name()?;
-                let receiver = self.operand(base);
-                let kind = if value.is_some() {
-                    MemberKind::Setter
-                } else {
-                    MemberKind::Getter
+                let reference = hir_compat::Reference::of(expr)?;
+                let name = reference.key.name()?;
+                let receiver = self.operand(reference.object);
+                let (kind, value) = match reference.access {
+                    hir_compat::Access::Read => (MemberKind::Getter, None),
+                    hir_compat::Access::Assign(value) => {
+                        (MemberKind::Setter, Some(self.operand(value)))
+                    }
+                    _ => return None,
                 };
                 let mut origin = Provenance::Pending;
                 let mut matched = false;
@@ -321,7 +299,7 @@ impl<'h> Solver<'h, '_> {
                 if receiver.origin.is_open()
                     || matches!(receiver.origin, Provenance::Known(Members::Set(_)))
                 {
-                    let key = self.selector(receiver.ty, key);
+                    let key = self.selector(receiver.ty, reference.key);
                     if let Some(v) = value {
                         self.store(site.owner, receiver.origin, key, v);
                     } else {
@@ -331,33 +309,53 @@ impl<'h> Solver<'h, '_> {
                 }
                 Some(value.map_or(origin, |v| v.origin))
             }
-            ReadMember(target) => {
-                let (base, _) = hir_compat::member(expr)?;
+            Accessor(call) => {
+                let (base, access) = match expr {
+                    Expr::StringCoerce(inner) | Expr::TemplateStringCoerce(inner) => {
+                        (inner.as_ref(), hir_compat::Access::Read)
+                    }
+                    _ => {
+                        let reference = hir_compat::Reference::of(expr)?;
+                        (reference.object, reference.access)
+                    }
+                };
                 actuals.receiver = self.operand(base).origin;
-                Some(self.apply_instance(actuals, 0, target))
-            }
-            WriteMember(target) => {
-                let (base, _, rhs) = hir_compat::member_assignment(expr)?;
-                let arg = self.operand(rhs);
-                actuals.receiver = self.operand(base).origin;
-                self.apply_instance(
-                    Actuals {
-                        args: &[arg],
-                        ..actuals
-                    },
-                    0,
-                    target,
-                );
+                let origin = call
+                    .getter()
+                    .map(|get| self.apply_instance(actuals, 0, get));
+                let arg = match access {
+                    hir_compat::Access::Assign(value) => self.operand(value),
+                    hir_compat::Access::Update { .. } => Value::scalar(result),
+                    _ => return origin,
+                };
+                if let Some(set) = call.setter() {
+                    self.apply_instance(
+                        Actuals {
+                            args: &[arg],
+                            ..actuals
+                        },
+                        1,
+                        set,
+                    );
+                }
                 Some(arg.origin)
             }
             Call(_) | Forward { .. } | RuntimeCall { .. } | DynamicMember(Some(_)) => {
                 let target = resolution.immediate_calls().next()?;
+                let mut forwarded = None;
                 let args = if let Some(call) = SourceCall::of(expr) {
                     if let Callee::Value(callee) = call.callee {
                         actuals.function = self.operand(callee).origin;
                         if let Some((base, key)) = hir_compat::member(callee) {
                             let receiver = self.operand(base);
                             actuals.receiver = receiver.origin;
+                            if target.callee() == Some(FunctionTarget::Boxed)
+                                && !matches!(resolution, Forward { .. })
+                                && let Some(name @ ("call" | "apply")) = key.name()
+                                && let Some((this, args)) = call.args.forwarded(name == "apply")
+                            {
+                                forwarded = Some((this, args));
+                            }
                             if actuals.function == Provenance::Pending && target.needs_value() {
                                 let key = self.selector(receiver.ty, key);
                                 actuals.function = self.load(site, receiver.origin, key);
@@ -389,7 +387,7 @@ impl<'h> Solver<'h, '_> {
                     Arguments::Plain(&[])
                 };
                 let (args, spread) = self.operands_for(site, args);
-                Some(self.apply_target(
+                let origin = self.apply_target(
                     Actuals {
                         args: &args,
                         spread,
@@ -397,7 +395,23 @@ impl<'h> Solver<'h, '_> {
                     },
                     0,
                     target,
-                ))
+                );
+                let Some((this, args)) = forwarded else {
+                    return Some(origin);
+                };
+                let (args, spread) = self.operands_for(site, args);
+                let through = self.apply_boxed(
+                    Actuals {
+                        function: actuals.receiver,
+                        receiver: this.map_or(Provenance::EMPTY, |e| self.operand(e).origin),
+                        args: &args,
+                        spread,
+                        ..actuals
+                    },
+                    1,
+                    origin,
+                );
+                Some(through)
             }
             _ => None,
         }

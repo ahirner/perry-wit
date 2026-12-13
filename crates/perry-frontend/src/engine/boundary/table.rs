@@ -204,6 +204,7 @@ impl Home {
             "ReadableStreamDefaultReader" => &[Self::ReadableStreamDefaultReaderPrototype],
             "ReadableStreamBYOBReader" => &[Self::ReadableStreamBYOBReaderPrototype],
             "ReadableStreamReadResult" => &[Self::ReadableStreamReadResultPrototype],
+            "Array" => &[Self::ArrayPrototype],
             "Number" => &[Self::NumberPrototype],
             "BigInt" => &[Self::BigIntPrototype],
             "RegExp" => &[Self::RegExpPrototype],
@@ -415,6 +416,15 @@ pub(crate) struct Builtin {
 }
 
 impl Builtin {
+    pub(super) fn script(&self, home: Home, key: BuiltinKey) -> Option<&'static str> {
+        let Script(function) = self.action else {
+            return None;
+        };
+        ((self.home == home || self.also.contains(&home))
+            && self.matches(&|k| k == key || matches!((k, key), (BuiltinKey::Field(field), BuiltinKey::Getter(name)) if field == name)))
+            .then_some(function)
+    }
+
     /// The objects that hold this function; a constructor's prototype holds it as its
     /// `constructor`.
     pub(crate) fn homes(&self) -> Homes {
@@ -504,16 +514,9 @@ pub(crate) fn global_property(name: &str) -> bool {
 
 /// The `builtins.ts` function of the member `key` of the first of `homes` that holds one.
 pub(crate) fn script_member(homes: &[Home], key: BuiltinKey) -> Option<&'static str> {
-    homes.iter().find_map(|&home| {
-        BUILTINS.iter().find_map(|row| match row.action {
-            Script(function)
-                if (row.home == home || row.also.contains(&home)) && row.matches(&|k| k == key || matches!((k, key), (BuiltinKey::Field(field), BuiltinKey::Getter(name)) if field == name)) =>
-            {
-                Some(function)
-            }
-            _ => None,
-        })
-    })
+    homes
+        .iter()
+        .find_map(|&home| BUILTINS.iter().find_map(|row| row.script(home, key)))
 }
 
 /// The `builtins.ts` function that a typed call of the static `name` of the global constructor
@@ -849,7 +852,6 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     ArrayPrototype, Name("entries"), 0, false, Script("arrayEntries");
     RegExpPrototype, Name("test"), 1, false, Script("regexTest");
     RegExpPrototype, Name("exec"), 1, false, Script("regexExec");
-    RegExpPrototype, Field("lastIndex"), 0, false, Script("regexLastIndex");
     RegExpPrototype, Getter("source"), 0, false, Script("regexSource");
     RegExpPrototype, Getter("flags"), 0, false, Script("regexFlags");
     StringPrototype, Name("charAt"), 1, false, Script("charAt");

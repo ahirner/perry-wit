@@ -10,6 +10,18 @@ const b1: bigint = 100n;
 const b2: bigint = 35n;
 console.log("bigint", String(b1 - b2), String(b1 + b2), String(b1 * 2n), String(b1 / b2), String(b1 % b2), b1 > b2, b2 < b1);
 
+const integers = [7n];
+for (const value of [integers[0], integers[1]]) {
+  console.log("numeric", String(value + value), String(-value), String(~value));
+}
+try {
+  console.log(integers[1] + (console.log("right operand"), 1n));
+} catch (error) {
+  console.log("mixed operands", error instanceof TypeError);
+}
+const names = ["x"];
+console.log("add", names[0] + 1, typeof (names[1] + 1), names[1] + 1);
+
 for (const x of [0, 1, -0.5, 2.5, -2.5, 7, NaN]) {
   console.log("math", `${x} ${Math.floor(x)} ${Math.ceil(x)} ${Math.trunc(x)} ${Math.abs(x)} ${Math.round(x)} ${Math.min(x, 3)} ${Math.max(x, -1)}`);
   const bytes = new Uint8Array([x, 256 + x, -1, 1.7]);
@@ -21,6 +33,11 @@ for (const x of [0, 1, -0.5, 2.5, -2.5, 7, NaN]) {
   for (let i = 0; i < copy.length; i++) joined += `${copy[i]},`;
   console.log("bytes", joined, bytes[9] === undefined, sub.byteLength, copy.join("-"), `${copy}`, copy + "");
 }
+const view = new Uint8Array(2);
+const input = { valueOf() { console.log("coerce byte"); return 258; } };
+console.log((view["0"] = input as any) === input, view[0]++, view[0],
+  view[1] = "257" as any, view[1], view[1] = undefined as any, view[1]);
+try { view[0] = 1n as any; } catch (error) { console.log(error instanceof TypeError, view[0]); }
 const words = new Int32Array(2);
 words[0] = 2147483648;
 words[1] = -4294967297;

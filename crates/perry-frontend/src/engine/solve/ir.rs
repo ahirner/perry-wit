@@ -2,9 +2,9 @@
 use super::super::BitSet;
 use super::super::plans::ExprIdx;
 use super::super::types::{
-    ActivationSpan, ArmsId, CaptureOwner, ClassId, ClassInstId, DispatcherId, FieldLocSpan,
-    FuncIdentity, Idx, IdxVec, InstanceId, Interned, LocId, Pool, ReactionId, TemplateId, TimerId,
-    Ty, TyKind, TypeTable,
+    ArmsId, CaptureOwner, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
+    InstanceId, Interned, LocId, LocationSpan, ReactionId, TemplateId, TimerId, Ty, TyKind,
+    TypeTable,
 };
 use super::super::types::{LocalInfo, LocalStorage};
 use crate::hir_compat;
@@ -83,7 +83,7 @@ impl Invocation {
 }
 
 pub(crate) struct Instance {
-    pub(in crate::engine) activation: ActivationSpan,
+    pub(in crate::engine) activation: LocationSpan,
     pub(crate) is_witness: bool,
     pub(crate) list_result: Option<Ty>,
     pub(crate) template: TemplateId,
@@ -117,7 +117,7 @@ pub(crate) struct ClassInst {
     pub(crate) ty: Ty,
     pub(crate) class: ClassId,
     pub(crate) args: Ty,
-    pub(crate) field_locs: FieldLocSpan,
+    pub(crate) field_locs: LocationSpan,
     pub(crate) initializer: Option<InstanceId>,
     pub(crate) parent: Option<ClassInstId>,
     pub(crate) boxed: Option<super::BoxedId>,
@@ -331,6 +331,29 @@ pub(crate) enum PromisePlan {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(crate) enum MemberCall {
+    Get(InstanceId),
+    Set(InstanceId),
+    Update { get: InstanceId, set: InstanceId },
+}
+
+impl MemberCall {
+    pub(crate) fn getter(self) -> Option<InstanceId> {
+        match self {
+            Self::Get(get) | Self::Update { get, .. } => Some(get),
+            Self::Set(_) => None,
+        }
+    }
+
+    pub(crate) fn setter(self) -> Option<InstanceId> {
+        match self {
+            Self::Set(set) | Self::Update { set, .. } => Some(set),
+            Self::Get(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum SiteResolution {
     Unsupported(&'static str),
     Selected(usize),
@@ -358,18 +381,15 @@ pub(crate) enum SiteResolution {
     Import(crate::wit::MemberId, crate::wit::ImportKind),
     Static(crate::source::StaticMethod),
     Regex(Option<perry_mir::RegexLiteral>),
-    ReadMember(InstanceId),
+    Accessor(MemberCall),
     DisplayException {
         cases: super::super::types::ExceptionSpan,
         symbol: bool,
     },
-    /// The `valueOf` or `toString` that converts each built-in object operand of an operator
-    /// with ToPrimitive.
-    Primitive([Option<InstanceId>; 2]),
-    WriteMember(InstanceId),
-    UpdateMember {
-        get: Option<InstanceId>,
-        set: Option<InstanceId>,
+    /// ToPrimitive calls in operand order and the operator's JavaScript result.
+    Primitive {
+        conversions: [Option<InstanceId>; 2],
+        result: Ty,
     },
     ClassValue(ClassInstId, Option<super::BoxedId>),
     ClassNew(ClassInstId),
@@ -385,6 +405,7 @@ pub(crate) enum SiteResolution {
     ObjectSpread(Ty),
     DynamicMember(Option<FunctionTarget>),
     TypedArray(Ty),
+    NullishReceiver,
     ZeroSizedFieldSet,
     Literal(&'static perry_hir::ir::Expr),
     Local(perry_hir::types::LocalId),
@@ -424,12 +445,9 @@ impl SiteResolution {
         let direct = |id| CallTarget::Function(FunctionTarget::Direct(id));
         let calls = match self {
             Self::Call(call) | Self::Forward { target: call, .. } => [Some(call), None],
-            Self::RuntimeCall { target, .. }
-            | Self::ReadMember(target)
-            | Self::WriteMember(target) => [Some(direct(target)), None],
-            Self::UpdateMember { get, set } | Self::Primitive([get, set]) => {
-                [get, set].map(|id| id.map(direct))
-            }
+            Self::RuntimeCall { target, .. } => [Some(direct(target)), None],
+            Self::Accessor(call) => [call.getter().map(direct), call.setter().map(direct)],
+            Self::Primitive { conversions, .. } => conversions.map(|id| id.map(direct)),
             Self::DynamicMember(target) => [target.map(CallTarget::Method), None],
             _ => [None, None],
         };
@@ -494,7 +512,6 @@ pub(crate) struct Solved {
     pub(crate) instances: IdxVec<InstanceId, Instance>,
     pub(crate) class_insts: IdxVec<ClassInstId, ClassInst>,
     pub(crate) locations: IdxVec<LocId, Ty>,
-    pub(crate) field_locs: Pool<FieldLocSpan, LocId>,
     pub(in crate::engine) dispatch_arms: DispatchArms,
     pub(crate) boxed: IdxVec<super::BoxedId, DispatchArm>,
     pub(crate) boxed_templates: IdxVec<TemplateId, Option<super::BoxedId>>,

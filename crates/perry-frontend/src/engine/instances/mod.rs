@@ -4,15 +4,13 @@ mod async_helpers;
 mod expressions;
 mod funcs;
 mod stmts;
-use super::BodyOwner;
-use super::boundary::{ModuleIndex, Origins, TemplateKind};
+use super::boundary::{ModuleIndex, TemplateKind};
 use super::solve::Invocation;
 use super::solve::{ClassInst, Receiver, SiteEntry, Solved};
 use super::types::{
     CaptureOwner, CellKind, ClassId, Idx, IdxVec, InstanceId, LocId, LocalFlags, LocalStorage, Ty,
     TyKind, TypeTable,
 };
-use crate::source::CallerKind;
 use perry_hir::types::{FuncId, LocalId, Type as HirType};
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
@@ -31,6 +29,11 @@ pub(super) fn build<'h, 'r>(
     super::InstancePlans<'h>,
     Witnesses<'r, FuncId>,
 )> {
+    for (id, instance) in solved.instances.iter_enumerated() {
+        if solved.live_instances.contains(id.index()) {
+            index.share_module_bindings(instance.template);
+        }
+    }
     let mut planner = InstancePlanner {
         bodies,
         locations,
@@ -40,7 +43,6 @@ pub(super) fn build<'h, 'r>(
         last_func_id: solved.last_func_id,
         layouts,
 
-        origins: index.views.filled(Vec::new()),
         native: Default::default(),
         plans: super::InstancePlans {
             targets: super::CallTargets {
@@ -49,16 +51,12 @@ pub(super) fn build<'h, 'r>(
             },
             ..Default::default()
         },
-        locals: solved.instances.filled(Default::default()),
     };
     let (bodies, exports) = planner.build_all(exports)?;
-    planner.finalize_sites()?;
-    let InstancePlanner {
-        mut plans, origins, ..
-    } = planner;
+    planner.finalize_bodies()?;
+    let mut plans = planner.plans;
     plans.decisions.expressions = std::mem::take(&mut index.expressions);
     plans.locals = std::mem::take(&mut index.locals);
-    index.emitted_uses(&bodies, origins, &mut plans, locations)?;
     Ok((bodies, plans, exports))
 }
 
@@ -68,13 +66,11 @@ struct InstancePlanner<'h, 'a, 's> {
     index: &'a ModuleIndex<'h>,
     types: &'a TypeTable,
     solved: &'a Solved,
-    origins: Origins,
     last_func_id: FuncId,
     layouts: (&'a Context, &'a mut perry_mir::RecordLayouts),
 
     native: Vec<(FuncId, super::NativeFunction)>,
     plans: super::InstancePlans<'h>,
-    locals: IdxVec<InstanceId, Vec<(super::types::LocalIdx, super::Storage)>>,
 }
 
 impl<'h> InstancePlanner<'h, '_, '_> {
@@ -107,28 +103,12 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         &mut self,
         roots: Witnesses<'r, super::solve::ExportRoot>,
     ) -> Result<(InstanceBodies<'h>, Witnesses<'r, FuncId>)> {
-        let init_inst = self.solved.init_inst;
-        self.prepare_bindings(init_inst)?;
-
         let mut new_functions = indexmap::IndexMap::new();
         for (inst_id, inst) in self.solved.instances.iter_enumerated() {
             if !self.solved.live_instances.contains(inst_id.index()) {
                 continue;
             }
             let view = self.index.view(inst.template);
-            let (kind, caller) = match view.kind {
-                TemplateKind::ModuleInit => (CallerKind::Initializer, None),
-                TemplateKind::Closure(_) | TemplateKind::Function => (
-                    if inst.is_witness {
-                        CallerKind::Export
-                    } else {
-                        CallerKind::Function
-                    },
-                    Some(inst.emitted_func_id),
-                ),
-                _ => (CallerKind::Class, None),
-            };
-            self.origins[inst.template].push((self.solved.body_owner(inst_id), kind, caller));
             match view.kind {
                 TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_) => {
                     self.promise_handle_function(inst, view.kind)?;
@@ -161,13 +141,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             .filter_map(|local| match local.storage {
                 LocalStorage::Module(loc) => {
                     let ty = self.solved.locations[loc];
-                    // A field holding one known function stores nothing, as such a binding does.
-                    let storage = match self.types.kind(ty) {
-                        TyKind::Func(identity) if !self.is_env_template(identity.template) => {
-                            Some(super::Storage::ErasedFunction(None))
-                        }
-                        _ => self.is_resolved(ty).then_some(super::Storage::Value(ty)),
-                    };
+                    let storage = self.value_storage(ty, None, local.flags);
                     Some((local.id, storage))
                 }
                 LocalStorage::Activation(_) => None,
@@ -255,22 +229,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         let class = self.index.class(cid);
         let orig = class.declaration;
         let own_init = instantiated.and_then(|i| i.initializer);
-        if own_init.is_none()
-            && let Some(tid) = class.field_init
-            && self.origins[tid].is_empty()
-        {
-            self.origins[tid].push((BodyOwner::Initializer, CallerKind::Class, None));
-        }
-        for member in orig
-            .computed_members
-            .iter()
-            .filter(|m| !crate::hir_compat::dispose_method(m))
-        {
-            let id = member.function.id;
-            if let Some(tid) = self.index.template_of_func(id) {
-                self.origins[tid].push((BodyOwner::Function(id), CallerKind::Class, None));
-            }
-        }
         let mut cls = InstanceClass {
             ty: instantiated.map_or(class.ty, |instance| instance.ty),
             declaration: orig,
@@ -293,11 +251,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 .extend(class.fields.iter().map(|(field, _)| (*field, None)));
             return Ok(cls);
         };
-        if let Some(init) = own_init
-            && cinst.ctor_inst.is_some()
-        {
-            self.prepare_bindings(init)?;
-        }
         if cls.reflective {
             let present = |template: super::types::TemplateId| {
                 self.solved.present_methods.contains(template.index())
@@ -330,11 +283,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             return Ok(cls);
         }
         cls.direct_constructor = class.direct_constructor;
-        for (&(field, annotation), &loc) in class
-            .fields
-            .iter()
-            .zip(&self.solved.field_locs[cinst.field_locs])
-        {
+        for (&(field, annotation), loc) in class.fields.iter().zip(cinst.field_locs.locations()) {
             let resolved = self.solved.locations[loc];
             let storage = if self.is_zero_sized_func(resolved) {
                 cls.direct_constructor = false;
@@ -398,58 +347,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             _ => None,
         };
 
-        for (param, param_loc) in view.params.iter().zip(inst.activation.locations()) {
-            let local = self.index.param_local(param)?;
-            if !inst.is_witness
-                && self.index.parameter_use(inst.template, param)
-                    == crate::engine::boundary::ParameterUse::Unused
-            {
-                self.locals[inst_id].push((local, super::Storage::UnusedArgument));
-                continue;
-            }
-            let param_ty = self.solved.locations[param_loc];
-            if let Some(ident) = self
-                .types
-                .erased_function(param_ty, &self.solved.escaping_env_templates)
-            {
-                self.locals[inst_id].push((
-                    local,
-                    super::Storage::ErasedFunction(Some(self.index.view(ident.template).func_id)),
-                ));
-                continue;
-            }
-            // A dictionary whose values no dictionary holds is a dynamic object, as a local's is.
-            let dictionary = matches!(
-                self.types.kind(param_ty),
-                TyKind::Cell {
-                    kind: CellKind::Dict,
-                    ..
-                }
-            );
-            let resolved = (self.is_resolved(param_ty) || dictionary).then_some(param_ty);
-            if resolved.is_none()
-                && !inst.is_witness
-                && self.index.locals.rows[local]
-                    .flags
-                    .implicit_parameter(param)
-            {
-                let err = diag!(codes::MISSING_TYPE_ANNOTATION, "cannot infer the type of parameter '{}' of '{}'", param.name, view.display_name(self.locations))
-                    .with_help("Add a concrete type annotation to this binding, parameter, or function return.");
-                let err = self.annotate_local(err, param.id);
-                return Err(self.attach_inst_chain(err, inst_id));
-            }
-            let ty = resolved.unwrap_or(self.index.locals.rows[local].declared);
-            let storage = if self.solved.boxed_locals.contains(local.index()) {
-                super::Storage::Boxed {
-                    ty,
-                    init: super::CellInit::AtDeclaration,
-                }
-            } else {
-                super::Storage::Value(ty)
-            };
-            self.locals[inst_id].push((local, storage));
-        }
-
         let ret_ty = self.solved.locations[inst.return_loc];
         let void_return = self.is_zero_sized_func(ret_ty);
         let result = if let Some(class) = constructed {
@@ -479,7 +376,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         } else {
             super::InstanceResult::Source
         };
-        self.prepare_bindings(inst_id)?;
         if !inst.is_witness
             && let Some(caller) = inst.caller
         {

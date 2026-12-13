@@ -58,9 +58,11 @@ impl<'h> ModuleIndex<'h> {
             declarations,
             types,
             promise_sites: Vec::new(),
-            bindings: Vec::new(),
+            bindings: IdxVec::default(),
             defined_locals: BitSet::default(),
             pending_captures: Vec::new(),
+            external_uses: Vec::new(),
+            checked_globals: Vec::new(),
         };
         idx.scan_stmts(&mut scan, &bodies.init, init_tid);
 
@@ -103,7 +105,7 @@ impl<'h> ModuleIndex<'h> {
                         .collect(),
                     members: Vec::new(),
                     statics: Vec::new(),
-                    static_fields: Vec::new(),
+                    static_fields: Default::default(),
                     per_evaluation: false,
                 },
             );
@@ -227,18 +229,18 @@ impl<'h> ModuleIndex<'h> {
             }
         }
         let mut static_fields = HashMap::new();
-        let mut class_fields = Vec::new();
-        for (&cid, class) in &idx.classes {
-            for field in &class.declaration.static_fields {
-                let declared = scan.types.intern_hir(scan.ctx, &field.ty, true);
-                // Values decide the type of a field whose annotation admits a function.
-                let loc = idx.location_types.push(
-                    if declared == Ty::OPEN || scan.types.annotates_function(declared) {
-                        Ty::BOTTOM
-                    } else {
-                        declared
-                    },
-                );
+        for class in idx.classes.values_mut() {
+            let fields = &class.declaration.static_fields;
+            class.static_fields = idx.location_types.append_locations(
+                fields
+                    .iter()
+                    .map(|field| scan.types.intern_hir(scan.ctx, &field.ty, true)),
+            );
+            for (field, loc) in fields.iter().zip(class.static_fields.locations()) {
+                let declared = idx.location_types[loc];
+                if declared == Ty::OPEN || scan.types.annotates_function(declared) {
+                    idx.location_types[loc] = Ty::BOTTOM;
+                }
                 let id = idx.locals.next_id();
                 let local = idx.locals.insert(LocalInfo {
                     iteration: None,
@@ -251,14 +253,10 @@ impl<'h> ModuleIndex<'h> {
                     storage: LocalStorage::Module(loc),
                     flags: LocalFlags::STATIC_FIELD,
                 });
-                class_fields.push((cid, loc));
                 static_fields
                     .entry((class.declaration.name.as_str(), field.name.as_str()))
                     .or_insert(local);
             }
-        }
-        for (cid, loc) in class_fields {
-            idx.classes[&cid].static_fields.push(loc);
         }
         for name in scan.per_evaluation {
             if let Some(class) = class_named(name).and_then(|id| idx.classes.get_mut(&id)) {
@@ -276,24 +274,16 @@ impl<'h> ModuleIndex<'h> {
                 SiteResolution::Regex(scan.strings.regexp(ctx, &idx.locals, args)),
             );
         }
-        scan.bindings.sort_by_key(|(owner, _)| *owner);
-        for group in scan.bindings.chunk_by(|a, b| a.0 == b.0) {
-            if let Some((owner, _)) = group.first() {
-                idx.layouts[*owner].bindings =
-                    idx.bindings.extend(group.iter().map(|(_, local)| *local));
-            }
+        for (owner, bindings) in scan.bindings.iter_enumerated() {
+            idx.layouts[owner].bindings = idx.bindings.extend(bindings.iter().copied());
         }
-        for &(_, (_, expr)) in &idx.calls.0 {
-            if let Some(local) =
-                perry_hir::tdz_check::checked_binding(expr).and_then(|id| idx.local_idx(id))
-            {
+        for id in scan.checked_globals {
+            if let Some(local) = idx.local_idx(id) {
                 idx.locals.rows[local]
                     .flags
                     .insert(LocalFlags::CHECKED_GLOBAL);
             }
         }
-        idx.external_uses.sort_unstable();
-        idx.external_uses.dedup();
         scan.promise_sites.sort_unstable();
         scan.promise_sites.dedup();
         let mut promises = Pool::default();
@@ -326,7 +316,7 @@ impl<'h> ModuleIndex<'h> {
             }
         }
         let mut references = idx.views.filled(BTreeSet::new());
-        for &(template, id) in &idx.external_uses {
+        for (template, id) in scan.external_uses {
             if let Some(local) = idx.local_idx(id) {
                 references[template].insert(local);
             }
@@ -353,10 +343,10 @@ impl<'h> ModuleIndex<'h> {
             {
                 idx.capture_free_templates.insert(tid.index());
             }
+            idx.layouts[tid].module_references = idx
+                .capture_pool
+                .extend(free.iter().copied().filter(is_module));
             if let Some(parent) = idx.closure_owner(tid) {
-                idx.layouts[tid].module_references = idx
-                    .capture_pool
-                    .extend(free.iter().copied().filter(is_module));
                 references[parent].extend(free);
             }
         }
@@ -364,68 +354,5 @@ impl<'h> ModuleIndex<'h> {
             local.span = declarations.local(local.id).map(|d| d.span);
         }
         idx
-    }
-}
-
-impl ModuleIndex<'_> {
-    pub(crate) fn emitted_uses(
-        &self,
-        bodies: &crate::source::InstanceBodies<'_>,
-        mut origins: Origins,
-        plans: &mut super::super::InstancePlans<'_>,
-        locations: &mut hir_compat::Locations,
-    ) -> perry_wit_diagnostics::Result<()> {
-        use crate::engine::BodyOwner;
-        for (tid, view) in self.views.iter_enumerated() {
-            if origins[tid].is_empty()
-                && let Some(parent) = self.closure_owner(tid)
-                && let Some(&(_, kind, name)) = origins[parent].first()
-                && plans.decisions.solved(BodyOwner::Function(view.func_id))
-            {
-                origins[tid].push((BodyOwner::Function(view.func_id), kind, name));
-            }
-        }
-        if locations.has_imports() {
-            let functions = &bodies.functions;
-            for &(_, (tid, expr)) in &self.calls.0 {
-                let Some(call) = crate::source::SourceCall::of(expr) else {
-                    continue;
-                };
-                // A closure the solver never reached, such as a callback of an unresolved
-                // call, is not emitted and makes no calls.
-                let solved = origins[tid]
-                    .iter()
-                    .filter(|(owner, ..)| plans.decisions.solved(*owner));
-                for &(owner, kind, caller) in solved {
-                    if let Some(callee) = plans
-                        .call_target(owner, call)?
-                        .and_then(|id| functions.get(&id))
-                    {
-                        locations.record_cross_file_call(
-                            (&callee.name, &self.view(callee.template).name),
-                            call.offset,
-                            caller
-                                .and_then(|id| functions.get(&id))
-                                .map(|f| f.name.as_ref()),
-                            kind,
-                        );
-                    }
-                }
-            }
-        }
-        for &(template, id) in &self.external_uses {
-            if origins[template]
-                .iter()
-                .any(|(_, kind, _)| *kind != CallerKind::Initializer)
-            {
-                let local = plans.local_id(id)?;
-                if plans.locals.rows[local].flags.contains(LocalFlags::MODULE) {
-                    plans.locals.rows[local]
-                        .flags
-                        .insert(LocalFlags::GLOBAL_SLOT);
-                }
-            }
-        }
-        Ok(())
     }
 }

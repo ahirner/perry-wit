@@ -157,7 +157,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.decls.unshadowed(name)
                         && crate::source::CollectionKind::from_type_name(name.get(self.ctx))
                             .is_some()
-                }) || self.hierarchy_annotation(ty)
+                }) || self
+                    .index
+                    .hierarchy_annotation(self.decls, self.types.kind(ty))
             }),
             TyKind::Regex(_) => {
                 declared.is_none_or(|d| self.types.is_open(d) || self.regex_annotation(d))
@@ -635,7 +637,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             format!("{}_instance_{emitted_func_id}", view.raw_name())
         };
-        let activation = self.facts.activation(local_slots);
+        let activation = self.facts.alloc_locations(local_slots.into_iter());
         if invocation.boxed() {
             for loc in activation.locations().take(view.params.len()) {
                 if self.facts[loc] == Ty::DYNAMIC {

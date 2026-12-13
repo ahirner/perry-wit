@@ -20,7 +20,6 @@ use pliron::{
     verify_err,
 };
 
-pliron::dict_key!(ASSERT_PRESENT, "perry_assert_present");
 pliron::dict_key!(PROVEN_PRESENT, "perry_proven_present");
 
 #[derive(Debug, thiserror::Error)]
@@ -195,22 +194,6 @@ op_schema! {
     result(ctx, source: TypeHandle): OptionalPayload =
         OptionalPayload(source);
     error = OptionalErr::Result("perry.optional_cast");
-}
-
-impl OptionalCastOp {
-    /// Preserve a source non-null assertion without changing the runtime value.
-    pub fn assert_present(ctx: &mut Context, value: Value) -> Self {
-        let op = Self::new(ctx, value, value.get_type(ctx));
-        op.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ASSERT_PRESENT.clone(), UnitAttr::new());
-        op
-    }
-
-    pub(crate) fn asserts_presence(&self, ctx: &Context) -> bool {
-        crate::receivers::has_marker(ctx, self, &ASSERT_PRESENT)
-    }
 }
 
 op_schema! {

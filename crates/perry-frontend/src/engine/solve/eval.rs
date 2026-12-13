@@ -453,6 +453,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         pushed
     }
 
+    pub(super) fn indexed_cell(&self, kind: CellKind, index: Option<Ty>) -> bool {
+        match kind {
+            CellKind::Array | CellKind::LocalArray => index.is_none_or(|key| self.may_index(key)),
+            CellKind::Dict => index.is_some_and(|key| self.types.widened(key) == Ty::STRING),
+            CellKind::Promise => false,
+        }
+    }
+
     /// Infer the element constraint of an indexed write or of appending values.
     /// The evaluated operation publishes its reference payload separately.
     pub(super) fn infer_element_write(
@@ -472,20 +480,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => continue,
             };
             constrained = true;
-            if let Some(key) = index {
-                if kind.is_array()
-                    && matches!(self.types.kind(key), TyKind::Literal(n) if n.get(self.ctx) == "length")
-                {
-                    continue;
+            if !self.indexed_cell(kind, index) {
+                if !kind.is_array() && index != Some(Ty::BOTTOM) {
+                    self.write_loc(loc, Ty::OPEN);
                 }
-                if !kind.accepts_index(self.types.widened(key)) {
-                    if key != Ty::BOTTOM && self.types.tracked_array(alternative).is_none() {
-                        self.write_loc(loc, Ty::OPEN);
-                    }
-                    continue;
-                }
-            } else if !kind.is_array() {
-                self.write_loc(loc, Ty::OPEN);
                 continue;
             }
             for &value in values {
@@ -613,7 +611,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 id = parent;
             }
         }
-        if matches!(res, SiteResolution::DynamicMember(_)) {
+        if matches!(
+            res,
+            SiteResolution::DynamicMember(_) | SiteResolution::NullishReceiver
+        ) {
             self.raise_type(Ty::BOXED_REASON);
         }
         let Some(site) = self.index.expressions.index(expr) else {
@@ -1229,7 +1230,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             instances: self.instances,
             class_insts: self.class_insts,
             locations: facts.locations,
-            field_locs: self.field_locs,
             boxed: self.boxed,
             boxed_templates: self.boxed_templates,
             dispatch_arms: self.dispatch_arms,

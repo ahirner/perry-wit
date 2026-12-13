@@ -407,32 +407,47 @@ impl<'h> Solver<'h, '_> {
         self.reflective_call(reader, Runtime::ToPrimitive, None)
     }
 
-    /// ToPrimitive of `operands`, the operand types of the operator `expr`, with `hint`
-    /// ("default" or "number"): their types after it. The site records the conversion of each
-    /// built-in object for lowering, and another operand converts as
-    /// [Self::convert_to_primitive] records.
     pub(super) fn convert_operands<const N: usize>(
         &mut self,
         reader: InstanceId,
-        expr: &Expr,
         mut operands: [Ty; N],
         hint: &str,
-    ) -> Result<[Ty; N]> {
+    ) -> Result<([Ty; N], [Option<InstanceId>; 2])> {
         let mut conversions = [None; 2];
         for (operand, conversion) in operands.iter_mut().zip(&mut conversions) {
-            if let Some(target) = self.primitive_member(reader, *operand, hint)? {
+            if let Some(domain) = self.types.integer_domain(self.ctx, self.decls, *operand) {
+                *operand = Ty::integer_value(domain);
+            } else if let Some(target) = self.primitive_member(reader, *operand, hint)? {
                 *operand = self.read_loc(self.instances[target].return_loc, reader);
                 *conversion = Some(target);
             } else {
                 self.convert_to_primitive(reader, *operand)?;
             }
         }
-        if conversions.iter().any(Option::is_some) {
-            self.record_site(reader, expr, SiteResolution::Primitive(conversions));
+        Ok((operands, conversions))
+    }
+
+    pub(super) fn record_operator(
+        &mut self,
+        reader: InstanceId,
+        expr: &Expr,
+        conversions: [Option<InstanceId>; 2],
+        result: Ty,
+    ) {
+        if conversions.iter().any(Option::is_some)
+            || matches!(expr, Expr::Binary { .. }) && !matches!(result, Ty::NUMBER | Ty::BOTTOM)
+        {
+            self.record_site(
+                reader,
+                expr,
+                SiteResolution::Primitive {
+                    conversions,
+                    result,
+                },
+            );
         } else {
             self.clear_site(reader, expr);
         }
-        Ok(operands)
     }
 
     /// The instance that converts a built-in object of type `ty` with ToPrimitive and `hint`:

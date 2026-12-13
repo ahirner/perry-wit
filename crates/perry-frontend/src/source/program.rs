@@ -1,5 +1,5 @@
 //! Source declarations and executable bodies have separate lifetimes during specialization.
-use crate::engine::{BodyOwner, Storage, solve::SiteResolution, types::LocalFlags};
+use crate::engine::{BodyOwner, Storage, types::LocalFlags};
 use perry_hir::{
     ir::{Class, Expr, Function, Import, Interface, Module, Param, Stmt, TypeAlias},
     types::{FuncId, LocalId},
@@ -516,20 +516,6 @@ impl crate::engine::InstancePlans<'_> {
             },
             Expr::FuncRef(id) => Some(id),
             _ => None,
-        }
-    }
-
-    pub(crate) fn call_target(
-        &self,
-        owner: BodyOwner,
-        call: SourceCall<'_>,
-    ) -> Result<Option<FuncId>> {
-        match (self.site(owner, call.site)?.resolution, call.callee) {
-            (Some(SiteResolution::Call(target) | SiteResolution::Forward { target, .. }), _) => {
-                target.callee().map(|f| self.targets.callee(f)).transpose()
-            }
-            (_, Callee::Value(expr)) => Ok(self.reference(owner, expr)),
-            _ => Ok(None),
         }
     }
 }

@@ -401,11 +401,56 @@ pub mod descriptor {
     pub const ABSENCE_MASK: u32 = UNDEFINED_ALLOWED | NULL_ALLOWED;
     pub const SCHEMA_MASK: i32 = !(ABSENCE_MASK as i32);
     pub const UNDEFINED_BITS: u64 = 0x7ff0_0000_0000_0001;
-    pub const OMITTED_BITS: u64 = 0x7ff0_0000_0000_0003;
     pub const UNDEFINED_BOOL: i32 = 2;
-    pub const OMITTED_BOOL: i32 = 4;
-    pub const NULL_REF: i32 = 1;
-    pub const OMITTED_REF: i32 = 2;
+    pub const NULL_REF: i32 = Absent::Null as i32;
+
+    /// A native slot distinguishes a present `undefined` from a deleted property.
+    #[derive(Copy, Clone, PartialEq, Eq)]
+    pub enum Absent {
+        Undefined,
+        Null,
+        Omitted,
+    }
+
+    impl Absent {
+        pub const fn tag(self) -> i32 {
+            super::numeric::UNDEFINED + self as i32
+        }
+
+        pub const fn float_bits(self) -> u64 {
+            UNDEFINED_BITS + self as u64
+        }
+
+        pub const fn boolean(self) -> i32 {
+            UNDEFINED_BOOL + self as i32
+        }
+
+        pub fn allowed(self, descriptor: u32) -> bool {
+            let flag = match self {
+                Self::Null => NULL_ALLOWED,
+                Self::Undefined | Self::Omitted => UNDEFINED_ALLOWED,
+            };
+            descriptor & flag != 0
+        }
+
+        pub fn decode(kind: u32, bits: u64) -> Option<Self> {
+            match bits.wrapping_sub(Self::Undefined.bits(kind)) {
+                0 => Some(Self::Undefined),
+                1 => Some(Self::Null),
+                2 => Some(Self::Omitted),
+                _ => None,
+            }
+        }
+
+        pub const fn bits(self, kind: u32) -> u64 {
+            match kind {
+                NUMBER => self.float_bits(),
+                BOOLEAN => self.boolean() as u64,
+                _ => self as u64,
+            }
+        }
+    }
+
     pub const COPY_UNDEFINED: i32 = -1;
     pub const COPY_ABSENT: i32 = -2;
     pub const COPY_NONFINITE: i32 = -3;
@@ -419,10 +464,8 @@ pub mod descriptor {
     pub const DICTIONARY_VALUE_OFFSET: u32 = FIELDS + FIELD_SIZE + FIELD_OFFSET;
 
     const _: () = {
-        assert!(OMITTED_BITS == UNDEFINED_BITS + 2);
-        assert!(OMITTED_BOOL == UNDEFINED_BOOL + 2 && OMITTED_REF == 2);
-        assert!(super::numeric::NULL == super::numeric::UNDEFINED + 1);
-        assert!(super::numeric::OMITTED == super::numeric::UNDEFINED + 2);
+        assert!(super::numeric::NULL == Absent::Null.tag());
+        assert!(super::numeric::OMITTED == Absent::Omitted.tag());
     };
 }
 
@@ -549,10 +592,9 @@ pub mod bigint {
     pub const SIZE: u32 = core::mem::size_of::<Integer>() as u32;
 }
 
-/// A module cell: the value, then whether it is initialized and whether the collector knows it.
+/// The first store initializes the cell and registers a reference cell with the collector.
 pub mod cell {
     pub const INITIALIZED: u32 = 8;
-    pub const REGISTERED: u32 = 12;
 }
 
 impl Integer {

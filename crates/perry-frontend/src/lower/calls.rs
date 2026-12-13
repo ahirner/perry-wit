@@ -257,7 +257,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some(done) = join {
             self.switch_to(done);
         }
-        self.locals
+        self.shapes
+            .bindings
             .insert(param.id, LocalBinding::slot(slot, binding, is_never))?;
         if let Some(crate::engine::Storage::Boxed { ty, .. }) = self.local_storage(param.id) {
             let (record, payload) = self.shapes.box_layout(ctx, ty, false)?;
@@ -265,8 +266,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             let value = self.fit(ctx, value, payload)?;
             let value = self.emit_value(AllocOp::new(ctx, record, vec![value]), ctx);
             let binding = self.initialized_local(ctx, value);
-            self.locals
-                .insert(param.id, binding.captured(payload, false))?;
+            self.shapes
+                .bindings
+                .insert(param.id, binding.captured(payload))?;
         }
         Ok(())
     }
@@ -327,9 +329,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                             if let Some(init) = cell {
                                 let deferred = init.admits_undefined();
                                 let (_, payload) = self.shapes.box_layout(ctx, ty, deferred)?;
-                                binding = binding.captured(payload, deferred);
+                                binding = binding.captured(payload);
                             }
-                            self.locals.insert(local, binding)?;
+                            self.shapes.bindings.insert(local, binding)?;
                         }
                         EnvironmentField::Unit | EnvironmentField::Settler(_) => {}
                     }
@@ -357,15 +359,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             && (throwing || target.needs_receiver())
         {
             let value = self.expression(ctx, object)?;
-            let get = self.getter(callee)?;
-            let callable = if matches!(
-                self.site(callee)?.resolution,
-                Some(crate::engine::solve::SiteResolution::DynamicMember(_))
-            ) {
-                let key = self.member_key(ctx, key)?;
-                Some(self.dynamic_property(ctx, value, key, None)?)
-            } else if target.needs_value() || get.is_some() {
-                self.read_member(ctx, callee, value, key, get)?
+            use crate::engine::solve::SiteResolution;
+            let resolution = self.site(callee)?.resolution;
+            let callable = if target.needs_value()
+                || matches!(
+                    resolution,
+                    Some(SiteResolution::DynamicMember(_) | SiteResolution::Accessor(_))
+                ) {
+                self.read_member(ctx, callee, value, key, resolution)?
             } else {
                 if let hir_compat::MemberKey::Computed(index, _) = key
                     && !self
@@ -522,7 +523,8 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         if let Some((local, value)) = hir_compat::checked_local(callee, args) {
             let value = value.map(|value| self.expression(ctx, value)).transpose()?;
-            self.load(ctx, self.local(local)?)?;
+            let slot = self.local(ctx, local)?;
+            self.load(ctx, slot)?;
             return Ok(value);
         }
         if let Some(call) = hir_compat::runtime_call(callee, args) {

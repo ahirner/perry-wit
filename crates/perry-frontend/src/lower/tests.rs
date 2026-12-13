@@ -37,7 +37,7 @@ fn unsupported_forms_are_rejected_with_located_diagnostics() {
         ),
         (
             "export function run(x: number): void {\n  (x as any)[0] = 1;\n}",
-            "computed property keys are only supported on arrays (subset rule R1)",
+            "own properties of a statically typed number are not supported",
             (2, 3),
         ),
         (

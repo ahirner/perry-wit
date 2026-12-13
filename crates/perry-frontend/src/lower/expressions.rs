@@ -4,7 +4,7 @@ use crate::lower::json::JSON_CALLBACKS;
 
 mod instances;
 mod members;
-pub(super) use members::{Assigned, Member};
+pub(super) use members::Member;
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn expression(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
@@ -34,14 +34,6 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         if !required && self.shapes.specialization.instances.locals.is_release(expr) {
             return Ok(None);
-        }
-        if let Some(value) = hir_compat::non_null_assertion(expr) {
-            let value = self.expression_with(ctx, value, expected)?;
-            return Ok(Some(if self.is_optional(ctx, value) {
-                self.emit_value(OptionalCastOp::assert_present(ctx, value), ctx)
-            } else {
-                value
-            }));
         }
         let locals = &self.shapes.specialization.instances.locals;
         if let Expr::Compare {
@@ -216,7 +208,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     _ => perry_mir::integrity::NON_EXTENSIBLE,
                 };
                 let value = self.expression_with(ctx, value, expected)?;
-                self.set_integrity(ctx, value, level)?;
+                self.set_integrity(ctx, value, level);
                 value
             }
             Expr::ObjectSpread { parts } => self.object_spread(ctx, parts, expected, None)?,
@@ -358,7 +350,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Expr::Binary {
                 op, left, right, ..
-            } => self.binary_expression(ctx, op, [left, right], [None; 2])?,
+            } => self.binary_expression(
+                ctx,
+                op,
+                [left, right],
+                [None; 2],
+                crate::engine::types::Ty::NUMBER,
+            )?,
             Expr::Compare {
                 op, left, right, ..
             } => self.comparison(ctx, op, [left, right], [None; 2])?,
@@ -412,14 +410,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let text = self.display(ctx, value)?;
                 let radix = self.number_or(ctx, radix.as_deref(), 0.0)?;
                 self.intrinsic(ctx, Intrinsic::ParseInt, vec![text, radix])
-            }
-            Expr::Uint8ArraySet {
-                array,
-                index,
-                value,
-            } => {
-                let bytes = self.typed_operand(ctx, array, Kind::Bytes, "a Uint8Array")?;
-                self.set_typed_index(ctx, bytes, Intrinsic::BytesSet, index, value)?
             }
             Expr::TextDecoderNew {
                 label,
@@ -683,7 +673,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(Some(value))
     }
 
-    /// A bigint literal (`0x…n`, `1_000n`), independent of WIT transport widths.
     pub(super) fn with_temp<T>(
         &mut self,
         ctx: &mut Context,
@@ -693,23 +682,17 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<T> {
         let value = self.expression(ctx, expr)?;
         let binding = self.initialized_local(ctx, value);
-        let previous = self.locals.replace(id, Some(binding))?;
+        let scope = self.shapes.bindings.scope();
+        self.shapes.bindings.insert(id, binding)?;
         let result = body(self, ctx);
-        self.locals.replace(id, previous)?;
+        self.shapes.bindings.restore(scope);
         result
     }
 
     /// Raises the integrity level of `value` to the one the node flag `level` records.
-    pub(super) fn set_integrity(
-        &mut self,
-        ctx: &mut Context,
-        value: Value,
-        level: u32,
-    ) -> Result<()> {
-        let set = self.weak_table(ctx, "closed")?;
+    pub(super) fn set_integrity(&mut self, ctx: &mut Context, value: Value, level: u32) {
         let level = self.i32(ctx, u64::from(level));
-        self.intrinsic_void(ctx, Intrinsic::JsonSetIntegrity, vec![set, value, level]);
-        Ok(())
+        self.intrinsic_void(ctx, Intrinsic::JsonSetIntegrity, vec![value, level]);
     }
 
     fn intern_symbol(&mut self, ctx: &mut Context, name: Value, registered: bool) -> Result<Value> {
@@ -734,7 +717,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.intern_symbol(ctx, text, false)
     }
 
-    fn bigint_literal(&mut self, ctx: &mut Context, text: &str) -> Result<Value> {
+    pub(super) fn bigint_literal(&mut self, ctx: &mut Context, text: &str) -> Result<Value> {
         use pliron::utils::apint::{APInt, bw};
         let text = text.trim_end_matches('n').replace('_', "");
         let (radix, digits) =
@@ -819,11 +802,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         id: LocalId,
         value: &'s Expr,
     ) -> Result<Value> {
-        let local = self.local_binding(id)?;
+        let local = self.local_binding(ctx, id)?;
         let writes = local.writes;
         let assigned = self.expression_with(ctx, value, Some(writes.expected_type(ctx)))?;
         if writes.carrier.deref(ctx).is::<JsonType>()
-            && local.cell.is_none()
+            && !local.cell
             && self
                 .shapes
                 .specialization
@@ -851,7 +834,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         op: &BinaryOp,
         prefix: bool,
     ) -> Result<Value> {
-        let local = self.local_binding(id)?;
+        let local = self.local_binding(ctx, id)?;
         let old = self.load_local(ctx, id)?;
         let (old, new) = self.numeric_update(ctx, old, op)?;
         self.assign_local(ctx, local, new)?;

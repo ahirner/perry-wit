@@ -2,8 +2,7 @@
 //!
 //! Frontend record identities map to carriers; object construction evaluates fields in source order.
 use crate::lower::{
-    Diagnostic, LocalBinding, Result, bail_diag, codes, diag, ensure_diag, missing_type_annotation,
-    unsupported,
+    Diagnostic, Result, bail_diag, codes, diag, ensure_diag, missing_type_annotation, unsupported,
 };
 use perry_mir::{
     ArrayType, OptionalType, PlironResultExt as _, PromiseType, RecordKind, RecordType, StringType,
@@ -17,7 +16,7 @@ use pliron::{
 use std::collections::HashMap;
 
 mod collection_types;
-use crate::engine::types::{LocId, LocalFlags, ObjectProp, PropertiesId, Ty, TyKind};
+use crate::engine::types::{LocId, ObjectProp, PropertiesId, Ty, TyKind};
 use crate::shapes::{Declarations, TypeName, generics::InstanceKey};
 
 mod generics;
@@ -92,16 +91,11 @@ pub(super) struct Shapes<'h, T = Prepared<'h>> {
     pub(super) module: pliron::builtin::ops::ModuleOp,
     pub(super) foreign_wrappers: HashMap<(&'h str, Vec<TypeHandle>), Identifier>,
     pub(super) promise_coercions: HashMap<(TypeHandle, TypeHandle), Identifier>,
-    /// The module bindings shared through global slots in `LocalId` order, each with its layout
-    /// once declared.
-    globals: Vec<(perry_hir::types::LocalId, Option<LocalBinding<TypeHandle>>)>,
     pub(super) decls: &'h Declarations<'h>,
     callables: crate::engine::BitSet,
     pub(super) class_records: HashMap<TypeHandle, crate::shapes::ClassShape<'h>>,
     pub(super) locations: &'h crate::hir_compat::Locations<'h>,
-    /// The binding table that each function leaves unbound for the next, which takes it
-    /// instead of allocating a slot per module local.
-    pub(super) bindings: Option<super::bindings::Bindings<'h, LocalBinding>>,
+    pub(super) bindings: super::bindings::Bindings<'h>,
 }
 
 pub(super) fn identifier(name: &str) -> Result<Identifier> {
@@ -134,19 +128,11 @@ impl<'h> Shapes<'h, Preparing<'h>> {
             module,
             foreign_wrappers: HashMap::new(),
             promise_coercions: HashMap::new(),
-            globals: {
-                let mut globals: Vec<_> = (specialization.instances.locals.rows.iter())
-                    .filter(|local| local.flags.contains(LocalFlags::GLOBAL_SLOT))
-                    .map(|local| (local.id, None))
-                    .collect();
-                globals.sort_unstable_by_key(|&(id, _)| id);
-                globals
-            },
             decls,
             callables: Default::default(),
             class_records: HashMap::default(),
             locations,
-            bindings: None,
+            bindings: super::bindings::Bindings::new(&specialization.instances.locals),
         }
     }
 
@@ -168,7 +154,6 @@ impl<'h> Shapes<'h, Preparing<'h>> {
             module: self.module,
             foreign_wrappers: self.foreign_wrappers,
             promise_coercions: self.promise_coercions,
-            globals: self.globals,
             decls: self.decls,
             callables: self.callables,
             class_records: self.class_records,
@@ -251,32 +236,6 @@ impl<'h, T> Shapes<'h, T> {
 }
 
 impl<'h, T> Shapes<'h, T> {
-    /// The global slot of module binding `id`: `None` for a function-local binding, and
-    /// `Some(None)` until a function declares its layout.
-    pub(super) fn global(
-        &self,
-        id: perry_hir::types::LocalId,
-    ) -> Option<Option<LocalBinding<TypeHandle>>> {
-        let at = self.globals.binary_search_by_key(&id, |&(id, _)| id).ok()?;
-        self.globals.get(at).map(|&(_, binding)| binding)
-    }
-
-    pub(super) fn global_mut(
-        &mut self,
-        id: perry_hir::types::LocalId,
-    ) -> Option<&mut Option<LocalBinding<TypeHandle>>> {
-        let at = self.globals.binary_search_by_key(&id, |&(id, _)| id).ok()?;
-        self.globals.get_mut(at).map(|(_, binding)| binding)
-    }
-
-    /// The module bindings shared through global slots, in `LocalId` order.
-    pub(super) fn global_bindings(
-        &self,
-    ) -> impl Iterator<Item = (perry_hir::types::LocalId, Option<LocalBinding<TypeHandle>>)> + '_
-    {
-        self.globals.iter().copied()
-    }
-
     pub(super) fn deferred_storage(
         &self,
         ctx: &mut Context,

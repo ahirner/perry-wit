@@ -32,9 +32,9 @@ use super::boundary::{
 };
 use super::builtins;
 use super::types::{
-    ActivationSpan, BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatcherId,
-    FieldLocSpan, FuncIdentity, Idx, IdxVec, InstanceId, LocId, LocalIdx, ObjectProp, Pool,
-    TemplateId, Ty, TyKind, TypeContext, TypeTable,
+    BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
+    InstanceId, LocId, LocalIdx, LocationSpan, ObjectProp, Pool, TemplateId, Ty, TyKind,
+    TypeContext, TypeTable,
 };
 use crate::{
     Absence, hir_compat,
@@ -282,7 +282,6 @@ struct Solver<'h, 'a> {
     list_exports: HashMap<TemplateId, Option<Ty>>,
     instance_index: HashMap<InstanceKey, InstanceId>,
     template_counts: IdxVec<TemplateId, u16>,
-    field_locs: Pool<FieldLocSpan, LocId>,
     dispatch_arms: DispatchArms,
     boxed: IdxVec<BoxedId, DispatchArm>,
     /// Head of the boxed closure identities for each template.
@@ -402,7 +401,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             list_exports: HashMap::new(),
             instance_index: HashMap::with_capacity(64),
             template_counts: index.views.filled(0),
-            field_locs: Pool::default(),
             dispatch_arms: DispatchArms::default(),
             boxed: Default::default(),
             boxed_templates: index.views.filled(None),
@@ -738,7 +736,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut changed = !empty.is_empty();
         for instance in self.class_insts.iter() {
             let fields = &self.index.class(instance.class).fields;
-            for (&(field, _), &loc) in fields.iter().zip(&self.field_locs[instance.field_locs]) {
+            for (&(field, _), loc) in fields.iter().zip(instance.field_locs.locations()) {
                 if field.init.is_none()
                     && !matches!(field.ty, HirType::Any | HirType::Unknown)
                     && self.facts.resolve(loc).1 == Ty::BOTTOM

@@ -603,11 +603,18 @@ class LateField {
   first() { return this.items[0]; }
   add(v) { this.items.push(v); }
 }
+function count(start = 3) {
+  var start;
+  return () => ++start;
+}
+const step = count();
+console.log(step(), step());
 const lf = new LateField();
 const beforeSize = lf.size();
 lf.add("a");
 let captured;
 const readCap = () => captured;
+console.log(readCap() === undefined);
 captured = 2;
 let a = null;
 function setA1() { a = "x"; }
@@ -629,7 +636,7 @@ mixed = [1];
 const ordered = { b: 1, a: "x" };
 console.log(beforeSize, lf.size(), lf.first().toUpperCase(), readCap(), typeof a, a, typeof b, b, typeof c, typeof mixed, JSON.stringify(mixed), JSON.stringify(ordered));
 "#,
-            "0 1 A 2 number 2 number 2 number object [1] {\"b\":1,\"a\":\"x\"}\n",
+            "4 5\ntrue\n0 1 A 2 number 2 number 2 number object [1] {\"b\":1,\"a\":\"x\"}\n",
         ),
         (
             "annotated_fields_keep_declared_types",

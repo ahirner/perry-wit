@@ -216,7 +216,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some(src) = self.integer64_source(ctx, value) {
             value = src;
         } else if let Expr::LocalGet(id) = expr
-            && let Some(int_ty) = self.locals.get(*id).and_then(|local| local.writes.integer)
+            && let Some(super::bindings::Binding::Local(binding)) = self.shapes.bindings.get(*id)
+            && let Some(int_ty) = binding.writes.integer
             && int_ty.deref(ctx).width() == 64
         {
             let int_handle: TypeHandle = int_ty.into();

@@ -1,5 +1,5 @@
 //! Class field declarations and constructor assignments preserved by Perry.
-use super::{Expr, MemberKey, Stmt, member_assignment};
+use super::{Access, Expr, MemberKey, Reference, Stmt};
 use perry_hir::ir::{Class, ClassField};
 use perry_parser::swc_ecma_ast as ast;
 
@@ -225,7 +225,12 @@ fn assigned_parameter(class: &Class, stmt: &Stmt, field: &ClassField) -> Option<
     {
         return None;
     }
-    let (object, MemberKey::Named(name, _), Expr::LocalGet(id)) = member_assignment(expr)? else {
+    let Reference {
+        object,
+        key: MemberKey::Named(name, _),
+        access: Access::Assign(Expr::LocalGet(id)),
+    } = Reference::of(expr)?
+    else {
         return None;
     };
     let is_this = match object {

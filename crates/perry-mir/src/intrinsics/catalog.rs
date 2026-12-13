@@ -197,7 +197,7 @@ macro_rules! intrinsic_catalog {
                 JsonSuperResult = "std_json_super_result" [JsonSuperResult = "json_super_result" (Json, Json, Json) -> (Json), Throws, None;];
                 JsonReflectSetPrototype = "std_json_reflect_set_prototype" [JsonReflectSetPrototype = "json_reflect_set_prototype" (Json, Json) -> (Bool), Throws, None;];
                 JsonPropertyKey = "std_json_property_key" [JsonPropertyKey = "json_property_key" (Json) -> (Json), Throws, Conservative;];
-                JsonSetIntegrity = "std_json_set_integrity" [JsonSetIntegrity = "json_set_integrity" (WeakCollection, Json, Index) -> (), Throws, Conservative;];
+                JsonSetIntegrity = "std_json_set_integrity" [JsonSetIntegrity = "json_set_integrity" (Json, Index) -> (), Throws, Conservative;];
                 CheckMutable = "std_check_mutable" [CheckMutable = "check_mutable" (Reference, Bool, Bool) -> (), Throws, Conservative;];
                 CheckTruncate = "std_check_truncate" [CheckTruncate = "check_truncate" (Reference, Index) -> (), Throws, Conservative;];
                 ArraySetLength = "std_array_set_length" [ArraySetLength = "array_set_length" (Reference, Number) -> (Number), Throws, Conservative;];
@@ -266,7 +266,7 @@ macro_rules! intrinsic_catalog {
                 GcCheck = "perry_gc_check" ();
                 GcCounter = "perry_gc_counter" (I32) -> I64;
                 GcDebug = "perry_gc_debug" (I32);
-                GcGlobal = "perry_gc_global" (I32);
+                GcStoreGlobal = "perry_gc_store_global" (I32, I32);
                 GcPin = "perry_gc_pin" (I32) -> I32;
                 GcTaskEnd = "perry_gc_task_end" ();
                 GcTaskEnter = "perry_gc_task_enter" ();
@@ -399,7 +399,6 @@ macro_rules! intrinsic_catalog {
                 JsonIsInteger = "std_json_is_integer" [JsonIsInteger = "json_is_integer" (Json) -> (Bool), Pure, None;];
                 JsonOrder = "std_json_order" [JsonOrder = "json_order" (Json, Json) -> (Number), Throws, Conservative;];
                 JsonToBigInt = "std_json_to_bigint" [JsonToBigInt = "json_to_bigint" (Json) -> (BigInt), Throws, Conservative;];
-                JsonBigInt = "std_json_bigint" [JsonBigInt = "json_bigint" (Json) -> (BigInt), Pure, None;];
                 StdJsonStrictEqual = "std_json_strict_equal" [JsonStrictEqual = "json_strict_equal" (Json, Json) -> (Bool), Pure, None;];
                 JsonNewError = "std_json_new_error" [JsonNewError = "json_new_error" (Json, Json, String) -> (Json), Throws, Conservative;];
                 StdJsonToException = "std_json_to_exception" [JsonToException = "json_to_exception" (Json) -> (Exception), Throws, Conservative;];

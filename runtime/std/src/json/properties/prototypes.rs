@@ -96,7 +96,7 @@ pub(in crate::json) fn object_to_string(value: Json, check_proto: bool) -> *mut 
             let name = unsafe { Name::of(sym) };
             let mut found = None;
             for holder in ancestors(value) {
-                let storage = property_storage(holder, false);
+                let storage = existing_storage(holder);
                 if let Some(member) = own(storage, name) {
                     let entry = Entry::member(storage, member);
                     if entry.attributes & ACCESSOR == 0 {
@@ -176,7 +176,7 @@ pub(crate) extern "C" fn std_json_object_to_string_plain(value: Json) -> *mut u8
 
 /// Whether `value`'s prototype is `null`, as `Object.create(null)` sets it.
 pub(in crate::json) fn has_null_prototype(value: Json) -> bool {
-    let storage = property_storage(value, false);
+    let storage = existing_storage(value);
     !storage.is_null() && tag(unsafe { pointer(storage, PROTOTYPE_OFFSET) }) == NULL
 }
 
@@ -395,12 +395,12 @@ pub(super) fn prototype(value: Json) -> Json {
     if matches!(tag(value), NULL | UNDEFINED | ABSENT) {
         return null_mut();
     }
-    prototype_from_storage(value, property_storage(value, false))
+    prototype_from_storage(value, existing_storage(value))
 }
 
 /// Whether a change replaced the prototype [default_prototype] gives `value`.
 pub(super) fn replaced(value: Json) -> bool {
-    NonNull::new(property_storage(value, false))
+    NonNull::new(existing_storage(value))
         .is_some_and(|storage| !unsafe { pointer(storage.as_ptr(), PROTOTYPE_OFFSET) }.is_null())
 }
 
@@ -478,7 +478,7 @@ pub(in crate::json) fn inherited_element(array: Json, index: u32) -> Json {
             }
             continue;
         }
-        let storage = property_storage(holder, false);
+        let storage = existing_storage(holder);
         if let Some(member) = own(storage, name) {
             let entry = Entry::member(storage, member);
             return if entry.attributes & ACCESSOR == 0 {
@@ -574,7 +574,12 @@ fn set_prototype(value: Json, parent: Json, throw: bool) -> bool {
         }
         return false;
     }
-    let target = storage(value);
+    // Compiled array methods dispatch through the intrinsic prototype.
+    let target = if view::native_schema(value, &[descriptor::ARRAY]).is_some() {
+        null_mut()
+    } else {
+        storage(value)
+    };
     if target.is_null() {
         if !is_object(value) {
             return true;

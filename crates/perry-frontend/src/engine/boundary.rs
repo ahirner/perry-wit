@@ -8,7 +8,7 @@ use super::types::{
     TemplateId, Ty, TypeTable,
 };
 use crate::hir_compat;
-use crate::source::{CallerKind, MemberKind};
+use crate::source::MemberKind;
 use perry_hir::{
     ir::{Expr, Function, Param, Stmt},
     types::{FuncId, LocalId},
@@ -16,8 +16,6 @@ use perry_hir::{
 };
 use pliron::context::Context;
 use std::collections::{BTreeSet, HashMap};
-
-pub(super) type Origins = IdxVec<TemplateId, Vec<(super::BodyOwner, CallerKind, Option<FuncId>)>>;
 
 mod table;
 pub(crate) use table::*;
@@ -214,7 +212,7 @@ pub(crate) struct ClassInfo<'h> {
     /// Static methods and the locations of static fields. Once the class is a value, its
     /// constructor object holds both.
     pub(super) statics: Vec<(&'h str, TemplateId)>,
-    pub(super) static_fields: Vec<LocId>,
+    pub(super) static_fields: super::types::LocationSpan,
     /// Whether a function defines the class, anew on each call.
     pub(super) per_evaluation: bool,
 }
@@ -226,9 +224,9 @@ impl<'h> ClassInfo<'h> {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct SourceLocal<'h> {
-    pub(super) local: LocalIdx,
-    pub(super) name: &'h str,
+pub(super) enum Binding<'h> {
+    Parameter(&'h Param),
+    Local(&'h str),
 }
 #[derive(Clone, Copy, Default)]
 struct TemplateLayout {
@@ -249,16 +247,15 @@ pub(super) enum GenericOwner {
 #[derive(Default)]
 pub(crate) struct ModuleIndex<'h> {
     pub(super) type_slots: HashMap<(GenericOwner, crate::shapes::TypeName), usize>,
-    external_uses: Vec<(TemplateId, LocalId)>,
     pub(super) expressions: super::plans::Expressions<'h>,
     pub(crate) views: IdxVec<TemplateId, TemplateView<'h>>,
     builtin_templates_end: usize,
     runtime_functions: HashMap<&'h str, TemplateId>,
     pub(super) functions: Vec<Option<TemplateId>>,
     layouts: IdxVec<TemplateId, TemplateLayout>,
-    calls: super::plans::SiteRows<(TemplateId, &'h Expr)>,
+    pub(super) call_offsets: super::plans::SiteRows<u32>,
     promises: Pool<super::types::PromiseSpan, (ExprIdx, PromiseSiteKind, TemplateId, TemplateId)>,
-    bindings: Pool<BindingSpan, SourceLocal<'h>>,
+    bindings: Pool<BindingSpan, (LocalIdx, Binding<'h>)>,
     capture_pool: Pool<CaptureSpan, LocalIdx>,
     pub(crate) classes: indexmap::IndexMap<ClassId, ClassInfo<'h>>,
     pub(crate) locals: hir_compat::Locals<'h>,
@@ -285,6 +282,16 @@ impl<'h> ModuleIndex<'h> {
             .skip(TemplateId::INIT.index() + 1)
     }
 
+    pub(super) fn hierarchy_annotation(
+        &self,
+        decls: &crate::shapes::Declarations<'_>,
+        kind: super::types::TyKind,
+    ) -> bool {
+        kind.nominal()
+            .and_then(|(name, _)| decls.symbol(name)?.class_id())
+            .is_some_and(|id| self.class(id).hierarchy)
+    }
+
     pub(super) fn builtin(&self, expr: &Expr) -> Option<TemplateId> {
         let Expr::PropertyGet {
             object, property, ..
@@ -301,11 +308,19 @@ impl<'h> ModuleIndex<'h> {
             return None;
         }
         // A constructor without a boxed value can still supply its frozen static functions.
-        self.builtins().find(|&id| {
-            matches!(self.views[id].kind, TemplateKind::Builtin(builtin)
-                if homes.contains(&builtin.home) && builtin.key.named(property)
-                    && matches!(builtin.action, BoxedBuiltin::Script(_)))
-        })
+        self.script_template(homes, property)
+    }
+
+    fn script_template(&self, homes: &[Home], property: &str) -> Option<TemplateId> {
+        homes.iter().find_map(|&home| self.builtins().find(|&id|
+            matches!(self.views[id].kind, TemplateKind::Builtin(b) if b.script(home, BuiltinKey::Name(property)).is_some())))
+    }
+
+    pub(super) fn prototype_function(&self, expr: &Expr) -> Option<TemplateId> {
+        let (base, hir_compat::MemberKey::Named(key, _)) = hir_compat::member(expr)? else {
+            return None;
+        };
+        self.script_template(Home::prototype(builtin_prototype(base)?), key)
     }
 
     /// The template of the call without `new` of the global constructor `row`, which
@@ -361,6 +376,7 @@ impl<'h> ModuleIndex<'h> {
             let flags = self.locals.rows[local].flags;
             if flags.implicit_parameter(param)
                 && !flags.contains(LocalFlags::TYPED_USE)
+                && !flags.intersects(LocalFlags::WRITTEN)
                 && !flags.contains(LocalFlags::CAPTURED)
             {
                 return if flags.contains(LocalFlags::DYNAMIC_USE) {
@@ -379,7 +395,7 @@ impl<'h> ModuleIndex<'h> {
     ) -> &[(ExprIdx, PromiseSiteKind, TemplateId, TemplateId)] {
         &self.promises[self.layouts[template].promises]
     }
-    pub(super) fn bindings(&self, template: TemplateId) -> &[SourceLocal<'h>] {
+    pub(super) fn bindings(&self, template: TemplateId) -> &[(LocalIdx, Binding<'h>)] {
         &self.bindings[self.layouts[template].bindings]
     }
     pub(crate) fn view(&self, id: TemplateId) -> &TemplateView<'h> {
@@ -401,6 +417,14 @@ impl<'h> ModuleIndex<'h> {
     pub(crate) fn template_captures(&self, t: TemplateId) -> &[LocalIdx] {
         &self.capture_pool[self.layouts[t].captures]
     }
+    pub(super) fn share_module_bindings(&mut self, template: TemplateId) {
+        for &local in &self.capture_pool[self.layouts[template].module_references] {
+            self.locals.rows[local]
+                .flags
+                .insert(LocalFlags::GLOBAL_SLOT);
+        }
+    }
+
     pub(super) fn closure_references(
         &self,
         template: TemplateId,
@@ -562,7 +586,9 @@ struct ScanCtx<'h, 'a> {
     declarations: &'h crate::source::ModuleDeclarations,
     types: &'a mut TypeTable,
     promise_sites: Vec<(TemplateId, PromiseSite)>,
-    bindings: Vec<(TemplateId, SourceLocal<'h>)>,
+    bindings: IdxVec<TemplateId, Vec<(LocalIdx, Binding<'h>)>>,
     defined_locals: BitSet,
     pending_captures: Vec<(LocalId, bool, bool)>,
+    external_uses: Vec<(TemplateId, LocalId)>,
+    checked_globals: Vec<LocalId>,
 }

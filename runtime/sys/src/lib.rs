@@ -27,6 +27,8 @@ mod imports {
         fn perry_operation_pin(owner: *mut u8) -> u32;
         fn perry_operation_unpin(token: u32);
         fn perry_task_current() -> *mut u8;
+        fn perry_property_table() -> *mut *mut u8;
+        fn perry_ephemeron() -> *mut crate::ephemeron::Entry;
     );
     crate::wasm_imports!("__perry_helper" => perry_runtime::string;
         fn perry_string_adopt_counted(data: *mut u8, len: u32, scalars: u32) -> *mut u8;
@@ -391,6 +393,23 @@ pub fn promise_reuse(promise: *mut u8) -> *mut u8 {
 pub fn cancellation_owned(promise: *mut u8) -> bool {
     // SAFETY: runtime services pass null or a live promise of the current task.
     unsafe { imports::perry_promise_cancellation_owned(promise) != 0 }
+}
+
+#[allow(unused_unsafe)]
+pub fn weak_entry(entry: ephemeron::Entry) -> *mut ephemeron::Entry {
+    // SAFETY: fresh storage with the entry's trace descriptor.
+    unsafe {
+        let slot = imports::perry_ephemeron();
+        slot.write(entry);
+        slot
+    }
+}
+
+/// The runtime's root for the weak table of native object properties.
+#[allow(unused_unsafe)]
+pub fn property_table() -> *mut *mut u8 {
+    // SAFETY: the runtime supplies the slot for the active allocation domain.
+    unsafe { imports::perry_property_table() }
 }
 
 /// The current task's identity.

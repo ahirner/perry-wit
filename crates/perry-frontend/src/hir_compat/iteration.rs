@@ -94,8 +94,14 @@ pub(crate) fn tuple_position(index: &Expr) -> Option<usize> {
         _ => index,
     };
     match position {
-        Expr::Number(n) if *n >= 0.0 && n.fract() == 0.0 => Some(*n as usize),
-        Expr::Integer(n) => usize::try_from(*n).ok(),
+        Expr::String(name) => perry_mir::array_index(name.as_bytes()).map(|i| i as usize),
+        Expr::Number(n) if (0.0..f64::from(u32::MAX)).contains(n) && n.fract() == 0.0 => {
+            Some(*n as usize)
+        }
+        Expr::Integer(n) => u32::try_from(*n)
+            .ok()
+            .filter(|&i| i < u32::MAX)
+            .map(|i| i as usize),
         _ => None,
     }
 }

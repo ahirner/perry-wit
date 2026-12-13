@@ -126,7 +126,7 @@ pub(super) fn install_overrides(overrides: Json) {
             return;
         };
         let entry = Entry::member(holder, member);
-        let getter_properties = property_storage(getter, true);
+        let getter_properties = storage(getter);
         put_member(
             getter_properties,
             keys::VALUE.node(),
@@ -135,7 +135,7 @@ pub(super) fn install_overrides(overrides: Json) {
         );
         for function in [getter, setter] {
             // Materialized, a constructible function's properties hold its prototype object.
-            property_storage(function, true);
+            storage(function);
             crate::weak::freeze_node(function);
             prototypes::freeze_members(function, null_mut(), 1);
         }
@@ -159,23 +159,23 @@ pub(super) fn own(object: Json, name: Name) -> Option<Member> {
 }
 
 pub(super) fn storage(value: Json) -> Json {
-    property_storage(value, true)
+    property_storage::<true>(value)
 }
 
 pub(super) fn existing_storage(value: Json) -> Json {
-    property_storage(value, false)
+    property_storage::<false>(value)
 }
 
-fn property_storage(value: Json, create: bool) -> Json {
+fn property_storage<const CREATE: bool>(value: Json) -> Json {
     unsafe {
         match tag(value) {
             OBJECT => value,
-            ARRAY => object::array_properties(value, create),
+            ARRAY => object::array_properties(value, CREATE),
             EXCEPTION => reflection::std_error_view_properties(pointer(value, 8)),
             ITERATOR => pointer(value, 16),
-            FUNCTION if create => reflection::function_properties(value, null_mut()),
+            FUNCTION if CREATE => reflection::function_properties(value, null_mut()),
             FUNCTION => pointer(value, function::PROPERTIES),
-            VIEW => view::storage(value, create),
+            VIEW => view::storage::<CREATE>(value),
             _ => null_mut(),
         }
     }
@@ -268,7 +268,7 @@ fn store_own(
     setter: Json,
     flags: u32,
 ) -> bool {
-    let Some(index) = view::declared_field(owner, key) else {
+    let Some(index) = view::declared_field(owner, unsafe { Name::of(key) }) else {
         store(object, prior, key, value, setter, flags);
         return true;
     };
@@ -518,7 +518,11 @@ pub(super) fn own_entry(value: Json, name: Name) -> Option<Entry> {
     let native = tag(value) == VIEW;
     let function_field =
         tag(value) == FUNCTION && matches!(name.bytes(), Some(b"length" | b"name" | b"prototype"));
-    let storage = property_storage(value, function_field);
+    let storage = if function_field {
+        reflection::function_properties(value, null_mut())
+    } else {
+        existing_storage(value)
+    };
     let mut attributes = ENUMERABLE;
     if let Some(member) = own(storage, name) {
         let entry = Entry::member(storage, member);
@@ -731,7 +735,7 @@ fn builtin_chain_field(view: Json, field: ErrorField) -> Option<Json> {
 /// getter, a typed field and a function's own name raise, since the runtime would have to
 /// compute them. `None` after a raise.
 fn own_error_field(holder: Json, field: ErrorField) -> Option<Option<Json>> {
-    let storage = property_storage(holder, false);
+    let storage = existing_storage(holder);
     let entry = own(storage, Name::from_bytes(field.key()))
         .map(|member| Entry::member(storage, member))
         .filter(|entry| tag(entry.slot) != ABSENT);
@@ -966,7 +970,14 @@ fn delete(value: Json, key: Json, throw: bool) -> bool {
     }
     let object = storage(value);
     if let Some(member) = own(object, key) {
-        if unsafe { object::attributes(object, member) } & PERMANENT != 0 {
+        let flags = unsafe { object::attributes(object, member) };
+        if flags & PERMANENT != 0 {
+            return undeletable();
+        }
+        if flags & NATIVE_FIELD != 0
+            && let Some(index) = view::declared_field(value, key)
+            && !view::store_field(value, index, object::hole())
+        {
             return undeletable();
         }
         unsafe { object::remove(object, member) };

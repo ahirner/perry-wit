@@ -429,7 +429,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 )?))
             }
             Expr::In { property, object } => Ok(Some(self.in_operator(ctx, property, object)?)),
-            Expr::Delete(inner) => Ok(Some(self.delete_operator(ctx, inner)?)),
+            Expr::Delete(inner) => {
+                self.discard_function_operand(ctx, inner)?;
+                Ok(Some(self.boolean(ctx, true)))
+            }
             _ => Ok(None),
         }
     }

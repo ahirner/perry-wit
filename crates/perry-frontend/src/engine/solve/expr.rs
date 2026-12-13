@@ -207,7 +207,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return Ok(Ty::DYNAMIC);
         }
-        if let Some(template) = self.index.builtin(expr) {
+        if let Some(template) = self
+            .index
+            .builtin(expr)
+            .or_else(|| self.index.prototype_function(expr))
+        {
             let identity = template.uncaptured();
             let ty = self.types.func(identity);
             self.make_dynamic(ty);
@@ -332,30 +336,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Err(self.unsupported_global(s, property, *byte_offset, "a value"));
         }
-        if let Some((object, key)) = hir_compat::member(expr) {
-            self.clear_site(s.inst, expr);
-            return match key {
-                hir_compat::MemberKey::Named(name, offset) => {
-                    self.eval_property_get(s, expr, object, name, offset)
-                }
-                hir_compat::MemberKey::Computed(index, offset) => {
-                    let receiver = self.eval_object(s, object, key)?;
-                    // Iteration that the frontend lowers to indexed reads of a temporary follows the
-                    // iterator protocol of `runtime.ts` for a dynamic source.
-                    if let Expr::LocalGet(id) = object
-                        && self.index.locals.row(*id).is_some_and(|r| {
-                            matches!(r.iteration, Some(hir_compat::Binding::Temporary))
-                        })
-                    {
-                        let resolved = self.resolve_cell_read(s.inst, receiver);
-                        self.iterated_element_of(s.inst, resolved, object)?;
-                    }
-                    self.eval_index(s, expr, receiver, index, offset)
-                }
-            };
-        }
-        if let Some((object, key, value)) = hir_compat::member_assignment(expr) {
-            return self.eval_member_assignment(s, expr, object, key, value);
+        if let Some(reference) = hir_compat::Reference::of(expr) {
+            return self.eval_member(s, expr, reference);
         }
         match expr {
             Expr::WellKnownSymbol("toStringTag") => {
@@ -596,14 +578,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 op, left, right, ..
             } => {
                 let operands = [self.eval_expr(s, left)?, self.eval_expr(s, right)?];
-                // Each operand converts with ToPrimitive, which can call its methods.
-                let hint = if *op == perry_hir::ir::BinaryOp::Add {
-                    "default"
-                } else {
-                    "number"
-                };
-                let [l, r] = self.convert_operands(s.inst, expr, operands, hint)?;
-                Ok(builtins::binary_result(self.types, *op, l, r))
+                let op = builtins::Binary::from(*op);
+                let (operands, conversions) = self.convert_operands(s.inst, operands, op.hint())?;
+                let result = op.result(self.types, operands);
+                self.record_operator(s.inst, expr, conversions, result);
+                Ok(result)
             }
             Expr::Unary { op, operand } => {
                 let ty = self.eval_expr(s, operand)?;
@@ -614,11 +593,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if let Some(truth) = self.types.truth(self.ctx, ty, false) {
                         return Ok(self.types.boolean_literal(!truth));
                     }
-                    return Ok(builtins::unary_result(*op, ty));
+                    return Ok(Ty::BOOLEAN);
                 }
                 // A numeric operator converts its operand with ToPrimitive.
-                let [ty] = self.convert_operands(s.inst, expr, [ty], "number")?;
-                Ok(builtins::unary_result(*op, ty))
+                let ([ty], conversions) = self.convert_operands(s.inst, [ty], "number")?;
+                let result = if *op == perry_hir::ir::UnaryOp::Pos {
+                    Ty::NUMBER
+                } else {
+                    self.numeric_result(ty)
+                };
+                self.record_operator(s.inst, expr, conversions, result);
+                Ok(result)
             }
             // The message converts with ToString, and the cause and options are stored where
             // dynamic code reads them.
@@ -654,6 +639,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 op, left, right, ..
             } => {
                 let l = self.eval_expr(s, left)?;
+                if l == Ty::NEVER {
+                    self.record_site(s.inst, expr, SiteResolution::Selected(0));
+                    return Ok(l);
+                }
                 if let Some(test) = self.types.truth(self.ctx, l, *op == LogicalOp::Coalesce) {
                     let right_selected = if *op == LogicalOp::Or { !test } else { test };
                     self.record_site(
@@ -814,18 +803,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::StringCoerce(object) | Expr::TemplateStringCoerce(object) => {
                 self.eval_string_coerce(s, expr, object)
             }
-            Expr::PropertyUpdate {
-                object,
-                property,
-                byte_offset,
-                ..
-            } => self.eval_property_update(s, expr, object, property, *byte_offset),
-            Expr::IndexUpdate {
-                object,
-                index,
-                byte_offset,
-                ..
-            } => self.eval_index_update(s, expr, object, index, *byte_offset),
             Expr::JsonParse(text)
             | Expr::JsonParseTyped { text, .. }
             | Expr::JsonParseWithReviver(text, _) => {
@@ -1050,7 +1027,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 Ok(Ty::NUMBER)
             }
-            Expr::Delete(target) => self.eval_delete(s, expr, target),
+            Expr::Delete(_) => {
+                self.eval_children(s, expr, None)?;
+                Ok(Ty::BOOLEAN)
+            }
             Expr::In {
                 property: key,
                 object,
@@ -1059,7 +1039,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::Update { id, .. } => {
                 let prev = self.eval_local_get(s, *id, None)?;
                 self.convert_to_primitive(s.inst, prev)?;
-                let updated = self.updated(prev);
+                let updated = self.numeric_result(prev);
                 if let Some(lidx) = self.index.local_idx(*id) {
                     self.bind_value(s.inst, lidx, Value::scalar(updated));
                     if !self.index.locals.rows[lidx].flags.is_explicit() {
@@ -1086,7 +1066,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 | Expr::MathMinSpread(_)
                                 | Expr::MathMaxSpread(_)
                                 | Expr::ParseInt { .. }
-                                | Expr::Uint8ArraySet { .. }
                         )
                     {
                         self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;

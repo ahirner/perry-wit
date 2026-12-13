@@ -322,11 +322,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 field_name,
                 ..
             } => {
-                let value = self.defined_operand(ctx, object)?;
-                let dynamic = kind(ctx, value)? == Kind::Json;
+                let value = self.expression(ctx, object)?;
+                let dynamic =
+                    Kind::of(ctx, present_type(ctx, value.get_type(ctx))) == Some(Kind::Json);
                 Ok((value, dynamic.then_some((*class_id, field_name.as_str()))))
             }
-            _ => Ok((self.defined_operand(ctx, object)?, None)),
+            _ => Ok((self.expression(ctx, object)?, None)),
         }
     }
 
@@ -648,13 +649,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 internal!("missing declared field {} in class layout", field.name)
             })?;
             let assigned = match &field.init {
-                Some(expr) => expressions::Assigned::Expression(expr),
-                None => expressions::Assigned::Value(
-                    self.emit_value(UndefinedOp::with_type(ctx, ty), ctx),
-                ),
+                Some(expr) => self.expression_with(ctx, expr, Some(ty))?,
+                None => self.emit_value(UndefinedOp::with_type(ctx, ty), ctx),
             };
-            expressions::Member::Field(instance, &field.name, index, ty)
-                .write(self, ctx, assigned)?;
+            expressions::Member::Field(field.name.as_str().into(), index, ty)
+                .write(self, ctx, instance, assigned)?;
         }
         self.frame.owner = previous;
         Ok(())

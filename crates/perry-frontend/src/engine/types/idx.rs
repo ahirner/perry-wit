@@ -83,7 +83,7 @@ impl<I: Idx, T> IdxVec<I, T> {
         self.data.get(id.index())
     }
     /// Materialize a slot for an ID minted by the primary table.
-    pub(super) fn slot(&mut self, id: I) -> &mut T
+    pub(in crate::engine) fn slot(&mut self, id: I) -> &mut T
     where
         T: Default,
     {
@@ -329,7 +329,6 @@ macro_rules! span_type {
 }
 
 span_type!(
-    FieldLocSpan,
     ExportParams,
     BindingSpan,
     PromiseSpan,
@@ -339,21 +338,21 @@ span_type!(
     EnvFieldSpan,
     CaptureConversionSpan,
     CaptureSpan,
-    ActivationSpan,
+    LocationSpan,
 );
 
 impl<T> IdxVec<LocId, T> {
-    pub(in crate::engine) fn append_activation(
+    pub(in crate::engine) fn append_locations(
         &mut self,
         values: impl ExactSizeIterator<Item = T>,
-    ) -> ActivationSpan {
+    ) -> LocationSpan {
         let span = sealed::MintSpan::from_range(self.data.len(), values.len());
         self.data.extend(values);
         span
     }
 }
 
-impl ActivationSpan {
+impl LocationSpan {
     pub(in crate::engine) fn locations(self) -> impl ExactSizeIterator<Item = LocId> {
         sealed::MintSpan::range(self).map(sealed::MintIdx::from_usize)
     }
@@ -418,13 +417,6 @@ pub(crate) enum CellKind {
     Promise,
 }
 impl CellKind {
-    pub(in crate::engine) fn accepts_index(self, key: Ty) -> bool {
-        match self {
-            Self::Array | Self::LocalArray => matches!(key, Ty::NUMBER | Ty::INT32 | Ty::DYNAMIC),
-            Self::Dict => key == Ty::STRING,
-            Self::Promise => false,
-        }
-    }
     pub(crate) fn is_array(self) -> bool {
         matches!(self, Self::Array | Self::LocalArray)
     }
@@ -492,6 +484,17 @@ pub(crate) enum TyKind {
 }
 
 impl TyKind {
+    pub(in crate::engine) fn is_array(self) -> bool {
+        matches!(
+            self,
+            Self::Array(_)
+                | Self::Cell {
+                    kind: CellKind::Array | CellKind::LocalArray,
+                    ..
+                }
+        )
+    }
+
     pub(crate) fn scalar(self) -> Option<perry_mir::ValueKind> {
         use perry_mir::ValueKind as K;
         Some(match self {
@@ -564,6 +567,7 @@ impl LocalFlags {
     pub(crate) const GLOBAL_SLOT: Self = Self(1 << 13);
     pub(crate) const STATIC_FIELD: Self = Self((1 << 14) | Self::GLOBAL_SLOT.0 | Self::GENERATED.0);
     pub(crate) const CHECKED_GLOBAL: Self = Self((1 << 16) | Self::GLOBAL_SLOT.0);
+    pub(crate) const NON_NULL_ASSERTION: Self = Self(1 << 3);
     pub(crate) const ASSERTED: Self = Self(1 << 15);
     pub(crate) const GENERATED: Self = Self(1 << 12);
     pub(crate) fn implicit_parameter(self, param: &perry_hir::ir::Param) -> bool {

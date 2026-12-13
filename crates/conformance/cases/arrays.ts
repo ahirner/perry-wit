@@ -96,6 +96,9 @@ console.log("find-last", nums.findLast((x) => x < 4), nums.findLastIndex((x) => 
     catch (error) { console.log("callback-validation", name, reads, (error as Error).name); }
   }
   console.log("string-index", Array.prototype.indexOf.call("ab", "b"));
+  const pair = { 0: "a", 1: "b", length: 2 };
+  const pop = Array.prototype.pop;
+  console.log("borrowed-pop", pop.call(pair), pair[1], pair.length, Object.keys(pair).join());
   try { Uint8Array.prototype.every.call([1], () => true); }
   catch (error) { console.log("byte-brand", (error as Error).name); }
 }
@@ -435,6 +438,20 @@ function tupleLabel(): string { return "x"; }
   const counts = [1];
   counts[0]++;
   const before = counts[0]--;
+  const dict: Record<string, number> = {length: 1};
+  console.log("length updates", counts["length"]++, counts[1], --counts.length,
+    dict.length++, ++dict["length"], dict.length);
+  const fields = {a: 1, b: 3};
+  let conversions = 0;
+  const key = { toString() { return ++conversions === 1 ? "a" : "b"; } };
+  console.log("computed update", fields[(console.log("key"), key as unknown as keyof typeof fields)]++, fields.a, fields.b, conversions);
+  const inserted: any[] = [];
+  inserted["0"] = 1;
+  const zero = { toString() { return "0"; } };
+  inserted[zero as any] = true;
+  let lengths = 0;
+  inserted.length = { valueOf() { return ++lengths === 1 ? 4294967297 : 1; } } as any;
+  console.log("array keys", inserted[0], lengths, inserted.length);
   const big = { b: 1n };
   big.b++;
   let local = 1n;

@@ -350,8 +350,28 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    /// An object key can convert to an index on either access of an update.
+    pub(super) fn may_index(&self, key: Ty) -> bool {
+        self.types
+            .alternatives(&key)
+            .iter()
+            .any(|&item| match self.types.kind(item) {
+                TyKind::Symbol
+                | TyKind::Void
+                | TyKind::Null
+                | TyKind::Never
+                | TyKind::Bottom
+                | TyKind::Boolean
+                | TyKind::BooleanLiteral(_) => false,
+                TyKind::Literal(_) => self.is_index(item),
+                _ => true,
+            })
+    }
+
     pub(super) fn is_index(&self, key: Ty) -> bool {
-        self.types.kind(key).scalar() == Some(perry_mir::ValueKind::Number)
+        let kind = self.types.kind(key);
+        kind.scalar() == Some(perry_mir::ValueKind::Number)
+            || matches!(kind, TyKind::Literal(name) if perry_mir::array_index(name.get(self.ctx).as_bytes()).is_some())
     }
 
     /// Records that a value reaches `home` and that the runtime reads each of its built-in

@@ -7,8 +7,8 @@ use crate::{
     shapes::{self, Declarations},
     source::CollectionKind,
 };
-use perry_hir::ir::{BinaryOp, Expr, LogicalOp, UnaryOp};
-use perry_mir::ValueKind as Kind;
+use perry_hir::ir::{BinaryOp, Expr, LogicalOp};
+use perry_mir::{BinaryKind, Intrinsic, ValueKind as Kind};
 use pliron::context::Context;
 
 pub(crate) const URL_STRING_FIELDS: &[&str] = &[
@@ -179,66 +179,100 @@ pub(crate) fn native_ty(ctx: &Context, types: &mut TypeTable, kind: Kind) -> Ty 
     }
 }
 
-pub(crate) fn binary_result(types: &mut TypeTable, op: BinaryOp, left: Ty, right: Ty) -> Ty {
-    let is_str = |t: Ty| {
-        matches!(types.kind(t), TyKind::String) || matches!(types.kind(t), TyKind::Literal(_))
-    };
-    let is_mixed_str = |t: Ty| {
-        matches!(types.kind(t), TyKind::Union(span) if types.ty_slice(span).iter().any(|&m| {
-            !matches!(m, Ty::NUMBER | Ty::INT32 | Ty::BOOLEAN | Ty::NULL | Ty::VOID)
-                && (is_str(m) || !matches!(types.kind(m), TyKind::Bottom | TyKind::Open))
-        }))
-    };
-    if [left, right].contains(&Ty::DYNAMIC)
-        && matches!(
-            op,
-            BinaryOp::Add
-                | BinaryOp::Sub
-                | BinaryOp::Mul
-                | BinaryOp::Div
-                | BinaryOp::Mod
-                | BinaryOp::Pow
-        )
-    {
-        return if op == BinaryOp::Add && (is_str(left) || is_str(right)) {
-            Ty::STRING
-        } else if op != BinaryOp::Add
-            && [left, right]
-                .into_iter()
-                .any(|ty| matches!(types.widened(ty), Ty::NUMBER | Ty::INT32))
-        {
-            Ty::NUMBER
-        } else {
-            Ty::DYNAMIC
-        };
-    }
-    if op == BinaryOp::Add {
-        if is_str(left) || is_str(right) {
-            return Ty::STRING;
+#[derive(Clone, Copy)]
+pub(crate) enum Binary {
+    Arithmetic(BinaryKind, Intrinsic),
+    Power,
+    Bitwise(Intrinsic),
+}
+
+impl From<BinaryOp> for Binary {
+    fn from(op: BinaryOp) -> Self {
+        match op {
+            BinaryOp::Add => Self::Arithmetic(BinaryKind::Add, Intrinsic::JsonAdd),
+            BinaryOp::Sub => Self::Arithmetic(BinaryKind::Sub, Intrinsic::JsonSub),
+            BinaryOp::Mul => Self::Arithmetic(BinaryKind::Mul, Intrinsic::JsonMul),
+            BinaryOp::Div => Self::Arithmetic(BinaryKind::Div, Intrinsic::JsonDiv),
+            BinaryOp::Mod => Self::Arithmetic(BinaryKind::Rem, Intrinsic::JsonRem),
+            BinaryOp::Pow => Self::Power,
+            BinaryOp::BitAnd => Self::Bitwise(Intrinsic::BitAnd),
+            BinaryOp::BitOr => Self::Bitwise(Intrinsic::BitOr),
+            BinaryOp::BitXor => Self::Bitwise(Intrinsic::BitXor),
+            BinaryOp::Shl => Self::Bitwise(Intrinsic::ShiftLeft),
+            BinaryOp::Shr => Self::Bitwise(Intrinsic::ShiftRight),
+            BinaryOp::UShr => Self::Bitwise(Intrinsic::ShiftRightUnsigned),
         }
-        if left == Ty::BOTTOM || right == Ty::BOTTOM {
-            return Ty::BOTTOM;
-        }
-        if left == Ty::BIGINT && right == Ty::BIGINT {
-            return Ty::BIGINT;
-        }
-        if is_mixed_str(left) || is_mixed_str(right) {
-            return types.union(&[Ty::NUMBER, Ty::STRING]);
-        }
-        return Ty::NUMBER;
-    }
-    if left == Ty::BIGINT && right == Ty::BIGINT {
-        Ty::BIGINT
-    } else {
-        Ty::NUMBER
     }
 }
 
-pub(crate) fn unary_result(op: UnaryOp, operand: Ty) -> Ty {
-    match op {
-        UnaryOp::Not => Ty::BOOLEAN,
-        UnaryOp::Neg | UnaryOp::BitNot if operand == Ty::BIGINT => Ty::BIGINT,
-        UnaryOp::Neg | UnaryOp::Pos | UnaryOp::BitNot => Ty::NUMBER,
+impl Binary {
+    fn concatenates(self) -> bool {
+        matches!(self, Self::Arithmetic(BinaryKind::Add, _))
+    }
+
+    pub(crate) fn hint(self) -> &'static str {
+        if self.concatenates() {
+            "default"
+        } else {
+            "number"
+        }
+    }
+
+    pub(crate) fn result(self, types: &mut TypeTable, operands: [Ty; 2]) -> Ty {
+        if self.concatenates()
+            && operands
+                .iter()
+                .any(|&t| types.kind(t).scalar() == Some(Kind::String))
+        {
+            return Ty::STRING;
+        }
+        if operands.contains(&Ty::BOTTOM) {
+            return Ty::BOTTOM;
+        }
+        if let Self::Bitwise(_) = self {
+            return if operands == [Ty::BIGINT; 2] {
+                Ty::BIGINT
+            } else {
+                Ty::NUMBER
+            };
+        }
+        if operands.contains(&Ty::DYNAMIC) {
+            return if !self.concatenates()
+                && operands
+                    .iter()
+                    .any(|&ty| matches!(types.widened(ty), Ty::NUMBER | Ty::INT32))
+            {
+                Ty::NUMBER
+            } else {
+                Ty::DYNAMIC
+            };
+        }
+        let bigint = operands
+            .iter()
+            .all(|t| types.alternatives(t).contains(&Ty::BIGINT));
+        let string = self.concatenates()
+            && operands.iter().any(|t| {
+                types.alternatives(t).iter().any(|&item| {
+                    types.kind(item).scalar() == Some(Kind::String)
+                        || matches!(types.kind(*t), TyKind::Union(_))
+                            && types.kind(item).scalar().is_none()
+                            && !matches!(item, Ty::NULL | Ty::VOID | Ty::OPEN | Ty::BOTTOM)
+                })
+            });
+        if bigint {
+            // With two optional operands both may be absent, in which case the result is a number.
+            if string {
+                types.union(&[Ty::NUMBER, Ty::STRING, Ty::BIGINT])
+            } else if operands.contains(&Ty::BIGINT) {
+                Ty::BIGINT
+            } else {
+                types.union(&[Ty::NUMBER, Ty::BIGINT])
+            }
+        } else if string {
+            types.union(&[Ty::NUMBER, Ty::STRING])
+        } else {
+            Ty::NUMBER
+        }
     }
 }
 
@@ -460,7 +494,6 @@ pub(crate) fn leaf_expr_type(ctx: &Context, types: &mut TypeTable, expr: &Expr) 
         expr if let Some((op, _)) = hir_intrinsic(expr, false) => {
             signature_result(ctx, types, op.result_kinds())
         }
-        Expr::Uint8ArraySet { .. } => Ty::NUMBER,
         Expr::UrlSetPathname { .. } => Ty::STRING,
         _ => {
             use perry_hir::types::Type;
@@ -506,6 +539,7 @@ pub(crate) fn property_type(
             Some(types.with_absences(Ty::STRING, Absence::Undefined))
         }
         kind if typed_array(ctx, decls, kind).is_some() && property == "length" => Some(Ty::NUMBER),
+        TyKind::Regex(_) if property == "lastIndex" => Some(Ty::NUMBER),
         TyKind::String | TyKind::Literal(_) if property == "length" => Some(Ty::NUMBER),
         kind if property == "length"
             && (matches!(kind, TyKind::Array(_) | TyKind::Tuple(_))

@@ -92,9 +92,9 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<T> {
         let callee = Frame::new(BodyOwner::Function(owner), this_slot);
         let caller = std::mem::replace(&mut self.frame, callee);
-        let bindings = self.locals.scope();
+        let bindings = self.shapes.bindings.scope();
         let result = lower(self, ctx);
-        self.locals.restore(bindings);
+        self.shapes.bindings.restore(bindings);
         self.frame = caller;
         result
     }

@@ -1,11 +1,9 @@
 //! Preserve iterator acquisition, stepping and abrupt completion across HIR lowering.
 use perry_parser::swc_ecma_ast as ast;
-use perry_wit_diagnostics::{Diagnostic, Result};
+use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::{bail_unsupported, ensure_unsupported};
-use std::collections::HashSet;
-use swc_common::{DUMMY_SP, SyntaxContext, util::take::Take};
+use swc_common::{DUMMY_SP, util::take::Take};
 use swc_ecma_utils::ExprFactory;
-use swc_ecma_visit::{VisitMut, VisitMutWith};
 
 pub(crate) fn is_writable_to_web(expr: &perry_hir::ir::Expr) -> bool {
     matches!(expr, perry_hir::ir::Expr::NativeMethodCall {
@@ -264,93 +262,4 @@ fn awaited(call: ast::Expr) -> ast::AwaitExpr {
         span: DUMMY_SP,
         arg: call.into(),
     }
-}
-
-pub(super) fn preserve_options(
-    module: &mut ast::Module,
-    unresolved: SyntaxContext,
-    locations: &super::Locations,
-) -> Result<()> {
-    struct Options<'a> {
-        locations: &'a super::Locations<'a>,
-        error: Option<Diagnostic>,
-        unresolved: SyntaxContext,
-    }
-    impl VisitMut for Options<'_> {
-        fn visit_mut_new_expr(&mut self, new: &mut ast::NewExpr) {
-            new.visit_mut_children_with(self);
-            if matches!(&*new.callee, ast::Expr::Ident(name) if name.sym == "TextDecoder" && name.ctxt == self.unresolved)
-                && let Err(error) = normalize_decoder_constructor(new, self.locations)
-                && self.error.is_none()
-            {
-                self.error = Some(error);
-            }
-        }
-    }
-    let mut options = Options {
-        locations,
-        error: None,
-        unresolved,
-    };
-    module.visit_mut_with(&mut options);
-    options.error.map_or(Ok(()), Err)
-}
-
-fn normalize_decoder_constructor(
-    new: &mut ast::NewExpr,
-    locations: &super::Locations,
-) -> Result<()> {
-    let Some(args) = new.args.as_mut() else {
-        return Ok(());
-    };
-    ensure_unsupported!(
-        args.len() <= 2 && args.iter().all(|a| a.spread.is_none()),
-        "TextDecoder takes a literal UTF-8 label and inline options"
-    );
-    let Some(options) = args.get_mut(1) else {
-        return Ok(());
-    };
-    if matches!(&*options.expr, ast::Expr::Ident(i) if i.sym == "undefined") {
-        return Ok(());
-    }
-    let ast::Expr::Object(options) = &mut *options.expr else {
-        bail_unsupported!("TextDecoder options must be an inline object");
-    };
-    let mut names = HashSet::new();
-    for property in &mut options.props {
-        let ast::PropOrSpread::Prop(property) = property else {
-            bail_unsupported!("TextDecoder option spreads are unsupported");
-        };
-        if let ast::Prop::Shorthand(id) = &**property {
-            **property = ast::Prop::KeyValue(ast::KeyValueProp {
-                key: ast::PropName::Ident(ast::IdentName::new(id.sym.clone(), id.span)),
-                value: Box::new(ast::Expr::Ident(id.clone())),
-            });
-        }
-        let ast::Prop::KeyValue(field) = &**property else {
-            bail_unsupported!("TextDecoder options need ordinary fields");
-        };
-        let name = match &field.key {
-            ast::PropName::Ident(id) => id.sym.as_ref(),
-            ast::PropName::Str(text) => text.value.as_str().ok_or_else(|| {
-                locations.annotate(
-                    Diagnostic::unsupported("TextDecoder option key is not valid UTF-8"),
-                    text.span,
-                )
-            })?,
-            _ => bail_unsupported!("TextDecoder option keys must be literal"),
-        };
-        ensure_unsupported!(
-            matches!(name, "fatal" | "ignoreBOM") && names.insert(name.to_owned()),
-            "unknown or repeated TextDecoder option {name}"
-        );
-        ensure_unsupported!(
-            matches!(
-                &*field.value,
-                ast::Expr::Ident(_) | ast::Expr::Lit(ast::Lit::Bool(_))
-            ),
-            "TextDecoder constructor flags must be booleans or local bindings"
-        );
-    }
-    Ok(())
 }

@@ -22,7 +22,7 @@ world integers {
 const SOURCE: &str = "
 export function describe(values) {
   const x = values[0];
-  return typeof x === 'bigint' ? x.toString(16) : typeof x;
+  return typeof x === 'bigint' ? (x + 1n).toString(16) : typeof x;
 }
 export function toU8(x: number) { return x; }
 export function toS8(x: number) { return x; }
@@ -76,7 +76,7 @@ fn number_results_wrap_like_javascript() -> Result<()> {
         assert_eq!(call(name, &[Val::Float64(x)])?, expected, "{name}({x})");
     }
     for (items, expected) in [
-        (vec![Val::U64(9_007_199_254_740_993)], "20000000000001"),
+        (vec![Val::U64(9_007_199_254_740_993)], "20000000000002"),
         (vec![], "undefined"),
     ] {
         assert_eq!(

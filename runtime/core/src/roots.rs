@@ -285,6 +285,14 @@ impl Roots {
 
     unsafe fn collect(&mut self) {
         self.snapshot.clear();
+        #[cfg(feature = "ephemerons")]
+        {
+            // SAFETY: this is the current instance's property table slot.
+            let table = unsafe { *crate::region::perry_property_table() };
+            if !table.is_null() {
+                self.snapshot.push(table);
+            }
+        }
         self.stack.copy_since(ptr::null_mut(), &mut self.snapshot);
         // SAFETY: compiled module cells are static, pointer-typed storage.
         self.snapshot
@@ -481,20 +489,23 @@ pub(crate) extern "C" fn perry_gc_unpin(token: u32) {
     roots().unpin(token);
 }
 
-/// Register a static module cell once so subsequent stores replace its root in place.
+/// Store a module reference. Its first store publishes the cell as a root.
 ///
 /// # Safety
-/// `cell` contains an exact pointer at byte 0 and a zero-initialized registration flag at 12.
+/// `cell` is an aligned, initially zeroed module cell that holds exact pointers
+/// and lives for the instance lifetime.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn perry_gc_global(cell: *mut u8) {
-    // SAFETY: the compiler allocates sixteen static bytes for each module cell.
+pub(crate) unsafe extern "C" fn perry_gc_store_global(cell: *mut u8, value: *mut u8) {
+    // SAFETY: the compiler reserves a pointer and an initialization word in each cell.
     unsafe {
-        let registered = cell
-            .add(crate::layout::cell::REGISTERED as usize)
+        let slot = cell.cast::<*mut u8>();
+        slot.write(value);
+        let initialized = cell
+            .add(crate::layout::cell::INITIALIZED as usize)
             .cast::<u32>();
-        if *registered == 0 {
-            roots().globals.push(cell.cast());
-            *registered = 1;
+        if *initialized == 0 {
+            roots().globals.push(slot);
+            *initialized = 1;
         }
     }
 }

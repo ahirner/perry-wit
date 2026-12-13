@@ -25,7 +25,6 @@
 //! `module` drives the lowering of a whole module and `function` lowers individual functions,
 //! dispatching operations through `ops` to the topical modules. `async_split` transforms async
 //! functions into state machines, and [boundary] binds them to the canonical ABI.
-use perry_abi::layout::descriptor::{OMITTED_BOOL, OMITTED_REF, UNDEFINED_BOOL};
 use perry_mir::PlironResultExt as _;
 use perry_wit_diagnostics::{Result, internal};
 use pliron::{

@@ -108,63 +108,32 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     /// Delete an array slot, dictionary entry, optional record field or dynamic property.
-    pub(super) fn delete_operator(&mut self, ctx: &mut Context, inner: &'s Expr) -> Result<Value> {
-        use hir_compat::MemberKey;
-        let (object, property) = hir_compat::member(inner).ok_or_else(|| {
-            unsupported!("delete operator requires a property or index access on a Record<K, V>")
-        })?;
-        let mut obj = self.defined_operand(ctx, object)?;
-        let mut ty = obj.get_type(ctx);
-        let expando = if let Some(record) = perry_mir::typed::<RecordType>(ctx, ty) {
-            record.deref(ctx).kind() == RecordKind::Object
-                && record.deref(ctx).fields().to_diag(ctx)?.is_empty()
-        } else {
-            false
+    pub(in crate::lower) fn delete_operator(
+        &mut self,
+        ctx: &mut Context,
+        object: Value,
+        property: hir_compat::MemberKey<'s>,
+    ) -> Result<Value> {
+        let key = match property {
+            hir_compat::MemberKey::Computed(index, _) => self.expression(ctx, index)?,
+            hir_compat::MemberKey::Named(name, _) => self.string(ctx, name),
         };
-        if expando || ty.deref(ctx).is::<ExceptionType>() {
-            obj = self.box_json(ctx, obj)?;
-            ty = obj.get_type(ctx);
+        let obj = self.defined(ctx, object)?;
+        let ty = obj.get_type(ctx);
+        if let Some((key_ty, _, _)) = dict_entry_types(ctx, ty) {
+            self.kv_delete(ctx, obj, key, key_ty)?;
+            return Ok(self.boolean(ctx, true));
         }
-        let dictionary = dict_entry_types(ctx, ty);
-        if dictionary.is_some() || ty.deref(ctx).is::<JsonType>() || ty.deref(ctx).is::<ArrayType>()
-        {
-            let key = match property {
-                MemberKey::Computed(index, _) => self.expression(ctx, index)?,
-                MemberKey::Named(name, _) => self.string(ctx, name),
-            };
-            if let Some((key_ty, _, _)) = dictionary {
-                self.kv_delete(ctx, obj, key, key_ty)?;
-                return Ok(self.boolean(ctx, true));
-            }
-            let key = self.primitive_operand(ctx, key, "string")?;
-            if ty.deref(ctx).is::<ArrayType>() && key.get_type(ctx).deref(ctx).is::<FP64Type>() {
-                let present = self.emit_value(perry_mir::ArrayPresentOp::new(ctx, obj, key), ctx);
-                let done = self.enter_case(ctx, present);
-                self.emit(perry_mir::ArrayHoleOp::new(ctx, obj, key), ctx);
-                self.jump(ctx, done);
-                self.switch_to(done);
-                return Ok(self.boolean(ctx, true));
-            }
-            return Ok(self.intrinsic(ctx, Intrinsic::JsonDelete, vec![obj, key]));
+        let key = self.primitive_operand(ctx, key, "string")?;
+        if ty.deref(ctx).is::<ArrayType>() && key.get_type(ctx).deref(ctx).is::<FP64Type>() {
+            let present = self.emit_value(perry_mir::ArrayPresentOp::new(ctx, obj, key), ctx);
+            let done = self.enter_case(ctx, present);
+            self.emit(perry_mir::ArrayHoleOp::new(ctx, obj, key), ctx);
+            self.jump(ctx, done);
+            self.switch_to(done);
+            return Ok(self.boolean(ctx, true));
         }
-        if let Some(property) = property.name()
-            && let Some(rec) = perry_mir::typed::<RecordType>(ctx, ty)
-            && rec.deref(ctx).kind() == RecordKind::Object
-        {
-            let field_ty = rec.deref(ctx).field(property).map(|(_, t)| t);
-            if let Some(field_ty) = field_ty
-                && admits_undefined(ctx, field_ty)
-            {
-                let omitted = self.emit_value(OmittedOp::with_type(ctx, field_ty), ctx);
-                self.emit(FieldSetOp::new(ctx, obj, property.to_owned(), omitted), ctx);
-                return Ok(self.boolean(ctx, true));
-            }
-        }
-        if property.name().is_none() {
-            bail_unsupported!("delete operator is only supported on Record<K, V> dictionary types")
-        }
-        bail_unsupported!(
-            "delete operator is only supported on Record<K, V> dictionary types or optional record fields"
-        )
+        let obj = self.box_json(ctx, obj)?;
+        Ok(self.intrinsic(ctx, Intrinsic::JsonDelete, vec![obj, key]))
     }
 }

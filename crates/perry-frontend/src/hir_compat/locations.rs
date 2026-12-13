@@ -10,8 +10,6 @@ use swc_common::{Span, Spanned};
 use swc_ecma_visit::{Visit, VisitWith};
 
 const CONST_TUPLE: &str = "\0perry_const_tuple";
-const NON_NULL: &str = "\0perry_non_null";
-
 pub(crate) fn has_source_offset(offset: u32) -> bool {
     offset != 0
 }
@@ -73,16 +71,6 @@ pub(crate) fn const_tuple(parts: &[Expr]) -> Option<&[Expr]> {
     }
 }
 
-pub(crate) fn non_null_assertion(expr: &Expr) -> Option<&Expr> {
-    let Expr::Sequence(parts) = expr else {
-        return None;
-    };
-    match parts.as_slice() {
-        [Expr::String(token), value] if token == NON_NULL => Some(value),
-        _ => None,
-    }
-}
-
 struct FunctionInfo {
     label: Option<String>,
     span: Span,
@@ -96,13 +84,18 @@ struct SourceFile<'s> {
     positions: std::ops::RangeInclusive<u32>,
 }
 
+enum Access {
+    Property,
+    Asserted,
+    Pattern,
+}
+
 #[derive(Default)]
 pub(crate) struct Locations<'s> {
     files: Vec<SourceFile<'s>>,
     functions: HashMap<String, FunctionInfo>,
     calls: HashMap<u32, Span>,
-    members: HashMap<u32, Span>,
-    pattern_keys: HashMap<u32, Span>,
+    members: HashMap<u32, (Span, Access)>,
     types: HashMap<String, Span>,
     imports: HashMap<String, Span>,
     operators: HashMap<u32, Span>,
@@ -116,31 +109,6 @@ impl<'s> Locations<'s> {
         if expr.span().is_dummy() {
             return;
         }
-        let asserted = match expr {
-            ast::Expr::TsAs(cast) => Some((&*cast.expr, &*cast.type_ann)),
-            ast::Expr::TsTypeAssertion(cast) => Some((&*cast.expr, &*cast.type_ann)),
-            _ => None,
-        };
-        if let Some((ast::Expr::Member(member), ast::TsType::TsKeywordType(keyword))) = asserted
-            && matches!(member.prop, ast::MemberProp::Computed(_))
-            && matches!(
-                keyword.kind,
-                ast::TsKeywordTypeKind::TsNumberKeyword
-                    | ast::TsKeywordTypeKind::TsStringKeyword
-                    | ast::TsKeywordTypeKind::TsBooleanKeyword
-                    | ast::TsKeywordTypeKind::TsBigIntKeyword
-                    | ast::TsKeywordTypeKind::TsSymbolKeyword
-                    | ast::TsKeywordTypeKind::TsObjectKeyword
-            )
-        {
-            // Keep the asserted read distinct from a possibly missing indexed result in HIR.
-            *expr = ast::SeqExpr {
-                span: expr.span(),
-                exprs: vec![Box::new(0.into()), Box::new(expr.take())],
-            }
-            .into();
-            return;
-        }
         match expr {
             ast::Expr::TsConstAssertion(assertion)
                 if matches!(assertion.expr.unwrap_parens(), ast::Expr::Array(_)) =>
@@ -148,13 +116,6 @@ impl<'s> Locations<'s> {
                 *expr = ast::SeqExpr {
                     span: assertion.span,
                     exprs: vec![Box::new(CONST_TUPLE.into()), assertion.expr.take()],
-                }
-                .into();
-            }
-            ast::Expr::TsNonNull(assertion) => {
-                *expr = ast::SeqExpr {
-                    span: assertion.span,
-                    exprs: vec![Box::new(NON_NULL.into()), assertion.expr.take()],
                 }
                 .into();
             }
@@ -442,10 +403,7 @@ impl<'s> Locations<'s> {
     }
 
     fn member_source(&self, offset: u32) -> Option<Span> {
-        self.members
-            .get(&offset)
-            .copied()
-            .or_else(|| self.pattern_keys.get(&offset).copied())
+        Some(self.members.get(&offset)?.0)
     }
 
     pub(crate) fn member_text(&self, offset: u32) -> Option<&'s str> {
@@ -467,7 +425,11 @@ impl<'s> Locations<'s> {
     }
 
     pub(crate) fn is_pattern_key(&self, byte_offset: u32) -> bool {
-        self.pattern_keys.contains_key(&byte_offset)
+        matches!(self.members.get(&byte_offset), Some((_, Access::Pattern)))
+    }
+
+    pub(crate) fn asserted_receiver(&self, byte_offset: u32) -> bool {
+        matches!(self.members.get(&byte_offset), Some((_, Access::Asserted)))
     }
 
     pub(crate) fn member_span(&self, byte_offset: u32) -> Option<SourceSpan> {
@@ -565,15 +527,7 @@ impl<'s> Locations<'s> {
             fn visit_call_expr(&mut self, call: &ast::CallExpr) {
                 if call.span.lo.0 != 0 {
                     let token = match &call.callee {
-                        ast::Callee::Expr(callee) => match callee.unwrap_with(|e| match e {
-                            ast::Expr::Paren(p) => Some(&p.expr),
-                            ast::Expr::TsAs(t) => Some(&t.expr),
-                            ast::Expr::TsNonNull(t) => Some(&t.expr),
-                            ast::Expr::TsSatisfies(t) => Some(&t.expr),
-                            ast::Expr::TsTypeAssertion(t) => Some(&t.expr),
-                            ast::Expr::TsConstAssertion(t) => Some(&t.expr),
-                            _ => None,
-                        }) {
+                        ast::Callee::Expr(callee) => match crate::source::operand(callee).expr {
                             ast::Expr::Member(m) => m.prop.span().lo,
                             ast::Expr::SuperProp(m) => m.prop.span().lo,
                             _ => call.span.lo,
@@ -593,14 +547,21 @@ impl<'s> Locations<'s> {
                     ast::ObjectPatProp::Rest(_) => None,
                 };
                 if let Some(span) = key {
-                    self.locations.pattern_keys.insert(span.lo.0, span);
+                    self.locations
+                        .members
+                        .insert(span.lo.0, (span, Access::Pattern));
                 }
                 prop.visit_children_with(self);
             }
             fn visit_member_expr(&mut self, member: &ast::MemberExpr) {
+                let access = if crate::source::operand(&member.obj).asserted_non_null {
+                    Access::Asserted
+                } else {
+                    Access::Property
+                };
                 self.locations
                     .members
-                    .insert(member.prop.span().lo.0, member.span);
+                    .insert(member.prop.span().lo.0, (member.span, access));
                 member.visit_children_with(self);
             }
             fn visit_new_expr(&mut self, new_expr: &ast::NewExpr) {

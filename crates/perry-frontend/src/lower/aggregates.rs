@@ -2,23 +2,8 @@
 mod records;
 
 use super::*;
-use expressions::{Assigned, Member};
 
 impl<'s> FunctionBuilder<'s, '_> {
-    pub(super) fn set_typed_index(
-        &mut self,
-        ctx: &mut Context,
-        array: Value,
-        set: Intrinsic,
-        index: &'s Expr,
-        value: &'s Expr,
-    ) -> Result<Value> {
-        let index = self.number_operand(ctx, index)?;
-        let value = self.number_operand(ctx, value)?;
-        self.intrinsic_void(ctx, set, vec![array, index, value]);
-        Ok(value)
-    }
-
     pub(super) fn literal_operation(
         &mut self,
         ctx: &mut Context,
@@ -89,60 +74,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         );
     }
 
-    /// Lower `array[index] = value` for arrays and tuples.
-    pub(super) fn set_index(
-        &mut self,
-        ctx: &mut Context,
-        object: &'s Expr,
-        index: &'s Expr,
-        value: &'s Expr,
-    ) -> Result<Value> {
-        let array = self.defined_operand(ctx, object)?;
-        if array.get_type(ctx).deref(ctx).is::<JsonType>() {
-            let key = self.dynamic_operand(ctx, index)?;
-            let value = self.dynamic_operand(ctx, value)?;
-            return self.dynamic_property(ctx, array, key, Some(value));
-        }
-        if let Some(ops) = kind(ctx, array)?.typed_array() {
-            return self.set_typed_index(ctx, array, ops.set, index, value);
-        }
-        if let Some(record) = perry_mir::typed::<RecordType>(ctx, array.get_type(ctx))
-            && record.deref(ctx).kind() == RecordKind::Tuple
-        {
-            let position = hir_compat::tuple_position(index)
-                .ok_or_else(|| unsupported!("tuples require literal positions"))?;
-            return Member::field(ctx, array, &format!("_{position}"), None)?
-                .write(self, ctx, Assigned::Expression(value))?
-                .ok_or_else(|| internal!("missing tuple field value"));
-        }
-        // An object names the field of a numeric key by the key's string.
-        if perry_mir::typed::<RecordType>(ctx, array.get_type(ctx)).is_some()
-            && self.shapes.collection(ctx, array.get_type(ctx)).is_none()
-            && let Some(position) = hir_compat::tuple_position(index)
-        {
-            return Member::field(ctx, array, &position.to_string(), None)?
-                .write(self, ctx, Assigned::Expression(value))?
-                .ok_or_else(|| internal!("missing field value"));
-        }
-        ensure_unsupported!(
-            kind(ctx, array)? == Kind::Array,
-            "computed property keys are only supported on arrays (subset rule R1)"
-        );
-        if let Some((k_ty, v_ty, _)) =
-            crate::lower::collections::dict_entry_types(ctx, array.get_type(ctx))
-        {
-            let key = self.coerced_operand(ctx, index, k_ty)?;
-            let val = self.coerced_operand(ctx, value, v_ty)?;
-            self.kv_set(ctx, array, key, val)?;
-            return Ok(val);
-        }
-        let element = self.array_element(ctx, array)?;
-        let index = self.index(ctx, index)?;
-        let value = self.coerced_operand(ctx, value, element)?;
-        self.emit(ArraySetOp::new(ctx, array, index, value), ctx);
-        Ok(value)
-    }
-
     pub(super) fn capture_field(
         &mut self,
         ctx: &mut Context,
@@ -171,100 +102,6 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let op = FieldGetOp::new(ctx, value, name.to_owned()).to_diag(ctx)?;
         self.field_read(ctx, op)
-    }
-
-    pub(super) fn set_field(
-        &mut self,
-        ctx: &mut Context,
-        object: &'s Expr,
-        field: &str,
-        value: &'s Expr,
-        setter: Option<crate::engine::types::InstanceId>,
-    ) -> Result<Option<Value>> {
-        if let Expr::ClassRef(class_name) = object {
-            return self
-                .local_set(
-                    ctx,
-                    self.shapes.static_field(object, class_name, field)?,
-                    value,
-                )
-                .map(Some);
-        }
-        let (record, private) = self.assigned_receiver(ctx, object)?;
-        if kind(ctx, record)? == Kind::Json {
-            let key = self.string(ctx, field);
-            let value = self.dynamic_operand(ctx, value)?;
-            self.private_write(ctx, record, private)?;
-            return self
-                .dynamic_property(ctx, record, key, Some(value))
-                .map(Some);
-        }
-        // A dictionary is an array of entries whose `length` is an entry like any other.
-        if kind(ctx, record)? == Kind::Array
-            && field == "length"
-            && crate::lower::collections::dict_entry_types(ctx, record.get_type(ctx)).is_none()
-        {
-            return self.set_array_length(ctx, record, value).map(Some);
-        }
-        if kind(ctx, record)? == Kind::Regex && field == "lastIndex" {
-            let value = self.expression(ctx, value)?;
-            self.intrinsic_void(ctx, Intrinsic::RegexSetLastIndex, vec![record, value]);
-            return Ok(Some(value));
-        }
-        if let Some(id) = setter {
-            return Member::Accessor(record, id).write(self, ctx, Assigned::Expression(value));
-        }
-        let record = if crate::lower::value_unions::is_value_union(ctx, record.get_type(ctx)) {
-            let payload = perry_mir::VariantType::of(ctx, record.get_type(ctx))
-                .to_diag(ctx)?
-                .case("object")
-                .flatten()
-                .ok_or_else(|| {
-                    diag!(
-                        codes::TYPE_MISMATCH,
-                        "property write requires a record alternative"
-                    )
-                })?;
-            self.emit_value(perry_mir::VariantPayloadOp::new(ctx, record, payload), ctx)
-        } else {
-            record
-        };
-
-        if let Some((_, v_ty, _)) =
-            crate::lower::collections::dict_entry_types(ctx, record.get_type(ctx))
-        {
-            let key = self.string(ctx, field);
-            let val = self.coerced_operand(ctx, value, v_ty)?;
-            self.kv_set(ctx, record, key, val)?;
-            return Ok(Some(val));
-        }
-        // A built-in value keeps no own property besides those above.
-        let builtin = match perry_mir::typed::<RecordType>(ctx, record.get_type(ctx)) {
-            Some(shape) => match shape.deref(ctx).kind() {
-                RecordKind::Object => None,
-                RecordKind::Callable => Some("function"),
-                RecordKind::Map => Some("Map"),
-                RecordKind::Set => Some("Set"),
-                RecordKind::Tuple | RecordKind::DictionaryEntry => Some("tuple"),
-                RecordKind::ArrayKeys
-                | RecordKind::ArrayValues
-                | RecordKind::ArrayEntries
-                | RecordKind::MapKeys
-                | RecordKind::MapValues
-                | RecordKind::MapEntries
-                | RecordKind::SetValues
-                | RecordKind::SetEntries => Some("iterator"),
-            },
-            None => Some(kind(ctx, record)?.label()),
-        };
-        if let Some(builtin) = builtin {
-            bail_unsupported!("own properties of a statically typed {builtin} are not supported");
-        }
-        Member::field(ctx, record, field, Some(RecordKind::Object))?.write(
-            self,
-            ctx,
-            Assigned::Expression(value),
-        )
     }
 
     pub(super) fn array_constructor(
@@ -390,18 +227,36 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     /// `array.length = value`, as ArraySetLength runs it once a frozen array's read-only
     /// length let the write through: the runtime shortens the array, and holes extend it.
-    fn set_array_length(
+    pub(super) fn set_array_length(
         &mut self,
         ctx: &mut Context,
         array: Value,
-        value: &'s Expr,
-    ) -> Result<Value> {
-        let assigned = self.expression(ctx, value)?;
+        assigned: Value,
+    ) -> Result<()> {
         if self.shapes.specialization.freezes_objects {
             let (yes, no) = (self.boolean(ctx, true), self.boolean(ctx, false));
             self.intrinsic_void(ctx, Intrinsic::CheckMutable, vec![array, yes, no]);
         }
-        let number = self.require_number(ctx, assigned)?;
+        // ArraySetLength asks for ToUint32 and then ToNumber. A guest valueOf
+        // can return different values on those calls.
+        let first = self.primitive_operand(ctx, assigned, "number")?;
+        let number = self.convert_number(ctx, first, Intrinsic::JsonToNumber)?;
+        let number = if first == assigned {
+            number
+        } else {
+            let zero = self.number(ctx, 0.0);
+            let length = self.intrinsic(ctx, Intrinsic::ShiftRightUnsigned, vec![number, zero]);
+            let second = self.primitive_operand(ctx, assigned, "number")?;
+            let again = self.convert_number(ctx, second, Intrinsic::JsonToNumber)?;
+            let valid = self.compare(ctx, CompareKind::Eq, length, again);
+            self.choose(
+                ctx,
+                number.get_type(ctx),
+                valid,
+                |_, _| Ok(length),
+                |b, ctx| Ok(b.number(ctx, f64::NAN)),
+            )?
+        };
         let length = self.intrinsic(ctx, Intrinsic::ArraySetLength, vec![array, number]);
         let current = self.array_length(ctx, array);
         let grows = self.compare(ctx, CompareKind::Gt, length, current);
@@ -411,7 +266,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.emit(perry_mir::ArrayHoleOp::new(ctx, array, last), ctx);
         self.jump(ctx, done);
         self.switch_to(done);
-        Ok(assigned)
+        Ok(())
     }
 
     /// `array.length` as a number.

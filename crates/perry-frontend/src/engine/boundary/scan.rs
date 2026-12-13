@@ -24,6 +24,9 @@ impl<'h> ModuleIndex<'h> {
             };
             flags.insert(LocalFlags::PARAM);
             let local = self.ensure_local(param.id, owner, declared, flags);
+            scan.bindings
+                .slot(owner)
+                .push((local, Binding::Parameter(param)));
             self.locals.rows[local].annotation = annotation;
         }
         for param in params {
@@ -62,41 +65,52 @@ impl<'h> ModuleIndex<'h> {
                     name,
                     ..
                 } => {
-                    let mut flags = hir_compat::declaration_flags(scan.declarations, *id);
-                    if init.is_none() {
-                        flags.insert(LocalFlags::DEFERRED);
-                    }
-                    if module_root {
-                        flags.insert(LocalFlags::MODULE);
-                    }
-                    let declared = scan.types.intern_hir(scan.ctx, ty, flags.is_explicit());
-                    let declared = if flags.is_explicit() {
-                        scan.types.local_annotation(declared)
+                    let local = if let Some(local) = self.local_idx(*id) {
+                        // HIR emits a placeholder and an initializer for a hoisted `var`.
+                        let existing = self.locals.rows[local];
+                        if init.is_some()
+                            && (existing.owner != owner
+                                || existing.flags.contains(LocalFlags::PARAM))
+                        {
+                            self.record_local_use(*id, owner, true);
+                        }
+                        local
                     } else {
-                        declared
+                        let mut flags = hir_compat::declaration_flags(scan.declarations, *id);
+                        if init.is_none() {
+                            flags.insert(LocalFlags::DEFERRED);
+                        }
+                        if module_root {
+                            flags.insert(LocalFlags::MODULE);
+                        }
+                        let declared = scan.types.intern_hir(scan.ctx, ty, flags.is_explicit());
+                        let declared = if flags.is_explicit() {
+                            scan.types.local_annotation(declared)
+                        } else {
+                            declared
+                        };
+                        let activation = self.locals.declaration_owner(*id, owner);
+                        if activation != owner {
+                            flags.insert(LocalFlags::FORWARD_CAPTURED);
+                            flags.insert(LocalFlags::DEFERRED);
+                        }
+                        let local = self.ensure_local(*id, activation, declared, flags);
+                        if activation != owner && init.is_some() {
+                            self.record_local_use(*id, owner, true);
+                        }
+                        self.locals.bind(local, name, init.as_ref());
+                        self.locals.rows[local].annotation = if flags.is_explicit() {
+                            declared
+                        } else {
+                            scan.types.intern_hir(scan.ctx, ty, true)
+                        };
+                        if !flags.contains(LocalFlags::FOR_OF) {
+                            scan.bindings
+                                .slot(activation)
+                                .push((local, Binding::Local(name)));
+                        }
+                        local
                     };
-                    let activation = self.locals.declaration_owner(*id, owner);
-                    if activation != owner {
-                        flags.insert(LocalFlags::FORWARD_CAPTURED);
-                        flags.insert(LocalFlags::DEFERRED);
-                    }
-                    let local = self.ensure_local(*id, activation, declared, flags);
-                    let own = self.locals.rows[local].owner == owner;
-                    if !own && init.is_some() {
-                        self.record_local_use(*id, owner, true);
-                    }
-                    self.locals.bind(local, name, init.as_ref());
-                    self.locals.rows[local].annotation = if flags.is_explicit() {
-                        declared
-                    } else {
-                        scan.types.intern_hir(scan.ctx, ty, true)
-                    };
-                    if self.locals.rows[local].owner == activation
-                        && !flags.contains(LocalFlags::FOR_OF)
-                    {
-                        scan.bindings
-                            .push((activation, SourceLocal { local, name }));
-                    }
                     if let Some(init) = init {
                         if !mutable {
                             scan.strings.bind(local, init);
@@ -192,7 +206,7 @@ impl<'h> ModuleIndex<'h> {
                     self.scan_stmts(scan, std::slice::from_ref(body), owner)
                 }
                 Stmt::ReleaseBoxes(ids) => {
-                    self.external_uses.extend(ids.iter().map(|&id| (owner, id)));
+                    scan.external_uses.extend(ids.iter().map(|&id| (owner, id)));
                 }
                 other => {
                     stmt_any_expr(other, &mut |e| {
@@ -299,7 +313,9 @@ impl<'h> ModuleIndex<'h> {
                 Some(local) if self.locals.rows[local].owner == owner => {
                     self.locals.rows[local].flags.insert(use_kind);
                 }
-                _ if owner != TemplateId::INIT => self.external_uses.push((owner, *id)),
+                _ if owner != TemplateId::INIT => {
+                    scan.external_uses.push((owner, *id));
+                }
                 _ => {}
             }
         }
@@ -383,8 +399,15 @@ impl<'h> ModuleIndex<'h> {
             scan.regex_constructors.push((site, args));
         }
         match expr {
-            Expr::Call { .. } | Expr::CallSpread { .. } | Expr::StaticMethodCall { .. } => {
-                self.calls.set(site, (owner, expr));
+            Expr::Call { byte_offset, .. }
+            | Expr::CallSpread { byte_offset, .. }
+            | Expr::StaticMethodCall { byte_offset, .. } => {
+                if let Some(id) = perry_hir::tdz_check::checked_binding(expr) {
+                    scan.checked_globals.push(id);
+                }
+                if scan.locations.has_imports() {
+                    self.call_offsets.set(site, *byte_offset);
+                }
             }
             Expr::New {
                 class_name,
@@ -548,14 +571,6 @@ impl<'h> ModuleIndex<'h> {
             scan.pending_captures
                 .extend(controls.map(|id| (id, true, false)));
         }
-        if let Some((Expr::LocalGet(id), hir_compat::MemberKey::Computed(..), _)) =
-            hir_compat::member_assignment(expr)
-            && let Some(local) = self.local_idx(*id)
-        {
-            self.locals.rows[local]
-                .flags
-                .insert(LocalFlags::ELEMENT_WRITTEN);
-        }
         if let Expr::ClassExprFresh { template, .. } = expr {
             scan.per_evaluation.push(template);
         }
@@ -571,20 +586,24 @@ impl<'h> ModuleIndex<'h> {
             } => {
                 scan.static_uses.push((site, class_name, field_name));
             }
-            _ => {
-                let member = match expr {
-                    Expr::PropertyUpdate {
-                        object, property, ..
-                    } => Some((object.as_ref(), property.as_str())),
-                    _ => hir_compat::member(expr)
-                        .or_else(|| hir_compat::member_assignment(expr).map(|(o, k, _)| (o, k)))
-                        .and_then(|(o, k)| Some((o, k.name()?))),
-                };
-                if let Some((object @ Expr::ClassRef(class), field)) = member {
-                    scan.static_uses
-                        .push((self.expressions.register(object), class, field));
+            _ if let Some(reference) = hir_compat::Reference::of(expr) => {
+                match (reference.object, reference.key) {
+                    (object @ Expr::ClassRef(class), hir_compat::MemberKey::Named(field, _)) => {
+                        scan.static_uses
+                            .push((self.expressions.register(object), class, field));
+                    }
+                    (Expr::LocalGet(id), hir_compat::MemberKey::Computed(..))
+                        if reference.writes()
+                            && let Some(local) = self.local_idx(*id) =>
+                    {
+                        self.locals.rows[local]
+                            .flags
+                            .insert(LocalFlags::ELEMENT_WRITTEN);
+                    }
+                    _ => {}
                 }
             }
+            _ => {}
         }
         if let Some(binding) = crate::wit::BoundMember::at(scan.ctx, expr, scan.decls, |key| {
             self.expressions.is_dispose_key(key)

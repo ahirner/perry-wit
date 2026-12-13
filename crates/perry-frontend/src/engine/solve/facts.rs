@@ -205,10 +205,11 @@ impl Facts {
         id
     }
 
-    pub(super) fn activation(&mut self, values: Vec<Ty>) -> ActivationSpan {
-        let span = self
-            .values
-            .append_activation(values.into_iter().map(Value::pending));
+    pub(super) fn alloc_locations(
+        &mut self,
+        values: impl ExactSizeIterator<Item = Ty>,
+    ) -> LocationSpan {
+        let span = self.values.append_locations(values.map(Value::pending));
         for id in span.locations() {
             self.parents.push(id);
         }

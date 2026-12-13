@@ -209,21 +209,14 @@ impl Decisions<'_> {
         self.bodies.get(&owner).map(|body| body.instance)
     }
 
-    /// Whether the solver reached the body of `owner`; code generation emits only those.
-    pub(super) fn solved(&self, owner: BodyOwner) -> bool {
-        self.bodies.contains_key(&owner)
-    }
-
     pub(super) fn site(&self, owner: BodyOwner, expr: &Expr) -> Option<SiteEntry> {
-        Some(self.site_at(owner, self.expressions.index(expr)?))
+        self.site_at(owner, self.expressions.index(expr)?)
     }
 
-    pub(super) fn site_at(&self, owner: BodyOwner, index: ExprIdx) -> SiteEntry {
+    pub(super) fn site_at(&self, owner: BodyOwner, index: ExprIdx) -> Option<SiteEntry> {
         let source = self.expressions.source_resolution(index);
-        let Some(body) = self.bodies.get(&owner) else {
-            panic!("a lowered body without solved sites");
-        };
-        match lookup(&self.sites[body.sites], index) {
+        let body = self.bodies.get(&owner)?;
+        Some(match lookup(&self.sites[body.sites], index) {
             Some(entry) => SiteEntry {
                 resolution: entry.resolution.or(source),
                 ..*entry
@@ -232,7 +225,7 @@ impl Decisions<'_> {
                 resolution: source,
                 ..SiteEntry::default()
             },
-        }
+        })
     }
     pub(super) fn storage(&self, owner: BodyOwner, id: LocalIdx) -> Option<super::Storage> {
         lookup(&self.locals[self.bodies.get(&owner)?.locals], id).copied()

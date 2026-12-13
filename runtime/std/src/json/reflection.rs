@@ -694,14 +694,6 @@ pub(crate) extern "C" fn std_json_is_integer(value: Json) -> bool {
 
 /// The BigInt that `value`, which a `typeof` guard proves to be one, holds.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_bigint(value: Json) -> *const crate::integers::Integer {
-    let Some(integer) = bigint(value) else {
-        panic!("a value of typeof bigint holds a BigInt");
-    };
-    integer
-}
-
-#[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_to_bigint(value: Json) -> *const crate::integers::Integer {
     if let Some(integer) = bigint(value) {
         return integer;
@@ -913,18 +905,6 @@ pub(crate) fn primitive_text(value: Json) -> Option<*mut u8> {
     }
 }
 
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_native_origin(value: Json, schema: u32) -> *mut u8 {
-    let layout = |descriptor: u32| descriptor & descriptor::SCHEMA_MASK as u32;
-    unsafe {
-        if (word(value, 0) == VIEW) && layout(word(value, 12)) == layout(schema) {
-            pointer(value, 8)
-        } else {
-            null_mut()
-        }
-    }
-}
-
 #[unsafe(export_name = "std_json_box")]
 pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
     let flags = address(desc) & descriptor::ABSENCE_MASK;
@@ -939,19 +919,14 @@ pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
                 Ok(tag) => super::numeric_node(Number::from_numeric(tag, bits)),
             };
         }
-        if flags != 0 {
-            let undefined = match kind {
-                descriptor::NUMBER => descriptor::UNDEFINED_BITS,
-                descriptor::BOOLEAN => descriptor::UNDEFINED_BOOL as u64,
-                _ => 0,
+        if flags != 0
+            && let Some(absent) = descriptor::Absent::decode(kind, bits)
+            && absent.allowed(flags)
+        {
+            return match absent {
+                descriptor::Absent::Null => new_node(NULL),
+                descriptor::Absent::Undefined | descriptor::Absent::Omitted => null_mut(),
             };
-            let absence = bits.wrapping_sub(undefined);
-            if absence == 1 && flags & descriptor::NULL_ALLOWED != 0 {
-                return new_node(NULL);
-            }
-            if absence <= 2 && absence != 1 && flags & descriptor::UNDEFINED_ALLOWED != 0 {
-                return null_mut();
-            }
         }
         match kind {
             descriptor::NUMBER => std_json_from_number(f64::from_bits(bits)),

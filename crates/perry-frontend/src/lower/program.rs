@@ -383,7 +383,7 @@ pub(crate) fn build_module<'r>(
                 && declaration
                     .captures
                     .iter()
-                    .any(|&id| shapes.global(id).is_none()))
+                    .any(|&id| !shapes.bindings.is_global(id)))
         {
             Body::Inline(function)
         } else {
@@ -484,10 +484,12 @@ pub(crate) fn build_module<'r>(
             Body::Source(f) | Body::Constructor(_, f) => {
                 ensure_unsupported!(
                     f.environment.is_some()
-                        || specialization.templates[f.template]
-                            .captures
-                            .iter()
-                            .all(|&id| shapes.global(id).flatten().is_some()),
+                        || specialization.templates[f.template].captures.iter().all(
+                            |&id| matches!(
+                                shapes.bindings.get(id),
+                                Some(super::bindings::Binding::Module(_))
+                            )
+                        ),
                     "closures capturing activation-local values are unsupported: {name}"
                 );
                 f.is_exported

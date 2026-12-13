@@ -575,7 +575,14 @@ impl TypeTable {
     }
 
     pub(super) fn field_storage(&mut self, initial: Ty, stored: Ty) -> Ty {
-        if stored == Ty::BOTTOM || self.accepts(initial, stored) {
+        if stored == Ty::BOTTOM || initial == stored {
+            initial
+        } else if self.may_reference(initial) {
+            // Nested references have their own layout constraints. A deletion
+            // changes the presence of the containing slot.
+            let (_, absence) = self.strip_nullish(stored);
+            self.with_absences(initial, absence)
+        } else if self.accepts(initial, stored) {
             initial
         } else if self.may_reference(stored) {
             Ty::DYNAMIC

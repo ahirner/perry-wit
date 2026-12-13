@@ -163,7 +163,7 @@ pub(super) fn aggregate(ctx: &Context, ty: TypeHandle) -> bool {
 }
 
 fn global(ctx: &Context, slot: Value) -> Option<Identifier> {
-    Some(Operation::get_op::<crate::GlobalOp>(slot.defining_op()?, ctx)?.name(ctx))
+    Some(crate::GlobalOp::of(ctx, slot)?.name(ctx))
 }
 
 impl Solver {

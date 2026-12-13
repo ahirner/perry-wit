@@ -61,9 +61,6 @@ impl FunctionLowering<'_, '_> {
                 address
             };
             let cell = self.i32_const(ctx, address as i32);
-            if repr(ctx, ty)? == Repr::Ref {
-                self.runtime_void(ctx, Runtime::GcGlobal, vec![cell]);
-            }
             self.define(ctx, op, cell);
             return Ok(());
         }
@@ -88,10 +85,15 @@ impl FunctionLowering<'_, '_> {
         if Operation::get_op::<perry_mir::StoreOp>(op, ctx).is_some() {
             let slot = self.operand(ctx, op, 0)?;
             let value = self.operand(ctx, op, 1)?;
-            let kind = slot_kind(ctx, op.deref(ctx).get_operand(1).get_type(ctx))?;
-            self.store(ctx, kind, slot, 0, value);
-            let one = self.i32_const(ctx, 1);
-            self.store(ctx, MemKind::I32, slot, cell::INITIALIZED, one);
+            // Local slots have been promoted to SSA. Each remaining store writes a module cell.
+            let repr = repr(ctx, op.deref(ctx).get_operand(1).get_type(ctx))?;
+            if repr == Repr::Ref {
+                self.runtime_void(ctx, Runtime::GcStoreGlobal, vec![slot, value]);
+            } else {
+                self.store(ctx, repr.slot_kind(), slot, 0, value);
+                let one = self.i32_const(ctx, 1);
+                self.store(ctx, MemKind::I32, slot, cell::INITIALIZED, one);
+            }
             return Ok(());
         }
         if let Some(constant) = Operation::get_op::<perry_mir::RegexConstOp>(op, ctx) {

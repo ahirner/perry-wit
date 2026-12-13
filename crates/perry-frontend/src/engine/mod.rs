@@ -225,7 +225,7 @@ impl<'s> Specialization<'s> {
         owner: BodyOwner,
         site: Option<types::ExprIdx>,
     ) -> (&[solve::ExceptionDisplay], bool) {
-        match site.and_then(|site| self.instances.decisions.site_at(owner, site).resolution) {
+        match site.and_then(|site| self.instances.decisions.site_at(owner, site)?.resolution) {
             Some(solve::SiteResolution::DisplayException { cases, symbol }) => {
                 (&self.exception_displays[cases], symbol)
             }
@@ -291,7 +291,10 @@ impl<'s> Specialization<'s> {
         let boundary::TemplateKind::Closure(index) = self.templates[template].kind else {
             return None;
         };
-        self.instances.decisions.site_at(owner, index).environment()
+        self.instances
+            .decisions
+            .site_at(owner, index)?
+            .environment()
     }
 }
 
@@ -392,18 +395,15 @@ impl<'s> InstancePlans<'s> {
     }
 
     pub(crate) fn local(&self, id: perry_hir::types::LocalId) -> Result<&types::LocalInfo<'s>> {
-        Ok(&self.locals.rows[self.local_id(id)?])
-    }
-    fn local_id(&self, id: perry_hir::types::LocalId) -> Result<types::LocalIdx> {
         self.locals
-            .index(id)
+            .row(id)
             .ok_or_else(|| perry_wit_diagnostics::internal!("unindexed local {id}"))
     }
 
     pub(crate) fn selected(&self, owner: BodyOwner, expr: &perry_hir::ir::Expr) -> Option<usize> {
         let expressions = &self.decisions.expressions;
         let control = expressions.controls.get(expressions.index(expr)?)?;
-        match self.decisions.site_at(owner, *control).resolution {
+        match self.decisions.site_at(owner, *control)?.resolution {
             Some(solve::SiteResolution::Selected(arm)) => Some(arm),
             _ => None,
         }

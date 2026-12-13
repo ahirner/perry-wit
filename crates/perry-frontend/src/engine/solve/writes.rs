@@ -64,10 +64,9 @@ impl<'h> Solver<'h, '_> {
             Expr::LocalSet(..) if self.index.locals.is_release(expr) => return,
             Expr::LocalSet(id, _) | Expr::Update { id, .. } => Some(Write::Local(*id)),
             Expr::Await(..) => Some(Write::Reentry),
-            Expr::Delete(..) | Expr::PropertyUpdate { .. } | Expr::IndexUpdate { .. } => {
-                Some(Write::Heap)
-            }
-            _ => hir_compat::member_assignment(expr).map(|_| Write::Heap),
+            _ => hir_compat::Reference::of(expr)
+                .filter(|r| r.writes())
+                .map(|_| Write::Heap),
         };
         if let Some(write) = write {
             self.record_write(s.inst, site, write);

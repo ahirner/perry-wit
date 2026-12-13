@@ -32,6 +32,7 @@ pub fn is_constant(ctx: &Context, value: &pliron::value::Value) -> bool {
             crate::StringConstOp,
             crate::RegexConstOp,
             crate::BigIntConstOp,
+            crate::GlobalOp,
         )>(ctx, op)
     })
 }

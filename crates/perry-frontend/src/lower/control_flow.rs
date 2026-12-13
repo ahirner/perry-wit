@@ -255,7 +255,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let exception = self.catch_exception(ctx, block);
             if let Some((id, _)) = &clause.param {
                 let binding = self.initialized_local(ctx, exception);
-                self.locals.insert(*id, binding)?;
+                self.shapes.bindings.insert(*id, binding)?;
             }
             let handler = rethrow_block.or(self.handler);
             self.with_handler(ctx, handler, finally, |b, ctx| {
@@ -342,7 +342,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Some((id, input)) => self.iterate(ctx, input, |b, ctx, item, _, next, done| {
                 let item = item.into_value(b, ctx)?;
                 let local = b.initialized_local(ctx, item);
-                b.locals.insert(id, local)?;
+                b.shapes.bindings.insert(id, local)?;
                 emit_body(b, ctx, next, done)
             }),
             None => self.repeat(ctx, "source", condition, update, None, emit_body),
@@ -467,7 +467,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.jump(ctx, next);
         self.switch_to(next);
         for id in update.cells {
-            let slot = self.local(id)?;
+            let slot = self.local(ctx, id)?;
             let old = self.load(ctx, slot)?;
             let record = perry_mir::typed::<RecordType>(ctx, old.get_type(ctx))
                 .ok_or_else(|| Diagnostic::internal("loop cell has no record layout"))?;

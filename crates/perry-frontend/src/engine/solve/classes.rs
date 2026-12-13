@@ -34,14 +34,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ret)
     }
 
-    pub(super) fn hierarchy_annotation(&self, ty: Ty) -> bool {
-        self.types
-            .kind(ty)
-            .nominal()
-            .and_then(|(name, _)| self.decls.symbol(name)?.class_id())
-            .is_some_and(|id| self.index.class(id).hierarchy)
-    }
-
     pub(super) fn resolve_class_inst(
         &mut self,
         inst_id: InstanceId,
@@ -191,7 +183,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             // The constructor object holds the static fields, which any dynamic write can set.
-            for &loc in &class.static_fields {
+            for loc in class.static_fields.locations() {
                 self.write_loc(loc, Ty::DYNAMIC);
             }
             if let Some(parent) = class.parent {
@@ -346,25 +338,30 @@ impl<'h, 'a> Solver<'h, 'a> {
             declaration: GenericOwner::Class(class),
             arguments: inputs,
         };
-        let mut field_loc_buf = Vec::with_capacity(hir_class.fields.len());
-        for &(field, annotation) in &cinfo.fields {
-            let ty = match field.ty {
-                HirType::Any | HirType::Unknown | HirType::Function(_) => Ty::OPEN,
-                _ => self.index.substitute(self.types, annotation, &[scope]),
-            };
-            let ty = if self.hierarchy_annotation(ty) {
-                Ty::DYNAMIC
-            } else {
-                ty
-            };
-            let declared = self.types.fixes_layout(ty);
-            let loc = self.facts.alloc(if declared { ty } else { Ty::BOTTOM });
-            if declared {
+        let field_locs =
+            self.facts
+                .alloc_locations(cinfo.fields.iter().map(|(field, annotation)| {
+                    let ty = match field.ty {
+                        HirType::Any | HirType::Unknown | HirType::Function(_) => Ty::OPEN,
+                        _ => self.index.substitute(self.types, *annotation, &[scope]),
+                    };
+                    if self
+                        .index
+                        .hierarchy_annotation(self.decls, self.types.kind(ty))
+                    {
+                        Ty::DYNAMIC
+                    } else if self.types.fixes_layout(ty) {
+                        ty
+                    } else {
+                        Ty::BOTTOM
+                    }
+                }));
+        for loc in field_locs.locations() {
+            let ty = self.facts[loc];
+            if ty != Ty::BOTTOM && self.types.may_reference(ty) {
                 self.facts.declare(loc, ty);
             }
-            field_loc_buf.push(loc);
         }
-        let field_locs = self.field_locs.extend(field_loc_buf);
         let next_idx = self.class_insts.len();
         let emitted_name = if !self.class_insts.iter().any(|c| c.class == class) {
             hir_class.name.clone()

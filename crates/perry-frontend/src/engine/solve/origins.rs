@@ -504,26 +504,21 @@ impl Facts {
         old != self.values[slot]
     }
 
-    fn read_slots(
-        &self,
-        subscriptions: &mut Subscriptions,
+    fn projections<'a>(
+        &'a self,
+        subscriptions: &'a mut Subscriptions,
         reader: InstanceId,
         base: OriginId,
         key: Selector,
-        sources: &mut Vec<Provenance>,
-    ) {
+    ) -> impl Iterator<Item = (Selector, Value)> + 'a {
         subscriptions.read(reader, Fact::Origin(base));
-        for Projection {
-            key: stored,
-            slot: loc,
-            ..
-        } in self.origins.entries(self.origins.objects[base].slots)
-        {
-            if key.overlaps(stored) {
-                subscriptions.read(reader, Fact::Storage(loc));
-                sources.push(self.values[loc].origin);
-            }
-        }
+        self.origins
+            .entries(self.origins.objects[base].slots)
+            .filter(move |row| key.overlaps(row.key))
+            .map(move |row| {
+                subscriptions.read(reader, Fact::Storage(row.slot));
+                (row.key, self.values[row.slot])
+            })
     }
 
     /// The open remainder has the same candidates at every site in a body.
@@ -544,7 +539,10 @@ impl Facts {
             let visibility = self.origins.objects[base].visibility;
             outputs = visibility.next();
             if visibility.exposed() {
-                self.read_slots(subscriptions, reader, base, key, &mut sources);
+                sources.extend(
+                    self.projections(subscriptions, reader, base, key)
+                        .map(|(_, value)| value.origin),
+                );
             }
         }
         let origin = self.origins.union(&sources);
@@ -573,7 +571,10 @@ impl Facts {
             }
             exposed |= object.visibility.exposed();
             if !bases.is_open() || !object.visibility.exposed() {
-                self.read_slots(subscriptions, reader, base, key, &mut sources);
+                sources.extend(
+                    self.projections(subscriptions, reader, base, key)
+                        .map(|(_, value)| value.origin),
+                );
             }
         }
         if exposed {

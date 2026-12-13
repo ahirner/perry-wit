@@ -115,7 +115,7 @@ impl JsonSchema {
                 None => {
                     use perry_abi::layout::descriptor as d;
                     match crate::types::opaque_descriptor(ctx, ty) {
-                        Some(d::EXCEPTION | d::JSON_BIGINT | d::JSON_DATE) => usage == Usage::Box,
+                        Some(d::EXCEPTION | d::JSON_DATE) => usage == Usage::Box,
                         Some(_) => true,
                         None => false,
                     }

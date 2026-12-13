@@ -171,7 +171,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                     local,
                     cell: Some(_),
                     ..
-                } => self.load(ctx, self.local(local)?)?,
+                } => {
+                    let slot = self.local(ctx, local)?;
+                    self.load(ctx, slot)?
+                }
                 EnvironmentField::Capture { local, .. } => {
                     if let Some((_, conversion)) = conversions.next_if(|&(id, _)| id == local) {
                         conversion.emit(self, ctx, None, |b, ctx, _| b.load_local(ctx, local))?

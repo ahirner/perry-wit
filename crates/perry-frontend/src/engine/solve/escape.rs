@@ -160,7 +160,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 Homes::instance(name.get(self.ctx))
             }
-            TyKind::Array(_) | TyKind::Tuple(_) => Homes::of(&[Home::ArrayPrototype]),
+            kind if kind.is_array() || matches!(kind, TyKind::Tuple(_)) => {
+                Homes::of(&[Home::ArrayPrototype])
+            }
             TyKind::String | TyKind::Literal(_) => Homes::of(&[Home::StringPrototype]),
             TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 => {
                 Homes::of(&[Home::NumberPrototype])
@@ -248,7 +250,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     TyKind::ClassInst(id) => {
                         let instance = &self.class_insts[id];
                         let class = instance.class;
-                        for &field in &self.field_locs[instance.field_locs] {
+                        for field in instance.field_locs.locations() {
                             if !visited.contains(&field) {
                                 visited.push(field);
                                 let (_, stored) =

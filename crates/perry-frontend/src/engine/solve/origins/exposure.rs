@@ -52,9 +52,25 @@ impl Solver<'_, '_> {
         }
         self.for_origins(bases, |solver, base| {
             let slot = solver.facts.slot(Target::Named(base), key);
-            if solver.facts.write_slot(solver.types, slot, value)
-                && solver.facts.origins.objects[base].visibility.exposed()
+            if !solver.facts.write_slot(solver.types, slot, value) {
+                return;
+            }
+            if (key == Selector::Index || matches!(key, Selector::Field(_)) && value.ty == Ty::VOID)
+                && let Some(SiteResolution::ClassNew(class)) = solver.allocation_site(base)
             {
+                let instance = &solver.class_insts[class];
+                let fields = &solver.index.class(instance.class).fields;
+                for (&(field, _), loc) in fields.iter().zip(instance.field_locs.locations()) {
+                    if hir_compat::hidden_field(field)
+                        || matches!(key, Selector::Field(name) if solver.types.name_str(name) != field.name)
+                    {
+                        continue;
+                    }
+                    let needed = solver.types.field_storage(solver.facts[loc], value.ty);
+                    solver.facts.write(solver.types, loc, needed);
+                }
+            }
+            if solver.facts.origins.objects[base].visibility.exposed() {
                 solver.expose(value.origin);
                 solver.observe_exposed_slot(key, value.ty);
             }

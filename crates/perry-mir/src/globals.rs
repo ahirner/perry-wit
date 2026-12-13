@@ -39,6 +39,12 @@ op_schema! {
     error = crate::locals::LocalErr::NotSlot("perry.global");
 }
 
+impl GlobalOp {
+    pub fn of(ctx: &Context, slot: Value) -> Option<Self> {
+        Operation::get_op::<Self>(slot.defining_op()?, ctx)
+    }
+}
+
 op_schema! {
     /// Whether a persistent cell has received its first store.
     pub GlobalInitializedOp(slot) -> infallible;

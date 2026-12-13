@@ -16,12 +16,11 @@ use swc_ecma_visit::{VisitMut, VisitMutWith};
 
 mod calls;
 mod classes;
-mod declarations;
 mod dispose;
 pub(crate) use calls::{
-    Delegate, GlobalLookup, LiteralOp, MemberKey, RuntimeCall, call_arguments, checked_local,
-    class_receiver, collection_slot, global_name, global_receiver, instance_class, member,
-    member_assignment, runtime_call,
+    Access, Delegate, GlobalLookup, LiteralOp, MemberKey, Reference, RuntimeCall, call_arguments,
+    checked_local, class_receiver, collection_slot, global_name, global_receiver, instance_class,
+    member, runtime_call,
 };
 pub(crate) use classes::{
     ClassOp, FreshStatics, StaticInit, class_op, direct_constructor, hidden_field, is_static_block,
@@ -30,7 +29,7 @@ pub(crate) use classes::{
 pub(crate) use dispose::{dispose_method, is_dispose_symbol, take_dispose_aliases};
 mod locations;
 pub(crate) use calls::{is_array_insertion, is_response_json, is_source_extern, is_uint8_array};
-pub(crate) use locations::{Locations, const_tuple, non_null_assertion};
+pub(crate) use locations::{Locations, const_tuple};
 pub(crate) use locations::{display_name, function_label, has_source_offset, strip_module_prefix};
 mod iteration;
 pub(crate) use iteration::selected_operand;
@@ -324,23 +323,21 @@ pub(crate) fn lower<'s, 'r>(
 ) -> Result<(crate::source::SourceModule<'s>, Vec<SourceWitness<'r>>)> {
     let mut ast = loaded.module;
     let mut locations = loaded.locations;
-    let (witnesses, top_level, unresolved) = GLOBALS.set(&Globals::new(), || {
+    let (witnesses, mut analysis, unresolved) = GLOBALS.set(&Globals::new(), || {
         let unresolved = Mark::new();
         let top_level = Mark::new();
         ast.visit_mut_with(&mut resolver(unresolved, top_level, true));
         let unresolved = SyntaxContext::empty().apply_mark(unresolved);
         locations.collect(&ast);
         timers::check_imports(&ast, &locations)?;
-        declarations::check(&ast, &locations)?;
-        crate::source::constructors::bind(&mut ast, unresolved, &locations)?;
-        streams::preserve_options(&mut ast, unresolved, &locations)?;
+        let top_level = SyntaxContext::empty().apply_mark(top_level);
+        let analysis = crate::source::analyze(&mut ast, &mut locations, top_level, unresolved)?;
         Ok::<_, Diagnostic>((
             witnesses::resolve(&ast, &loaded.exports, world, &mut locations, unresolved)?,
-            SyntaxContext::empty().apply_mark(top_level),
+            analysis,
             unresolved,
         ))
     })?;
-    let mut analysis = crate::source::analyze(&mut ast, &mut locations, top_level);
     let mut prepare = Prepare {
         analysis: &mut analysis,
         local_types: Vec::new(),

@@ -10,19 +10,14 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Ty> {
         // A function operand can become dynamic in a later pass, which retires the resolution.
         self.clear_site(s.inst, expr);
-        let op_ty = if let Expr::PropertyGet {
-            object,
-            property,
-            byte_offset,
-            ..
-        } = operand
-            && matches!(object.as_ref(), Expr::GlobalGet(0))
+        let op_ty = if let Some(reference) = hir_compat::Reference::of(operand)
+            && matches!(reference.access, hir_compat::Access::Read)
+            && matches!(reference.object, Expr::GlobalGet(0))
             && self.index.builtin(operand).is_none()
             && !hir_compat::global_receiver(operand)
         {
             self.facts.flags.uses_global_this = true;
-            self.clear_site(s.inst, operand);
-            self.eval_property_get(s, operand, object, property, *byte_offset)?
+            self.eval_member(s, operand, reference)?
         } else {
             self.eval_expr(s, operand)?
         };
@@ -319,7 +314,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             op,
             CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge
         ) {
-            self.convert_operands(s.inst, expr, [l, r], "number")?
+            let (operands, conversions) = self.convert_operands(s.inst, [l, r], "number")?;
+            self.record_operator(s.inst, expr, conversions, Ty::BOOLEAN);
+            operands
         } else {
             self.clear_site(s.inst, expr);
             [l, r]

@@ -500,14 +500,10 @@ fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
     unsafe {
         let kind = word(value, 0);
         let indexed = view::indexed_length(value);
-        let graph = if kind == VIEW {
-            view::key_graph(value)
-        } else if kind == ARRAY {
-            properties::existing_storage(value)
-        } else if kind == STRING {
-            core::ptr::null_mut()
-        } else {
-            properties::storage(value)
+        let graph = match kind {
+            VIEW => view::key_graph(value),
+            FUNCTION => reflection::function_properties(value, core::ptr::null_mut()),
+            _ => properties::existing_storage(value),
         };
         let count = if graph.is_null() {
             0

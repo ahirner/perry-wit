@@ -27,12 +27,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 => &[Home::NumberPrototype],
             TyKind::BigInt => &[Home::BigIntPrototype],
             TyKind::Regex(_) => &[Home::RegExpPrototype],
-            TyKind::Array(_)
-            | TyKind::Tuple(_)
-            | TyKind::Cell {
-                kind: CellKind::Array | CellKind::LocalArray,
-                ..
-            } => &[Home::ArrayPrototype],
+            kind if kind.is_array() || matches!(kind, TyKind::Tuple(_)) => &[Home::ArrayPrototype],
             kind => kind
                 .nominal()
                 .filter(|(name, _)| self.decls.unshadowed(*name))

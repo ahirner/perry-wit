@@ -658,8 +658,6 @@
             @input.END_CURSOR@
             (return (call $absent-bits (local.get $schema) (i32.const @numeric.NULL@)) (i32.const 0) (i32.const @numeric.NULL@))))
     ))
-    (if (i32.ge_u (local.get $kind) (i32.const @descriptor.JSON_MAP@))
-      (then (return (i64.const 0) (i32.const @descriptor.BRAND_MISMATCH@) (i32.const 0))))
     (if (i32.or (i32.le_u (local.get $kind) (i32.const @descriptor.STRING@))
         (i32.and (i32.ge_u (local.get $kind) (i32.const @descriptor.SIGNED_INT@)) (i32.le_u (local.get $kind) (i32.const @descriptor.JSON_NUMERIC@))))
       (then (return (call $scalar (local.get $kind) (local.get $source) (local.get $mode)))))
@@ -704,6 +702,8 @@
         (call $cursor-discard (local.get $source))
         @input.END_CURSOR@
         (return (i64.const 0) (i32.const 1) (i32.const 0))))
+    (if (i32.ge_u (local.get $kind) (i32.const @descriptor.JSON_BIGINT@))
+      (then (return (i64.const 0) (i32.const @descriptor.BRAND_MISMATCH@) (i32.const 0))))
     @input.END_PARSED@
     (local.set $array (i32.or (i32.eq (local.get $kind) (i32.const @descriptor.ARRAY@)) (i32.eq (local.get $kind) (i32.const @descriptor.JSON_TUPLE@))))
     (local.set $first (local.get $source))

@@ -6,31 +6,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         s: &mut EvalState<'h>,
         expr: &'h Expr,
-        object: &'h Expr,
+        receiver: Ty,
         key: hir_compat::MemberKey<'h>,
         value: &'h Expr,
     ) -> Result<Ty> {
-        self.clear_site(s.inst, expr);
-        let receiver = self.eval_object(s, object, key)?;
         let receiver = self.types.strip_nullish(receiver).0;
         let key_type = match key {
-            hir_compat::MemberKey::Named(name, _) => {
-                // A longer length extends an array with holes.
-                if name == "length" {
-                    self.note_element_write(receiver);
-                }
-                self.types.literal(self.ctx, name)
-            }
-            hir_compat::MemberKey::Computed(index, _) => {
-                self.note_element_write(receiver);
-                let key = self.eval_expr(s, index)?;
-                self.convert_to_primitive(s.inst, key)?;
-                key
-            }
+            hir_compat::MemberKey::Named(name, _) => self.types.literal(self.ctx, name),
+            hir_compat::MemberKey::Computed(index, _) => self.eval_key(s, index)?,
         };
-        if !self.reads_enumerable_keys(s.inst) && self.may_name(key_type, &["then"]) {
-            self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
-        }
         let ty = if self.is_index(key_type)
             && let TyKind::Array(element) = self.types.kind(receiver)
             && matches!(value, Expr::Array(..) | Expr::Object(..))
@@ -39,6 +23,26 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             self.eval_expr(s, value)?
         };
+        let property_key = match key {
+            hir_compat::MemberKey::Computed(index, _) => {
+                self.dynamic_index(receiver, index, key_type)
+            }
+            // Compiled built-in method calls require the original prototype member.
+            hir_compat::MemberKey::Named(name, _) => {
+                self.indexed_object(receiver)
+                    && name != "length"
+                    && self.builtin_member(receiver, name).is_none()
+            }
+        };
+        if builtins::typed_array(self.ctx, self.decls, self.types.kind(receiver)).is_some()
+            && self.is_index(key_type)
+            && !property_key
+            || key.name() == Some("length") && self.type_may_be_array(receiver)
+        {
+            self.convert_to_primitive(s.inst, ty)?;
+            self.note_element_write(receiver);
+            return Ok(ty);
+        }
         self.write_member(s.inst, receiver, key_type, ty)?;
         // A class value is its constructor object, which holds the static members and inherits
         // from the constructor of the class it extends.
@@ -67,7 +71,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if receiver == Ty::DYNAMIC || self.types.has_func(receiver) || constructor {
             self.note_function_write(receiver, key_type);
         }
-        if reaches_builtins {
+        if inherits_builtin {
             self.note_dynamic_mutation(s.inst);
         }
         // A write to an error goes to the own properties of its dynamic view.
@@ -75,7 +79,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         if constructor || error {
             self.make_dynamic(receiver);
         }
-        if receiver == Ty::DYNAMIC
+        if property_key
+            || receiver == Ty::DYNAMIC
             || constructor
             || self.dict_cell(receiver)
                 && matches!(
@@ -103,39 +108,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ty)
     }
 
-    /// `object[index]++` and its kin, which read the element, convert it to a number and write
-    /// the number back, each operand evaluated once.
-    pub(super) fn eval_index_update(
-        &mut self,
-        s: &mut EvalState<'h>,
-        expr: &'h Expr,
-        object: &'h Expr,
-        index: &'h Expr,
-        byte_offset: u32,
-    ) -> Result<Ty> {
-        self.clear_site(s.inst, expr);
-        let member = hir_compat::MemberKey::Computed(index, byte_offset);
-        let receiver = self.eval_object(s, object, member)?;
-        let present = self.types.strip_nullish(receiver).0;
-        self.check_timer_member(present, byte_offset)?;
-        let key = self.eval_expr(s, index)?;
-        let element = self.read_index(s, expr, receiver, (index, key), byte_offset)?;
-        self.convert_to_primitive(s.inst, element)?;
-        let updated = self.updated(element);
-        let receiver = present;
-        self.note_element_write(receiver);
-        self.write_member(s.inst, receiver, key, updated)?;
-        self.assign_member(s.inst, object, member, Value::scalar(updated));
-        Ok(updated)
-    }
-
-    /// The value `++` or `--` gives for an operand of type `ty`: a bigint stays one, another
-    /// value converts to a number.
-    pub(super) fn updated(&mut self, ty: Ty) -> Ty {
-        match self.types.strip_nullish(ty).0 {
-            Ty::BIGINT => Ty::BIGINT,
-            ty if self.types.alternatives(&ty).contains(&Ty::BIGINT) => {
-                self.types.join(ty, Ty::NUMBER)
+    pub(super) fn numeric_result(&mut self, ty: Ty) -> Ty {
+        match ty {
+            Ty::BIGINT | Ty::DYNAMIC | Ty::BOTTOM => ty,
+            _ if self.types.alternatives(&ty).contains(&Ty::BIGINT) => {
+                let (present, _) = self.types.strip_nullish(ty);
+                self.types.join(present, Ty::NUMBER)
             }
             _ => Ty::NUMBER,
         }
@@ -164,26 +142,28 @@ impl<'h, 'a> Solver<'h, 'a> {
             TyKind::Object { index, .. } => {
                 let declared =
                     builtins::property_type(self.ctx, self.decls, self.types, obj_def, property);
+                let Some(declared) = declared else {
+                    self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+                    self.record_coercion(s.inst, value, val_ty, Ty::DYNAMIC);
+                    return Ok(());
+                };
                 if index.is_none()
-                    && let Some(d) = declared
                     && val_ty != Ty::BOTTOM
-                    && self.types.is_nullish_only(d)
-                    && !self.types.accepts(d, val_ty)
+                    && self.types.is_nullish_only(declared)
+                    && !self.types.accepts(declared, val_ty)
                 {
                     Ty::DYNAMIC
                 } else {
-                    let touches_func = self.types.has_func(val_ty)
-                        || declared.is_some_and(|p| self.types.has_func(p));
-                    if touches_func
+                    if (self.types.has_func(val_ty) || self.types.has_func(declared))
                         && val_ty != Ty::BOTTOM
-                        && !declared.is_some_and(|p| self.types.accepts(p, val_ty))
+                        && !self.types.accepts(declared, val_ty)
                     {
                         let err = Diagnostic::unsupported(format!(
                             "reassigning function property '{property}' on an object literal is not supported yet"
                         ));
                         return Err(self.annotate_expr_error(s, err, 0));
                     }
-                    declared.unwrap_or(val_ty)
+                    declared
                 }
             }
             TyKind::ClassInst(class) => {
@@ -193,7 +173,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let Some(setter) =
                         self.request_accessor(s.inst, class, property, Some(val_ty))?
                 {
-                    self.record_site(s.inst, site, SiteResolution::WriteMember(setter));
+                    self.record_site(
+                        s.inst,
+                        site,
+                        SiteResolution::Accessor(MemberCall::Set(setter)),
+                    );
                     return Ok(());
                 } else {
                     self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
@@ -297,6 +281,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         key: Ty,
         value: Ty,
     ) -> Result<()> {
+        if !self.reads_enumerable_keys(reader) && self.may_name(key, &["then"]) {
+            self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
+        }
+        if self.may_index(key) || self.may_name(key, &["length"]) {
+            self.note_element_write(receiver);
+        }
+        if receiver == Ty::DYNAMIC || self.types.kind(receiver).is_array() && !self.is_index(key) {
+            self.note_dynamic_mutation(reader);
+        }
         self.infer_element_write(receiver, Some(key), &[value]);
         if self.is_index(key) {
             return Ok(());
