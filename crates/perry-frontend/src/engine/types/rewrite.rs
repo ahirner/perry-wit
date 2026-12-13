@@ -233,13 +233,13 @@ pub(in crate::engine) fn try_map_slots<C: TypeContext + ?Sized, E>(
             if matches!(original, TyKind::Union(_)) {
                 return Ok(types.union(&items));
             }
-            *span = TypeListId::intern(&mut types.members, &items);
+            *span = types.members.intern(items.as_slice());
         }
         _ => {}
     }
     Ok(if original == kind {
         ty
-    } else if let Some(loc) = ctx.types().meta[ty].layout {
+    } else if let Some(loc) = ctx.types().entries[ty].layout {
         ctx.types().intern(super::TypeKey::Layout(kind, loc))
     } else {
         ctx.types().intern_kind(kind)

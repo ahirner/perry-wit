@@ -4,7 +4,7 @@ use super::*;
 
 impl Solver<'_, '_> {
     pub(in crate::engine::solve) fn expose(&mut self, bases: Refs) {
-        let mut pending = self.facts.origins.members(&bases).to_vec();
+        let mut pending = self.facts.origins.ids(bases).collect::<Vec<_>>();
         while let Some(id) = pending.pop() {
             let object = &self.facts.origins.objects[id];
             if object.visibility.exposed() {
@@ -25,7 +25,7 @@ impl Solver<'_, '_> {
                 let Projection { key, slot, next } = self.facts.origins.slots[row];
                 rows = next;
                 let value = self.facts.values[slot];
-                pending.extend_from_slice(self.facts.origins.members(&value.refs));
+                pending.extend(self.facts.origins.ids(value.refs));
                 self.observe_exposed_slot(key, value.ty);
             }
         }
@@ -81,10 +81,13 @@ impl Solver<'_, '_> {
     }
 
     pub(super) fn for_origins(&mut self, refs: Refs, mut visit: impl FnMut(&mut Self, OriginId)) {
-        let mut i = 0;
-        while let Some(&id) = self.facts.origins.members(&refs).get(i) {
-            visit(self, id);
-            i += 1;
+        for i in 0.. {
+            let Some(word) = refs.members().words(&self.facts.origins.sets).nth(i) else {
+                break;
+            };
+            for id in word.ids() {
+                visit(self, id);
+            }
         }
     }
 }

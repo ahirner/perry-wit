@@ -1344,6 +1344,7 @@ dependencies = [
  "perry-transform",
  "perry-wit-diagnostics",
  "pliron",
+ "rustc-hash",
  "serde_json",
  "swc_atoms",
  "swc_common",

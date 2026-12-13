@@ -16,6 +16,7 @@ perry-contract.workspace = true
 wit-parser.workspace = true
 pliron.workspace = true
 indexmap = "2"
+rustc-hash = "2"
 serde_json.workspace = true
 swc_ecma_utils = "37.1"
 swc_ecma_visit = "31.0"

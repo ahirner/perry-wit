@@ -1,7 +1,11 @@
 //! Reference facts live on value locations. Layout representatives never enter a set of objects.
 use super::*;
-use crate::engine::types::{ExprIdx, NameId, OriginId, ProjectionId};
-use indexmap::IndexSet;
+use crate::engine::types::{
+    EdgeId, ExprIdx, Interned, NameId, OriginId, OriginSetId, OriginUnion, OriginWord, ProjectionId,
+};
+use rustc_hash::{FxBuildHasher, FxHashMap};
+
+type OriginSets = Interned<OriginSetId, Box<[OriginWord]>, FxBuildHasher>;
 
 mod apply;
 mod exposure;
@@ -21,6 +25,13 @@ impl Value {
         Self {
             ty,
             refs: Refs::Pending,
+        }
+    }
+
+    fn dynamic(refs: Refs) -> Self {
+        Self {
+            ty: Ty::DYNAMIC,
+            refs,
         }
     }
 
@@ -44,10 +55,28 @@ pub(super) enum Refs {
 pub(super) enum Members {
     Empty,
     One(OriginId),
-    Set(u32),
+    Set(OriginSetId),
+}
+
+impl Members {
+    fn words(self, sets: &OriginSets) -> impl Iterator<Item = OriginWord> {
+        let (one, rest): (_, &[_]) = match self {
+            Self::Empty => (None, &[]),
+            Self::One(id) => (Some(OriginWord::one(id)), &[]),
+            Self::Set(key) => (None, &sets[key]),
+        };
+        one.into_iter().chain(rest.iter().copied())
+    }
 }
 
 impl Refs {
+    fn members(self) -> Members {
+        match self {
+            Self::Pending => Members::Empty,
+            Self::Known(members) | Self::Open(members) => members,
+        }
+    }
+
     pub(super) const EMPTY: Self = Self::Known(Members::Empty);
     pub(super) const UNKNOWN: Self = Self::Open(Members::Empty);
 
@@ -93,6 +122,7 @@ impl Selector {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Port {
     Parameter(usize),
+    Rest(usize),
     Receiver,
     Environment(TemplateId),
 }
@@ -119,7 +149,7 @@ struct Edge {
 struct Site {
     owner: InstanceId,
     operation: Operation,
-    context: [Option<u32>; 2],
+    context: [Option<EdgeId>; 2],
 }
 
 impl Site {
@@ -131,7 +161,7 @@ impl Site {
         }
     }
 
-    fn import(self, edge: u32) -> Self {
+    fn import(self, edge: EdgeId) -> Self {
         Self {
             context: [Some(edge), self.context[0]],
             ..self
@@ -140,10 +170,10 @@ impl Site {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Origin {
+enum Origin<B = Refs> {
     Input(InstanceId, Port),
     Alloc(Site),
-    Load(Site, Selector),
+    Load(Site, Selector, B),
 }
 
 #[derive(Clone, Copy)]
@@ -196,25 +226,24 @@ struct Object {
 
 #[derive(Default)]
 pub(super) struct Origins {
-    ids: HashMap<Origin, OriginId>,
+    index: FxHashMap<Origin<()>, OriginId>,
     objects: IdxVec<OriginId, Object>,
     slots: IdxVec<ProjectionId, Projection>,
     pub(super) scopes: IdxVec<InstanceId, Scope>,
-    sets: IndexSet<Box<[OriginId]>>,
-    edges: IndexSet<Edge>,
-    bases: HashMap<OriginId, LocId>,
-    images: HashMap<(u32, OriginId), LocId>,
-    pub(super) open_reads: HashMap<(InstanceId, Selector), Refs>,
+    sets: OriginSets,
+    scratch: OriginUnion,
+    edges: Interned<EdgeId, Edge, FxBuildHasher>,
+    images: FxHashMap<(EdgeId, OriginId), LocId>,
+    pub(super) open_reads: FxHashMap<(InstanceId, Selector), Refs>,
 }
 
 impl Origins {
-    pub(super) fn sizes(&self) -> [usize; 6] {
+    pub(super) fn sizes(&self) -> [usize; 5] {
         [
             self.objects.len(),
             self.sets.len(),
             self.slots.len(),
             self.edges.len(),
-            self.bases.len(),
             self.images.len(),
         ]
     }
@@ -222,8 +251,8 @@ impl Origins {
     fn owner(&self, name: Origin) -> InstanceId {
         match name {
             Origin::Input(owner, _) => owner,
-            Origin::Alloc(site) | Origin::Load(site, _) => {
-                site.context[0].map_or(site.owner, |edge| self.edges[edge as usize].caller)
+            Origin::Alloc(site) | Origin::Load(site, ..) => {
+                site.context[0].map_or(site.owner, |edge| self.edges[edge].caller)
             }
         }
     }
@@ -252,15 +281,8 @@ impl Origins {
             .filter_map(move |row| key.overlaps(row.key).then_some(row.slot))
     }
 
-    pub(super) fn members<'a>(&'a self, refs: &'a Refs) -> &'a [OriginId] {
-        let (Refs::Known(members) | Refs::Open(members)) = refs else {
-            return &[];
-        };
-        match members {
-            Members::Empty => &[],
-            Members::One(id) => std::slice::from_ref(id),
-            Members::Set(index) => &self.sets[*index as usize],
-        }
+    fn ids(&self, refs: Refs) -> impl Iterator<Item = OriginId> {
+        refs.members().words(&self.sets).flat_map(OriginWord::ids)
     }
 
     pub(super) fn join(&mut self, a: Refs, b: Refs) -> Refs {
@@ -275,55 +297,57 @@ impl Origins {
 
     /// Intern only the final set, even when a projection reads many overlapping slots.
     fn union(&mut self, sources: &[Refs]) -> Refs {
-        match sources {
-            [] => return Refs::Pending,
-            [only] => return *only,
-            _ => {}
-        }
-        let mut open = false;
-        let mut present = false;
-        let mut members = Members::Empty;
-        let mut merged = Vec::new();
-        for &source in sources {
-            let (Refs::Open(next) | Refs::Known(next)) = source else {
-                continue;
-            };
-            present = true;
+        let mut inputs = sources.iter().copied().filter(|&r| r != Refs::Pending);
+        let Some(first) = inputs.next() else {
+            return Refs::Pending;
+        };
+        let mut open = first.is_open();
+        let mut members = first.members();
+        let mut merging = false;
+        for source in inputs {
             open |= source.is_open();
+            let next = source.members();
             if next == Members::Empty || next == members {
                 continue;
             }
             if members == Members::Empty {
                 members = next;
-            } else {
-                if merged.is_empty() {
-                    merged.extend_from_slice(self.members(&Refs::Known(members)));
-                }
-                merged.extend_from_slice(self.members(&source));
+                continue;
             }
+            if !merging {
+                self.scratch.extend(members.words(&self.sets));
+                merging = true;
+            }
+            self.scratch.extend(next.words(&self.sets));
         }
-        if !merged.is_empty() {
-            merged.sort_unstable();
-            merged.dedup();
-            let index = self
-                .sets
-                .get_index_of(merged.as_slice())
-                .unwrap_or_else(|| self.sets.insert_full(merged.into_boxed_slice()).0);
-            members = Members::Set(index as u32);
+        if merging {
+            members = Members::Set(self.sets.intern(self.scratch.finish()));
         }
         if open {
             Refs::Open(members)
-        } else if present {
-            Refs::Known(members)
         } else {
-            Refs::Pending
+            Refs::Known(members)
         }
     }
 }
 
 impl Facts {
     fn intern(&mut self, name: Origin) -> OriginId {
-        if let Some(&id) = self.origins.ids.get(&name) {
+        let key = match name {
+            Origin::Input(owner, port) => Origin::Input(owner, port),
+            Origin::Alloc(site) => Origin::Alloc(site),
+            Origin::Load(site, selector, _) => Origin::Load(site, selector, ()),
+        };
+        if let Some(&id) = self.origins.index.get(&key) {
+            if let (Origin::Load(site, selector, old), Origin::Load(_, _, added)) =
+                (self.origins.objects[id].name, name)
+            {
+                let bases = self.origins.join(old, added);
+                if bases != old {
+                    self.origins.objects[id].name = Origin::Load(site, selector, bases);
+                    self.mark(Fact::Origin(id));
+                }
+            }
             return id;
         }
         let owner = self.origins.owner(name);
@@ -334,12 +358,16 @@ impl Facts {
             slots: None,
             previous: scope.fresh,
         });
-        self.origins.ids.insert(name, id);
+        self.origins.index.insert(key, id);
         scope.fresh = Some(id);
         if scope.unrestricted {
             self.mark(Fact::Inventory(owner));
         }
         id
+    }
+
+    fn allocation(&mut self, site: Site) -> Refs {
+        Refs::one(self.intern(Origin::Alloc(site)))
     }
 
     fn input(&mut self, owner: InstanceId, port: Port) -> Refs {
@@ -359,11 +387,10 @@ impl Facts {
         if refs.is_open() {
             return None;
         }
-        for &origin in origins.members(&refs) {
+        for origin in origins.ids(refs) {
             let objects = match origins.objects[origin].name {
                 Origin::Alloc(_) => Refs::one(origin),
-                Origin::Load(_, key) => {
-                    let bases = self.values[origins.bases[&origin]].refs;
+                Origin::Load(_, key, bases) => {
                     let Refs::Known(Members::One(base)) = bases else {
                         return None;
                     };
@@ -374,16 +401,16 @@ impl Facts {
                         return None;
                     }
                     let frame = origins
-                        .ids
+                        .index
                         .get(&Origin::Alloc(Site::new(init, Operation::Frame)))?;
                     self.values[origins.lookup(*frame, key)?].refs
                 }
                 Origin::Input(..) => return None,
             };
-            if objects.is_open() || origins.members(&objects).is_empty() {
+            if objects.is_open() || objects.members() == Members::Empty {
                 return None;
             }
-            for &object in origins.members(&objects) {
+            for object in origins.ids(objects) {
                 if !matches!(origins.objects[object].name, Origin::Alloc(_)) {
                     return None;
                 }
@@ -440,16 +467,14 @@ impl Facts {
         }
     }
 
-    pub(super) fn write_refs(&mut self, loc: LocId, refs: Refs) -> bool {
+    pub(super) fn write_refs(&mut self, loc: LocId, refs: Refs) {
         debug_assert_eq!(loc, self.resolve(loc).0);
         let old = self.values[loc].refs;
         let next = self.origins.join(old, refs);
-        if old == next {
-            return false;
+        if old != next {
+            self.values[loc].refs = next;
+            self.mark(Fact::Storage(loc));
         }
-        self.values[loc].refs = next;
-        self.mark(Fact::Storage(loc));
-        true
     }
 
     fn write_slot(&mut self, types: &mut TypeTable, slot: LocId, value: Value) -> bool {
@@ -521,12 +546,13 @@ impl Facts {
         if bases.is_open() {
             sources.push(self.open_projection(subscriptions, reader, key));
         }
-        for &base in self.origins.members(&bases) {
-            if self.origins.outward(base).is_some() {
+        for base in self.origins.ids(bases) {
+            let object = &self.origins.objects[base];
+            if !matches!(object.name, Origin::Alloc(_)) {
                 pending.push(Refs::one(base));
             }
-            exposed |= self.origins.objects[base].visibility.exposed();
-            if !bases.is_open() || !self.origins.objects[base].visibility.exposed() {
+            exposed |= object.visibility.exposed();
+            if !bases.is_open() || !object.visibility.exposed() {
                 self.read_slots(subscriptions, reader, base, key, &mut sources);
             }
         }
@@ -538,16 +564,8 @@ impl Facts {
             }
         }
         if !pending.is_empty() {
-            let load = self.intern(Origin::Load(site, key));
-            let loc = if let Some(&loc) = self.origins.bases.get(&load) {
-                loc
-            } else {
-                let loc = self.alloc(Ty::BOTTOM);
-                self.origins.bases.insert(load, loc);
-                loc
-            };
             let bases = self.origins.union(&pending);
-            self.write_refs(loc, bases);
+            let load = self.intern(Origin::Load(site, key, bases));
             sources.push(Refs::one(load));
         }
         self.origins.union(&sources)

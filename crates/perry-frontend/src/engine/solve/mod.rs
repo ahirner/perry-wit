@@ -318,7 +318,7 @@ struct Solver<'h, 'a> {
     generated_calls: IdxVec<InstanceId, GeneratedCalls>,
     init_calls: std::collections::BTreeMap<Runtime, InstanceId>,
     active_site: Option<(InstanceId, super::types::ExprIdx)>,
-    operands: HashMap<super::types::ExprIdx, Value>,
+    operands: rustc_hash::FxHashMap<super::types::ExprIdx, Value>,
     /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
     places_dynamic: bool,
     raised: Value,
@@ -434,7 +434,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             generated_calls: IdxVec::default(),
             init_calls: Default::default(),
             active_site: None,
-            operands: HashMap::new(),
+            operands: Default::default(),
             places_dynamic: false,
             raised: Value::pending(Ty::BOTTOM),
         }
@@ -709,6 +709,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             for inst_id in wave.drain(..) {
                 self.queued.remove(inst_id.index());
                 if !self.inst_superseded.contains(inst_id.index()) {
+                    self.subscriptions.forget(inst_id);
                     self.evaluate_instance(inst_id)?;
                 }
             }
@@ -785,28 +786,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(());
         }
         let live = self.analysis_instances();
-        let live_ids: Vec<InstanceId> = self
-            .instances
-            .iter_enumerated()
-            .filter_map(|(id, _)| live.contains(id.index()).then_some(id))
-            .collect();
         let prev_inst_count = self.instances.len();
         let prev_loc_count = self.facts.len();
         let origin_sizes = self.facts.origins.sizes();
         let prev_collapsed = self.collapsed_closures.clone();
         self.facts.dirty.iter_mut().for_each(BitSet::make_empty);
-        for id in live_ids {
-            let mut observed = self.subscriptions.inputs[id].clone();
-            observed.sort_unstable();
+        // Replay without forgetting subscriptions. Each new edge grows the input list.
+        let edges = |s: &Subscriptions| s.inputs.iter().map(Vec::len).sum::<usize>();
+        let observed = edges(&self.subscriptions);
+        for id in self.instances.ids().filter(|id| live.contains(id.index())) {
             self.evaluate_instance(id)?;
-            if self.subscriptions.inputs[id]
-                .iter()
-                .any(|fact| observed.binary_search(fact).is_err())
-            {
-                return Err(Diagnostic::internal(
-                    "fixed-point check discovered a dependency",
-                ));
-            }
+        }
+        if edges(&self.subscriptions) != observed {
+            return Err(Diagnostic::internal(
+                "fixed-point check discovered a dependency",
+            ));
         }
         if self.collapsed_closures != prev_collapsed {
             return Err(Diagnostic::internal(

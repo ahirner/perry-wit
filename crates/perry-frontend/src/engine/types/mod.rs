@@ -16,8 +16,9 @@ pub(crate) use wit::WitView;
 
 const MAX_TYPE_DEPTH: u8 = 16;
 
-#[derive(Clone, Copy, Default)]
-struct TyMeta {
+#[derive(Clone, Copy)]
+struct TypeInfo {
+    kind: TyKind,
     open: bool,
     has_type_parameter: bool,
     may_store_promise: bool,
@@ -37,15 +38,14 @@ enum TypeKey {
 
 #[derive(Default)]
 pub(crate) struct TypeTable {
-    kinds: IdxVec<Ty, TyKind>,
-    meta: IdxVec<Ty, TyMeta>,
+    entries: IdxVec<Ty, TypeInfo>,
     kind_index: HashMap<TypeKey, Ty>,
-    members: indexmap::IndexSet<Box<[Ty]>>,
-    properties: indexmap::IndexSet<Box<[ObjectProp]>>,
+    members: Interned<TypeListId, Box<[Ty]>>,
+    properties: Interned<PropertiesId, Box<[ObjectProp]>>,
     record_layouts: IdxVec<PropertiesId, Option<PropertiesId>>,
     unions: Vec<Ty>,
-    cases: indexmap::IndexSet<Box<[VariantCase]>>,
-    names: indexmap::IndexSet<Box<str>>,
+    cases: Interned<CasesId, Box<[VariantCase]>>,
+    names: Interned<NameId, Box<str>>,
     scratch: Vec<Ty>,
     pub(crate) applications: HashMap<shapes::generics::InstanceKey, shapes::generics::Application>,
     wit_shapes: HashMap<wit::WitKey, Ty>,
@@ -55,7 +55,6 @@ impl TypeTable {
     pub(crate) fn new() -> Self {
         let mut table = Self {
             kind_index: HashMap::with_capacity(64),
-            names: indexmap::IndexSet::with_capacity(32),
             ..Self::default()
         };
         for kind in [
@@ -79,7 +78,16 @@ impl TypeTable {
         table
     }
 
-    fn push_kind(&mut self, kind: TyKind) -> Ty {
+    fn intern(&mut self, key: TypeKey) -> Ty {
+        if let Some(&ty) = self.kind_index.get(&key) {
+            return ty;
+        }
+        let (kind, layout) = match key {
+            TypeKey::Kind(kind) => (kind, None),
+            TypeKey::Layout(kind, loc) => (kind, Some(loc)),
+            TypeKey::IteratorView(name, _) => (TyKind::Named(name), None),
+            TypeKey::InferredArray(element) => (TyKind::Array(element), None),
+        };
         let mut open = matches!(kind, TyKind::Bottom | TyKind::Open | TyKind::TypeVar(_));
         let mut may_store_promise = matches!(
             kind,
@@ -88,7 +96,7 @@ impl TypeTable {
         let mut depth: u8 = 0;
         let mut has_type_parameter = matches!(kind, TyKind::TypeVar(_));
         for child in self.children(kind) {
-            let meta = self.meta[child];
+            let meta = self.entries[child];
             has_type_parameter |= meta.has_type_parameter;
             if !matches!(kind, TyKind::Signature { .. }) {
                 open |= meta.open && !matches!(kind, TyKind::Caught(_));
@@ -99,30 +107,30 @@ impl TypeTable {
         if Self::is_composite(kind) || matches!(kind, TyKind::Variant(_)) {
             depth = depth.saturating_add(1);
         }
-        let ty = self.kinds.push(kind);
-        if matches!(kind, TyKind::Union(_)) && !has_type_parameter {
-            self.unions.push(ty);
-        }
-        let meta_ty = self.meta.push(TyMeta {
+        let ty = self.entries.push(TypeInfo {
+            kind,
+            layout,
             open,
             has_type_parameter,
             depth,
             may_store_promise,
-            layout: None,
         });
-        debug_assert_eq!(ty, meta_ty);
+        if matches!(kind, TyKind::Union(_)) && !has_type_parameter {
+            self.unions.push(ty);
+        }
+        self.kind_index.insert(key, ty);
         ty
     }
 
     pub(crate) fn ids(&self) -> impl Iterator<Item = Ty> + use<> {
-        self.kinds.ids()
+        self.entries.ids()
     }
 
     pub(crate) fn kind(&self, ty: Ty) -> TyKind {
-        self.kinds[ty]
+        self.entries[ty].kind
     }
     pub(crate) fn ty_slice(&self, span: TypeListId) -> &[Ty] {
-        span.get(&self.members)
+        &self.members[span]
     }
     pub(crate) fn tuple_slice(&self, ty: Ty) -> &[Ty] {
         match self.kind(ty) {
@@ -131,10 +139,10 @@ impl TypeTable {
         }
     }
     pub(crate) fn variant_cases(&self, id: CasesId) -> &[VariantCase] {
-        id.get(&self.cases)
+        &self.cases[id]
     }
     pub(crate) fn object_slice(&self, id: PropertiesId) -> &[ObjectProp] {
-        id.get(&self.properties)
+        &self.properties[id]
     }
 
     pub(crate) fn record_layout(&self, id: PropertiesId) -> Option<PropertiesId> {
@@ -154,8 +162,8 @@ impl TypeTable {
         position: usize,
         matches: impl Fn(NameId) -> bool,
     ) -> Option<&ObjectProp> {
-        self.matching_field_index(props, position, matches)
-            .map(|index| &self.object_slice(props)[index])
+        let index = self.matching_field_index(props, position, matches)?;
+        self.object_slice(props).get(index)
     }
 
     pub(in crate::engine) fn matching_field_index(
@@ -175,46 +183,31 @@ impl TypeTable {
         }
     }
     pub(crate) fn name_str(&self, id: NameId) -> &str {
-        id.get(&self.names)
+        &self.names[id]
     }
 
     pub(crate) fn intern_name(&mut self, name: &str) -> NameId {
-        NameId::intern(&mut self.names, name)
+        self.names.intern(name)
     }
 
     fn intern_kind(&mut self, kind: TyKind) -> Ty {
         self.intern(TypeKey::Kind(kind))
     }
 
-    fn intern(&mut self, key: TypeKey) -> Ty {
-        if let Some(&ty) = self.kind_index.get(&key) {
-            return ty;
-        }
-        let ty = self.push_kind(match key {
-            TypeKey::Kind(kind) | TypeKey::Layout(kind, _) => kind,
-            TypeKey::IteratorView(name, _) => TyKind::Named(name),
-            TypeKey::InferredArray(element) => TyKind::Array(element),
-        });
-        if let TypeKey::Layout(_, loc) = key {
-            self.meta[ty].layout = Some(loc);
-        }
-        self.kind_index.insert(key, ty);
-        ty
-    }
     pub(super) fn view_properties(&self, ty: Ty) -> Option<LocId> {
-        self.meta[ty]
+        self.entries[ty]
             .layout
             .filter(|_| matches!(self.kind(ty), TyKind::Named(_)))
     }
 
     pub(crate) fn tracked_array(&self, ty: Ty) -> Option<LocId> {
-        self.meta[ty]
+        self.entries[ty]
             .layout
             .filter(|_| matches!(self.kind(ty), TyKind::Array(_)))
     }
 
     pub(crate) fn tuple_layout(&self, ty: Ty) -> Option<LocId> {
-        self.meta[ty]
+        self.entries[ty]
             .layout
             .filter(|_| matches!(self.kind(ty), TyKind::Tuple(_)))
     }
@@ -256,7 +249,7 @@ impl TypeTable {
                 loc,
                 kind: CellKind::Array,
             } => Some(loc),
-            _ => self.meta[ty].layout,
+            _ => self.entries[ty].layout,
         }
     }
 
@@ -271,12 +264,10 @@ impl TypeTable {
     }
 
     pub(super) fn array_at_state(&mut self, ty: Ty, state: Ty, loc: LocId) -> Ty {
-        match self.kind(ty) {
-            kind @ (TyKind::Named(_) | TyKind::Tuple(_)) => self.intern(TypeKey::Layout(kind, loc)),
-            TyKind::Array(_) if self.tracked_array(ty).is_some() => {
-                self.tracked_array_ty(state, loc)
-            }
-            _ => self.cell(loc, CellKind::Array),
+        if self.tracked_array(ty).is_some() {
+            self.tracked_array_ty(state, loc)
+        } else {
+            self.array_at(ty, loc)
         }
     }
 
@@ -348,7 +339,7 @@ impl TypeTable {
     }
 
     pub(crate) fn type_list(&mut self, items: &[Ty]) -> TypeListId {
-        TypeListId::intern(&mut self.members, items)
+        self.members.intern(items)
     }
 
     pub(crate) fn tuple(&mut self, items: &[Ty]) -> Ty {
@@ -376,7 +367,7 @@ impl TypeTable {
     }
 
     pub(crate) fn intern_properties(&mut self, props: &[ObjectProp]) -> PropertiesId {
-        PropertiesId::intern(&mut self.properties, props)
+        self.properties.intern(props)
     }
 
     pub(crate) fn record_type(&mut self, props: PropertiesId) -> Ty {
@@ -459,7 +450,7 @@ impl TypeTable {
             [] => Ty::NEVER,
             [single] => *single,
             slice => {
-                let span = TypeListId::intern(&mut self.members, slice);
+                let span = self.members.intern(slice);
                 self.intern_kind(TyKind::Union(span))
             }
         }
@@ -546,8 +537,8 @@ impl TypeTable {
             let tuple = self.tuple(&items);
             layout.map_or(tuple, |loc| self.array_at(tuple, loc))
         } else if let (Some(left), Some(right)) = (self.listed(a), self.listed(b))
-            && self.meta[a].layout.is_none()
-            && self.meta[b].layout.is_none()
+            && self.entries[a].layout.is_none()
+            && self.entries[b].layout.is_none()
             && matches!(
                 (self.kind(a), self.kind(b)),
                 (TyKind::Tuple(_), _) | (_, TyKind::Tuple(_))
@@ -705,7 +696,7 @@ impl TypeTable {
             return (Ty::OPEN, true);
         }
         let joined = combine(self, old, value);
-        if joined != value && self.meta[joined].depth > MAX_TYPE_DEPTH {
+        if joined != value && self.entries[joined].depth > MAX_TYPE_DEPTH {
             (Ty::OPEN, false)
         } else {
             (joined, false)
@@ -867,11 +858,11 @@ impl TypeTable {
     }
 
     pub(super) fn may_store_promise(&self, ty: Ty) -> bool {
-        self.meta[ty].may_store_promise
+        self.entries[ty].may_store_promise
     }
 
     pub(crate) fn is_open(&self, ty: Ty) -> bool {
-        self.meta[ty].open
+        self.entries[ty].open
     }
 
     fn any_with_cells(

@@ -15,10 +15,10 @@ struct Actuals<'a> {
 }
 
 struct Application<'a> {
-    edge: u32,
-    read_edge: u32,
+    edge: EdgeId,
+    read_edge: EdgeId,
     actuals: Actuals<'a>,
-    mapped: HashMap<OriginId, Option<Refs>>,
+    mapped: FxHashMap<OriginId, Option<Refs>>,
 }
 
 impl Solver<'_, '_> {
@@ -31,24 +31,12 @@ impl Solver<'_, '_> {
         args: &[Value],
     ) {
         let site = Site::new(caller, Operation::Generated(expr, function));
-        let params = self
-            .index
-            .view(self.instances[target].template)
-            .fixed_params();
-        let mut inputs = args.to_vec();
-        inputs.resize(
-            params.max(inputs.len()),
-            Value {
-                ty: Ty::DYNAMIC,
-                refs: Refs::UNKNOWN,
-            },
-        );
         self.apply_instance(
             Actuals {
                 site,
                 receiver: Refs::EMPTY,
                 function: Refs::EMPTY,
-                args: &inputs,
+                args,
                 spread: None,
                 reject: None,
             },
@@ -74,11 +62,10 @@ impl Solver<'_, '_> {
         if let Refs::Known(Members::One(id)) = refs {
             return self.import_origin(app, id);
         }
-        let count = self.facts.origins.members(&refs).len();
-        if count == 0 {
+        if refs.members() == Members::Empty {
             return refs;
         }
-        let mut mapped = Vec::with_capacity(count + usize::from(refs.is_open()));
+        let mut mapped = Vec::new();
         if refs.is_open() {
             mapped.push(Refs::UNKNOWN);
         }
@@ -110,34 +97,32 @@ impl Solver<'_, '_> {
         }
         let refs = match self.facts.origins.objects[id].name {
             Origin::Input(instance, port) => {
-                let edge = self.facts.origins.edges[app.edge as usize];
+                let edge = self.facts.origins.edges[app.edge];
                 debug_assert_eq!(instance, edge.target);
                 match port {
-                    Port::Parameter(i) => {
-                        let view = self.index.view(self.instances[instance].template);
-                        let rest = view
-                            .source_params()
-                            .filter(|p| Some(p.id) != view.argc)
-                            .nth(i)
-                            .is_some_and(|p| p.is_rest);
+                    Port::Rest(i) => {
+                        let site = Site::new(instance, Operation::Rest).import(app.edge);
+                        let base = self.facts.allocation(site);
                         let start = actuals.spread.map_or(i, |s| s.min(i));
-                        if rest {
-                            let site = Site::new(instance, Operation::Rest).import(app.edge);
-                            let base = Refs::one(self.facts.intern(Origin::Alloc(site)));
-                            for &arg in actuals.args.iter().skip(start) {
-                                self.store(reader, base, Selector::Element, arg);
-                            }
-                            base
-                        } else if actuals.spread.is_some_and(|s| i >= s) {
-                            actuals
-                                .args
-                                .iter()
-                                .skip(start)
-                                .fold(Refs::EMPTY, |r, v| self.facts.origins.join(r, v.refs))
-                        } else {
-                            actuals.args.get(i).map_or(Refs::EMPTY, |v| v.refs)
+                        for &arg in actuals.args.iter().skip(start) {
+                            self.store(reader, base, Selector::Element, arg);
                         }
+                        base
                     }
+                    Port::Parameter(i) => match actuals.spread {
+                        Some(start) if start <= i => actuals
+                            .args
+                            .iter()
+                            .skip(start)
+                            .fold(Refs::EMPTY, |r, v| self.facts.origins.join(r, v.refs)),
+                        _ => match actuals.args.get(i) {
+                            Some(value) => value.refs,
+                            None if matches!(actuals.site.operation, Operation::Generated(..)) => {
+                                Refs::UNKNOWN
+                            }
+                            None => Refs::EMPTY,
+                        },
+                    },
                     Port::Receiver => {
                         if self
                             .index
@@ -165,21 +150,20 @@ impl Solver<'_, '_> {
                 }
             }
             Origin::Alloc(site) => {
-                let dest = Origin::Alloc(site.import(app.edge));
-                let object = self.facts.intern(dest);
-                let base = Refs::one(object);
+                let base = self.facts.allocation(site.import(app.edge));
                 app.mapped.insert(id, Some(base));
                 self.transfer_slots(app, id, base);
                 return base;
             }
-            Origin::Load(site, key) => {
+            Origin::Load(site, key, bases) => {
                 app.mapped.insert(id, None);
-                let bases = self.import_value(app, self.facts.origins.bases[&id]);
+                self.subscriptions.read(reader, Fact::Origin(id));
+                let bases = self.import_refs(app, bases);
                 let loaded = self.facts.load(
                     &mut self.subscriptions,
                     reader,
                     site.import(app.read_edge),
-                    bases.refs,
+                    bases,
                     key,
                 );
                 if let Some(&image) = self.facts.origins.images.get(&(app.read_edge, id)) {
@@ -264,16 +248,14 @@ impl Solver<'_, '_> {
             role,
             target,
         };
-        let edge = edges.insert_full(key).0 as u32;
+        let edge = edges.insert(key);
         // Recursive projections join their growing bases. Keep the actual
         // call site for allocations, even inside the same recursive body.
         let read_edge = if self.instances[caller].template == self.instances[target].template {
-            edges
-                .insert_full(Edge {
-                    operation: Operation::Recursive,
-                    ..key
-                })
-                .0 as u32
+            edges.insert(Edge {
+                operation: Operation::Recursive,
+                ..key
+            })
         } else {
             edge
         };
@@ -281,7 +263,7 @@ impl Solver<'_, '_> {
             edge,
             read_edge,
             actuals,
-            mapped: HashMap::new(),
+            mapped: FxHashMap::default(),
         };
         if self.instances[target].invocation.boxed() {
             for (slot, value) in self.instances[target]
@@ -322,7 +304,7 @@ impl Solver<'_, '_> {
         let view = self.index.view(self.instances[target].template);
         if view.is_async {
             let site = Site::new(target, Operation::Promise).import(edge);
-            let promise = Refs::one(self.facts.intern(Origin::Alloc(site)));
+            let promise = self.facts.allocation(site);
             let ty = self.awaited_type(caller, result.ty);
             self.store(caller, promise, Selector::Fulfilled, Value { ty, ..result });
             self.store(caller, promise, Selector::Rejected, thrown);
@@ -368,10 +350,7 @@ impl Solver<'_, '_> {
         if actuals.function.is_open() && actuals.receiver.is_open() {
             self.expose_all(owner);
         }
-        let payload = Value {
-            ty: Ty::DYNAMIC,
-            refs: Refs::UNKNOWN,
-        };
+        let payload = Value::dynamic(Refs::UNKNOWN);
         self.store(owner, Refs::UNKNOWN, Selector::Any, payload);
         if let Some(promise) = actuals.reject {
             self.store(owner, promise, Selector::Rejected, payload);

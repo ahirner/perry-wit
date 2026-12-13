@@ -33,60 +33,33 @@ impl<'h> Solver<'h, '_> {
 
     pub(super) fn environment(&mut self, inst: InstanceId, owner: TemplateId) -> Refs {
         if self.instances[inst].template == owner {
-            Refs::one(
-                self.facts
-                    .intern(Origin::Alloc(Site::new(inst, Operation::Frame))),
-            )
+            self.facts.allocation(Site::new(inst, Operation::Frame))
         } else {
             self.facts.input(inst, Port::Environment(owner))
         }
     }
 
-    fn closure_refs(&mut self, site: Site) -> Refs {
-        let base = Refs::one(self.facts.intern(Origin::Alloc(site)));
-        let Operation::Expression(expr) = site.operation else {
-            unreachable!()
-        };
+    fn closure_refs(&mut self, site: Site, resolution: Option<SiteResolution>) -> Refs {
+        let base = self.facts.allocation(site);
         if let Some(SiteResolution::Closure(identity) | SiteResolution::Boxed { identity, .. }) =
-            self.inst_sites[site.owner]
-                .get(expr)
-                .and_then(|e| e.resolution)
+            resolution
         {
-            let view = self.index.view(identity.template);
-            for &id in view.captures {
-                let Some(local) = self.index.local_idx(id) else {
-                    continue;
-                };
+            for &local in self.index.template_captures(identity.template) {
                 let owner = self.index.locals.rows[local].owner;
                 let refs = self.environment(site.owner, owner);
                 self.store(
                     site.owner,
                     base,
                     Selector::Environment(owner),
-                    Value {
-                        ty: Ty::DYNAMIC,
-                        refs,
-                    },
+                    Value::dynamic(refs),
                 );
             }
-            if view.captures_this {
-                let refs = self.receiver_refs(site);
-                self.store(
-                    site.owner,
-                    base,
-                    Selector::This,
-                    Value {
-                        ty: Ty::DYNAMIC,
-                        refs,
-                    },
-                );
+            if self.index.view(identity.template).captures_this {
+                let refs = self.facts.input(site.owner, Port::Receiver);
+                self.store(site.owner, base, Selector::This, Value::dynamic(refs));
             }
         }
         base
-    }
-
-    pub(super) fn receiver_refs(&mut self, site: Site) -> Refs {
-        self.facts.input(site.owner, Port::Receiver)
     }
 
     /// Only actual values can settle to open. Layouts, suspended images and
@@ -127,13 +100,8 @@ impl<'h> Solver<'h, '_> {
 
     pub(in crate::engine::solve) fn seed_inputs(&mut self, inst: InstanceId) {
         let view = self.index.view(self.instances[inst].template);
-        let mut position = 0;
-        for param in view.source_params() {
-            if Some(param.id) == view.argc {
-                continue;
-            }
-            let port = Port::Parameter(position);
-            position += 1;
+        let params = view.source_params().filter(|p| Some(p.id) != view.argc);
+        for (i, param) in params.enumerate() {
             let Some(local) = self.index.local_idx(param.id) else {
                 continue;
             };
@@ -142,6 +110,11 @@ impl<'h> Solver<'h, '_> {
             };
             let ty = self.facts[loc];
             if ty != Ty::BOTTOM && self.types.may_reference(ty) {
+                let port = if param.is_rest {
+                    Port::Rest(i)
+                } else {
+                    Port::Parameter(i)
+                };
                 let refs = self.facts.input(inst, port);
                 self.bind_value(inst, local, Value { ty, refs });
             }
@@ -320,10 +293,16 @@ impl<'h> Solver<'h, '_> {
             return Value::pending(ty);
         };
         let site = Site::new(owner, Operation::Expression(index));
-        let applied = self.apply_site(site, index, expr);
+        let resolution = self.inst_sites[owner]
+            .get(index)
+            .and_then(|entry| entry.resolution);
+        let applied = self.apply_site(site, resolution, expr);
         let refs = match applied {
             Some(_) if ty != Ty::BOTTOM && !self.types.may_reference(ty) => Refs::EMPTY,
             Some(refs) => refs,
+            None if matches!(expr, Expr::Closure { .. } | Expr::FuncRef(_)) && ty != Ty::BOTTOM => {
+                self.closure_refs(site, resolution)
+            }
             None => self.expression_refs(site, expr, ty),
         };
         self.constrain_references(refs, ty);
@@ -491,7 +470,7 @@ impl<'h> Solver<'h, '_> {
             if matches!(method, StaticMethod::Resolve) && self.types.is_promise_ty(source.ty) {
                 return source.refs;
             }
-            let base = Refs::one(self.facts.intern(Origin::Alloc(site)));
+            let base = self.facts.allocation(site);
             match method {
                 StaticMethod::Resolve => self.store(reader, base, Selector::Fulfilled, source),
                 StaticMethod::Reject => self.store(reader, base, Selector::Rejected, source),
@@ -503,7 +482,7 @@ impl<'h> Solver<'h, '_> {
             && let Some(hir_compat::RuntimeCall::CopyArraySlots(first, rest)) =
                 hir_compat::runtime_call(callee, args)
         {
-            let dest = Refs::one(self.facts.intern(Origin::Alloc(site)));
+            let dest = self.facts.allocation(site);
             for item in std::iter::once(first).chain(rest) {
                 let source = self.operand(item);
                 let refs = self.load(site, source.refs, Selector::Element);
@@ -520,7 +499,7 @@ impl<'h> Solver<'h, '_> {
         if let Some(fields) =
             hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
         {
-            let refs = Refs::one(self.facts.intern(Origin::Alloc(site)));
+            let refs = self.facts.allocation(site);
             for (name, value) in fields {
                 let key = Selector::Field(self.types.intern_name(name));
                 self.store(reader, refs, key, self.operand(value));
@@ -529,7 +508,7 @@ impl<'h> Solver<'h, '_> {
         }
         match expr {
             Expr::LocalGet(id) => self.local_refs(site, *id),
-            Expr::This => self.receiver_refs(site),
+            Expr::This => self.facts.input(reader, Port::Receiver),
             Expr::Conditional {
                 then_expr: a,
                 else_expr: b,
@@ -547,7 +526,7 @@ impl<'h> Solver<'h, '_> {
             | Expr::ObjectPreventExtensions(body) => self.operand(body).refs,
             Expr::Sequence(parts) => {
                 if let Some(items) = hir_compat::const_tuple(parts) {
-                    let base = Refs::one(self.facts.intern(Origin::Alloc(site)));
+                    let base = self.facts.allocation(site);
                     self.stored_items(reader, base, items, true);
                     base
                 } else {
@@ -557,7 +536,7 @@ impl<'h> Solver<'h, '_> {
                 }
             }
             Expr::Array(items, _) => {
-                let base = Refs::one(self.facts.intern(Origin::Alloc(site)));
+                let base = self.facts.allocation(site);
                 self.stored_items(
                     reader,
                     base,
@@ -568,7 +547,7 @@ impl<'h> Solver<'h, '_> {
             }
             Expr::ArraySpread(items) => {
                 use perry_hir::ir::ArrayElement;
-                let base = Refs::one(self.facts.intern(Origin::Alloc(site)));
+                let base = self.facts.allocation(site);
                 for item in items {
                     let value = match item {
                         ArrayElement::Expr(e) => self.operand(e),
@@ -588,7 +567,7 @@ impl<'h> Solver<'h, '_> {
                 base
             }
             Expr::ObjectSpread { parts } => {
-                let base = Refs::one(self.facts.intern(Origin::Alloc(site)));
+                let base = self.facts.allocation(site);
                 for part in parts {
                     let value = self.operand(part.value());
                     if let Some(name) = hir_compat::static_property(part) {
@@ -607,7 +586,7 @@ impl<'h> Solver<'h, '_> {
                 exclude_keys,
                 ..
             } => {
-                let base = Refs::one(self.facts.intern(Origin::Alloc(site)));
+                let base = self.facts.allocation(site);
                 self.copy_fields(site, base, self.operand(object), exclude_keys);
                 base
             }
@@ -619,18 +598,15 @@ impl<'h> Solver<'h, '_> {
                     promise.refs
                 }
             }
-            Expr::Closure { .. } | Expr::FuncRef(_) => self.closure_refs(site),
             Expr::New { args, .. } if self.types.array_storage_loc(ty).is_some() => {
-                let base = Refs::one(self.facts.intern(Origin::Alloc(site)));
+                let base = self.facts.allocation(site);
                 if !matches!(args.as_slice(), [item] if matches!(self.types.widened(self.operand(item).ty), Ty::NUMBER | Ty::INT32))
                 {
                     self.stored_items(reader, base, args, false);
                 }
                 base
             }
-            Expr::Object(_) | Expr::New { .. } | Expr::MapNew => {
-                Refs::one(self.facts.intern(Origin::Alloc(site)))
-            }
+            Expr::Object(_) | Expr::New { .. } | Expr::MapNew => self.facts.allocation(site),
             _ => Refs::UNKNOWN,
         }
     }

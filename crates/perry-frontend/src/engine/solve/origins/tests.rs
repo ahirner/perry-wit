@@ -53,6 +53,30 @@ fn binding(solver: &Solver<'_, '_>, owner: InstanceId, name: &str) -> Value {
     solver.facts.values[solver.local_location(owner, local).unwrap()]
 }
 
+fn single(refs: Refs) -> OriginId {
+    let Refs::Known(Members::One(id)) = refs else {
+        panic!("expected one origin, got {refs:?}");
+    };
+    id
+}
+
+#[test]
+fn overlapping_sets_have_one_key_across_sparse_word_boundaries() {
+    let mut facts = Facts::new(IdxVec::default());
+    let owner = facts.origins.scopes.push(Scope::default());
+    for i in 0..=4096 {
+        facts.input(owner, Port::Parameter(i));
+    }
+    let [a, b, c, d, e] = [0, 31, 32, 63, 4096].map(|i| facts.input(owner, Port::Parameter(i)));
+    let g = &mut facts.origins;
+    let left = g.union(&[e, c, a]);
+    let right = g.union(&[d, c, b]);
+    let all = g.join(left, right);
+    assert_eq!(all, g.union(&[d, b, e, c, a, b]));
+    assert!(g.ids(all).eq([a, b, c, d, e].map(single)));
+    assert_eq!(g.union(&[b, c, d]), right);
+}
+
 #[test]
 fn projections_retain_the_stored_objects_across_replacement() {
     inspect(
@@ -71,27 +95,18 @@ console.log(first, second, old, current)
         |s, owner| {
             let a = binding(s, owner, "a").refs;
             let b = binding(s, owner, "b").refs;
-            assert!(matches!(a, Refs::Known(Members::One(_))));
             assert_ne!(a, b);
             assert_eq!(binding(s, owner, "first").refs, a);
             assert_eq!(binding(s, owner, "second").refs, b);
             let old = binding(s, owner, "old").refs;
-            assert!(
-                s.facts
-                    .origins
-                    .members(&old)
-                    .contains(&s.facts.origins.members(&a)[0])
-            );
+            assert!(s.facts.origins.ids(old).any(|id| id == single(a)));
             let both = s.facts.origins.join(a, b);
             assert_eq!(binding(s, owner, "current").refs, both);
             assert_eq!(s.facts.origins.join(b, a), both);
             assert_eq!(s.facts.origins.join(both, a), both);
             let open = s.facts.origins.join(Refs::UNKNOWN, both);
             assert!(open.is_open());
-            assert_eq!(
-                s.facts.origins.members(&open),
-                s.facts.origins.members(&both)
-            );
+            assert_eq!(open.members(), both.members());
         },
     );
 }
@@ -188,14 +203,9 @@ console.log(x, y, l, r, left, right, global);
             assert_eq!(refs("y"), b);
             let graph = &s.facts.origins;
             let (l, r) = (refs("l"), refs("r"));
-            assert_eq!(graph.members(&l).len(), 2);
-            assert_eq!(graph.members(&r).len(), 2);
-            assert!(
-                graph
-                    .members(&l)
-                    .iter()
-                    .all(|id| !graph.members(&r).contains(id))
-            );
+            assert_eq!(graph.ids(l).count(), 2);
+            assert_eq!(graph.ids(r).count(), 2);
+            assert!(graph.ids(l).all(|id| graph.ids(r).all(|other| other != id)));
             assert_eq!(refs("right"), b);
             let (global, left) = (refs("global"), refs("left"));
             let both = s.facts.origins.join(a, b);
@@ -225,7 +235,7 @@ console.log(selected);
             for name in ["a", "b", "c", "d"] {
                 expected = s.facts.origins.join(expected, binding(s, owner, name).refs);
             }
-            assert_eq!(s.facts.origins.members(&expected).len(), 4);
+            assert_eq!(s.facts.origins.ids(expected).count(), 4);
             assert_eq!(binding(s, owner, "selected").refs, expected);
         },
     );
@@ -260,9 +270,7 @@ console.log(rest, fallback, member, saved, item, promised, settled, created);
             assert_ne!(refs("copy"), refs("out"));
             assert_eq!(refs("item"), b);
             for (name, expected) in [("promised", a), ("settled", b), ("created", a)] {
-                let Refs::Known(Members::One(id)) = refs(name) else {
-                    panic!("{name} {:?}", refs(name))
-                };
+                let id = single(refs(name));
                 let loc = s.facts.origins.lookup(id, Selector::Fulfilled).unwrap();
                 assert_eq!(s.facts.values[loc].refs, expected, "{name}");
             }
@@ -301,9 +309,7 @@ console.log(x,y,b);
             let root = |v: Value| s.facts.resolve(s.types.array_storage_loc(v.ty).unwrap()).0;
             assert_eq!(root(a), root(b));
             let payload = |v: Value| {
-                let Refs::Known(Members::One(id)) = v.refs else {
-                    panic!()
-                };
+                let id = single(v.refs);
                 let loc = s.facts.origins.lookup(id, Selector::Element).unwrap();
                 s.facts.values[loc].ty
             };
@@ -361,11 +367,11 @@ console.log(earlier.length, later.length, untouched.length);
             let maybe = refs("maybe");
             assert!(maybe.is_open());
             let graph = &s.facts.origins;
-            let object = |name| graph.members(&refs(name))[0];
-            assert!(graph.members(&maybe).contains(&object("known")));
+            let object = |name| single(refs(name));
+            assert!(graph.ids(maybe).any(|id| id == object("known")));
             for name in ["earlier", "later"] {
                 assert!(
-                    graph.members(&refs(name)).contains(&object("added")),
+                    graph.ids(refs(name)).any(|id| id == object("added")),
                     "{name} {:?}",
                     refs(name)
                 );
@@ -393,14 +399,10 @@ console.log(returned, item);
             let graph = &s.facts.origins;
             let returned = refs("returned");
             assert!(returned.is_open());
-            assert!(
-                graph
-                    .members(&returned)
-                    .contains(&graph.members(&refs("outer"))[0])
-            );
+            assert!(graph.ids(returned).any(|id| id == single(refs("outer"))));
             let item = refs("item");
             assert!(item.is_open());
-            assert!(graph.members(&item).contains(&graph.members(&refs("x"))[0]));
+            assert!(graph.ids(item).any(|id| id == single(refs("x"))));
             assert!(s.sparse_writes);
         },
     );
@@ -420,9 +422,8 @@ console.log(result);
             assert!(
                 s.facts
                     .origins
-                    .members(&refs)
-                    .iter()
-                    .any(|&id| s.allocation_layout(id).is_some()),
+                    .ids(refs)
+                    .any(|id| s.allocation_layout(id).is_some()),
                 "{refs:?}"
             );
         },
@@ -476,9 +477,9 @@ console.log(result,untouched);
         |s, owner| {
             let refs = |name| binding(s, owner, name).refs;
             let graph = &s.facts.origins;
-            let a = graph.members(&refs("a"))[0];
-            assert!(graph.members(&refs("result")).contains(&a));
-            assert!(!graph.members(&refs("untouched")).contains(&a));
+            let a = single(refs("a"));
+            assert!(graph.ids(refs("result")).any(|id| id == a));
+            assert!(graph.ids(refs("untouched")).all(|id| id != a));
         },
     )
 }

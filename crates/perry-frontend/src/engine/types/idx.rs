@@ -135,36 +135,128 @@ id_type!(
     LocId,
     OriginId,
     ProjectionId,
+    EdgeId,
+    OriginSetId,
+    NameId,
+    PropertiesId,
+    CasesId,
+    TypeListId,
     LocalIdx,
     BoxedId,
     HelperId,
 );
 
-/// Stable IDs into append-only sets. A duplicate lookup borrows the key without allocating.
-macro_rules! interned_ids {
-    ($($id:ident => $value:ty),+ $(,)?) => {$(
-        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-        pub(crate) struct $id(usize);
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct WordId(u32);
 
-        impl $id {
-            pub(super) fn intern(set: &mut IndexSet<Box<$value>>, value: &$value) -> Self {
-                Self(set.get_index_of(value).unwrap_or_else(|| set.insert_full(value.into()).0))
-            }
+impl Idx for WordId {
+    fn index(self) -> usize {
+        self.0 as usize
+    }
+}
 
-            pub(super) fn get(self, set: &IndexSet<Box<$value>>) -> &$value {
-                &set[self.0]
-            }
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(in crate::engine) struct OriginWord {
+    index: WordId,
+    bits: u32,
+}
+
+impl OriginWord {
+    pub(in crate::engine) fn one(id: OriginId) -> Self {
+        Self {
+            index: WordId(id.0 / u32::BITS),
+            bits: 1 << (id.0 % u32::BITS),
         }
-    )+};
+    }
+    pub(in crate::engine) fn ids(mut self) -> impl Iterator<Item = OriginId> {
+        std::iter::from_fn(move || {
+            if self.bits == 0 {
+                return None;
+            }
+            let bit = self.bits.trailing_zeros();
+            self.bits &= self.bits - 1;
+            Some(OriginId(self.index.0 * u32::BITS + bit))
+        })
+    }
+}
+
+/// Accumulate by word. Only occupied words survive in an interned key.
+#[derive(Default)]
+pub(in crate::engine) struct OriginUnion {
+    words: IdxVec<WordId, u32>,
+    used: super::BitSet,
+    key: Vec<OriginWord>,
+}
+
+impl Extend<OriginWord> for OriginUnion {
+    fn extend<T: IntoIterator<Item = OriginWord>>(&mut self, words: T) {
+        for word in words {
+            let bits = self.words.slot(word.index);
+            if *bits == 0 {
+                self.used.insert(word.index.index());
+            }
+            *bits |= word.bits;
+        }
+    }
+}
+
+impl OriginUnion {
+    pub(in crate::engine) fn finish(&mut self) -> &[OriginWord] {
+        self.key.clear();
+        self.key.extend(self.used.iter().map(|i| {
+            let index = WordId(i as u32);
+            OriginWord {
+                index,
+                bits: std::mem::take(&mut self.words[index]),
+            }
+        }));
+        self.used.make_empty();
+        &self.key
+    }
 }
 
 pub(crate) type VariantCase = (shapes::TypeName, Option<Ty>);
 
-interned_ids!(NameId => str, TypeListId => [Ty], PropertiesId => [ObjectProp], CasesId => [VariantCase]);
+/// Stable, typed keys for append-only sets. Borrow slices on a hit.
+pub(in crate::engine) struct Interned<I, T, S = std::hash::RandomState> {
+    items: IndexSet<T, S>,
+    marker: std::marker::PhantomData<fn(I) -> I>,
+}
 
-impl Idx for PropertiesId {
-    fn index(self) -> usize {
-        self.0
+impl<I, T, S: Default> Default for Interned<I, T, S> {
+    fn default() -> Self {
+        Self {
+            items: IndexSet::default(),
+            marker: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<I: Idx, T, S> std::ops::Index<I> for Interned<I, T, S> {
+    type Output = T;
+    fn index(&self, id: I) -> &T {
+        &self.items[id.index()]
+    }
+}
+
+impl<I: sealed::MintIdx, T: Eq + std::hash::Hash, S: std::hash::BuildHasher> Interned<I, T, S> {
+    pub(in crate::engine) fn insert(&mut self, value: T) -> I {
+        I::from_usize(self.items.insert_full(value).0)
+    }
+    pub(in crate::engine) fn len(&self) -> usize {
+        self.items.len()
+    }
+    pub(in crate::engine) fn intern<'a, Q: ?Sized + Eq + std::hash::Hash>(
+        &mut self,
+        value: &'a Q,
+    ) -> I
+    where
+        T: std::borrow::Borrow<Q> + From<&'a Q>,
+    {
+        match self.items.get_index_of(value) {
+            Some(idx) => I::from_usize(idx),
+            None => self.insert(value.into()),
+        }
     }
 }
 
