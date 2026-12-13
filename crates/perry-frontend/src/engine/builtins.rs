@@ -116,6 +116,9 @@ pub(crate) fn iterated_element(
         TyKind::Generic { base, args } => {
             let name = base.get(ctx);
             let arguments = types.ty_slice(args);
+            if name == "Iterable" && decls.unshadowed(base) {
+                return arguments.first().copied();
+            }
             if let Some((GeneratorKind::Sync, yielded)) = generator(ctx, decls, types, ty) {
                 return Some(yielded);
             }

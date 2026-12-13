@@ -365,7 +365,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let key = self.member_key(ctx, key)?;
                 Some(self.dynamic_property(ctx, value, key, None)?)
             } else if target.needs_value() || get.is_some() {
-                self.read_member(ctx, object, value, key, get)?
+                self.read_member(ctx, callee, value, key, get)?
             } else {
                 if let hir_compat::MemberKey::Computed(index, _) = key
                     && !self

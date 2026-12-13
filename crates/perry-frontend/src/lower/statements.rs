@@ -62,7 +62,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                         |b, ctx| b.absent_literal(ctx, false, Some(element_ty)),
                     )?;
                     let binding = self.initialized_local(ctx, value);
-                    self.variant_guards.assign(element.id);
                     self.locals.insert(element.id, binding)?;
                     let done = self.not(ctx, available);
                     self.store(ctx, self.local(element.done)?, done);
@@ -264,24 +263,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                 };
                 self.branch(ctx, test, then, otherwise);
                 self.switch_to(then);
-                // Stores in one arm do not reach the other arm, nor the join unless the arm
-                // falls through to it.
-                let arms = self.variant_guards.branch();
-                self.variant_guards.condition(condition, true);
                 self.statements(ctx, then_branch)?;
-                let then_reachable = self.reachable(ctx, self.block);
                 self.jump(ctx, join);
-                let then_arm = self.variant_guards.other_arm(arms);
-                self.variant_guards.condition(condition, false);
-                let mut else_reachable = true;
                 if let Some(else_branch) = else_branch {
                     self.switch_to(otherwise);
                     self.statements(ctx, else_branch)?;
-                    else_reachable = self.reachable(ctx, self.block);
                     self.jump(ctx, join);
                 }
-                self.variant_guards
-                    .join(arms, then_arm, then_reachable, else_reachable);
                 self.switch_to(join);
             }
             Stmt::While { condition, body } => self.loop_(
@@ -356,10 +344,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         label: label.as_str(),
                         break_to: exit,
                     });
-                    // A `break` reaches the exit before the narrowings that follow it.
-                    let guards = self.variant_guards.depth();
                     let res = self.statements(ctx, std::slice::from_ref(body));
-                    self.variant_guards.truncate(guards);
                     self.frame.controls.pop();
                     res?;
                     self.jump(ctx, exit);
@@ -630,8 +615,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some(value) = init {
             let value = self.fit_binding(ctx, value, binding)?;
             self.store(ctx, slot, value);
-        } else if is_never || deferred.is_some() {
-            let undef = self.emit_value(UndefinedOp::with_type(ctx, storage), ctx);
+        } else if is_never || flags.contains(LocalFlags::DEFERRED) {
+            let undef = self.absent_literal(ctx, false, Some(storage))?;
             self.store(ctx, slot, undef);
         }
         Ok(())

@@ -13,10 +13,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         let name = binding.name;
         let loc = self.local_location(CaptureOwner::Instance(inst_id), binding.local);
         let resolved = loc.map(|loc| self.solved.locations[loc]);
-        let is_inferred = !local.flags.is_explicit();
         let solved = match resolved {
-            // A function declaration boxed at its creation holds a dynamic value.
-            Some(Ty::DYNAMIC) => Some(Ty::DYNAMIC),
             Some(t)
                 if let TyKind::Func(identity) = self.types.kind(t)
                     && !self.is_env_template(identity.template) =>
@@ -24,36 +21,21 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 self.locals[inst_id].push((binding.local, Storage::ErasedFunction(None)));
                 return Ok(());
             }
-            // An annotation with `any` anywhere in it or a function takes the solved type.
             Some(t)
                 if self.is_resolved(t)
-                    && (is_inferred
-                        || local.declared == Ty::DYNAMIC
-                        || !self.types.fixes_layout(local.declared)
-                        || matches!(
-                            self.types.kind(local.declared),
-                            TyKind::Array(Ty::DYNAMIC)
-                        )
-                        || self.types.has_tracked_array(t)
-                        || matches!(self.types.kind(t), TyKind::ClassInst(_))) =>
-            {
-                Some(t)
-            }
-            Some(t)
-                if matches!(
-                    self.types.kind(t),
-                    TyKind::Cell {
-                        kind: CellKind::Dict,
-                        ..
-                    }
-                ) =>
+                    || matches!(
+                        self.types.kind(t),
+                        TyKind::Cell {
+                            kind: CellKind::Dict,
+                            ..
+                        }
+                    ) =>
             {
                 Some(t)
             }
             Some(t)
                 if let TyKind::Cell { loc, kind } = self.types.kind(t)
-                    && kind.is_array()
-                    && !self.is_resolved(t) =>
+                    && kind.is_array() =>
             {
                 let mut err = diag!(
                     codes::MISSING_TYPE_ANNOTATION,
@@ -69,7 +51,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 return Err(self.attach_inst_chain(err, inst_id));
             }
             Some(Ty::OPEN)
-                if is_inferred
+                if !local.flags.is_explicit()
                     && loc
                         .is_some_and(|loc| self.solved.self_nested_locs.contains(loc.index())) =>
             {

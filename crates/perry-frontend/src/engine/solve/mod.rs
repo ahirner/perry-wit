@@ -37,7 +37,7 @@ use super::types::{
 };
 use crate::{
     Absence, hir_compat,
-    narrowing::{DefinedGuard, Guards},
+    narrowing::Guards,
     shapes::{self, Declarations},
 };
 use eval::first_type_var_name;
@@ -45,7 +45,7 @@ pub(crate) use facts::ProgramFlags;
 use facts::{DynamicSource, Fact, Facts, Subscriptions};
 pub(crate) use ir::*;
 use layouts::ArgumentKey;
-use origins::{Origins, Refs, Selector, Value};
+use origins::{Origins, Provenance, Selector, Value};
 use perry_hir::{
     ir::{CompareOp, Expr, LogicalOp, Stmt},
     types::{LocalId, Type as HirType},
@@ -54,7 +54,7 @@ use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
 pub(crate) use runtime::{GeneratedCall, GeneratedCalls, Runtime};
 use std::collections::HashMap;
-pub(crate) use writes::WriteEffects;
+use writes::WriteEffects;
 
 const INSTANCE_BUDGET: u16 = 256;
 
@@ -854,7 +854,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.facts.written_elements(
                     self.types,
                     init,
-                    self.facts.values[inst.return_loc].refs,
+                    self.facts.values[inst.return_loc].origin,
                 )
             } else {
                 None

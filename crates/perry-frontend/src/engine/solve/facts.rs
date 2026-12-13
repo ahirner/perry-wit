@@ -475,8 +475,8 @@ impl Facts {
         }
         let root = left.min(right);
         let alias = left.max(right);
-        debug_assert_eq!(self.values[alias].refs, Refs::Pending);
-        debug_assert_eq!(self.values[root].refs, Refs::Pending);
+        debug_assert_eq!(self.values[alias].origin, Provenance::Pending);
+        debug_assert_eq!(self.values[root].origin, Provenance::Pending);
         let merged = self.values[alias].ty;
         let self_nested = types.contains_cell(merged, root, |loc| self.resolve(loc))
             || types.contains_cell(self.values[root].ty, alias, |loc| self.resolve(loc));

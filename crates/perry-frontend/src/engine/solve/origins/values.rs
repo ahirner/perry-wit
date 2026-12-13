@@ -17,21 +17,21 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         owner: InstanceId,
         expr: &Expr,
-        bases: Refs,
+        bases: Provenance,
         key: Selector,
-    ) -> Refs {
+    ) -> Provenance {
         let Some(index) = self.index.expressions.index(expr) else {
-            return Refs::UNKNOWN;
+            return Provenance::UNKNOWN;
         };
         self.load(Site::new(owner, Operation::Expression(index)), bases, key)
     }
 
-    pub(super) fn load(&mut self, site: Site, bases: Refs, key: Selector) -> Refs {
+    pub(super) fn load(&mut self, site: Site, bases: Provenance, key: Selector) -> Provenance {
         self.facts
             .load(&mut self.subscriptions, site.owner, site, bases, key)
     }
 
-    pub(super) fn environment(&mut self, inst: InstanceId, owner: TemplateId) -> Refs {
+    pub(super) fn environment(&mut self, inst: InstanceId, owner: TemplateId) -> Provenance {
         if self.instances[inst].template == owner {
             self.facts.allocation(Site::new(inst, Operation::Frame))
         } else {
@@ -39,24 +39,24 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    fn closure_refs(&mut self, site: Site, resolution: Option<SiteResolution>) -> Refs {
+    fn closure_origin(&mut self, site: Site, resolution: Option<SiteResolution>) -> Provenance {
         let base = self.facts.allocation(site);
         if let Some(SiteResolution::Closure(identity) | SiteResolution::Boxed { identity, .. }) =
             resolution
         {
             for &local in self.index.template_captures(identity.template) {
                 let owner = self.index.locals.rows[local].owner;
-                let refs = self.environment(site.owner, owner);
+                let origin = self.environment(site.owner, owner);
                 self.store(
                     site.owner,
                     base,
                     Selector::Environment(owner),
-                    Value::dynamic(refs),
+                    Value::dynamic(origin),
                 );
             }
             if self.index.view(identity.template).captures_this {
-                let refs = self.facts.input(site.owner, Port::Receiver);
-                self.store(site.owner, base, Selector::This, Value::dynamic(refs));
+                let origin = self.facts.input(site.owner, Port::Receiver);
+                self.store(site.owner, base, Selector::This, Value::dynamic(origin));
             }
         }
         base
@@ -85,15 +85,15 @@ impl<'h> Solver<'h, '_> {
         let pending: Vec<_> = frames
             .chain(slots)
             .filter(|&loc| {
-                let Value { ty, refs } = self.facts.values[loc];
-                refs == Refs::Pending
+                let Value { ty, origin } = self.facts.values[loc];
+                origin == Provenance::Pending
                     && ty != Ty::BOTTOM
                     && self.types.may_reference(ty)
                     && self.subscriptions.observed(Fact::Storage(loc))
             })
             .collect();
         for &loc in &pending {
-            self.facts.write_refs(loc, Refs::UNKNOWN);
+            self.facts.write_origin(loc, Provenance::UNKNOWN);
         }
         !pending.is_empty()
     }
@@ -101,7 +101,7 @@ impl<'h> Solver<'h, '_> {
     pub(in crate::engine::solve) fn seed_inputs(&mut self, inst: InstanceId) {
         let view = self.index.view(self.instances[inst].template);
         let params = view.source_params().filter(|p| Some(p.id) != view.argc);
-        for (i, param) in params.enumerate() {
+        for (i, param) in (0u32..).zip(params) {
             let Some(local) = self.index.local_idx(param.id) else {
                 continue;
             };
@@ -109,15 +109,24 @@ impl<'h> Solver<'h, '_> {
                 continue;
             };
             let ty = self.read_loc(loc, inst);
-            if ty != Ty::BOTTOM && self.types.may_reference(ty) {
+            if ty == Ty::BOTTOM {
+                continue;
+            }
+            let origin = if self.types.may_reference(ty) {
                 let port = if param.is_rest {
                     Port::Rest(i)
                 } else {
                     Port::Parameter(i)
                 };
-                let refs = self.facts.input(inst, port);
-                self.bind_value(inst, local, Value { ty, refs });
-            }
+                self.facts.input(inst, port)
+            } else if let TemplateKind::ClassConstructor(class) = view.kind
+                && self.index.class(class).direct_constructor
+            {
+                Provenance::Parameter(i)
+            } else {
+                continue;
+            };
+            self.bind_value(inst, local, Value { ty, origin });
         }
     }
 
@@ -146,7 +155,7 @@ impl<'h> Solver<'h, '_> {
         }
         if let Some(loc) = self.local_location(inst, local) {
             if info.owner == self.instances[inst].template {
-                self.facts.write_refs(loc, value.refs);
+                self.facts.write_origin(loc, value.origin);
             }
             // An uninitialized binding reads as undefined. An assignment whose
             // value is still pending must wait for that value instead.
@@ -159,9 +168,9 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    fn local_refs(&mut self, site: Site, id: LocalId) -> Refs {
+    fn local_origin(&mut self, site: Site, id: LocalId) -> Provenance {
         let Some(local) = self.index.local_idx(id) else {
-            return Refs::UNKNOWN;
+            return Provenance::UNKNOWN;
         };
         let info = self.index.locals.rows[local];
         if info.flags.contains(LocalFlags::CAPTURED)
@@ -171,10 +180,10 @@ impl<'h> Solver<'h, '_> {
             return self.load(site, base, Selector::Capture(local));
         }
         let Some(loc) = self.local_location(site.owner, local) else {
-            return Refs::UNKNOWN;
+            return Provenance::UNKNOWN;
         };
         self.subscriptions.read(site.owner, Fact::Storage(loc));
-        self.facts.values[loc].refs
+        self.facts.values[loc].origin
     }
 
     pub(super) fn selector(&mut self, receiver: Ty, key: hir_compat::MemberKey<'_>) -> Selector {
@@ -229,12 +238,12 @@ impl<'h> Solver<'h, '_> {
 
     fn spread_element(&mut self, site: Site, source: &Expr) -> Value {
         let from = self.operand(source);
-        let refs = self.load(site, from.refs, Selector::Element);
+        let origin = self.load(site, from.origin, Selector::Element);
         let ty = self.types.listed(from.ty).unwrap_or(Ty::BOTTOM);
-        Value { ty, refs }
+        Value { ty, origin }
     }
 
-    fn stored_items(&mut self, owner: InstanceId, base: Refs, items: &[Expr], tuple: bool) {
+    fn stored_items(&mut self, owner: InstanceId, base: Provenance, items: &[Expr], tuple: bool) {
         for (i, item) in items.iter().enumerate() {
             let key = if tuple {
                 Selector::Item(i)
@@ -245,10 +254,10 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    fn copy_fields(&mut self, site: Site, to: Refs, from: Value, exclude: &[String]) {
+    fn copy_fields(&mut self, site: Site, to: Provenance, from: Value, exclude: &[String]) {
         let Some(props) = self.object_props_of(from.ty) else {
-            let refs = self.load(site, from.refs, Selector::Any);
-            self.store(site.owner, to, Selector::Any, Value::dynamic(refs));
+            let origin = self.load(site, from.origin, Selector::Any);
+            self.store(site.owner, to, Selector::Any, Value::dynamic(origin));
             return;
         };
         for prop in props {
@@ -256,27 +265,113 @@ impl<'h> Solver<'h, '_> {
                 continue;
             }
             let key = Selector::Field(prop.name);
-            let refs = self.load(site, from.refs, key);
-            self.store(site.owner, to, key, Value { ty: prop.ty, refs });
+            let origin = self.load(site, from.origin, key);
+            self.store(
+                site.owner,
+                to,
+                key,
+                Value {
+                    ty: prop.ty,
+                    origin,
+                },
+            );
         }
     }
 
-    /// Nullish initializers have no present carrier. The literal reads its own
-    /// projected writes, including writes through a structurally different formal.
+    pub(in crate::engine::solve) fn constrain_record(
+        &mut self,
+        reader: InstanceId,
+        origins: Provenance,
+        view: Ty,
+    ) {
+        if origins.members() == Members::Empty {
+            return;
+        }
+        self.constrain_fields(reader, origins, view, &mut Vec::new());
+    }
+
+    fn constrain_fields(
+        &mut self,
+        reader: InstanceId,
+        origins: Provenance,
+        view: Ty,
+        seen: &mut Vec<(OriginId, Ty)>,
+    ) {
+        let view = self.types.strip_nullish(view).0;
+        let layout = match self.types.kind(view) {
+            array @ TyKind::Array(_) => array,
+            _ => {
+                let Some(props) = self.structural_record(view) else {
+                    return;
+                };
+                TyKind::Object { props, index: None }
+            }
+        };
+        self.for_origins(origins, |solver, id| {
+            let object = &solver.facts.origins.objects[id];
+            if !matches!(object.name, Origin::Alloc(_))
+                || matches!(
+                    solver.allocation_site(id),
+                    Some(SiteResolution::ClassNew(_))
+                )
+                || seen.contains(&(id, view))
+            {
+                return;
+            }
+            seen.push((id, view));
+            solver.subscriptions.read(reader, Fact::Origin(id));
+            let mut rows = object.slots;
+            while let Some(row) = rows {
+                let Projection { key, slot, next } = solver.facts.origins.slots[row];
+                rows = next;
+                let target = match (key, layout) {
+                    (Selector::Field(name), TyKind::Object { props, .. }) => {
+                        let Some(field) = solver
+                            .types
+                            .object_slice(props)
+                            .iter()
+                            .find(|f| f.name == name)
+                        else {
+                            continue;
+                        };
+                        field.ty
+                    }
+                    (Selector::Element | Selector::Item(_), TyKind::Array(element)) => element,
+                    _ => continue,
+                };
+                let actual = solver.read_loc(slot, reader);
+                if target == actual || actual == Ty::BOTTOM {
+                    continue;
+                }
+                let children = solver.facts.values[slot].origin;
+                if children.members() != Members::Empty {
+                    solver.constrain_fields(reader, children, target, seen);
+                } else if matches!(key, Selector::Field(_))
+                    && matches!(solver.types.kind(target), TyKind::Union(_))
+                    && !solver.types.may_reference(target)
+                    && solver.types.accepts(target, actual)
+                {
+                    solver.write_loc(slot, target);
+                }
+            }
+        });
+    }
+
+    /// The literal reads its projected writes, including those through a different formal.
     pub(in crate::engine::solve) fn closed_object(&mut self, mut props: Vec<ObjectProp>) -> Ty {
         if let Some((reader, expr)) = self.active_site {
+            let site = Site::new(reader, Operation::Expression(expr));
+            let mut object = None;
             for field in &mut props {
-                if self.types.is_nullish_only(field.ty) {
-                    let site = Site::new(reader, Operation::Expression(expr));
-                    let object = self.facts.intern(Origin::Alloc(site));
-                    let slot = self
-                        .facts
-                        .slot(Target::Named(object), Selector::Field(field.name));
-                    let stored = self.read_loc(slot, reader);
-                    if stored != Ty::BOTTOM && !self.types.accepts(field.ty, stored) {
-                        field.ty = Ty::DYNAMIC;
-                    }
+                if self.types.may_reference(field.ty) {
+                    continue;
                 }
+                let base = *object.get_or_insert_with(|| self.facts.intern(Origin::Alloc(site)));
+                let slot = self
+                    .facts
+                    .slot(Target::Named(base), Selector::Field(field.name));
+                let stored = self.read_loc(slot, reader);
+                field.ty = self.types.field_storage(field.ty, stored);
             }
         }
         self.types.object(&props, None)
@@ -286,7 +381,7 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         owner: InstanceId,
         expr: &'h Expr,
-        ty: Ty,
+        mut ty: Ty,
     ) -> Value {
         let Some(index) = self.index.expressions.index(expr) else {
             return Value::pending(ty);
@@ -295,30 +390,78 @@ impl<'h> Solver<'h, '_> {
         let resolution = self.inst_sites[owner]
             .get(index)
             .and_then(|entry| entry.resolution);
-        let applied = self.apply_site(site, resolution, expr);
-        let refs = match applied {
-            Some(_) if ty != Ty::BOTTOM && !self.types.may_reference(ty) => Refs::EMPTY,
-            Some(refs) => refs,
+        let origin = match self.apply_site(site, resolution, expr) {
+            Some(read @ Provenance::Field(..)) => read,
+            Some(_) if ty != Ty::BOTTOM && !self.types.may_reference(ty) => Provenance::EMPTY,
+            Some(origin) => origin,
             None if matches!(expr, Expr::Closure { .. } | Expr::FuncRef(_)) && ty != Ty::BOTTOM => {
-                self.closure_refs(site, resolution)
+                self.closure_origin(site, resolution)
             }
-            None => self.expression_refs(site, expr, ty),
+            None => self.expression_origin(site, expr, ty),
         };
-        self.constrain_references(refs, ty);
-        let value = Value { ty, refs };
+        if let Provenance::Field(base, name) = origin
+            && let TyKind::Union(arms) = self.types.kind(ty)
+            && !self.types.may_reference(ty)
+            && let Some(scalar) = self.read_scalar(owner, base, name)
+            && self.types.ty_slice(arms).contains(&scalar)
+        {
+            self.inst_sites[owner]
+                .entry(index, SiteEntry::default)
+                .narrowed = Some(scalar);
+            ty = scalar;
+        }
+        self.constrain_references(origin, ty);
+        let value = Value { ty, origin };
         self.operands.insert(index, value);
         value
     }
 
-    pub(in crate::engine::solve) fn constrain_references(&mut self, refs: Refs, view: Ty) {
+    fn read_scalar(&mut self, reader: InstanceId, bases: Members, name: NameId) -> Option<Ty> {
+        let key = Selector::Field(name);
+        let mut scalar = None;
+        for base in self.facts.origins.ids(Provenance::Known(bases)) {
+            self.subscriptions.read(reader, Fact::Origin(base));
+            let object = &self.facts.origins.objects[base];
+            let SiteResolution::ClassNew(class) = self.allocation_site(base)? else {
+                return None;
+            };
+            let instance = &self.class_insts[class];
+            if object.visibility.exposed()
+                || instance.prototype.is_some()
+                || !self.index.class(instance.class).direct_constructor
+            {
+                return None;
+            }
+            let mut fields = self
+                .facts
+                .origins
+                .entries(object.slots)
+                .filter(|p| p.key.overlaps(key));
+            let field = fields.next()?;
+            if field.key != key || fields.next().is_some() {
+                return None;
+            }
+            self.subscriptions.read(reader, Fact::Storage(field.slot));
+            let ty = self.types.widened(self.facts[field.slot]);
+            if !matches!(ty, Ty::NUMBER | Ty::STRING | Ty::BOOLEAN | Ty::BIGINT)
+                || scalar.is_some_and(|seen| seen != ty)
+            {
+                return None;
+            }
+            scalar = Some(ty);
+        }
+        scalar
+    }
+
+    pub(in crate::engine::solve) fn constrain_references(&mut self, origin: Provenance, view: Ty) {
         if !matches!(
             self.types.kind(view),
             TyKind::Array(_) | TyKind::Cell { .. }
         ) {
             return;
         }
-        self.for_origins(refs, |solver, origin| {
-            if let Some(layout) = solver.allocation_layout(origin) {
+        self.for_origins(origin, |solver, id| {
+            if let Some(layout) = solver.allocation_layout(id) {
                 if solver.types.array_storage_loc(view).is_some() {
                     solver.require_layout(view, layout);
                 } else {
@@ -364,7 +507,7 @@ impl<'h> Solver<'h, '_> {
                 value.ty = element;
             }
         }
-        self.store(owner, base.refs, key, value);
+        self.store(owner, base.origin, key, value);
     }
 
     pub(in crate::engine::solve) fn assign_member(
@@ -379,7 +522,7 @@ impl<'h> Solver<'h, '_> {
         self.store_member(owner, base, key, value);
     }
 
-    fn expression_refs(&mut self, site: Site, expr: &'h Expr, ty: Ty) -> Refs {
+    fn expression_origin(&mut self, site: Site, expr: &'h Expr, ty: Ty) -> Provenance {
         let reader = site.owner;
         if let Some(local) = self.index.expressions.static_field(expr) {
             let frame = self.environment(reader, TemplateId::INIT);
@@ -387,24 +530,24 @@ impl<'h> Solver<'h, '_> {
             if let Expr::StaticFieldSet { value, .. } = expr {
                 let stored = self.operand(value);
                 self.store(reader, frame, key, stored);
-                return stored.refs;
+                return stored.origin;
             }
             return self.load(site, frame, key);
         }
         if let Some((object, key, value)) = hir_compat::member_assignment(expr) {
             let stored = self.operand(value);
             self.assign_member(reader, object, key, stored);
-            return stored.refs;
+            return stored.origin;
         }
         match expr {
             Expr::ArrayPush {
                 array_id, value, ..
             } => {
-                let base = self.local_refs(site, *array_id);
+                let base = self.local_origin(site, *array_id);
                 self.store(reader, base, Selector::Element, self.operand(value));
             }
             Expr::ArrayPushSpread { array_id, source } => {
-                let base = self.local_refs(site, *array_id);
+                let base = self.local_origin(site, *array_id);
                 let value = self.spread_element(site, source);
                 self.store(reader, base, Selector::Element, value);
             }
@@ -413,26 +556,55 @@ impl<'h> Solver<'h, '_> {
         if let Expr::Await(inner, _) = expr {
             let from = self.operand(inner);
             if self.types.is_promise_ty(from.ty) {
-                let reason = self.load(site, from.refs, Selector::Rejected);
-                self.raised.refs = self.facts.origins.join(self.raised.refs, reason);
+                let reason = self.load(site, from.origin, Selector::Rejected);
+                self.raised.origin = self.facts.origins.join(self.raised.origin, reason);
             }
         }
         if ty == Ty::BOTTOM {
-            return Refs::Pending;
+            return Provenance::Pending;
         }
         if !self.types.may_reference(ty) {
-            return Refs::EMPTY;
+            if let Expr::LocalGet(id) = expr {
+                if let Some(local) = self.index.local_idx(*id)
+                    && self.index.locals.rows[local].owner == self.instances[reader].template
+                    && !self.index.locals.rows[local]
+                        .flags
+                        .contains(LocalFlags::WRITTEN_FROM_CLOSURE)
+                    && let Some(loc) = self.local_location(reader, local)
+                    && let origin @ (Provenance::Field(..) | Provenance::Parameter(_)) =
+                        self.subscribed_value(reader, loc).origin
+                {
+                    return origin;
+                }
+                return Provenance::EMPTY;
+            }
+            if let Some((object, hir_compat::MemberKey::Named(name, _))) = hir_compat::member(expr)
+            {
+                let base = self.operand(object);
+                if let TyKind::ClassInst(class) = self.types.kind(base.ty)
+                    && self
+                        .index
+                        .class(self.class_insts[class].class)
+                        .direct_constructor
+                    && self.class_field_loc(class, name).is_some()
+                {
+                    return Provenance::field(base.origin, self.types.intern_name(name));
+                }
+            }
+            return Provenance::EMPTY;
         }
         if let Some(record) = self.index.locals.expression(expr) {
             use hir_compat::RecordExpr::*;
             return match record {
-                Value(value) | Payload(_, value) | RequireObject(value) => self.operand(value).refs,
+                Value(value) | Payload(_, value) | RequireObject(value) => {
+                    self.operand(value).origin
+                }
                 RestAppend(array, item) => {
-                    let base = self.operand(array).refs;
+                    let base = self.operand(array).origin;
                     self.store(reader, base, Selector::Element, self.operand(item));
                     base
                 }
-                _ => Refs::EMPTY,
+                _ => Provenance::EMPTY,
             };
         }
         if let Some(SiteResolution::Static(method)) = self.index.expressions.declared(expr)
@@ -443,7 +615,7 @@ impl<'h> Solver<'h, '_> {
                 .first()
                 .map_or_else(|| Value::scalar(Ty::VOID), |e| self.operand(e));
             if matches!(method, StaticMethod::Resolve) && self.types.is_promise_ty(source.ty) {
-                return source.refs;
+                return source.origin;
             }
             let base = self.facts.allocation(site);
             match method {
@@ -467,20 +639,20 @@ impl<'h> Solver<'h, '_> {
         if let Some((object, key)) = hir_compat::member(expr) {
             let base = self.operand(object);
             let key = self.selector(base.ty, key);
-            return self.load(site, base.refs, key);
+            return self.load(site, base.origin, key);
         }
         if let Some(fields) =
             hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
         {
-            let refs = self.facts.allocation(site);
+            let origin = self.facts.allocation(site);
             for (name, value) in fields {
                 let key = Selector::Field(self.types.intern_name(name));
-                self.store(reader, refs, key, self.operand(value));
+                self.store(reader, origin, key, self.operand(value));
             }
-            return refs;
+            return origin;
         }
         match expr {
-            Expr::LocalGet(id) => self.local_refs(site, *id),
+            Expr::LocalGet(id) => self.local_origin(site, *id),
             Expr::This => self.facts.input(reader, Port::Receiver),
             Expr::Conditional {
                 then_expr: a,
@@ -492,12 +664,12 @@ impl<'h> Solver<'h, '_> {
             } => self
                 .facts
                 .origins
-                .join(self.operand(a).refs, self.operand(b).refs),
+                .join(self.operand(a).origin, self.operand(b).origin),
             Expr::LocalSet(_, body)
             | Expr::ScopedTemp { body, .. }
             | Expr::ObjectSeal(body)
             | Expr::ObjectFreeze(body)
-            | Expr::ObjectPreventExtensions(body) => self.operand(body).refs,
+            | Expr::ObjectPreventExtensions(body) => self.operand(body).origin,
             Expr::Sequence(parts) => {
                 if let Some(items) = hir_compat::const_tuple(parts) {
                     let base = self.facts.allocation(site);
@@ -506,7 +678,7 @@ impl<'h> Solver<'h, '_> {
                 } else {
                     parts
                         .last()
-                        .map_or(Refs::EMPTY, |last| self.operand(last).refs)
+                        .map_or(Provenance::EMPTY, |last| self.operand(last).origin)
                 }
             }
             Expr::Array(items, _) => {
@@ -559,9 +731,9 @@ impl<'h> Solver<'h, '_> {
             Expr::Await(inner, _) => {
                 let promise = self.operand(inner);
                 if self.types.is_promise_ty(promise.ty) {
-                    self.load(site, promise.refs, Selector::Fulfilled)
+                    self.load(site, promise.origin, Selector::Fulfilled)
                 } else {
-                    promise.refs
+                    promise.origin
                 }
             }
             Expr::New { args, .. } if self.types.array_storage_loc(ty).is_some() => {
@@ -573,7 +745,7 @@ impl<'h> Solver<'h, '_> {
                 base
             }
             Expr::Object(_) | Expr::New { .. } | Expr::MapNew => self.facts.allocation(site),
-            _ => Refs::UNKNOWN,
+            _ => Provenance::UNKNOWN,
         }
     }
 }

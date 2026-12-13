@@ -33,13 +33,32 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .expressions()
                 .index(expr),
         );
+        let read = |b: &mut Self, ctx: &mut Context, input, required| -> Result<Option<Value>> {
+            let value = b.instance_value(ctx, expr, input, site.resolution, required)?;
+            let (Some(value), Some(ty)) = (value, site.narrowed) else {
+                return Ok(value);
+            };
+            if ty == Ty::BIGINT && value.get_type(ctx).deref(ctx).is::<JsonType>() {
+                return Ok(Some(b.intrinsic(ctx, Intrinsic::JsonBigInt, vec![value])));
+            }
+            let target = b.shapes.resolved_binding(ty)?.carrier;
+            // A guard can select a tagged payload or remove absence. It cannot
+            // change an array's element layout or reinterpret another object.
+            if perry_mir::value_tag(ctx, present_type(ctx, target)).is_some() {
+                b.fit(ctx, value, target).map(Some)
+            } else if perry_mir::absence(ctx, target).is_none() {
+                b.defined(ctx, value).map(Some)
+            } else {
+                Ok(Some(value))
+            }
+        };
         let result = if let Some(conversion) = site.conversion {
             if !conversion.reads_operand() {
                 self.discard_function_operand(ctx, expr)?;
             }
             conversion
                 .emit(self, ctx, expected, |b, ctx, input| {
-                    match b.instance_value(ctx, expr, input, site.resolution, true)? {
+                    match read(b, ctx, input, true)? {
                         Some(value) => Ok(value),
                         None if matches!(conversion, ValueCoercion::Absent { .. }) => {
                             b.absent_literal(ctx, false, input)
@@ -49,45 +68,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 })
                 .map(Some)
         } else {
-            self.instance_value(ctx, expr, expected, site.resolution, required)
+            read(self, ctx, expected, required)
         };
-        let result = match result {
-            Ok(Some(value)) => self.guarded_primitive(ctx, expr, value).map(Some),
-            other => other,
-        };
-        if self.variant_guards.depth() != 0
-            && let Some(site) = self.runtime_site
-        {
-            self.shapes
-                .specialization
-                .call_written(self.frame.owner, site, |local| {
-                    self.variant_guards.assign(local)
-                });
-        }
         self.runtime_site = previous;
         result.map_err(|e| self.shapes.locations.annotate_expression(e, expr))
     }
 
-    /// A dynamic value read where a `typeof` guard proves it primitive converts to that type,
-    /// as the solver types the read.
-    fn guarded_primitive(
-        &mut self,
-        ctx: &mut Context,
-        expr: &'s Expr,
-        value: Value,
-    ) -> Result<Value> {
-        if !value.get_type(ctx).deref(ctx).is::<JsonType>() {
-            return Ok(value);
-        }
-        let target: TypeHandle = match self.variant_guards.primitive(expr) {
-            Some("string") => perry_mir::StringType::get(ctx).into(),
-            Some("number") => FP64Type::get(ctx).into(),
-            Some("boolean") => IntegerType::get(ctx, 1, Signedness::Signless).into(),
-            Some("bigint") => return Ok(self.intrinsic(ctx, Intrinsic::JsonBigInt, vec![value])),
-            _ => return Ok(value),
-        };
-        self.fit(ctx, value, target)
-    }
     pub(in crate::lower) fn instance_value(
         &mut self,
         ctx: &mut Context,
@@ -178,7 +164,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let key = self.member_key(ctx, key)?;
                 return self.dynamic_property(ctx, receiver, key, None).map(Some);
             }
-            return self.read_member(ctx, object, receiver, key, get);
+            return self.read_member(ctx, expr, receiver, key, get);
         }
         if let Some((object, key, value)) = hir_compat::member_assignment(expr) {
             if matches!(site, Some(DynamicMember(_))) {

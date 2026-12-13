@@ -74,7 +74,8 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     },
                     _ => {}
                 }
-                if site.erased
+                if site.narrowed.is_some()
+                    || site.erased
                     || site.conversion.is_some()
                     || site.resolution.is_some()
                     || site.throw_payload.is_some()

@@ -65,6 +65,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         if guards.clone().next().is_none() {
             return ty;
         }
+        if ty == Ty::DYNAMIC || self.types.caught_reason(ty).is_some() {
+            return guards
+                .filter(|&(_, equal)| equal)
+                .find_map(|(tag, _)| match tag {
+                    "string" => Some(Ty::STRING),
+                    "number" => Some(Ty::NUMBER),
+                    "boolean" => Some(Ty::BOOLEAN),
+                    "bigint" => Some(Ty::BIGINT),
+                    _ => None,
+                })
+                .unwrap_or(ty);
+        }
         let mut resolver = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
         let mut members = resolver.flatten(&[ty], 0);
         let original = members.len();

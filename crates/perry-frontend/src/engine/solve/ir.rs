@@ -439,6 +439,7 @@ impl SiteResolution {
 
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct SiteEntry {
+    pub(crate) narrowed: Option<Ty>,
     pub(crate) throw_payload: Option<Ty>,
     pub(crate) erased: bool,
     pub(crate) resolution: Option<SiteResolution>,
@@ -493,7 +494,6 @@ pub(crate) struct ExceptionDisplay {
 pub(crate) struct Solved {
     pub(in crate::engine) last_func_id: perry_hir::types::FuncId,
     pub(crate) exception_displays: super::ExceptionDisplays,
-    pub(crate) writes: super::WriteEffects,
     pub(crate) resources: crate::hir_compat::ResourceClasses<ClassInstId>,
     pub(crate) init_inst: InstanceId,
     pub(crate) instances: IdxVec<InstanceId, Instance>,

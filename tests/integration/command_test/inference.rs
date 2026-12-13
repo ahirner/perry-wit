@@ -81,6 +81,30 @@ const state = makeState(), other = makeState()
 finish(state)
 console.log(JSON.stringify(state.issues), other.issues)
 
+interface Item { value: number | string }
+function write(item: Item) { item.value = "changed" }
+const item = {value: 4, extra: true}, items = [item]
+const view: Item = item
+write(items[0])
+console.log(view === item, item.value, view.value, item.extra)
+function choose(left: Item, right: Item, flag: boolean): Item { return flag ? left : right }
+const left = {value: 1}, right = {value: "r"}
+let currentItem: Item = left
+function replace() { currentItem = right }
+console.log(choose(left, right, true) === left, choose(left, right, false) === right)
+replace()
+console.log(currentItem === right, left.value)
+
+function buildItem(n: number) { return {value: n, extra: true} }
+function find(n: number): Item | null { return n ? buildItem(n) : null }
+function lookup(n: number): Item | undefined { if (n) return buildItem(n) }
+function read(n: number) {
+    const x = find(n), y = lookup(n)
+    console.log(x === null ? "missing" : x.value, y === undefined ? "missing" : y.value)
+}
+read(0)
+read(4)
+
 function seed(items) { items[0] = 1 }
 function checked() { const items = []; items[0] = 1; seed(items); return items }
 function mixed(value: any) {
@@ -101,7 +125,7 @@ console.log(numbers[0], current.first === object)
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "undefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\n[1] undefined\n1 true\n"
+        "undefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n"
     );
     Ok(())
 }
@@ -322,6 +346,67 @@ try { keep(fail(), mark("late")); } catch (e) { console.log(e.name); }
 try { Object.keys(fail()); } catch (e) { console.log(e.message); }
 "#,
             "receiver\noffset\nfailed\nRangeError\nfailed\n",
+        ),
+        (
+            "a_projected_return_uses_the_actual_receiver",
+            r#"
+class Box {
+    constructor(value) { this.stored = value }
+    get value() { return this.stored }
+    set value(v) { this.stored = v }
+}
+function project(box, n) { if (n === 0) return box.value; return project(box, n - 1) }
+function reader(box) { return () => project(box, 2) }
+function optional(box, flag) { if (flag) return box.value }
+function fallback(box, flag) { let out = 0; if (flag) out = box.value; return out }
+const s = new Box("abc"), n = new Box(21), changed = new Box(10)
+console.log(reader(s)().toUpperCase(), reader(n)() + 1, s.constructor === n.constructor)
+console.log(optional(s, false), optional(n, true), fallback(s, false), fallback(s, true))
+function change(box, cb) { const saved = box.value; cb(); return saved }
+const previous = change(changed, () => { changed.value = "now" })
+console.log(previous, changed.value, n.value)
+function choose(flag) { return (flag ? s : n).value.toUpperCase() }
+try { console.log(choose(true)); choose(false) } catch (e) { console.log(e instanceof TypeError) }
+"#,
+            "ABC 22 true\nundefined 21 0 abc\n10 now 21\nABC\ntrue\n",
+        ),
+        (
+            "class_fields_become_visible_in_initializer_order",
+            r#"
+let calls = 0, saved
+class Base { set y(val) { calls += val } }
+class Define extends Base { early = "y" in this; y = 2 }
+class Assign extends Base { constructor() { super(); this.y = 7 } }
+const own = new Define(), inherited = new Assign()
+console.log(own.early, own.y, calls, Object.hasOwn(own, "y"), Object.hasOwn(inherited, "y"))
+function fail(x) { saved = x; throw new Error("stop") }
+class Interrupted { x = 1; early = "y" in this; y = fail(this); z = 3 }
+try { new Interrupted() } catch (e) { console.log(saved.x, saved.early, "y" in saved, "z" in saved) }
+"#,
+            "true 2 7 true false\n1 false false false\n",
+        ),
+        (
+            "updates_and_guards_follow_the_stored_tag",
+            r#"
+class Slot { constructor(value) { this.value = value } next() { return this.value++ } }
+const big = new Slot(9n), text = new Slot("4")
+console.log(String(big.next()), typeof big.value, String(big.value), text.next(), typeof text.value, text.value)
+function flip(o: { v: number | string }, write) {
+    if (typeof o.v === "number") {
+        const saved = o.v
+        write(o)
+        console.log(typeof o.v, o.v, typeof saved, saved + 1)
+    }
+}
+flip({v: 2}, o => { o.v = "ok" })
+function check(o: { v: number | string }) {
+    if (typeof o.v === "number" && (o.v = "x", true)) console.log(typeof o.v, o.v)
+}
+check({v: 1})
+function read(flag) { let x; if (flag) x = 1; return x }
+console.log(read(false), read(true))
+"#,
+            "9 bigint 10 4 number 5\nstring ok number 3\nstring x\nundefined 1\n",
         ),
         (
             "static_generic_and_implicit_classes",

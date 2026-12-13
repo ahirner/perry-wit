@@ -137,9 +137,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(Some(value));
         }
         if let Some(value) = self.collection_expression(ctx, expr, expected)? {
-            return self
-                .narrow_value(ctx, || crate::narrowing::path(expr), value)
-                .map(Some);
+            return Ok(Some(value));
         }
         let value = match expr {
             expr if let Some((op, inputs)) =
@@ -682,8 +680,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             _ => return Err(unsupported_expression(expr)),
         };
-        self.narrow_value(ctx, || crate::narrowing::path(expr), value)
-            .map(Some)
+        Ok(Some(value))
     }
 
     /// A bigint literal (`0x…n`, `1_000n`), independent of WIT transport widths.
@@ -843,9 +840,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 "local '{name}' cannot store {kind} together with its other assigned types"
             );
         }
-        let result = self.assign_local(ctx, local, assigned)?;
-        self.assignment_narrowing(ctx, id, (value, assigned), writes.carrier);
-        Ok(result)
+        self.assign_local(ctx, local, assigned)
     }
 
     /// `++local`, `local--` and their relatives.
@@ -859,9 +854,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         let local = self.local_binding(id)?;
         let old = self.load_local(ctx, id)?;
         let (old, new) = self.numeric_update(ctx, old, op)?;
-        let stored = self.assign_local(ctx, local, new)?;
-        self.variant_guards.assign(id);
-        Ok(if prefix { stored } else { old })
+        self.assign_local(ctx, local, new)?;
+        Ok(if prefix { new } else { old })
     }
 
     pub(super) fn branch_operand(
@@ -896,36 +890,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         let solved = expected
             .ok_or_else(|| Diagnostic::internal("emitter omitted the conditional result type"))?;
         let test = self.condition(ctx, condition)?;
-        let guard = crate::narrowing::DefinedGuard::of(condition);
-        let arm = |b: &mut Self, ctx: &mut Context, truth, expr, opposite: &Expr| {
-            b.variant_guards.condition(condition, truth);
-            let value = b.branch_operand(ctx, expr, solved)?;
-            if guard.as_ref().is_some_and(|g| g.proves(truth, expr))
-                && !matches!(opposite, Expr::Undefined)
-            {
-                b.strip_undefined(ctx, value)
-            } else {
-                Ok(value)
-            }
-        };
-        let branch = self.variant_guards.branch();
-        let mut then_arm = None;
-        let value = self.choose_with(
+        self.choose_with(
             ctx,
             test,
-            |b, ctx| {
-                let value = arm(b, ctx, true, then_expr, else_expr);
-                then_arm = Some(b.variant_guards.other_arm(branch));
-                value
-            },
-            |b, ctx| arm(b, ctx, false, else_expr, then_expr),
+            |b, ctx| b.branch_operand(ctx, then_expr, solved),
+            |b, ctx| b.branch_operand(ctx, else_expr, solved),
             |ctx, values| crate::lower::coerce::result_carrier(ctx, solved, &values),
-        )?;
-        let Some(then_arm) = then_arm else {
-            bail_internal!("a conditional lowered without its then arm");
-        };
-        self.variant_guards.join(branch, then_arm, true, true);
-        Ok(value)
+        )
     }
 
     /// `await promise` in an async function.

@@ -3,7 +3,7 @@
 use super::*;
 
 impl Solver<'_, '_> {
-    pub(in crate::engine::solve) fn expose(&mut self, bases: Refs) {
+    pub(in crate::engine::solve) fn expose(&mut self, bases: Provenance) {
         let mut pending = self.facts.origins.ids(bases).collect::<Vec<_>>();
         while let Some(id) = pending.pop() {
             let object = &self.facts.origins.objects[id];
@@ -25,7 +25,7 @@ impl Solver<'_, '_> {
                 let Projection { key, slot, next } = self.facts.origins.slots[row];
                 rows = next;
                 let value = self.facts.values[slot];
-                pending.extend(self.facts.origins.ids(value.refs));
+                pending.extend(self.facts.origins.ids(value.origin));
                 self.observe_exposed_slot(key, value.ty);
             }
         }
@@ -42,7 +42,7 @@ impl Solver<'_, '_> {
     pub(in crate::engine::solve) fn store(
         &mut self,
         owner: InstanceId,
-        bases: Refs,
+        bases: Provenance,
         key: Selector,
         value: Value,
     ) {
@@ -54,14 +54,14 @@ impl Solver<'_, '_> {
             if solver.facts.write_slot(solver.types, slot, value)
                 && solver.facts.origins.objects[base].visibility.exposed()
             {
-                solver.expose(value.refs);
+                solver.expose(value.origin);
                 solver.observe_exposed_slot(key, value.ty);
             }
         });
         if bases.is_open() {
             let slot = self.facts.slot(Target::Residual(owner), key);
             self.facts.write_slot(self.types, slot, value);
-            self.expose(value.refs);
+            self.expose(value.origin);
         }
     }
 
@@ -76,13 +76,17 @@ impl Solver<'_, '_> {
         }
         while let Some(id) = fresh {
             fresh = self.facts.origins.objects[id].previous;
-            self.expose(Refs::one(id));
+            self.expose(Provenance::one(id));
         }
     }
 
-    pub(super) fn for_origins(&mut self, refs: Refs, mut visit: impl FnMut(&mut Self, OriginId)) {
+    pub(super) fn for_origins(
+        &mut self,
+        origin: Provenance,
+        mut visit: impl FnMut(&mut Self, OriginId),
+    ) {
         for i in 0.. {
-            let Some(word) = refs.members().words(&self.facts.origins.sets).nth(i) else {
+            let Some(word) = origin.members().words(&self.facts.origins.sets).nth(i) else {
                 break;
             };
             for id in word.ids() {

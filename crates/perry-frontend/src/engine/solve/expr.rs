@@ -155,15 +155,24 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .index(expr)
                 .map(|site| (s.inst, site)),
         );
+        if let Some((inst, site)) = self.active_site
+            && let Some(entry) = self.inst_sites[inst].get_mut(site)
+        {
+            entry.narrowed = None;
+            if matches!(expr, Expr::LocalGet(_))
+                && matches!(entry.resolution, Some(SiteResolution::Literal(_)))
+            {
+                entry.resolution = None;
+            }
+        }
         let previous = s.current_span;
         s.current_span = self.hir.locations.expression_span(expr).or(previous);
         let result = self
             .eval_value(s, expr, expected)
-            .map(|ty| ty.guarded(s.guards.primitive(expr)));
-        let result = result.map(|ty| self.complete_value(s.inst, expr, ty));
+            .map(|ty| self.complete_value(s.inst, expr, ty));
         s.current_span = previous;
         if let Some((_, site)) = std::mem::replace(&mut self.active_site, previous_site) {
-            self.invalidate_call(s, site);
+            self.finish_writes(s, site, expr);
         }
         result
     }
@@ -363,8 +372,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 let stored = self.eval_operand(s, value, None)?;
                 let val_ty = stored.ty;
-                let fields = || self.index.expressions.literal(value);
-                s.guards.assigned(*id, value, fields, None);
                 if let Some(lidx) = self.index.local_idx(*id) {
                     self.bind_value(s.inst, lidx, stored);
                     if let Some(existing) = self.read_local_value(s.inst, lidx) {
@@ -418,7 +425,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                             }
                         } else if (!flags.is_explicit()
                             && (flags.contains(LocalFlags::DEFERRED)
-                                || self.types.strip_nullish(existing).1.is_some()))
+                                || self.types.strip_nullish(existing).1.is_some()
+                                || !self.types.may_reference(existing)
+                                    && (val_ty == Ty::DYNAMIC
+                                        || !self.types.may_reference(val_ty))))
                             || (flags.contains(LocalFlags::PARAM)
                                 && !flags.contains(LocalFlags::PARAM_ANNOTATED))
                             || self.types.is_open(existing)
@@ -661,8 +671,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if matches!(op, LogicalOp::And | LogicalOp::Or) {
                     s.guards.condition(left, *op == LogicalOp::And);
                 }
+                let start = s.guards.depth();
                 let r = self.eval_expr(s, right)?;
-                s.guards.truncate(depth);
+                s.guards.finish_logical(left, depth, start);
                 let r = match op {
                     LogicalOp::Coalesce | LogicalOp::Or => self.contextual_branch(right, r, l),
                     LogicalOp::And => r,
@@ -685,19 +696,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.record_site(s.inst, expr, SiteResolution::Selected(usize::from(truth)));
                     return self.eval_expr(s, if truth { then_expr } else { else_expr });
                 }
-                let guard = DefinedGuard::of(condition);
                 let branch = s.guards.branch();
                 s.guards.condition(condition, true);
                 let mut then_ty = self.eval_expr(s, then_expr)?;
-                if guard.as_ref().is_some_and(|g| g.proves(true, then_expr)) {
-                    then_ty = self.types.exclude_absences(then_ty, Absence::Undefined);
-                }
                 let then_arm = s.guards.other_arm(branch);
                 s.guards.condition(condition, false);
                 let mut else_ty = self.eval_expr(s, else_expr)?;
-                if guard.as_ref().is_some_and(|g| g.proves(false, else_expr)) {
-                    else_ty = self.types.exclude_absences(else_ty, Absence::Undefined);
-                }
                 s.guards.join(branch, then_arm, true, true);
                 then_ty = self.contextual_branch(then_expr, then_ty, else_ty);
                 else_ty = self.contextual_branch(else_expr, else_ty, then_ty);
@@ -1055,10 +1059,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::Update { id, .. } => {
                 let prev = self.eval_local_get(s, *id, None)?;
                 self.convert_to_primitive(s.inst, prev)?;
-                s.guards.assign(*id);
                 let updated = self.updated(prev);
                 if let Some(lidx) = self.index.local_idx(*id) {
                     self.bind_value(s.inst, lidx, Value::scalar(updated));
+                    if !self.index.locals.rows[lidx].flags.is_explicit() {
+                        self.write_local_value(s, lidx, updated)?;
+                    }
                 }
                 Ok(updated)
             }

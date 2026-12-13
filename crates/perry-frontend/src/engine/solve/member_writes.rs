@@ -148,6 +148,9 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn updated(&mut self, ty: Ty) -> Ty {
         match self.types.strip_nullish(ty).0 {
             Ty::BIGINT => Ty::BIGINT,
+            ty if self.types.alternatives(&ty).contains(&Ty::BIGINT) => {
+                self.types.join(ty, Ty::NUMBER)
+            }
             _ => Ty::NUMBER,
         }
     }

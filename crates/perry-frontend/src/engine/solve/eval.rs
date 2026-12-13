@@ -110,7 +110,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn raise_value(&mut self, value: Value) {
         self.raise_type(value.ty);
-        self.raised.refs = self.facts.origins.join(self.raised.refs, value.refs);
+        self.raised.origin = self.facts.origins.join(self.raised.origin, value.origin);
     }
 
     pub(super) fn evaluate_instance(&mut self, inst_id: InstanceId) -> Result<()> {
@@ -119,7 +119,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let reason = std::mem::replace(&mut self.raised, Value::pending(Ty::BOTTOM));
         let throw = self.instances[inst_id].throw_loc;
         self.write_reason(throw, reason.ty);
-        self.facts.write_refs(throw, reason.refs);
+        self.facts.write_origin(throw, reason.origin);
         if self.instances[inst_id].invocation.boxed() {
             self.make_dynamic(self.facts[self.instances[inst_id].return_loc]);
         }
@@ -281,6 +281,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(());
         }
+        let returned = match (s.has_return_value, falls_through) {
+            (true, true) => {
+                self.facts.write_origin(return_loc, Provenance::EMPTY);
+                self.types.join(s.returned, Ty::VOID)
+            }
+            (true, false) => s.returned,
+            (false, true) => Ty::VOID,
+            (false, false) => Ty::NEVER,
+        };
         if let Some(declared) = declared_result.filter(|&ty| !self.types.annotates_function(ty)) {
             let preserve = !is_witness && !self.instances[inst_id].invocation.boxed();
             let result = if let TyKind::Promise(value, _) = self.types.kind(declared)
@@ -289,13 +298,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let reason = if view.is_async {
                     self.callee_throws(inst_id, inst_id)
                 } else {
-                    self.promise_reason(inst_id, s.returned)
+                    self.promise_reason(inst_id, returned)
                 };
                 let value = if preserve {
                     let fulfilled = if view.is_async {
-                        s.returned
+                        returned
                     } else {
-                        self.awaited_type(inst_id, s.returned)
+                        self.awaited_type(inst_id, returned)
                     };
                     self.declared_storage(Some(inst_id), value, fulfilled)
                 } else {
@@ -304,19 +313,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.types.promise_rejecting(value, reason)
             } else if !s.has_return_value && !falls_through {
                 Ty::NEVER
+            } else if preserve && self.record_view(declared, returned) {
+                returned
             } else if preserve {
-                self.declared_storage(Some(inst_id), declared, s.returned)
+                self.declared_storage(Some(inst_id), declared, returned)
             } else {
                 declared
             };
             self.write_loc(return_loc, result);
         } else {
-            let mut result_ty = match (s.has_return_value, falls_through) {
-                (true, true) => self.types.with_absences(s.returned, Absence::Undefined),
-                (true, false) => s.returned,
-                (false, true) => Ty::VOID,
-                (false, false) => Ty::NEVER,
-            };
+            let mut result_ty = returned;
             self.instances[inst_id].partial_record_result = (self.types.is_open(result_ty)
                 && matches!(self.types.kind(result_ty), TyKind::Object { .. }))
             .then_some(result_ty);
@@ -685,9 +691,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                             .unwrap_or(Ty::OPEN);
                         self.element_read(s.inst, ty, elem)
                     };
-                    let bases = self.operand(source).refs;
-                    let refs = self.project(s.inst, source, bases, Selector::Element);
-                    self.bind_value(s.inst, lidx, Value { ty: item, refs });
+                    let bases = self.operand(source).origin;
+                    let origin = self.project(s.inst, source, bases, Selector::Element);
+                    self.bind_value(s.inst, lidx, Value { ty: item, origin });
                     self.write_local_value(s, lidx, item)?;
                     return Ok(FALLTHROUGH);
                 }
@@ -821,7 +827,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.write_local_value(s, lidx, promise)?;
                     } else if defer_storage {
                         let current = self.read_local_value(s.inst, lidx);
-                        let stored = self.local_storage(s.inst, declared, init_ty, current);
+                        let stored = if hir_compat::object_literal_pairs(
+                            init_expr,
+                            self.index.expressions.literal(init_expr),
+                        )
+                        .is_none()
+                            && !local.flags.contains(LocalFlags::REASSIGNED)
+                            && self.record_view(declared, init_ty)
+                        {
+                            init_ty
+                        } else {
+                            self.local_storage(s.inst, declared, init_ty, current)
+                        };
                         // An annotated tuple needs a common array layout only if it meets
                         // another list. Keep the allocation separate from its slot types.
                         let stored = if matches!(init_expr, Expr::Array(..))
@@ -869,7 +886,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let reason = self.caught_reason(value).unwrap_or(value);
                 self.raise_value(Value {
                     ty: reason,
-                    refs: self.operand(e).refs,
+                    origin: self.operand(e).origin,
                 });
                 self.record_throw(s, e, value)?;
                 return Ok(0);
@@ -895,16 +912,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Some(e) => self.eval_operand(s, e, declared)?,
                     None => Value::scalar(Ty::VOID),
                 };
-                let refs = if self.index.view(self.instances[s.inst].template).is_async
+                let origin = if self.index.view(self.instances[s.inst].template).is_async
                     && self.types.is_promise_ty(returned.ty)
                     && let Some(expr) = value
                 {
-                    self.project(s.inst, expr, returned.refs, Selector::Fulfilled)
+                    self.project(s.inst, expr, returned.origin, Selector::Fulfilled)
                 } else {
-                    returned.refs
+                    returned.origin
                 };
                 self.facts
-                    .write_refs(self.instances[s.inst].return_loc, refs);
+                    .write_origin(self.instances[s.inst].return_loc, origin);
                 let mut ty = returned.ty;
                 if self.pending_runtime_value(s.inst, ty) {
                     s.deferred = true;
@@ -1101,7 +1118,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 lidx,
                                 Value {
                                     ty: value,
-                                    refs: thrown.refs,
+                                    origin: thrown.origin,
                                 },
                             );
                             self.write_local_value(s, lidx, value)?;
@@ -1214,7 +1231,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         Solved {
             last_func_id: self.last_func_id,
             exception_displays: self.exception_displays,
-            writes: self.writes,
             resources: self.resources,
             init_inst,
             instances: self.instances,

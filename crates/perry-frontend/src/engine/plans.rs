@@ -70,7 +70,6 @@ impl LoopSite {
 
 #[derive(Default)]
 pub(crate) struct Expressions<'h> {
-    pub(super) assignments: std::collections::BTreeMap<ExprIdx, perry_hir::types::LocalId>,
     pub(super) loops: HashMap<LoopSite, std::ops::Range<ExprIdx>>,
     pub(super) dispose_aliases: &'h [perry_hir::types::LocalId],
     sites: HashMap<*const Expr, ExprIdx>,

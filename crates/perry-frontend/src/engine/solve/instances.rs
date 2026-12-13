@@ -430,6 +430,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn specialized_argument(&mut self, ty: Ty, declared: Option<Ty>) -> bool {
         match self.types.kind(ty) {
             _ if self.types.view_properties(ty).is_some() => true,
+            TyKind::Object { index: None, .. } | TyKind::ClassInst(_) | TyKind::Union(_)
+                if declared.is_some_and(|d| self.record_view(d, ty)) =>
+            {
+                true
+            }
             TyKind::ClassConstructor(_) | TyKind::Func(_) => true,
             TyKind::Promise(_, reason) if reason != Ty::BOXED_REASON => true,
             TyKind::Array(seed) => {

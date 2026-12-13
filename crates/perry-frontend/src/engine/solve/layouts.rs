@@ -1,6 +1,6 @@
 //! Signature shapes and structural constraints for mutable storage.
 use super::*;
-use crate::engine::types::{ChildPairs, TypeContext};
+use crate::engine::types::{ChildPairs, PropertiesId, TypeContext};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct ArgumentKey(pub(super) Ty);
@@ -71,6 +71,61 @@ impl Solver<'_, '_> {
                 Some(Declaration::Alias(_) | Declaration::Interface(_))
             )
         })
+    }
+
+    pub(super) fn structural_record(&mut self, ty: Ty) -> Option<PropertiesId> {
+        if self.structural_annotation(ty) {
+            shapes::generics::Resolver::new(self.ctx, self.decls, self.types).record(ty, 0)
+        } else {
+            self.types.closed_record(ty)
+        }
+    }
+
+    /// Passing an existing object through a structural annotation preserves its identity.
+    /// Fresh literals can instead adopt their destination layout at construction.
+    pub(super) fn record_view(&mut self, declared: Ty, value: Ty) -> bool {
+        let actual = self.types.strip_nullish(value).0;
+        if declared == actual {
+            return false;
+        }
+        let (record, _) = self.types.strip_nullish(declared);
+        let Some(view) = self.structural_record(record) else {
+            return false;
+        };
+        let fields = self.types.object_slice(view);
+        if fields.is_empty() {
+            return false;
+        }
+        // An early return may have only its nullish arm. Publishing the
+        // declaration here would also seed a competing object layout.
+        match actual {
+            Ty::BOTTOM => return true,
+            Ty::VOID => return self.types.accepts(declared, value),
+            _ => {}
+        }
+        if let TyKind::ClassInst(class) = self.types.kind(actual) {
+            return fields.iter().all(|f| {
+                self.class_field_loc(class, self.types.name_str(f.name))
+                    .is_some()
+            });
+        }
+        let Some(props) = self.types.closed_record(actual) else {
+            return false;
+        };
+        let mut fields = ChildPairs::fields(view, props);
+        while let Some((wanted, found)) = fields.next_left(self.types) {
+            let Some(found) = found else {
+                return false;
+            };
+            let (ty, _) = self.types.strip_nullish(found.ty);
+            if wanted.ty != ty
+                && self.types.closed_record(ty).is_some()
+                && !self.record_view(wanted.ty, ty)
+            {
+                return false;
+            }
+        }
+        true
     }
 
     pub(super) fn declared_storage(

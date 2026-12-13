@@ -247,6 +247,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         conversion: Intrinsic,
     ) -> Result<Value> {
         let value = self.expression(ctx, expr)?;
+        self.convert_number(ctx, value, conversion)
+    }
+
+    pub(super) fn convert_number(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        conversion: Intrinsic,
+    ) -> Result<Value> {
         let value = if let Some(json) = self.json_operand(ctx, value) {
             self.guest_intrinsic(ctx, conversion, vec![json])?
         } else if crate::lower::value_unions::is_value_union(

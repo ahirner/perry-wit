@@ -205,7 +205,6 @@ pub(crate) struct Specialization<'s> {
     pub(crate) exception_displays: solve::ExceptionDisplays,
     pub(crate) templates: types::IdxVec<types::TemplateId, boundary::TemplateView<'s>>,
     function_templates: Vec<Option<types::TemplateId>>,
-    writes: solve::WriteEffects,
     pub(crate) bodies: crate::source::InstanceBodies<'s>,
     pub(crate) sparse_arrays: bool,
     pub(crate) freezes_objects: bool,
@@ -284,32 +283,6 @@ impl<'s> Specialization<'s> {
         })
     }
 
-    pub(crate) fn loop_written(
-        &self,
-        owner: BodyOwner,
-        body: &[perry_hir::ir::Stmt],
-        test: Option<&perry_hir::ir::Expr>,
-        write: impl FnMut(perry_hir::types::LocalId),
-    ) {
-        if let Some(inst) = self.instances.decisions.instance(owner) {
-            self.writes
-                .loop_locals(self.instances.expressions(), inst, body, test)
-                .for_each(write);
-        }
-    }
-
-    /// Calls `write` with each local that the calls `owner` makes at `site` may assign.
-    pub(crate) fn call_written(
-        &self,
-        owner: BodyOwner,
-        site: types::ExprIdx,
-        write: impl FnMut(perry_hir::types::LocalId),
-    ) {
-        if let Some(inst) = self.instances.decisions.instance(owner) {
-            self.writes.call_locals(inst, site).for_each(write);
-        }
-    }
-
     pub(crate) fn closure_value(&self, owner: BodyOwner, id: FuncId) -> Option<ClosureValue> {
         let template = self
             .function_templates
@@ -386,7 +359,6 @@ pub(crate) fn lower_module<'r>(
         }),
         templates: index.views,
         function_templates: index.functions,
-        writes: solved.writes,
         bodies,
         sparse_arrays: source.sparse_arrays || solved.sparse_writes,
         flags: solved.flags,

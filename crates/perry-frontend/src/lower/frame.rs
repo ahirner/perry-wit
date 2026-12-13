@@ -92,13 +92,9 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<T> {
         let callee = Frame::new(BodyOwner::Function(owner), this_slot);
         let caller = std::mem::replace(&mut self.frame, callee);
-        // The callee sees captured locals but not the caller's guards, as the solver evaluates it
-        // as its own instance. The call then ends the caller's guards on locals it may assign.
         let bindings = self.locals.scope();
-        let guards = std::mem::take(&mut self.variant_guards);
         let result = lower(self, ctx);
         self.locals.restore(bindings);
-        self.variant_guards = guards;
         self.frame = caller;
         result
     }

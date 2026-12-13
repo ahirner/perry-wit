@@ -207,7 +207,7 @@ impl<'h> Solver<'h, '_> {
             .take(count)
             .map(|&(expr, ty)| Value {
                 ty,
-                refs: self.operand(expr).refs,
+                origin: self.operand(expr).origin,
             })
             .collect::<Vec<_>>();
         self.record_runtime_call(caller, function, &args, Some(hooks))
@@ -268,7 +268,7 @@ impl<'h> Solver<'h, '_> {
                 self.demand_runtime(caller, function)?;
             }
         }
-        Ok(if overridden {
+        if overridden {
             self.record_conversion(
                 caller,
                 operand,
@@ -277,10 +277,41 @@ impl<'h> Solver<'h, '_> {
                     to: Ty::DYNAMIC,
                 },
             );
-            Some(Ty::DYNAMIC)
-        } else {
-            element
-        })
+        }
+        if !overridden && source != Ty::DYNAMIC {
+            return Ok(element);
+        }
+        // Boxing the iterator protocol preserves the declared element contract.
+        Ok(Some(
+            self.declared_element(caller, operand)
+                .unwrap_or(Ty::DYNAMIC),
+        ))
+    }
+
+    fn declared_element(&mut self, caller: InstanceId, source: &Expr) -> Option<Ty> {
+        let input = match source {
+            Expr::Call { callee, .. } => callee.as_ref(),
+            _ => source,
+        };
+        let Expr::LocalGet(id) = input else {
+            return None;
+        };
+        let local = self.index.locals.row(*id)?;
+        if !local.flags.contains(LocalFlags::PARAM_ANNOTATED) {
+            return None;
+        }
+        let declared =
+            self.index
+                .substitute(self.types, local.declared, &self.type_bindings[caller]);
+        let iterable = match source {
+            Expr::Call { .. } => match self.types.kind(declared) {
+                TyKind::Signature { result, .. } => result,
+                _ => return None,
+            },
+            _ => declared,
+        };
+        builtins::iterated_element(self.ctx, self.decls, self.types, iterable)
+            .filter(|&element| !self.types.may_reference(element))
     }
 
     fn reflective_sources(&mut self, caller: InstanceId, date: bool) -> bool {

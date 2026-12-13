@@ -582,16 +582,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 b.defined(ctx, lhs)
             }
         };
-        let rhs = |b: &mut Self, ctx: &mut Context| {
-            let depth = b.variant_guards.depth();
-            if !matches!(op, LogicalOp::Coalesce) {
-                b.variant_guards
-                    .condition(left, matches!(op, LogicalOp::And));
-            }
-            let value = b.branch_operand(ctx, right, solved);
-            b.variant_guards.truncate(depth);
-            value
-        };
+        let rhs = |b: &mut Self, ctx: &mut Context| b.branch_operand(ctx, right, solved);
         match op {
             LogicalOp::Or => self.choose_with(ctx, test, short, rhs, |ctx, [_, r]| {
                 result_carrier(ctx, solved, &[r])
@@ -684,13 +675,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 ctx,
                 lhs.get_type(ctx),
                 eval_rhs,
-                |b, ctx| {
-                    let mark = b.variant_guards.depth();
-                    b.variant_guards.condition(left, is_and);
-                    let value = b.condition(ctx, right);
-                    b.variant_guards.truncate(mark);
-                    value
-                },
+                |b, ctx| b.condition(ctx, right),
                 |_, _| Ok(lhs),
             );
         }

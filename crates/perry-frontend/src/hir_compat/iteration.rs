@@ -258,7 +258,7 @@ impl<'h> Locals<'h> {
         };
         let available = self.bound_element(*id)?.available;
         (matches!(available, Availability::Known(false))
-            && crate::narrowing::DefinedGuard::of(condition)?.proves(false, else_expr))
+            && crate::narrowing::tests_undefined(condition, *id))
         .then_some(then_expr)
     }
 

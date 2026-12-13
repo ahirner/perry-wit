@@ -169,21 +169,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             label,
             break_to: done,
         });
-        let guards = self.variant_guards.depth();
-        let mut fallthrough = false;
         for (index, (case, &block)) in cases.iter().zip(&blocks).enumerate() {
-            self.variant_guards.truncate(guards);
-            if !fallthrough {
-                self.variant_guards.switch_case(discriminant, cases, index);
-            }
             self.switch_to(block);
             if self.reachable(ctx, block) {
                 self.statements(ctx, &case.body)?;
             }
-            fallthrough = self.reachable(ctx, self.block);
             self.jump(ctx, blocks.get(index + 1).copied().unwrap_or(done));
         }
-        self.variant_guards.truncate(guards);
         self.frame.controls.pop();
         self.switch_to(done);
         Ok(())
@@ -253,34 +245,26 @@ impl<'s> FunctionBuilder<'s, '_> {
             .or(rethrow_block)
             .ok_or_else(|| Diagnostic::internal("try without catch or finally"))?;
 
-        let guards = self.variant_guards.depth();
         self.with_handler(ctx, Some(first), finally, |b, ctx| b.statements(ctx, body))?;
-        // Every copy of `finally` starts from the guards before the `try`, as an exception can
-        // leave the body anywhere.
-        self.variant_guards.truncate(guards);
         if !self.terminated(ctx) {
             self.statements(ctx, finally.unwrap_or_default())?;
             self.jump(ctx, join);
         }
-        self.variant_guards.truncate(guards);
 
         if let (Some(clause), Some(block)) = (catch, catch_block) {
             let exception = self.catch_exception(ctx, block);
             if let Some((id, _)) = &clause.param {
                 let binding = self.initialized_local(ctx, exception);
-                self.variant_guards.assign(*id);
                 self.locals.insert(*id, binding)?;
             }
             let handler = rethrow_block.or(self.handler);
             self.with_handler(ctx, handler, finally, |b, ctx| {
                 b.statements(ctx, &clause.body)
             })?;
-            self.variant_guards.truncate(guards);
             if !self.terminated(ctx) {
                 self.statements(ctx, finally.unwrap_or_default())?;
                 self.jump(ctx, join);
             }
-            self.variant_guards.truncate(guards);
         }
 
         if let Some(block) = rethrow_block {
@@ -290,7 +274,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let again = self.emit_value(RaiseOp::new(ctx, exception), ctx);
                 self.propagate(ctx, again);
             }
-            self.variant_guards.truncate(guards);
         }
         self.switch_to(join);
         Ok(())
@@ -345,20 +328,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 None
             }
         };
-        let tested = match condition {
-            LoopCondition::Before(condition) => condition,
-            LoopCondition::After(condition) => Some(condition),
-            LoopCondition::Indices(..) => None,
-        };
-        let guards = self.variant_guards.depth();
-        if guards != 0 {
-            self.shapes.specialization.loop_written(
-                self.frame.owner,
-                body,
-                tested.or(update.expression),
-                |id| self.variant_guards.assign(id),
-            );
-        }
         let emit_body = |b: &mut Self, ctx: &mut Context, next, done| {
             b.frame.controls.push(Control::Loop {
                 label,
@@ -369,7 +338,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             b.frame.controls.pop();
             lowered
         };
-        let lowered = match source {
+        match source {
             Some((id, input)) => self.iterate(ctx, input, |b, ctx, item, _, next, done| {
                 let item = item.into_value(b, ctx)?;
                 let local = b.initialized_local(ctx, item);
@@ -377,9 +346,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 emit_body(b, ctx, next, done)
             }),
             None => self.repeat(ctx, "source", condition, update, None, emit_body),
-        };
-        self.variant_guards.truncate(guards);
-        lowered
+        }
     }
 
     fn iteration_input(&mut self, ctx: &mut Context, source: &'s Expr) -> Result<Input> {

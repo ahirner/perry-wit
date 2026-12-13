@@ -384,6 +384,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return self.member_call(s.inst, call.site, template, Some(stripped), arg_tys);
         }
+        if !self.types.may_reference(stripped) && crate::engine::boundary::prototype_method(name) {
+            return self.eval_dynamic_method(s, call, object, stripped, name);
+        }
         let stripped = self.read_dict(s.inst, stripped);
         let (arg_tys, spread) = self.call_inputs(s, call.args)?;
         if let Some(args) = call.args.plain()

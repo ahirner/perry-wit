@@ -559,7 +559,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) {
         self.observe_erased_rejections(inst_id, src_ty, dst_ty);
         if src_ty == Ty::DYNAMIC {
-            self.constrain_references(self.operand(expr).refs, dst_ty);
+            self.constrain_references(self.operand(expr).origin, dst_ty);
         }
         // An array written where a dynamic value or an array of them is wanted holds dynamic
         // values, so its functions become function objects.
@@ -591,6 +591,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.record_coercion(inst_id, value, from.ty, to.ty);
                 }
             }
+        } else if src_ty != dst_ty {
+            self.constrain_record(inst_id, self.operand(expr).origin, dst_ty);
         }
         // `Promise.resolve(value)` written where another settled type is wanted settles with the
         // value converted to it.
@@ -635,7 +637,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.clear_value_use(inst, expr);
         if ty != Ty::BOTTOM {
             self.track_function_escapes(ty, inst);
-            self.expose(self.operand(expr).refs);
+            self.expose(self.operand(expr).origin);
             self.make_dynamic(ty);
         }
     }

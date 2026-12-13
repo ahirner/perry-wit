@@ -416,7 +416,6 @@ impl<'h> ModuleIndex<'h> {
             Expr::This | Expr::SuperMethodCall { .. } => self.views[owner].uses_this = true,
             Expr::LocalGet(id) => self.record_local_use(*id, owner, false),
             Expr::LocalSet(id, _) | Expr::Update { id, .. } => {
-                self.expressions.assignments.insert(site, *id);
                 self.record_local_use(*id, owner, true);
             }
             Expr::ScopedTemp { id, .. } => {

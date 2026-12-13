@@ -88,6 +88,29 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(Ty::STRING)
     }
 
+    fn guarded_read(
+        &mut self,
+        s: &EvalState<'h>,
+        path: &crate::narrowing::Path<'h>,
+        mut ty: Ty,
+    ) -> Ty {
+        if let Some(excluded) = s.guards.excluded(path) {
+            ty = self.types.exclude_absences(ty, excluded);
+        }
+        self.narrow_typeof(ty, s.guards.tags(path, Discriminant::TypeOf))
+    }
+
+    fn narrow_read(&mut self, inst: InstanceId, expr: &Expr, narrowed: Ty) -> Result<()> {
+        let present = self.types.strip_nullish(narrowed).0;
+        if !matches!(
+            self.types.kind(present),
+            TyKind::Void | TyKind::Bottom | TyKind::Never | TyKind::Union(_)
+        ) {
+            self.site_mut(inst, expr)?.narrowed = Some(narrowed);
+        }
+        Ok(())
+    }
+
     pub(super) fn eval_local_get(
         &mut self,
         s: &mut EvalState<'h>,
@@ -118,14 +141,19 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(Ty::VOID);
         }
-        if !local.flags.contains(LocalFlags::WRITTEN_FROM_CLOSURE) {
+        if local.flags.contains(LocalFlags::INFERRED_DEFERRED)
+            && ty != Ty::BOTTOM
+            && local.owner == self.instances[s.inst].template
+            && !s.guards.initialized(id)
+            && !self.types.may_reference(ty)
+        {
+            self.write_local_value(s, lidx, Ty::VOID)?;
+            ty = self.types.with_absences(ty, Absence::Undefined);
+        }
+        if s.guards.depth() != 0 {
             let stored = ty;
             let path = crate::narrowing::Path::local(id);
-            if let Some(ex) = s.guards.excluded(&path) {
-                ty = self.types.exclude_absences(ty, ex);
-            }
-            let tags = s.guards.tags(&path, Discriminant::TypeOf);
-            ty = self.narrow_typeof(ty, tags);
+            ty = self.guarded_read(s, &path, ty);
             let classes = s.guards.tags(&path, Discriminant::InstanceOf);
             ty = self.narrow_instance_test(s.inst, ty, classes);
             if let Some(truth) = s.guards.array(&path) {
@@ -141,7 +169,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Ty::VOID => {
                         self.record_site(s.inst, expr, SiteResolution::Literal(&Expr::Undefined))
                     }
-                    _ => {}
+                    _ => self.narrow_read(s.inst, expr, ty)?,
                 }
             }
         }
@@ -553,6 +581,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(path) = crate::narrowing::path(object)
             && let Some(payload) = self.guarded_property(s, &path, stripped, property)
         {
+            if property == "val" {
+                self.site_mut(s.inst, site)?.narrowed = Some(payload);
+            }
             return Ok(payload);
         }
         let class = self.resolve_class_inst(s.inst, stripped, byte_offset)?;
@@ -561,6 +592,19 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.make_dynamic(stripped);
         }
         if let Some(ty) = self.member_type(s.inst, site, stripped, property, class)? {
+            if class.is_none()
+                && s.guards.depth() != 0
+                && !matches!(ty, Ty::DYNAMIC | Ty::BOTTOM | Ty::OPEN)
+                && let Some(path) = crate::narrowing::path(site)
+            {
+                let narrowed = self.guarded_read(s, &path, ty);
+                if narrowed != ty
+                    && !matches!(narrowed, Ty::BOTTOM | Ty::NEVER | Ty::VOID | Ty::NULL)
+                {
+                    self.narrow_read(s.inst, site, narrowed)?;
+                    return Ok(narrowed);
+                }
+            }
             return Ok(ty);
         }
         let receiver_homes = self.direct_homes(self.types.kind(stripped));
@@ -897,6 +941,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(loc) = self.class_field_loc(class, property) {
                 let field_ty = self.read_loc(loc, s.inst);
                 previous = field_ty;
+                let update = self.updated(field_ty);
+                self.write_joined(s.inst, loc, update);
                 if self.may_be_object(field_ty) {
                     self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
                 }

@@ -488,6 +488,13 @@ impl TypeTable {
         } else if matches!(self.kind(a), TyKind::Union(_))
             || matches!(self.kind(b), TyKind::Union(_))
         {
+            // Absence does not change how two versions of one record pair.
+            let (left, la) = self.strip_nullish(a);
+            let (right, ra) = self.strip_nullish(b);
+            if self.closed_record(left).is_some() && self.closed_record(right).is_some() {
+                let joined = self.join(left, right);
+                return self.with_absences(joined, Absence::join_optional(la, ra));
+            }
             let mut members = std::mem::take(&mut self.scratch);
             members.clear();
             members.extend_from_slice(self.alternatives(&a));
@@ -528,17 +535,7 @@ impl TypeTable {
             self.array(element)
         } else if let Some(pairs) = self.paired_records(a, b, true) {
             pairs.map_left(self, a, None, |types, left, right, _| {
-                let (l, la) = types.strip_nullish(left);
-                let (r, ra) = types.strip_nullish(right);
-                if (la.is_some() || ra.is_some())
-                    && types.closed_record(l).is_some()
-                    && types.closed_record(r).is_some()
-                {
-                    let joined = types.join(l, r);
-                    types.with_absences(joined, Absence::join_optional(la, ra))
-                } else {
-                    types.join(left, right)
-                }
+                types.join(left, right)
             })
         } else if let Some(mut pairs) = self.paired_tuples(self.kind(a), self.kind(b)) {
             let layout = match (self.tuple_layout(a), self.tuple_layout(b)) {
@@ -575,6 +572,37 @@ impl TypeTable {
             TyKind::Tuple(span) => Some(self.union_span(span)),
             _ => None,
         }
+    }
+
+    pub(super) fn field_storage(&mut self, initial: Ty, stored: Ty) -> Ty {
+        if stored == Ty::BOTTOM || self.accepts(initial, stored) {
+            initial
+        } else if self.may_reference(stored) {
+            Ty::DYNAMIC
+        } else {
+            self.join(initial, stored)
+        }
+    }
+
+    pub(super) fn may_reference(&self, ty: Ty) -> bool {
+        self.alternatives(&ty).iter().any(|&item| {
+            !matches!(
+                self.kind(item),
+                TyKind::Void
+                    | TyKind::Null
+                    | TyKind::Never
+                    | TyKind::Boolean
+                    | TyKind::BooleanLiteral(_)
+                    | TyKind::Number
+                    | TyKind::NumberLiteral(_)
+                    | TyKind::Int32
+                    | TyKind::Integer(_)
+                    | TyKind::BigInt
+                    | TyKind::String
+                    | TyKind::Literal(_)
+                    | TyKind::Symbol
+            )
+        })
     }
 
     /// Rejection and catch summaries share storage. A record field can also widen to a
@@ -659,9 +687,17 @@ impl TypeTable {
         let mut fields = ChildPairs::fields(left, right);
         while let Some((l, right)) = fields.next_left(self) {
             let r = right?;
-            if l.optional != r.optional
-                || l.readonly != r.readonly
-                || !self.same_shape(l.ty, r.ty, widen_fields)
+            if l.optional != r.optional || l.readonly != r.readonly {
+                return None;
+            }
+            if self.same_shape(l.ty, r.ty, widen_fields) {
+                continue;
+            }
+            if !widen_fields
+                || self.may_reference(l.ty)
+                || self.may_reference(r.ty)
+                || !(self.alternatives(&l.ty).contains(&r.ty)
+                    || self.alternatives(&r.ty).contains(&l.ty))
             {
                 return None;
             }

@@ -176,12 +176,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     if let Some((_, conversion)) = conversions.next_if(|&(id, _)| id == local) {
                         conversion.emit(self, ctx, None, |b, ctx, _| b.load_local(ctx, local))?
                     } else {
-                        let value = self.load_local(ctx, local)?;
-                        self.narrow_value(
-                            ctx,
-                            || Some(crate::narrowing::Path::local(local)),
-                            value,
-                        )?
+                        self.load_local(ctx, local)?
                     }
                 }
             };

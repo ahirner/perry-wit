@@ -61,7 +61,6 @@ pub(super) struct FunctionBuilder<'s, 'm> {
     pub(super) locals: bindings::Bindings<'s, LocalBinding>,
     /// The scope that unbinds every local this function binds, in [Self::finish].
     unbound: bindings::Scope,
-    pub(super) variant_guards: crate::narrowing::Guards<'s>,
     pub(super) never_values: HashSet<Value>,
     pub(super) global_slots: HashSet<Value>,
     pub(super) inline_functions: Vec<FuncId>,
@@ -248,7 +247,6 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             handler: None,
             locals,
             unbound,
-            variant_guards: Default::default(),
             never_values: HashSet::new(),
             global_slots: HashSet::new(),
             inline_functions: Vec::new(),
@@ -526,7 +524,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             self.entry_slot(ctx, layout.slot)
         };
-        self.variant_guards.assign(id);
         self.locals.insert(id, layout.at(slot))?;
         Ok(slot)
     }

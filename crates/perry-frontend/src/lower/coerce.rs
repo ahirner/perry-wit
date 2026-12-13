@@ -326,8 +326,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return Ok(self.intrinsic(ctx, convert, vec![value]));
             }
         }
-        if ty.deref(ctx).is::<JsonType>() && target.deref(ctx).is::<ExceptionType>() {
-            return Ok(self.intrinsic(ctx, Intrinsic::JsonToException, vec![value]));
+        if source != target && target.deref(ctx).is::<ExceptionType>() {
+            let payload = self.box_json(ctx, value)?;
+            return Ok(self.intrinsic(ctx, Intrinsic::JsonToException, vec![payload]));
         }
         if ty.deref(ctx).is::<JsonType>()
             && ty != target

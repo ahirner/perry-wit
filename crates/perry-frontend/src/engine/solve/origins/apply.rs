@@ -7,9 +7,9 @@ mod site;
 #[derive(Clone, Copy)]
 struct Actuals<'a> {
     site: Site,
-    receiver: Refs,
-    function: Refs,
-    reject: Option<Refs>,
+    receiver: Provenance,
+    function: Provenance,
+    reject: Option<Provenance>,
     args: &'a [Value],
     spread: Option<usize>,
 }
@@ -18,7 +18,7 @@ struct Application<'a> {
     edge: EdgeId,
     read_edge: EdgeId,
     actuals: Actuals<'a>,
-    mapped: FxHashMap<OriginId, Option<Refs>>,
+    mapped: FxHashMap<OriginId, Option<Provenance>>,
 }
 
 impl Solver<'_, '_> {
@@ -34,8 +34,8 @@ impl Solver<'_, '_> {
         self.apply_instance(
             Actuals {
                 site,
-                receiver: Refs::EMPTY,
-                function: Refs::EMPTY,
+                receiver: Provenance::EMPTY,
+                function: Provenance::EMPTY,
                 args,
                 spread: None,
                 reject: None,
@@ -45,42 +45,54 @@ impl Solver<'_, '_> {
         );
     }
 
-    fn subscribed_value(&mut self, reader: InstanceId, loc: LocId) -> Value {
+    pub(super) fn subscribed_value(&mut self, reader: InstanceId, loc: LocId) -> Value {
         self.subscriptions.read(reader, Fact::Storage(loc));
         self.facts.values[loc]
     }
 
     fn import_value(&mut self, app: &mut Application<'_>, loc: LocId) -> Value {
         let value = self.subscribed_value(app.actuals.site.owner, loc);
-        Value {
-            refs: self.import_refs(app, value.refs),
-            ..value
-        }
+        let origin = match value.origin {
+            Provenance::Parameter(i) => {
+                if app.actuals.spread.is_none()
+                    && let Some(actual) = app.actuals.args.get(i as usize)
+                    && !self.types.may_reference(actual.ty)
+                {
+                    return *actual;
+                }
+                Provenance::EMPTY
+            }
+            Provenance::Field(base, name) => {
+                Provenance::field(self.import_origin(app, Provenance::Known(base)), name)
+            }
+            origin => self.import_origin(app, origin),
+        };
+        Value { origin, ..value }
     }
 
-    fn import_refs(&mut self, app: &mut Application<'_>, refs: Refs) -> Refs {
-        if let Refs::Known(Members::One(id)) = refs {
-            return self.import_origin(app, id);
+    fn import_origin(&mut self, app: &mut Application<'_>, origin: Provenance) -> Provenance {
+        if let Provenance::Known(Members::One(id)) = origin {
+            return self.import_object(app, id);
         }
-        if refs.members() == Members::Empty {
-            return refs;
+        if origin.members() == Members::Empty {
+            return origin;
         }
         let mut mapped = Vec::new();
-        if refs.is_open() {
-            mapped.push(Refs::UNKNOWN);
+        if origin.is_open() {
+            mapped.push(Provenance::UNKNOWN);
         }
-        self.for_origins(refs, |solver, id| {
-            mapped.push(solver.import_origin(app, id))
+        self.for_origins(origin, |solver, id| {
+            mapped.push(solver.import_object(app, id))
         });
         self.facts.origins.union(&mapped)
     }
 
-    fn import_origin(&mut self, app: &mut Application<'_>, id: OriginId) -> Refs {
+    fn import_object(&mut self, app: &mut Application<'_>, id: OriginId) -> Provenance {
         let actuals = app.actuals;
         let reader = actuals.site.owner;
         if let Some(&mapped) = app.mapped.get(&id) {
-            if let Some(refs) = mapped {
-                return refs;
+            if let Some(origin) = mapped {
+                return origin;
             }
             // Only a back edge needs a persistent approximation. All other
             // substitutions read their dependencies directly.
@@ -93,9 +105,9 @@ impl Solver<'_, '_> {
                     loc
                 }
             };
-            return self.subscribed_value(reader, image).refs;
+            return self.subscribed_value(reader, image).origin;
         }
-        let refs = match self.facts.origins.objects[id].name {
+        let origin = match self.facts.origins.objects[id].name {
             Origin::Input(instance, port) => {
                 let edge = self.facts.origins.edges[app.edge];
                 debug_assert_eq!(instance, edge.target);
@@ -103,24 +115,26 @@ impl Solver<'_, '_> {
                     Port::Rest(i) => {
                         let site = Site::new(instance, Operation::Rest).import(app.edge);
                         let base = self.facts.allocation(site);
-                        let start = actuals.spread.map_or(i, |s| s.min(i));
+                        let start = actuals.spread.map_or(i as usize, |s| s.min(i as usize));
                         for &arg in actuals.args.iter().skip(start) {
                             self.store(reader, base, Selector::Element, arg);
                         }
                         base
                     }
                     Port::Parameter(i) => match actuals.spread {
-                        Some(start) if start <= i => actuals
+                        Some(start) if start <= i as usize => actuals
                             .args
                             .iter()
                             .skip(start)
-                            .fold(Refs::EMPTY, |r, v| self.facts.origins.join(r, v.refs)),
-                        _ => match actuals.args.get(i) {
-                            Some(value) => value.refs,
+                            .fold(Provenance::EMPTY, |r, v| {
+                                self.facts.origins.join(r, v.origin)
+                            }),
+                        _ => match actuals.args.get(i as usize) {
+                            Some(value) => value.origin,
                             None if matches!(actuals.site.operation, Operation::Generated(..)) => {
-                                Refs::UNKNOWN
+                                Provenance::UNKNOWN
                             }
-                            None => Refs::EMPTY,
+                            None => Provenance::EMPTY,
                         },
                     },
                     Port::Receiver => {
@@ -136,7 +150,7 @@ impl Solver<'_, '_> {
                     }
                     Port::Environment(template) => {
                         if template == TemplateId::INIT
-                            || matches!(actuals.function, Refs::Pending | Refs::EMPTY)
+                            || matches!(actuals.function, Provenance::Pending | Provenance::EMPTY)
                         {
                             self.environment(reader, template)
                         } else {
@@ -158,7 +172,7 @@ impl Solver<'_, '_> {
             Origin::Load(site, key, bases) => {
                 app.mapped.insert(id, None);
                 self.subscriptions.read(reader, Fact::Origin(id));
-                let bases = self.import_refs(app, bases);
+                let bases = self.import_origin(app, bases);
                 let loaded = self.facts.load(
                     &mut self.subscriptions,
                     reader,
@@ -167,21 +181,20 @@ impl Solver<'_, '_> {
                     key,
                 );
                 if let Some(&image) = self.facts.origins.images.get(&(app.read_edge, id)) {
-                    self.facts.write_refs(image, loaded);
-                    self.facts.values[image].refs
+                    self.facts.write_origin(image, loaded);
+                    self.facts.values[image].origin
                 } else {
                     loaded
                 }
             }
         };
-        app.mapped.insert(id, Some(refs));
-        refs
+        app.mapped.insert(id, Some(origin));
+        origin
     }
 
-    fn invalidate_capture(&mut self, site: Site, key: Selector) {
-        if let Selector::Capture(local) = key
-            && let Operation::Expression(expr) | Operation::Generated(Some(expr), _) =
-                site.operation
+    fn invalidate_store(&mut self, site: Site, key: Selector) {
+        use super::super::writes::Write;
+        if let Operation::Expression(expr) | Operation::Generated(Some(expr), _) = site.operation
             && !matches!(
                 self.inst_sites[site.owner]
                     .get(expr)
@@ -189,11 +202,17 @@ impl Solver<'_, '_> {
                 Some(SiteResolution::TimerStart { .. } | SiteResolution::PromiseReaction { .. })
             )
         {
-            self.call_write(site.owner, expr, local);
+            let write = match key {
+                Selector::Capture(local) => Write::Local(self.index.locals.rows[local].id),
+                Selector::Field(_) | Selector::Index => Write::Heap,
+                Selector::Any => Write::Reentry,
+                _ => return,
+            };
+            self.record_write(site.owner, expr, write);
         }
     }
 
-    fn transfer_slots(&mut self, app: &mut Application<'_>, id: OriginId, base: Refs) {
+    fn transfer_slots(&mut self, app: &mut Application<'_>, id: OriginId, base: Provenance) {
         let caller = app.actuals.site.owner;
         self.subscriptions.read(caller, Fact::Origin(id));
         let mut rows = self.facts.origins.objects[id].slots;
@@ -204,18 +223,26 @@ impl Solver<'_, '_> {
             self.store(caller, base, key, value);
             if matches!(self.facts.origins.objects[id].name, Origin::Alloc(_)) {
                 if let Selector::Field(_) = key
-                    && self.types.is_nullish_only(value.ty)
-                    && let Refs::Known(Members::One(object)) = base
+                    && !self.types.may_reference(value.ty)
+                    && !matches!(self.allocation_site(id), Some(SiteResolution::ClassNew(_)))
+                    && let Provenance::Known(Members::One(object)) = base
                 {
                     let target = self.facts.slot(Target::Named(object), key);
                     let stored = self.read_loc(target, caller);
-                    if !self.types.accepts(value.ty, stored) {
-                        self.facts.set(slot, Ty::DYNAMIC);
+                    let needed = self.types.field_storage(value.ty, stored);
+                    if needed != value.ty {
+                        self.write_loc(slot, needed);
                     }
                 }
                 continue;
             }
-            self.invalidate_capture(app.actuals.site, key);
+            self.invalidate_store(app.actuals.site, key);
+            if let Selector::Capture(local) = key
+                && let Some(view) = self.read_local_value(caller, local)
+                && view != value.ty
+            {
+                self.constrain_record(caller, value.origin, view);
+            }
             if key == Selector::Element {
                 self.for_origins(base, |solver,id| {
                     if let Some(array) = solver.allocation_layout(id)
@@ -225,7 +252,7 @@ impl Solver<'_, '_> {
                         // Only an inferred element needs a recursive type equation.
                         // A shared allocation site alone cannot establish one.
                         let ty = if matches!(solver.types.kind(value.ty), TyKind::Cell { kind, .. } if kind.is_array())
-                            && value.refs == Refs::one(id)
+                            && value.origin == Provenance::one(id)
                         {
                             array
                         } else {
@@ -238,7 +265,12 @@ impl Solver<'_, '_> {
         }
     }
 
-    fn apply_instance(&mut self, actuals: Actuals<'_>, role: usize, target: InstanceId) -> Refs {
+    fn apply_instance(
+        &mut self,
+        actuals: Actuals<'_>,
+        role: usize,
+        target: InstanceId,
+    ) -> Provenance {
         let site = actuals.site;
         let caller = site.owner;
         let edges = &mut self.facts.origins.edges;
@@ -271,7 +303,7 @@ impl Solver<'_, '_> {
                 .locations()
                 .zip(actuals.args)
             {
-                self.constrain_references(value.refs, self.facts[slot]);
+                self.constrain_references(value.origin, self.facts[slot]);
             }
         }
         self.subscriptions.read(caller, Fact::Effects(target));
@@ -284,14 +316,14 @@ impl Solver<'_, '_> {
             let Projection { key, slot, next } = self.facts.origins.slots[row];
             rows = next;
             let stored = self.import_value(&mut app, slot);
-            self.store(caller, Refs::UNKNOWN, key, stored);
-            self.invalidate_capture(site, key);
+            self.store(caller, Provenance::UNKNOWN, key, stored);
+            self.invalidate_store(site, key);
         }
         let mut output = scope.outputs;
         while let Some(id) = output {
             let visibility = self.facts.origins.objects[id].visibility;
             output = visibility.next();
-            let base = self.import_origin(&mut app, id);
+            let base = self.import_object(&mut app, id);
             if visibility.exposed() {
                 self.expose(base);
             }
@@ -306,6 +338,7 @@ impl Solver<'_, '_> {
             let site = Site::new(target, Operation::Promise).import(edge);
             let promise = self.facts.allocation(site);
             let ty = self.awaited_type(caller, result.ty);
+            self.constrain_record(caller, result.origin, ty);
             self.store(caller, promise, Selector::Fulfilled, Value { ty, ..result });
             self.store(caller, promise, Selector::Rejected, thrown);
             promise
@@ -313,7 +346,7 @@ impl Solver<'_, '_> {
             if let Some(promise) = actuals.reject {
                 self.store(caller, promise, Selector::Rejected, thrown);
             } else {
-                self.raised.refs = self.facts.origins.join(self.raised.refs, thrown.refs);
+                self.raised.origin = self.facts.origins.join(self.raised.origin, thrown.origin);
             }
             if let TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_) = view.kind {
                 let key = if matches!(view.kind, TemplateKind::PromiseResolve(_)) {
@@ -332,67 +365,74 @@ impl Solver<'_, '_> {
                         .unwrap_or(Value::scalar(Ty::VOID)),
                 );
             }
-            result.refs
+            self.constrain_record(caller, result.origin, result.ty);
+            result.origin
         }
     }
 
-    fn opaque_call(&mut self, actuals: Actuals<'_>) -> Refs {
+    fn opaque_call(&mut self, actuals: Actuals<'_>) -> Provenance {
         let owner = actuals.site.owner;
-        let mut result = Refs::UNKNOWN;
-        for refs in [actuals.receiver, actuals.function]
+        self.invalidate_store(actuals.site, Selector::Any);
+        let mut result = Provenance::UNKNOWN;
+        for origin in [actuals.receiver, actuals.function]
             .into_iter()
-            .chain(actuals.args.iter().map(|arg| arg.refs))
+            .chain(actuals.args.iter().map(|arg| arg.origin))
         {
-            self.expose(refs);
-            result = self.facts.origins.join(result, refs);
+            self.expose(origin);
+            result = self.facts.origins.join(result, origin);
         }
         self.note_element_write(Ty::DYNAMIC);
         if actuals.function.is_open() && actuals.receiver.is_open() {
             self.expose_all(owner);
         }
-        let payload = Value::dynamic(Refs::UNKNOWN);
-        self.store(owner, Refs::UNKNOWN, Selector::Any, payload);
+        let payload = Value::dynamic(Provenance::UNKNOWN);
+        self.store(owner, Provenance::UNKNOWN, Selector::Any, payload);
         if let Some(promise) = actuals.reject {
             self.store(owner, promise, Selector::Rejected, payload);
         } else {
-            self.raised.refs = self.facts.origins.join(self.raised.refs, result);
+            self.raised.origin = self.facts.origins.join(self.raised.origin, result);
         }
         result
     }
 
-    fn apply_target(&mut self, actuals: Actuals<'_>, role: usize, target: CallTarget) -> Refs {
+    fn apply_target(
+        &mut self,
+        actuals: Actuals<'_>,
+        role: usize,
+        target: CallTarget,
+    ) -> Provenance {
         match target.callee() {
             Some(FunctionTarget::Direct(id) | FunctionTarget::Closure(id)) => {
                 self.apply_instance(actuals, role, id)
             }
             Some(FunctionTarget::Dispatcher(id)) => {
-                let mut refs = Refs::Pending;
+                let mut origin = Provenance::Pending;
                 self.for_each_arm(id, |solver, target| {
                     let arm = solver.apply_instance(actuals, role, target);
-                    refs = solver.facts.origins.join(refs, arm);
+                    origin = solver.facts.origins.join(origin, arm);
                 });
-                refs
+                origin
             }
             Some(FunctionTarget::Boxed) => {
                 // A boxed dispatcher can still reach a specific guest closure.
                 // Keep its writes and fresh allocations alongside the open arm.
-                let mut refs = self.opaque_call(actuals);
+                let mut origin = self.opaque_call(actuals);
                 self.for_origins(actuals.function, |solver, id| {
                     if let Some(SiteResolution::Boxed { arm, .. }) = solver.allocation_site(id) {
                         let known = solver.apply_instance(
                             Actuals {
-                                function: Refs::one(id),
+                                function: Provenance::one(id),
                                 ..actuals
                             },
                             role,
                             solver.boxed[arm].target,
                         );
-                        refs = solver.facts.origins.join(refs, known);
+                        origin = solver.facts.origins.join(origin, known);
                     }
                 });
-                refs
+                origin
             }
-            None => Refs::EMPTY,
+            None => Provenance::EMPTY,
         }
     }
 }

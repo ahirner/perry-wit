@@ -241,7 +241,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(in crate::lower) fn read_member(
         &mut self,
         ctx: &mut Context,
-        object: &'s Expr,
+        site: &'s Expr,
         value: Value,
         key: hir_compat::MemberKey<'s>,
         getter: Option<InstanceId>,
@@ -256,12 +256,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             match key {
                 hir_compat::MemberKey::Named(name, offset) => {
-                    self.property_of_value(ctx, object, value, name, offset)
+                    self.property_of_value(ctx, site, value, name, offset)
                 }
                 hir_compat::MemberKey::Computed(Expr::String(name), offset)
                     if name == "length" && kind(ctx, value)? == Kind::Array =>
                 {
-                    self.property_of_value(ctx, object, value, name, offset)
+                    self.property_of_value(ctx, site, value, name, offset)
                 }
                 hir_compat::MemberKey::Computed(index, _) => self.index_get(ctx, value, index),
             }
@@ -344,7 +344,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(in crate::lower) fn property_of_value(
         &mut self,
         ctx: &mut Context,
-        object: &'s Expr,
+        site: &'s Expr,
         value: Value,
         property: &str,
         byte_offset: u32,
@@ -381,7 +381,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .ok_or_else(|| Diagnostic::internal("expected a settled result"))?;
                 self.emit_value(op, ctx)
             }
-            (Kind::Variant, field) => self.variant_member(ctx, object, value, field)?,
+            (Kind::Variant, field) => self.variant_member(ctx, site, value, field)?,
             (Kind::Record, "size") if self.shapes.collection_box(ctx, ty).is_some() => {
                 self.collection_size(ctx, value)?
             }
@@ -492,17 +492,48 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         op: &BinaryOp,
     ) -> Result<(Value, Value)> {
-        let old = self.arithmetic(ctx, value)?;
-        let one = match kind(ctx, old)? {
-            Kind::BigInt => self.bigint_literal(ctx, "1")?,
-            Kind::Number => self.number(ctx, 1.0),
-            _ => bail_diag!(codes::TYPE_MISMATCH, "++/-- needs a number or a bigint"),
-        };
         let op = match op {
             BinaryOp::Add => BinaryKind::Add,
             BinaryOp::Sub => BinaryKind::Sub,
             _ => bail_internal!("invalid property update"),
         };
-        Ok((old, self.binary(ctx, op, old, one)))
+        let update = |b: &mut Self, ctx: &mut Context, bigint: bool| -> Result<(Value, Value)> {
+            let (old, one) = if bigint {
+                (
+                    b.fit(ctx, value, BigIntType::get(ctx).into())?,
+                    b.bigint_literal(ctx, "1")?,
+                )
+            } else {
+                (
+                    b.convert_number(ctx, value, Intrinsic::JsonToNumber)?,
+                    b.number(ctx, 1.0),
+                )
+            };
+            Ok((old, b.binary(ctx, op, old, one)))
+        };
+        let ty = present_type(ctx, value.get_type(ctx));
+        if !crate::lower::value_unions::is_value_union(ctx, ty)
+            || perry_mir::VariantType::of(ctx, ty)
+                .to_diag(ctx)?
+                .case("bigint")
+                .is_none()
+        {
+            return update(self, ctx, Kind::of(ctx, ty) == Some(Kind::BigInt));
+        }
+        let tag = self.type_of(ctx, value)?;
+        let bigint = self.string(ctx, "bigint");
+        let test = self.compare(ctx, CompareKind::Eq, tag, bigint);
+        let yes = self.new_block(ctx, "bigint");
+        let no = self.new_block(ctx, "number");
+        let (join, [old, next]) = self.block_with_args(ctx, [ty; 2]);
+        self.branch(ctx, test, yes, no);
+        for (block, bigint) in [(yes, true), (no, false)] {
+            self.switch_to(block);
+            let (from, to) = update(self, ctx, bigint)?;
+            let args = vec![self.fit(ctx, from, ty)?, self.fit(ctx, to, ty)?];
+            self.emit(BrOp::new(ctx, join, args), ctx);
+        }
+        self.switch_to(join);
+        Ok((old, next))
     }
 }
