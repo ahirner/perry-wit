@@ -23,6 +23,8 @@ macro_rules! runtime_functions {
 
 runtime_functions! {
     GlobalBinding = "globalBinding",
+    AssignGlobal = "assignGlobal",
+    UpdateGlobal = "updateGlobal",
     /// `toPrimitive(value, hint)`, ToPrimitive with hint `"default"`, `"number"` or `"string"`.
     ToPrimitive = "toPrimitive",
     AssimilateThenable = "assimilateThenable",
@@ -39,7 +41,6 @@ runtime_functions! {
     Assign = "assign",
     /// `argumentList(target, list)`, the callable check and CreateListFromArrayLike of
     /// `Function.prototype.apply`.
-    ArgumentList = "argumentList",
     ArgumentObject = "argumentObject",
     /// `openIterator(source, arrayLike)`, open a dynamic iterable or array-like.
     OpenIterator = "openIterator",

@@ -838,7 +838,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .and_then(|class| self.class_insts[class].parent)
                 {
                     let mut inputs = (Vec::new(), None);
-                    for (argument, spread) in args {
+                    for (argument, spread) in Arguments::expand(args) {
                         let ty = self.push_input(s, &mut inputs, argument, spread, None)?;
                         self.record_coercion(s.inst, argument, ty, Ty::DYNAMIC);
                     }
@@ -848,55 +848,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                         classes::Construction::Super(s.inst, inputs.1),
                     );
                 } else {
-                    for (argument, _) in args {
+                    for (argument, _) in Arguments::expand(args) {
                         self.eval_coerced(s, argument, Ty::DYNAMIC)?;
                     }
                 }
                 self.record_member(s.inst, expr, MemberPlan::Dispatch);
-                Ok(Ty::DYNAMIC)
-            }
-            Expr::ReflectApply {
-                func,
-                this_arg,
-                args,
-            } => self.eval_reflect_apply(s, expr, [func, this_arg, args]),
-            Expr::NewDynamic {
-                callee,
-                args,
-                byte_offset,
-                ..
-            } => {
-                let constructor = self.eval_expr(s, callee)?;
-                let arg_tys = self.eval_args(s, args)?;
-                if let Expr::Call { callee, args, .. } = callee.as_ref()
-                    && let Some(hir_compat::RuntimeCall::Unresolved(name)) =
-                        hir_compat::runtime_call(callee, args)
-                {
-                    self.check_host_arguments(s, name, &arg_tys, *byte_offset)?;
-                }
-                if constructor == Ty::BOTTOM || arg_tys.contains(&Ty::BOTTOM) {
-                    return Ok(Ty::BOTTOM);
-                }
-                if let TyKind::ClassConstructor(class) = self.types.kind(constructor) {
-                    let id = self.construct_class(
-                        class,
-                        &arg_tys,
-                        Vec::new(),
-                        *byte_offset,
-                        Some(s.inst),
-                    )?;
-                    self.bind_constructor(
-                        id,
-                        &arg_tys,
-                        classes::Construction::Direct(s.inst, args),
-                    );
-                    self.record_site(s.inst, expr, SiteResolution::ClassNew(id));
-                    return Ok(self.instance_type(s.inst, id));
-                }
-                self.record_coercion(s.inst, callee, constructor, Ty::DYNAMIC);
-                self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
-                self.boxed_dispatcher();
-                self.record_site(s.inst, expr, SiteResolution::Call(CallTarget::Construct));
                 Ok(Ty::DYNAMIC)
             }
             Expr::NativeMethodCall {

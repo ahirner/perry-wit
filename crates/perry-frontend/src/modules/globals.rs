@@ -10,11 +10,9 @@ use swc_ecma_visit::{Visit, VisitWith};
 pub(super) const WEB_GLOBALS: (&str, &str) = ("web:globals", include_str!("../web/globals.ts"));
 const GLOBAL_NAMES: [&str; 2] = ["Event", "EventTarget"];
 
-/// The `Reflect` functions implemented in TypeScript, which a free `Reflect.<name>` reads. The
-/// functions in [NATIVE_REFLECT] are native operations.
+/// The namespaces whose free member reads resolve to TypeScript implementations.
 pub(super) const REFLECT: (&str, &str) = ("perry:reflect", include_str!("../reflect.ts"));
 pub(super) const MATH: (&str, &str) = ("perry:math", include_str!("../math.ts"));
-const NATIVE_REFLECT: [&str; 3] = ["apply", "construct", "ownKeys"];
 
 /// The property a static member read names: `object.name` or `object["name"]`.
 pub(crate) fn static_name(prop: &ast::MemberProp) -> Option<&str> {
@@ -37,16 +35,32 @@ pub(super) struct GlobalRefs {
     pub(super) namespaces: BTreeMap<&'static str, ast::Id>,
 }
 
-/// Direct calls without a spread use Perry's Math intrinsics.
-pub(super) fn native_math_call(
-    call: &ast::CallExpr,
-    global: impl FnOnce(&ast::Ident) -> bool,
-) -> bool {
-    matches!(&call.callee, ast::Callee::Expr(callee)
-        if matches!(callee.unwrap_parens(), ast::Expr::Member(member)
-            if matches!(member.obj.as_ref(), ast::Expr::Ident(id) if id.sym == "Math" && global(id))
-                && static_name(&member.prop).is_some()))
-        && !call.args.iter().any(|arg| arg.spread.is_some())
+/// Keep direct Math calls and apply with a dense argument literal in the HIR.
+pub(super) fn native_call(call: &ast::CallExpr, global: impl FnOnce(&ast::Ident) -> bool) -> bool {
+    let ast::Callee::Expr(callee) = &call.callee else {
+        return false;
+    };
+    let ast::Expr::Member(member) = callee.unwrap_parens() else {
+        return false;
+    };
+    let ast::Expr::Ident(id) = member.obj.as_ref() else {
+        return false;
+    };
+    if call.args.iter().any(|arg| arg.spread.is_some()) || !global(id) {
+        return false;
+    }
+    match (
+        id.sym.as_ref(),
+        static_name(&member.prop),
+        call.args.as_slice(),
+    ) {
+        ("Math", Some(_), _) => true,
+        ("Reflect", Some("apply"), [_, _, list]) => {
+            matches!(list.expr.unwrap_parens(), ast::Expr::Array(array)
+                if array.elems.iter().all(|arg| arg.as_ref().is_some_and(|a| a.spread.is_none())))
+        }
+        _ => false,
+    }
 }
 
 pub(super) fn free_globals(module: &ast::Module, free: SyntaxContext) -> GlobalRefs {
@@ -66,7 +80,7 @@ pub(super) fn free_globals(module: &ast::Module, free: SyntaxContext) -> GlobalR
     }
     impl Visit for Scanner {
         fn visit_call_expr(&mut self, call: &ast::CallExpr) {
-            if native_math_call(call, |id| id.ctxt == self.free_ctxt) {
+            if native_call(call, |id| id.ctxt == self.free_ctxt) {
                 call.args.visit_with(self);
             } else {
                 call.visit_children_with(self);
@@ -82,7 +96,7 @@ pub(super) fn free_globals(module: &ast::Module, free: SyntaxContext) -> GlobalR
                 {
                     self.refs.namespaces.insert(MATH.0, id);
                 } else if let Some(id) = self.free(&member.obj, "Reflect")
-                    && !NATIVE_REFLECT.contains(&name)
+                    && name != "ownKeys"
                 {
                     self.refs.namespaces.insert(REFLECT.0, id);
                 }

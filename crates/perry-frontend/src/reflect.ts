@@ -1,19 +1,22 @@
-// The `Reflect` functions other than `apply`, `construct` and `ownKeys`, which a free
-// `Reflect.<name>` in a program reads from this module; those three stay native calls. Each
-// checks its target as Node does, then runs the internal method: natively where the runtime
-// implements it (`Reflect.defineProperty`, `Reflect.deleteProperty` and
-// `Reflect.setPrototypeOf` are native), or through the same accessor calls as `super`.
-//
-// Parameters are `unknown`, which this compiler types as a dynamic value, so each function has
-// one instance whatever its callers pass. Nothing runs at the top level.
+// Native calls within this module receive a packed argument list.
+// The dynamic signatures share one body across callers.
 
-import { descriptor, isObject, ordinaryGet, ordinarySet, propertyKey } from "perry:runtime";
+import { argumentList, constructArguments, descriptor, isObject, ordinaryGet, ordinarySet, propertyKey } from "perry:runtime";
 
 /** Node's TypeError for a `target` of `Reflect.<method>` that is not an object. */
 function check(target: unknown, method: string): void {
   if (!isObject(target)) {
     throw new TypeError("Reflect." + method + " called on non-object");
   }
+}
+
+export function apply(target: unknown, receiver: unknown, list: unknown): any {
+  return Reflect.apply(target, receiver, argumentList(target, list));
+}
+
+export function construct(target: unknown, list: unknown, newTarget: unknown = undefined): any {
+  const requested = arguments.length < 3 ? target : newTarget;
+  return Reflect.construct(target, constructArguments(target, list, requested), requested);
 }
 
 export function get(target: unknown, key: unknown, receiver: unknown = undefined): any {

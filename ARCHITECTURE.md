@@ -61,7 +61,9 @@ One worklist solves types, value dependencies, stored values and layout requirem
 
 **Possible aliases constrain layout. Sharing a layout supplies no evidence of aliasing.** A logical type determines which operations a value permits. A specialization key keeps logical structure, independent of which arguments refer to the same object. A value location in `Facts` holds a logical type and its provenance. A scalar can depend on a field without referencing the object that owns it. Only physical layout locations can merge.
 
-An origin names an allocation, an input or a deferred read. An open set retains its known members. Empty sets and singletons fit in the value. Larger sets share interned slices of occupied bitmap words. Each object has slots for fields, tuple positions, array elements and other projections. Stores join the evaluated value into every possible destination. Replacing a field preserves references previously read from it. An unknown key overlaps future keys. Exposure follows stored references, including later additions. Every exposed object sees the same residual writes in its scope. A read subscribes to the object even before the first matching store.
+An origin names an allocation, an input or a deferred read. An open set retains its known members. Empty sets and singletons fit in the value. Larger sets share interned slices of occupied bitmap words. Each object has slots for fields, tuple positions, array elements and other projections. Stores join the evaluated value into every possible destination. Replacing a field preserves references previously read from it. An unknown key overlaps future keys. A read subscribes to the object even before the first matching store.
+
+A local that saves an unknown object gives it a stable name without proving freshness. Reads project known members and keep an open result for unknown ones. Exposure follows stored references, including later additions. Every exposed object sees the same residual writes in its scope. Looking up one method on an unknown receiver therefore needs no scan of unrelated exposed objects.
 
 At each executing call, one substitution binds parameters, receiver and environments, then imports reachable writes, escapes, returns and throws. Requesting a witness alone executes no call. A fresh result keeps its allocation site and the outermost two call edges. Deeper contexts can merge. A deferred read uses the substituted references directly. A cycle needs a persistent image, which grows on the same queue. The loop header subscribes to writes on its back edge.
 
@@ -101,7 +103,9 @@ Each specialization tracks thrown values in a storage cell. Synchronous calls pr
 
 A function identity names its template and capture owner. Static calls specialize directly. A finite set of callees stores one environment per identity. Strict equality compares both identity and environment, so closures used in comparisons get a distinct environment for each evaluation.
 
-Functions that escape into dynamic storage become callable JSON nodes with a dispatch arm and captured environment. A shared dispatcher preserves the receiver and argument count for calls, reflective construction, and generator methods. Mutable captures share cells across invocations.
+Reading or writing a function as an object, or storing it in a dynamic value, gives it a callable JSON node. A dispatch arm selects code. The receiver and captured environment come from the actual object. Two closures that share code can still have different captured cells. Each live arm contributes one row with its length and optional name.
+
+`SourceCall` describes calls, forwarded calls and construction for inference, effect substitution and lowering. All three expand literal spreads in the same order. A bound function retains the target, original receiver and argument prefix. Construction supplies its own receiver. The callee initializes parameters from the supplied arguments and allocates an `arguments` object only when observing the count alone is insufficient.
 
 ### Composite layouts
 

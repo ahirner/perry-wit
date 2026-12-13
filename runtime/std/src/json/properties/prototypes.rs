@@ -477,7 +477,7 @@ pub(in crate::json) fn error_kind(name: &[u8]) -> Option<u32> {
 fn seed_error_prototype(object: Json, name: Json, dom: bool) {
     put_member(object, keys::CONSTRUCTOR.node(), object::hole(), 0);
     if !dom {
-        put_member(object, string_node(b"name"), name, 0);
+        put_member(object, keys::NAME.node(), name, 0);
         put_member(object, string_node(b"message"), string_node(b""), 0);
     }
 }

@@ -473,6 +473,17 @@ pub(crate) enum SiteResolution {
 }
 
 impl SiteResolution {
+    pub(crate) fn source_call(
+        self,
+        expr: &perry_hir::ir::Expr,
+    ) -> Option<crate::source::SourceCall<'_>> {
+        let call = crate::source::SourceCall::of(expr)?;
+        match self {
+            Self::Forward { apply, .. } => call.forwarded(apply),
+            _ => Some(call),
+        }
+    }
+
     /// Calls made while evaluating this expression, excluding class construction and async callbacks.
     pub(super) fn immediate_calls(self) -> impl Iterator<Item = CallTarget> {
         let direct = |id| CallTarget::Function(FunctionTarget::Direct(id));

@@ -152,7 +152,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let (args, captures) = crate::source::constructors::arguments(expr)?;
         if class.mode.reflective() {
             let constructor = self.class_object(ctx, class)?;
-            return self.invoke_constructor(ctx, constructor, None, Arguments::Plain(args));
+            return self.invoke_constructor(ctx, constructor, Arguments::Plain(args), None);
         }
         let signature = self.signature(class.factory()?)?;
         let mut values = self.bind_arguments(
@@ -481,7 +481,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 hir_compat::StaticInit::Block(name) => {
                     let block = self.static_block(ctx, class, &name, env)?;
                     let packed = self.packed_values(ctx, &[])?;
-                    self.dispatch_packed(ctx, block, Some(constructor), packed, false)?;
+                    self.dispatch_packed(ctx, block, packed, Invocation::Call(Some(constructor)))?;
                 }
             }
         }

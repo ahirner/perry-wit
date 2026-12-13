@@ -88,14 +88,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let start = reserved + values.len();
         let mut argument_index = start;
         let mut rest_array = None;
-        let mut args = args
-            .into_iter()
-            .flat_map(|(expr, spread)| match (expr, spread) {
-                (Expr::Array(items, _), true) => Arguments::Plain(items),
-                (_, true) => Arguments::OneSpread(expr),
-                (_, false) => Arguments::Plain(std::slice::from_ref(expr)),
-            })
-            .peekable();
+        let mut args = Arguments::expand(args).peekable();
         loop {
             let hint = rest_element.or_else(|| fixed.peek().map(|param| param.binding.carrier));
             let operand = if let Some((position, value)) = implicit.next() {

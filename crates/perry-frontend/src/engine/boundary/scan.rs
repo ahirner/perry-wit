@@ -623,18 +623,9 @@ impl<'h> ModuleIndex<'h> {
             }
             _ => {}
         }
-        if let Some(binding) = crate::wit::BoundMember::at(scan.ctx, expr, scan.decls, |key| {
-            self.expressions.is_dispose_key(key)
-        }) {
-            match binding {
-                crate::wit::BoundMember::Known(id, kind) => self
-                    .expressions
-                    .declare(site, SiteResolution::Import(id, kind)),
-                crate::wit::BoundMember::Receiver(object, group) => {
-                    let id = self.expressions.register(object);
-                    self.expressions.receivers.set(id, group);
-                }
-            }
+        if let Some((id, kind)) = crate::wit::MemberId::direct(scan.ctx, expr, scan.decls) {
+            self.expressions
+                .declare(site, SiteResolution::Import(id, kind));
         }
     }
 

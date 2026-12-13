@@ -160,7 +160,7 @@ impl Solver<'_, '_> {
                             actuals.receiver
                         }
                     }
-                    Port::Function(_) => self.facts.input(reader, port),
+                    Port::Global | Port::Function(_) => self.facts.input(reader, port),
                     Port::Environment(template) => {
                         if template == TemplateId::INIT
                             || matches!(actuals.function, Provenance::Pending | Provenance::EMPTY)

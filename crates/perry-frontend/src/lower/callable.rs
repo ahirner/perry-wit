@@ -182,17 +182,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         if !spec.installs_function_meta() {
             return;
         }
-        let arms = &spec.instances.boxed;
-        let mut lengths = Vec::with_capacity(arms.len() + 1);
-        lengths.push(0);
-        let mut names = if spec.flags.reads_function_name {
-            let mut names = Vec::with_capacity(arms.len() + 1);
-            names.push(pliron::builtin::attributes::StringAttr::new(String::new()));
-            names
-        } else {
-            Vec::new()
+        let entry = |length: usize, name: &str| perry_mir::CallableInfo {
+            length: length as u32,
+            name: spec
+                .flags
+                .reads_function_name
+                .then(|| pliron::builtin::attributes::StringAttr::new(name.to_owned())),
         };
-        for arm in arms.values() {
+        let arms = spec.instances.boxed.values().map(|arm| {
             let view = &spec.templates[arm.identity.template];
             let length = match view.kind {
                 TemplateKind::Builtin(b) | TemplateKind::BuiltinCall(b) => b.length,
@@ -201,14 +198,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .take_while(|p| !p.is_rest && p.default.is_none())
                     .count(),
             };
-            lengths.push(length as u32);
-            if spec.flags.reads_function_name {
-                names.push(pliron::builtin::attributes::StringAttr::new(
-                    view.js_name.to_string(),
-                ));
-            }
-        }
-        let meta = perry_mir::CallableMeta { lengths, names };
+            entry(length, &view.js_name)
+        });
+        let meta = perry_mir::CallableMeta(std::iter::once(entry(0, "")).chain(arms).collect());
         self.emit(perry_mir::InstallCallableMetaOp::new(ctx, meta), ctx);
     }
 
@@ -442,43 +434,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             vec![global, overrides],
         );
         Ok(())
-    }
-
-    /// `Reflect.apply(func, thisArgument, args)`: a call of a dynamic function with a receiver,
-    /// reading no `call` property. An array literal `args` packs its elements directly.
-    pub(super) fn reflect_apply(
-        &mut self,
-        ctx: &mut Context,
-        func: &'s Expr,
-        this: &'s Expr,
-        args: &'s Expr,
-    ) -> Result<Value> {
-        let callee = self.dynamic_operand(ctx, func)?;
-        let receiver = self.dynamic_operand(ctx, this)?;
-        let packed = if let Expr::Array(items, _) = args {
-            let values = self.dynamic_arguments(ctx, items)?;
-            self.packed_values(ctx, &values)?
-        } else {
-            let list = self.dynamic_operand(ctx, args)?;
-            self.argument_list(ctx, callee, list)?
-        };
-        self.dispatch_packed(ctx, callee, Some(receiver), packed, false)
-    }
-
-    /// The arguments `Function.prototype.apply` passes to `callee` from a dynamic `list`: a
-    /// `callee` that is not callable throws before the list is read, then `runtime.ts` reads
-    /// the list through getters and conversion methods.
-    pub(super) fn argument_list(
-        &mut self,
-        ctx: &mut Context,
-        callee: Value,
-        list: Value,
-    ) -> Result<Value> {
-        let list = self
-            .runtime_call(ctx, Runtime::ArgumentList, &[callee, list])?
-            .ok_or_else(|| internal!("missing argumentList runtime"))?;
-        let array = ArrayType::get(ctx, JsonType::get(ctx).into()).into();
-        self.fit(ctx, list, array)
     }
 
     pub(super) fn packed_argument(

@@ -381,20 +381,16 @@ pub(crate) extern "C" fn std_json_collection_iter_next(iter: Json, done_key: Jso
 /// installed once at module init when `name` or `length` can be observed.
 static FUNCTION_META: core::sync::atomic::AtomicPtr<u32> =
     core::sync::atomic::AtomicPtr::new(null_mut());
-/// The module's interned `"name"` atom when `name` can be observed, else null.
-static NAME_KEY: core::sync::atomic::AtomicPtr<u8> = core::sync::atomic::AtomicPtr::new(null_mut());
-
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_install_function_meta(table: *mut u32, name_key: Json) {
+pub(crate) extern "C" fn std_json_install_function_meta(table: *mut u32) {
     FUNCTION_META.store(table, core::sync::atomic::Ordering::Relaxed);
-    NAME_KEY.store(name_key, core::sync::atomic::Ordering::Relaxed);
 }
 
 /// Set the `name` property of a computed-key method/accessor (`prefix`: 0 = method, 1 = get, 2 = set).
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_set_function_name(func: Json, key: Json, prefix: u32) {
-    let name_key = NAME_KEY.load(core::sync::atomic::Ordering::Relaxed);
-    if tag(func) != FUNCTION || name_key.is_null() {
+    let name_key = keys::NAME.node();
+    if tag(func) != FUNCTION {
         return;
     }
     let props = function_properties(func, null_mut());
@@ -488,17 +484,21 @@ pub(super) fn own_function_properties(index: u32) -> Json {
     }
     // SAFETY: the table holds a length and a name for every function object's index.
     let entry = unsafe { meta.add(index as usize * 2) };
-    let length = std_json_from_number(f64::from(unsafe { *entry }));
-    let key = NAME_KEY.load(core::sync::atomic::Ordering::Relaxed);
-    for (k, v) in [
-        (keys::LENGTH.node(), length),
-        (key, unsafe { node(*entry.add(1)) }),
-    ] {
-        if !k.is_null() {
-            properties::put_member(object, k, v, member::READ_ONLY);
-        }
-    }
+    let (length, name) = unsafe { (*entry, *entry.add(1)) };
+    install_identity(object, f64::from(length), node(name));
     object
+}
+
+fn install_identity(object: Json, length: f64, name: Json) {
+    properties::put_member(
+        object,
+        keys::LENGTH.node(),
+        std_json_from_number(length),
+        member::READ_ONLY,
+    );
+    if !name.is_null() {
+        properties::put_member(object, keys::NAME.node(), name, member::READ_ONLY);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -561,13 +561,7 @@ pub(crate) extern "C" fn std_json_bind(
         items
     };
     let properties = object::new_object(prototype);
-    properties::put_member(
-        properties,
-        keys::LENGTH.node(),
-        std_json_from_number(length),
-        member::READ_ONLY,
-    );
-    properties::put_member(properties, string_node(b"name"), name, member::READ_ONLY);
+    install_identity(properties, length, name);
     let bound = std_json_closure(function::BOUND, packed, 0, null_mut());
     // SAFETY: bind has checked that its receiver is callable. No constructor
     // prototype is created for the bound function itself.
@@ -590,17 +584,21 @@ pub(crate) extern "C" fn std_json_is_constructor(value: Json) -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_construct_receiver(callee: Json) -> Json {
-    let callee = std_json_function_target(callee);
-    if !std_json_is_constructor(callee) {
+pub(crate) extern "C" fn std_json_construct_receiver(callee: Json, new_target: Json) -> Json {
+    if !std_json_is_constructor(callee) || !std_json_is_constructor(new_target) {
         perry_rt_sys::raise_static!(TYPE_ERROR, "value is not a constructor");
         return null_mut();
     }
-    let properties = properties::storage(callee);
-    let prototype = object_member(properties, b"prototype");
+    let target = std_json_function_target(callee);
+    let requested = if callee == new_target {
+        target
+    } else {
+        new_target
+    };
+    let prototype = object_member(properties::storage(requested), b"prototype");
     let prototype = std_json_construct_result(prototype, null_mut());
     // SAFETY: a function's archetype is null or a shared layout, and the prototype an object.
-    unsafe { object::building(pointer(callee, function::ARCHETYPE), prototype) }
+    unsafe { object::building(pointer(target, function::ARCHETYPE), prototype) }
 }
 
 /// After the outermost constructor of `new callee` returned: the receiver's layout, shared,

@@ -80,7 +80,6 @@ pub(crate) struct Expressions<'h> {
     pub(super) literals: SiteRows<&'h [ClassField]>,
     pub(super) controls: SiteRows<ExprIdx>,
     pub(super) annotations: SiteRows<super::types::Ty>,
-    pub(super) receivers: SiteRows<crate::wit::MemberGroupId>,
 }
 
 impl<'h> Expressions<'h> {
@@ -146,10 +145,6 @@ impl<'h> Expressions<'h> {
     }
     pub(super) fn declared(&self, expr: &Expr) -> Option<SiteResolution> {
         self.source_resolution(self.index(expr)?)
-    }
-
-    pub(super) fn receiver(&self, expr: &Expr) -> Option<crate::wit::MemberGroupId> {
-        self.receivers.get(self.index(expr)?).copied()
     }
 
     pub(crate) fn index(&self, expr: &Expr) -> Option<ExprIdx> {

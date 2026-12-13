@@ -212,6 +212,37 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    pub(super) fn resource_call(
+        &mut self,
+        s: &mut EvalState<'h>,
+        call: SourceCall<'h>,
+        owner: u32,
+        key: hir_compat::MemberKey<'h>,
+    ) -> Result<Ty> {
+        use hir_compat::MemberKey::*;
+        let member = match key {
+            Named(name, _) => self.decls.world.method(owner, name),
+            Computed(index, _) if self.index.expressions.is_dispose_key(index) => {
+                self.decls.world.destructor(owner)
+            }
+            Computed(..) => None,
+        };
+        let (Some(member), Some(args)) = (member, call.args.plain()) else {
+            let error = match key {
+                Named(name, _) => Diagnostic::unsupported(format!(
+                    "method {name} is not supported on WIT resource yet"
+                )),
+                Computed(..) => Diagnostic::unsupported(
+                    "computed method or element calls on WIT resources require a declared member",
+                ),
+            };
+            return Err(self.annotate_expr_error(s, error, key.offset()));
+        };
+        let inputs = self.eval_args(s, args)?;
+        self.observe_promise_rejections(s.inst, &inputs);
+        Ok(self.import_method(s.inst, call.site, member))
+    }
+
     pub(super) fn import_method(
         &mut self,
         inst: InstanceId,
@@ -232,6 +263,70 @@ impl<'h, 'a> Solver<'h, 'a> {
         } = call;
         let callee = match callee {
             crate::source::Callee::Value(callee) => callee,
+            crate::source::Callee::Apply { function, receiver } => {
+                let mut callee = self.eval_expr(s, function)?;
+                if callee == Ty::BOTTOM {
+                    return Ok(Ty::BOTTOM);
+                }
+                let this = if call.args.plain().is_some() && self.types.is_function_set(callee) {
+                    receiver.map_or(Ok(Ty::VOID), |value| self.eval_expr(s, value))?
+                } else {
+                    self.record_coercion(s.inst, function, callee, Ty::DYNAMIC);
+                    callee = Ty::DYNAMIC;
+                    receiver.map_or(Ok(Ty::VOID), |value| {
+                        self.eval_coerced(s, value, Ty::DYNAMIC)
+                    })?
+                };
+                let (inputs, spread) = self.call_inputs(s, call.args)?;
+                return self.eval_callable(s, call, callee, Some(this), &inputs, spread);
+            }
+            crate::source::Callee::New {
+                constructor,
+                new_target,
+            } => {
+                let ty = self.eval_expr(s, constructor)?;
+                if let Some(args) = call.args.plain() {
+                    let inputs = self.eval_args(s, args)?;
+                    if let Expr::Call { callee, args, .. } = constructor
+                        && let Some(hir_compat::RuntimeCall::Unresolved(name, _)) =
+                            hir_compat::runtime_call(callee, args)
+                        && !self.hir.locations.is_javascript(byte_offset)
+                    {
+                        self.check_host_arguments(s, name, &inputs, byte_offset)?;
+                    }
+                    if ty == Ty::BOTTOM || inputs.contains(&Ty::BOTTOM) {
+                        return Ok(Ty::BOTTOM);
+                    }
+                    if let TyKind::ClassConstructor(class) = self.types.kind(ty) {
+                        let id = self.construct_class(
+                            class,
+                            &inputs,
+                            Vec::new(),
+                            byte_offset,
+                            Some(s.inst),
+                        )?;
+                        self.bind_constructor(
+                            id,
+                            &inputs,
+                            classes::Construction::Direct(s.inst, args),
+                        );
+                        self.record_site(s.inst, expr, SiteResolution::ClassNew(id));
+                        return Ok(self.instance_type(s.inst, id));
+                    }
+                    self.coerce_arguments(s.inst, args, &inputs, Ty::DYNAMIC);
+                } else {
+                    for (arg, _) in call.args {
+                        self.eval_expr(s, arg)?;
+                    }
+                }
+                self.record_coercion(s.inst, constructor, ty, Ty::DYNAMIC);
+                if let Some(target) = new_target {
+                    self.eval_coerced(s, target, Ty::DYNAMIC)?;
+                }
+                self.boxed_dispatcher();
+                self.record_site(s.inst, expr, SiteResolution::Call(CallTarget::Construct));
+                return Ok(Ty::DYNAMIC);
+            }
             crate::source::Callee::Builtin(function)
             | crate::source::Callee::Constructor(function) => {
                 let Some((arg_tys, _)) = self.reachable_call_inputs(s, call, None)? else {
@@ -583,7 +678,26 @@ impl<'h, 'a> Solver<'h, 'a> {
                         return Ok(Ty::VOID);
                     }
                     ThisBeforeSuper | Uninitialized(_) => return Ok(Ty::NEVER),
-                    Unresolved(_) | CollectionEpoch | CollectionCursor { .. } | ExitCode(_) => {}
+                    Unresolved(_, function)
+                        if self.hir.locations.javascript_binding(
+                            byte_offset,
+                            s.current_span,
+                            &self.index.view(self.instances[s.inst].template).name,
+                        ) =>
+                    {
+                        self.facts.flags.uses_global_this = true;
+                        let target = self.runtime_instance(function, Some(s.inst), [], None)?;
+                        if function == Runtime::AssignGlobal {
+                            self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
+                        }
+                        self.record_site(
+                            s.inst,
+                            expr,
+                            SiteResolution::Call(FunctionTarget::Direct(target).call(false)),
+                        );
+                        return Ok(Ty::DYNAMIC);
+                    }
+                    Unresolved(..) | CollectionEpoch | CollectionCursor { .. } | ExitCode(_) => {}
                 }
             }
             match binding {
@@ -631,20 +745,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             Some((object, key @ hir_compat::MemberKey::Computed(index, offset))) => {
                 let receiver = self.eval_object(s, object, key)?;
                 let (stripped, _) = self.types.strip_nullish(receiver);
-                if let Some(args) = call.args.plain()
-                    && let Some(owner) = self.resource_owner(stripped)
-                    && let Some(member) = self
-                        .index
-                        .expressions
-                        .receiver(object)
-                        .and_then(|group| group.member(self.decls.world, owner))
-                {
-                    let inputs = self.eval_args(s, args)?;
-                    self.observe_promise_rejections(s.inst, &inputs);
-                    return Ok(self.import_method(s.inst, expr, member));
-                }
-                if self.resource_owner(stripped).is_some() {
-                    return Err(self.annotate_expr_error(s, Diagnostic::unsupported("computed method or element calls on WIT resources require a declared member"), offset));
+                if let Some(owner) = self.resource_owner(stripped) {
+                    return self.resource_call(s, call, owner, key);
                 }
                 if matches!(index, Expr::WellKnownSymbol("iterator"))
                     && let Some(template) =
@@ -682,50 +784,6 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// A literal argument list calls a known function with its receiver and argument types.
     /// A dynamic list uses CreateListFromArrayLike before dispatch.
-    pub(super) fn eval_reflect_apply(
-        &mut self,
-        s: &mut EvalState<'h>,
-        expr: &'h Expr,
-        [func, this, args]: [&'h Expr; 3],
-    ) -> Result<Ty> {
-        let callee = self.eval_expr(s, func)?;
-        if callee == Ty::BOTTOM {
-            return Ok(Ty::BOTTOM);
-        }
-        if let Expr::Array(items, _) = args
-            && self.types.is_function_set(callee)
-        {
-            let receiver = self.eval_expr(s, this)?;
-            let inputs = self.eval_args(s, items)?;
-            let call = SourceCall {
-                site: expr,
-                callee: crate::source::Callee::Value(func),
-                args: Arguments::Plain(items),
-                type_args: &[],
-                offset: expr.byte_offset().unwrap_or_default(),
-            };
-            return self.eval_callable(s, call, callee, Some(receiver), &inputs, None);
-        }
-        self.record_coercion(s.inst, func, callee, Ty::DYNAMIC);
-        if self.eval_coerced(s, this, Ty::DYNAMIC)? == Ty::BOTTOM {
-            return Ok(Ty::BOTTOM);
-        }
-        let operands = match args {
-            Expr::Array(items, _) => items.as_slice(),
-            list => {
-                self.require_shared(Runtime::ArgumentList)?;
-                std::slice::from_ref(list)
-            }
-        };
-        for operand in operands {
-            if self.eval_coerced(s, operand, Ty::DYNAMIC)? == Ty::BOTTOM {
-                return Ok(Ty::BOTTOM);
-            }
-        }
-        self.record_member(s.inst, expr, MemberPlan::Dispatch);
-        Ok(Ty::DYNAMIC)
-    }
-
     pub(super) fn boxed_dispatcher(&mut self) -> FunctionTarget {
         self.facts.observe_dynamic_source(DynamicSource::BoxedCall);
         FunctionTarget::Boxed
@@ -922,7 +980,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         args: Arguments<'h>,
     ) -> Result<(Vec<Ty>, Option<usize>)> {
         let mut inputs = (Vec::new(), None);
-        for (expr, spread) in args {
+        for (expr, spread) in Arguments::expand(args) {
             self.push_input(s, &mut inputs, expr, spread, None)?;
         }
         Ok(inputs)
@@ -935,7 +993,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         context: Option<(TemplateId, Ty)>,
     ) -> Result<Option<(Vec<Ty>, Option<usize>)>> {
         let mut inputs = (Vec::new(), None);
-        for (index, (expr, spread)) in call.args.enumerate() {
+        for (index, (expr, spread)) in Arguments::expand(call.args).enumerate() {
             if self.push_input(s, &mut inputs, expr, spread, context)? == Ty::NEVER {
                 self.record_site(s.inst, call.site, SiteResolution::DivergingArgument(index));
                 return Ok(None);
@@ -953,15 +1011,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         spread: bool,
         context: Option<(TemplateId, Ty)>,
     ) -> Result<Ty> {
-        if spread && let Expr::Array(items, _) = expr {
-            let start = inputs.0.len();
-            for item in items {
-                if self.push_input(s, inputs, item, false, context)? == Ty::NEVER {
-                    return Ok(Ty::NEVER);
-                }
-            }
-            return Ok(self.types.tuple(&inputs.0[start..]));
-        }
         let target = context.and_then(|(template, receiver)| {
             let bound = self.index.view(template).argument_bound(inputs.0.len())?;
             let item = self.types.listed(receiver)?;

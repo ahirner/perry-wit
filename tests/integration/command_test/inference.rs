@@ -895,7 +895,7 @@ console.log(Reflect.apply(Number, null, { 0: "7", length: 1 }), fn.apply(null, a
             "7 7 TypeError\n",
         ),
         (
-            "apply_rejects_a_target_before_reading_the_list",
+            "reflective_calls_validate_targets_before_reading_the_list",
             r#"
 const target: any = JSON.parse("42");
 let reads = 0;
@@ -906,9 +906,22 @@ console.log(name, reads);
 const visit = function(this: { offset: number }, value: number) { return this.offset + value; };
 Object.defineProperty(visit, "call", { value() { throw new Error("own call"); } });
 const holder = { get visit() { reads++; return visit; } };
-console.log(Reflect.apply(holder.visit, { offset: 10 }, [4]), reads);
+const apply = Reflect.apply, construct = Reflect.construct;
+console.log(apply(holder.visit, { offset: 10 }, [4]), reads);
+function write(row) { row[0] = this.value; }
+const row = [1];
+write.call(...[{value:undefined}, row]);
+console.log(row[0], write.apply({value:2}, [row], console.log("extra")), row[0]);
+function Pair(x, y) { this.x = x; this.y = y; }
+function Other() {}
+for (const invalid of [null, undefined, apply, construct]) {
+  try { construct(Pair, list, invalid); } catch (e) { console.log(e.name, reads); }
+}
+const Bound = Pair.bind({}, 1);
+const result = construct(Bound, {length: 1, 0: 2}, Other);
+console.log(result.x, result.y, result instanceof Other, result instanceof Pair);
 "#,
-            "TypeError 0\n14 1\n",
+            "TypeError 0\n14 1\nextra\nundefined undefined 2\nTypeError 1\nTypeError 1\nTypeError 1\nTypeError 1\n1 2 true false\n",
         ),
         ("deep_call_chain_300", chain.as_str(), "301\n"),
         ("async_dispatch", &dispatch, "600\n"),

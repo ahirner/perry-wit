@@ -193,6 +193,10 @@ pub(crate) fn candidates(parent: &Path, name: &str) -> Result<Vec<PathBuf>> {
     Ok(candidates)
 }
 
+pub(crate) fn intrinsic_namespace(path: &Path) -> bool {
+    [REFLECT.0, MATH.0].map(Path::new).contains(&path)
+}
+
 fn resolve(parent: &Path, name: &str, sources: &BTreeMap<String, String>) -> Result<PathBuf> {
     if let Some(specifier) = builtin(name) {
         return Ok(PathBuf::from(specifier));
@@ -201,7 +205,7 @@ fn resolve(parent: &Path, name: &str, sources: &BTreeMap<String, String>) -> Res
     // of the runtime module; source modules cannot.
     if name == WEB_GLOBALS.0 || name == RUNTIME.0 {
         let internal = if name == RUNTIME.0 {
-            [REFLECT.0, MATH.0].map(Path::new).contains(&parent)
+            intrinsic_namespace(parent)
         } else {
             BUILTINS
                 .iter()
@@ -1078,7 +1082,7 @@ impl VisitMut for Rename {
         expression.visit_mut_children_with(self);
     }
     fn visit_mut_call_expr(&mut self, call: &mut ast::CallExpr) {
-        if globals::native_math_call(call, |id| self.embedded.contains_key(&id.to_id())) {
+        if globals::native_call(call, |id| self.embedded.contains_key(&id.to_id())) {
             call.args.visit_mut_with(self);
             call.type_args.visit_mut_with(self);
         } else {

@@ -8,9 +8,24 @@ import { isUint8Array } from "node:util/types";
 
 declare function json_assign(target: unknown, source: unknown): void;
 
-export function globalBinding(name: string, required: boolean): any {
-  if (required && !(name in globalThis)) throw new ReferenceError(name + " is not defined");
+function requireGlobal(name: string): void {
+  if (!(name in globalThis)) throw new ReferenceError(name + " is not defined");
+}
+
+export function globalBinding(name: string, required: unknown = true): any {
+  if (required) requireGlobal(name);
   return globalThis[name];
+}
+
+export function assignGlobal(name: string, value: unknown): any {
+  requireGlobal(name);
+  return globalThis[name] = value;
+}
+
+export function updateGlobal(name: string, increment: boolean, prefix: boolean): any {
+  requireGlobal(name);
+  if (increment) return prefix ? ++globalThis[name] : globalThis[name]++;
+  return prefix ? --globalThis[name] : globalThis[name]--;
 }
 
 /** Whether `value` is an object, as ECMAScript's Type(value) is Object. */
@@ -440,15 +455,21 @@ export function argumentObject(items: unknown[]): unknown {
   return result;
 }
 
-/**
- * The arguments that `Reflect.apply` and `Function.prototype.apply` pass to `target`: a
- * `target` that is not callable throws before `list` is read, as the dispatcher would throw;
- * then CreateListFromArrayLike of `list`, read through the length and element getters.
- */
 export function argumentList(target: unknown, list: unknown): unknown[] {
   if (typeof target !== "function") {
     throw new TypeError("callee is not a function");
   }
+  return createListFromArrayLike(list);
+}
+
+export function constructArguments(target: unknown, list: unknown, newTarget: unknown): unknown[] {
+  if (!json_is_constructor(target) || !json_is_constructor(newTarget)) {
+    throw new TypeError("value is not a constructor");
+  }
+  return createListFromArrayLike(list);
+}
+
+function createListFromArrayLike(list: unknown): unknown[] {
   if (!isObject(list)) {
     throw new TypeError("CreateListFromArrayLike called on non-object");
   }

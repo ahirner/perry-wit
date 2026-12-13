@@ -266,11 +266,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.intern_symbol(ctx, name, true)?
             }
             Expr::WellKnownSymbol(name) => self.well_known_symbol(ctx, name)?,
-            Expr::ReflectApply {
-                func,
-                this_arg,
-                args,
-            } => self.reflect_apply(ctx, func, this_arg, args)?,
             Expr::GetIterator(input) => {
                 let object = self.dynamic_operand(ctx, input)?;
                 let key = self.well_known_symbol(ctx, "iterator")?;
@@ -627,7 +622,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .ok_or_else(|| internal!("missing super member operation"))?;
                 if let SuperAccess::Call(args) = member.access {
                     let packed = self.pack_arguments(ctx, Arguments::Plain(args))?;
-                    self.dispatch_packed(ctx, value, Some(receiver), packed, false)?
+                    self.dispatch_packed(ctx, value, packed, Invocation::Call(Some(receiver)))?
                 } else {
                     value
                 }

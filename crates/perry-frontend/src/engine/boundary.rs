@@ -572,7 +572,8 @@ impl<'h> ModuleIndex<'h> {
         self.max_func_id = self.max_func_id.max(func.id);
         let mut view = TemplateView::from_function(kind, func, explicit_return, scan);
         // Perry makes a method of an object literal that captures nothing a module function.
-        view.constructible &= !scan.declarations.is_method_at(func.byte_offset);
+        view.constructible &= !scan.declarations.is_method_at(func.byte_offset)
+            && !scan.locations.is_namespace_method(func.byte_offset);
         let tid = self.add_template(view);
         self.set_func_template(func.id, tid);
         self.scan_params(scan, &func.params, tid);

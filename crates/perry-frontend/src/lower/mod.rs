@@ -7,6 +7,7 @@ mod builder;
 mod builtins;
 mod callable;
 mod calls;
+use calls::Invocation;
 mod classes;
 mod coerce;
 mod collections;

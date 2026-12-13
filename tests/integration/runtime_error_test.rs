@@ -204,6 +204,31 @@ export async function run() {
 }
 
 #[test]
+fn javascript_names_observe_the_global_object_when_evaluated() {
+    let source = r#"
+export function run() {
+  if (typeof missing !== "undefined") return 1;
+  let effects = 0;
+  try { missing = ++effects; return 2; }
+  catch (e) { if (!(e instanceof ReferenceError) || effects !== 1) return 3; }
+  globalThis.rows = [1];
+  const saved = rows;
+  rows = [2];
+  saved[0] = undefined;
+  if (rows[0] !== 2 || saved[0] !== undefined) return 4;
+  globalThis.n = 4;
+  if (n++ !== 4 || ++n !== 6 || globalThis.n !== 6) return 5;
+  delete globalThis.n;
+  try { n; return 6; } catch (e) { return e instanceof ReferenceError ? 0 : 7; }
+}
+"#;
+    assert_eq!(
+        Program::checked(source, "names.js").outcome("run", &[]),
+        (0.0, 0)
+    );
+}
+
+#[test]
 fn caught_record_preserves_its_method_property_read_failure() {
     let source = r#"
 export function run() {

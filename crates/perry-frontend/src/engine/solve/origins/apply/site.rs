@@ -5,12 +5,10 @@ impl<'h> Solver<'h, '_> {
     fn operands_for(&mut self, site: Site, args: Arguments<'h>) -> (Vec<Value>, Option<usize>) {
         let mut values = Vec::new();
         let mut spread = None;
-        for (expr, expand) in args {
+        for (expr, expand) in Arguments::expand(args) {
             let value = self.operand(expr);
             if !expand {
                 values.push(value);
-            } else if let Expr::Array(items, _) = expr {
-                values.extend(items.iter().map(|item| self.operand(item)));
             } else if let TyKind::Tuple(items) = self.types.kind(value.ty) {
                 for (i, &ty) in self.types.ty_slice(items).iter().enumerate() {
                     let origin = self.facts.load(
@@ -391,7 +389,7 @@ impl<'h> Solver<'h, '_> {
             }
             Call(_) | Forward { .. } | RuntimeCall { .. } | DynamicMember(MemberPlan::Dispatch) => {
                 let target = resolution.immediate_calls().next()?;
-                let args = if let Some(call) = SourceCall::of(expr) {
+                let args = if let Some(call) = resolution.source_call(expr) {
                     if let Callee::Value(callee) = call.callee {
                         actuals.function = self.operand(callee).origin;
                         if let Some((base, key)) = hir_compat::member(callee) {
@@ -414,34 +412,21 @@ impl<'h> Solver<'h, '_> {
                             }
                         }
                     }
-                    if let Forward { apply, .. } = resolution {
-                        let (receiver, args) = call.args.forwarded(apply)?;
-                        actuals.function = actuals.receiver;
+                    if let Callee::Apply { function, receiver } = call.callee {
+                        actuals.function = self.operand(function).origin;
                         actuals.receiver =
                             receiver.map_or(Provenance::EMPTY, |e| self.operand(e).origin);
-                        args
-                    } else {
-                        call.args
+                    } else if let Callee::New { constructor, .. } = call.callee {
+                        actuals.function = self.operand(constructor).origin;
+                        actuals.receiver = self.facts.allocation(site);
                     }
+                    call.args
                 } else if let Some(member) = hir_compat::super_member(expr) {
                     actuals.receiver = match member.home {
                         Some((_, receiver)) => self.operand(receiver).origin,
                         None => self.receiver_origin(owner),
                     };
                     Arguments::Plain(member.access.arguments())
-                } else if let Expr::NewDynamic { callee, args, .. } = expr {
-                    actuals.function = self.operand(callee).origin;
-                    actuals.receiver = self.facts.allocation(site);
-                    Arguments::Plain(args)
-                } else if let Expr::ReflectApply {
-                    func,
-                    this_arg,
-                    args,
-                } = expr
-                {
-                    actuals.function = self.operand(func).origin;
-                    actuals.receiver = self.operand(this_arg).origin;
-                    Arguments::OneSpread(args)
                 } else {
                     if let Some((base, _)) = hir_compat::member(expr) {
                         actuals.receiver = self.operand(base).origin;

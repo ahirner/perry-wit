@@ -376,7 +376,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => self.facts.flags.homes.insert(Homes::GLOBAL),
             }
         }
-        Ok(Ty::DYNAMIC)
+        Ok(self.complete_value(s.inst, object, Ty::DYNAMIC).ty)
     }
 
     pub(super) fn record_conversion(

@@ -3,6 +3,12 @@ use super::*;
 use crate::engine::solve::{CallTarget, FunctionTarget};
 use crate::lower::{builder::LocalBinding, hir_compat::RuntimeCall, inline::InlineResult};
 
+pub(super) enum Invocation {
+    Call(Option<Value>),
+    Construct(Value),
+    Super(Value),
+}
+
 pub(super) enum CallArguments<'s, 'v> {
     Expressions(Arguments<'s>),
     Values(&'v [Value]),
@@ -19,7 +25,7 @@ impl CallTarget {
     ) -> Result<Option<Value>> {
         let Some(function) = self.callee() else {
             if let CallArguments::Expressions(args) = args {
-                for (arg, spread) in args {
+                for (arg, spread) in Arguments::expand(args) {
                     if spread {
                         b.call_spread_input(ctx, arg, None)?;
                     } else {
@@ -40,7 +46,7 @@ impl CallTarget {
                 CallArguments::Values(values) => b.packed_values(ctx, values)?,
             };
             return b
-                .dispatch_packed(ctx, callee, receiver, packed, false)
+                .dispatch_packed(ctx, callee, packed, Invocation::Call(receiver))
                 .map(Some);
         }
         let receiver = if self.needs_receiver() {
@@ -108,25 +114,27 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         callee: Value,
-        receiver: Option<Value>,
         packed: Value,
-        construct: bool,
+        invocation: Invocation,
     ) -> Result<Value> {
         let signature = self.signatures.solved.callee(FunctionTarget::Boxed)?;
+        let construct = !matches!(invocation, Invocation::Call(_));
         let mode = self.boolean(ctx, construct);
-        // `new` creates the receiver; a super call constructs one already begun.
-        let creates = construct && receiver.is_none();
-        let receiver = match receiver {
-            Some(value) => self.box_json(ctx, value)?,
-            None if construct => {
-                self.intrinsic(ctx, Intrinsic::JsonConstructReceiver, vec![callee])
+        let receiver = match invocation {
+            Invocation::Call(Some(value)) | Invocation::Super(value) => {
+                self.box_json(ctx, value)?
             }
-            None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
+            Invocation::Call(None) => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
+            Invocation::Construct(requested) => self.intrinsic(
+                ctx,
+                Intrinsic::JsonConstructReceiver,
+                vec![callee, requested],
+            ),
         };
         let value = self
             .emit_signature_call(ctx, signature, vec![callee, receiver, packed, mode], None)?
             .ok_or_else(|| internal!("missing dynamic result"))?;
-        if creates {
+        if matches!(invocation, Invocation::Construct(_)) {
             self.intrinsic_void(ctx, Intrinsic::JsonConstructFinish, vec![callee, receiver]);
         }
         Ok(if construct {
@@ -144,7 +152,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         packed: Value,
     ) -> Result<Value> {
         let proto = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![this]);
-        let instance = self.dispatch_packed(ctx, parent, Some(this), packed, true)?;
+        let instance = self.dispatch_packed(ctx, parent, packed, Invocation::Super(this))?;
         Ok(self.intrinsic(
             ctx,
             Intrinsic::JsonSuperResult,
@@ -156,11 +164,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         constructor: Value,
-        receiver: Option<Value>,
         args: Arguments<'s>,
+        new_target: Option<&'s Expr>,
     ) -> Result<Value> {
         let packed = self.pack_arguments(ctx, args)?;
-        self.dispatch_packed(ctx, constructor, receiver, packed, true)
+        let target = match new_target {
+            Some(expr) => self.dynamic_operand(ctx, expr)?,
+            None => constructor,
+        };
+        self.dispatch_packed(ctx, constructor, packed, Invocation::Construct(target))
     }
 
     pub(super) fn pack_arguments(
@@ -168,6 +180,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         args: Arguments<'s>,
     ) -> Result<Value> {
+        if let Arguments::Packed(list) = args {
+            return self.expression(ctx, list);
+        }
         let element = JsonType::get(ctx).into();
         if let Some(args) = args.plain() {
             let values = self.dynamic_arguments(ctx, args)?;
@@ -227,9 +242,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         let slot = self.entry_slot(ctx, binding.carrier);
         let mut join = None;
         let value = if let Some(default) = default
-            && admits_undefined(ctx, value.get_type(ctx))
+            && (admits_undefined(ctx, value.get_type(ctx))
+                || value.get_type(ctx).deref(ctx).is::<JsonType>())
         {
-            let absent = self.emit_value(IsUndefinedOp::new(ctx, value), ctx);
+            let absent = self.is_undefined(ctx, value)?;
             let use_default = self.new_block(ctx, "default_then");
             let use_argument = self.new_block(ctx, "default_else");
             let done = self.new_block(ctx, "default_join");
@@ -341,9 +357,23 @@ impl<'s> FunctionBuilder<'s, '_> {
         target: CallTarget,
         call: crate::source::SourceCall<'s>,
     ) -> Result<Option<Value>> {
+        use crate::source::Callee;
         let args = CallArguments::Expressions(call.args);
-        let crate::source::Callee::Value(callee) = call.callee else {
-            return self.invoke_static_callee(ctx, target, call, args);
+        let callee = match call.callee {
+            Callee::Value(callee) => callee,
+            Callee::Apply { function, receiver } => {
+                return self.invoke_forwarded(ctx, target, function, receiver, call.args);
+            }
+            Callee::New {
+                constructor,
+                new_target,
+            } => {
+                let callee = self.dynamic_operand(ctx, constructor)?;
+                return self
+                    .invoke_constructor(ctx, callee, call.args, new_target)
+                    .map(Some);
+            }
+            _ => return self.invoke_static_callee(ctx, target, call, args),
         };
         let throwing = target == CallTarget::ThrowTypeError;
         let mut receiver = None;
@@ -384,7 +414,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     /// `f.call(receiver, ...)` or `f.apply(receiver, list)` calling the known functions `f`.
-    pub(super) fn invoke_forwarded(
+    fn invoke_forwarded(
         &mut self,
         ctx: &mut Context,
         target: CallTarget,
@@ -456,7 +486,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         args: &[Value],
     ) -> Result<Value> {
         let packed = self.packed_values(ctx, args)?;
-        let result = self.dispatch_packed(ctx, method, Some(object), packed, false)?;
+        let result = self.dispatch_packed(ctx, method, packed, Invocation::Call(Some(object)))?;
         self.intrinsic_void(ctx, Intrinsic::JsonCheckObject, vec![result]);
         Ok(result)
     }
@@ -541,7 +571,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 RuntimeCall::Delegate(iter, op) => self.delegate(ctx, iter, op).map(Some),
                 RuntimeCall::Literal(op, args) => self.literal_operation(ctx, op, args),
-                RuntimeCall::Unresolved(ident) => Err(self.shapes.annotate_byte_offset(
+                RuntimeCall::Unresolved(ident, _) => Err(self.shapes.annotate_byte_offset(
                     diag!(codes::TYPE_MISMATCH, "cannot find name '{ident}'"),
                     byte_offset,
                     ident.len() as u32,

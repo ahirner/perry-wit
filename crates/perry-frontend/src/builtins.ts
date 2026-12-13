@@ -209,7 +209,7 @@ export function functionCall(this: unknown, receiver: unknown, ...args: unknown[
   return Reflect.apply(this, receiver, args);
 }
 export function functionApply(this: unknown, receiver: unknown, list: unknown) {
-  return Reflect.apply(this, receiver, list == null ? [] : list);
+  return Reflect.apply(this, receiver, argumentList(this, list == null ? [] : list));
 }
 export function functionBind(this: unknown, ...args: unknown[]) {
   if (typeof this !== "function") throw new TypeError("Bind must be called on a function");

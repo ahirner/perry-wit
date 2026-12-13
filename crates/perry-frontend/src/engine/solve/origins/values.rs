@@ -728,6 +728,9 @@ impl<'h> Solver<'h, '_> {
 
     fn expression_origin(&mut self, site: Site, expr: &'h Expr, ty: Ty) -> Provenance {
         let reader = site.owner;
+        if hir_compat::global_receiver(expr) {
+            return self.facts.input(reader, Port::Global);
+        }
         if let Expr::StaticFieldSet { value, .. } = expr {
             return self.operand(value).origin;
         }

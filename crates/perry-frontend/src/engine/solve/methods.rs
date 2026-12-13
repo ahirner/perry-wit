@@ -80,14 +80,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         apply: bool,
     ) -> Result<Ty> {
         let method = if apply { "apply" } else { "call" };
-        let Some((receiver, args)) = call.args.forwarded(apply) else {
-            return Err(self.annotate_expr_error(
-                s,
-                Diagnostic::unsupported(format!(
-                    "Function.prototype.{method} on a known function takes a receiver that is not spread, and for apply one argument list"
-                )),
-                call.offset,
-            ));
+        let Some(
+            forwarded @ SourceCall {
+                callee: crate::source::Callee::Apply { receiver, .. },
+                args,
+                ..
+            },
+        ) = call.forwarded(apply)
+        else {
+            return self.eval_dynamic_method(s, call, function, callee, method);
         };
         let receiver = match receiver {
             Some(expr) => self.eval_expr(s, expr)?,
@@ -95,7 +96,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let mut non_sequence_apply = false;
         let mut inputs = (Vec::new(), None);
-        for (expr, spread) in args {
+        for (expr, spread) in Arguments::expand(args) {
             let ty = self.push_input(s, &mut inputs, expr, spread, None)?;
             if spread
                 && (matches!(expr, Expr::IndexGet { .. })
@@ -110,11 +111,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.eval_dynamic_method(s, call, function, callee, method);
         }
         let (inputs, spread) = inputs;
-        let forwarded = SourceCall {
-            callee: crate::source::Callee::Value(function),
-            args,
-            ..call
-        };
         let origin = calls::CallOrigin::Source(forwarded, spread);
         let (result, target) =
             self.resolve_invocation(s, callee, Some(receiver), &inputs, origin)?;
@@ -188,7 +184,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(self.types.named(self.ctx, "WritableStream"));
             }
         }
-        let key = hir_compat::MemberKey::Named(name, 0);
+        let key = hir_compat::MemberKey::Named(name, byte_offset);
         let obj_ty = if matches!(name, "call" | "apply") {
             let receiver = self.eval_receiver(s, object, key)?;
             if self.types.is_function_set(receiver) {
@@ -267,9 +263,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(template) = disposer {
                 return self.class_call(s.inst, call, template, class, &[]);
             }
-            if let Some(member) = resource
-                .and_then(|owner| crate::wit::MemberGroupId::Drop.member(self.decls.world, owner))
-            {
+            if let Some(member) = resource.and_then(|owner| self.decls.world.destructor(owner)) {
                 return Ok(self.import_method(s.inst, expr, member));
             }
             if matches!(stripped, Ty::VOID | Ty::NEVER) {
@@ -283,26 +277,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.eval_callable(s, call, Ty::NEVER, Some(obj_ty), &[], None);
         }
 
-        if let Some(args) = call.args.plain()
-            && let Some(owner) = self.resource_owner(stripped)
-        {
-            let inputs = self.eval_args(s, args)?;
-            self.observe_promise_rejections(s.inst, &inputs);
-            if let Some(member) = self
-                .index
-                .expressions
-                .receiver(object)
-                .and_then(|group| group.member(self.decls.world, owner))
-            {
-                return Ok(self.import_method(s.inst, expr, member));
-            }
-            return Err(self.annotate_expr_error(
-                s,
-                Diagnostic::unsupported(format!(
-                    "method {name} is not supported on WIT resource yet"
-                )),
-                byte_offset,
-            ));
+        if let Some(owner) = self.resource_owner(stripped) {
+            return self.resource_call(s, call, owner, key);
         }
         self.check_timer_member(stripped, byte_offset)?;
 

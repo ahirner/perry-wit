@@ -214,10 +214,10 @@ macro_rules! intrinsic_catalog {
                 JsonFunctionArguments = "std_json_function_arguments" [JsonFunctionArguments = "json_function_arguments" (Json, JsonArray) -> (JsonArray), Effectful, Conservative;];
                 JsonFunctionIndex = "std_json_function_index" [JsonFunctionIndex = "json_function_index" (Json, Bool) -> (Number), Throws, None;];
                 JsonClosure = "std_json_closure" [JsonClosure = "json_closure" (Index, Reference, Index, Json) -> (Json), Effectful, Atomic;];
-                JsonInstallFunctionMeta = "std_json_install_function_meta" (I32, I32);
+                JsonInstallFunctionMeta = "std_json_install_function_meta" (I32);
                 JsonSetFunctionName = "std_json_set_function_name" [JsonSetFunctionName = "json_set_function_name" (Json, Json, Index) -> (), Effectful, Conservative;];
                 JsonIsConstructor = "std_json_is_constructor" [JsonIsConstructor = "json_is_constructor" (Json) -> (Bool), Pure, None;];
-                JsonConstructReceiver = "std_json_construct_receiver" [JsonConstructReceiver = "json_construct_receiver" (Json) -> (Json), Throws, Conservative;];
+                JsonConstructReceiver = "std_json_construct_receiver" [JsonConstructReceiver = "json_construct_receiver" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonConstructResult = "std_json_construct_result" [JsonConstructResult = "json_construct_result" (Json, Json) -> (Json), Pure, None;];
                 JsonConstructFinish = "std_json_construct_finish" [JsonConstructFinish = "json_construct_finish" (Json, Json) -> (), Effectful, Conservative;];
                 JsonHasPrivate = "std_json_has_private" [JsonHasPrivate = "json_has_private" (Json, Json, String, Index) -> (Bool), Throws, Conservative;];

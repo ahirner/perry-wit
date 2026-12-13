@@ -460,6 +460,26 @@ impl<'s> Locations<'s> {
         (end <= file.source.len()).then(|| file.lines.span(&file.path, file.source, start, end))
     }
 
+    pub(crate) fn is_namespace_method(&self, position: u32) -> bool {
+        self.file_at(position)
+            .is_some_and(|file| crate::modules::intrinsic_namespace(&file.path))
+    }
+
+    // The HIR omits the position on strict assignments to a global name.
+    pub(crate) fn javascript_binding(&self, offset: u32, span: Option<Span>, owner: &str) -> bool {
+        let position = if has_source_offset(offset) {
+            offset
+        } else {
+            span.or_else(|| {
+                self.functions
+                    .get(self.template_name(owner))
+                    .map(|info| info.span)
+            })
+            .map_or(1, |span| span.lo.0)
+        };
+        self.is_javascript(position)
+    }
+
     pub(crate) fn is_javascript(&self, position: u32) -> bool {
         matches!(
             self.file_at(position)

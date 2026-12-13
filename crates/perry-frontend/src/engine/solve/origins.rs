@@ -156,6 +156,7 @@ enum Port {
     Pack(ArgumentPack),
     Receiver,
     Environment(TemplateId),
+    Global,
     Function(Code),
 }
 

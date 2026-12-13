@@ -1,5 +1,6 @@
 //! Compiler-generated synthetic calls recognized during HIR lowering.
 use super::*;
+use crate::engine::solve::Runtime;
 
 /// The operand of `util.types.isUint8Array(value)`.
 pub(crate) fn is_uint8_array(expr: &Expr) -> Option<&Expr> {
@@ -316,7 +317,7 @@ pub(crate) enum RuntimeCall<'a> {
     Delegate(&'a Expr, Delegate<'a>),
     MapStorage(&'a Expr),
     Literal(LiteralOp, &'a [Expr]),
-    Unresolved(&'a str),
+    Unresolved(&'a str, Runtime),
     Uninitialized(&'a str),
     ThisBeforeSuper,
     Iterator(&'a Expr, perry_mir::iteration::IteratorView),
@@ -410,12 +411,15 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
         ("js_iterator_delegate_throw", [iter, value]) => {
             RuntimeCall::Delegate(iter, Delegate::Throw(value))
         }
-        (
-            "js_global_get_or_throw_unresolved"
-            | "js_global_assign_existing_or_throw"
-            | "js_global_update",
-            [Expr::String(name), ..],
-        ) => RuntimeCall::Unresolved(name),
+        ("js_global_get_or_throw_unresolved", [Expr::String(name)]) => {
+            RuntimeCall::Unresolved(name, Runtime::GlobalBinding)
+        }
+        ("js_global_assign_existing_or_throw", [Expr::String(name), _]) => {
+            RuntimeCall::Unresolved(name, Runtime::AssignGlobal)
+        }
+        ("js_global_update", [Expr::String(name), _, _]) => {
+            RuntimeCall::Unresolved(name, Runtime::UpdateGlobal)
+        }
         ("js_throw_reference_error_this_before_super", []) => RuntimeCall::ThisBeforeSuper,
         (TDZ_THROW, [Expr::String(name)]) => RuntimeCall::Uninitialized(name),
         ("js_map_compaction_epoch" | "js_set_compaction_epoch", _) => RuntimeCall::CollectionEpoch,

@@ -333,7 +333,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 let mode = self.number(ctx, f64::from(mode));
                 let args = self.packed_values(ctx, &[mode, first])?;
-                self.dispatch_packed(ctx, frame, None, args, false)?
+                self.dispatch_packed(ctx, frame, args, Invocation::Call(None))?
             }
             BoxedBuiltin::SetIntegrity(level) => {
                 self.set_integrity(ctx, first, level);

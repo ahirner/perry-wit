@@ -318,6 +318,7 @@ pub(crate) fn build_module<'r>(
                 .get(idx)
                 .copied();
             let carrier = if param.default.is_some()
+                && !base.carrier.deref(ctx).is::<JsonType>()
                 && !function.is_exported
                 && incoming.is_none_or(|ty| shapes.types.source.may_be_undefined(ty))
             {
@@ -427,8 +428,7 @@ pub(crate) fn build_module<'r>(
     let exported = exports
         .iter()
         .any(|witness| matches!(witness, hir_compat::Witness::Export(..)));
-    let installs = specialization.initializes_builtins() || specialization.installs_function_meta();
-    let has_init = (exported && installs)
+    let has_init = (exported && specialization.initializes_builtins())
         || specialization.instances.static_fields().next().is_some()
         || statements;
     if has_init {

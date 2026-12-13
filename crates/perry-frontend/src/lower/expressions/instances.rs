@@ -412,17 +412,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                     other => Ok(other),
                 };
             }
-            (Call(CallTarget::Construct), Expr::NewDynamic { callee, args, .. }) => {
-                let callee = self.dynamic_operand(ctx, callee)?;
-                self.invoke_constructor(ctx, callee, None, Arguments::Plain(args))?
-            }
             (DivergingArgument(index), expr) => {
                 let call = crate::source::SourceCall::of(expr)
                     .ok_or_else(|| internal!("missing source call for diverging argument"))?;
                 if let crate::source::Callee::Value(callee) = call.callee {
                     self.discard_function_operand(ctx, callee)?;
                 }
-                for (i, (arg, spread)) in call.args.enumerate() {
+                for (i, (arg, spread)) in Arguments::expand(call.args).enumerate() {
                     if i == index {
                         return self.instance_operand(ctx, arg, expected, required);
                     }
@@ -433,22 +429,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     }
                 }
                 bail_internal!("missing diverging argument")
-            }
-            (
-                Call(target),
-                Expr::ReflectApply {
-                    func,
-                    this_arg,
-                    args,
-                },
-            ) if let Expr::Array(items, _) = args.as_ref() => {
-                return self.invoke_forwarded(
-                    ctx,
-                    target,
-                    func,
-                    Some(this_arg),
-                    Arguments::Plain(items),
-                );
             }
             (
                 Call(target),
@@ -467,21 +447,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                     crate::lower::calls::CallArguments::Expressions(Arguments::Plain(args)),
                 );
             }
-            (Call(target), call) => {
-                let call = crate::source::SourceCall::of(call)
+            (site @ (Call(target) | Forward { target, .. }), expr) => {
+                let call = site
+                    .source_call(expr)
                     .ok_or_else(|| internal!("solved call requires a call expression"))?;
                 return self.invoke_site(ctx, target, call);
-            }
-            (Forward { target, apply }, call) => {
-                let forwarded = crate::source::SourceCall::of(call).and_then(|call| {
-                    let crate::source::Callee::Value(callee) = call.callee else {
-                        return None;
-                    };
-                    Some((hir_compat::member(callee)?.0, call.args.forwarded(apply)?))
-                });
-                let (function, (receiver, args)) =
-                    forwarded.ok_or_else(|| internal!("a forwarded call reads call or apply"))?;
-                return self.invoke_forwarded(ctx, target, function, receiver, args);
             }
             (
                 Promise {

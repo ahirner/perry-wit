@@ -145,7 +145,7 @@ pub struct WorldTypes<'r> {
     imports: IndexMap<String, ImportSignature<'r>>,
     constructors: MemberGroup,
     statics: HashMap<String, MemberGroup>,
-    methods: IndexMap<String, MemberGroup>,
+    methods: HashMap<String, MemberGroup>,
     drops: HashMap<u32, MemberId>,
     pub resources: perry_contract::ResourceDefinitions,
 }
@@ -391,33 +391,22 @@ impl MemberId {
 /// A declared member can lack a callable import binding.
 type MemberGroup = HashMap<u32, Option<MemberId>>;
 
-#[derive(Clone, Copy)]
-pub(crate) enum MemberGroupId {
-    Method(usize),
-    Drop,
-}
+impl WorldTypes<'_> {
+    pub(crate) fn method(&self, owner: u32, name: &str) -> Option<MemberId> {
+        *self.methods.get(name)?.get(&owner)?
+    }
 
-impl MemberGroupId {
-    pub(crate) fn member(self, world: &WorldTypes, owner: u32) -> Option<MemberId> {
-        match self {
-            Self::Method(id) => *world.methods.get_index(id)?.1.get(&owner)?,
-            Self::Drop => world.drops.get(&owner).copied(),
-        }
+    pub(crate) fn destructor(&self, owner: u32) -> Option<MemberId> {
+        self.drops.get(&owner).copied()
     }
 }
 
-pub(crate) enum BoundMember<'h> {
-    Known(MemberId, ImportKind),
-    Receiver(&'h Expr, MemberGroupId),
-}
-
-impl<'h> BoundMember<'h> {
-    pub(crate) fn at(
+impl MemberId {
+    pub(crate) fn direct(
         ctx: &pliron::context::Context,
-        expr: &'h Expr,
+        expr: &Expr,
         decls: &crate::shapes::Declarations,
-        is_dispose_key: impl FnOnce(&Expr) -> bool,
-    ) -> Option<Self> {
+    ) -> Option<(Self, ImportKind)> {
         use crate::hir_compat::{MemberKey, class_receiver, member};
         let world = decls.world;
         if world.imports.is_empty() {
@@ -437,27 +426,12 @@ impl<'h> BoundMember<'h> {
                         Some(crate::shapes::Imported::Foreign(id)) => id,
                         _ => world.function(name)?,
                     };
-                    return Some(Self::Known(id, ImportKind::Function));
+                    return Some((id, ImportKind::Function));
                 }
-                let (object, property) = member(callee)?;
-                match property {
-                    MemberKey::Named(name, _) => {
-                        if let Some(class) = class_receiver(object) {
-                            (class, world.statics.get(name)?)
-                        } else {
-                            return Some(Self::Receiver(
-                                object,
-                                MemberGroupId::Method(world.methods.get_index_of(name)?),
-                            ));
-                        }
-                    }
-                    MemberKey::Computed(key, _)
-                        if !world.drops.is_empty() && is_dispose_key(key) =>
-                    {
-                        return Some(Self::Receiver(object, MemberGroupId::Drop));
-                    }
-                    MemberKey::Computed(..) => return None,
-                }
+                let (object, MemberKey::Named(name, _)) = member(callee)? else {
+                    return None;
+                };
+                (class_receiver(object)?, world.statics.get(name)?)
             }
             _ => return None,
         };
@@ -465,7 +439,7 @@ impl<'h> BoundMember<'h> {
             .get(&decls.resource(ctx, crate::shapes::TypeName::new(ctx, class.into()))?)
             .copied()
             .flatten()
-            .map(|id| Self::Known(id, ImportKind::Static))
+            .map(|id| (id, ImportKind::Static))
     }
 }
 
