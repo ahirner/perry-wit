@@ -166,19 +166,21 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             self.bind_constructor(instance, &[], Construction::Dynamic(reader));
         }
-        if self.class_insts[instance].prototype.is_none()
+        if !self.class_insts[instance].mode.reflective()
             && let Some(reader) = caller
             && let Some(tid) = self.index.class(cid).identity_template()
             && self.is_dynamic(tid, reader)
         {
-            self.class_insts[instance].prototype = Some(self.boxed_dispatcher());
-            self.class_arm(instance)?;
-            if let Some(arm) = self.class_insts[instance].boxed {
-                self.boxed[arm].receiver = true;
-            }
+            self.boxed_dispatcher();
+            let arm = self.class_arm(instance)?;
+            self.boxed[arm].receiver = true;
+            self.class_insts[instance].mode = ClassMode::Reflective(arm);
             let class = self.index.class(cid);
-            for &(name, kind, template) in &class.members {
-                if kind != MemberKind::Method || matches!(name, "toJSON" | "toString" | "valueOf") {
+            for &(member, template) in &class.members {
+                if member.kind != MemberKind::Method
+                    || member.home == ClassHome::Prototype
+                        && matches!(member.name, "toJSON" | "toString" | "valueOf")
+                {
                     self.boxed_arm(template.uncaptured(), reader)?;
                 }
             }
@@ -207,7 +209,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) {
         let direct = match call {
             Construction::Direct(reader, expressions)
-                if self.class_insts[class].prototype.is_some() =>
+                if self.class_insts[class].mode.reflective() =>
             {
                 self.coerce_arguments(reader, expressions, args, Ty::DYNAMIC);
                 None
@@ -275,26 +277,27 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    pub(super) fn class_arm(&mut self, class: ClassInstId) -> Result<()> {
+    pub(super) fn class_arm(&mut self, class: ClassInstId) -> Result<BoxedId> {
         let ci = &mut self.class_insts[class];
-        if ci.boxed.is_none() {
-            let target = ci
-                .ctor_inst
-                .or(ci.initializer)
-                .ok_or_else(|| perry_wit_diagnostics::internal!("missing class factory"))?;
-            let arm = self.boxed.push(DispatchArm {
-                next: None,
-                target,
-                identity: self.instances[target].identity(),
-                receiver: ci.prototype.is_some(),
-            });
-            ci.boxed = Some(arm);
+        if let Some(arm) = ci.mode.arm() {
+            return Ok(arm);
         }
-        Ok(())
+        let target = ci
+            .ctor_inst
+            .or(ci.initializer)
+            .ok_or_else(|| perry_wit_diagnostics::internal!("missing class factory"))?;
+        let arm = self.boxed.push(DispatchArm {
+            next: None,
+            target,
+            identity: self.instances[target].identity(),
+            receiver: false,
+        });
+        ci.mode = ClassMode::Constructor(arm);
+        Ok(arm)
     }
 
     pub(super) fn reflective_instance(&mut self, reader: InstanceId, id: ClassInstId) -> bool {
-        self.class_insts[id].prototype.is_some()
+        self.class_insts[id].mode.reflective()
             || self
                 .index
                 .class(self.class_insts[id].class)
@@ -376,8 +379,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             field_locs,
             initializer: None,
             parent: None,
-            boxed: None,
-            prototype: None,
+            mode: ClassMode::Native,
             ctor_inst: None,
             emitted_name,
         });
@@ -437,7 +439,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_children_boxing(s, expr, None, &values)?;
                 for init in statics.initializers() {
                     if let Some(hir_compat::StaticInit::Block(name)) = init
-                        && let Some(template) = self.index.static_method(id, &name)
+                        && let Some((_, template)) = self.index.static_member(id, &name)
                     {
                         self.boxed_arm(template.uncaptured(), s.inst)?;
                     }

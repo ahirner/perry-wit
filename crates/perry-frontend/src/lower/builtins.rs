@@ -120,41 +120,27 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     fn instance_of_class(&mut self, ctx: &mut Context, value: Value, ty: &str) -> Result<Value> {
-        let classes = &self.shapes.specialization.bodies.classes;
+        let symbol = self
+            .shapes
+            .decls
+            .symbol(crate::shapes::TypeName::new(ctx, ty.to_owned()));
         // A caught value holds what was thrown, such as an instance of a subclass of `Error`,
         // which its dynamic value shows.
         let dynamic = value.get_type(ctx).deref(ctx).is::<JsonType>()
             || Kind::of(ctx, value.get_type(ctx)) == Some(Kind::Exception);
-        if dynamic
-            && let Some(class) = classes
-                .iter()
-                .find(|c| c.reflective && c.declaration.name == ty)
-        {
+        if dynamic && let Some(class) = symbol.and_then(|s| s.reflective) {
             let value = self.box_json(ctx, value)?;
             let class = self.class_object(ctx, class)?;
             let prototype = self.json_get(ctx, class, "prototype");
             return Ok(self.intrinsic(ctx, Intrinsic::JsonHasPrototype, vec![value, prototype]));
         }
-        if classes
-            .iter()
-            .any(|c| c.name == ty || c.declaration.name == ty)
-        {
+        if let Some(id) = symbol.and_then(|s| s.class_id()) {
             let matches = self
                 .shapes
                 .class_of_type(ctx, value.get_type(ctx))
-                .is_some_and(|class| match class {
-                    crate::shapes::ClassShape::Instance(c) => c.declaration.name == ty,
-                    crate::shapes::ClassShape::Source(c) => c.name == ty,
-                });
+                .and_then(crate::shapes::ClassShape::class_id)
+                == Some(id);
             return Ok(self.boolean(ctx, matches));
-        }
-        // A declared class that the program never constructs has no instances.
-        if let Some(crate::shapes::generics::Declaration::Class(_)) = self
-            .shapes
-            .decls
-            .declaration(crate::shapes::TypeName::new(ctx, ty.to_owned()))
-        {
-            return Ok(self.boolean(ctx, false));
         }
         let Some(statuses) = perry_mir::ErrorStatuses::of(ty) else {
             if matches!(

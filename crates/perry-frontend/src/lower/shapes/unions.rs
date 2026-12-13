@@ -56,8 +56,8 @@ impl Shapes<'_, Preparing<'_>> {
     ) -> Result<TypeHandle> {
         let types = &self.types.source;
         if members.iter().any(|&ty| match types.kind(ty) {
-            TyKind::ClassInst(id) => self.specialization.bodies.classes[id].reflective,
-            TyKind::Named(id) => self.decls.symbol(id).is_some_and(|s| s.reflective),
+            TyKind::ClassInst(id) => self.specialization.bodies.classes[id].mode.reflective(),
+            TyKind::Named(id) => self.decls.symbol(id).and_then(|s| s.reflective).is_some(),
             _ => ty == Ty::SYMBOL,
         }) {
             return Ok(perry_mir::JsonType::get(ctx).into());

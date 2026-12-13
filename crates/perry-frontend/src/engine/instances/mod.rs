@@ -8,8 +8,8 @@ use super::boundary::{ModuleIndex, TemplateKind};
 use super::solve::Invocation;
 use super::solve::{ClassInst, Receiver, SiteEntry, Solved};
 use super::types::{
-    CaptureOwner, CellKind, ClassId, Idx, IdxVec, InstanceId, LocId, LocalFlags, LocalStorage, Ty,
-    TyKind, TypeTable,
+    CaptureOwner, CellKind, ClassId, Idx, IdxVec, InstanceId, LocId, LocalFlags, Ty, TyKind,
+    TypeTable,
 };
 use perry_hir::types::{FuncId, LocalId, Type as HirType};
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
@@ -116,7 +116,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 }
                 TemplateKind::Function
                 | TemplateKind::Closure(_)
-                | TemplateKind::ClassStaticMethod(_)
                 | TemplateKind::ClassMember(..) => {
                     let function = self.plan_function(inst_id, None)?;
                     new_functions.insert(function.id, function);
@@ -132,21 +131,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 &f.name,
             ));
         }
-        let static_fields = self
-            .index
-            .locals
-            .rows
-            .iter()
-            .filter(|local| local.flags.contains(LocalFlags::STATIC_FIELD))
-            .filter_map(|local| match local.storage {
-                LocalStorage::Module(loc) => {
-                    let ty = self.solved.locations[loc];
-                    let storage = self.value_storage(ty, None, local.flags);
-                    Some((local.id, storage))
-                }
-                LocalStorage::Activation(_) => None,
-            })
-            .collect();
         let mut new_classes = IdxVec::default();
         let mut emitted_classes = std::collections::HashSet::new();
         for cinst in self.solved.class_insts.iter() {
@@ -211,7 +195,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         }
         Ok((
             InstanceBodies {
-                static_fields,
                 native: std::mem::take(&mut self.native),
                 init: &self.bodies.init,
                 functions: new_functions,
@@ -234,13 +217,9 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             declaration: orig,
             name: instantiated.map_or(&orig.name, |i| &i.emitted_name).clone(),
             fields: Vec::new(),
-            reflective: instantiated.is_some_and(|i| i.prototype.is_some()),
+            mode: instantiated.map_or_else(Default::default, |i| i.mode),
             per_evaluation: class.per_evaluation,
-            boxed: instantiated.and_then(|i| i.boxed),
             members: Vec::new(),
-            statics: Vec::new(),
-            present_methods: Vec::new(),
-            present_statics: Vec::new(),
             initializer: own_init.map(|i| self.solved.instances[i].emitted_func_id),
             parent: instantiated.and_then(|i| i.parent),
             constructor: None,
@@ -251,35 +230,29 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 .extend(class.fields.iter().map(|(field, _)| (*field, None)));
             return Ok(cls);
         };
-        if cls.reflective {
-            let present = |template: super::types::TemplateId| {
-                self.solved.present_methods.contains(template.index())
-            };
-            cls.members
-                .extend(class.members.iter().filter_map(|&(name, kind, template)| {
-                    Some((name, kind, self.solved.boxed_templates[template]?))
-                }));
-            cls.statics
-                .extend(class.statics.iter().filter_map(|&(name, template)| {
-                    Some((name, self.solved.boxed_templates[template]?))
-                }));
-            (cls.present_methods).extend(
-                (class.members.iter())
-                    .filter_map(|&(name, _, template)| present(template).then_some(name)),
-            );
-            (cls.present_statics).extend(
-                (class.statics.iter())
-                    .filter_map(|&(name, template)| present(template).then_some(name)),
-            );
+        if cls.mode.reflective() {
+            for &(member, template) in &class.members {
+                let usage = self.solved.template_uses[template];
+                if usage.installed() {
+                    cls.members.push((member, usage.arm));
+                }
+            }
         }
         cls.constructor = cinst
             .ctor_inst
             .or(own_init)
             .map(|id| {
-                self.plan_function(id, Some(if cls.reflective { Ty::DYNAMIC } else { cls.ty }))
+                self.plan_function(
+                    id,
+                    Some(if cls.mode.reflective() {
+                        Ty::DYNAMIC
+                    } else {
+                        cls.ty
+                    }),
+                )
             })
             .transpose()?;
-        if cls.reflective {
+        if cls.mode.reflective() {
             return Ok(cls);
         }
         cls.direct_constructor = class.direct_constructor;
@@ -337,7 +310,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             self.environment(identity)?;
         }
         let receiver = match inst.receiver.filter(|_| !view.captures_this) {
-            Some(Receiver::Class(id)) if self.solved.class_insts[id].prototype.is_some() => {
+            Some(Receiver::Class(id)) if self.solved.class_insts[id].mode.reflective() => {
                 Some(Ty::DYNAMIC)
             }
             Some(Receiver::Class(id)) if constructed.is_none() => {

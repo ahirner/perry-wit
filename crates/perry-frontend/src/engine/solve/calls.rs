@@ -261,13 +261,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .symbol(self.decls, expr)
                     .and_then(|s| s.class_id())
                 {
-                    let tid = self.index.static_method(cid, method);
-                    // A static that no class of the heritage defines is the inherited member of
-                    // a built-in constructor, which the constructor's dynamic value calls.
-                    if self.is_constructor_escaped(cid, s.inst)
-                        || tid.is_some_and(|tid| self.index.view(tid).uses_this)
-                        || (tid.is_none() && self.extends_builtin(cid))
-                    {
+                    let member = self.index.static_member(cid, method);
+                    let dynamic = match member {
+                        Some((MemberKind::Method, tid)) => self.index.view(tid).uses_this,
+                        Some(_) => true,
+                        None => self.extends_builtin(cid),
+                    };
+                    if self.is_constructor_escaped(cid, s.inst) || dynamic {
                         self.facts.escape_constructor(self.index, cid);
                         self.construct_class(cid, &[], Vec::new(), byte_offset, Some(s.inst))?;
                         let homes = self.constructor_homes(cid);
@@ -283,7 +283,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.record_site(s.inst, expr, SiteResolution::Call(target));
                         return Ok(Ty::DYNAMIC);
                     }
-                    if let Some(tid) = tid {
+                    if let Some((_, tid)) = member {
                         return self.class_call(s.inst, call, tid, None, &arg_tys);
                     }
                 }
@@ -477,7 +477,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.read_home(s.inst, Home::MapIteratorPrototype);
                             self.read_home(s.inst, Home::SetIteratorPrototype);
                         }
-                        self.record_home_read(s.inst, BuiltinRead::Exact, Home::IteratorPrototype);
+                        self.record_home_read(s.inst, MemberRead::Exact, Home::IteratorPrototype);
                         self.record_coercion(s.inst, &args[0], source, Ty::DYNAMIC);
                         return Ok(Ty::DYNAMIC);
                     }
@@ -759,7 +759,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         identity: FuncIdentity,
         caller: InstanceId,
     ) -> Result<BoxedId> {
-        let mut link = self.boxed_templates[identity.template];
+        let mut link = self.template_uses[identity.template].arm;
         while let Some(index) = link {
             if self.boxed[index].identity == identity {
                 return Ok(index);
@@ -796,12 +796,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .receiver(receiver.then_some(Receiver::Object(Ty::DYNAMIC)))
         })?;
         let index = self.boxed.push(DispatchArm {
-            next: self.boxed_templates[identity.template],
+            next: self.template_uses[identity.template].arm,
             identity,
             target,
             receiver,
         });
-        self.boxed_templates[identity.template] = Some(index);
+        self.template_uses[identity.template].arm = Some(index);
         // A function object reaches `Function.prototype`.
         self.facts
             .flags

@@ -4,7 +4,7 @@ use super::{
     types::{DeclaredId, IdxVec, InstanceId, LocalIdx, LocalPlanSpan, PlanSpan, Pool},
 };
 use perry_hir::{
-    ir::{Expr, Stmt},
+    ir::{ClassField, Expr, Stmt},
     types::FuncId,
 };
 use std::collections::HashMap;
@@ -76,8 +76,8 @@ pub(crate) struct Expressions<'h> {
     declared: IdxVec<DeclaredId, SiteResolution>,
     source: IdxVec<ExprIdx, SourcePlan>,
     pub(super) symbols: SiteRows<crate::shapes::TypeName>,
-    pub(super) static_fields: SiteRows<LocalIdx>,
-    pub(super) literals: SiteRows<&'h [perry_hir::ir::ClassField]>,
+    pub(super) static_fields: SiteRows<(LocalIdx, &'h ClassField)>,
+    pub(super) literals: SiteRows<&'h [ClassField]>,
     pub(super) controls: SiteRows<ExprIdx>,
     pub(super) annotations: SiteRows<super::types::Ty>,
     pub(super) receivers: SiteRows<crate::wit::MemberGroupId>,
@@ -104,10 +104,13 @@ impl<'h> Expressions<'h> {
     ) -> Option<&'a crate::shapes::Symbol<'h>> {
         decls.symbol(*self.symbols.get(self.index(expr)?)?)
     }
-    pub(crate) fn static_field(&self, expr: &Expr) -> Option<LocalIdx> {
-        self.static_fields.get(self.index(expr)?).copied()
+    pub(crate) fn static_field(&self, expr: &Expr) -> Option<(LocalIdx, Option<&'h ClassField>)> {
+        let &(local, field) = self.static_fields.get(self.index(expr)?)?;
+        // A static definition and a later assignment have the same HIR opcode.
+        let definition = matches!(expr, Expr::StaticFieldSet { byte_offset, .. } if *byte_offset == field.byte_offset);
+        Some((local, definition.then_some(field)))
     }
-    pub(crate) fn literal(&self, expr: &Expr) -> Option<&'h [perry_hir::ir::ClassField]> {
+    pub(crate) fn literal(&self, expr: &Expr) -> Option<&'h [ClassField]> {
         self.literals.get(self.index(expr)?).copied()
     }
 

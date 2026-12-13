@@ -209,29 +209,23 @@ impl<'s> FunctionBuilder<'s, '_> {
             access,
         } = reference;
         let dynamic = matches!(resolution, Some(SiteResolution::DynamicMember(_)));
-        let (receiver, private) = if let (Expr::ClassRef(class), Some(name)) = (object, key.name())
-            && self
-                .shapes
-                .specialization
-                .instances
-                .expressions()
-                .static_field(object)
-                .is_some()
+        let (receiver, private) = if matches!(object, Expr::ClassRef(_))
+            && let Some(field) = self.static_field(object)
         {
-            if let Some(reflective) = self.reflective_class(object) {
-                (self.class_object(ctx, reflective)?, None)
-            } else {
-                let id = self.shapes.static_field(object, class, name)?;
-                return match access {
-                    Access::Read => self.load_local(ctx, id),
-                    Access::Assign(value) => self.local_set(ctx, id, value),
-                    Access::Update { op, prefix, .. } => self.update(ctx, id, op, prefix),
-                    Access::Delete => {
-                        let receiver = self.expression(ctx, object)?;
-                        self.delete_operator(ctx, receiver, key)
+            match field {
+                StaticField::Class(class, _) => (self.class_object(ctx, class)?, None),
+                StaticField::Local(id) => {
+                    return match access {
+                        Access::Read => self.load_local(ctx, id),
+                        Access::Assign(value) => return self.assign_binding(ctx, id, value),
+                        Access::Update { op, prefix, .. } => self.update(ctx, id, op, prefix),
+                        Access::Delete => {
+                            let receiver = self.expression(ctx, object)?;
+                            self.delete_operator(ctx, receiver, key)
+                        }
                     }
+                    .map(Some);
                 }
-                .map(Some);
             }
         } else if let Access::Assign(_) = access {
             self.assigned_receiver(ctx, object)?

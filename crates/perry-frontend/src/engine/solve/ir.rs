@@ -113,6 +113,27 @@ impl Instance {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) enum ClassMode {
+    #[default]
+    Native,
+    Constructor(super::BoxedId),
+    Reflective(super::BoxedId),
+}
+
+impl ClassMode {
+    pub(crate) fn arm(self) -> Option<super::BoxedId> {
+        match self {
+            Self::Native => None,
+            Self::Constructor(id) | Self::Reflective(id) => Some(id),
+        }
+    }
+
+    pub(crate) fn reflective(self) -> bool {
+        matches!(self, Self::Reflective(_))
+    }
+}
+
 pub(crate) struct ClassInst {
     pub(crate) ty: Ty,
     pub(crate) class: ClassId,
@@ -120,8 +141,7 @@ pub(crate) struct ClassInst {
     pub(crate) field_locs: LocationSpan,
     pub(crate) initializer: Option<InstanceId>,
     pub(crate) parent: Option<ClassInstId>,
-    pub(crate) boxed: Option<super::BoxedId>,
-    pub(crate) prototype: Option<FunctionTarget>,
+    pub(crate) mode: ClassMode,
     pub(crate) ctor_inst: Option<InstanceId>,
     pub(crate) emitted_name: String,
 }
@@ -129,7 +149,7 @@ pub(crate) struct ClassInst {
 impl ClassInst {
     pub(super) fn constructor_calls(&self) -> impl Iterator<Item = FunctionTarget> + use<> {
         [
-            self.prototype,
+            self.mode.reflective().then_some(FunctionTarget::Boxed),
             self.initializer.map(FunctionTarget::Direct),
             self.ctor_inst.map(FunctionTarget::Direct),
         ]
@@ -514,7 +534,7 @@ pub(crate) struct Solved {
     pub(crate) locations: IdxVec<LocId, Ty>,
     pub(in crate::engine) dispatch_arms: DispatchArms,
     pub(crate) boxed: IdxVec<super::BoxedId, DispatchArm>,
-    pub(crate) boxed_templates: IdxVec<TemplateId, Option<super::BoxedId>>,
+    pub(in crate::engine) template_uses: IdxVec<TemplateId, super::TemplateUse>,
     pub(in crate::engine) helpers: Helpers,
     pub(in crate::engine) collapsed_locals: IdxVec<super::LocalIdx, Option<LocId>>,
     pub(in crate::engine) inst_sites: IdxVec<InstanceId, InstanceSites>,
@@ -527,10 +547,8 @@ pub(crate) struct Solved {
     pub(crate) dict_reads: BitSet,
     pub(crate) self_nested_locs: BitSet,
     pub(crate) flags: super::ProgramFlags,
-    /// The built-in members installed without their values ([super::BuiltinRead::Presence]).
+    /// The built-in members installed without their values ([super::MemberRead::Presence]).
     pub(crate) present_builtins: Vec<&'static super::Builtin>,
-    /// The class methods installed without their values, as [Self::present_builtins] are.
-    pub(crate) present_methods: BitSet,
     /// Per instance, the [super::Runtime] functions its code calls, a bit each.
     pub(crate) generated_calls: IdxVec<InstanceId, super::GeneratedCalls>,
     pub(crate) init_calls: std::collections::BTreeMap<super::Runtime, InstanceId>,

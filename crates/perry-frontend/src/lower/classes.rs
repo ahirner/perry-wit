@@ -10,6 +10,14 @@ pub(super) enum Heritage {
     Value { parent: Value, prototype: Value },
 }
 
+pub(super) enum StaticField<'s> {
+    Class(
+        &'s crate::source::InstanceClass<'s>,
+        Option<&'s perry_hir::ir::ClassField>,
+    ),
+    Local(LocalId),
+}
+
 pub(super) struct ComputedMember {
     pub(super) key: Value,
     pub(super) is_static: bool,
@@ -103,30 +111,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         })
     }
 
-    /// The reflective class whose static member `expr` accesses, if the class escapes as a value.
-    pub(super) fn reflective_class(
-        &self,
-        expr: &Expr,
-    ) -> Option<&'s crate::source::InstanceClass<'s>> {
-        let id = self.shapes.symbol(expr)?.class_id()?;
-        self.shapes
-            .specialization
-            .bodies
-            .classes
-            .iter()
-            .find(|class| class.reflective && class.declaration.id == id.0)
-    }
-
-    /// The class whose declared static field `expr` accesses, if the class is a value: its
-    /// constructor object then holds the field. The class environment keeps what the compiler
-    /// stores for itself, such as computed field keys.
-    pub(super) fn value_class(&self, expr: &Expr) -> Option<&'s crate::source::InstanceClass<'s>> {
-        self.shapes
-            .specialization
-            .instances
-            .expressions()
-            .static_field(expr)?;
-        self.reflective_class(expr)
+    pub(super) fn static_field(&self, expr: &Expr) -> Option<StaticField<'s>> {
+        let plans = &self.shapes.specialization.instances;
+        let (local, definition) = plans.expressions().static_field(expr)?;
+        Some(match self.shapes.symbol(expr).and_then(|s| s.reflective) {
+            Some(class) => StaticField::Class(class, definition),
+            None => StaticField::Local(plans.locals.rows[local].id),
+        })
     }
 
     pub(super) fn invoke_static_callee(
@@ -139,7 +130,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         if matches!(
             target.callee(),
             Some(crate::engine::solve::FunctionTarget::Boxed)
-        ) && let Some(class) = self.reflective_class(call.site)
+        ) && let Some(class) = self.shapes.symbol(call.site).and_then(|s| s.reflective)
             && let crate::source::Callee::Static { method, .. } = call.callee
         {
             let constructor = self.class_object(ctx, class)?;
@@ -162,7 +153,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         expr: &'s Expr,
     ) -> Result<Value> {
         let (args, captures) = crate::source::constructors::arguments(expr)?;
-        if class.reflective {
+        if class.mode.reflective() {
             let constructor = self.class_object(ctx, class)?;
             return self.invoke_constructor(ctx, constructor, None, Arguments::Plain(args));
         }
@@ -196,7 +187,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         class: &'s crate::source::InstanceClass<'s>,
         arguments: Option<&[Value]>,
     ) -> Result<Value> {
-        if class.reflective {
+        if class.mode.reflective() {
             return self.class_this(ctx);
         }
         let class_name = class.name.as_str();
@@ -464,40 +455,50 @@ impl<'s> FunctionBuilder<'s, '_> {
         heritage: Option<Heritage>,
     ) -> Result<Value> {
         let object = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
-        for &(name, kind, arm) in &class.members {
-            let key = self.string(ctx, name);
-            self.class_member(ctx, object, key, env, (kind, arm), false)?;
-        }
-        for &name in &class.present_methods {
-            self.present_method(ctx, object, name);
-        }
         let arm = class
-            .boxed
+            .mode
+            .arm()
             .ok_or_else(|| internal!("missing class constructor arm"))?;
         let constructor = self.new_function(ctx, arm, env, 2, Some(object))?;
-        let statics = class
-            .statics
-            .iter()
-            .filter(|(name, _)| !hir_compat::is_static_block(name));
-        for &(name, arm) in statics {
-            let key = self.string(ctx, name);
-            self.class_member(
-                ctx,
-                constructor,
-                key,
-                env,
-                (crate::source::MemberKind::Method, arm),
-                false,
-            )?;
-        }
-        for &name in &class.present_statics {
-            self.present_method(ctx, constructor, name);
+        for &(member, arm) in &class.members {
+            let home = match member.home {
+                crate::source::ClassHome::Prototype => object,
+                crate::source::ClassHome::Constructor
+                    if hir_compat::is_static_block(member.name) =>
+                {
+                    continue;
+                }
+                crate::source::ClassHome::Constructor => constructor,
+            };
+            let key = self.string(ctx, member.name);
+            if let Some(arm) = arm {
+                self.class_member(ctx, home, key, env, (member.kind, arm), false)?;
+            } else {
+                let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+                self.define_member(ctx, home, key, absent, None, 0);
+            }
         }
         self.json_put(ctx, env, "class", constructor);
         if let Some(heritage) = heritage {
             self.inherit(ctx, constructor, heritage)?;
         }
         Ok(constructor)
+    }
+
+    pub(super) fn define_field(
+        &mut self,
+        ctx: &mut Context,
+        instance: Value,
+        key: Value,
+        value: Value,
+        field: &perry_hir::ir::ClassField,
+    ) {
+        let flags = if hir_compat::hidden_field(field) {
+            perry_mir::property_flags::PRIVATE
+        } else {
+            ENUMERABLE
+        };
+        self.define_member(ctx, instance, key, value, None, flags);
     }
 
     /// Runs the static initializers of `class`, which an evaluation of its definition made as
@@ -538,17 +539,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         name: &str,
         env: Value,
     ) -> Result<Value> {
-        let &(_, arm) = (class.statics.iter())
-            .find(|(method, _)| *method == name)
+        let arm = class
+            .members
+            .iter()
+            .find(|(member, _)| {
+                member.home == crate::source::ClassHome::Constructor && member.name == name
+            })
+            .and_then(|&(_, arm)| arm)
             .ok_or_else(|| internal!("missing static block {name}"))?;
         self.new_function(ctx, arm, env, 0, None)
-    }
-
-    /// Defines the method `name` of `home` without its value, which no code reads.
-    fn present_method(&mut self, ctx: &mut Context, home: Value, name: &str) {
-        let key = self.string(ctx, name);
-        let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
-        self.define_member(ctx, home, key, absent, None, 0);
     }
 
     pub(super) fn computed_member(
@@ -629,12 +628,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Some(init) => self.dynamic_operand(ctx, init)?,
                     None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
                 };
-                let flags = if hir_compat::hidden_field(field) {
-                    perry_mir::property_flags::PRIVATE
-                } else {
-                    ENUMERABLE
-                };
-                self.define_member(ctx, instance, key, value, None, flags);
+                self.define_field(ctx, instance, key, value, field);
                 continue;
             };
             // A field holding a function without captures has no storage; its initializer runs

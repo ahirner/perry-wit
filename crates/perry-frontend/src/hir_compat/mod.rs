@@ -24,7 +24,7 @@ pub(crate) use calls::{
 };
 pub(crate) use classes::{
     ClassOp, FreshStatics, StaticInit, class_op, direct_constructor, hidden_field, is_static_block,
-    private_field, super_arguments, super_method,
+    private_key, super_arguments, super_method,
 };
 pub(crate) use dispose::{dispose_method, is_dispose_symbol, take_dispose_aliases};
 mod locations;
@@ -312,7 +312,7 @@ impl VisitMut for Prepare<'_> {
 
     fn visit_mut_class_prop(&mut self, prop: &mut ast::ClassProp) {
         prop.visit_mut_children_with(self);
-        classes::preserve_field_type(prop);
+        classes::preserve_field(prop);
     }
 }
 
@@ -393,8 +393,8 @@ pub(crate) fn lower<'s, 'r>(
     }
     for class in &mut module.classes {
         for field in &mut class.fields {
-            if private_field(field) {
-                field.name = perry_hir::private_names::private_value_key(class.id, &field.name);
+            if let Some(key) = private_key(class.id, field) {
+                field.name = key;
             }
         }
     }

@@ -104,7 +104,6 @@ impl<'h> ModuleIndex<'h> {
                         .map(|f| (f, scan.types.intern_hir(ctx, &f.ty, true)))
                         .collect(),
                     members: Vec::new(),
-                    statics: Vec::new(),
                     static_fields: Default::default(),
                     per_evaluation: false,
                 },
@@ -136,46 +135,43 @@ impl<'h> ModuleIndex<'h> {
                 idx.views[tid].js_name = class_js_name.into();
                 tid
             });
-            let mut register = |kind, function, prefix: &str, key: &'h str| {
-                let name = format!("{}::{prefix}{key}", class.name);
+            use ClassHome::{Constructor, Prototype};
+            use MemberKind::{Getter, Method, Setter};
+            let mut register = |function, name: &'h str, kind, home| {
+                let (prefix, js_name) = match kind {
+                    Method => ("", name.into()),
+                    Getter => ("get_", format!("get {name}").into()),
+                    Setter => ("set_", format!("set {name}").into()),
+                };
+                let qualified = format!("{}::{prefix}{name}", class.name);
                 let tid = idx.register_member(
                     &mut scan,
-                    kind,
+                    TemplateKind::ClassMember(cid, kind),
                     function,
-                    locations.has_explicit_return(&name),
+                    locations.has_explicit_return(&qualified),
                 );
-                idx.views[tid].name = name.into();
-                idx.views[tid].js_name = match kind {
-                    TemplateKind::ClassMember(_, MemberKind::Getter) => format!("get {key}").into(),
-                    TemplateKind::ClassMember(_, MemberKind::Setter) => format!("set {key}").into(),
-                    _ => key.into(),
-                };
-                match kind {
-                    TemplateKind::ClassMember(_, member) => {
-                        idx.classes[&cid].members.push((key, member, tid));
-                    }
-                    TemplateKind::ClassStaticMethod(_) => {
-                        idx.classes[&cid].statics.push((key, tid))
-                    }
-                    _ => {}
-                }
+                idx.views[tid].name = qualified.into();
+                idx.views[tid].js_name = js_name;
+                idx.classes[&cid]
+                    .members
+                    .push((NamedMember { name, kind, home }, tid));
             };
-            use MemberKind::{Getter, Method, Setter};
-            use TemplateKind::{ClassMember, ClassStaticMethod};
-            for (methods, kind) in [
-                (&class.methods, ClassMember(cid, Method)),
-                (&class.static_methods, ClassStaticMethod(cid)),
+            for (methods, home) in [
+                (&class.methods, Prototype),
+                (&class.static_methods, Constructor),
             ] {
                 for method in methods {
-                    register(kind, method, "", &method.name);
+                    register(method, &method.name, Method, home);
                 }
             }
-            for (methods, kind, prefix) in [
-                (&class.getters, ClassMember(cid, Getter), "get_"),
-                (&class.setters, ClassMember(cid, Setter), "set_"),
-            ] {
+            for (methods, kind) in [(&class.getters, Getter), (&class.setters, Setter)] {
                 for (name, method) in methods {
-                    register(kind, method, prefix, name);
+                    let home = if class.static_accessor_fn_ids.contains(&method.id) {
+                        Constructor
+                    } else {
+                        Prototype
+                    };
+                    register(method, name, kind, home);
                 }
             }
             for member in &class.computed_members {
@@ -231,16 +227,11 @@ impl<'h> ModuleIndex<'h> {
         let mut static_fields = HashMap::new();
         for class in idx.classes.values_mut() {
             let fields = &class.declaration.static_fields;
-            class.static_fields = idx.location_types.append_locations(
-                fields
-                    .iter()
-                    .map(|field| scan.types.intern_hir(scan.ctx, &field.ty, true)),
-            );
+            class.static_fields = idx
+                .location_types
+                .append_locations(std::iter::repeat_n(Ty::BOTTOM, fields.len()));
             for (field, loc) in fields.iter().zip(class.static_fields.locations()) {
-                let declared = idx.location_types[loc];
-                if declared == Ty::OPEN || scan.types.annotates_function(declared) {
-                    idx.location_types[loc] = Ty::BOTTOM;
-                }
+                let declared = scan.types.intern_hir(scan.ctx, &field.ty, true);
                 let id = idx.locals.next_id();
                 let local = idx.locals.insert(LocalInfo {
                     iteration: None,
@@ -253,9 +244,12 @@ impl<'h> ModuleIndex<'h> {
                     storage: LocalStorage::Module(loc),
                     flags: LocalFlags::STATIC_FIELD,
                 });
+                scan.bindings
+                    .slot(TemplateId::INIT)
+                    .push((local, Binding::Local(&field.name)));
                 static_fields
                     .entry((class.declaration.name.as_str(), field.name.as_str()))
-                    .or_insert(local);
+                    .or_insert((local, field));
             }
         }
         for name in scan.per_evaluation {
@@ -264,8 +258,8 @@ impl<'h> ModuleIndex<'h> {
             }
         }
         for (site, class, field) in scan.static_uses {
-            if let Some(&local) = static_fields.get(&(class, field)) {
-                idx.expressions.static_fields.set(site, local);
+            if let Some(&binding) = static_fields.get(&(class, field)) {
+                idx.expressions.static_fields.set(site, binding);
             }
         }
         for (site, args) in scan.regex_constructors {

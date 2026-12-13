@@ -625,6 +625,197 @@ impl<'h, 'a> Solver<'h, 'a> {
             .resolution = Some(res);
     }
 
+    pub(super) fn initialize_binding(
+        &mut self,
+        s: &mut EvalState<'h>,
+        lidx: LocalIdx,
+        init: Option<&'h Expr>,
+    ) -> Result<()> {
+        let local = self.index.locals.rows[lidx];
+        let is_inferred = !local.flags.is_explicit();
+        let is_deferred = local.flags.contains(LocalFlags::DEFERRED);
+        let declared = local.declared;
+        let declared = if !is_inferred {
+            let declared = self
+                .index
+                .substitute(self.types, declared, &self.type_bindings[s.inst]);
+            self.instantiate_annotated_class(declared, 0, Some(s.inst))?
+        } else {
+            declared
+        };
+        let regex = !is_inferred && self.regex_annotation(declared);
+        // A definition in a block or function makes a class each time it runs, which an
+        // annotation does not tell apart: the binding holds what it stores.
+        let evaluated_class = matches!(self.types.kind(declared), TyKind::ClassInst(id)
+                    if self.index.class(self.class_insts[id].class).declaration.is_nested);
+        let infer_functions = match self.types.kind(declared) {
+            TyKind::Array(item) => self.infers_callable_items(item),
+            _ => self.types.annotates_function(declared),
+        };
+        let needs_context = is_inferred
+            || self.types.is_open(declared)
+            || infer_functions
+            || evaluated_class
+            || regex && init.is_some();
+        let defer_storage = !needs_context
+            && init.is_some()
+            && (matches!(
+                self.types.kind(declared),
+                TyKind::Array(_) | TyKind::Tuple(_) | TyKind::Object { .. }
+            ) || self.structural_annotation(declared));
+        if !needs_context && !defer_storage {
+            self.write_local_value(s, lidx, declared)?;
+        }
+        let is_i64_cast = is_inferred
+            && self
+                .types
+                .integer_domain(self.ctx, self.decls, declared)
+                .is_some_and(|domain| domain.bits() == 64);
+        if is_i64_cast {
+            self.write_local_value(s, lidx, declared)?;
+        }
+
+        if let Some(init_expr) = init {
+            // A bare `any[]`, written or such as HIR declares for the cell through which
+            // a class's own code reads the class, holds what code writes into it later.
+            let bare_array = matches!(self.types.kind(declared), TyKind::Array(e) if e == Ty::OPEN);
+            let open_array = bare_array
+                && (!is_inferred
+                    || local.flags.contains(LocalFlags::GENERATED)
+                    || local.flags.contains(LocalFlags::ELEMENT_WRITTEN));
+            let callable_array = !is_inferred
+                && infer_functions
+                && matches!(self.types.kind(declared), TyKind::Array(_));
+            if let Expr::Array(items, _) = init_expr
+                && (callable_array || open_array && !items.is_empty())
+            {
+                let array = self.array_literal(s, init_expr, items, Some(declared))?;
+                let value = self.complete_value(s.inst, init_expr, array);
+                self.bind_value(s.inst, lidx, value);
+                self.write_local_value(s, lidx, array)?;
+                return Ok(());
+            }
+            let cell_kind = if matches!(init_expr, Expr::Array(items, _) if items.is_empty()) {
+                if is_inferred || infer_functions {
+                    Some(CellKind::Array)
+                } else if bare_array {
+                    Some(CellKind::LocalArray)
+                } else {
+                    None
+                }
+            } else if needs_context
+                && !local.flags.contains(LocalFlags::REASSIGNED)
+                && self.index.is_empty_object_expr(init_expr)
+            {
+                // Functions written into it decide its values, which no dictionary holds.
+                if is_inferred || infer_functions {
+                    let value = self.complete_value(s.inst, init_expr, Ty::DYNAMIC);
+                    self.bind_value(s.inst, lidx, value);
+                    self.write_local_value(s, lidx, Ty::DYNAMIC)?;
+                    return Ok(());
+                }
+                Some(CellKind::Dict)
+            } else {
+                None
+            };
+            if let Some(kind) = cell_kind {
+                let cell = self.alloc_expr_cell(s.inst, init_expr, kind)?;
+                let value = self.complete_value(s.inst, init_expr, cell);
+                self.bind_value(s.inst, lidx, value);
+                self.write_local_value(s, lidx, cell)?;
+                return Ok(());
+            }
+            let initial = if matches!(init_expr, Expr::MapNew)
+                && matches!(self.types.kind(declared), TyKind::Generic { .. })
+                && !self.types.is_open(declared)
+            {
+                let ty = self.instantiate_annotated_class(declared, 0, Some(s.inst))?;
+                self.complete_value(s.inst, init_expr, ty)
+            } else {
+                self.eval_operand(s, init_expr, (!is_inferred).then_some(declared))?
+            };
+            self.bind_value(s.inst, lidx, initial);
+            let init_ty = initial.ty;
+            let init_ty = if is_inferred && !local.flags.intersects(LocalFlags::WRITTEN) {
+                self.literal_type(init_expr).unwrap_or(init_ty)
+            } else {
+                init_ty
+            };
+            if !is_inferred
+                && let TyKind::Promise(expected_inner, _) = self.types.kind(declared)
+                && let TyKind::Cell {
+                    loc,
+                    kind: CellKind::Promise,
+                } = self.types.kind(init_ty)
+            {
+                self.constrain_promise_loc(loc, expected_inner);
+            }
+            if matches!(self.types.kind(init_ty), TyKind::Func(_))
+                || self.is_tagged_func_union_in(init_ty, s.inst)
+            {
+                self.write_local_value(s, lidx, init_ty)?;
+            } else if !is_inferred
+                && let Some(promise) = self.contextual_promise(s.inst, declared, init_ty)
+            {
+                self.write_local_value(s, lidx, promise)?;
+            } else if defer_storage {
+                let current = self.read_local_value(s.inst, lidx);
+                let stored = if hir_compat::object_literal_pairs(
+                    init_expr,
+                    self.index.expressions.literal(init_expr),
+                )
+                .is_none()
+                    && !local.flags.contains(LocalFlags::REASSIGNED)
+                    && self.record_view(declared, init_ty)
+                {
+                    init_ty
+                } else {
+                    self.local_storage(s.inst, declared, init_ty, current)
+                };
+                // An annotated tuple needs a common array layout only if it meets
+                // another list. Keep the allocation separate from its slot types.
+                let stored = if matches!(init_expr, Expr::Array(..))
+                    && matches!(self.types.kind(stored), TyKind::Tuple(_))
+                {
+                    let loc = current
+                        .and_then(|ty| self.types.tuple_layout(ty))
+                        .unwrap_or_else(|| self.facts.alloc(Ty::BOTTOM));
+                    self.types.array_at(stored, loc)
+                } else {
+                    stored
+                };
+                self.write_local_value(s, lidx, stored)?;
+            } else if !is_i64_cast && needs_context {
+                let is_kind = |t, k| matches!(self.types.kind(t), TyKind::Named(id) if perry_mir::ValueKind::builtin(id.get(self.ctx)) == Some(k));
+                let keep_declared = (init_ty == Ty::DYNAMIC
+                    && (!is_inferred || local.flags.contains(LocalFlags::ASSERTED))
+                    && !self.types.annotates_function(declared)
+                    || regex && !matches!(self.types.kind(init_ty), TyKind::Regex(_))
+                    || (is_kind(declared, perry_mir::ValueKind::Reader)
+                        && !is_kind(init_ty, perry_mir::ValueKind::ByobReader)))
+                    && !self.types.is_open(declared)
+                    && !evaluated_class;
+                let stored = if keep_declared {
+                    declared
+                } else if self.types.widened(init_ty) != init_ty
+                    && !local.flags.intersects(LocalFlags::WRITTEN)
+                {
+                    init_ty
+                } else if matches!(init_expr, Expr::Undefined) && is_deferred {
+                    Ty::BOTTOM
+                } else {
+                    self.types
+                        .normalize_for_storage(self.ctx, self.decls, init_ty)
+                };
+                self.write_local_value(s, lidx, stored)?;
+            }
+            if let Some(cur) = self.read_local_value(s.inst, lidx) {
+                self.record_coercion(s.inst, init_expr, init_ty, cur);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn eval_stmts(&mut self, s: &mut EvalState<'h>, stmts: &'h [Stmt]) -> Result<u8> {
         let depth = s.guards.depth();
         use crate::completion::*;
@@ -697,189 +888,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.write_local_value(s, lidx, item)?;
                     return Ok(FALLTHROUGH);
                 }
-                let is_inferred = !local.flags.is_explicit();
-                let is_deferred = local.flags.contains(LocalFlags::DEFERRED);
-                let declared = local.declared;
-                let declared = if !is_inferred {
-                    let declared =
-                        self.index
-                            .substitute(self.types, declared, &self.type_bindings[s.inst]);
-                    self.instantiate_annotated_class(declared, 0, Some(s.inst))?
-                } else {
-                    declared
-                };
-                let regex = !is_inferred && self.regex_annotation(declared);
-                // A definition in a block or function makes a class each time it runs, which an
-                // annotation does not tell apart: the binding holds what it stores.
-                let evaluated_class = matches!(self.types.kind(declared), TyKind::ClassInst(id)
-                    if self.index.class(self.class_insts[id].class).declaration.is_nested);
-                let infer_functions = match self.types.kind(declared) {
-                    TyKind::Array(item) => self.infers_callable_items(item),
-                    _ => self.types.annotates_function(declared),
-                };
-                let needs_context = is_inferred
-                    || self.types.is_open(declared)
-                    || infer_functions
-                    || evaluated_class
-                    || regex && init.is_some();
-                let defer_storage = !needs_context
-                    && init.is_some()
-                    && (matches!(
-                        self.types.kind(declared),
-                        TyKind::Array(_) | TyKind::Tuple(_) | TyKind::Object { .. }
-                    ) || self.structural_annotation(declared));
-                if !needs_context && !defer_storage {
-                    self.write_local_value(s, lidx, declared)?;
-                }
-                let is_i64_cast = is_inferred
-                    && self
-                        .types
-                        .integer_domain(self.ctx, self.decls, declared)
-                        .is_some_and(|domain| domain.bits() == 64);
-                if is_i64_cast {
-                    self.write_local_value(s, lidx, declared)?;
-                }
-
-                if let Some(init_expr) = init {
-                    // A bare `any[]`, written or such as HIR declares for the cell through which
-                    // a class's own code reads the class, holds what code writes into it later.
-                    let bare_array =
-                        matches!(self.types.kind(declared), TyKind::Array(e) if e == Ty::OPEN);
-                    let open_array = bare_array
-                        && (!is_inferred
-                            || local.flags.contains(LocalFlags::GENERATED)
-                            || local.flags.contains(LocalFlags::ELEMENT_WRITTEN));
-                    let callable_array = !is_inferred
-                        && infer_functions
-                        && matches!(self.types.kind(declared), TyKind::Array(_));
-                    if let Expr::Array(items, _) = init_expr
-                        && (callable_array || open_array && !items.is_empty())
-                    {
-                        let array = self.array_literal(s, init_expr, items, Some(declared))?;
-                        let value = self.complete_value(s.inst, init_expr, array);
-                        self.bind_value(s.inst, lidx, value);
-                        self.write_local_value(s, lidx, array)?;
-                        return Ok(FALLTHROUGH);
-                    }
-                    let cell_kind = if matches!(init_expr, Expr::Array(items, _) if items.is_empty())
-                    {
-                        if is_inferred || infer_functions {
-                            Some(CellKind::Array)
-                        } else if bare_array {
-                            Some(CellKind::LocalArray)
-                        } else {
-                            None
-                        }
-                    } else if needs_context
-                        && !local.flags.contains(LocalFlags::REASSIGNED)
-                        && self.index.is_empty_object_expr(init_expr)
-                    {
-                        // Functions written into it decide its values, which no dictionary holds.
-                        if is_inferred || infer_functions {
-                            let value = self.complete_value(s.inst, init_expr, Ty::DYNAMIC);
-                            self.bind_value(s.inst, lidx, value);
-                            self.write_local_value(s, lidx, Ty::DYNAMIC)?;
-                            return Ok(FALLTHROUGH);
-                        }
-                        Some(CellKind::Dict)
-                    } else {
-                        None
-                    };
-                    if let Some(kind) = cell_kind {
-                        let cell = self.alloc_expr_cell(s.inst, init_expr, kind)?;
-                        let value = self.complete_value(s.inst, init_expr, cell);
-                        self.bind_value(s.inst, lidx, value);
-                        self.write_local_value(s, lidx, cell)?;
-                        return Ok(FALLTHROUGH);
-                    }
-                    let initial = if matches!(init_expr, Expr::MapNew)
-                        && matches!(self.types.kind(declared), TyKind::Generic { .. })
-                        && !self.types.is_open(declared)
-                    {
-                        let ty = self.instantiate_annotated_class(declared, 0, Some(s.inst))?;
-                        self.complete_value(s.inst, init_expr, ty)
-                    } else {
-                        self.eval_operand(s, init_expr, (!is_inferred).then_some(declared))?
-                    };
-                    self.bind_value(s.inst, lidx, initial);
-                    let init_ty = initial.ty;
-                    let init_ty = if is_inferred && !local.flags.intersects(LocalFlags::WRITTEN) {
-                        self.literal_type(init_expr).unwrap_or(init_ty)
-                    } else {
-                        init_ty
-                    };
-                    if !is_inferred
-                        && let TyKind::Promise(expected_inner, _) = self.types.kind(declared)
-                        && let TyKind::Cell {
-                            loc,
-                            kind: CellKind::Promise,
-                        } = self.types.kind(init_ty)
-                    {
-                        self.constrain_promise_loc(loc, expected_inner);
-                    }
-                    if matches!(self.types.kind(init_ty), TyKind::Func(_))
-                        || self.is_tagged_func_union_in(init_ty, s.inst)
-                    {
-                        self.write_local_value(s, lidx, init_ty)?;
-                    } else if !is_inferred
-                        && let Some(promise) = self.contextual_promise(s.inst, declared, init_ty)
-                    {
-                        self.write_local_value(s, lidx, promise)?;
-                    } else if defer_storage {
-                        let current = self.read_local_value(s.inst, lidx);
-                        let stored = if hir_compat::object_literal_pairs(
-                            init_expr,
-                            self.index.expressions.literal(init_expr),
-                        )
-                        .is_none()
-                            && !local.flags.contains(LocalFlags::REASSIGNED)
-                            && self.record_view(declared, init_ty)
-                        {
-                            init_ty
-                        } else {
-                            self.local_storage(s.inst, declared, init_ty, current)
-                        };
-                        // An annotated tuple needs a common array layout only if it meets
-                        // another list. Keep the allocation separate from its slot types.
-                        let stored = if matches!(init_expr, Expr::Array(..))
-                            && matches!(self.types.kind(stored), TyKind::Tuple(_))
-                        {
-                            let loc = current
-                                .and_then(|ty| self.types.tuple_layout(ty))
-                                .unwrap_or_else(|| self.facts.alloc(Ty::BOTTOM));
-                            self.types.array_at(stored, loc)
-                        } else {
-                            stored
-                        };
-                        self.write_local_value(s, lidx, stored)?;
-                    } else if !is_i64_cast && needs_context {
-                        let is_kind = |t, k| matches!(self.types.kind(t), TyKind::Named(id) if perry_mir::ValueKind::builtin(id.get(self.ctx)) == Some(k));
-                        let keep_declared = (init_ty == Ty::DYNAMIC
-                            && (!is_inferred || local.flags.contains(LocalFlags::ASSERTED))
-                            && !self.types.annotates_function(declared)
-                            || regex && !matches!(self.types.kind(init_ty), TyKind::Regex(_))
-                            || (is_kind(declared, perry_mir::ValueKind::Reader)
-                                && !is_kind(init_ty, perry_mir::ValueKind::ByobReader)))
-                            && !self.types.is_open(declared)
-                            && !evaluated_class;
-                        let stored = if keep_declared {
-                            declared
-                        } else if self.types.widened(init_ty) != init_ty
-                            && !local.flags.intersects(LocalFlags::WRITTEN)
-                        {
-                            init_ty
-                        } else if matches!(init_expr, Expr::Undefined) && is_deferred {
-                            Ty::BOTTOM
-                        } else {
-                            self.types
-                                .normalize_for_storage(self.ctx, self.decls, init_ty)
-                        };
-                        self.write_local_value(s, lidx, stored)?;
-                    }
-                    if let Some(cur) = self.read_local_value(s.inst, lidx) {
-                        self.record_coercion(s.inst, init_expr, init_ty, cur);
-                    }
-                }
+                self.initialize_binding(s, lidx, init)?;
             }
             Stmt::Throw(e) => {
                 let value = self.eval_expr(s, e)?;
@@ -1220,7 +1229,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             live_helpers.insert(id);
         });
         let present_builtins = self.present_builtins(&live_instances);
-        let present_methods = self.present_methods();
         let facts = self.facts.finish();
         Solved {
             last_func_id: self.last_func_id,
@@ -1231,7 +1239,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             class_insts: self.class_insts,
             locations: facts.locations,
             boxed: self.boxed,
-            boxed_templates: self.boxed_templates,
+            template_uses: self.template_uses,
             dispatch_arms: self.dispatch_arms,
             helpers: self.helpers,
             collapsed_locals: self.collapsed_locals,
@@ -1244,7 +1252,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             self_nested_locs: facts.self_nested_locs,
             flags: facts.flags,
             present_builtins,
-            present_methods,
             generated_calls: self.generated_calls,
             init_calls: self.init_calls,
         }

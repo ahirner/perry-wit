@@ -267,17 +267,8 @@ impl<'h> Solver<'h, '_> {
                     };
                     let Some(arm) = solver
                         .index
-                        .ancestry(solver.class_insts[class].class)
-                        .find(|&cid| {
-                            solver
-                                .index
-                                .class(cid)
-                                .members
-                                .iter()
-                                .any(|&(key, _, _)| key == name)
-                        })
-                        .and_then(|cid| solver.index.prototype_member(cid, name, kind))
-                        .and_then(|template| solver.boxed_templates[template])
+                        .prototype_member(solver.class_insts[class].class, name, kind)
+                        .and_then(|template| solver.template_uses[template].arm)
                     else {
                         return;
                     };

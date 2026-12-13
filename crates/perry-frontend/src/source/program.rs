@@ -472,15 +472,13 @@ pub(crate) struct InstanceClass<'s> {
         &'s perry_hir::ir::ClassField,
         Option<crate::engine::types::Ty>,
     )>,
-    pub(crate) reflective: bool,
+    pub(crate) mode: crate::engine::solve::ClassMode,
     pub(crate) per_evaluation: bool,
-    pub(crate) boxed: Option<crate::engine::types::BoxedId>,
-    pub(crate) members: Vec<(&'s str, super::MemberKind, crate::engine::types::BoxedId)>,
-    pub(crate) statics: Vec<(&'s str, crate::engine::types::BoxedId)>,
-    /// The prototype methods and static methods that code observes only as installed, which
-    /// the class installs without their values.
-    pub(crate) present_methods: Vec<&'s str>,
-    pub(crate) present_statics: Vec<&'s str>,
+    /// A presence-only read installs the member without constructing its function.
+    pub(crate) members: Vec<(
+        super::NamedMember<'s>,
+        Option<crate::engine::types::BoxedId>,
+    )>,
     pub(crate) initializer: Option<FuncId>,
     pub(crate) parent: Option<crate::engine::types::ClassInstId>,
     pub(crate) constructor: Option<InstanceFunction<'s>>,
@@ -499,7 +497,6 @@ impl InstanceClass<'_> {
 }
 
 pub(crate) struct InstanceBodies<'s> {
-    pub(crate) static_fields: Vec<(LocalId, Option<crate::engine::Storage>)>,
     pub(crate) native: Vec<(FuncId, crate::engine::NativeFunction)>,
     pub(crate) init: &'s [Stmt],
     pub(crate) functions: indexmap::IndexMap<FuncId, InstanceFunction<'s>>,

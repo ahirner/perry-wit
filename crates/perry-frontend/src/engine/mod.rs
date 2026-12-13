@@ -391,7 +391,20 @@ impl<'s> InstancePlans<'s> {
         owner: BodyOwner,
         id: perry_hir::types::LocalId,
     ) -> Option<Storage> {
-        self.decisions.storage(owner, self.locals.index(id)?)
+        let local = self.locals.index(id)?;
+        let owner = match self.locals.rows[local].storage {
+            types::LocalStorage::Module(_) => BodyOwner::Initializer,
+            types::LocalStorage::Activation(_) => owner,
+        };
+        self.decisions.storage(owner, local)
+    }
+
+    pub(crate) fn static_fields(&self) -> impl Iterator<Item = perry_hir::types::LocalId> {
+        self.locals
+            .rows
+            .iter()
+            .filter(|local| local.flags.contains(types::LocalFlags::STATIC_FIELD))
+            .map(|local| local.id)
     }
 
     pub(crate) fn local(&self, id: perry_hir::types::LocalId) -> Result<&types::LocalInfo<'s>> {

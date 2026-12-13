@@ -63,6 +63,12 @@ impl<'h> Solver<'h, '_> {
         let write = match expr {
             Expr::LocalSet(..) if self.index.locals.is_release(expr) => return,
             Expr::LocalSet(id, _) | Expr::Update { id, .. } => Some(Write::Local(*id)),
+            Expr::StaticFieldSet { .. } => {
+                if let Some((local, _)) = self.index.expressions.static_field(expr) {
+                    s.guards.initialize(self.index.locals.rows[local].id);
+                }
+                Some(Write::Heap)
+            }
             Expr::Await(..) => Some(Write::Reentry),
             _ => hir_compat::Reference::of(expr)
                 .filter(|r| r.writes())

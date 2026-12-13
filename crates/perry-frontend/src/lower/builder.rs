@@ -139,7 +139,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                         super::inline::InlineResult::Void,
                     )?;
                 }
-                let instance = if class.reflective {
+                let instance = if class.mode.reflective() {
                     self.class_this(ctx)?
                 } else {
                     instance
@@ -182,7 +182,8 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             self.initialize_function_meta(ctx);
             self.initialize_builtins(ctx)?;
             self.initialize_resources(ctx)?;
-            for &(id, storage) in &self.shapes.specialization.bodies.static_fields {
+            for id in self.shapes.specialization.instances.static_fields() {
+                let storage = self.local_storage(id);
                 if !matches!(storage, Some(crate::engine::Storage::ErasedFunction(_))) {
                     self.binding(ctx, id, None, storage)?;
                 }

@@ -12,7 +12,7 @@ impl Storage {
 }
 
 impl<'h> InstancePlanner<'h, '_, '_> {
-    pub(super) fn value_storage(
+    fn value_storage(
         &self,
         ty: Ty,
         init: Option<crate::engine::CellInit>,

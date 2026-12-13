@@ -1,5 +1,5 @@
 //! Worklist monomorphization and storage-join solver over dense indices.
-use crate::source::{Arguments, MemberKind, SourceCall, SourceModule};
+use crate::source::{Arguments, ClassHome, MemberKind, SourceCall, SourceModule};
 mod activation;
 mod arrays;
 mod callbacks;
@@ -80,9 +80,9 @@ struct ResultContract<'h> {
     param_name: &'h str,
 }
 
-/// What a reader observes of the built-in members it reads, from least to most.
+/// What a reader observes of a property, from least to most.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum BuiltinRead {
+enum MemberRead {
     /// Whether a member is installed, and its attributes: a write looks a key up along the
     /// prototype chain, where a frozen member makes it throw, and a key test or a deletion shows
     /// whether one is installed. Such a member is installed without its value.
@@ -91,6 +91,25 @@ enum BuiltinRead {
     Wildcard,
     /// The value of a member under a key the reader names, so calls through the reader reach it.
     Exact,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(in crate::engine) struct TemplateUse {
+    /// Head of the list of boxed closure identities.
+    pub(in crate::engine) arm: Option<BoxedId>,
+    reader: Option<(InstanceId, MemberRead)>,
+}
+
+impl TemplateUse {
+    fn observe(&mut self, reader: InstanceId, observed: MemberRead) {
+        if self.reader.is_none_or(|(_, prior)| observed > prior) {
+            self.reader = Some((reader, observed));
+        }
+    }
+
+    pub(in crate::engine) fn installed(self) -> bool {
+        self.arm.is_some() || matches!(self.reader, Some((_, MemberRead::Presence)))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -284,8 +303,7 @@ struct Solver<'h, 'a> {
     template_counts: IdxVec<TemplateId, u16>,
     dispatch_arms: DispatchArms,
     boxed: IdxVec<BoxedId, DispatchArm>,
-    /// Head of the boxed closure identities for each template.
-    boxed_templates: IdxVec<TemplateId, Option<BoxedId>>,
+    template_uses: IdxVec<TemplateId, TemplateUse>,
     helpers: Helpers,
     collapsed_locals: IdxVec<LocalIdx, Option<LocId>>,
     writes: WriteEffects,
@@ -294,10 +312,6 @@ struct Solver<'h, 'a> {
     collapsed_closures: BitSet,
 
     dict_reads: BitSet,
-    /// For each built-in function, and for each static method template, the first instance that
-    /// reads its name from a dynamic value, with the most it observes.
-    builtin_readers: Vec<Option<(InstanceId, BuiltinRead)>>,
-    static_readers: IdxVec<TemplateId, Option<(InstanceId, BuiltinRead)>>,
     class_insts: IdxVec<ClassInstId, ClassInst>,
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
     type_bindings: IdxVec<InstanceId, Box<[TypeScope]>>,
@@ -403,7 +417,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             template_counts: index.views.filled(0),
             dispatch_arms: DispatchArms::default(),
             boxed: Default::default(),
-            boxed_templates: index.views.filled(None),
+            template_uses: index.views.filled(TemplateUse::default()),
             helpers: Helpers::default(),
             collapsed_locals: index.locals.rows.filled(None),
             writes: WriteEffects::default(),
@@ -412,8 +426,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             collapsed_closures: BitSet::default(),
 
             dict_reads: BitSet::default(),
-            builtin_readers: vec![None; index.builtins().count()],
-            static_readers: index.views.filled(None),
             class_insts: IdxVec::default(),
             class_index: HashMap::with_capacity(16),
             type_bindings: IdxVec::default(),
@@ -544,18 +556,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             SiteResolution::Boxed { arm, .. } => instance(self.boxed[arm].target),
-            SiteResolution::ClassValue(class, member) => {
-                if let Some(arm) = self.class_insts[class].boxed {
-                    instance(self.boxed[arm].target);
-                }
-                if let Some(arm) = member {
-                    instance(self.boxed[arm].target);
-                }
-            }
-            SiteResolution::ClassNew(class_inst) => {
-                self.class_insts[class_inst]
+            SiteResolution::ClassValue(class, _) | SiteResolution::ClassNew(class) => {
+                self.class_insts[class]
                     .constructor_calls()
                     .for_each(function);
+                if let SiteResolution::ClassValue(_, Some(arm)) = resolution {
+                    instance(self.boxed[arm].target);
+                }
             }
             SiteResolution::Promise {
                 plan: PromisePlan::Invoke(executor),
@@ -616,9 +623,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let mut builtin_by_reader = self.instances.filled(Vec::new());
-        for (template, reader) in self.index.builtins().zip(&self.builtin_readers) {
-            if let Some((reader, BuiltinRead::Exact)) = *reader
-                && let Some(arm) = self.boxed_templates[template]
+        for template in self.index.builtins() {
+            let usage = self.template_uses[template];
+            if let Some((reader, MemberRead::Exact)) = usage.reader
+                && let Some(arm) = usage.arm
             {
                 builtin_by_reader[reader].push(self.boxed[arm].target);
             }
@@ -628,7 +636,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let TemplateKind::Builtin(builtin) = self.index.view(arm.identity.template).kind
                 && let Some(name) = builtin.parent()
                 && let Some(parent) = self.index.global_builtin(name)
-                && let Some(parent) = self.boxed_templates[parent]
+                && let Some(parent) = self.template_uses[parent].arm
             {
                 builtin_by_reader[arm.target].push(self.boxed[parent].target);
             }

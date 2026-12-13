@@ -1,6 +1,6 @@
 //! Expressions: the dispatch over HIR expressions, and locals, literals and member reads.
 use super::*;
-use crate::lower::json::JSON_CALLBACKS;
+use crate::lower::{classes::StaticField, json::JSON_CALLBACKS};
 
 mod instances;
 mod members;
@@ -322,24 +322,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::Null | Expr::Undefined => {
                 self.absent_literal(ctx, matches!(expr, Expr::Null), expected)?
             }
-            // A local that holds one known function, which may be a module binding another
-            // function assigns, stores nothing.
-            Expr::LocalSet(id, value)
-                if [self.frame.owner, crate::engine::BodyOwner::Initializer]
-                    .into_iter()
-                    .any(|owner| {
-                        matches!(
-                            self.shapes.specialization.instances.storage(owner, *id),
-                            Some(crate::engine::Storage::ErasedFunction(_))
-                        )
-                    }) =>
-            {
-                self.discard_function_operand(ctx, value)?;
-                return Ok(None);
+            Expr::LocalSet(id, value) => {
+                return self
+                    .assign_binding(ctx, *id, value)
+                    .map_err(|error| self.shapes.annotate_local(error, *id));
             }
-            Expr::LocalSet(id, value) => self
-                .local_set(ctx, *id, value)
-                .map_err(|error| self.shapes.annotate_local(error, *id))?,
             Expr::Update { id, op, prefix } => {
                 let op = match op {
                     UpdateOp::Increment => BinaryOp::Add,
@@ -583,54 +570,44 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::ThisProvenClass(class_name) => {
                 self.boolean(ctx, self.is_proven_this_class(ctx, class_name))
             }
-            Expr::StaticFieldGet { field_name, .. } | Expr::StaticFieldSet { field_name, .. }
-                if let Some(class) = self.value_class(expr) =>
-            {
-                let constructor = self.class_object(ctx, class)?;
-                let key = self.string(ctx, field_name);
-                let assigned = match expr {
-                    Expr::StaticFieldSet { value, .. } => Some(self.dynamic_operand(ctx, value)?),
-                    _ => None,
-                };
-                let read = self.dynamic_property(ctx, constructor, key, assigned)?;
-                assigned.unwrap_or(read)
+            Expr::StaticFieldGet { field_name, .. } | Expr::StaticFieldSet { field_name, .. } => {
+                match self.static_field(expr) {
+                    Some(StaticField::Class(class, definition)) => {
+                        let constructor = self.class_object(ctx, class)?;
+                        let private = definition
+                            .and_then(|field| hir_compat::private_key(class.declaration.id, field));
+                        let key = self.string(ctx, private.as_deref().unwrap_or(field_name));
+                        let assigned = match expr {
+                            Expr::StaticFieldSet { value, .. } => {
+                                Some(self.dynamic_operand(ctx, value)?)
+                            }
+                            _ => None,
+                        };
+                        if let (Some(field), Some(value)) = (definition, assigned) {
+                            self.define_field(ctx, constructor, key, value, field);
+                            value
+                        } else {
+                            let read = self.dynamic_property(ctx, constructor, key, assigned)?;
+                            assigned.unwrap_or(read)
+                        }
+                    }
+                    Some(StaticField::Local(id)) => {
+                        if let Expr::StaticFieldSet { value, .. } = expr {
+                            return self.assign_binding(ctx, id, value);
+                        }
+                        self.load_local(ctx, id)?
+                    }
+                    None => {
+                        let id = self
+                            .shapes
+                            .symbol(expr)
+                            .and_then(|s| s.class_id())
+                            .ok_or_else(|| internal!("missing class for computed field"))?;
+                        let env = self.shared_class_environment(ctx, id.0)?;
+                        self.class_slot(ctx, env, field_name, expr)?
+                    }
+                }
             }
-            Expr::StaticFieldGet { field_name, .. } | Expr::StaticFieldSet { field_name, .. }
-                if self
-                    .shapes
-                    .specialization
-                    .instances
-                    .expressions()
-                    .static_field(expr)
-                    .is_none() =>
-            {
-                let id = self
-                    .shapes
-                    .symbol(expr)
-                    .and_then(|s| s.class_id())
-                    .ok_or_else(|| internal!("missing class for computed field"))?;
-                let env = self.shared_class_environment(ctx, id.0)?;
-                self.class_slot(ctx, env, field_name, expr)?
-            }
-            // A field holding one known function stores nothing.
-            Expr::StaticFieldSet { value, .. } if self.shapes.erased_static(expr) => {
-                self.discard_function_operand(ctx, value)?;
-                return Ok(None);
-            }
-            Expr::StaticFieldGet {
-                class_name,
-                field_name,
-            } => self.load_local(ctx, self.shapes.static_field(expr, class_name, field_name)?)?,
-            Expr::StaticFieldSet {
-                class_name,
-                field_name,
-                value,
-                ..
-            } => self.local_set(
-                ctx,
-                self.shapes.static_field(expr, class_name, field_name)?,
-                value,
-            )?,
             Expr::New { byte_offset, .. }
                 if let Some(class) = self.shapes.symbol(expr).and_then(|s| s.instance()) =>
             {
@@ -793,6 +770,22 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             self.emit_value(UndefinedOp::with_type(ctx, ty), ctx)
         })
+    }
+
+    fn assign_binding(
+        &mut self,
+        ctx: &mut Context,
+        id: LocalId,
+        value: &'s Expr,
+    ) -> Result<Option<Value>> {
+        if matches!(
+            self.local_storage(id),
+            Some(crate::engine::Storage::ErasedFunction(_))
+        ) {
+            self.discard_function_operand(ctx, value)?;
+            return Ok(None);
+        }
+        self.local_set(ctx, id, value).map(Some)
     }
 
     /// `local = value`, fitted to the local's type.

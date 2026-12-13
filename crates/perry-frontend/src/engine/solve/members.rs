@@ -1,6 +1,6 @@
 //! Property access, class fields, object spreads, collections, and function comparisons.
 use super::*;
-use crate::{engine::types::LocalStorage, narrowing::Discriminant};
+use crate::narrowing::Discriminant;
 
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_children(
@@ -128,7 +128,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(lidx) = self.index.local_idx(id) else {
             return Ok(Ty::OPEN);
         };
+        self.read_binding(s, lidx, read)
+    }
+
+    pub(super) fn read_binding(
+        &mut self,
+        s: &mut EvalState<'h>,
+        lidx: LocalIdx,
+        read: Option<&Expr>,
+    ) -> Result<Ty> {
         let local = self.index.locals.rows[lidx];
+        let id = local.id;
         if matches!(
             self.index.view(self.instances[s.inst].template).kind,
             TemplateKind::FieldInitializers(_)
@@ -157,7 +167,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if local.flags.contains(LocalFlags::INFERRED_DEFERRED)
             && ty != Ty::BOTTOM
             && !s.guards.initialized(id)
-            && !self.types.may_reference(ty)
+            && (local.flags.contains(LocalFlags::STATIC_FIELD) || !self.types.may_reference(ty))
         {
             self.write_local_value(s, lidx, Ty::VOID)?;
             ty = self.types.with_absences(ty, Absence::Undefined);
@@ -186,44 +196,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         Ok(ty)
-    }
-
-    fn static_field_loc(&self, site: &Expr) -> Option<LocId> {
-        match self.index.locals.rows[self.index.expressions.static_field(site)?].storage {
-            LocalStorage::Module(loc) => Some(loc),
-            LocalStorage::Activation(_) => None,
-        }
-    }
-
-    pub(super) fn read_static_field(&mut self, reader: InstanceId, site: &Expr) -> Ty {
-        self.static_field_loc(site)
-            .map_or(Ty::OPEN, |loc| self.read_loc(loc, reader))
-    }
-
-    /// `site`, a write of `value` to a static field. A field whose annotation names its type
-    /// keeps that type, which the value converts to, as a declared binding's does; functions
-    /// decide the type of one whose annotation admits them.
-    pub(super) fn write_static_field(
-        &mut self,
-        s: &mut EvalState<'h>,
-        site: &'h Expr,
-        value: &'h Expr,
-    ) -> Result<Ty> {
-        let val_ty = self.eval_expr(s, value)?;
-        let Some(loc) = self.static_field_loc(site) else {
-            return Ok(val_ty);
-        };
-        let declared = (self.index.expressions.static_field(site))
-            .map_or(Ty::OPEN, |local| self.index.locals.rows[local].declared);
-        if !self.types.fixes_layout(declared) {
-            let norm = self
-                .types
-                .normalize_for_storage(self.ctx, self.decls, val_ty);
-            self.write_loc(loc, norm);
-        } else {
-            self.record_coercion(s.inst, value, val_ty, declared);
-        }
-        Ok(val_ty)
     }
 
     pub(super) fn eval_collection_constructor(
@@ -314,7 +286,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 true
             }
-            TyKind::ClassInst(id) => self.class_insts[id].prototype.is_some(),
+            TyKind::ClassInst(id) => self.class_insts[id].mode.reflective(),
             TyKind::Union(span) => {
                 let members = self.types.ty_slice(span).to_vec();
                 Resolver::new(self.ctx, self.decls, self.types).union_family(&members)
@@ -485,7 +457,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let boxed = self.boxed_members(receiver);
         if boxed || is_class {
             if self.is_index(idx_ty) {
-                self.record_numeric_class_reads(s.inst, BuiltinRead::Exact);
+                self.record_numeric_class_reads(s.inst, MemberRead::Exact);
             } else {
                 self.reach_homes(receiver);
                 self.read_key(s.inst, index, idx_ty);
@@ -552,12 +524,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.facts.flags.homes.insert(Homes::instance(class));
                 return Ok(Ty::DYNAMIC);
             }
-            if matches!(object, Expr::ClassRef(_))
-                && self.index.expressions.static_field(object).is_some()
-            {
-                return Ok(self.read_static_field(s.inst, object));
-            }
             if matches!(object, Expr::ClassRef(_)) {
+                if let Some((local, _)) = self.index.expressions.static_field(object) {
+                    return self.read_binding(s, local, Some(site));
+                }
                 self.note_function_meta_name(property);
                 let constructor = self.eval_expr(s, object)?;
                 self.make_dynamic(constructor);
@@ -828,15 +798,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             let cid = self.class_insts[class].class;
             if property == "constructor" {
                 self.facts.escape_constructor(self.index, cid);
-            } else if std::iter::once(cid)
-                .chain(self.index.ancestry(cid))
-                .any(|c| {
-                    self.index
-                        .class(c)
-                        .members
-                        .iter()
-                        .any(|&(name, kind, _)| kind == MemberKind::Method && name == property)
-                })
+            } else if self
+                .index
+                .prototype_member(cid, property, MemberKind::Method)
+                .is_some()
             {
                 self.make_dynamic(stripped);
                 self.read_builtins(inst, |key| key.named(property));

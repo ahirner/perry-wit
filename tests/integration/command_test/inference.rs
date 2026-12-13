@@ -409,6 +409,19 @@ console.log(read(false), read(true))
             "9 bigint 10 4 number 5\nstring ok number 3\nstring x\nundefined 1\n",
         ),
         (
+            "static_accessor_without_construction",
+            r#"
+class Counter {
+  static before = #n in Counter;
+  static #n = 7;
+  static get count() { return this.#n; }
+  static set count(n) { this.#n = n; }
+}
+console.log(Counter.before, Counter.count++, Counter.count, Object.keys(Counter).join());
+"#,
+            "false 7 8 before\n",
+        ),
+        (
             "static_generic_and_implicit_classes",
             r#"
 class Util {
@@ -427,12 +440,15 @@ class Box {
 console.log("before Pair");
 function mark(): number { console.log("Pair initialized"); return 2; }
 class Pair {
+  static before = Pair.read();
   static first = mark();
+  static read() { return Pair.first; }
   static mark = Pair.first + 1;
   static scale(n: number): number { return Pair.mark * n; }
   constructor(a, b) { this.a = a; this.b = b; }
   swap() { return new Pair(this.b, this.a); }
 }
+console.log(Pair.before, Pair.read());
 const bn = new Box(1);
 const bs = new Box("a");
 const numbers = [], words = [];
@@ -445,7 +461,7 @@ bn.value = 5;
 const swapped = new Pair(1, "x").swap();
 console.log(Util.wrap(2)[0], Util.wrap("a")[0] + "!", bn instanceof Box, bs instanceof Box, bn.value, bs.map(s => s + "!"), swapped.a, swapped.b, bs.$$perryMethod_map(), Util.label("x"), Pair.scale(2));
 "#,
-            "before Pair\nPair initialized\n1 1 1 a\n1 3 box\n2 a! true true 5 a! x 1 a xu 6\n",
+            "before Pair\nPair initialized\nundefined 2\n1 1 1 a\n1 3 box\n2 a! true true 5 a! x 1 a xu 6\n",
         ),
         (
             "class_and_method_type_parameters_have_separate_scopes",

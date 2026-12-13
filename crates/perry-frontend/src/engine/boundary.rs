@@ -8,7 +8,7 @@ use super::types::{
     TemplateId, Ty, TypeTable,
 };
 use crate::hir_compat;
-use crate::source::MemberKind;
+use crate::source::{ClassHome, MemberKind, NamedMember};
 use perry_hir::{
     ir::{Expr, Function, Param, Stmt},
     types::{FuncId, LocalId},
@@ -43,7 +43,6 @@ pub(crate) enum TemplateKind {
     FieldInitializers(ClassId),
     ClassConstructor(ClassId),
     ClassMember(ClassId, MemberKind),
-    ClassStaticMethod(ClassId),
     Closure(ExprIdx),
     PromiseResolve(PromiseSite),
     PromiseReject(PromiseSite),
@@ -51,7 +50,7 @@ pub(crate) enum TemplateKind {
 
 impl TemplateKind {
     pub(super) fn is_class_member(self) -> bool {
-        matches!(self, Self::ClassMember(..) | Self::ClassStaticMethod(_))
+        matches!(self, Self::ClassMember(..))
     }
 }
 
@@ -118,11 +117,7 @@ impl<'h> TemplateView<'h> {
     pub(crate) fn class_environment(&self) -> Option<ClassId> {
         use TemplateKind::*;
         match self.kind {
-            ClassConstructor(id) | ClassMember(id, _) | ClassStaticMethod(id)
-                if self.uses_class_environment =>
-            {
-                Some(id)
-            }
+            ClassConstructor(id) | ClassMember(id, _) if self.uses_class_environment => Some(id),
             _ => None,
         }
     }
@@ -208,10 +203,7 @@ pub(crate) struct ClassInfo<'h> {
     pub(super) parent: Option<ClassId>,
     pub(super) hierarchy: bool,
     pub(super) fields: Vec<(&'h perry_hir::ir::ClassField, Ty)>,
-    pub(super) members: Vec<(&'h str, MemberKind, TemplateId)>,
-    /// Static methods and the locations of static fields. Once the class is a value, its
-    /// constructor object holds both.
-    pub(super) statics: Vec<(&'h str, TemplateId)>,
+    pub(super) members: Vec<(NamedMember<'h>, TemplateId)>,
     pub(super) static_fields: super::types::LocationSpan,
     /// Whether a function defines the class, anew on each call.
     pub(super) per_evaluation: bool,
@@ -444,27 +436,48 @@ impl<'h> ModuleIndex<'h> {
     pub(crate) fn ancestry(&self, class: ClassId) -> impl Iterator<Item = ClassId> + '_ {
         std::iter::successors(Some(class), |id| self.class(*id).parent).take(self.classes.len())
     }
+    /// The nearest descriptor shadows both halves of any inherited accessor.
+    fn class_members<'a>(
+        &'a self,
+        class: ClassId,
+        home: ClassHome,
+        name: &'a str,
+    ) -> impl Iterator<Item = (MemberKind, TemplateId)> + 'a {
+        self.ancestry(class)
+            .find_map(|id| {
+                let mut matching = self
+                    .class(id)
+                    .members
+                    .iter()
+                    .filter(move |(member, _)| member.home == home && member.name == name)
+                    .peekable();
+                matching.peek()?;
+                Some(matching)
+            })
+            .into_iter()
+            .flatten()
+            .map(|(member, template)| (member.kind, *template))
+    }
+
     pub(super) fn prototype_member(
         &self,
         class: ClassId,
         name: &str,
         kind: MemberKind,
     ) -> Option<TemplateId> {
-        self.class(class)
-            .members
-            .iter()
-            .find_map(|&(key, member, template)| {
-                (key == name && member == kind).then_some(template)
-            })
+        self.class_members(class, ClassHome::Prototype, name)
+            .find_map(|(member, template)| (member == kind).then_some(template))
     }
-    pub(super) fn static_method(&self, class: ClassId, name: &str) -> Option<TemplateId> {
-        self.ancestry(class).find_map(|id| {
-            self.class(id)
-                .statics
-                .iter()
-                .find_map(|&(key, template)| (key == name).then_some(template))
-        })
+
+    pub(super) fn static_member(
+        &self,
+        class: ClassId,
+        name: &str,
+    ) -> Option<(MemberKind, TemplateId)> {
+        self.class_members(class, ClassHome::Constructor, name)
+            .next()
     }
+
     pub(crate) fn local_idx(&self, id: LocalId) -> Option<LocalIdx> {
         self.locals.index(id)
     }

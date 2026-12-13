@@ -638,10 +638,14 @@ class Scale {
   class BaseThis {
     static n = 7;
     static get(): number { return this.n; }
+    static get value(): number { return this.n; }
+    static set value(n: number) { this.n = n; }
+    get value(): number { return 1; }
   }
   class ChildThis extends BaseThis {
     static n = 9;
   }
+  console.log("member-home", ChildThis.value++, BaseThis.value, ChildThis.value, new ChildThis().value);
   const dvEnum = new DataView(new ArrayBuffer(4));
   Object.defineProperty(dvEnum, "foo", { value: 7, enumerable: true });
   const bytesNoProto: any = new Uint8Array([5, 6]);

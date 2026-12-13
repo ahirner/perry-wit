@@ -56,20 +56,20 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Records that `reader` reads the built-in functions and static methods whose keys `read`
     /// selects. [Self::activate_builtins] boxes those whose holder dynamic values reach.
     pub(super) fn read_builtins(&mut self, reader: InstanceId, read: impl Fn(BuiltinKey) -> bool) {
-        self.record_builtin_reads(reader, BuiltinRead::Exact, true, Homes::ALL, read);
+        self.record_builtin_reads(reader, MemberRead::Exact, true, Homes::ALL, read);
     }
 
     /// Records that `reader` observes whether the built-in members at `homes` under the key
-    /// `name` are installed ([BuiltinRead::Presence]).
+    /// `name` are installed ([MemberRead::Presence]).
     pub(super) fn observe_builtins(&mut self, reader: InstanceId, homes: Homes, name: &str) {
         let read = |key: BuiltinKey| key.named(name);
-        self.record_builtin_reads(reader, BuiltinRead::Presence, true, homes, read);
+        self.record_builtin_reads(reader, MemberRead::Presence, true, homes, read);
     }
 
     /// Records that `reader` reads the member `name` of a value whose prototype chain reaches
     /// `homes`: the built-in functions under that key there, and the static methods of that name.
     pub(super) fn read_builtins_at(&mut self, reader: InstanceId, homes: Homes, name: &str) {
-        self.record_builtin_reads(reader, BuiltinRead::Exact, true, homes, |key| {
+        self.record_builtin_reads(reader, MemberRead::Exact, true, homes, |key| {
             key.named(name)
         });
     }
@@ -108,7 +108,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn record_builtin_reads(
         &mut self,
         reader: InstanceId,
-        observed: BuiltinRead,
+        observed: MemberRead,
         named: bool,
         homes: Homes,
         read: impl Fn(BuiltinKey) -> bool,
@@ -118,7 +118,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         // A computed key alone must not allocate the prototype registry. A wildcard
         // call that reaches a built-in installs its home with the method.
-        if observed == BuiltinRead::Exact
+        if observed == MemberRead::Exact
             && !self.reads_enumerable_keys(reader)
             && (read(BuiltinKey::Name("prototype")) || read(BuiltinKey::Name("__proto__")))
         {
@@ -128,13 +128,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.facts.flags.reads_to_string_tag = true;
         }
         let reads_to_string = read(BuiltinKey::Name("toString"));
-        for (template, first) in self.index.builtins().zip(&mut self.builtin_readers) {
+        for template in self.index.builtins() {
             if let TemplateKind::Builtin(builtin) = self.index.view(template).kind
                 && builtin.homes().intersects(homes)
                 && (builtin.matches(&read)
                     || (reads_to_string && builtin.key.symbol_named("toStringTag")))
             {
-                observe(first, reader, observed);
+                self.template_uses[template].observe(reader, observed);
             }
         }
         self.record_class_reads(reader, observed, |name| read(BuiltinKey::Name(name)));
@@ -143,25 +143,20 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn record_class_reads(
         &mut self,
         reader: InstanceId,
-        observed: BuiltinRead,
+        observed: MemberRead,
         matches: impl Fn(&str) -> bool,
     ) {
         for class in self.index.classes.values() {
-            for &(name, template) in &class.statics {
-                if matches(name) {
-                    observe(&mut self.static_readers[template], reader, observed);
-                }
-            }
-            for &(name, kind, template) in &class.members {
-                if kind == MemberKind::Method && matches(name) {
-                    observe(&mut self.static_readers[template], reader, observed);
+            for &(member, template) in &class.members {
+                if member.kind == MemberKind::Method && matches(member.name) {
+                    self.template_uses[template].observe(reader, observed);
                 }
             }
         }
     }
 
     /// Records that `reader` reads numeric-named class methods/statics (such as `"7"` or `"NaN"`).
-    pub(super) fn record_numeric_class_reads(&mut self, reader: InstanceId, observed: BuiltinRead) {
+    pub(super) fn record_numeric_class_reads(&mut self, reader: InstanceId, observed: MemberRead) {
         self.record_class_reads(reader, observed, |name| name.parse::<f64>().is_ok());
     }
 
@@ -175,16 +170,16 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// ([Self::observe_reflectively]), and `JSON.stringify` reads the names of its replacer list
     /// where it is called ([Self::read_listed_keys]).
     pub(super) fn read_key(&mut self, reader: InstanceId, index: &Expr, key: Ty) {
-        self.record_key(reader, index, key, BuiltinRead::Exact);
+        self.record_key(reader, index, key, MemberRead::Exact);
     }
 
     /// Records that `reader` observes whether the built-in members the computed key `index` of
     /// type `key` can name are installed, as [Self::read_key] selects them.
     pub(super) fn observe_key(&mut self, reader: InstanceId, index: &Expr, key: Ty) {
-        self.record_key(reader, index, key, BuiltinRead::Presence);
+        self.record_key(reader, index, key, MemberRead::Presence);
     }
 
-    fn record_key(&mut self, reader: InstanceId, index: &Expr, key: Ty, observed: BuiltinRead) {
+    fn record_key(&mut self, reader: InstanceId, index: &Expr, key: Ty, observed: MemberRead) {
         if let Expr::WellKnownSymbol(symbol) = index {
             return self.record_builtin_reads(reader, observed, true, Homes::ALL, |key| {
                 key.symbol_named(symbol)
@@ -235,9 +230,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             (listed.as_ref()).is_none_or(|names| names.iter().any(|listed| listed.get(ctx) == name))
         };
         let observed = if listed.is_some() {
-            BuiltinRead::Exact
+            MemberRead::Exact
         } else {
-            BuiltinRead::Wildcard
+            MemberRead::Wildcard
         };
         self.record_builtin_reads(reader, observed, false, Homes::ALL, |key| match key {
             BuiltinKey::Getter(name) => selected(name),
@@ -248,12 +243,12 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// Records that `reader` observes, as `observed` caps, every built-in member under a key it
     /// does not name.
-    fn read_any_key(&mut self, reader: InstanceId, observed: BuiltinRead) {
+    fn read_any_key(&mut self, reader: InstanceId, observed: MemberRead) {
         self.facts.flags.reads_function_name = true;
         self.facts.flags.reads_function_length = true;
         self.record_builtin_reads(
             reader,
-            observed.min(BuiltinRead::Wildcard),
+            observed.min(MemberRead::Wildcard),
             false,
             Homes::ALL,
             |_| true,
@@ -377,21 +372,21 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Records that a value reaches `home` and that the runtime reads each of its built-in
     /// functions: the iteration protocol calls a generator's methods without naming them.
     pub(super) fn read_home(&mut self, reader: InstanceId, home: Home) {
-        self.record_home_read(reader, BuiltinRead::Exact, home);
+        self.record_home_read(reader, MemberRead::Exact, home);
     }
 
     pub(super) fn record_home_read(
         &mut self,
         reader: InstanceId,
-        observed: BuiltinRead,
+        observed: MemberRead,
         home: Home,
     ) {
         self.facts.flags.homes.insert(Homes::of(&[home]));
-        for (template, first) in self.index.builtins().zip(&mut self.builtin_readers) {
+        for template in self.index.builtins() {
             if let TemplateKind::Builtin(builtin) = self.index.view(template).kind
                 && builtin.home == home
             {
-                observe(first, reader, observed);
+                self.template_uses[template].observe(reader, observed);
             }
         }
     }
@@ -400,7 +395,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// when a boxed built-in function calls it with any. A descriptor of a key carries the value
     /// of the property it names and a definition of a key keeps the attributes and the value it
     /// omits, so each reads its key as a computed read does, and a key test or a deletion shows
-    /// whether a member is installed ([BuiltinRead::Presence]); a definition of several reads the
+    /// whether a member is installed ([MemberRead::Presence]); a definition of several reads the
     /// names its properties object holds. Own key lists show
     /// the installed names, symbols, or both. An installed descriptor or prototype stores any
     /// value where conversions look.
@@ -427,9 +422,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         match op {
             JsonDescriptor | JsonHasProperty | JsonDefineProperty | JsonReflectDelete => {
                 let observed = if matches!(op, JsonHasProperty | JsonReflectDelete) {
-                    BuiltinRead::Presence
+                    MemberRead::Presence
                 } else {
-                    BuiltinRead::Exact
+                    MemberRead::Exact
                 };
                 match second.flatten() {
                     Some((index, key)) => self.record_key(reader, index, key, observed),
@@ -441,7 +436,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Some(Some((_, properties))) => self.read_fields(reader, properties),
                 None => self.record_builtin_reads(
                     reader,
-                    BuiltinRead::Wildcard,
+                    MemberRead::Wildcard,
                     false,
                     Homes::ALL,
                     |_| true,
@@ -567,7 +562,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     /// The built-in members installed without a boxed function at a home that dynamic values
-    /// reach: those that readers observe only as [BuiltinRead::Presence], and data properties.
+    /// reach: those that readers observe only as [MemberRead::Presence], and data properties.
     /// A member that a boxed arm of a `live` instance installs with its value needs no
     /// placeholder, and a constructor's own member needs one only where the constructor holds
     /// its value, the one way code reaches it.
@@ -585,18 +580,22 @@ impl<'h, 'a> Solver<'h, 'a> {
                 (valued.iter()).any(|b| b.home == Home::Global && b.key.named(name))
             })
         };
-        (self.index.builtins().zip(&self.builtin_readers))
-            .filter_map(
-                |(template, reader)| match (self.index.view(template).kind, reader) {
+        self.index
+            .builtins()
+            .filter_map(|template| {
+                match (
+                    self.index.view(template).kind,
+                    self.template_uses[template].reader,
+                ) {
                     (TemplateKind::Builtin(builtin), Some((_, observed)))
                         if builtin.homes().intersects(homes)
-                            && (*observed == BuiltinRead::Presence || builtin.data().is_some()) =>
+                            && (observed == MemberRead::Presence || builtin.data().is_some()) =>
                     {
                         Some(builtin)
                     }
                     _ => None,
-                },
-            )
+                }
+            })
             .filter(|&present| {
                 !valued.iter().any(|&b| std::ptr::eq(b, present))
                     && std::iter::once(present.home)
@@ -606,21 +605,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             .collect()
     }
 
-    /// The class methods that readers observe only as [BuiltinRead::Presence].
-    pub(super) fn present_methods(&self) -> BitSet {
-        let mut present = BitSet::default();
-        for (template, reader) in self.static_readers.iter_enumerated() {
-            if matches!(reader, Some((_, BuiltinRead::Presence))) {
-                present.insert(template.index());
-            }
-        }
-        present
-    }
-
     /// The row that boxes the class method `template` for the first reader of its value.
-    fn method_row(&self, template: TemplateId) -> Option<(TemplateId, InstanceId, BuiltinRead)> {
-        let (reader, observed) = self.static_readers[template]?;
-        (observed != BuiltinRead::Presence).then_some((template, reader, BuiltinRead::Exact))
+    fn method_row(&self, template: TemplateId) -> Option<(TemplateId, InstanceId, MemberRead)> {
+        let (reader, observed) = self.template_uses[template].reader?;
+        (observed != MemberRead::Presence).then_some((template, reader, MemberRead::Exact))
     }
 
     /// Boxes each built-in function whose name a dynamic value reads and whose home dynamic
@@ -647,14 +635,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             let mut rows: Vec<_> = self
                 .index
                 .builtins()
-                .zip(&self.builtin_readers)
-                .filter_map(|(template, &reader)| match self.index.view(template).kind {
+                .filter_map(|template| match self.index.view(template).kind {
                     TemplateKind::Builtin(builtin) if builtin.homes().intersects(homes) => {
-                        let (reader, observed) = reader?;
+                        let (reader, observed) = self.template_uses[template].reader?;
                         // A wildcard reaches a method body through a boxed call. Evaluating it
                         // earlier would let its own callback calls activate the whole dispatcher.
-                        let callable = observed == BuiltinRead::Exact
-                            || (observed == BuiltinRead::Wildcard
+                        let callable = observed == MemberRead::Exact
+                            || (observed == MemberRead::Wildcard
                                 && self.facts.flags.observes(DynamicSource::BoxedCall));
                         (callable && builtin.data().is_none())
                             .then_some((template, reader, observed))
@@ -666,20 +653,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let dynamic = class
                     .identity_template()
                     .is_some_and(|template| self.facts.dynamic.contains(template.index()));
-                if self.facts.escaped_constructors.contains(cid.0 as usize)
-                    || (self.facts.reads_constructor && dynamic)
-                {
-                    rows.extend(
-                        class
-                            .statics
-                            .iter()
-                            .filter_map(|&(_, t)| self.method_row(t)),
-                    );
-                }
-                if dynamic {
-                    rows.extend(class.members.iter().filter_map(|&(_, kind, template)| {
-                        (kind == MemberKind::Method).then(|| self.method_row(template))?
-                    }));
+                let constructor = self.facts.escaped_constructors.contains(cid.0 as usize)
+                    || self.facts.reads_constructor && dynamic;
+                for &(member, template) in &class.members {
+                    let reachable = match member.home {
+                        ClassHome::Constructor => constructor,
+                        ClassHome::Prototype => dynamic,
+                    };
+                    if reachable && member.kind == MemberKind::Method {
+                        rows.extend(self.method_row(template));
+                    }
                 }
             }
             let before = self.facts.flags.homes;
@@ -708,17 +691,5 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         Ok(())
-    }
-}
-
-/// Records that `reader` observes `observed` of a built-in member that `first` records the first
-/// reader of, which becomes `reader` when it observes more.
-fn observe(
-    first: &mut Option<(InstanceId, BuiltinRead)>,
-    reader: InstanceId,
-    observed: BuiltinRead,
-) {
-    if first.is_none_or(|(_, prior)| observed > prior) {
-        *first = Some((reader, observed));
     }
 }

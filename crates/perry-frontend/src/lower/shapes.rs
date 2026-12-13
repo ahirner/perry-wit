@@ -257,43 +257,6 @@ impl<'h, T> Shapes<'h, T> {
         self.class_records.get(&inner).copied()
     }
 
-    pub(super) fn static_field(
-        &self,
-        site: &perry_hir::ir::Expr,
-        class: &str,
-        name: &str,
-    ) -> Result<perry_hir::types::LocalId> {
-        self.specialization
-            .instances
-            .expressions()
-            .static_field(site)
-            .map(|local| self.specialization.instances.locals.rows[local].id)
-            .ok_or_else(|| {
-                diag!(
-                    codes::TYPE_MISMATCH,
-                    "static field {class}.{name} not found"
-                )
-            })
-    }
-
-    /// Whether the static field `site` accesses holds one known function, which it stores as
-    /// nothing.
-    pub(super) fn erased_static(&self, site: &perry_hir::ir::Expr) -> bool {
-        let specialization = self.specialization;
-        let local = (specialization.instances.expressions().static_field(site))
-            .and_then(|local| specialization.instances.locals.rows.get(local));
-        local.is_some_and(|local| {
-            specialization
-                .bodies
-                .static_fields
-                .iter()
-                .any(|&(id, storage)| {
-                    id == local.id
-                        && matches!(storage, Some(crate::engine::Storage::ErasedFunction(_)))
-                })
-        })
-    }
-
     pub(super) fn is_builtin(&self, constructor: &perry_hir::ir::Expr) -> bool {
         self.symbol(constructor)
             .and_then(|s| s.declaration())

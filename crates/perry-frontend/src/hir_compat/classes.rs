@@ -171,7 +171,12 @@ pub(crate) fn super_method(expr: &Expr) -> Option<(&str, &[Expr])> {
     }
 }
 
-pub(super) fn preserve_field_type(property: &mut ast::ClassProp) {
+pub(super) fn preserve_field(property: &mut ast::ClassProp) {
+    // HIR omits uninitialized public statics. Their own properties still appear in order.
+    if property.is_static && !property.declare && !property.is_abstract && property.value.is_none()
+    {
+        property.value = Some(ast::Expr::undefined(property.span));
+    }
     if property.is_optional
         && let Some(mut annotation) = property.type_ann.take()
     {
@@ -196,7 +201,11 @@ pub(crate) fn hidden_field(field: &ClassField) -> bool {
     private_field(field) || matches!(field.origin, perry_hir::ir::ClassFieldOrigin::Capture)
 }
 
-pub(crate) fn private_field(field: &ClassField) -> bool {
+pub(crate) fn private_key(class: perry_hir::ir::ClassId, field: &ClassField) -> Option<String> {
+    private_field(field).then(|| perry_hir::private_names::private_value_key(class, &field.name))
+}
+
+fn private_field(field: &ClassField) -> bool {
     field.is_private && field.name.starts_with('#')
 }
 

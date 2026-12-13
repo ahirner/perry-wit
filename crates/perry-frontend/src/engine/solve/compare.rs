@@ -241,19 +241,24 @@ impl<'h, 'a> Solver<'h, 'a> {
         let id = ClassId(class);
         let info = (self.index.classes.get(&id))
             .ok_or_else(|| perry_wit_diagnostics::internal!("private name of an unknown class"))?;
-        let is_static = info
-            .declaration
-            .static_fields
+        let static_method = info
+            .members
             .iter()
-            .any(|f| f.name == name)
-            || info.statics.iter().any(|&(member, _)| member == name);
+            .any(|(member, _)| member.home == ClassHome::Constructor && member.name == name);
+        let is_static = static_method
+            || info
+                .declaration
+                .static_fields
+                .iter()
+                .any(|f| f.name == name);
         let key = perry_hir::private_names::private_value_key(class, name);
         let late = !info.direct_constructor && info.fields.iter().any(|(f, _)| f.name == key);
         let per_evaluation = info.per_evaluation;
         let mut outcomes = Vec::new();
         for alternative in self.types.alternatives(&value).to_vec() {
             outcomes.push(match self.types.kind(alternative) {
-                TyKind::ClassConstructor(other) if is_static => Brand::Known(other == id),
+                TyKind::ClassConstructor(other) if static_method => Brand::Known(other == id),
+                TyKind::ClassConstructor(other) if !is_static || other != id => Brand::Known(false),
                 TyKind::ClassInst(_) if is_static => Brand::Known(false),
                 TyKind::ClassInst(instance) => {
                     match (self.index.ancestry(self.class_insts[instance].class))
@@ -280,7 +285,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     "receiver of private name '{name}' must be an instance of its declaring class known at compile time, since a function defines the class"
                 )));
             }
-            _ if is_static => {
+            _ if static_method => {
                 let ctor = self.index.class(id).ctor;
                 let args =
                     vec![Ty::DYNAMIC; ctor.map_or(0, |tid| self.index.view(tid).params.len())];
@@ -292,6 +297,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 SiteResolution::IsClass(class)
             }
             _ => {
+                if is_static {
+                    self.facts.escape_constructor(self.index, id);
+                }
                 self.make_dynamic(value);
                 return Ok(Ty::BOOLEAN);
             }

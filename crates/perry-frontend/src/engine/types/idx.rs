@@ -565,7 +565,14 @@ impl LocalFlags {
     pub(crate) const FORWARD_CAPTURED: Self = Self(1 << 10);
     pub(crate) const FOR_OF: Self = Self(1 << 11);
     pub(crate) const GLOBAL_SLOT: Self = Self(1 << 13);
-    pub(crate) const STATIC_FIELD: Self = Self((1 << 14) | Self::GLOBAL_SLOT.0 | Self::GENERATED.0);
+    pub(in crate::engine) const STATIC_FIELD: Self = Self(
+        (1 << 14)
+            | Self::INFERRED_DEFERRED.0
+            | Self::GLOBAL_SLOT.0
+            | Self::GENERATED.0
+            | Self::MODULE.0
+            | Self::CAPTURED.0,
+    );
     pub(crate) const CHECKED_GLOBAL: Self = Self((1 << 16) | Self::GLOBAL_SLOT.0);
     pub(crate) const NON_NULL_ASSERTION: Self = Self(1 << 3);
     pub(crate) const ASSERTED: Self = Self(1 << 15);

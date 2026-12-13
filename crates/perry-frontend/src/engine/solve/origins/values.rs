@@ -172,6 +172,10 @@ impl<'h> Solver<'h, '_> {
         let Some(local) = self.index.local_idx(id) else {
             return Provenance::UNKNOWN;
         };
+        self.binding_origin(site, local)
+    }
+
+    fn binding_origin(&mut self, site: Site, local: LocalIdx) -> Provenance {
         let info = self.index.locals.rows[local];
         if info.flags.contains(LocalFlags::CAPTURED)
             || info.owner != self.instances[site.owner].template
@@ -448,7 +452,7 @@ impl<'h> Solver<'h, '_> {
             };
             let instance = &self.class_insts[class];
             if object.visibility.exposed()
-                || instance.prototype.is_some()
+                || instance.mode.reflective()
                 || !self.index.class(instance.class).direct_constructor
             {
                 return None;
@@ -547,17 +551,18 @@ impl<'h> Solver<'h, '_> {
 
     fn expression_origin(&mut self, site: Site, expr: &'h Expr, ty: Ty) -> Provenance {
         let reader = site.owner;
-        if let Some(local) = self.index.expressions.static_field(expr) {
-            let frame = self.environment(reader, TemplateId::INIT);
-            let key = Selector::Capture(local);
-            if let Expr::StaticFieldSet { value, .. } = expr {
-                let stored = self.operand(value);
-                self.store(reader, frame, key, stored);
-                return stored.origin;
-            }
-            return self.load(site, frame, key);
+        if let Expr::StaticFieldSet { value, .. } = expr {
+            return self.operand(value).origin;
+        }
+        if let Some((local, _)) = self.index.expressions.static_field(expr) {
+            return self.binding_origin(site, local);
         }
         if let Some(reference) = hir_compat::Reference::of(expr) {
+            if matches!(reference.access, hir_compat::Access::Read)
+                && let Some((local, _)) = self.index.expressions.static_field(reference.object)
+            {
+                return self.binding_origin(site, local);
+            }
             let stored = match reference.access {
                 hir_compat::Access::Assign(rhs) => Some(self.operand(rhs)),
                 hir_compat::Access::Update { .. } => Some(Value::scalar(ty)),

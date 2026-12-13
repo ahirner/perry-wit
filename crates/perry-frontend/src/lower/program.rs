@@ -434,7 +434,7 @@ pub(crate) fn build_module<'r>(
     let installs = specialization.initializes_builtins() || specialization.installs_function_meta();
     let has_init = (exported && installs)
         || !specialization.resources.is_empty()
-        || !bodies.static_fields.is_empty()
+        || specialization.instances.static_fields().next().is_some()
         || statements;
     if has_init {
         // Without exported functions, the top-level statements (with top-level `await`) form

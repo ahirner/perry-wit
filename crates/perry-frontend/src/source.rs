@@ -28,6 +28,19 @@ pub(crate) struct ClassId(pub(crate) perry_hir::ir::ClassId);
 
 pub(crate) use perry_hir::ir::ClassComputedMemberKind as MemberKind;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClassHome {
+    Prototype,
+    Constructor,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct NamedMember<'s> {
+    pub(crate) name: &'s str,
+    pub(crate) kind: MemberKind,
+    pub(crate) home: ClassHome,
+}
+
 pub(crate) fn has_parent(class: &perry_hir::ir::Class) -> bool {
     class.extends.is_some() || class.extends_name.is_some() || class.extends_expr.is_some()
 }
