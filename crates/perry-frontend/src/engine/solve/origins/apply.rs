@@ -16,6 +16,7 @@ struct Actuals<'a> {
 
 struct Application<'a> {
     edge: u32,
+    read_edge: u32,
     actuals: Actuals<'a>,
     mapped: HashMap<OriginId, Refs>,
 }
@@ -177,7 +178,7 @@ impl Solver<'_, '_> {
             Origin::Load(site, key) => {
                 // A cyclic image reads the last approximation. A change to that
                 // approximation is an ordinary dependency of this caller.
-                let key_id = (app.edge, id);
+                let key_id = (app.read_edge, id);
                 let image = if let Some(&loc) = self.facts.origins.images.get(&key_id) {
                     loc
                 } else {
@@ -191,7 +192,7 @@ impl Solver<'_, '_> {
                 let loaded = self.facts.load(
                     &mut self.subscriptions,
                     reader,
-                    site.import(app.edge),
+                    site.import(app.read_edge),
                     bases.refs,
                     key,
                 );
@@ -206,19 +207,29 @@ impl Solver<'_, '_> {
     fn apply_instance(&mut self, actuals: Actuals<'_>, role: usize, target: InstanceId) -> Refs {
         let site = actuals.site;
         let caller = site.owner;
-        let edge = self
-            .facts
-            .origins
-            .edges
-            .insert_full(Edge {
-                caller,
-                operation: site.operation,
-                role,
-                target,
-            })
-            .0 as u32;
+        let edges = &mut self.facts.origins.edges;
+        let key = Edge {
+            caller,
+            operation: site.operation,
+            role,
+            target,
+        };
+        let edge = edges.insert_full(key).0 as u32;
+        // Recursive projections join their growing bases. Keep the actual
+        // call site for allocations, even inside the same recursive body.
+        let read_edge = if self.instances[caller].template == self.instances[target].template {
+            edges
+                .insert_full(Edge {
+                    operation: Operation::Recursive,
+                    ..key
+                })
+                .0 as u32
+        } else {
+            edge
+        };
         let mut app = Application {
             edge,
+            read_edge,
             actuals,
             mapped: HashMap::new(),
         };
@@ -258,15 +269,19 @@ impl Solver<'_, '_> {
                 for j in 0..self.facts.origins.members(&base).len() {
                     let id = self.facts.origins.members(&base)[j];
                     if let Some(array) = self.allocation_layout(id)
-                        && let Some(slot) = self.types.array_storage_loc(array)
+                        && let TyKind::Cell { loc, kind } = self.types.kind(array)
+                        && kind.is_array()
                     {
-                        if !value.refs.is_open()
-                            && self.facts.origins.members(&value.refs).contains(&id)
+                        // Only an inferred element needs a recursive type equation.
+                        // A shared allocation site alone cannot establish one.
+                        let ty = if matches!(self.types.kind(value.ty), TyKind::Cell { kind, .. } if kind.is_array())
+                            && value.refs == Refs::one(id)
                         {
-                            self.write_cell(slot, array);
-                        } else if matches!(self.types.kind(array), TyKind::Cell { .. }) {
-                            self.write_cell(slot, value.ty);
-                        }
+                            array
+                        } else {
+                            value.ty
+                        };
+                        self.write_cell(loc, ty);
                     }
                 }
             }

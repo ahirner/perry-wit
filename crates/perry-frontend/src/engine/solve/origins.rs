@@ -101,6 +101,7 @@ enum Port {
 enum Operation {
     Expression(ExprIdx),
     Generated(Option<ExprIdx>, Runtime),
+    Recursive,
     Frame,
     Rest,
     Promise,
