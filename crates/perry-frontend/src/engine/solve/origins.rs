@@ -104,6 +104,7 @@ impl Provenance {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Selector {
     Field(NameId),
+    Symbol(Option<NameId>),
     /// Caller evidence for a read outside the declared fields. Never a write.
     Lookup(NameId),
     Methods,
@@ -118,6 +119,8 @@ pub(super) enum Selector {
     Capture(LocalIdx),
     Environment(TemplateId),
     This,
+    BoundTarget,
+    Prefix,
     Any,
 }
 
@@ -129,8 +132,10 @@ impl Selector {
         self == other
             || matches!(
                 (self, other),
-                (Any, Field(_) | Item(_) | Element | Index)
-                    | (Field(_) | Item(_) | Element | Index, Any)
+                (Any, Field(_) | Symbol(_) | Item(_) | Element | Index)
+                    | (Field(_) | Symbol(_) | Item(_) | Element | Index, Any)
+                    | (Symbol(None), Symbol(_))
+                    | (Symbol(_), Symbol(None))
                     | (Item(_), Element)
                     | (Element, Item(_))
                     | (Field(_), Index)
@@ -151,13 +156,21 @@ enum Port {
     Pack(ArgumentPack),
     Receiver,
     Environment(TemplateId),
-    Function(BoxedId),
+    Function(Code),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Code {
+    Arm(BoxedId),
+    Bound,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Operation {
     Expression(ExprIdx),
     Pair(ExprIdx),
+    Bound(ExprIdx),
+    External(LocalIdx),
     Generated(Option<ExprIdx>, Runtime),
     Recursive,
     Frame,
@@ -261,7 +274,6 @@ pub(super) struct Origins {
     scratch: OriginUnion,
     edges: Interned<EdgeId, Edge, FxBuildHasher>,
     images: FxHashMap<(EdgeId, OriginId), LocId>,
-    pub(super) open_reads: FxHashMap<(InstanceId, Selector), Provenance>,
 }
 
 impl Origins {
@@ -524,35 +536,6 @@ impl Facts {
             })
     }
 
-    /// The open remainder has the same candidates at every site in a body.
-    /// Its first read subscribes to all of them. Later writes requeue this reader.
-    fn open_projection(
-        &mut self,
-        subscriptions: &mut Subscriptions,
-        reader: InstanceId,
-        key: Selector,
-    ) -> Provenance {
-        if let Some(&origin) = self.origins.open_reads.get(&(reader, key)) {
-            return origin;
-        }
-        subscriptions.read(reader, Fact::Effects(reader));
-        let mut sources = vec![Provenance::UNKNOWN];
-        let mut outputs = self.origins.scopes[reader].outputs;
-        while let Some(base) = outputs {
-            let visibility = self.origins.objects[base].visibility;
-            outputs = visibility.next();
-            if visibility.exposed() {
-                sources.extend(
-                    self.projections(subscriptions, reader, base, key)
-                        .map(|(_, value)| value.origin),
-                );
-            }
-        }
-        let origin = self.origins.union(&sources);
-        self.origins.open_reads.insert((reader, key), origin);
-        origin
-    }
-
     fn load(
         &mut self,
         subscriptions: &mut Subscriptions,
@@ -567,7 +550,7 @@ impl Facts {
         // Only a caller can supply a deferred projection. The module has none.
         let defer = self.origins.module != Some(reader);
         if bases.is_open() {
-            sources.push(self.open_projection(subscriptions, reader, key));
+            sources.push(Provenance::UNKNOWN);
         }
         for base in self.origins.ids(bases) {
             let object = &self.origins.objects[base];
@@ -576,12 +559,10 @@ impl Facts {
                 pending.push(Provenance::one(base));
             }
             exposed |= object.visibility.exposed();
-            if !bases.is_open() || !object.visibility.exposed() {
-                sources.extend(
-                    self.projections(subscriptions, reader, base, key)
-                        .map(|(_, value)| value.origin),
-                );
-            }
+            sources.extend(
+                self.projections(subscriptions, reader, base, key)
+                    .map(|(_, value)| value.origin),
+            );
         }
         if exposed {
             subscriptions.read(reader, Fact::Effects(reader));

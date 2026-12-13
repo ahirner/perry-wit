@@ -24,8 +24,14 @@ impl<'h> Solver<'h, '_> {
                 }
             } else {
                 spread.get_or_insert(values.len());
-                let origin = self.load(site, value.origin, Selector::Element);
-                let ty = self.types.listed(value.ty).unwrap_or(Ty::DYNAMIC);
+                let element = self.types.listed(value.ty);
+                let key = if matches!(args, Arguments::OneSpread(_)) && element.is_none() {
+                    Selector::Any
+                } else {
+                    Selector::Element
+                };
+                let origin = self.load(site, value.origin, key);
+                let ty = element.unwrap_or(Ty::DYNAMIC);
                 values.push(Value { ty, origin });
             }
         }
@@ -53,6 +59,29 @@ impl<'h> Solver<'h, '_> {
         } else {
             actuals.receiver
         }
+    }
+
+    fn member_origin(
+        &mut self,
+        site: Site,
+        bases: Provenance,
+        key: Selector,
+        inherited: Option<BoxedId>,
+    ) -> Provenance {
+        let own = self.load(site, bases, key);
+        let Some(arm) = inherited else {
+            return own;
+        };
+        let code = Code::Arm(arm);
+        if self.builtin_home(code) == Some(Home::FunctionPrototype) {
+            let mut possible = false;
+            self.method_candidates(site.owner, bases, |_, _, _| possible = true);
+            if !possible {
+                return own;
+            }
+        }
+        let method = self.facts.input(site.owner, Port::Function(code));
+        self.facts.origins.join(own, method)
     }
 
     pub(in crate::engine::solve::origins) fn apply_site(
@@ -275,9 +304,7 @@ impl<'h> Solver<'h, '_> {
                 let (base, key) = hir_compat::member(expr)?;
                 let receiver = self.operand(base);
                 let key = self.selector(receiver.ty, key);
-                let own = self.load(site, receiver.origin, key);
-                let inherited = self.facts.input(owner, Port::Function(arm));
-                Some(self.facts.origins.join(own, inherited))
+                Some(self.member_origin(site, receiver.origin, key, Some(arm)))
             }
             DynamicMember(MemberPlan::Property) => {
                 let reference = hir_compat::Reference::of(expr)?;
@@ -364,23 +391,26 @@ impl<'h> Solver<'h, '_> {
             }
             Call(_) | Forward { .. } | RuntimeCall { .. } | DynamicMember(MemberPlan::Dispatch) => {
                 let target = resolution.immediate_calls().next()?;
-                let mut forwarded = None;
                 let args = if let Some(call) = SourceCall::of(expr) {
                     if let Callee::Value(callee) = call.callee {
                         actuals.function = self.operand(callee).origin;
                         if let Some((base, key)) = hir_compat::member(callee) {
                             let receiver = self.operand(base);
                             actuals.receiver = receiver.origin;
-                            if target.callee() == Some(FunctionTarget::Boxed)
-                                && !matches!(resolution, Forward { .. })
-                                && let Some(name @ ("call" | "apply")) = key.name()
-                                && let Some((this, args)) = call.args.forwarded(name == "apply")
-                            {
-                                forwarded = Some((this, args));
-                            }
                             if actuals.function == Provenance::Pending && target.needs_value() {
                                 let key = self.selector(receiver.ty, key);
-                                actuals.function = self.load(site, receiver.origin, key);
+                                let plan = self
+                                    .index
+                                    .expressions
+                                    .index(callee)
+                                    .and_then(|id| self.inst_sites[owner].get(id))
+                                    .and_then(|s| s.resolution);
+                                let inherited = match plan {
+                                    Some(DynamicMember(MemberPlan::Builtin(arm))) => Some(arm),
+                                    _ => None,
+                                };
+                                actuals.function =
+                                    self.member_origin(site, receiver.origin, key, inherited);
                             }
                         }
                     }
@@ -399,6 +429,10 @@ impl<'h> Solver<'h, '_> {
                         None => self.receiver_origin(owner),
                     };
                     Arguments::Plain(member.access.arguments())
+                } else if let Expr::NewDynamic { callee, args, .. } = expr {
+                    actuals.function = self.operand(callee).origin;
+                    actuals.receiver = self.facts.allocation(site);
+                    Arguments::Plain(args)
                 } else if let Expr::ReflectApply {
                     func,
                     this_arg,
@@ -424,22 +458,7 @@ impl<'h> Solver<'h, '_> {
                     0,
                     target,
                 );
-                let Some((this, args)) = forwarded else {
-                    return Some(origin);
-                };
-                let (args, spread) = self.operands_for(site, args);
-                let through = self.apply_boxed(
-                    Actuals {
-                        function: actuals.receiver,
-                        receiver: this.map_or(Provenance::EMPTY, |e| self.operand(e).origin),
-                        args: &args,
-                        spread,
-                        ..actuals
-                    },
-                    1,
-                    origin,
-                );
-                Some(through)
+                Some(origin)
             }
             _ => None,
         }

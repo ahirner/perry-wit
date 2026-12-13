@@ -32,6 +32,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         expected: Option<TypeHandle>,
         required: bool,
     ) -> Result<Option<Value>> {
+        if hir_compat::redundant_brand(expr) {
+            return Ok(None);
+        }
         if !required && self.shapes.specialization.instances.locals.is_release(expr) {
             return Ok(None);
         }

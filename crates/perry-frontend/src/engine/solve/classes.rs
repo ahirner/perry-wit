@@ -290,7 +290,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn class_arm(&mut self, class: ClassInstId) -> Result<BoxedId> {
-        let ci = &mut self.class_insts[class];
+        let ci = &self.class_insts[class];
         if let Some(arm) = ci.mode.arm() {
             return Ok(arm);
         }
@@ -298,13 +298,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             .ctor_inst
             .or(ci.initializer)
             .ok_or_else(|| perry_wit_diagnostics::internal!("missing class factory"))?;
-        let arm = self.boxed.push(DispatchArm {
+        let arm = self.add_boxed_arm(DispatchArm {
             next: None,
             target,
             identity: self.instances[target].identity(),
             receiver: false,
         });
-        ci.mode = ClassMode::Constructor(arm);
+        self.class_insts[class].mode = ClassMode::Constructor(arm);
         Ok(arm)
     }
 

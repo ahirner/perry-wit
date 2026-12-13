@@ -200,7 +200,32 @@ impl VisitMut for Prepare<'_> {
     }
 
     fn visit_mut_expr(&mut self, expr: &mut ast::Expr) {
+        let async_generator =
+            matches!(expr, ast::Expr::Fn(f) if f.function.is_async && f.function.is_generator);
         expr.visit_mut_children_with(self);
+        // HIR folds typeof Function.prototype to "object" and classifies
+        // a rewritten async generator as a synchronous constructor source.
+        let preserve = match expr {
+            ast::Expr::Unary(op)
+                if op.op == ast::UnaryOp::TypeOf
+                    && matches!(&*op.arg, ast::Expr::Member(access)
+                    if matches!(&*access.obj, ast::Expr::Ident(id) if id.sym == "Function")
+                        && matches!(&access.prop, ast::MemberProp::Ident(id) if id.sym == "prototype")) =>
+            {
+                Some((&mut *op.arg, op.span))
+            }
+            ast::Expr::Fn(f) if async_generator => {
+                let span = f.function.span;
+                Some((&mut *expr, span))
+            }
+            _ => None,
+        };
+        if let Some((value, span)) = preserve {
+            *value = ast::Expr::Seq(ast::SeqExpr {
+                span,
+                exprs: vec![Box::new(value.take())],
+            });
+        }
         if self.generator == Some(GeneratorKind::Async) {
             streams::suspension(expr);
         }
@@ -764,3 +789,14 @@ pub(crate) fn error_class(code: u32) -> Result<perry_mir::ErrorKind> {
 
 mod objects;
 pub(crate) use objects::{literal_option, object_literal_pairs, read_file_text};
+
+/// Perry's generator pass also instruments ordinary closures. Their lexical
+/// class environment already supplies the private key for each access.
+pub(crate) fn redundant_brand(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::PrivateLexicalBrand(_)
+            | Expr::PrivateLexicalBrandPush(_)
+            | Expr::PrivateLexicalBrandPop
+    )
+}

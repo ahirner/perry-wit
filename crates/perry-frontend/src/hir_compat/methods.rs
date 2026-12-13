@@ -30,7 +30,8 @@ pub(super) fn preserve_arguments(
             return;
         }
         // Native statics such as Response.json keep their HIR even when a prototype has the same method.
-        if perry_mir::ValueKind::builtin(&class.sym).is_some()
+        if class.sym == "Reflect"
+            || perry_mir::ValueKind::builtin(&class.sym).is_some()
             || !crate::engine::boundary::Home::statics(&class.sym).is_empty()
         {
             return;

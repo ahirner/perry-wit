@@ -801,13 +801,24 @@ impl TypeTable {
         res
     }
 
+    pub(crate) fn only_absences(&self, ty: Ty) -> Option<Absence> {
+        match self.kind(ty) {
+            TyKind::Void => Some(Absence::Undefined),
+            TyKind::Null => Some(Absence::Null),
+            TyKind::Union(span)
+                if self
+                    .ty_slice(span)
+                    .iter()
+                    .all(|&m| matches!(m, Ty::NULL | Ty::VOID)) =>
+            {
+                Some(Absence::Both)
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_nullish_only(&self, ty: Ty) -> bool {
-        matches!(ty, Ty::VOID | Ty::NULL)
-            || matches!(
-                self.kind(ty),
-                TyKind::Union(span)
-                    if self.ty_slice(span).iter().all(|&m| matches!(m, Ty::VOID | Ty::NULL))
-            )
+        self.only_absences(ty).is_some()
     }
 
     pub(crate) fn may_be_undefined(&self, ty: Ty) -> bool {

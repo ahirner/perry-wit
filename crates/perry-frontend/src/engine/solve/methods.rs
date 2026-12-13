@@ -136,11 +136,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Ty> {
         self.clear_site(s.inst, call.site);
         if let crate::source::Callee::Value(member) = call.callee {
-            self.record_member(s.inst, member, MemberPlan::Property);
+            self.dynamic_property_plan(s.inst, member, Homes::ALL, name)?;
         }
         self.make_dynamic(obj_ty);
         self.record_coercion(s.inst, object, obj_ty, Ty::DYNAMIC);
-        self.read_builtins(s.inst, |key| key.named(name));
         let (arg_tys, spread) = self.call_inputs(s, call.args)?;
         self.eval_callable(s, call, Ty::DYNAMIC, Some(Ty::DYNAMIC), &arg_tys, spread)
     }

@@ -19,6 +19,15 @@ pub mod kind {
     pub const ITERATOR: u32 = 17;
 }
 pub mod function {
+    /// Function.prototype is callable, has no environment and returns undefined.
+    pub const PROTOTYPE: u32 = 0;
+    /// For a bound function ENVIRONMENT holds the argument list, and
+    /// ARCHETYPE the target function. Dispatch uses the target's index.
+    pub const BOUND: u32 = u32::MAX;
+    pub const fn arm(index: usize) -> u64 {
+        PROTOTYPE as u64 + 1 + index as u64
+    }
+
     pub const INDEX: usize = 8;
     pub const CONSTRUCTIBLE: usize = 12;
     /// The `CONSTRUCTIBLE` word of a built-in constructor, which makes its objects itself.

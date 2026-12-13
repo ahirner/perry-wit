@@ -177,26 +177,53 @@ pub(in crate::json) fn has_null_prototype(value: Json) -> bool {
 /// The prototype the registry holds for the built-in class `name`. Not inlined: each caller
 /// would copy the registry lookup.
 #[inline(never)]
-pub(super) fn builtin_prototype(mut name: &[u8]) -> Json {
+pub(super) fn builtin_prototype(name: &[u8]) -> Json {
     let registry = REGISTRY.load(Relaxed);
     if registry.is_null() {
         return registry;
     }
-    let (leaf, mut fresh) = prototype_entry(registry, name);
+    let (leaf, fresh) = prototype_chain(registry, name);
+    if fresh {
+        let (function, generator) = match name {
+            b"%GeneratorFunction%" => (leaf, prototype_chain(registry, b"Generator").0),
+            b"%AsyncGeneratorFunction%" => (leaf, prototype_chain(registry, b"AsyncGenerator").0),
+            b"Generator" => (prototype_chain(registry, b"%GeneratorFunction%").0, leaf),
+            b"AsyncGenerator" => (
+                prototype_chain(registry, b"%AsyncGeneratorFunction%").0,
+                leaf,
+            ),
+            _ => return leaf,
+        };
+        put_member(function, keys::PROTOTYPE.node(), generator, READ_ONLY);
+        put_member(generator, keys::CONSTRUCTOR.node(), function, READ_ONLY);
+    }
+    leaf
+}
+
+fn prototype_chain(registry: Json, mut name: &[u8]) -> (Json, bool) {
+    let (leaf, fresh) = prototype_entry(registry, name);
+    let mut created = fresh;
     let mut child = leaf;
-    while fresh {
+    while created {
         name = match name {
+            b"Function" => b"Object",
             b"Uint8Array" | b"Int32Array" => b"%TypedArray%",
+            b"Generator" | b"Array Iterator" | b"String Iterator" | b"Set Iterator"
+            | b"Map Iterator" => b"%Iterator%",
+            b"AsyncGenerator" => b"%AsyncIterator%",
+            b"%GeneratorFunction%" | b"%AsyncFunction%" | b"%AsyncGeneratorFunction%" => {
+                b"Function"
+            }
             name if name != b"Error" && error_class(name).is_some() => b"Error",
             _ => break,
         };
-        let (parent, created) = prototype_entry(registry, name);
+        let (parent, new) = prototype_entry(registry, name);
         // Only a newly registered prototype gets its default parent.
-        unsafe { set_word(child, PROTOTYPE_OFFSET, address(parent)) };
+        unsafe { set_word(storage(child), PROTOTYPE_OFFSET, address(parent)) };
         child = parent;
-        fresh = created;
+        created = new;
     }
-    leaf
+    (leaf, fresh)
 }
 
 /// The registered prototype and whether this lookup created it.
@@ -205,13 +232,17 @@ fn prototype_entry(registry: Json, name: &[u8]) -> (Json, bool) {
     if !stored.is_null() {
         return (stored, false);
     }
-    let result = object::new_object(null_mut());
+    let result = if name == b"Function" {
+        reflection::std_json_closure(function::PROTOTYPE, null_mut(), 0, null_mut())
+    } else {
+        object::new_object(null_mut())
+    };
     // `Array.prototype` is itself an array, with no elements.
     let flags = match name {
         b"Array" => INTRINSIC | ARRAY_PROTOTYPE,
         _ => INTRINSIC,
     };
-    // SAFETY: a new `OBJECT` node has a flags word.
+    // SAFETY: an `OBJECT` or `FUNCTION` has a flags word.
     unsafe { set_word(result, NODE_FLAGS, flags) };
     // The name may live in a temporary buffer, so the key is a copy.
     // SAFETY: a copy of UTF-8 bytes.
@@ -304,15 +335,13 @@ pub(crate) extern "C" fn std_json_override_members() -> Json {
     let mut list = crate::runtime::ReferenceArray::with_capacity(0);
     for (_, registered) in members(REGISTRY.load(Relaxed)) {
         let prototype = registered.data();
-        if tag(prototype) != OBJECT {
-            continue;
-        }
-        for (member, entry) in members(prototype) {
+        let properties = existing_storage(prototype);
+        for (member, entry) in members(properties) {
             // A constructor's place that no constructor took is no property.
             if is_override(prototype, entry.attributes) && tag(entry.data()) != ABSENT {
                 list.push(prototype);
-                // SAFETY: `member` is a member of the `OBJECT` `prototype`.
-                list.push(unsafe { object::key(prototype, member) });
+                // SAFETY: `member` belongs to the prototype’s property storage.
+                list.push(unsafe { object::key(properties, member) });
                 list.push(entry.data());
             }
         }
@@ -370,7 +399,7 @@ pub(crate) unsafe extern "C" fn std_json_install_builtin(
             if !value.is_null() {
                 std_json_define(value, keys::PROTOTYPE.node(), proto, null_mut(), PERMANENT);
             }
-            put_member(proto, keys::CONSTRUCTOR.node(), value, 0);
+            put_member(storage(proto), keys::CONSTRUCTOR.node(), value, 0);
             if constructor.starts_with(b"%") {
                 return;
             }

@@ -251,6 +251,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         match expr {
             Expr::Null => return Ty::NULL,
             Expr::Undefined => return Ty::VOID,
+            Expr::Array(items, _) if items.is_empty() => return self.types.array(Ty::NEVER),
             _ => {}
         }
         if let Some(literal) = self.literal_type(expr) {

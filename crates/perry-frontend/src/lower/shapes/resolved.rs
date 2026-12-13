@@ -23,23 +23,6 @@ impl Shapes<'_, Preparing<'_>> {
 }
 
 impl Shapes<'_> {
-    pub(in crate::lower) fn native_param(
-        &self,
-        param: crate::engine::NativeParam,
-    ) -> Result<(BindingType, bool)> {
-        Ok(match param {
-            crate::engine::NativeParam::Value(ty)
-            | crate::engine::NativeParam::Argument { ty, .. }
-            | crate::engine::NativeParam::Rest { ty, .. } => {
-                (self.resolved_binding(ty)?, ty == Ty::NEVER)
-            }
-            crate::engine::NativeParam::Environment(id) => (
-                BindingType::plain(self.environment(id)?.record.into()),
-                false,
-            ),
-        })
-    }
-
     pub(in crate::lower) fn function_result(
         &self,
         function: &crate::source::InstanceFunction<'_>,

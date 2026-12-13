@@ -100,8 +100,8 @@ impl Entry {
 /// setter. Reads keep the value; definitions, descriptors and writes through an inheriting
 /// object follow the pair.
 fn is_override(holder: Json, attributes: u32) -> bool {
-    // SAFETY: an `OBJECT` node has a flags word.
-    tag(holder) == OBJECT
+    // SAFETY: an `OBJECT` or `FUNCTION` has a flags word.
+    matches!(tag(holder), OBJECT | FUNCTION)
         && unsafe { word(holder, NODE_FLAGS) } & INTRINSIC != 0
         && attributes & (ACCESSOR | PERMANENT) == 0
 }
@@ -120,6 +120,7 @@ pub(super) fn install_overrides(overrides: Json) {
             perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid built-in override list");
             return;
         };
+        let holder = storage(holder);
         // SAFETY: the list holds each override member's key as `std_json_override_members` read it.
         let Some(member) = own(holder, unsafe { Name::of(key) }) else {
             perry_rt_sys::raise_static!(TYPE_ERROR, "A built-in override names no property");

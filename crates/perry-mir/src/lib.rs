@@ -148,7 +148,7 @@ pub use optional::{
     optional_parts, optional_value, present_type,
 };
 pub use perry_abi::collections as iteration;
-pub use perry_abi::json::function::{BUILTIN_CALL, BUILTIN_CONSTRUCTOR};
+pub use perry_abi::json::function;
 pub use perry_abi::json::{PrivateAccess, array_index, member as property_flags, numeric_index};
 /// The node flags of the integrity levels `Object.preventExtensions`, `Object.seal` and
 /// `Object.freeze` raise an object to.

@@ -93,8 +93,15 @@ impl Solver<'_, '_> {
         });
         if bases.is_open() {
             let slot = self.facts.slot(Target::Residual(owner), key);
-            self.facts.write_slot(self.types, slot, value);
             self.expose(value.origin);
+            // Without a receiver or a key only exposure is known. The
+            // named writes above retain the actual payload on every base.
+            let origin = match key {
+                Selector::Any | Selector::Symbol(None) => Provenance::UNKNOWN,
+                _ => value.origin,
+            };
+            self.facts
+                .write_slot(self.types, slot, Value { origin, ..value });
         }
     }
 

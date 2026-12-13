@@ -135,7 +135,6 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn evaluate_body(&mut self, inst_id: InstanceId) -> Result<()> {
         self.operands.clear();
-        self.facts.origins.open_reads.clear();
         let inst = &self.instances[inst_id];
         let is_witness = inst.is_witness;
         let activation = inst.activation;
@@ -167,15 +166,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             if !self.dynamic_source(inst_id, DynamicSource::BoxedCall) {
                 return Ok(());
             }
-            use crate::engine::boundary::BoxedBuiltin as B;
-            match builtin.action {
-                B::Apply => {
-                    self.demand_runtime(inst_id, Runtime::ArgumentList)?;
-                }
-                B::StringIterator => {
-                    self.reflective_call(inst_id, Runtime::ToPrimitive, None)?;
-                }
-                _ => {}
+            if builtin.action == crate::engine::boundary::BoxedBuiltin::StringIterator {
+                self.reflective_call(inst_id, Runtime::ToPrimitive, None)?;
             }
             return Ok(());
         }

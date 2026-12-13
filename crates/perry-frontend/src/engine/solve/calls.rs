@@ -265,7 +265,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let dynamic = match member {
                         Some((MemberKind::Method, tid)) => self.index.view(tid).uses_this,
                         Some(_) => true,
-                        None => self.extends_builtin(cid),
+                        None => {
+                            self.extends_builtin(cid)
+                                || self
+                                    .index
+                                    .builtin_at(self.constructor_homes(cid), method)
+                                    .is_some()
+                        }
                     };
                     if self.is_constructor_escaped(cid, s.inst) || dynamic {
                         self.facts.escape_constructor(self.index, cid);
@@ -707,7 +713,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let operands = match args {
             Expr::Array(items, _) => items.as_slice(),
             list => {
-                self.demand_runtime(s.inst, Runtime::ArgumentList)?;
+                self.require_shared(Runtime::ArgumentList)?;
                 std::slice::from_ref(list)
             }
         };
@@ -741,6 +747,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .contains(ancestor.0 as usize);
         }
         escaped
+    }
+
+    pub(super) fn add_boxed_arm(&mut self, arm: DispatchArm) -> BoxedId {
+        let prototype = self.index.view(arm.identity.template).function_prototype();
+        self.facts.flags.homes.insert(Homes::instance(prototype));
+        self.facts.flags.homes.insert(Homes::instance("Function"));
+        self.boxed.push(arm)
     }
 
     /// The boxed dispatcher arm calling `identity` with dynamic arguments. Each identity has
@@ -786,18 +799,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .owner(identity.capture_owner)
                 .receiver(receiver.then_some(Receiver::Object(Ty::DYNAMIC)))
         })?;
-        let index = self.boxed.push(DispatchArm {
+        let index = self.add_boxed_arm(DispatchArm {
             next: self.template_uses[identity.template].arm,
             identity,
             target,
             receiver,
         });
         self.template_uses[identity.template].arm = Some(index);
-        // A function object reaches `Function.prototype`.
-        self.facts
-            .flags
-            .homes
-            .insert(Homes::of(&[Home::FunctionPrototype]));
         // A constructor's prototype is its parent constructor, which holds inherited statics,
         // and a call without `new` may run another function than `new` does.
         if let TemplateKind::Builtin(builtin) = kind {

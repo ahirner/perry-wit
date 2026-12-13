@@ -293,6 +293,13 @@ function plain(f, ...xs) { return f(xs[0]); }
 function choose(count) { return count ? counted : plain; }
 const values = [4];
 console.log(choose(true)(inc, ...values), choose(false)(inc, ...values));
+let visits = 0;
+function project(item) {
+    if (item == null) item = {value: 7};
+    return item.value;
+}
+function forward(value) { return project((++visits, value)); }
+console.log(forward(), forward(null), forward({value: 9}), visits);
 function unobserved() {}
 unobserved.check = check
 "#,
@@ -301,7 +308,7 @@ unobserved.check = check
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\nundefined true false 2 true\n4 present\ntrue\ntrue\n[object Arguments] 0,1 true true\ntrue\nundefined\n4 4\n7 5\n"
+        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\nundefined true false 2 true\n4 present\ntrue\ntrue\n[object Arguments] 0,1 true true\ntrue\nundefined\n4 4\n7 5\n7 7 9 3\n"
     );
     Ok(())
 }
@@ -823,6 +830,44 @@ record[Symbol.toPrimitive] = function() { return this.a + this.b; };
 console.log(Number(record));
 "#,
             "3\n",
+        ),
+        (
+            "bound_calls_preserve_receiver_arguments_and_projected_writes",
+            r#"
+const own = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+console.log(typeof Function.prototype, Function.prototype(), own({x:1}, "x"), own({}, "x"));
+function pick(index) { return this.rows[index]; }
+const a = [1], b = [1], key = "bind";
+const read = pick[key]({rows:[a]}, 0).bind({rows:[b]}, 1);
+function invoke(holder) { return holder.read(); }
+invoke({read})[0] = undefined;
+console.log(read.name, read.length, a[0], b[0], own(read, "prototype"));
+const apply = Function.prototype.apply.bind(function(row) { row[0] = this.value; });
+apply({value: "ok"}, [b]);
+const holder = JSON.parse('{"nested":{}}').nested;
+const k = Symbol("slot");
+holder[k] = [1];
+const other = [2];
+const get = (function (o) { return o.list; }).bind(null);
+Reflect.apply(get, null, {0:{list:other}, length:1})[0] = undefined;
+const saved = holder[k];
+saved[0] = undefined;
+console.log(b[0], other[0], holder[k][0]);
+function Pair(x, y) { this.x = x; this.y = y; }
+const ignored = {}, Bound = Pair.bind(ignored, 3), pair = new Bound(4);
+console.log(Bound.length, pair.x, pair.y, pair instanceof Bound, pair instanceof Pair, own(ignored, "x"));
+const gen = async function* () {};
+const C = Object.getPrototypeOf(gen).constructor;
+console.log(typeof C.prototype, gen instanceof C, new C() instanceof C);
+class Secret {
+    #x = 5;
+    get() { const self = this; function inner(){return self.#x;} return inner(); }
+}
+const secret = new Secret();
+console.log(secret.get());
+try { secret.get.call({}); } catch (e) { console.log(e.name); }
+"#,
+            "function undefined true false\nbound bound pick 0 undefined 1 false\nok undefined undefined\n1 3 4 true true false\nobject true true\n5\nTypeError\n",
         ),
         (
             "builtin_function_values_without_closures",

@@ -42,18 +42,7 @@ impl ValueCoercion {
                     }
                     _ => b.shapes.resolved_binding(to)?.carrier,
                 };
-                if states == perry_mir::Absence::Both {
-                    let is_null = b.is_null(ctx, value)?;
-                    b.choose(
-                        ctx,
-                        target,
-                        is_null,
-                        |b, ctx| b.absent_literal(ctx, true, Some(target)),
-                        |b, ctx| b.absent_literal(ctx, false, Some(target)),
-                    )
-                } else {
-                    b.absent_literal(ctx, states == perry_mir::Absence::Null, Some(target))
-                }
+                b.convert_absence(ctx, value, states, target)
             }
             Self::Elements(array) => {
                 let array = b.shapes.resolved_binding(array)?.carrier;
@@ -91,6 +80,27 @@ impl CallTarget {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
+    pub(super) fn convert_absence(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        states: perry_mir::Absence,
+        target: TypeHandle,
+    ) -> Result<Value> {
+        if states == perry_mir::Absence::Both {
+            let is_null = self.is_null(ctx, value)?;
+            self.choose(
+                ctx,
+                target,
+                is_null,
+                |b, ctx| b.absent_literal(ctx, true, Some(target)),
+                |b, ctx| b.absent_literal(ctx, false, Some(target)),
+            )
+        } else {
+            self.absent_literal(ctx, states == perry_mir::Absence::Null, Some(target))
+        }
+    }
+
     pub(super) fn call_values(
         &mut self,
         ctx: &mut Context,
@@ -149,9 +159,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 matches!(spec.templates[arm.identity.template].kind,
                     TemplateKind::BuiltinCall(call) if call.key == builtin.key)
             });
-            call.map_or(u64::from(perry_mir::BUILTIN_CONSTRUCTOR), |index| {
-                u64::from(perry_mir::BUILTIN_CALL) + index as u64
-            })
+            call.map_or(
+                u64::from(perry_mir::function::BUILTIN_CONSTRUCTOR),
+                |index| {
+                    u64::from(perry_mir::function::BUILTIN_CALL) + perry_mir::function::arm(index)
+                },
+            )
         } else {
             0
         };
@@ -170,9 +183,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             return;
         }
         let arms = &spec.instances.boxed;
-        let mut lengths = Vec::with_capacity(arms.len());
+        let mut lengths = Vec::with_capacity(arms.len() + 1);
+        lengths.push(0);
         let mut names = if spec.flags.reads_function_name {
-            Vec::with_capacity(arms.len())
+            let mut names = Vec::with_capacity(arms.len() + 1);
+            names.push(pliron::builtin::attributes::StringAttr::new(String::new()));
+            names
         } else {
             Vec::new()
         };
@@ -268,7 +284,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         let global = self.intrinsic(ctx, Intrinsic::JsonInstallPrototypes, vec![registry]);
         let slot = self.named_global_slot(ctx, "globalThis".into(), global.get_type(ctx))?;
         self.store(ctx, slot, global);
-        let mut installed = Homes::default();
         let mut install_to_string_tags = spec.flags.reads_to_string_tag;
         let mut typed_array_tag_getter = None;
         let mut constructors = Vec::<(&Builtin, Value)>::new();
@@ -325,7 +340,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     );
                 }
             }
-            installed.insert(Homes::of(&[builtin.home]));
         }
         // The solver boxes the parent of each boxed constructor that has one.
         for &(builtin, value) in &constructors {
@@ -338,48 +352,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .ok_or_else(|| internal!("built-in `{name}` is not boxed with its child"))?;
             self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![value, parent.1]);
         }
-        if spec
-            .flags
-            .homes
-            .intersects(Homes::of(&[Home::AsyncGeneratorPrototype]))
-        {
-            let name = self.string(ctx, "AsyncGenerator");
-            let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
-            let name = self.string(ctx, "%AsyncIterator%");
-            let parent = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
-            self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![proto, parent]);
-        }
-        let iterators = [
-            Home::GeneratorPrototype,
-            Home::ArrayIteratorPrototype,
-            Home::StringIteratorPrototype,
-            Home::MapIteratorPrototype,
-            Home::SetIteratorPrototype,
-        ]
-        .into_iter()
-        .filter(|&home| {
-            let homes = Homes::of(&[home]);
-            installed.intersects(homes)
-                || (home != Home::GeneratorPrototype
-                    && install_to_string_tags
-                    && spec.flags.homes.intersects(homes))
-        });
-        let sym_tag = if install_to_string_tags
-            || iterators
-                .clone()
-                .any(|home| home != Home::GeneratorPrototype)
-        {
+        if install_to_string_tags {
             let sym = self.well_known_symbol(ctx, "toStringTag")?;
             let getter = typed_array_tag_getter
                 .unwrap_or_else(|| self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]));
             self.intrinsic_void(ctx, Intrinsic::JsonInstallToStringTag, vec![sym, getter]);
-            Some(sym)
-        } else {
-            None
-        };
-        if let Some(sym) = sym_tag
-            && install_to_string_tags
-        {
             let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
             let read_only = self.i32(ctx, u64::from(perry_mir::property_flags::READ_ONLY));
             for name in [
@@ -390,6 +367,15 @@ impl<'s> FunctionBuilder<'s, '_> {
                 "WeakMap",
                 "WeakSet",
                 "Promise",
+                "%AsyncFunction%",
+                "%GeneratorFunction%",
+                "%AsyncGeneratorFunction%",
+                "Generator",
+                "AsyncGenerator",
+                "Array Iterator",
+                "String Iterator",
+                "Map Iterator",
+                "Set Iterator",
                 "AbortController",
                 "AbortSignal",
                 "TextEncoder",
@@ -405,42 +391,26 @@ impl<'s> FunctionBuilder<'s, '_> {
                 "ReadableStreamDefaultReader",
                 "ReadableStreamBYOBReader",
             ] {
-                if !spec.flags.homes.intersects(Homes::instance(name)) {
+                if !Home::prototype(name).first().is_some_and(|home| {
+                    spec.flags
+                        .homes
+                        .intersects(Homes::of(std::slice::from_ref(home)))
+                }) {
                     continue;
                 }
                 let proto_name = self.string(ctx, name);
                 let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![proto_name]);
-                let tag = self.box_json(ctx, proto_name)?;
+                let tag = if name.starts_with('%') {
+                    self.string(ctx, name.trim_matches('%'))
+                } else {
+                    proto_name
+                };
+                let tag = self.box_json(ctx, tag)?;
                 self.intrinsic_void(
                     ctx,
                     Intrinsic::JsonDefine,
                     vec![proto, sym, tag, absent, read_only],
                 );
-            }
-        }
-        if iterators.clone().next().is_some() {
-            let iter_name = self.string(ctx, "%Iterator%");
-            let iter_proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![iter_name]);
-            let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
-            let read_only = self.i32(ctx, u64::from(perry_mir::property_flags::READ_ONLY));
-            for home in iterators {
-                let name = home
-                    .path()
-                    .strip_suffix(".prototype")
-                    .expect("iterator prototype");
-                let name = self.string(ctx, name);
-                let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
-                self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![proto, iter_proto]);
-                if home != Home::GeneratorPrototype
-                    && let Some(sym) = sym_tag
-                {
-                    let tag = self.box_json(ctx, name)?;
-                    self.intrinsic_void(
-                        ctx,
-                        Intrinsic::JsonDefine,
-                        vec![proto, sym, tag, absent, read_only],
-                    );
-                }
             }
         }
         // A global slot keeps the pair alive; the runtime holds the same pointer.
@@ -606,11 +576,35 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     pub(super) fn boxed_dispatch(&mut self, ctx: &mut Context, args: &[Value]) -> Result<()> {
         let arms = &self.shapes.specialization.instances.boxed;
-        let &[callee, this, argc, packed, index] = args else {
+        let &[callee, this, packed, construct] = args else {
             bail_internal!("invalid boxed dispatcher signature");
         };
+        let (callee, this, packed) = if self.shapes.specialization.builtins.iter().any(|entry| {
+            entry.arm.is_some()
+                && entry.builtin.action
+                    == BoxedBuiltin::Script(crate::engine::boundary::FUNCTION_BIND)
+        }) {
+            (
+                self.intrinsic(ctx, Intrinsic::JsonFunctionTarget, vec![callee]),
+                self.intrinsic(
+                    ctx,
+                    Intrinsic::JsonFunctionReceiver,
+                    vec![callee, this, construct],
+                ),
+                self.intrinsic(ctx, Intrinsic::JsonFunctionArguments, vec![callee, packed]),
+            )
+        } else {
+            (callee, this, packed)
+        };
+        let argc = self.array_length(ctx, packed);
+        let index = self.intrinsic(ctx, Intrinsic::JsonFunctionIndex, vec![callee, construct]);
         let entry = self.block;
-        let mut targets = Vec::with_capacity(arms.len());
+        let mut targets = Vec::with_capacity(arms.len() + 1);
+        let empty = self.new_block(ctx, "function_prototype");
+        self.switch_to(empty);
+        let undefined = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+        self.emit(ReturnOp::new(ctx, vec![undefined]), ctx);
+        targets.push(empty);
         // The arguments the arms read, each read once in the entry block, which precedes them.
         let mut arguments = Vec::new();
         for &arm in arms.values() {
@@ -622,7 +616,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 && !matches!(builtin.action, BoxedBuiltin::Script(_))
             {
                 self.runtime_arm = Some(arm.target);
-                let value = self.boxed_builtin(ctx, builtin, this, argc, packed);
+                let value = self.boxed_builtin(ctx, builtin, this, packed);
                 self.runtime_arm = None;
                 let result = self.box_json(ctx, value?)?;
                 self.emit(ReturnOp::new(ctx, vec![result]), ctx);

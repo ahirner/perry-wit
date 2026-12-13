@@ -501,6 +501,88 @@ pub(super) fn own_function_properties(index: u32) -> Json {
     object
 }
 
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_function_target(value: Json) -> Json {
+    // SAFETY: a bound function keeps its ultimate target in the traced layout slot.
+    if tag(value) == FUNCTION && unsafe { word(value, function::INDEX) } == function::BOUND {
+        unsafe { pointer(value, function::ARCHETYPE) }
+    } else {
+        value
+    }
+}
+
+fn bound_arguments(value: Json) -> Option<impl ExactSizeIterator<Item = Json>> {
+    (value != std_json_function_target(value)).then(|| {
+        // SAFETY: only a bound function has a different target. Its traced
+        // environment is the immutable argument array passed to bind.
+        arguments(unsafe { &*pointer(value, function::ENVIRONMENT).cast() })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_function_receiver(
+    value: Json,
+    receiver: Json,
+    construct: bool,
+) -> Json {
+    if !construct && let Some(mut prior) = bound_arguments(value) {
+        return prior.next().unwrap_or(null_mut());
+    }
+    receiver
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_function_arguments(value: Json, items: Json) -> Json {
+    if let Some(prior) = bound_arguments(value)
+        && prior.len() > 1
+    {
+        // SAFETY: the dispatcher supplies a packed array of live arguments.
+        return perry_rt_sys::array(prior.skip(1).chain(arguments(unsafe { &*items.cast() })));
+    }
+    items
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_bind(
+    value: Json,
+    items: Json,
+    prototype: Json,
+    length: f64,
+    name: Json,
+) -> Json {
+    let target = std_json_function_target(value);
+    // Rebinding keeps the original receiver, even when it was omitted.
+    let packed = if let Some(mut prior) = bound_arguments(value) {
+        let receiver = prior.next().unwrap_or(null_mut());
+        // SAFETY: bind passes its private packed rest array.
+        let extra = arguments(unsafe { &*items.cast() });
+        perry_rt_sys::array(core::iter::once(receiver).chain(prior).chain(extra.skip(1)))
+    } else {
+        items
+    };
+    let properties = object::new_object(prototype);
+    properties::put_member(
+        properties,
+        keys::LENGTH.node(),
+        std_json_from_number(length),
+        member::READ_ONLY,
+    );
+    properties::put_member(properties, string_node(b"name"), name, member::READ_ONLY);
+    let bound = std_json_closure(function::BOUND, packed, 0, null_mut());
+    // SAFETY: bind has checked that its receiver is callable. No constructor
+    // prototype is created for the bound function itself.
+    unsafe {
+        set_word(bound, function::PROPERTIES, address(properties));
+        set_word(bound, function::ARCHETYPE, address(target));
+        set_word(
+            bound,
+            function::CONSTRUCTIBLE,
+            word(target, function::CONSTRUCTIBLE),
+        );
+    }
+    bound
+}
+
 /// IsConstructor: whether `value` is a function object that `new` calls.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_is_constructor(value: Json) -> bool {
@@ -509,6 +591,7 @@ pub(crate) extern "C" fn std_json_is_constructor(value: Json) -> bool {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_construct_receiver(callee: Json) -> Json {
+    let callee = std_json_function_target(callee);
     if !std_json_is_constructor(callee) {
         perry_rt_sys::raise_static!(TYPE_ERROR, "value is not a constructor");
         return null_mut();
@@ -524,6 +607,7 @@ pub(crate) extern "C" fn std_json_construct_receiver(callee: Json) -> Json {
 /// becomes the archetype the next instance follows.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_construct_finish(callee: Json, receiver: Json) {
+    let callee = std_json_function_target(callee);
     if tag(callee) == FUNCTION && tag(receiver) == OBJECT {
         // SAFETY: a live object begun by `std_json_construct_receiver` and a live function.
         unsafe {
@@ -549,6 +633,9 @@ pub(crate) extern "C" fn std_json_function_index(value: Json, construct: bool) -
         return 0.0;
     }
     let kind = unsafe { word(value, function::CONSTRUCTIBLE) };
+    if construct && kind == 0 {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "value is not a constructor");
+    }
     if !construct && kind == 2 {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Class constructor requires new");
     }

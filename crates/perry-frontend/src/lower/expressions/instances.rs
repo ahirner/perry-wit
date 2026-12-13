@@ -1,7 +1,8 @@
 //! Lower a solved operation at its lexical expression.
 use super::*;
 use crate::engine::solve::{
-    HelperId, MemberCall, Runtime, SiteEntry, SiteResolution, ValueCoercion,
+    CallTarget, FunctionTarget, HelperId, MemberCall, Runtime, SiteEntry, SiteResolution,
+    ValueCoercion,
 };
 use crate::engine::types::Ty;
 use crate::lower::classes::Heritage;
@@ -411,7 +412,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     other => Ok(other),
                 };
             }
-            (Call(_), Expr::NewDynamic { callee, args, .. }) => {
+            (Call(CallTarget::Construct), Expr::NewDynamic { callee, args, .. }) => {
                 let callee = self.dynamic_operand(ctx, callee)?;
                 self.invoke_constructor(ctx, callee, None, Arguments::Plain(args))?
             }
@@ -514,7 +515,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             (ReadFile { text }, Expr::Call { args, .. }) => self.read_file(ctx, args, text)?,
             (CollectionNew(ty, init), Expr::Call { args, .. }) => {
                 use crate::engine::solve::CollectionInit;
-                use crate::engine::solve::{CallTarget, FunctionTarget};
                 let carrier = self.shapes.resolved_binding(ty)?.carrier;
                 let layout = self
                     .shapes

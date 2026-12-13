@@ -418,6 +418,17 @@ export function toStringTag(value: unknown): any {
   return typeof tag === "string" ? "[object " + tag + "]" : undefined;
 }
 
+declare function json_function_target(value: unknown): any;
+
+export function ordinaryInstanceOf(value: unknown, constructor: unknown): boolean {
+  if (!isObject(constructor)) throw new TypeError("Right-hand side of 'instanceof' is not an object");
+  if (typeof constructor !== "function") throw new TypeError("Right-hand side of 'instanceof' is not callable");
+  if (!isObject(value)) return false;
+  const prototype = json_function_target(constructor).prototype;
+  if (!isObject(prototype)) throw new TypeError("Function has non-object prototype in instanceof check");
+  return json_has_prototype(value, prototype);
+}
+
 function restrictedCallee(): never {
   throw new TypeError("Cannot access 'callee' in strict mode");
 }

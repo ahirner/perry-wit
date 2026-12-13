@@ -107,10 +107,10 @@ impl FunctionLowering<'_, '_> {
             self.define_value(ctx, op, result);
             return Ok(true);
         }
-        if let Some(unwrap) = Operation::get_op::<UnwrapOp>(op, ctx) {
+        if Operation::is_op::<UnwrapOp>(op, ctx) {
             let mir = op.deref(ctx).get_operand(0);
             let value = self.mapped_value(ctx, mir)?;
-            if !unwrap.proven_present(ctx) {
+            if perry_mir::may_throw(ctx, op) {
                 let absent = self.is_absent(ctx, value, mir.get_type(ctx))?;
                 self.throw_if(ctx, absent, ErrorKind::TypeError);
             }

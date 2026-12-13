@@ -43,7 +43,7 @@ impl<'h> Solver<'h, '_> {
             && let Some(index) = self.index.expressions.index(expr)
         {
             let arm = self.boxed_arm(template.uncaptured(), reader)?;
-            let method = self.facts.input(reader, Port::Function(arm));
+            let method = self.facts.input(reader, Port::Function(Code::Arm(arm)));
             let iterator = self
                 .facts
                 .allocation(Site::new(reader, Operation::Expression(index)));
@@ -127,7 +127,7 @@ impl<'h> Solver<'h, '_> {
             Some(SiteResolution::Boxed { arm, .. }) => {
                 let identity = self.boxed[arm].identity;
                 if self.index.view(identity.template).kind.shared_function() {
-                    return self.facts.input(site.owner, Port::Function(arm));
+                    return self.facts.input(site.owner, Port::Function(Code::Arm(arm)));
                 }
                 Some(identity)
             }
@@ -267,8 +267,16 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         inst: InstanceId,
         local: LocalIdx,
-        value: Value,
+        mut value: Value,
     ) {
+        // A saved opaque value has a stable name even when its source
+        // is unknown. Further aliases keep this name along with the open bit.
+        if value.origin.is_open() {
+            let external = self
+                .facts
+                .allocation(Site::new(inst, Operation::External(local)));
+            value.origin = self.facts.origins.join(value.origin, external);
+        }
         let info = self.index.locals.rows[local];
         if info.flags.contains(LocalFlags::CAPTURED) || info.owner != self.instances[inst].template
         {
@@ -313,6 +321,14 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn selector(&mut self, receiver: Ty, key: hir_compat::MemberKey<'_>) -> Selector {
+        if let hir_compat::MemberKey::Computed(expr, _) = key {
+            if let Some(name) = expr.known_symbol() {
+                return Selector::Symbol(Some(self.types.intern_name(&name)));
+            }
+            if self.operand(expr).ty == Ty::SYMBOL {
+                return Selector::Symbol(None);
+            }
+        }
         let ty = self.types.strip_nullish(receiver).0;
         let kind = self.types.kind(ty);
         if matches!(
@@ -788,6 +804,28 @@ impl<'h> Solver<'h, '_> {
                     }
                     return dest;
                 }
+                Intrinsic(Op::JsonBind, [function, args, ..]) => {
+                    let Operation::Expression(index) = site.operation else {
+                        return Provenance::UNKNOWN;
+                    };
+                    let bound = self
+                        .facts
+                        .allocation(Site::new(reader, Operation::Bound(index)));
+                    let function = self.operand(function).origin;
+                    let args = self.operand(args).origin;
+                    let receiver = self.load(site, args, Selector::Item(0));
+                    let prefix = self.load(site, args, Selector::Element);
+                    for (key, source) in [
+                        (Selector::BoundTarget, function),
+                        (Selector::This, receiver),
+                        (Selector::Prefix, prefix),
+                    ] {
+                        let prior = self.load(site, function, key);
+                        let value = self.facts.origins.join(prior, source);
+                        self.store(reader, bound, key, Value::dynamic(value));
+                    }
+                    return bound;
+                }
                 Intrinsic(Op::JsonIterBegin, [iterator]) => {
                     return self.load(site, self.operand(iterator).origin, Selector::Iterated);
                 }
@@ -954,8 +992,9 @@ impl<'h> Solver<'h, '_> {
                     if let Some(name) = hir_compat::static_property(part) {
                         let key = Selector::Field(self.types.intern_name(name));
                         self.store(reader, base, key, value);
-                    } else if part.defines_key() {
-                        self.store(reader, base, Selector::Any, value);
+                    } else if let perry_hir::ir::ObjectPart::Computed { key, .. } = part {
+                        let key = self.selector(ty, hir_compat::MemberKey::computed(key, 0));
+                        self.store(reader, base, key, value);
                     } else {
                         self.copy_fields(site, base, value, &[]);
                     }

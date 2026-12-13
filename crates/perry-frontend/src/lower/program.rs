@@ -1,5 +1,6 @@
 //! Module-level lowering: imported built-ins, function signatures and the main function.
 use super::*;
+use crate::engine::{NativeParam, types::Ty};
 use pliron::builtin::op_interfaces::SymbolOpInterface;
 
 #[derive(Clone, Copy)]
@@ -14,15 +15,20 @@ pub(super) enum Parameter<'s> {
     NativeRest,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Input {
+    Value,
+    Never,
+    Absent(perry_mir::Absence),
+}
+
 pub(super) struct ParamSig<'s> {
     /// Position before erasing function-valued arguments, including the implicit prefix.
     pub(super) position: usize,
     pub(super) origin: Parameter<'s>,
-    pub(super) is_never: bool,
-    /// Every call passes `undefined`, so the parameter holds it as a constant.
-    pub(super) is_undefined: bool,
+    pub(super) input: Input,
     pub(super) binding: BindingType,
-    pub(super) base: BindingType,
+    pub(super) local: TypeHandle,
 }
 
 impl<'s> ParamSig<'s> {
@@ -44,24 +50,39 @@ impl<'s> ParamSig<'s> {
 
     fn native(
         shapes: &Shapes<'_>,
-        ty: crate::engine::NativeParam,
+        param: NativeParam,
         origin: Parameter<'s>,
         position: usize,
     ) -> Result<Self> {
-        let (binding, is_never) = shapes.native_param(ty)?;
-        let position = match ty {
-            crate::engine::NativeParam::Argument { position, .. }
-            | crate::engine::NativeParam::Rest { position, .. } => position,
-            _ => position,
+        let value = |ty, origin, position| {
+            let binding = shapes.resolved_binding(ty)?;
+            Ok(Self {
+                position,
+                origin,
+                binding,
+                local: binding.carrier,
+                input: if ty == Ty::NEVER {
+                    Input::Never
+                } else {
+                    Input::Value
+                },
+            })
         };
-        Ok(Self {
-            position,
-            origin,
-            binding,
-            base: binding,
-            is_never,
-            is_undefined: false,
-        })
+        match param {
+            NativeParam::Value(ty) => value(ty, origin, position),
+            NativeParam::Argument { position, ty } => value(ty, origin, position),
+            NativeParam::Rest { position, ty } => value(ty, Parameter::NativeRest, position),
+            NativeParam::Environment(id) => {
+                let local = shapes.environment(id)?.record.into();
+                Ok(Self {
+                    position,
+                    origin,
+                    binding: BindingType::plain(local),
+                    local,
+                    input: Input::Value,
+                })
+            }
+        }
     }
 }
 
@@ -118,13 +139,7 @@ impl<'s> Signature<'s> {
                 .params
                 .iter()
                 .enumerate()
-                .map(|(index, &p)| {
-                    let origin = match p {
-                        crate::engine::NativeParam::Rest { .. } => Parameter::NativeRest,
-                        _ => Parameter::Native,
-                    };
-                    ParamSig::native(shapes, p, origin, index)
-                })
+                .map(|(index, &p)| ParamSig::native(shapes, p, Parameter::Native, index))
                 .collect::<Result<_>>()?,
             result: shapes.solved_result(function.result, function.is_async)?,
         })
@@ -239,7 +254,7 @@ pub(crate) fn build_module<'r>(
         if let Some(env) = function.environment {
             params.push(ParamSig::native(
                 &shapes,
-                crate::engine::NativeParam::Environment(env),
+                NativeParam::Environment(env),
                 Parameter::Environment(env),
                 params.len(),
             )?);
@@ -247,7 +262,7 @@ pub(crate) fn build_module<'r>(
         if let Some(receiver) = function.receiver {
             params.push(ParamSig::native(
                 &shapes,
-                crate::engine::NativeParam::Value(receiver),
+                NativeParam::Value(receiver),
                 Parameter::Receiver,
                 params.len(),
             )?);
@@ -281,22 +296,20 @@ pub(crate) fn build_module<'r>(
                     &function.name,
                 ));
             }
-            let (base, is_never) = shapes
-                .native_param(crate::engine::NativeParam::Value(ty))
-                .map_err(|error| {
-                    let source = declarations
-                        .local(param.id)
-                        .and_then(|span| locations.source_at(span.span.lo.0));
-                    let label = if source.is_some_and(|source| source.starts_with(['{', '['])) {
-                        format!("{}", idx + 1)
-                    } else {
-                        format!("'{}'", param.name)
-                    };
-                    let error = shapes
-                        .annotate_local(error, param.id)
-                        .with_note(format!("in parameter {label} of '{display_name}'"));
-                    locations.annotate_caller(error, &function.name)
-                })?;
+            let base = shapes.resolved_binding(ty).map_err(|error| {
+                let source = declarations
+                    .local(param.id)
+                    .and_then(|span| locations.source_at(span.span.lo.0));
+                let label = if source.is_some_and(|source| source.starts_with(['{', '['])) {
+                    format!("{}", idx + 1)
+                } else {
+                    format!("'{}'", param.name)
+                };
+                let error = shapes
+                    .annotate_local(error, param.id)
+                    .with_note(format!("in parameter {label} of '{display_name}'"));
+                locations.annotate_caller(error, &function.name)
+            })?;
 
             let incoming = shapes
                 .types
@@ -323,18 +336,25 @@ pub(crate) fn build_module<'r>(
                 } else {
                     Parameter::Source(param)
                 },
-                is_never,
-                is_undefined: matches!(incoming, Some(crate::engine::types::Ty::VOID))
-                    && !param.is_rest
-                    && param.arguments_object.is_none(),
+                input: if ty == Ty::NEVER {
+                    Input::Never
+                } else if !param.is_rest
+                    && param.arguments_object.is_none()
+                    && let Some(states) =
+                        incoming.and_then(|ty| shapes.types.source.only_absences(ty))
+                {
+                    Input::Absent(states)
+                } else {
+                    Input::Value
+                },
                 binding: BindingType { carrier, ..base },
-                base,
+                local: base.carrier,
             });
         }
         if let Some(id) = declaration.class_environment() {
             params.push(ParamSig::native(
                 &shapes,
-                crate::engine::NativeParam::Value(crate::engine::types::Ty::DYNAMIC),
+                NativeParam::Value(Ty::DYNAMIC),
                 Parameter::ClassEnvironment(id),
                 params.len(),
             )?);

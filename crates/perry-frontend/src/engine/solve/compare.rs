@@ -176,6 +176,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         // runs: lowering tests the dynamic value's prototype chain for its `prototype`.
         if let Some(binding) = binding {
             let holder = self.eval_expr(s, binding)?;
+            self.require_shared(Runtime::OrdinaryInstanceOf)?;
             self.make_dynamic(holder);
             self.make_dynamic(value);
             for &alternative in self.types.alternatives(&value) {
@@ -185,6 +186,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             return Ok(Ty::BOOLEAN);
+        }
+        if self.types.has_func(value) {
+            self.make_dynamic(value);
         }
         if !self.may_be_object(value) {
             return Ok(self.types.boolean_literal(false));

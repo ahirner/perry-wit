@@ -4,8 +4,6 @@ use crate::engine::builtins::GeneratorKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BoxedBuiltin {
-    Call,
-    Apply,
     Resume(GeneratorKind, u8),
     StringIterator,
     /// `Object.preventExtensions`, `Object.seal` or `Object.freeze`, by the node flag of its
@@ -21,6 +19,7 @@ pub(crate) enum BoxedBuiltin {
     Script(&'static str),
 }
 
+pub(crate) const FUNCTION_BIND: &str = "functionBind";
 pub(crate) const MAP_SET: &str = "mapSet";
 pub(crate) const MAP_GET: &str = "mapGet";
 pub(crate) const SET_ADD: &str = "setAdd";
@@ -114,7 +113,7 @@ impl<'k> BuiltinKey<'k> {
     /// The ECMAScript `Function.prototype.name` of this built-in key.
     pub(crate) fn js_name(self) -> std::borrow::Cow<'k, str> {
         match self {
-            Self::Name(s) | Self::Field(s) => s.into(),
+            Self::Name(s) | Self::Field(s) => s.trim_matches('%').into(),
             Self::Getter(s) => format!("get {s}").into(),
             Self::Symbol(s) => format!("[Symbol.{s}]").into(),
             Self::SymbolGetter(s) => format!("get [Symbol.{s}]").into(),
@@ -158,7 +157,7 @@ pub(crate) enum Home {
     ArrayBufferPrototype,
     DataViewPrototype,
     ErrorPrototype,
-    // The Temporal homes come last: [Homes::GLOBAL] ends before them.
+    // The remaining homes have no direct global binding.
     TemporalNow,
     InstantConstructor,
     PlainDateConstructor,
@@ -185,6 +184,9 @@ pub(crate) enum Home {
     PromisePrototype,
     AsyncGeneratorPrototype,
     AsyncIteratorPrototype,
+    AsyncFunctionPrototype,
+    GeneratorFunctionPrototype,
+    AsyncGeneratorFunctionPrototype,
 }
 
 impl Home {
@@ -193,6 +195,10 @@ impl Home {
     pub(crate) fn prototype(name: &str) -> &'static [Self] {
         match name {
             "Stats" | "fs.Stats" => &[Self::StatsPrototype],
+            "Function" => &[Self::FunctionPrototype],
+            "%AsyncFunction%" => &[Self::AsyncFunctionPrototype],
+            "%GeneratorFunction%" => &[Self::GeneratorFunctionPrototype],
+            "%AsyncGeneratorFunction%" => &[Self::AsyncGeneratorFunctionPrototype],
             "TextEncoder" => &[Self::TextEncoderPrototype],
             "TextDecoder" => &[Self::TextDecoderPrototype],
             "URL" => &[Self::URLPrototype],
@@ -215,6 +221,10 @@ impl Home {
             "BigInt" => &[Self::BigIntPrototype],
             "RegExp" => &[Self::RegExpPrototype],
             "Generator" => &[Self::GeneratorPrototype, Self::IteratorPrototype],
+            "Array Iterator" => &[Self::ArrayIteratorPrototype],
+            "String Iterator" => &[Self::StringIteratorPrototype],
+            "Map Iterator" => &[Self::MapIteratorPrototype],
+            "Set Iterator" => &[Self::SetIteratorPrototype],
             "Promise" => &[Self::PromisePrototype],
             "AsyncGenerator" => &[Self::AsyncGeneratorPrototype, Self::AsyncIteratorPrototype],
             "Date" => &[Self::DatePrototype],
@@ -324,6 +334,9 @@ impl Home {
             Self::BigIntPrototype => "BigInt.prototype",
             Self::RegExpPrototype => "RegExp.prototype",
             Self::FunctionPrototype => "Function.prototype",
+            Self::AsyncFunctionPrototype => "%AsyncFunction%.prototype",
+            Self::GeneratorFunctionPrototype => "%GeneratorFunction%.prototype",
+            Self::AsyncGeneratorFunctionPrototype => "%AsyncGeneratorFunction%.prototype",
             Self::PromisePrototype => "Promise.prototype",
             Self::AsyncGeneratorPrototype => "AsyncGenerator.prototype",
             Self::AsyncIteratorPrototype => "%AsyncIterator%.prototype",
@@ -360,8 +373,8 @@ pub(crate) struct Homes(u64);
 
 impl Homes {
     pub(crate) const ALL: Self = Self(u64::MAX);
-    /// The homes that the global object reaches: all but Temporal's, as the namespace is no
-    /// global value. Temporal values reach the homes of their prototypes.
+    /// Homes reachable by a computed global name. Indirect constructors such as
+    /// %AsyncFunction% require an instance of their own kind.
     pub(crate) const GLOBAL: Self = Self((1 << Home::TemporalNow as u64) - 1);
 
     pub(crate) fn of(homes: &[Home]) -> Self {
@@ -445,6 +458,9 @@ impl Builtin {
     /// The objects that hold this function; a constructor's prototype holds it as its
     /// `constructor`.
     pub(crate) fn homes(&self) -> Homes {
+        if self.home == Home::Global && self.key.name().starts_with('%') {
+            return Homes::instance(self.key.name());
+        }
         let mut homes = Homes::of(self.also);
         homes.insert(Homes::of(&[self.home]));
         if self.is_global_constructor() {
@@ -478,6 +494,9 @@ impl Builtin {
         }
         match self.key.name() {
             "Uint8Array" => Some(TYPED_ARRAY),
+            "%AsyncFunction%" | "%GeneratorFunction%" | "%AsyncGeneratorFunction%" => {
+                Some("Function")
+            }
             name if name != NATIVE_ERRORS[0] && NATIVE_ERRORS.contains(&name) => {
                 Some(NATIVE_ERRORS[0])
             }
@@ -648,6 +667,10 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     ReadableStreamDefaultReaderPrototype, Name("releaseLock"), 0, false, Script("readerReleaseLock"), also ReadableStreamBYOBReaderPrototype;
     ReadableStreamReadResultPrototype, Field("done"), 0, false, Script("readDone");
     ReadableStreamReadResultPrototype, Field("value"), 0, false, Script("readValue");
+    Global, Name("Function"), 1, true, Script("functionNew");
+    Global, Name("%AsyncFunction%"), 1, true, Script("asyncFunctionNew");
+    Global, Name("%GeneratorFunction%"), 1, true, Script("generatorFunctionNew");
+    Global, Name("%AsyncGeneratorFunction%"), 1, true, Script("asyncGeneratorFunctionNew");
     Global, Name("Number"), 1, false, Script("numberCall");
     Global, Name("String"), 1, false, Script("stringCall");
     Global, Name(NATIVE_ERRORS[0]), 1, true, Script("errorCall");
@@ -950,9 +973,11 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     GeneratorPrototype, Name("next"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Sync, 0);
     GeneratorPrototype, Name("return"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Sync, 1);
     GeneratorPrototype, Name("throw"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Sync, 2);
-    FunctionPrototype, Name("call"), 1, false, BoxedBuiltin::Call;
-    FunctionPrototype, Name("apply"), 2, false, BoxedBuiltin::Apply;
+    FunctionPrototype, Name("bind"), 1, false, Script(FUNCTION_BIND);
+    FunctionPrototype, Name("call"), 1, false, Script("functionCall");
+    FunctionPrototype, Name("apply"), 2, false, Script("functionApply");
     ObjectPrototype, Name("toString"), 0, false, Script("objectToString");
+    ObjectPrototype, Name("isPrototypeOf"), 1, false, Script("objectIsPrototypeOf");
     ObjectPrototype, Name("hasOwnProperty"), 1, false, Script("objectHasOwnProperty");
     ObjectPrototype, Name("propertyIsEnumerable"), 1, false, Script("objectPropertyIsEnumerable");
 };

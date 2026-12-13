@@ -62,6 +62,7 @@ runtime_functions! {
     Heritage = "heritage",
     HasProperty = "hasProperty",
     OrdinaryGet = "ordinaryGet",
+    OrdinaryInstanceOf = "ordinaryInstanceOf",
     AssignProperty = "assignProperty",
     SetSuper = "setSuper",
 }

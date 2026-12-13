@@ -114,8 +114,6 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let signature = self.signatures.solved.callee(FunctionTarget::Boxed)?;
         let mode = self.boolean(ctx, construct);
-        let index = self.intrinsic(ctx, Intrinsic::JsonFunctionIndex, vec![callee, mode]);
-        let argc = self.array_length(ctx, packed);
         // `new` creates the receiver; a super call constructs one already begun.
         let creates = construct && receiver.is_none();
         let receiver = match receiver {
@@ -126,12 +124,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
         };
         let value = self
-            .emit_signature_call(
-                ctx,
-                signature,
-                vec![callee, receiver, argc, packed, index],
-                None,
-            )?
+            .emit_signature_call(ctx, signature, vec![callee, receiver, packed, mode], None)?
             .ok_or_else(|| internal!("missing dynamic result"))?;
         if creates {
             self.intrinsic_void(ctx, Intrinsic::JsonConstructFinish, vec![callee, receiver]);
@@ -213,17 +206,21 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         signature: &program::ParamSig<'s>,
     ) -> Result<()> {
-        let value = if signature.is_undefined {
-            self.absent_literal(ctx, false, Some(value.get_type(ctx)))?
-        } else {
-            value
+        let value = match signature.input {
+            program::Input::Absent(state) if state != perry_mir::Absence::Both => {
+                self.convert_absence(ctx, value, state, value.get_type(ctx))?
+            }
+            _ => value,
         };
         let default = param
             .default
             .as_ref()
             .filter(|expr| !matches!(expr, Expr::Undefined));
         let binding = if default.is_some() {
-            signature.base
+            BindingType {
+                carrier: signature.local,
+                ..signature.binding
+            }
         } else {
             signature.binding
         };
@@ -264,7 +261,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         self.shapes.bindings.insert(
             param.id,
-            LocalBinding::slot(slot, binding, signature.is_never),
+            LocalBinding::slot(slot, binding, signature.input == program::Input::Never),
         )?;
         if let Some(crate::engine::Storage::Boxed { ty, .. }) = self.local_storage(param.id) {
             let (record, payload) = self.shapes.box_layout(ctx, ty, false)?;

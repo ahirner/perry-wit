@@ -273,6 +273,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             // and the runtime module's uses of a binding reach what its values do.
             self.facts.flags.homes.insert(Homes::binding(name));
         }
+        if hir_compat::redundant_brand(expr) {
+            return Ok(Ty::VOID);
+        }
         if hir_compat::global_receiver(expr) {
             if hir_compat::global_name(expr) == Some("globalThis") {
                 self.facts.flags.uses_global_this = true;
@@ -892,12 +895,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 self.record_coercion(s.inst, callee, constructor, Ty::DYNAMIC);
                 self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
-                let target = self.boxed_dispatcher();
-                self.record_site(
-                    s.inst,
-                    expr,
-                    SiteResolution::Call(CallTarget::Method(target)),
-                );
+                self.boxed_dispatcher();
+                self.record_site(s.inst, expr, SiteResolution::Call(CallTarget::Construct));
                 Ok(Ty::DYNAMIC)
             }
             Expr::NativeMethodCall {

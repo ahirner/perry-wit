@@ -401,13 +401,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 homes.insert(self.direct_homes(self.types.kind(ty)));
             }
         }
-        self.index
-            .builtins()
-            .any(|id| {
-                matches!(self.index.view(id).kind, TemplateKind::Builtin(b)
-                if b.homes().intersects(homes) && b.matches(&|key| key.named(property)))
-            })
-            .then_some(homes)
+        self.index.builtin_at(homes, property).map(|_| homes)
     }
 
     pub(super) fn native_properties(&self, receiver: Ty) -> bool {
@@ -458,7 +452,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         if matches!(obj_ty, Ty::BOTTOM | Ty::NEVER) {
             return Ok(obj_ty);
         }
-        if let Expr::String(name) = index {
+        if let TyKind::Literal(name) = self.types.kind(idx_ty) {
+            let name = name.get(self.ctx);
+            let name = name.as_str();
             let stripped = self.types.strip_nullish(obj_ty).0;
             let class = self.resolve_class_inst(s.inst, stripped, byte_offset)?;
             if let Some(ty) = self.member_type(s.inst, site, stripped, name, class)? {
@@ -726,6 +722,26 @@ impl<'h, 'a> Solver<'h, 'a> {
         (excluded && result != Ty::BOTTOM).then_some(result)
     }
 
+    pub(super) fn dynamic_property_plan(
+        &mut self,
+        inst: InstanceId,
+        site: &Expr,
+        homes: Homes,
+        property: &str,
+    ) -> Result<()> {
+        self.read_builtins_at(inst, homes, property);
+        let functions = Homes::of(&[Home::FunctionPrototype]);
+        let plan = if homes.intersects(functions)
+            && let Some(template) = self.index.builtin_at(functions, property)
+        {
+            MemberPlan::Builtin(self.boxed_arm(template.uncaptured(), inst)?)
+        } else {
+            MemberPlan::Property
+        };
+        self.record_member(inst, site, plan);
+        Ok(())
+    }
+
     pub(super) fn record_member(&mut self, inst: InstanceId, expr: &Expr, plan: MemberPlan) {
         if let MemberPlan::Dispatch = plan {
             self.boxed_dispatcher();
@@ -754,8 +770,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .any(|&a| matches!(self.types.kind(a), TyKind::ClassConstructor(_)));
         if stripped == Ty::DYNAMIC || constructor {
             let homes = self.member_homes(stripped);
-            self.read_builtins_at(inst, homes, property);
-            self.record_member(inst, site, MemberPlan::Property);
+            self.dynamic_property_plan(inst, site, homes, property)?;
             if constructor {
                 self.make_dynamic(stripped);
             }

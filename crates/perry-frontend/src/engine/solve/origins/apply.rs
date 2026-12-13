@@ -217,7 +217,7 @@ impl Solver<'_, '_> {
         {
             let write = match key {
                 Selector::Capture(local) => Write::Local(self.index.locals.rows[local].id),
-                Selector::Field(_) | Selector::Index => Write::Heap,
+                Selector::Field(_) | Selector::Symbol(_) | Selector::Index => Write::Heap,
                 Selector::Any => Write::Reentry,
                 _ => return,
             };
@@ -233,19 +233,13 @@ impl Solver<'_, '_> {
             let Projection { key, slot, next } = self.facts.origins.slots[row];
             rows = next;
             if key == Selector::Methods {
-                let sources = self.method_sources(caller, base);
                 let target = self.facts.origins.edges[app.edge].target;
-                // Frozen methods carry no closure state. Mint their identities
-                // in the callee so all callers contribute the same object.
-                self.for_origins(sources, |solver, id| {
-                    if let Origin::Input(_, port @ Port::Function(arm)) =
-                        solver.facts.origins.objects[id].name
-                        && matches!(
-                            solver.index.view(solver.boxed[arm].identity.template).kind,
-                            TemplateKind::Builtin(_)
-                        )
-                    {
-                        let local = solver.facts.input(target, port);
+                // A caller supplies code. Its closure environment stays on
+                // the substituted receiver, never in the callee's scope.
+                let guest = !self.runs_natively(target);
+                self.method_candidates(caller, base, |solver, _, code| {
+                    if guest || solver.builtin_home(code).is_some() {
+                        let local = solver.facts.input(target, Port::Function(code));
                         solver.facts.write_origin(slot, local);
                     }
                 });
@@ -424,40 +418,99 @@ impl Solver<'_, '_> {
         result
     }
 
-    fn method_sources(&mut self, reader: InstanceId, functions: Provenance) -> Provenance {
-        let mut sources = vec![functions];
-        self.for_origins(functions, |solver, id| {
-            if !matches!(
-                solver.facts.origins.objects[id].name,
-                Origin::Input(_, Port::Function(_)) | Origin::Alloc(_)
-            ) {
-                let slot = solver.facts.slot(Target::Named(id), Selector::Methods);
-                sources.push(solver.subscribed_value(reader, slot).origin);
-            }
-        });
-        self.facts.origins.union(&sources)
+    fn builtin_home(&self, code: Code) -> Option<Home> {
+        let Code::Arm(arm) = code else { return None };
+        match self.index.view(self.boxed[arm].identity.template).kind {
+            TemplateKind::Builtin(builtin) => Some(builtin.home),
+            _ => None,
+        }
     }
 
-    fn apply_boxed(&mut self, actuals: Actuals<'_>, role: usize, origin: Provenance) -> Provenance {
-        let sources = self.method_sources(actuals.site.owner, actuals.function);
-        let mut arms = indexmap::IndexMap::<BoxedId, Vec<Provenance>, FxBuildHasher>::default();
-        for id in self.facts.origins.ids(sources) {
-            let arm = match self.facts.origins.objects[id].name {
-                Origin::Input(_, Port::Function(arm)) => arm,
-                _ => match self.allocation_site(id) {
-                    Some(SiteResolution::Boxed { arm, .. }) => arm,
-                    _ => continue,
-                },
+    fn method_candidates(
+        &mut self,
+        reader: InstanceId,
+        functions: Provenance,
+        mut visit: impl FnMut(&mut Self, OriginId, Code),
+    ) {
+        self.for_origins(functions, |solver, id| {
+            match solver.facts.origins.objects[id].name {
+                Origin::Input(_, Port::Function(code)) => visit(solver, id, code),
+                Origin::Alloc(Site {
+                    operation: Operation::Bound(_),
+                    ..
+                }) => visit(solver, id, Code::Bound),
+                Origin::Alloc(_) => {
+                    if let Some(SiteResolution::Boxed { arm, .. }) = solver.allocation_site(id) {
+                        visit(solver, id, Code::Arm(arm));
+                    }
+                }
+                _ => {
+                    let slot = solver.facts.slot(Target::Named(id), Selector::Methods);
+                    let codes = solver.subscribed_value(reader, slot).origin;
+                    solver.for_origins(codes, |solver, proof| {
+                        if let Origin::Input(_, Port::Function(code)) =
+                            solver.facts.origins.objects[proof].name
+                        {
+                            visit(solver, id, code);
+                        }
+                    })
+                }
+            }
+        });
+    }
+
+    fn apply_boxed(&mut self, actuals: Actuals<'_>, role: usize, construct: bool) -> Provenance {
+        let site = actuals.site;
+        let mut results = vec![self.opaque_call(actuals)];
+        let mut arms =
+            indexmap::IndexMap::<(BoxedId, bool), Vec<Provenance>, FxBuildHasher>::default();
+        let mut bindings = Vec::new();
+        self.method_candidates(site.owner, actuals.function, |_, id, code| match code {
+            Code::Arm(arm) => arms
+                .entry((arm, false))
+                .or_default()
+                .push(Provenance::one(id)),
+            Code::Bound => bindings.push(Provenance::one(id)),
+        });
+        let single;
+        let rebound = if bindings.is_empty() {
+            actuals
+        } else {
+            let bound = self.facts.origins.union(&bindings);
+            let function = self.load(site, bound, Selector::BoundTarget);
+            let receiver = if construct {
+                actuals.receiver
+            } else {
+                self.load(site, bound, Selector::This)
             };
-            arms.entry(arm).or_default().push(Provenance::one(id));
-        }
-        let mut results = vec![origin];
-        for (arm, functions) in arms {
+            let prefix = self.load(site, bound, Selector::Prefix);
+            self.method_candidates(site.owner, function, |_, id, code| {
+                if let Code::Arm(arm) = code {
+                    arms.entry((arm, true))
+                        .or_default()
+                        .push(Provenance::one(id));
+                }
+            });
+            single = Value::dynamic(
+                actuals
+                    .args
+                    .iter()
+                    .fold(prefix, |a, b| self.facts.origins.join(a, b.origin)),
+            );
+            Actuals {
+                function,
+                receiver,
+                args: std::slice::from_ref(&single),
+                spread: Some(0),
+                ..actuals
+            }
+        };
+        for ((arm, bound), functions) in arms {
             let function = self.facts.origins.union(&functions);
             results.push(self.apply_instance(
                 Actuals {
                     function,
-                    ..actuals
+                    ..if bound { rebound } else { actuals }
                 },
                 role,
                 self.boxed[arm].target,
@@ -487,8 +540,7 @@ impl Solver<'_, '_> {
             Some(FunctionTarget::Boxed) => {
                 // A boxed dispatcher can still reach a specific guest closure.
                 // Keep its writes and fresh allocations alongside the open arm.
-                let origin = self.opaque_call(actuals);
-                self.apply_boxed(actuals, role, origin)
+                self.apply_boxed(actuals, role, target == CallTarget::Construct)
             }
             None => Provenance::EMPTY,
         }

@@ -74,34 +74,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some(binding) = binding {
             let value = self.box_json(ctx, value)?;
             let class = self.dynamic_operand(ctx, binding)?;
-            // A primitive is no object, and an object other than a function no class.
-            let kind = self.intrinsic(ctx, Intrinsic::JsonTypeOf, vec![class]);
-            let function = self.string(ctx, "function");
-            let callable = self.compare(ctx, CompareKind::Eq, kind, function);
-            let not_callable = self.not(ctx, callable);
-            let object = self.string(ctx, "object");
-            let object = self.compare(ctx, CompareKind::Eq, kind, object);
-            let null = self.is_null(ctx, class)?;
-            let present = self.not(ctx, null);
-            let next = self.enter_case(ctx, not_callable);
-            let primitive = self.enter_case(ctx, object);
-            let null = self.enter_case(ctx, present);
-            self.raise_error(
-                ctx,
-                ErrorKind::TypeError,
-                "Right-hand side of 'instanceof' is not callable",
-            );
-            for absent in [null, primitive] {
-                self.switch_to(absent);
-                self.raise_error(
+            return self
+                .runtime_call(
                     ctx,
-                    ErrorKind::TypeError,
-                    "Right-hand side of 'instanceof' is not an object",
-                );
-            }
-            self.switch_to(next);
-            let prototype = self.json_get(ctx, class, "prototype");
-            return Ok(self.intrinsic(ctx, Intrinsic::JsonHasPrototype, vec![value, prototype]));
+                    crate::engine::solve::Runtime::OrdinaryInstanceOf,
+                    &[value, class],
+                )?
+                .ok_or_else(|| internal!("missing instanceof runtime"));
         }
         if self.is_optional(ctx, value) {
             let absent = self.is_nullish(ctx, value)?;
@@ -315,10 +294,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         row: &Builtin,
         receiver: Value,
-        argc: Value,
         packed: Value,
     ) -> Result<Value> {
-        let array = packed.get_type(ctx);
         let first = self.packed_argument(ctx, packed, 0.0)?;
         let builtin = row.action;
         Ok(match builtin {
@@ -357,23 +334,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let mode = self.number(ctx, f64::from(mode));
                 let args = self.packed_values(ctx, &[mode, first])?;
                 self.dispatch_packed(ctx, frame, None, args, false)?
-            }
-            BoxedBuiltin::Call | BoxedBuiltin::Apply => {
-                let args = if builtin == BoxedBuiltin::Call {
-                    let one = self.number(ctx, 1.0);
-                    self.slice_between(ctx, packed, one, argc, None)?
-                } else {
-                    let list = self.packed_argument(ctx, packed, 1.0)?;
-                    let absent = self.is_nullish(ctx, list)?;
-                    self.choose(
-                        ctx,
-                        array,
-                        absent,
-                        |b, ctx| b.packed_values(ctx, &[]),
-                        |b, ctx| b.argument_list(ctx, receiver, list),
-                    )?
-                };
-                self.dispatch_packed(ctx, receiver, Some(first), args, false)?
             }
             BoxedBuiltin::SetIntegrity(level) => {
                 self.set_integrity(ctx, first, level);

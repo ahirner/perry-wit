@@ -299,7 +299,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 if let Some(SiteResolution::Accessor(MemberCall::Set(id))) = resolution {
                     let signature = self.signatures.solved.instance(id)?;
                     let value = if let Some(param) = signature.params.get(1) {
-                        Some(self.expression_with(ctx, expr, Some(param.base.carrier))?)
+                        Some(self.expression_with(ctx, expr, Some(param.local))?)
                     } else {
                         self.discard_function_operand(ctx, expr)?;
                         None

@@ -56,9 +56,8 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 vec![
                     NativeParam::Value(Ty::DYNAMIC),
                     NativeParam::Value(Ty::DYNAMIC),
-                    NativeParam::Value(Ty::NUMBER),
                     NativeParam::Value(Ty::DYNAMIC_ARRAY),
-                    NativeParam::Value(Ty::NUMBER),
+                    NativeParam::Value(Ty::BOOLEAN),
                 ],
                 Ty::DYNAMIC,
                 false,

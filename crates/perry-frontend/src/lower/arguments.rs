@@ -197,8 +197,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     }
                     continue;
                 }
-                let hint =
-                    param.map_or(rest_element, |p| (!p.is_never).then_some(p.binding.carrier));
+                let hint = param.map_or(rest_element, |p| {
+                    (p.input != program::Input::Never).then_some(p.binding.carrier)
+                });
                 let value = match operand {
                     Operand::Tuple(source, _) => {
                         self.record_field(ctx, source, &format!("_{field}"))?
@@ -286,9 +287,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
     ) -> Result<Value> {
         let carrier = param.binding.carrier;
-        if param.is_never && value.get_type(ctx) != carrier {
-            return Ok(self.emit_value(UndefinedOp::with_type(ctx, carrier), ctx));
+        if value.get_type(ctx) == carrier {
+            return Ok(value);
         }
-        self.fit(ctx, value, carrier)
+        match param.input {
+            program::Input::Never => Ok(self.emit_value(UndefinedOp::with_type(ctx, carrier), ctx)),
+            program::Input::Absent(states) => self.convert_absence(ctx, value, states, carrier),
+            _ => self.fit(ctx, value, carrier),
+        }
     }
 }

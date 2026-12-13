@@ -238,7 +238,7 @@ impl<'s> Specialization<'s> {
     /// Whether the initializer installs the `length` and `name` of the function objects, for
     /// code that reads them.
     pub(crate) fn installs_function_meta(&self) -> bool {
-        !self.instances.boxed.is_empty()
+        (!self.instances.boxed.is_empty() || self.flags.reads_prototype)
             && (self.flags.reads_function_name || self.flags.reads_function_length)
     }
 
@@ -263,6 +263,7 @@ impl<'s> Specialization<'s> {
     /// `Symbol.toStringTag` values, or the getter and setter of an error's `stack`.
     pub(crate) fn initializes_builtins(&self) -> bool {
         !self.builtins.is_empty()
+            || self.installs_function_meta()
             || self.flags.uses_global_this
             || self.flags.error_views()
             || self.flags.reads_prototype

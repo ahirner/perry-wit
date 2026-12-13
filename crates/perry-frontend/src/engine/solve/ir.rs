@@ -187,6 +187,7 @@ impl FunctionTarget {
 pub(crate) enum CallTarget {
     Function(FunctionTarget),
     Method(FunctionTarget),
+    Construct,
     ThrowTypeError,
 }
 
@@ -194,6 +195,7 @@ impl CallTarget {
     pub(crate) fn callee(self) -> Option<FunctionTarget> {
         match self {
             Self::Function(f) | Self::Method(f) => Some(f),
+            Self::Construct => Some(FunctionTarget::Boxed),
             Self::ThrowTypeError => None,
         }
     }

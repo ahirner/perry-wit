@@ -99,6 +99,16 @@ pub(crate) struct TemplateView<'h> {
 }
 
 impl<'h> TemplateView<'h> {
+    pub(crate) fn function_prototype(&self) -> &'static str {
+        use super::builtins::GeneratorKind;
+        match self.generator {
+            Some(GeneratorKind::Sync) => "%GeneratorFunction%",
+            Some(GeneratorKind::Async) => "%AsyncGeneratorFunction%",
+            None if self.is_async => "%AsyncFunction%",
+            None => "Function",
+        }
+    }
+
     pub(super) fn takes_receiver(&self) -> bool {
         !self.captures_this && self.uses_this
     }
@@ -315,6 +325,12 @@ impl<'h> ModuleIndex<'h> {
         }
         // A constructor without a boxed value can still supply its frozen static functions.
         self.script_template(homes, BuiltinKey::Name(property))
+    }
+
+    pub(super) fn builtin_at(&self, homes: Homes, name: &str) -> Option<TemplateId> {
+        self.builtins().find(|&id| {
+            matches!(self.view(id).kind, TemplateKind::Builtin(b) if b.homes().intersects(homes) && b.matches(&|key| key.named(name)))
+        })
     }
 
     pub(super) fn script_template(&self, homes: &[Home], key: BuiltinKey) -> Option<TemplateId> {
