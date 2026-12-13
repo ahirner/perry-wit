@@ -361,10 +361,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if self.index.locals.is_release(expr) {
                     return Ok(Ty::VOID);
                 }
-                let val_ty = self.eval_expr(s, value)?;
+                let stored = self.eval_operand(s, value, None)?;
+                let val_ty = stored.ty;
                 let fields = || self.index.expressions.literal(value);
                 s.guards.assigned(*id, value, fields, None);
                 if let Some(lidx) = self.index.local_idx(*id) {
+                    self.bind_value(s.inst, lidx, stored);
                     if let Some(existing) = self.read_local_value(s.inst, lidx) {
                         let flags = self.index.locals.rows[lidx].flags;
                         if matches!(self.types.kind(existing), TyKind::Func(_))
@@ -415,7 +417,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 }
                             }
                         } else if (!flags.is_explicit()
-                            && flags.intersects(LocalFlags::DEFERRED_OR_NULLISH))
+                            && (flags.contains(LocalFlags::DEFERRED)
+                                || self.types.strip_nullish(existing).1.is_some()))
                             || (flags.contains(LocalFlags::PARAM)
                                 && !flags.contains(LocalFlags::PARAM_ANNOTATED))
                             || self.types.is_open(existing)

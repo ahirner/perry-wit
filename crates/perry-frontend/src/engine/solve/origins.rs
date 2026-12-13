@@ -149,7 +149,7 @@ struct Edge {
 struct Site {
     owner: InstanceId,
     operation: Operation,
-    context: [Option<EdgeId>; 2],
+    context: Option<(EdgeId, Option<EdgeId>)>,
 }
 
 impl Site {
@@ -157,13 +157,13 @@ impl Site {
         Self {
             owner,
             operation,
-            context: [None; 2],
+            context: None,
         }
     }
 
     fn import(self, edge: EdgeId) -> Self {
         Self {
-            context: [Some(edge), self.context[0]],
+            context: Some((edge, self.context.map(|(parent, _)| parent))),
             ..self
         }
     }
@@ -251,9 +251,9 @@ impl Origins {
     fn owner(&self, name: Origin) -> InstanceId {
         match name {
             Origin::Input(owner, _) => owner,
-            Origin::Alloc(site) | Origin::Load(site, ..) => {
-                site.context[0].map_or(site.owner, |edge| self.edges[edge].caller)
-            }
+            Origin::Alloc(site) | Origin::Load(site, ..) => site
+                .context
+                .map_or(site.owner, |(edge, _)| self.edges[edge].caller),
         }
     }
 

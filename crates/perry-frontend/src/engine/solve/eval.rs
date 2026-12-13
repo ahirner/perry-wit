@@ -25,8 +25,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             let TyKind::Union(arms) = resolver.types.kind(shape) else {
                 continue;
             };
-            let arms = resolver.types.ty_slice(arms).to_vec();
-            for arm in arms {
+            for id in resolver.types.items(arms) {
+                let arm = resolver.types[id];
                 let Some(fields) = resolver.record(arm, 0) else {
                     continue;
                 };
@@ -81,8 +81,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let TyKind::Union(members) = self.types.kind(value) {
             let mut found = false;
             let mut joined = Ty::BOTTOM;
-            for i in 0..self.types.ty_slice(members).len() {
-                let ty = self.types.ty_slice(members)[i];
+            for id in self.types.items(members) {
+                let ty = self.types[id];
                 let reason = self.types.caught_reason(ty);
                 found |= reason.is_some();
                 joined = self.types.join_reasons(joined, reason.unwrap_or(ty));
@@ -209,7 +209,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.bind_value(inst_id, local, self.operand(default_expr));
                     }
                     // An annotated parameter is the context of its default.
-                    let annotated = self.types.strip_nullish(self.facts[ploc]).0;
+                    let stored = self.read_loc(ploc, inst_id);
+                    let annotated = self.types.strip_nullish(stored).0;
                     let def_ty = self
                         .contextual_array(default_expr, def_ty, annotated)
                         .unwrap_or(def_ty);
@@ -225,7 +226,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.write_loc(ploc, Ty::VOID);
                         }
                     } else if !self.types.is_open_with(norm, &mut read, &self.dict_reads)
-                        || self.types.is_open(self.facts[ploc])
+                        || self.types.is_open(stored)
                     {
                         self.write_loc(ploc, norm);
                     }

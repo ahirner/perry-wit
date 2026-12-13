@@ -108,7 +108,7 @@ impl<'h> Solver<'h, '_> {
             let Some(loc) = self.local_location(inst, local) else {
                 continue;
             };
-            let ty = self.facts[loc];
+            let ty = self.read_loc(loc, inst);
             if ty != Ty::BOTTOM && self.types.may_reference(ty) {
                 let port = if param.is_rest {
                     Port::Rest(i)
@@ -227,6 +227,13 @@ impl<'h> Solver<'h, '_> {
         Selector::Field(self.types.intern_name(name))
     }
 
+    fn spread_element(&mut self, site: Site, source: &Expr) -> Value {
+        let from = self.operand(source);
+        let refs = self.load(site, from.refs, Selector::Element);
+        let ty = self.types.listed(from.ty).unwrap_or(Ty::BOTTOM);
+        Value { ty, refs }
+    }
+
     fn stored_items(&mut self, owner: InstanceId, base: Refs, items: &[Expr], tuple: bool) {
         for (i, item) in items.iter().enumerate() {
             let key = if tuple {
@@ -241,15 +248,7 @@ impl<'h> Solver<'h, '_> {
     fn copy_fields(&mut self, site: Site, to: Refs, from: Value, exclude: &[String]) {
         let Some(props) = self.object_props_of(from.ty) else {
             let refs = self.load(site, from.refs, Selector::Any);
-            self.store(
-                site.owner,
-                to,
-                Selector::Any,
-                Value {
-                    ty: Ty::DYNAMIC,
-                    refs,
-                },
-            );
+            self.store(site.owner, to, Selector::Any, Value::dynamic(refs));
             return;
         };
         for prop in props {
@@ -368,6 +367,18 @@ impl<'h> Solver<'h, '_> {
         self.store(owner, base.refs, key, value);
     }
 
+    pub(in crate::engine::solve) fn assign_member(
+        &mut self,
+        owner: InstanceId,
+        object: &Expr,
+        key: hir_compat::MemberKey<'_>,
+        value: Value,
+    ) {
+        let base = self.operand(object);
+        let key = self.selector(base.ty, key);
+        self.store_member(owner, base, key, value);
+    }
+
     fn expression_refs(&mut self, site: Site, expr: &'h Expr, ty: Ty) -> Refs {
         let reader = site.owner;
         if let Some(local) = self.index.expressions.static_field(expr) {
@@ -381,57 +392,21 @@ impl<'h> Solver<'h, '_> {
             return self.load(site, frame, key);
         }
         if let Some((object, key, value)) = hir_compat::member_assignment(expr) {
-            let base = self.operand(object);
-            let key = self.selector(base.ty, key);
             let stored = self.operand(value);
-            self.store_member(reader, base, key, stored);
+            self.assign_member(reader, object, key, stored);
             return stored.refs;
-        }
-        if let Expr::LocalSet(id, rhs) = expr
-            && let Some(local) = self.index.local_idx(*id)
-        {
-            let value = self.operand(rhs);
-            self.bind_value(reader, local, value);
-            return value.refs;
         }
         match expr {
             Expr::ArrayPush {
                 array_id, value, ..
-            }
-            | Expr::ArrayPushSpread {
-                array_id,
-                source: value,
             } => {
                 let base = self.local_refs(site, *array_id);
-                let mut value = self.operand(value);
-                if matches!(expr, Expr::ArrayPushSpread { .. }) {
-                    value.refs = self.load(site, value.refs, Selector::Element);
-                    value.ty = self.types.listed(value.ty).unwrap_or(Ty::BOTTOM);
-                }
+                self.store(reader, base, Selector::Element, self.operand(value));
+            }
+            Expr::ArrayPushSpread { array_id, source } => {
+                let base = self.local_refs(site, *array_id);
+                let value = self.spread_element(site, source);
                 self.store(reader, base, Selector::Element, value);
-            }
-            Expr::PropertyUpdate {
-                object, property, ..
-            } => {
-                let key = Selector::Field(self.types.intern_name(property));
-                self.store(
-                    reader,
-                    self.operand(object).refs,
-                    key,
-                    Value::scalar(Ty::NUMBER),
-                );
-            }
-            Expr::IndexUpdate { object, index, .. } => {
-                let base = self.operand(object);
-                let key = self.selector(base.ty, hir_compat::MemberKey::Computed(index, 0));
-                self.store(reader, base.refs, key, Value::scalar(Ty::NUMBER));
-            }
-            Expr::Delete(target) => {
-                if let Some((object, key)) = hir_compat::member(target) {
-                    let base = self.operand(object);
-                    let key = self.selector(base.ty, key);
-                    self.store(reader, base.refs, key, Value::scalar(Ty::VOID));
-                }
             }
             _ => {}
         }
@@ -484,10 +459,8 @@ impl<'h> Solver<'h, '_> {
         {
             let dest = self.facts.allocation(site);
             for item in std::iter::once(first).chain(rest) {
-                let source = self.operand(item);
-                let refs = self.load(site, source.refs, Selector::Element);
-                let ty = self.types.listed(source.ty).unwrap_or(Ty::BOTTOM);
-                self.store(reader, dest, Selector::Element, Value { ty, refs });
+                let value = self.spread_element(site, item);
+                self.store(reader, dest, Selector::Element, value);
             }
             return dest;
         }
@@ -520,7 +493,8 @@ impl<'h> Solver<'h, '_> {
                 .facts
                 .origins
                 .join(self.operand(a).refs, self.operand(b).refs),
-            Expr::ScopedTemp { body, .. }
+            Expr::LocalSet(_, body)
+            | Expr::ScopedTemp { body, .. }
             | Expr::ObjectSeal(body)
             | Expr::ObjectFreeze(body)
             | Expr::ObjectPreventExtensions(body) => self.operand(body).refs,
@@ -551,16 +525,8 @@ impl<'h> Solver<'h, '_> {
                 for item in items {
                     let value = match item {
                         ArrayElement::Expr(e) => self.operand(e),
-                        ArrayElement::Hole => Value {
-                            ty: Ty::VOID,
-                            refs: Refs::EMPTY,
-                        },
-                        ArrayElement::Spread(e) => {
-                            let from = self.operand(e);
-                            let refs = self.load(site, from.refs, Selector::Element);
-                            let element = self.types.listed(from.ty).unwrap_or(Ty::BOTTOM);
-                            Value { ty: element, refs }
-                        }
+                        ArrayElement::Hole => Value::scalar(Ty::VOID),
+                        ArrayElement::Spread(e) => self.spread_element(site, e),
                     };
                     self.store(reader, base, Selector::Element, value);
                 }

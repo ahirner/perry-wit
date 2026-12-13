@@ -248,52 +248,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let item = self.boundary_type(item, Ty::NUMBER);
                 self.types.array(item)
             }
-            (_, TyKind::Array(item)) if dynamic => {
-                let item = self.boundary_type(Ty::DYNAMIC, item);
-                self.types.array(item)
-            }
-            (_, TyKind::Object { props, index: None }) if dynamic => {
-                let fields: Vec<_> = self
-                    .types
-                    .object_slice(props)
-                    .to_vec()
-                    .into_iter()
-                    .map(|field| ObjectProp {
-                        ty: self.boundary_type(Ty::DYNAMIC, field.ty),
-                        ..field
-                    })
-                    .collect();
-                self.types.object(&fields, None)
-            }
-            (_, TyKind::Union(members)) if dynamic => {
-                let members: Vec<_> = self
-                    .types
-                    .ty_slice(members)
-                    .to_vec()
-                    .into_iter()
-                    .map(|member| self.boundary_type(Ty::DYNAMIC, member))
-                    .collect();
-                self.types.union(&members)
+            (_, TyKind::Array(_) | TyKind::Object { index: None, .. } | TyKind::Union(_))
+                if dynamic =>
+            {
+                self.map_children(wit, |solver, part| solver.boundary_type(Ty::DYNAMIC, part))
             }
             _ if dynamic => declared,
-            (TyKind::Object { props, index: None }, TyKind::Object { props: wit, .. }) => {
-                let fields = self.types.object_slice(props).to_vec();
-                let wit = self.types.object_slice(wit).to_vec();
-                let merged: Vec<_> = fields
-                    .into_iter()
-                    .map(|field| match wit.iter().find(|w| w.name == field.name) {
-                        Some(w) => ObjectProp {
-                            ty: self.boundary_type(field.ty, w.ty),
-                            ..field
-                        },
-                        None => field,
-                    })
-                    .collect();
-                self.types.object(&merged, None)
-            }
-            (TyKind::Array(item), TyKind::Array(wit)) => {
-                let item = self.boundary_type(item, wit);
-                self.types.array(item)
+            (left @ (TyKind::Array(_) | TyKind::Object { index: None, .. }), right)
+                if let Some(pairs) = ChildPairs::new(left, right) =>
+            {
+                pairs.map_left(self, inferred, None, |solver, value, target, _| {
+                    solver.boundary_type(value, target)
+                })
             }
             _ => inferred,
         }
@@ -673,10 +639,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             view.kind,
             TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_)
         );
-        let args = if is_promise_handle {
-            args.get(..1).unwrap_or(&[])
-        } else {
-            args
+        let args = match args {
+            [first, ..] if is_promise_handle => std::slice::from_ref(first),
+            _ => args,
         };
         let inputs = self.types.tuple(args);
         let args_key = self.argument_key(inputs, caller);
@@ -738,8 +703,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         );
         if let Some(&id) = self.instance_index.get(&key) {
             self.require_layout(inputs, self.instances[id].args);
-            if !arguments.is_empty() {
-                self.require_layout(type_arguments, self.type_bindings[id][0].arguments);
+            if let Some(scope) = self.type_bindings[id].first()
+                && scope.declaration == declaration
+            {
+                self.require_layout(type_arguments, scope.arguments);
             }
             if let (Some(Receiver::Object(actual)), Some(Receiver::Object(original))) =
                 (receiver, self.instances[id].receiver)
@@ -793,7 +760,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             Receiver::Object(ty) => Receiver::Object(self.formal_layout(ty, caller)),
             Receiver::Class(class) => Receiver::Class(class),
         });
-        let args = self.types.tuple_slice(param_inputs).to_vec();
         let mut type_bindings = Vec::new();
         if !arguments.is_empty() {
             type_bindings.push(TypeScope {
@@ -820,6 +786,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let local = self.index.param_local(param)?;
             let declared = self.index.locals.rows[local].declared;
             let declared = self.index.substitute(self.types, declared, &type_bindings);
+            let supplied = self.types.tuple_slice(param_inputs).get(p_idx).copied();
             let bound_ty = if Some(param.id) == view.argc {
                 argc
             } else if matches!(view.kind, TemplateKind::ClassConstructor(_))
@@ -841,15 +808,20 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Ty::BOTTOM
                 }
             } else if param.is_rest {
-                if let Some(extra_args @ [_, ..]) = args.get(p_idx..) {
-                    let elem = extra_args.iter().fold(Ty::BOTTOM, |acc, &x| {
-                        let norm = self.types.normalize_for_storage(self.ctx, self.decls, x);
+                if supplied.is_some()
+                    && let TyKind::Tuple(items) = self.types.kind(param_inputs)
+                {
+                    let extra_args = self.types.items(items).skip(p_idx);
+                    let elem = extra_args.clone().fold(Ty::BOTTOM, |acc, id| {
+                        let norm =
+                            self.types
+                                .normalize_for_storage(self.ctx, self.decls, self.types[id]);
                         self.types.join(acc, norm)
                     });
                     let elem = caller.map_or(elem, |reader| self.escaping_type(reader, elem));
                     if elem == Ty::DYNAMIC {
-                        for &argument in extra_args {
-                            self.make_dynamic(argument);
+                        for id in extra_args {
+                            self.make_dynamic(self.types[id]);
                         }
                     }
                     self.types.array(elem)
@@ -859,7 +831,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.types.array(Ty::NEVER)
                 }
             } else {
-                let incoming = args.get(p_idx).copied().unwrap_or(Ty::VOID);
+                let incoming = supplied.unwrap_or(Ty::VOID);
                 let incoming = if self.index.locals.rows[local]
                     .flags
                     .intersects(LocalFlags::WRITTEN)
@@ -888,7 +860,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             };
             // A generic annotation takes its type arguments here; a closed one took its element
             // above, at every call.
-            if let Some(&incoming) = args.get(p_idx).filter(|_| !param.is_rest) {
+            if let Some(incoming) = supplied.filter(|_| !param.is_rest) {
                 self.constrain_array_element(incoming, declared);
             }
             let bound_ty = if invocation.boxed() || param.is_rest {

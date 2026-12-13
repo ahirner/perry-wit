@@ -624,7 +624,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let mut result = Ty::BOTTOM;
         let mut excluded = false;
-        for arm in self.types.ty_slice(arms).to_vec() {
+        for id in self.types.items(arms) {
+            let arm = self.types[id];
             if guards.clone().any(|(name, label, equal)| {
                 builtins::property_type(self.ctx, self.decls, self.types, arm, name)
                     .is_some_and(|ty| matches!(self.types.kind(ty), TyKind::Literal(tag) if (tag.get(self.ctx) == label) != equal))
@@ -790,6 +791,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.note_dynamic_mutation(s.inst);
             }
             self.note_element_write(obj_ty);
+            self.assign_member(s.inst, object, key, Value::scalar(Ty::VOID));
         } else {
             self.eval_children(s, expr, None)?;
         }
@@ -909,6 +911,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 if get.is_some() || set.is_some() {
                     self.record_site(s.inst, expr, SiteResolution::UpdateMember { get, set });
+                    return Ok(Ty::NUMBER);
                 }
             }
         } else if receiver != Ty::DYNAMIC {
@@ -922,7 +925,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => self.reflective_call(s.inst, Runtime::ToPrimitive, None)?,
             }
         }
-        Ok(self.updated(previous))
+        let updated = self.updated(previous);
+        self.assign_member(s.inst, object, key, Value::scalar(updated));
+        Ok(updated)
     }
     pub(super) fn class_field_loc(&self, cinst_id: ClassInstId, property: &str) -> Option<LocId> {
         let cinst = &self.class_insts[cinst_id];

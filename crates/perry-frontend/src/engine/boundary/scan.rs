@@ -98,11 +98,6 @@ impl<'h> ModuleIndex<'h> {
                             .push((activation, SourceLocal { local, name }));
                     }
                     if let Some(init) = init {
-                        if matches!(init, Expr::Null | Expr::Undefined) {
-                            self.locals.rows[local]
-                                .flags
-                                .insert(LocalFlags::NULLISH_INIT);
-                        }
                         if !mutable {
                             scan.strings.bind(local, init);
                         }

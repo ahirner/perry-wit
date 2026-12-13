@@ -226,10 +226,12 @@ impl TypeTable {
         let mut accepts =
             |types: &mut Self, wanted, value| types.accepts_in(wanted, value, context, visiting);
         match (self.kind(expected), self.kind(actual)) {
-            (_, TyKind::Union(items)) => (0..self.ty_slice(items).len())
-                .all(|i| accepts(self, expected, self.ty_slice(items)[i])),
-            (TyKind::Union(items), _) => (0..self.ty_slice(items).len())
-                .any(|i| accepts(self, self.ty_slice(items)[i], actual)),
+            (_, TyKind::Union(items)) => self
+                .items(items)
+                .all(|item| accepts(self, expected, self[item])),
+            (TyKind::Union(items), _) => self
+                .items(items)
+                .any(|item| accepts(self, self[item], actual)),
             (
                 TyKind::Object {
                     props: required,

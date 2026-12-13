@@ -128,8 +128,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         byte_offset: u32,
     ) -> Result<Ty> {
         self.clear_site(s.inst, expr);
-        let key = hir_compat::MemberKey::Computed(index, byte_offset);
-        let receiver = self.eval_object(s, object, key)?;
+        let member = hir_compat::MemberKey::Computed(index, byte_offset);
+        let receiver = self.eval_object(s, object, member)?;
         let present = self.types.strip_nullish(receiver).0;
         self.check_timer_member(present, byte_offset)?;
         let key = self.eval_expr(s, index)?;
@@ -139,6 +139,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let receiver = present;
         self.note_element_write(receiver);
         self.write_member(s.inst, receiver, key, updated)?;
+        self.assign_member(s.inst, object, member, Value::scalar(updated));
         Ok(updated)
     }
 

@@ -3,17 +3,18 @@ use super::{NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeListId, TypeTable}
 /// Pool handles let consumers intern types between successive pairs.
 pub(in crate::engine) struct ChildPairs {
     positions: Positions,
+    terminal: Option<(Ty, Ty)>,
     next: usize,
 }
 
 enum Positions {
-    Single(Ty, Ty),
-    Fields(FieldPairs, (Option<Ty>, Option<Ty>)),
-    Parameters(PropertiesId, PropertiesId, (Ty, Ty)),
+    Terminal,
+    Fields(FieldPairs),
+    Parameters(PropertiesId, PropertiesId),
     Items(TypeListId, TypeListId),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy)]
 pub(in crate::engine) enum Slot {
     Property(usize, NameId),
     Item(usize),
@@ -22,45 +23,67 @@ pub(in crate::engine) enum Slot {
 
 impl ChildPairs {
     pub(in crate::engine) fn new(left: TyKind, right: TyKind) -> Option<Self> {
-        use Positions::*;
-        let positions = match (left, right) {
-            (TyKind::Array(a), TyKind::Array(b))
-            | (TyKind::Promise(a, _), TyKind::Promise(b, _)) => Single(a, b),
-            (TyKind::Object { props: a, index: i }, TyKind::Object { props: b, index: j }) => {
-                Fields(Self::fields(a, b), (i, j))
+        use TyKind::*;
+        let (positions, terminal) = match (left, right) {
+            (Array(a), Array(b)) | (Promise(a, _), Promise(b, _)) => {
+                (Positions::Terminal, Some((a, b)))
             }
-            (TyKind::Tuple(a), TyKind::Tuple(b)) => Items(a, b),
+            (Object { props: a, index: i }, Object { props: b, index: j }) => {
+                (Positions::Fields(Self::fields(a, b)), i.zip(j))
+            }
+            (Tuple(a), Tuple(b)) => (Positions::Items(a, b), None),
             (
-                TyKind::Generic { base, args: a },
-                TyKind::Generic {
+                Generic { base, args: a },
+                Generic {
                     base: other,
                     args: b,
                 },
-            ) if base == other => Items(a, b),
+            ) if base == other => (Positions::Items(a, b), None),
             (
-                TyKind::Signature {
+                Signature {
                     params: a,
                     result: x,
                     ..
                 },
-                TyKind::Signature {
+                Signature {
                     params: b,
                     result: y,
                     ..
                 },
-            ) => Parameters(a, b, (x, y)),
+            ) => (Positions::Parameters(a, b), Some((x, y))),
             _ => return None,
         };
-        Some(Self { positions, next: 0 })
+        Some(Self {
+            positions,
+            terminal,
+            next: 0,
+        })
     }
 
     pub(in crate::engine) fn next_match(&mut self, types: &TypeTable) -> Option<(Ty, Ty)> {
-        while let Some((left, right)) = self.next(types) {
-            if let Some(pair) = left.zip(right) {
-                return Some(pair);
+        let i = self.next;
+        self.next += 1;
+        match &mut self.positions {
+            Positions::Terminal => {}
+            Positions::Fields(fields) => {
+                while let Some((a, b)) = fields.next_left(types) {
+                    if let Some(b) = b {
+                        return Some((a.ty, b.ty));
+                    }
+                }
+            }
+            Positions::Parameters(a, b) => {
+                let param = |id| types.object_slice(id).get(i).map(|p| p.ty);
+                if let Some(pair) = param(*a).zip(param(*b)) {
+                    return Some(pair);
+                }
+            }
+            Positions::Items(a, b) => {
+                let item = |id| types.ty_slice(id).get(i).copied();
+                return item(*a).zip(item(*b));
             }
         }
-        None
+        self.terminal.take()
     }
 
     /// Named fields in declaration order, retaining the flags on both sides.
@@ -74,17 +97,14 @@ impl ChildPairs {
 
     fn project(&self, types: &TypeTable, slot: Slot) -> Option<Ty> {
         match (&self.positions, slot) {
-            (Positions::Fields(fields, _), Slot::Property(i, name)) => {
+            (Positions::Fields(fields), Slot::Property(i, name)) => {
                 fields.lookup(types, i, name).map(|p| p.ty)
             }
-            (Positions::Parameters(_, params, _), Slot::Property(i, _)) => {
+            (Positions::Parameters(_, params), Slot::Property(i, _)) => {
                 types.object_slice(*params).get(i).map(|p| p.ty)
             }
             (Positions::Items(_, items), Slot::Item(i)) => types.ty_slice(*items).get(i).copied(),
-            (Positions::Fields(_, (_, index)), Slot::Terminal) => *index,
-            (Positions::Single(_, ty) | Positions::Parameters(_, _, (_, ty)), Slot::Terminal) => {
-                Some(*ty)
-            }
+            (_, Slot::Terminal) => self.terminal.map(|(_, ty)| ty),
             _ => None,
         }
     }
@@ -107,38 +127,6 @@ impl ChildPairs {
         });
         mapped
     }
-
-    /// A right-only field remains visible before the index. Results follow both parameter lists.
-    pub(in crate::engine) fn next(
-        &mut self,
-        types: &TypeTable,
-    ) -> Option<(Option<Ty>, Option<Ty>)> {
-        let i = self.next;
-        self.next += 1;
-        let pair = match &mut self.positions {
-            Positions::Single(a, b) => return (i == 0).then_some((Some(*a), Some(*b))),
-            Positions::Fields(fields, index) => {
-                if let Some((a, b)) = fields.next(types) {
-                    (a.map(|p| p.ty), b.map(|p| p.ty))
-                } else {
-                    std::mem::take(index)
-                }
-            }
-            Positions::Parameters(a, b, (x, y)) => {
-                let (a, b) = (types.object_slice(*a), types.object_slice(*b));
-                if i == a.len().max(b.len()) {
-                    (Some(*x), Some(*y))
-                } else {
-                    (a.get(i).map(|p| p.ty), b.get(i).map(|p| p.ty))
-                }
-            }
-            Positions::Items(a, b) => {
-                let item = |id| types.ty_slice(id).get(i).copied();
-                (item(*a), item(*b))
-            }
-        };
-        (pair != (None, None)).then_some(pair)
-    }
 }
 
 pub(in crate::engine) struct FieldPairs {
@@ -160,24 +148,6 @@ impl FieldPairs {
         let field = *types.object_slice(self.left).get(i)?;
         self.next += 1;
         Some((field, self.lookup(types, i, field.name)))
-    }
-
-    fn next(&mut self, types: &TypeTable) -> Option<(Option<ObjectProp>, Option<ObjectProp>)> {
-        if let Some((left, right)) = self.next_left(types) {
-            return Some((Some(left), right));
-        }
-        let count = types.object_slice(self.left).len();
-        while let Some(&field) = types.object_slice(self.right).get(self.next - count) {
-            let i = self.next - count;
-            self.next += 1;
-            if types
-                .matching_field(self.left, i, |n| n == field.name)
-                .is_none()
-            {
-                return Some((None, Some(field)));
-            }
-        }
-        None
     }
 }
 
@@ -307,9 +277,8 @@ fn unmatched_parameters_never_consume_a_result() {
     let short = signature(&[Ty::INT32], Ty::VOID);
     let mut pairs = ChildPairs::new(long, short).expect("two signatures");
     assert_eq!(pairs.next_match(&types), Some((Ty::NUMBER, Ty::INT32)));
-    assert_eq!(pairs.next(&types), Some((Some(Ty::BOOLEAN), None)));
     assert_eq!(pairs.next_match(&types), Some((Ty::STRING, Ty::VOID)));
-    assert_eq!(pairs.next(&types), None);
+    assert_eq!(pairs.next_match(&types), None);
 
     let declared = types.intern_kind(short);
     let source = ChildPairs::new(short, long).expect("two signatures");
@@ -345,10 +314,11 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
     let a = types.object(&[id, label], Some(Ty::INT32));
     let b = types.object(&[extra, id], Some(Ty::DYNAMIC));
     let mut pairs = ChildPairs::new(types.kind(a), types.kind(b)).expect("two records");
-    assert!(std::iter::from_fn(|| pairs.next(&types)).eq([
-        (Some(Ty::NUMBER), Some(Ty::NUMBER)),
-        (Some(Ty::STRING), None),
-        (None, Some(Ty::BOOLEAN)),
-        (Some(Ty::INT32), Some(Ty::DYNAMIC))
-    ]));
+    assert!(
+        std::iter::from_fn(|| pairs.next_match(&types))
+            .eq([(Ty::NUMBER, Ty::NUMBER), (Ty::INT32, Ty::DYNAMIC)])
+    );
+    let projection = ChildPairs::new(types.kind(a), types.kind(b)).unwrap();
+    let mapped = projection.map_left(&mut types, a, None, |_, _, other, _| other);
+    assert_eq!(mapped, types.object(&[id, label], Some(Ty::DYNAMIC)));
 }

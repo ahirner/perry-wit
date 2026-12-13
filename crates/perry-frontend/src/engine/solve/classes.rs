@@ -260,7 +260,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Construction::Dynamic(_) => Ty::DYNAMIC,
                 _ => args.get(i).copied().unwrap_or(Ty::VOID),
             };
-            let before = self.facts[slot];
             let declared = self.index.local_idx(param.id).map(|local| {
                 self.index.substitute(
                     self.types,
@@ -280,9 +279,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.record_coercion(reader, expr, source, parameter);
                 }
             }
-            if self.constrain_slot_layout(reader, slot, source) || before != self.facts[slot] {
-                self.enqueue(ctor);
-            }
+            self.constrain_slot_layout(reader, slot, source);
         }
     }
 

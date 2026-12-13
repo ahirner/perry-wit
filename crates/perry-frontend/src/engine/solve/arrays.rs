@@ -59,8 +59,8 @@ impl<'h> Solver<'h, '_> {
         expected: crate::engine::types::TypeListId,
     ) -> Result<Ty> {
         let mut elem_tys = Vec::with_capacity(elements.len());
-        for (i, item) in elements.iter().enumerate() {
-            let slot = self.types.ty_slice(expected)[i];
+        for (item, position) in elements.iter().zip(self.types.items(expected)) {
+            let slot = self.types[position];
             let ty = self.eval_expected(s, item, Some(slot))?;
             if ty == Ty::BOTTOM {
                 return Ok(Ty::BOTTOM);

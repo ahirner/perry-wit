@@ -363,18 +363,20 @@ impl Facts {
         {
             return rebuilt;
         }
-        let members = types.ty_slice(span).to_vec();
+        let members = types.items(span);
         let mut groups: Vec<(LocId, Ty)> = Vec::new();
         // Decide which tuples need an array layout against the original alternatives.
         // Another tuple becoming an array cannot justify the conversion.
-        for &member in &members {
+        for id in members.clone() {
+            let member = types[id];
             let Some(loc) = types.list_layout(member) else {
                 continue;
             };
             let mut member = member;
             if let TyKind::Tuple(slots) = types.kind(member) {
                 let element = types.union_span(slots);
-                if members.iter().any(|&other| {
+                if members.clone().any(|id| {
+                    let other = types[id];
                     if let Some(array) = types.array_storage_loc(other) {
                         let (root, stored) = self.resolve(array);
                         self.can_widen(root, element)
@@ -426,7 +428,8 @@ impl Facts {
             }
         }
         let mut kept = Vec::new();
-        for member in members {
+        for id in members {
+            let member = types[id];
             if types.list_layout(member).is_some() {
                 continue;
             }

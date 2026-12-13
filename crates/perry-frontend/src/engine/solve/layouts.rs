@@ -160,7 +160,9 @@ impl Solver<'_, '_> {
                         };
                         self.facts.write(self.types, root, layout);
                     }
-                    self.facts.declared_arrays.insert(root.index());
+                    if self.facts.declared_arrays.insert(root.index()) {
+                        self.facts.mark(Fact::Storage(root));
+                    }
                 }
             }
             return self.types.tracked_array_ty(element, loc);
@@ -235,6 +237,11 @@ impl Solver<'_, '_> {
         }
     }
 
+    fn inferred_array(&self, ty: Ty, root: LocId) -> bool {
+        matches!(self.types.kind(ty), TyKind::Cell { kind, .. } if kind.is_array())
+            && !self.facts.declared_arrays.contains(root.index())
+    }
+
     pub(super) fn argument_key(&mut self, inputs: Ty, caller: Option<InstanceId>) -> ArgumentKey {
         ArgumentKey(self.input_shape(inputs, caller, Input::Key, &mut Vec::new()))
     }
@@ -291,62 +298,58 @@ impl Solver<'_, '_> {
                 Input::Formal => self.types.array_at(mapped, self.facts.alloc(Ty::BOTTOM)),
             };
         }
-        if let Some(loc) = self.types.array_storage_loc(ty) {
-            let (root, stored) = self.subscriptions.read_storage(&self.facts, reader, loc);
-            if stack.contains(&root) {
-                return Ty::OPEN;
-            }
-            let seed = match self.types.kind(ty) {
-                TyKind::Array(element) if !self.types.annotates_function(element) => element,
-                _ => stored,
-            };
-            stack.push(root);
-            let element = self.input_shape(seed, reader, mode, stack);
-            stack.pop();
-            return match mode {
-                Input::Key => {
-                    let element = if element == Ty::BOTTOM {
-                        Ty::OPEN
-                    } else {
-                        element
-                    };
-                    if matches!(self.types.kind(ty), TyKind::Cell { .. }) {
-                        self.types.inferred_array_key(element)
-                    } else {
-                        self.types.array(element)
-                    }
-                }
-                Input::Formal => {
-                    // A typed seed can contain bare arrays. Give those children
-                    // positions before joining the formal with the first actual.
-                    let element = self.declaration_layout(element);
-                    let slot = self.facts.alloc(element);
-                    self.types.array_at_state(ty, element, slot)
-                }
-            };
+        let shape = self.types.kind(ty);
+        let loc = match (mode, shape) {
+            (Input::Key, TyKind::Cell { loc, .. }) => Some(loc),
+            _ => self.types.array_storage_loc(ty),
+        };
+        let Some(loc) = loc else {
+            return self.map_children(ty, |solver, child| {
+                solver.input_shape(child, reader, mode, stack)
+            });
+        };
+        let (root, stored) = self.subscriptions.read_storage(&self.facts, reader, loc);
+        if stack.contains(&root) {
+            return Ty::OPEN;
         }
-        if let Input::Key = mode
-            && let TyKind::Cell { loc, kind } = self.types.kind(ty)
-        {
-            let (root, state) = self.subscriptions.read_storage(&self.facts, reader, loc);
-            if stack.contains(&root) {
-                return Ty::OPEN;
+        let seed = match shape {
+            TyKind::Array(element) if !self.types.annotates_function(element) => element,
+            _ => stored,
+        };
+        stack.push(root);
+        let item = self.input_shape(seed, reader, mode, stack);
+        stack.pop();
+        match (mode, shape) {
+            (Input::Formal, _) => {
+                let item = self.declaration_layout(item);
+                self.types.array_at_state(ty, item, self.facts.alloc(item))
             }
-            stack.push(root);
-            let item = self.input_shape(state, reader, mode, stack);
-            stack.pop();
-            return match kind {
-                CellKind::Promise => {
-                    let reason = reader.map_or(Ty::BOXED_REASON, |id| self.promise_reason(id, ty));
-                    self.types.promise_rejecting(item, reason)
+            (
+                _,
+                TyKind::Cell {
+                    kind: CellKind::Promise,
+                    ..
+                },
+            ) => {
+                let reason = reader.map_or(Ty::BOXED_REASON, |id| self.promise_reason(id, ty));
+                self.types.promise_rejecting(item, reason)
+            }
+            (
+                _,
+                TyKind::Cell {
+                    kind: CellKind::Dict,
+                    ..
+                },
+            ) => self.types.object(&[], Some(item)),
+            _ => {
+                let item = if item == Ty::BOTTOM { Ty::OPEN } else { item };
+                if self.inferred_array(ty, root) {
+                    self.types.inferred_array_key(item)
+                } else {
+                    self.types.array(item)
                 }
-                CellKind::Dict => self.types.object(&[], Some(item)),
-                _ => unreachable!(),
-            };
+            }
         }
-        self.map_children(ty, |solver, child| {
-            solver.input_shape(child, reader, mode, stack)
-        })
     }
 
     pub(super) fn shared_array_argument(&mut self, ty: Ty) -> Ty {
@@ -391,12 +394,7 @@ impl Solver<'_, '_> {
             .then(|| self.types.join(stored, incoming))
     }
 
-    pub(super) fn constrain_slot_layout(
-        &mut self,
-        reader: InstanceId,
-        slot: LocId,
-        source: Ty,
-    ) -> bool {
+    pub(super) fn constrain_slot_layout(&mut self, reader: InstanceId, slot: LocId, source: Ty) {
         let target = self.read_loc(slot, reader);
         if self.types.array_storage_loc(target).is_some() {
             return self.require_layout(target, source);
@@ -408,7 +406,7 @@ impl Solver<'_, '_> {
             Some(loc) => self.read_loc(loc, reader),
             None => match self.types.kind(source) {
                 TyKind::Array(element) => element,
-                _ => return false,
+                _ => return,
             },
         };
         if stored != incoming
@@ -416,12 +414,8 @@ impl Solver<'_, '_> {
         {
             let layout = self.types.array(element);
             self.constrain_array_element(source, layout);
-            if layout != target {
-                self.facts.set(slot, layout);
-                return true;
-            }
+            self.facts.set(slot, layout);
         }
-        false
     }
 
     /// Allocate once when installing a declaration. Each nested array position has
@@ -465,33 +459,29 @@ impl Solver<'_, '_> {
 
     /// Connect corresponding mutable positions, including nested positions of
     /// already declared storage. Sharing a carrier never determines identity.
-    pub(super) fn require_layout(&mut self, left: Ty, right: Ty) -> bool {
+    pub(super) fn require_layout(&mut self, left: Ty, right: Ty) {
         if left == right || !self.types.has_layout(left) || !self.types.has_layout(right) {
-            return false;
+            return;
         }
         self.align_layouts(left, right, &mut Vec::new())
     }
 
-    fn align_layouts(&mut self, left: Ty, right: Ty, seen: &mut Vec<(LocId, LocId)>) -> bool {
+    fn align_layouts(&mut self, left: Ty, right: Ty, seen: &mut Vec<(LocId, LocId)>) {
         if left == right {
-            return false;
+            return;
         }
-        let mut changed = false;
         if let TyKind::Union(span) = self.types.kind(left) {
-            for member in self.types.ty_slice(span).to_vec() {
-                changed |= self.align_layouts(member, right, seen);
+            for id in self.types.items(span) {
+                self.align_layouts(self.types[id], right, seen);
             }
         } else if matches!(self.types.kind(right), TyKind::Union(_)) {
-            return self.align_layouts(right, left, seen);
+            self.align_layouts(right, left, seen);
         } else if let (Some(a), Some(b)) = (
             self.types.view_properties(left),
             self.types.view_properties(right),
         ) {
-            if self.types.kind(left) == self.types.kind(right)
-                && self.facts.root(a) != self.facts.root(b)
-            {
+            if self.types.kind(left) == self.types.kind(right) {
                 self.facts.merge_layouts(self.types, a, b);
-                changed = true;
             }
         } else if let (Some(a), Some(b)) = (
             self.types.array_storage_loc(left),
@@ -500,26 +490,29 @@ impl Solver<'_, '_> {
             let reader = self.active_site.map(|(instance, _)| instance);
             let (a, x) = self.subscriptions.read_storage(&self.facts, reader, a);
             let (b, y) = self.subscriptions.read_storage(&self.facts, reader, b);
-            // An empty input receives its first element from a projected write.
-            // A provisional signature cannot choose it for all of its callers.
-            if a == b || x == Ty::BOTTOM || y == Ty::BOTTOM || seen.contains(&(a.min(b), a.max(b)))
+            // Equal inferred elements agree for now. If a projected write
+            // changes one side, both reads above will be reconsidered before
+            // fixing a common layout. Either call may need a new signature.
+            if a == b
+                || x == Ty::BOTTOM
+                || y == Ty::BOTTOM
+                || x == y && self.inferred_array(left, a) && self.inferred_array(right, b)
+                || seen.contains(&(a.min(b), a.max(b)))
             {
-                return false;
+                return;
             }
             seen.push((a.min(b), a.max(b)));
             if self.facts.can_share_locations(self.types, a, b) {
                 self.align_layouts(x, y, seen);
                 self.facts.merge_layouts(self.types, a, b);
-                changed = true;
             }
         } else if let Some(mut pairs) = self
             .types
             .storage_pairs(self.types.kind(left), self.types.kind(right))
         {
             while let Some((a, b)) = pairs.next_match(self.types) {
-                changed |= self.align_layouts(a, b, seen);
+                self.align_layouts(a, b, seen);
             }
         }
-        changed
     }
 }

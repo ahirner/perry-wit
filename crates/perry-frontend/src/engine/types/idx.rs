@@ -534,7 +534,6 @@ impl LocalFlags {
     pub(in crate::engine) const TYPED_USE: Self = Self(1 << 18);
     pub(in crate::engine) const DYNAMIC_USE: Self = Self(1 << 19);
     pub(crate) const FOR_HEAD: Self = Self(1 << 2);
-    pub(crate) const NULLISH_INIT: Self = Self(1 << 3);
     pub(crate) const REASSIGNED: Self = Self(1 << 4);
     pub(crate) const PARAM: Self = Self(1 << 5);
     pub(crate) const PARAM_ANNOTATED: Self = Self(1 << 6);
@@ -564,7 +563,6 @@ impl LocalFlags {
     pub(crate) const WRITTEN: Self = Self(Self::REASSIGNED.0 | Self::WRITTEN_FROM_CLOSURE.0);
     pub(crate) const BOXED_TRIGGER: Self =
         Self(Self::WRITTEN.0 | Self::DEFERRED.0 | Self::FOR_HEAD.0 | Self::FORWARD_CAPTURED.0);
-    pub(crate) const DEFERRED_OR_NULLISH: Self = Self(Self::DEFERRED.0 | Self::NULLISH_INIT.0);
 
     pub(crate) fn insert(&mut self, other: Self) {
         self.0 |= other.0;

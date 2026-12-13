@@ -51,6 +51,23 @@ pub(crate) struct TypeTable {
     wit_shapes: HashMap<wit::WitKey, Ty>,
 }
 
+/// An interned list remains immutable while the table grows.
+#[derive(Clone, Copy)]
+pub(super) struct TypeItem(TypeListId, usize);
+
+impl std::ops::Index<TypeItem> for TypeTable {
+    type Output = Ty;
+    fn index(&self, TypeItem(list, i): TypeItem) -> &Ty {
+        &self.members[list][i]
+    }
+}
+
+fn insert_type(types: &mut Vec<Ty>, ty: Ty) {
+    if let Err(index) = types.binary_search(&ty) {
+        types.insert(index, ty);
+    }
+}
+
 impl TypeTable {
     pub(crate) fn new() -> Self {
         let mut table = Self {
@@ -129,6 +146,12 @@ impl TypeTable {
 
     pub(crate) fn kind(&self, ty: Ty) -> TyKind {
         self.entries[ty].kind
+    }
+    pub(super) fn items(
+        &self,
+        list: TypeListId,
+    ) -> impl ExactSizeIterator<Item = TypeItem> + Clone + use<> {
+        (0..self.members[list].len()).map(move |i| TypeItem(list, i))
     }
     pub(crate) fn ty_slice(&self, span: TypeListId) -> &[Ty] {
         &self.members[span]
@@ -380,19 +403,21 @@ impl TypeTable {
         self.intern_kind(TyKind::Object { props, index })
     }
 
-    fn finish_union(&mut self, flat: &mut Vec<Ty>) -> Ty {
-        if flat.contains(&Ty::OPEN) {
+    fn finish_union(&mut self, mut flat: Vec<Ty>) -> Ty {
+        let result = if flat.contains(&Ty::OPEN) {
             Ty::OPEN
         } else if flat.contains(&Ty::DYNAMIC) {
             Ty::DYNAMIC
         } else {
             for wide in [Ty::NUMBER, Ty::BOOLEAN] {
-                let mut members = flat.iter().copied().filter(|&t| self.widened(t) == wide);
-                if let Some(first) = members.next()
-                    && members.any(|t| t != first)
+                if flat
+                    .iter()
+                    .filter(|&&ty| self.widened(ty) == wide)
+                    .nth(1)
+                    .is_some()
                 {
                     flat.retain(|&t| self.widened(t) != wide);
-                    flat.push(wide);
+                    insert_type(&mut flat, wide);
                 }
             }
             let mut regex: Option<perry_mir::RegexShape> = None;
@@ -405,44 +430,34 @@ impl TypeTable {
                 }
             });
             if let Some(shape) = regex {
-                flat.push(self.regex(shape));
+                insert_type(&mut flat, self.regex(shape));
             }
-            flat.sort_unstable();
-            flat.dedup();
-            self.intern_sorted_union(flat)
-        }
+            self.intern_sorted_union(&flat)
+        };
+        self.scratch = flat;
+        result
     }
 
     pub(crate) fn union(&mut self, members: &[Ty]) -> Ty {
         let mut flat = std::mem::take(&mut self.scratch);
-        flat.clear();
-        for &m in members {
-            self.push_union_member(&mut flat, m);
-        }
-        let res = self.finish_union(&mut flat);
-        self.scratch = flat;
-        res
+        self.flatten(&mut flat, members);
+        self.finish_union(flat)
     }
 
     pub(crate) fn union_span(&mut self, span: TypeListId) -> Ty {
         let mut flat = std::mem::take(&mut self.scratch);
-        flat.clear();
-        for &ty in self.ty_slice(span) {
-            self.push_union_member(&mut flat, ty);
-        }
-        let res = self.finish_union(&mut flat);
-        self.scratch = flat;
-        res
+        self.flatten(&mut flat, self.ty_slice(span));
+        self.finish_union(flat)
     }
 
-    fn push_union_member(&self, out: &mut Vec<Ty>, ty: Ty) {
-        if ty == Ty::BOTTOM || ty == Ty::NEVER {
-            return;
-        }
-        if let TyKind::Union(span) = self.kind(ty) {
-            out.extend_from_slice(self.ty_slice(span));
-        } else {
-            out.push(ty);
+    fn flatten(&self, out: &mut Vec<Ty>, members: &[Ty]) {
+        out.clear();
+        for ty in members {
+            for &member in self.alternatives(ty) {
+                if !matches!(member, Ty::BOTTOM | Ty::NEVER) {
+                    insert_type(out, member);
+                }
+            }
         }
     }
 
@@ -476,20 +491,19 @@ impl TypeTable {
             let mut members = std::mem::take(&mut self.scratch);
             members.clear();
             members.extend_from_slice(self.alternatives(&a));
-            for index in 0..self.alternatives(&b).len() {
-                let other = self.alternatives(&b)[index];
-                if let Some(member) = members
-                    .iter_mut()
-                    .find(|ty| self.same_shape(**ty, other, false))
+            let mut index = 0;
+            while let Some(&other) = self.alternatives(&b).get(index) {
+                index += 1;
+                let next = match members
+                    .iter()
+                    .position(|&ty| self.same_shape(ty, other, false))
                 {
-                    *member = self.join(*member, other);
-                } else {
-                    members.push(other);
-                }
+                    Some(i) => self.join(members.remove(i), other),
+                    None => other,
+                };
+                insert_type(&mut members, next);
             }
-            let joined = self.finish_union(&mut members);
-            self.scratch = members;
-            joined
+            self.finish_union(members)
         } else if self.kind(a) == self.kind(b)
             && (self.view_properties(a).is_some() || self.view_properties(b).is_some())
         {
@@ -746,10 +760,8 @@ impl TypeTable {
         let mut flat = std::mem::take(&mut self.scratch);
         flat.clear();
         for &m in self.ty_slice(span) {
-            flat.push(self.normalize_atom(ctx, decls, m));
+            insert_type(&mut flat, self.normalize_atom(ctx, decls, m));
         }
-        flat.sort_unstable();
-        flat.dedup();
         let res = self.intern_sorted_union(&flat);
         self.scratch = flat;
         res

@@ -80,13 +80,28 @@ function finish(state) { state.issues = [1] }
 const state = makeState(), other = makeState()
 finish(state)
 console.log(JSON.stringify(state.issues), other.issues)
+
+function seed(items) { items[0] = 1 }
+function checked() { const items = []; items[0] = 1; seed(items); return items }
+function mixed(value: any) {
+    const items = []
+    items[0] = 2
+    seed(items)
+    items.push(value)
+    return items
+}
+const numbers: number[] = checked()
+const object: any = JSON.parse('{"x":42}')
+let current = ({item: undefined}).item
+if (current === undefined) current = {first: mixed(object)[1]}
+console.log(numbers[0], current.first === object)
 "#,
     )
     .await?;
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "undefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\n[1] undefined\n"
+        "undefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\n[1] undefined\n1 true\n"
     );
     Ok(())
 }
