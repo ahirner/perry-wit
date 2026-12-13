@@ -426,7 +426,7 @@
     "helper_functions": 160,
     "optimization": {
       "cleanup_rounds": 5,
-      "constraint_visits": 2427,
+      "constraint_visits": 2423,
       "numeric_contexts": 30,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,

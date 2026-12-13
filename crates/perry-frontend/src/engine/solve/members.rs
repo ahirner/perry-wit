@@ -418,26 +418,20 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let receiver = self.types.strip_nullish(obj_ty).0;
         let position = hir_compat::tuple_position(index);
-        let record = self.record_shape(receiver);
-        if record.is_some()
-            && let Some(n) = position
-            && let Some(ty) =
-                builtins::property_type(self.ctx, self.decls, self.types, receiver, &n.to_string())
+        let property = self.indexed_property(receiver, position, idx_ty);
+        if let Some(field) = property
+            && field != Ty::DYNAMIC
         {
-            return Ok(ty);
+            return Ok(field);
         }
         let indexed = builtins::index_type(self.ctx, self.decls, self.types, receiver, position);
-        if record.is_some()
-            || self.dynamic_index(receiver, index, idx_ty)
+        if property.is_some()
             || self.native_error(receiver)
             || self.types.has_func(receiver)
             || indexed.is_none() && !self.may_be_object(receiver)
             || idx_ty == Ty::SYMBOL
             || matches!(index, Expr::WellKnownSymbol(_))
         {
-            if let Some(shape) = record {
-                self.make_dynamic(shape);
-            }
             self.reach_homes(receiver);
             self.record_key(s.inst, receiver, (key, idx_ty), MemberRead::Exact);
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));

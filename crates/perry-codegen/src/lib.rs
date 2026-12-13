@@ -87,7 +87,7 @@ pub enum Exports {
         exports: Vec<boundary::Export>,
         imports: Vec<String>,
         bindings: Vec<boundary::Import>,
-        resources: Vec<boundary::ResourceDefinition>,
+        resources: perry_contract::ResourceDefinitions,
     },
 }
 

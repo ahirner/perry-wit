@@ -2,7 +2,7 @@
 use super::*;
 use crate::engine::types::WitView;
 use crate::wit::{ImportKind, ImportResult, WitResult};
-use perry_mir::{ForeignOp, Phase};
+use perry_mir::{ForeignOp, Phase, ResourceAction, ResourceOp};
 
 /// `Number.MAX_SAFE_INTEGER`: 64-bit import arguments accept integer literals up to this magnitude.
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -190,6 +190,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return Ok(Some(self.emit_value(op, ctx)));
             }
             ImportResult::Throws(result) => Some(self.shapes.resource_result_type(ctx, result)?),
+            ImportResult::Resource(action, value) => {
+                let [input] = values.as_slice() else {
+                    bail_internal!("resource operation requires a single argument")
+                };
+                let result = value.map(boundary).transpose()?;
+                let op = self.emit(ResourceOp::new(ctx, action, *input, result), ctx);
+                return Ok(op.get_operation().deref(ctx).results().next());
+            }
             ImportResult::Value(value) => value.map(boundary).transpose()?,
         };
         let op = perry_mir::ForeignOp::new(
@@ -234,13 +242,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     else {
                         continue;
                     };
-                    let world = self.shapes.decls.world;
-                    let drop = world
-                        .drops
-                        .get(&(owner.index() as u32))
-                        .copied()
-                        .ok_or_else(|| internal!("owned WIT error has no resource destructor"))?;
-                    let (binding, _) = drop.binding(world)?;
                     let expected = self.string(ctx, &case.name);
                     let matches = self.compare(ctx, CompareKind::Eq, tag, expected);
                     let next = self.enter_case(ctx, matches);
@@ -248,7 +249,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let handle = self
                         .emit_value(perry_mir::VariantPayloadOp::new(ctx, error, resource), ctx);
                     self.emit(
-                        ForeignOp::new(ctx, Phase::Call, binding, vec![handle], vec![]),
+                        ResourceOp::new(ctx, ResourceAction::Drop, handle, None),
                         ctx,
                     );
                     self.jump(ctx, next);

@@ -186,24 +186,8 @@ impl WitSlots {
 
 /// A statically typed host import from the selected WIT world.
 #[derive(Clone, Debug)]
-pub struct ResourceDefinition {
-    pub key: u32,
-    pub module: String,
-    pub name: String,
-    pub exported: bool,
-}
-pub use perry_contract::ResourceOperation;
-#[derive(Clone, Debug)]
-pub enum ImportKind {
-    Function(WasmSignature),
-    Resource {
-        key: u32,
-        operation: ResourceOperation,
-    },
-}
-#[derive(Clone, Debug)]
 pub struct Import {
-    pub kind: ImportKind,
+    pub signature: WasmSignature,
     pub binding: String,
     pub module: String,
     pub name: String,

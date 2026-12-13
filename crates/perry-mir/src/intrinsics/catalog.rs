@@ -284,6 +284,8 @@ macro_rules! intrinsic_catalog {
                 ResourceBorrowEnter = "perry_resource_borrow_enter" (I32) -> I32;
                 ResourceBorrowLeave = "perry_resource_borrow_leave" (I32);
                 ResourceHandle = "perry_resource_handle" (I32) -> I32;
+                ResourceRetain = "perry_resource_retain" (I32, I32) -> I32;
+                ResourceInstance = "perry_resource_instance" (I32, I32, I32) -> I32;
                 ResourceIsRep = "perry_resource_is_rep" (I32) -> I32;
                 ResourceTake = "perry_resource_take" (I32) -> I32;
                 ResourceRestore = "perry_resource_restore" (I32);

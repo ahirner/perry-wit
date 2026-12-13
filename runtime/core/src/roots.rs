@@ -9,13 +9,13 @@ use core::{
     ptr::{self, NonNull},
 };
 
-/// A pin table entry: an owner pinned for a task, or a free entry. A free entry is a null
-/// owner, so an entry takes two words.
+/// Live owners have disjoint addresses. A task lives on the heap, a resource kind
+/// in static data, and an external buffer uses null. The object niche keeps a pin at two words.
 #[derive(Clone, Copy)]
 enum Pin {
     Held {
         object: NonNull<u8>,
-        task: *mut crate::region::Task,
+        owner: *const (),
     },
     /// Links the free entries: the token of the next one, or 0.
     Free { next: u32 },
@@ -319,12 +319,12 @@ impl Roots {
         self.snapshot.clear();
     }
 
-    /// Pin `object` for `task`; returns the token that releases it.
-    fn pin(&mut self, object: *mut u8, task: *mut crate::region::Task) -> u32 {
+    /// The returned token keeps `object` live for this owner.
+    fn pin(&mut self, object: *mut u8, owner: *const ()) -> u32 {
         let Some(object) = NonNull::new(object) else {
             panic!("a pin needs an owner");
         };
-        let held = Pin::Held { object, task };
+        let held = Pin::Held { object, owner };
         let token = self.free_pin;
         // Token 0 wraps to an index no pin table reaches.
         if let Some(entry) = self.pins.get_mut(token.wrapping_sub(1) as usize) {
@@ -465,16 +465,41 @@ pub(crate) extern "C" fn perry_gc_task_leave() {
     let roots = roots();
     roots.tasks.retain(|&active| active != task);
     for (token, pin) in (1..).zip(&mut roots.pins) {
-        if matches!(*pin, Pin::Held { task: owner, .. } if owner == task) {
+        if matches!(*pin, Pin::Held { owner, .. } if owner == task.cast()) {
             pin.release(token, &mut roots.free_pin);
         }
     }
 }
 
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn perry_resource_retain(kind: *const (), object: *mut u8) -> u32 {
+    roots().pin(object, kind)
+}
+
+/// Validate the representation before it can expose or release a reference.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn perry_resource_instance(
+    kind: *const (),
+    token: u32,
+    release: u32,
+) -> *mut u8 {
+    let roots = roots();
+    if let Some(&Pin::Held { object, owner }) = roots.pins.get(token.wrapping_sub(1) as usize)
+        && owner == kind
+    {
+        if release != 0 {
+            roots.unpin(token);
+        }
+        return object.as_ptr();
+    }
+    crate::exception::perry_raise(crate::exception::TYPE_ERROR, ptr::null_mut());
+    ptr::null_mut()
+}
+
 /// Pin an owner independently of the current task's activation stack.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn perry_gc_pin(owner: *mut u8) -> u32 {
-    roots().pin(owner, crate::region::perry_task_current())
+    roots().pin(owner, crate::region::perry_task_current().cast())
 }
 
 /// Pin an allocation during canonical lowering outside a guest task until its owner releases the pin on lift.

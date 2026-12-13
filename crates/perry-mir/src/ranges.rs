@@ -87,7 +87,13 @@ impl Object {
 
 /// Operations during which a view may be detached: calls, awaits and BYOB reads.
 fn may_detach(ctx: &Context, op: Ptr<Operation>) -> bool {
-    crate::is_any::<(crate::foreign::ForeignOp, CallOp, AsyncCallOp, AwaitOp)>(ctx, op)
+    crate::is_any::<(
+        crate::ForeignOp,
+        crate::ResourceOp,
+        CallOp,
+        AsyncCallOp,
+        AwaitOp,
+    )>(ctx, op)
         || intrinsic(ctx, op) == Some(Intrinsic::ReaderReadByob)
 }
 

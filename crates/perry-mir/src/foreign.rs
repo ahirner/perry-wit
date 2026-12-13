@@ -23,6 +23,57 @@ pub enum Phase {
     Finish,
 }
 
+#[pliron_attr(name = "perry.resource_action", format, verifier = "succ")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ResourceAction {
+    New(u32),
+    Representation(u32),
+    Retain(u32),
+    Lookup(u32),
+    Release(u32),
+    Drop,
+}
+
+op_schema! {
+    pub ResourceOp(_value) -> infallible;
+    name = "perry.resource";
+    format = "attr($perry_resource_action, $ResourceAction) ` ` $0 ` : ` types(CharSpace(`,`))";
+    attributes = (perry_resource_action: ResourceAction);
+    constructors {
+        pub new(action: ResourceAction, _value: Value, result: Option<TypeHandle>)
+            => results(result.into_iter().collect());
+    }
+    attribute(action: ResourceAction, get_attr_perry_resource_action, set_attr_perry_resource_action) =
+        action => InvalidResource;
+    prepare(_this) { let action = *action; }
+    result(ctx, action: ResourceAction): ResourceAction = action;
+    error = InvalidResource;
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("resource operation does not match the canonical handle and representation types")]
+struct InvalidResource;
+
+impl OutputContract for ResourceAction {
+    fn accepts(self, ctx: &Context, op: &Operation) -> bool {
+        let handle = |key| TypeHandle::from(crate::ResourceType::get(ctx, key));
+        let number = crate::signatures::Ty::Number.canonical(ctx);
+        let input = op.get_operand(0).get_type(ctx);
+        let class = |ty: TypeHandle| {
+            ty.deref(ctx).is::<crate::RecordType>() || ty.deref(ctx).is::<crate::JsonType>()
+        };
+        let returns_class = || op.get_num_results() == 1 && class(op.get_result(0).get_type(ctx));
+        match self {
+            Self::New(key) => input == number && handle(key).accepts(ctx, op),
+            Self::Representation(key) => input == handle(key) && number.accepts(ctx, op),
+            Self::Retain(key) => class(input) && handle(key).accepts(ctx, op),
+            Self::Lookup(key) => input == handle(key) && returns_class(),
+            Self::Release(_) => input == number && returns_class(),
+            Self::Drop => input.deref(ctx).is::<crate::ResourceType>() && op.get_num_results() == 0,
+        }
+    }
+}
+
 /// WIT future operands carrying an already fulfilled payload directly.
 #[pliron_attr(
     name = "perry.fulfilled_inputs",

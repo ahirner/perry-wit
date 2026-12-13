@@ -199,7 +199,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             })
         };
         match result {
-            ImportResult::Value(value) => reference(value),
+            ImportResult::Value(value) | ImportResult::Resource(_, value) => reference(value),
             ImportResult::Throws(result) => reference(result.ok),
             ImportResult::Async(value) => {
                 let ty = reference(value);

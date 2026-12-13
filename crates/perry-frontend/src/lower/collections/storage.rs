@@ -1,4 +1,4 @@
-//! Live collection storage: boxes, views, cursors, tombstones, compaction and live iteration.
+//! Live collection storage: boxes, views, cursors and live iteration.
 
 use super::StorageField as Field;
 use super::*;
@@ -317,107 +317,6 @@ impl<'s> FunctionBuilder<'s, '_> {
 
         self.switch_to(done_bb);
         self.storage_field(ctx, cursor, Field::CursorIndex)
-    }
-
-    /// Emit a reference-free placeholder of `ty` when `ty` holds references, or `None` for scalar types.
-    pub(crate) fn zero_value_for_type(
-        &mut self,
-        ctx: &mut Context,
-        ty: TypeHandle,
-    ) -> Option<Value> {
-        let inner = present_type(ctx, ty);
-        if inner.deref(ctx).is::<FP64Type>()
-            || inner.deref(ctx).is::<IntegerType>()
-            || inner.deref(ctx).is::<BigIntType>()
-        {
-            return None;
-        }
-        if let Some(states) = absence(ctx, ty) {
-            if !states.admits_undefined() {
-                return Some(self.emit_value(NullOp::new(ctx, ty), ctx));
-            }
-            return Some(self.emit_value(UndefinedOp::with_type(ctx, ty), ctx));
-        }
-        if ty.deref(ctx).is::<StringType>() {
-            return Some(self.string(ctx, ""));
-        }
-        if let Some(arr_ty) = perry_mir::typed::<ArrayType>(ctx, ty) {
-            let elem_ty = arr_ty.deref(ctx).element();
-            return Some(self.emit_value(ArrayNewOp::new(ctx, elem_ty, vec![]), ctx));
-        }
-        None
-    }
-
-    /// After a delete: empty the entries when nothing is live, else mark the tombstone and
-    /// compact once at least 32 and at least half of the slots are tombstones, bumping the box epoch.
-    pub(super) fn delete_entry(
-        &mut self,
-        ctx: &mut Context,
-        box_val: Value,
-        entries: Value,
-        entry: Value,
-        kind: CollectionKind,
-    ) -> Result<()> {
-        let (_, live) = self.update_counter(ctx, box_val, Field::BoxLength, BinaryKind::Sub)?;
-        let zero = self.number(ctx, 0.0);
-        let u32_ty = IntegerType::get(ctx, 32, Signedness::Signless).into();
-
-        let is_empty = self.compare(ctx, CompareKind::Eq, live, zero);
-        let empty_bb = self.new_block(ctx, "reclaim_empty");
-        let check_compact_bb = self.new_block(ctx, "reclaim_check");
-        let compact_bb = self.new_block(ctx, "reclaim_compact");
-        let done_bb = self.new_block(ctx, "reclaim_done");
-
-        self.branch(ctx, is_empty, empty_bb, check_compact_bb);
-
-        self.switch_to(empty_bb);
-        let zero_u32 = self.emit_value(NumericCastOp::new(ctx, zero, u32_ty), ctx);
-        self.emit_unchecked(ArrayTruncateOp::new(ctx, entries, zero_u32), ctx);
-        self.update_counter(ctx, box_val, Field::BoxEpoch, BinaryKind::Add)?;
-        self.jump(ctx, done_bb);
-
-        self.switch_to(check_compact_bb);
-        let dead = self.boolean(ctx, false);
-        self.set_storage_field(ctx, entry, Field::Live(kind), dead);
-        let record =
-            TypedHandle::<RecordType>::from_handle(entry.get_type(ctx), ctx).to_diag(ctx)?;
-        let fields: &[Field] = match kind {
-            CollectionKind::Map => &[Field::Key, Field::MapValue],
-            CollectionKind::Set => &[Field::Key],
-        };
-        for &field in fields {
-            let (_, ty) = record
-                .deref(ctx)
-                .field(field.name())
-                .ok_or_else(|| internal!("missing collection payload"))?;
-            if let Some(dummy) = self.zero_value_for_type(ctx, ty) {
-                self.set_storage_field(ctx, entry, field, dummy);
-            }
-        }
-        let cap = self.array_length(ctx, entries);
-        let dead = self.binary(ctx, BinaryKind::Sub, cap, live);
-        let min_dead = self.number(ctx, 32.0);
-        let enough_dead = self.compare(ctx, CompareKind::Ge, dead, min_dead);
-        let half_dead = self.compare(ctx, CompareKind::Ge, dead, live);
-        let bool_ty = enough_dead.get_type(ctx);
-        let should_compact = self.choose(
-            ctx,
-            bool_ty,
-            enough_dead,
-            |_, _| Ok(half_dead),
-            |_, _| Ok(enough_dead),
-        )?;
-        self.branch(ctx, should_compact, compact_bb, done_bb);
-
-        self.switch_to(compact_bb);
-        self.retain_array(ctx, entries, |b, ctx, entry| {
-            b.storage_field(ctx, entry, Field::Live(kind))
-        })?;
-        self.update_counter(ctx, box_val, Field::BoxEpoch, BinaryKind::Add)?;
-        self.jump(ctx, done_bb);
-
-        self.switch_to(done_bb);
-        Ok(())
     }
 
     /// `size`: a box's live count or a plain array's length.

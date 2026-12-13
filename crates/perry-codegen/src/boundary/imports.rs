@@ -22,12 +22,7 @@ impl FunctionLowering<'_, '_> {
                 "WIT import {binding} is absent from the selected world"
             )
         })?;
-        let signature = match &import.kind {
-            ImportKind::Function(signature) => signature,
-            ImportKind::Resource { key, operation } => {
-                return self.resource_helper(ctx, op, *key, *operation);
-            }
-        };
+        let signature = &import.signature;
         let operands: Vec<_> = op.deref(ctx).operands().collect();
         ensure_diag!(
             operands.len() == import.params.len(),

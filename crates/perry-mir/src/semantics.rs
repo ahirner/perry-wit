@@ -167,6 +167,7 @@ primitive_semantics! { _ctx, _this;
     }
     (Allocation::Conservative, Some(ErrorKind::TypeError), true) {
         ForeignOp => OperationKind::Foreign(_this.phase(_ctx));
+        crate::ResourceOp => OperationKind::Foreign(Phase::Call);
         JsonStringifyOp => OperationKind::Stringify;
     }
     (Allocation::Conservative, None, true) {

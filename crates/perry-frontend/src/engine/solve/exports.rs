@@ -115,12 +115,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             .is_some();
         let mut adapter = result_class || !matches!(target, Target::Function(_));
         let receiver = match target {
-            Target::Method(owner, _) | Target::Destructor(owner, _) => Some(Receiver::Class(
-                self.resources
-                    .get(&owner)
-                    .ok_or_else(|| Diagnostic::internal("missing resource receiver"))?
-                    .class,
-            )),
+            Target::Method(owner, _) | Target::Destructor(owner, _) => {
+                Some(Receiver::Class(*self.resources.get(&owner).ok_or_else(
+                    || Diagnostic::internal("missing resource receiver"),
+                )?))
+            }
             _ => None,
         };
         let mut args = Vec::with_capacity(inputs.len());
@@ -139,7 +138,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             p.resource.and_then(|id| self.resources.get(&id))
                         {
                             adapter = true;
-                            self.types.class_inst(resource.class)
+                            self.types.class_inst(*resource)
                         } else if let Some(local) = view
                             .params
                             .get(i)
@@ -320,18 +319,18 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn exported_class(
         &mut self,
         owner: ResourceId,
-        resource: hir_compat::ResourceClass<ClassId>,
+        class: ClassId,
         pending: &mut hir_compat::ResourceClasses<ClassId>,
         constructors: &HashMap<ResourceId, ExportParams>,
         inputs: &Parameters,
         active: &mut Vec<(ResourceId, ClassId)>,
     ) -> Result<ClassInstId> {
-        if self.index.class(resource.class).hierarchy {
+        if self.index.class(class).hierarchy {
             return Err(Diagnostic::unsupported(
                 "WIT resource classes cannot participate in inheritance",
             ));
         }
-        active.push((owner, resource.class));
+        active.push((owner, class));
         let mut args = Vec::new();
         if let Some(params) = constructors.get(&owner) {
             for position in &inputs[*params] {
@@ -353,7 +352,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.types.class_inst(instance)
                     }
                     Some(id) if let Some(done) = self.resources.get(&id) => {
-                        self.types.class_inst(done.class)
+                        self.types.class_inst(*done)
                     }
                     _ => position.ty,
                 };
@@ -361,9 +360,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         active.pop();
-        let instance = self.construct_class(resource.class, &args, Vec::new(), 0, None)?;
+        let instance = self.construct_class(class, &args, Vec::new(), 0, None)?;
         self.bind_constructor(instance, &args, classes::Construction::Resource);
-        self.resources.insert(owner, resource.with_class(instance));
+        self.resources.insert(owner, instance);
         Ok(instance)
     }
 }

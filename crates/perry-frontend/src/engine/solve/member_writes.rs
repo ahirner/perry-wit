@@ -20,20 +20,19 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             self.eval_expr(s, value)?
         };
-        let property_key = match key {
+        let property = match key {
             hir_compat::MemberKey::Computed(index, _) => {
-                self.dynamic_index(receiver, index, key_type)
+                self.indexed_property(receiver, hir_compat::tuple_position(index), key_type)
             }
             // Compiled built-in method calls require the original prototype member.
-            hir_compat::MemberKey::Named(name, _) => {
-                self.native_properties(receiver)
-                    && name != "length"
-                    && self.builtin_member(receiver, name).is_none()
-            }
+            hir_compat::MemberKey::Named(name, _) => (self.native_properties(receiver)
+                && name != "length"
+                && self.builtin_member(receiver, name).is_none())
+            .then_some(Ty::DYNAMIC),
         };
         if builtins::typed_array(self.ctx, self.decls, self.types.kind(receiver)).is_some()
             && self.is_index(key_type)
-            && !property_key
+            && property.is_none()
             || key.name() == Some("length") && self.type_may_be_array(receiver)
         {
             self.convert_to_primitive(s.inst, ty)?;
@@ -68,7 +67,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if constructor || error {
             self.make_dynamic(receiver);
         }
-        if property_key
+        if property == Some(Ty::DYNAMIC)
             || receiver == Ty::DYNAMIC
             || constructor
             || self.dict_cell(receiver)
@@ -86,10 +85,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if let Some(name) = key.name() {
             self.assign_property(s, expr, receiver, name, value, ty)?;
-        } else if let Some(entry) =
-            crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+        } else if let Some(entry) = property.or_else(|| {
+            shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
                 .index_signature(receiver)
-        {
+        }) {
             self.record_coercion(s.inst, value, ty, entry);
         } else if self.is_index(key_type) || key_type == Ty::DYNAMIC {
             self.coerce_array_write(s.inst, receiver, std::slice::from_ref(value), &[ty]);

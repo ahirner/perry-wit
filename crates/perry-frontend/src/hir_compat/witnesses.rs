@@ -75,27 +75,7 @@ impl<F> Target<F> {
     }
 }
 
-pub(crate) type ResourceClasses<T> = BTreeMap<ResourceId, ResourceClass<T>>;
-
-pub(crate) struct ResourceClass<T> {
-    pub(crate) class: T,
-    pub(crate) binding: ResourceBinding,
-}
-
-impl<T> ResourceClass<T> {
-    pub(crate) fn with_class<U>(self, class: U) -> ResourceClass<U> {
-        ResourceClass {
-            class,
-            binding: self.binding,
-        }
-    }
-}
-
-pub(crate) struct ResourceBinding {
-    name: String,
-    pub(crate) create: String,
-    pub(crate) representation: String,
-}
+pub(crate) type ResourceClasses<T> = BTreeMap<ResourceId, T>;
 
 pub(crate) struct Exports<'r> {
     pub(crate) functions: Vec<Witness<'r, Target<FuncId>>>,
@@ -111,7 +91,7 @@ pub(super) struct Roots<'r> {
     namespaces: HashSet<u32>,
     async_methods: HashMap<u32, Span>,
     pub(super) witnesses: Vec<Witness<'r, Target<Span>>>,
-    classes: ResourceClasses<Span>,
+    classes: ResourceClasses<(Span, String)>,
 }
 
 impl Declaration<'_> {
@@ -292,23 +272,7 @@ pub(super) fn resolve<'a, 'r>(
                 .ok_or_else(|| Diagnostic::internal("unnamed exported resource"))?;
             let owner = ResourceId::of(resource);
             let destructor = format!("{source_name}::[Symbol.dispose]");
-            roots.classes.insert(
-                owner,
-                ResourceClass {
-                    class: class.span,
-                    binding: ResourceBinding {
-                        name: source_name,
-                        create: format!(
-                            "{module}#{}",
-                            perry_contract::ResourceOperation::New.name(name)
-                        ),
-                        representation: format!(
-                            "{module}#{}",
-                            perry_contract::ResourceOperation::Representation.name(name)
-                        ),
-                    },
-                },
-            );
+            roots.classes.insert(owner, (class.span, source_name));
             let mut member = None;
             for m in &class.body {
                 let ast::ClassMember::Method(m) = m else {
@@ -345,13 +309,13 @@ pub(super) fn resolve<'a, 'r>(
         let mut target = None;
         let mut annotations = Vec::new();
         if let Some(owner) = f.kind.resource().map(ResourceId::of)
-            && let Some(class) = roots.classes.get(&owner)
+            && let Some((span, name)) = roots.classes.get(&owner)
         {
             let member = to_camel_case(f.item_name());
             let method = |is_static| methods.get(&(owner, is_static, member.as_str())).copied();
             let declaration = match f.kind {
                 wit_parser::FunctionKind::Constructor(_) => {
-                    Some((class.class, Target::Constructor(owner)))
+                    Some((*span, Target::Constructor(owner)))
                 }
                 wit_parser::FunctionKind::Static(_) | wit_parser::FunctionKind::AsyncStatic(_) => {
                     method(true).map(|s| (s, Target::Static(owner, s)))
@@ -363,7 +327,7 @@ pub(super) fn resolve<'a, 'r>(
                 locations.register_generated(
                     adapter_name(roots.witnesses.len()),
                     span,
-                    format!("{}::{member}", class.binding.name),
+                    format!("{name}::{member}"),
                 );
             }
         } else if let Some(decl) = namespaces
@@ -516,13 +480,12 @@ impl<'r> Roots<'r> {
             })
             .collect();
         let mut resources = BTreeMap::new();
-        for (owner, resource) in self.classes {
-            let span = resource.class;
+        for (owner, (span, _)) in self.classes {
             let range = span.lo.0.saturating_sub(1) as usize..span.hi.0.saturating_sub(1) as usize;
             let &class = classes
                 .get(&range)
                 .ok_or_else(|| Diagnostic::internal("resource class has no HIR declaration"))?;
-            resources.insert(owner, resource.with_class(class));
+            resources.insert(owner, class);
         }
 
         // Perry keeps the declaration offset on async methods but omits their source text.

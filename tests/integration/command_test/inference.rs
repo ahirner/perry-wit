@@ -709,6 +709,15 @@ console.log(method("propertyIsEnumerable").call(record, "a"), typeof record.cons
             "1\n7 2 2\na\nb\ntrue function\n",
         ),
         (
+            "implicit_conversion_calls_a_computed_method",
+            r#"
+const record = {a: 1, b: 2};
+record[Symbol.toPrimitive] = function() { return this.a + this.b; };
+console.log(Number(record));
+"#,
+            "3\n",
+        ),
+        (
             "builtin_function_values_without_closures",
             r#"
 const number: any = Number;

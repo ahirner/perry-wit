@@ -328,6 +328,9 @@ impl FunctionLowering<'_, '_> {
             self.ret(ctx, values);
             return Ok(());
         }
+        if let Some(resource) = Operation::get_op::<perry_mir::ResourceOp>(op, ctx) {
+            return self.resource_helper(ctx, op, resource.action(ctx));
+        }
         if let Some(call) = Operation::get_op::<perry_mir::ForeignOp>(op, ctx) {
             match call.phase(ctx) {
                 perry_mir::Phase::Call | perry_mir::Phase::Start => {

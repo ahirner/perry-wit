@@ -3,7 +3,6 @@
 mod abi;
 mod bind;
 mod imports;
-mod resources;
 
 use crate::{audit, component, link, strip};
 use perry_codegen::Exports;
@@ -188,11 +187,10 @@ fn compile_resolved(
 ) -> Result<Compiled> {
     let ctx = &mut Context::new();
     let mut layouts = abi::Layouts::for_world(resolve, world)?;
-    let (mut foreign, mut bindings) = imports::bindings(&mut layouts);
+    let (mut foreign, bindings) = imports::bindings(&mut layouts)?;
     if let Some((types_resolve, types_world)) = extra_types {
         foreign.merge_types_from(types_resolve, types_world);
     }
-    let resources = resources::definitions(resolve, world, &mut foreign, &mut bindings)?;
     let perry_frontend::LoweredProgram {
         module: mir,
         exports: targets,
@@ -216,7 +214,7 @@ fn compile_resolved(
         exports,
         imports,
         bindings,
-        resources,
+        resources: foreign.resources,
     };
     let mut allocation_report = String::new();
     let core = perry_codegen::compile(

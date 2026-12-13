@@ -89,26 +89,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
-    /// The private handle table only inserts fresh keys. Its insertion sequence survives deletions.
-    pub(in crate::lower) fn insert_resource(
-        &mut self,
-        ctx: &mut Context,
-        table: Value,
-        instance: Value,
-    ) -> Result<Value> {
-        let sequence = self.record_field(ctx, table, StorageField::BoxSequence.name())?;
-        let one = self.number(ctx, 1.0);
-        let rep = self.binary(ctx, BinaryKind::Add, sequence, one);
-        let (_, ty) = self
-            .shapes
-            .key_value_types(ctx, table.get_type(ctx))
-            .ok_or_else(|| internal!("invalid resource table"))?;
-        let value = self.fit(ctx, instance, ty)?;
-        let entries = self.collection_entries_array(ctx, table)?;
-        self.append_entry(ctx, entries, Some(table), &[rep, value])?;
-        Ok(rep)
-    }
-
     /// Insert or overwrite `(key, val)` in a `Map<K, V>` or `Record<K, V>`.
     pub(crate) fn kv_set(
         &mut self,
@@ -198,7 +178,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(())
     }
 
-    /// Lower `delete(key)`, tombstoning the entry on a `Map` or `Set` or compacting in place on a dictionary.
     pub(crate) fn kv_delete(
         &mut self,
         ctx: &mut Context,
@@ -207,20 +186,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         k_ty: TypeHandle,
     ) -> Result<Value> {
         let key = self.fit(ctx, key, k_ty)?;
-        if let Some(layout) = self.shapes.collection_box(ctx, coll.get_type(ctx)) {
-            let kind = layout.view.source();
-            let entries = self.storage_field(ctx, coll, Field::BoxEntries)?;
-            return self.lookup_entry(
-                ctx,
-                coll,
-                key,
-                |b, ctx| Ok(b.boolean(ctx, false)),
-                |b, ctx, entry| {
-                    b.delete_entry(ctx, coll, entries, entry, kind)?;
-                    Ok(b.boolean(ctx, true))
-                },
-            );
-        }
         self.retain_array(ctx, coll, |b, ctx, entry| {
             let candidate = b.storage_field(ctx, entry, Field::Key)?;
             let matched = b.same_value(

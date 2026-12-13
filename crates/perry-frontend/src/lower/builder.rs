@@ -207,7 +207,6 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
         if matches!(signature.body, Body::Initializer(_)) {
             self.initialize_function_meta(ctx);
             self.initialize_builtins(ctx)?;
-            self.initialize_resources(ctx)?;
             for id in self.shapes.specialization.instances.static_fields() {
                 let storage = self.local_storage(id);
                 if !matches!(storage, Some(crate::engine::Storage::ErasedFunction(_))) {

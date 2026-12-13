@@ -424,10 +424,8 @@ pub(crate) fn build_module<'r>(
     let exported = exports
         .iter()
         .any(|witness| matches!(witness, hir_compat::Witness::Export(..)));
-    let persistent = exported || !specialization.resources.is_empty();
     let installs = specialization.initializes_builtins() || specialization.installs_function_meta();
     let has_init = (exported && installs)
-        || !specialization.resources.is_empty()
         || specialization.instances.static_fields().next().is_some()
         || statements;
     if has_init {
@@ -438,18 +436,18 @@ pub(crate) fn build_module<'r>(
         let settled = BindingType::plain(void_type(ctx));
         let mut entries = vec![Signature {
             body: Body::Initializer(bodies.init),
-            name: identifier(if persistent {
+            name: identifier(if exported {
                 perry_mir::INITIALIZER
             } else {
                 MAIN
             })?,
-            is_async: !persistent || async_init,
+            is_async: !exported || async_init,
             await_initialization: false,
             params: vec![],
             returns_never: false,
-            result: (!persistent || async_init).then_some(settled),
+            result: (!exported || async_init).then_some(settled),
         }];
-        if persistent {
+        if exported {
             entries.push(Signature {
                 body: Body::Command,
                 name: identifier(MAIN)?,
@@ -466,7 +464,7 @@ pub(crate) fn build_module<'r>(
             if signature.is_async {
                 set_async(ctx, &func);
             }
-            if !persistent || matches!(signature.body, Body::Command) {
+            if !exported || matches!(signature.body, Body::Command) {
                 command = Some(func);
             }
             module.append_operation(ctx, func.get_operation(), 0);

@@ -103,6 +103,16 @@ pub fn interface_resources(
         })
 }
 
+/// Resource identities are scoped to one resolved WIT world.
+pub type ResourceDefinitions = std::collections::BTreeMap<u32, ResourceDefinition>;
+
+#[derive(Clone, Debug)]
+pub struct ResourceDefinition {
+    pub module: String,
+    pub name: String,
+    pub exported: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum ResourceOperation {
     Drop,

@@ -82,13 +82,34 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(Ty::BOOLEAN)
     }
 
-    pub(super) fn dynamic_index(&self, receiver: Ty, index: &Expr, key: Ty) -> bool {
+    /// Computed access to a property rather than a sequence element or dictionary entry.
+    pub(super) fn indexed_property(
+        &mut self,
+        receiver: Ty,
+        position: Option<usize>,
+        key: Ty,
+    ) -> Option<Ty> {
+        if let Some(record) = self.record_shape(receiver) {
+            if let Some(n) = position
+                && let Some(field) = builtins::property_type(
+                    self.ctx,
+                    self.decls,
+                    self.types,
+                    record,
+                    &n.to_string(),
+                )
+            {
+                return Some(field);
+            }
+            self.make_dynamic(record);
+            return Some(Ty::DYNAMIC);
+        }
         let kind = self.types.kind(receiver);
-        self.native_properties(receiver)
+        (self.native_properties(receiver)
             && key != Ty::BOTTOM
             && (!kind.is_array() && builtins::typed_array(self.ctx, self.decls, kind).is_none()
-                || hir_compat::tuple_position(index).is_none()
-                    && !matches!(self.key(key), Key::Number))
+                || position.is_none() && !matches!(self.key(key), Key::Number)))
+        .then_some(Ty::DYNAMIC)
     }
 
     pub(super) fn note_function_write(&mut self, receiver: Ty, key: Ty) {

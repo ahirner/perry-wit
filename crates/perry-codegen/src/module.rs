@@ -144,7 +144,7 @@ pub(crate) struct ModuleState<'e> {
     /// Statically bound WIT imports by binding name.
     pub(crate) bindings: HashMap<&'e str, &'e boundary::Import>,
     /// The WIT resources the reachable functions use, by key.
-    pub(crate) resources: HashMap<u32, &'e boundary::ResourceDefinition>,
+    pub(crate) resources: &'e BTreeMap<u32, &'e perry_contract::ResourceDefinition>,
     /// Async imports with an outstanding transfer, indexed by transfer kind.
     pub(crate) foreign_transfers: Vec<&'e boundary::Import>,
     /// Async functions in dispatch-kind order.
@@ -306,7 +306,14 @@ pub(crate) fn lower(
         .try_get_analysis::<perry_mir::LiveValues>(root)
         .ok_or_else(|| Diagnostic::internal("computed liveness is missing"))?;
     let layouts = RecordLayouts::prepare(ctx, &functions)?;
-    let resource_keys = &layouts.resources;
+    let resources = match exports {
+        Exports::Canonical { resources, .. } => resources
+            .iter()
+            .filter(|(key, _)| layouts.resources.contains(*key))
+            .map(|(&key, definition)| (key, definition))
+            .collect(),
+        _ => BTreeMap::new(),
+    };
     let raw = matches!(exports, Exports::Raw | Exports::RawChecked);
     let memory_checks = matches!(
         exports,
@@ -340,14 +347,7 @@ pub(crate) fn lower(
                 .collect(),
             _ => HashMap::new(),
         },
-        resources: match exports {
-            Exports::Canonical { resources, .. } => resources
-                .iter()
-                .filter(|r| resource_keys.contains(&r.key))
-                .map(|r| (r.key, r))
-                .collect(),
-            _ => HashMap::new(),
-        },
+        resources: &resources,
         foreign_transfers: Vec::new(),
         async_functions,
         runtime_frames: BTreeMap::new(),
@@ -393,7 +393,7 @@ pub(crate) fn lower(
             })
         }),
         leased: HashSet::new(),
-        collectible: !resource_keys.is_empty()
+        collectible: !layouts.resources.is_empty()
             || matches!(exports, Exports::RawChecked)
             || memory_checks
             || memory::needs_collector(ctx, &functions, &effects)?,
@@ -580,6 +580,7 @@ fn collect_record_field_uses(
                     perry_mir::JsonStringifyOp,
                     perry_mir::AggregateViewOp,
                     perry_mir::IntrinsicOp,
+                    perry_mir::ResourceOp,
                     perry_mir::RaiseOp,
                     perry_mir::PromiseRejectedOp,
                 )>(ctx, op);
