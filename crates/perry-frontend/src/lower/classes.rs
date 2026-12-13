@@ -138,7 +138,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         if matches!(
             target.callee(),
-            Some(crate::engine::solve::FunctionTarget::Boxed(_))
+            Some(crate::engine::solve::FunctionTarget::Boxed)
         ) && let Some(class) = self.reflective_class(call.site)
             && let crate::source::Callee::Static { method, .. } = call.callee
         {

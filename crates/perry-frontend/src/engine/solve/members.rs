@@ -668,7 +668,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             // A byte view in a union reads its getters through the dispatcher.
             self.facts.homes.insert(Homes::of(&[Home::TypedArrayPrototype]));
             self.read_builtins(inst, |key| key.named(property));
-            let dispatch = self.boxed_dispatcher(site.byte_offset().unwrap_or_default());
+            let dispatch = self.boxed_dispatcher();
             self.record_site(inst, site, SiteResolution::DynamicMember(Some(dispatch)));
         }
         // A class value is its constructor object, which holds the static members.
@@ -807,7 +807,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         use builtins::IntrinsicInput::*;
         use perry_mir::Intrinsic::*;
         if matches!(op, JsonDefineProperty | JsonReflectDefineProperty) {
-            let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
+            let target = self.boxed_dispatcher();
             self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
         }
         let inputs: Vec<_> = inputs.collect();

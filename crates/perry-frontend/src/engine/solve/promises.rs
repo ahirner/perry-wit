@@ -347,7 +347,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     view.params.len()
                 }
             }
-            Some(FunctionTarget::Dispatcher(_) | FunctionTarget::Boxed(_)) => 2,
+            Some(FunctionTarget::Dispatcher(_) | FunctionTarget::Boxed) => 2,
             None => 0,
         };
         let handles = [
@@ -669,18 +669,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.types.join(fulfilled, g_ret)
         };
 
-        let helper = self.intern_helper(
-            HelperSpec::PromiseReaction(PromiseReaction {
-                kind,
-                promise_ty,
-                inner_ty: inner_raw,
-                on_fulfilled,
-                on_rejected,
-                assimilate,
-                ret_ty: ret_settled,
-            }),
-            byte_offset,
-        );
+        let helper = self.helpers.reactions.insert(PromiseReaction {
+            kind,
+            promise_ty,
+            inner_ty: inner_raw,
+            on_fulfilled,
+            on_rejected,
+            assimilate,
+            ret_ty: ret_settled,
+        });
         let (site, result, cell) = self.storage_site(s.inst, expr, CellKind::Promise)?;
         site.resolution = Some(SiteResolution::PromiseReaction { result, helper });
         self.reject_cell(result, reason);
@@ -724,14 +721,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.resolve_callback_call(s, cb_ty, Some(Ty::TIMER), extras, byte_offset)?
         {
             let inputs = self.types.tuple(&inputs);
-            let helper = self.intern_helper(
-                HelperSpec::TimerRunner {
-                    schedule,
-                    cb_call,
-                    inputs,
-                },
-                byte_offset,
-            );
+            let helper = self.helpers.timers.insert(TimerRunner {
+                schedule,
+                cb_call,
+                inputs,
+            });
             self.record_site(s.inst, expr, SiteResolution::TimerStart { helper });
         }
         Ok(Ty::TIMER)

@@ -873,7 +873,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.eval_coerced(s, argument, Ty::DYNAMIC)?;
                     }
                 }
-                let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
+                let target = self.boxed_dispatcher();
                 self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
                 Ok(Ty::DYNAMIC)
             }
@@ -917,7 +917,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 self.record_coercion(s.inst, callee, constructor, Ty::DYNAMIC);
                 self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
-                let target = self.boxed_dispatcher(*byte_offset);
+                let target = self.boxed_dispatcher();
                 self.record_site(
                     s.inst,
                     expr,

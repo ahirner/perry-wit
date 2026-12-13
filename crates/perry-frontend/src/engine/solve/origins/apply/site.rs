@@ -142,12 +142,9 @@ impl<'h> Solver<'h, '_> {
                 Some(Refs::EMPTY)
             }
             TimerStart { helper } => {
-                let HelperSpec::TimerRunner {
+                let TimerRunner {
                     schedule, cb_call, ..
-                } = self.helpers[helper].spec
-                else {
-                    unreachable!()
-                };
+                } = self.helpers.timers[helper];
                 let (args, _) = hir_compat::call_arguments(expr)?;
                 let (callback, args) = args.split_first()?;
                 let args: Vec<_> = args
@@ -188,9 +185,7 @@ impl<'h> Solver<'h, '_> {
                 Some(dest)
             }
             PromiseReaction { helper, .. } => {
-                let HelperSpec::PromiseReaction(reaction) = self.helpers[helper].spec else {
-                    unreachable!()
-                };
+                let reaction = self.helpers.reactions[helper];
                 let SourceCall {
                     callee: Callee::Value(callee),
                     mut args,

@@ -736,7 +736,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         use crate::engine::types::Idx;
         let Some((case, rest)) = cases.split_first() else {
-            if self.shapes.specialization.instances.dispatcher.is_none()
+            if !self.signatures.solved.has_boxed_dispatcher()
                 && !(symbol && self.shapes.specialization.flags.throws_symbol)
             {
                 return Ok(self.intrinsic(ctx, Intrinsic::ExceptionDisplay, vec![value]));

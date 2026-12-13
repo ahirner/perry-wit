@@ -366,18 +366,14 @@ impl Solver<'_, '_> {
                 self.apply_instance(actuals, role, id)
             }
             Some(FunctionTarget::Dispatcher(id)) => {
-                let HelperSpec::Dispatcher { arms, .. } = self.helpers[id].spec else {
-                    unreachable!()
-                };
                 let mut refs = Refs::Pending;
-                for i in 0..self.dispatch_arms[arms].len() {
-                    let target = self.dispatch_arms[arms][i].target;
-                    let arm = self.apply_instance(actuals, role, target);
-                    refs = self.facts.origins.join(refs, arm);
-                }
+                self.for_each_arm(id, |solver, target| {
+                    let arm = solver.apply_instance(actuals, role, target);
+                    refs = solver.facts.origins.join(refs, arm);
+                });
                 refs
             }
-            Some(FunctionTarget::Boxed(_)) => {
+            Some(FunctionTarget::Boxed) => {
                 // A boxed dispatcher can still reach a specific guest closure.
                 // Keep its writes and fresh allocations alongside the open arm.
                 let mut refs = self.opaque_call(actuals);

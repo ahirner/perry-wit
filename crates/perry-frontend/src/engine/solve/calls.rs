@@ -266,7 +266,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 self.make_dynamic(ty);
                             }
                         }
-                        let target = self.boxed_dispatcher(byte_offset).call(true);
+                        let target = self.boxed_dispatcher().call(true);
                         self.record_site(s.inst, expr, SiteResolution::Call(target));
                         return Ok(Ty::DYNAMIC);
                     }
@@ -562,7 +562,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.write_local_value(s, local, Ty::DYNAMIC)?;
                         }
                         if op == Accessor {
-                            let target = self.boxed_dispatcher(byte_offset);
+                            let target = self.boxed_dispatcher();
                             self.record_site(
                                 s.inst,
                                 expr,
@@ -725,18 +725,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(Ty::BOTTOM);
             }
         }
-        let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
+        let target = self.boxed_dispatcher();
         self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
         Ok(Ty::DYNAMIC)
     }
 
-    pub(super) fn boxed_dispatcher(&mut self, offset: u32) -> FunctionTarget {
+    pub(super) fn boxed_dispatcher(&mut self) -> FunctionTarget {
         if !self.facts.has_boxed_call {
             self.facts.has_boxed_call = true;
             self.facts.mark(Fact::HasBoxedCall);
         }
-        let args = self.types.array(Ty::DYNAMIC);
-        FunctionTarget::Boxed(self.intern_helper(HelperSpec::BoxedDispatcher(args), offset))
+        FunctionTarget::Boxed
     }
 
     pub(super) fn is_dynamic(&mut self, template: TemplateId, reader: InstanceId) -> bool {
@@ -902,8 +901,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             (
-                self.boxed_dispatcher(invocation.offset())
-                    .call(receiver.is_some()),
+                self.boxed_dispatcher().call(receiver.is_some()),
                 Ty::DYNAMIC,
             )
         } else {
@@ -913,7 +911,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let crate::source::Callee::Value(member) = call.callee
                 && hir_compat::member(member).is_some()
                 && (target == CallTarget::ThrowTypeError
-                    || matches!(target.callee(), Some(FunctionTarget::Boxed(_))))
+                    || matches!(target.callee(), Some(FunctionTarget::Boxed)))
             {
                 self.site_mut(s.inst, member)?
                     .resolution

@@ -31,19 +31,13 @@ pub(super) fn build<'h, 'r>(
     super::InstancePlans<'h>,
     Witnesses<'r, FuncId>,
 )> {
-    let max_inst_fid = solved
-        .instances
-        .iter()
-        .map(|i| i.emitted_func_id)
-        .max()
-        .unwrap_or(0);
     let mut planner = InstancePlanner {
         bodies,
         locations,
         index,
         types,
         solved,
-        next_func_id: index.max_func_id.max(max_inst_fid).saturating_add(1),
+        last_func_id: solved.last_func_id,
         layouts,
 
         origins: index.views.filled(Vec::new()),
@@ -51,7 +45,7 @@ pub(super) fn build<'h, 'r>(
         plans: super::InstancePlans {
             targets: super::CallTargets {
                 instances: solved.instances.filled(None),
-                helpers: solved.helpers.filled(None),
+                helpers: Default::default(),
             },
             ..Default::default()
         },
@@ -75,7 +69,7 @@ struct InstancePlanner<'h, 'a, 's> {
     types: &'a TypeTable,
     solved: &'a Solved,
     origins: Origins,
-    next_func_id: FuncId,
+    last_func_id: FuncId,
     layouts: (&'a Context, &'a mut perry_mir::RecordLayouts),
 
     native: Vec<(FuncId, super::NativeFunction)>,
@@ -193,10 +187,8 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 new_classes.push(self.plan_class(id, None)?);
             }
         }
-        for id in self.solved.helpers.ids() {
-            if self.solved.live_helpers.contains(id.index()) {
-                self.prepare_helper(id)?;
-            }
+        for &id in &self.solved.live_helpers {
+            self.prepare_helper(id)?;
         }
         let mut exports = Vec::with_capacity(roots.len());
         for (i, witness) in roots.into_iter().enumerate() {
@@ -210,7 +202,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     result,
                 }) => {
                     use crate::hir_compat::Target;
-                    let id = self.fresh_func_id()?;
+                    let id = super::fresh_func_id(&mut self.last_func_id)?;
                     let name = crate::hir_compat::adapter_name(i);
                     if let Target::Function(id) = target {
                         let template = self
@@ -255,7 +247,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             };
             exports.push(witness.with_target(id));
         }
-        self.native.sort_unstable_by_key(|&(id, _)| id);
         Ok((
             InstanceBodies {
                 static_fields,

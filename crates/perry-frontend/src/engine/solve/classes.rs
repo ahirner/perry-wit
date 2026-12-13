@@ -179,7 +179,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             && let Some(tid) = self.index.class(cid).identity_template()
             && self.is_dynamic(tid, reader)
         {
-            self.class_insts[instance].prototype = Some(self.boxed_dispatcher(byte_offset));
+            self.class_insts[instance].prototype = Some(self.boxed_dispatcher());
             self.class_arm(instance)?;
             if let Some(arm) = self.class_insts[instance].boxed {
                 self.boxed[arm].receiver = true;

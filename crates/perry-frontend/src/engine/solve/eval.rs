@@ -65,17 +65,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             Some(FunctionTarget::Direct(target) | FunctionTarget::Closure(target)) => {
                 self.sync_throws(reader, target)
             }
-            Some(FunctionTarget::Boxed(_)) => Ty::BOXED_REASON,
+            Some(FunctionTarget::Boxed) => Ty::BOXED_REASON,
             Some(FunctionTarget::Dispatcher(helper)) => {
-                let HelperSpec::Dispatcher { arms, .. } = self.helpers[helper].spec else {
-                    unreachable!()
-                };
                 let mut reason = Ty::BOTTOM;
-                for i in 0..self.dispatch_arms[arms].len() {
-                    let target = self.dispatch_arms[arms][i].target;
-                    let arm = self.sync_throws(reader, target);
-                    reason = self.types.join_reasons(reason, arm);
-                }
+                self.for_each_arm(helper, |solver, target| {
+                    let arm = solver.sync_throws(reader, target);
+                    reason = solver.types.join_reasons(reason, arm);
+                });
                 reason
             }
         }
@@ -1198,7 +1194,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn finish(self, init_inst: InstanceId) -> Solved {
-        let mut live_helpers = BitSet::default();
+        let mut live_helpers = std::collections::BTreeSet::new();
         // Builtins installed on shared prototypes can be observed through a computed key.
         let analyzed = if self.result_contracts.is_empty() {
             BitSet::default()
@@ -1209,12 +1205,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             .boxed_builtin_targets()
             .filter(|id| analyzed.contains(id.index()));
         let live_instances = self.live_instances(installed, |id| {
-            live_helpers.insert(id.index());
+            live_helpers.insert(id);
         });
         let present_builtins = self.present_builtins(&live_instances);
         let present_methods = self.present_methods();
         let facts = self.facts.finish();
         Solved {
+            last_func_id: self.last_func_id,
             exception_displays: self.exception_displays,
             writes: self.writes,
             resources: self.resources,

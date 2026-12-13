@@ -947,9 +947,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let emitted_func_id = if keep_original {
             view.func_id
         } else {
-            let id = self.next_func_id;
-            self.next_func_id = self.next_func_id.saturating_add(1);
-            id
+            crate::engine::fresh_func_id(&mut self.last_func_id)?
         };
         let emitted_name = if let Some(w) = witness.filter(|w| w.signature.is_none()) {
             w.name.clone()

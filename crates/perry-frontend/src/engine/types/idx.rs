@@ -143,7 +143,10 @@ id_type!(
     TypeListId,
     LocalIdx,
     BoxedId,
-    HelperId,
+    DispatcherId,
+    ReactionId,
+    TimerId,
+    ArmsId,
 );
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -218,7 +221,7 @@ impl OriginUnion {
 pub(crate) type VariantCase = (shapes::TypeName, Option<Ty>);
 
 /// Stable, typed keys for append-only sets. Borrow slices on a hit.
-pub(in crate::engine) struct Interned<I, T, S = std::hash::RandomState> {
+pub(crate) struct Interned<I, T, S = std::hash::RandomState> {
     items: IndexSet<T, S>,
     marker: std::marker::PhantomData<fn(I) -> I>,
 }
@@ -327,7 +330,6 @@ macro_rules! span_type {
 
 span_type!(
     FieldLocSpan,
-    DispatchArmSpan,
     BindingSpan,
     PromiseSpan,
     PlanSpan,
@@ -514,6 +516,7 @@ impl Ty {
     pub(crate) const SYMBOL: Self = Self(11);
     pub(crate) const TIMER: Self = Self(12);
     pub(crate) const BOXED_REASON: Self = Self(13);
+    pub(in crate::engine) const DYNAMIC_ARRAY: Self = Self(14);
 }
 
 #[derive(Clone, Copy, Default, Debug)]

@@ -1,6 +1,6 @@
 //! Lower a solved operation at its lexical expression.
 use super::*;
-use crate::engine::solve::{Runtime, SiteEntry, SiteResolution, ValueCoercion};
+use crate::engine::solve::{HelperId, Runtime, SiteEntry, SiteResolution, ValueCoercion};
 use crate::engine::types::Ty;
 use crate::lower::classes::Heritage;
 use crate::source::constructors;
@@ -565,15 +565,17 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let arguments = std::iter::once((receiver, false)).chain(Arguments::Plain(args));
                 return self.invoke_arguments(
                     ctx,
-                    self.signatures.solved.helper(helper)?,
+                    self.signatures.solved.helper(HelperId::Reaction(helper))?,
                     std::iter::empty(),
                     arguments,
                     None,
                 );
             }
-            (TimerStart { helper }, Expr::Call { args, .. }) => {
-                self.start_timer(ctx, self.signatures.solved.helper(helper)?, args)?
-            }
+            (TimerStart { helper }, Expr::Call { args, .. }) => self.start_timer(
+                ctx,
+                self.signatures.solved.helper(HelperId::Timer(helper))?,
+                args,
+            )?,
             (TimerClear { arg_ty }, Expr::Call { args, .. }) => {
                 self.clear_timer_args(
                     ctx,

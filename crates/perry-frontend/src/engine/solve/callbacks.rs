@@ -175,7 +175,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         inputs: &[Ty],
         receiver: Option<Ty>,
         origin: CallOrigin<'h>,
-    ) -> Result<(HelperId, bool, Ty)> {
+    ) -> Result<(DispatcherId, bool, Ty)> {
         // The dispatcher passes positional arguments: after an array spread, each position up
         // to the widest arm takes one of its elements or `undefined`. When an arm takes rest
         // parameters or reads `arguments`, the dispatcher instead passes the spread as one array
@@ -217,7 +217,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             needs_recv |= arm.receiver;
             arms.push(arm);
         }
-        let arms = self.intern_dispatch_arms(&arms);
+        let arms = self.dispatch_arms.intern(arms.as_slice());
         let arg_tys = match spread {
             Some(at) => {
                 let (known, variadic) = inputs.split_at(at.min(inputs.len()));
@@ -230,17 +230,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             None => self.types.tuple(inputs),
         };
-        let helper = self.intern_helper(
-            HelperSpec::Dispatcher {
-                result,
-                callee_ty,
-                arms,
-                arg_tys,
-                recv_ty: receiver.filter(|_| needs_recv),
-                spread,
-            },
-            origin.offset(),
-        );
+        let helper = self.helpers.dispatchers.insert(Dispatcher {
+            result,
+            callee_ty,
+            arms,
+            arg_tys,
+            recv_ty: receiver.filter(|_| needs_recv),
+            spread,
+        });
+        let offset = origin.offset();
+        if hir_compat::has_source_offset(offset) {
+            self.helpers.offsets.entry(helper).or_insert(offset);
+        }
         Ok((helper, needs_recv, result))
     }
 

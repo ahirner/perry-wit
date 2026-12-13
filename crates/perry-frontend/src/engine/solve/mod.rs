@@ -31,9 +31,9 @@ use super::boundary::{
 };
 use super::builtins;
 use super::types::{
-    ActivationSpan, BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatchArmSpan,
-    FieldLocSpan, FuncIdentity, HelperId, Idx, IdxVec, InstanceId, LocId, LocalIdx, ObjectProp,
-    Pool, TemplateId, Ty, TyKind, TypeContext, TypeTable,
+    ActivationSpan, BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatcherId,
+    FieldLocSpan, FuncIdentity, Idx, IdxVec, InstanceId, LocId, LocalIdx, ObjectProp, Pool,
+    TemplateId, Ty, TyKind, TypeContext, TypeTable,
 };
 use crate::{
     Absence, hir_compat,
@@ -284,13 +284,11 @@ struct Solver<'h, 'a> {
     instance_index: HashMap<InstanceKey, InstanceId>,
     template_counts: IdxVec<TemplateId, u16>,
     field_locs: Pool<FieldLocSpan, LocId>,
-    dispatch_arms: Pool<DispatchArmSpan, DispatchArm>,
+    dispatch_arms: DispatchArms,
     boxed: IdxVec<BoxedId, DispatchArm>,
     /// Head of the boxed closure identities for each template.
     boxed_templates: IdxVec<TemplateId, Option<BoxedId>>,
-    dispatch_arm_spans: Vec<DispatchArmSpan>,
-    helpers: IdxVec<HelperId, HelperEntry>,
-    helper_index: HashMap<HelperSpec, HelperId>,
+    helpers: Helpers,
     collapsed_locals: IdxVec<LocalIdx, Option<LocId>>,
     writes: WriteEffects,
     inst_sites: IdxVec<InstanceId, InstanceSites>,
@@ -310,7 +308,7 @@ struct Solver<'h, 'a> {
     promise_rejections: HashMap<LocId, LocId>,
     /// Types of fresh callback results before writable fields widen their literals.
     callback_results: HashMap<InstanceId, Ty>,
-    next_func_id: u32,
+    last_func_id: perry_hir::types::FuncId,
     sparse_writes: bool,
     /// Whether a write through a dynamic value can add an element or set a length, which leaves
     /// holes in a compiled array that dynamic code reaches ([Facts::dynamic_arrays]).
@@ -407,12 +405,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             instance_index: HashMap::with_capacity(64),
             template_counts: index.views.filled(0),
             field_locs: Pool::default(),
-            dispatch_arms: Pool::default(),
+            dispatch_arms: DispatchArms::default(),
             boxed: Default::default(),
             boxed_templates: index.views.filled(None),
-            dispatch_arm_spans: Vec::new(),
-            helpers: IdxVec::default(),
-            helper_index: HashMap::with_capacity(16),
+            helpers: Helpers::default(),
             collapsed_locals: index.locals.rows.filled(None),
             writes: WriteEffects::default(),
             inst_sites: IdxVec::default(),
@@ -428,7 +424,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             result_contracts: Default::default(),
             promise_rejections: Default::default(),
             callback_results: HashMap::new(),
-            next_func_id: index.max_func_id.saturating_add(1),
+            last_func_id: index.max_func_id,
             sparse_writes: false,
             dynamic_element_writes: false,
             generated_calls: IdxVec::default(),
@@ -529,16 +525,14 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) {
         let mut function = |target| match target {
             FunctionTarget::Direct(target) | FunctionTarget::Closure(target) => instance(target),
-            FunctionTarget::Boxed(id) => {
-                helper(id);
+            FunctionTarget::Boxed => {
+                helper(HelperId::Boxed);
                 self.boxed_builtin_targets().for_each(&mut instance);
             }
             FunctionTarget::Dispatcher(id) => {
-                helper(id);
-                if let HelperSpec::Dispatcher { arms, .. } = self.helpers[id].spec {
-                    for arm in &self.dispatch_arms[arms] {
-                        instance(arm.target);
-                    }
+                helper(HelperId::Dispatcher(id));
+                for arm in &self.dispatch_arms[self.helpers.dispatchers[id].arms] {
+                    instance(arm.target);
                 }
             }
         };
@@ -574,21 +568,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ..
             } => callback(executor.call),
             SiteResolution::PromiseReaction { helper: id, .. } => {
-                if let HelperSpec::PromiseReaction(reaction) = self.helpers[id].spec {
-                    for (call, _) in reaction.arguments().into_iter().flatten() {
-                        callback(call);
-                    }
-                    if let Some(target) = reaction.assimilate {
-                        instance(target);
-                    }
+                let reaction = self.helpers.reactions[id];
+                for (call, _) in reaction.arguments().into_iter().flatten() {
+                    callback(call);
                 }
-                helper(id);
+                if let Some(target) = reaction.assimilate {
+                    instance(target);
+                }
+                helper(HelperId::Reaction(id));
             }
             SiteResolution::TimerStart { helper: id } => {
-                if let HelperSpec::TimerRunner { cb_call, .. } = self.helpers[id].spec {
-                    callback(cb_call);
-                }
-                helper(id);
+                callback(self.helpers.timers[id].cb_call);
+                helper(HelperId::Timer(id));
             }
             _ => {}
         }
@@ -835,28 +826,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(())
     }
 
-    pub(super) fn intern_dispatch_arms(&mut self, arms: &[DispatchArm]) -> DispatchArmSpan {
-        for &span in &self.dispatch_arm_spans {
-            if &self.dispatch_arms[span] == arms {
-                return span;
-            }
+    fn for_each_arm(&mut self, id: DispatcherId, mut visit: impl FnMut(&mut Self, InstanceId)) {
+        let arms = self.helpers.dispatchers[id].arms;
+        let mut i = 0;
+        while let Some(arm) = self.dispatch_arms[arms].get(i) {
+            visit(self, arm.target);
+            i += 1;
         }
-        let span = self.dispatch_arms.extend(arms.iter().copied());
-        self.dispatch_arm_spans.push(span);
-        span
-    }
-
-    pub(super) fn intern_helper(&mut self, spec: HelperSpec, byte_offset: u32) -> HelperId {
-        if let Some(&id) = self.helper_index.get(&spec) {
-            let offset = &mut self.helpers[id].byte_offset;
-            if !hir_compat::has_source_offset(*offset) {
-                *offset = byte_offset;
-            }
-            return id;
-        }
-        let id = self.helpers.push(HelperEntry { spec, byte_offset });
-        self.helper_index.insert(spec, id);
-        id
     }
 
     fn verify_contracts(&mut self, init: InstanceId) -> Result<()> {

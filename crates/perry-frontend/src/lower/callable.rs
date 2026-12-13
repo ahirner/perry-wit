@@ -759,17 +759,15 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn dispatch_body(
         &mut self,
         ctx: &mut Context,
-        receiver: bool,
-        arms: crate::engine::types::DispatchArmSpan,
-        spread: Option<usize>,
+        dispatch: crate::engine::solve::Dispatcher,
         args: &[Value],
     ) -> Result<()> {
         let plans = &self.shapes.specialization.instances;
-        let arms = &plans.dispatch_arms[arms];
+        let arms = &plans.dispatch_arms[dispatch.arms];
         let (&callee, args) = args
             .split_first()
             .ok_or_else(|| internal!("missing dispatcher callee"))?;
-        let (receiver, args) = if receiver {
+        let (receiver, args) = if dispatch.recv_ty.is_some() {
             let (&receiver, args) = args
                 .split_first()
                 .ok_or_else(|| internal!("missing dispatcher receiver"))?;
@@ -777,7 +775,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             (None, args)
         };
-        let (args, items) = match spread {
+        let (args, items) = match dispatch.spread {
             Some(at) => {
                 let (&items, args) = args
                     .split_last()

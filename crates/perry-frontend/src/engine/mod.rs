@@ -10,10 +10,18 @@ pub(crate) mod types;
 
 use crate::source::SourceModule;
 use boundary::ModuleIndex;
+use perry_hir::types::FuncId;
 use perry_wit_diagnostics::Result;
 pub(crate) use plans::BodyOwner;
 use pliron::context::Context;
 use types::TypeTable;
+
+fn fresh_func_id(last: &mut FuncId) -> Result<FuncId> {
+    *last = last
+        .checked_add(1)
+        .ok_or_else(|| perry_wit_diagnostics::Diagnostic::internal("function identifier limit"))?;
+    Ok(*last)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CellInit {
@@ -31,7 +39,7 @@ impl CellInit {
 #[derive(Clone, Copy)]
 pub(crate) enum Storage {
     UnusedArgument,
-    ErasedFunction(Option<perry_hir::types::FuncId>),
+    ErasedFunction(Option<FuncId>),
     Value(types::Ty),
     Boxed { ty: types::Ty, init: CellInit },
     Promise(types::Ty),
@@ -73,7 +81,10 @@ pub(crate) enum NativeBody {
         kind: perry_mir::SettleKind,
         reject_payload: Option<types::Ty>,
     },
-    Helper(solve::HelperSpec),
+    BoxedDispatcher,
+    Dispatcher(solve::Dispatcher),
+    Reaction(solve::PromiseReaction),
+    Timer(TimerSchedule, solve::CallTarget),
 }
 
 pub(crate) struct NativeFunction {
@@ -131,14 +142,18 @@ pub(crate) struct ClosureValue {
 #[derive(Default)]
 pub(crate) struct CallTargets<T> {
     instances: types::IdxVec<types::InstanceId, Option<T>>,
-    helpers: types::IdxVec<types::HelperId, Option<T>>,
+    helpers: std::collections::BTreeMap<solve::HelperId, T>,
 }
 
 impl<T: Copy> CallTargets<T> {
     pub(crate) fn bind<U>(&self, f: impl Fn(T) -> Option<U>) -> CallTargets<U> {
         CallTargets {
             instances: self.instances.map(|id| id.and_then(&f)),
-            helpers: self.helpers.map(|id| id.and_then(&f)),
+            helpers: self
+                .helpers
+                .iter()
+                .filter_map(|(&id, &target)| Some((id, f(target)?)))
+                .collect(),
         }
     }
 
@@ -147,8 +162,14 @@ impl<T: Copy> CallTargets<T> {
             .ok_or_else(|| perry_wit_diagnostics::internal!("missing emitted instance {id:?}"))
     }
 
-    pub(crate) fn helper(&self, id: types::HelperId) -> Result<T> {
-        self.helpers[id]
+    pub(crate) fn has_boxed_dispatcher(&self) -> bool {
+        self.helpers.contains_key(&solve::HelperId::Boxed)
+    }
+
+    pub(crate) fn helper(&self, id: solve::HelperId) -> Result<T> {
+        self.helpers
+            .get(&id)
+            .copied()
             .ok_or_else(|| perry_wit_diagnostics::internal!("missing emitted helper {id:?}"))
     }
 
@@ -156,21 +177,21 @@ impl<T: Copy> CallTargets<T> {
         use solve::FunctionTarget::*;
         match target {
             Direct(id) | Closure(id) => self.instance(id),
-            Dispatcher(id) | Boxed(id) => self.helper(id),
+            Dispatcher(id) => self.helper(solve::HelperId::Dispatcher(id)),
+            Boxed => self.helper(solve::HelperId::Boxed),
         }
     }
 }
 
 #[derive(Default)]
 pub(crate) struct InstancePlans<'s> {
-    pub(crate) dispatcher: Option<solve::FunctionTarget>,
     pub(crate) generated_calls: types::IdxVec<types::InstanceId, solve::GeneratedCalls>,
     pub(crate) init_calls: std::collections::BTreeMap<solve::Runtime, types::InstanceId>,
     pub(crate) boxed: Vec<(types::BoxedId, solve::DispatchArm)>,
     pub(crate) builtin_value_reads: BitSet,
-    pub(crate) dispatch_arms: types::Pool<types::DispatchArmSpan, solve::DispatchArm>,
+    pub(crate) dispatch_arms: solve::DispatchArms,
     decisions: plans::Decisions<'s>,
-    pub(crate) targets: CallTargets<perry_hir::types::FuncId>,
+    pub(crate) targets: CallTargets<FuncId>,
     pub(crate) locals: crate::hir_compat::Locals<'s>,
     pub(crate) capture_conversions: types::Pool<
         types::CaptureConversionSpan,
@@ -289,11 +310,7 @@ impl<'s> Specialization<'s> {
         }
     }
 
-    pub(crate) fn closure_value(
-        &self,
-        owner: BodyOwner,
-        id: perry_hir::types::FuncId,
-    ) -> Option<ClosureValue> {
+    pub(crate) fn closure_value(&self, owner: BodyOwner, id: FuncId) -> Option<ClosureValue> {
         let template = self
             .function_templates
             .get(id as usize)
@@ -351,11 +368,6 @@ pub(crate) fn lower_module<'r>(
         (ctx, &mut records),
     )?;
     drop(solved.inst_sites);
-    instances.dispatcher = solved.helpers.iter_enumerated().find_map(|(id, helper)| {
-        (matches!(helper.spec, solve::HelperSpec::BoxedDispatcher(_))
-            && instances.targets.helper(id).is_ok())
-        .then_some(solve::FunctionTarget::Boxed(id))
-    });
     instances.generated_calls = solved.generated_calls;
     instances.init_calls = solved.init_calls;
     instances.boxed = solved

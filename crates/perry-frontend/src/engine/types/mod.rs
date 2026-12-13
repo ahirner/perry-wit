@@ -72,6 +72,7 @@ impl TypeTable {
             TyKind::Symbol,
             TyKind::Timer,
             TyKind::BoxedReason,
+            TyKind::Array(Ty::DYNAMIC),
         ] {
             table.intern_kind(kind);
         }

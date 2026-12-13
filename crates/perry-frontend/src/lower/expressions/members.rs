@@ -289,7 +289,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             Intrinsic::JsonPropertyRead
         };
-        if self.shapes.specialization.instances.dispatcher.is_none() {
+        if !self.signatures.solved.has_boxed_dispatcher() {
             operands.push(self.boolean(ctx, false));
             return Ok(self.intrinsic(ctx, access, operands));
         }
