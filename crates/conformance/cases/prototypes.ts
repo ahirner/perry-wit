@@ -657,7 +657,8 @@ class Scale {
   const spreadRes = [...iterNums].join(",");
   const fromRes = Array.from(iterNums).join(",");
   console.log("function-name",
-    declared.name, declared.length, expr.name, anon.name,
+    declared.name, declared.length, ["name", "length"].map(key => (declared as any)[key]).join(":"),
+    expr.name, anon.name,
     NamedClass.name, NamedClass.make.name, NamedClass.prototype.run.name,
     getDesc.get!.name, getDesc.set!.name, NamedClass.prototype[k].name, NamedClass.prototype[sym].name,
     compGetDesc.get!.name, anonClass.name,

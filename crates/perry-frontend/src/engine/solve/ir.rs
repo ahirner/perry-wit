@@ -355,7 +355,7 @@ pub(crate) enum SiteResolution {
         ty: Ty,
         shared: Ty,
     },
-    ResourceCall(crate::wit::MemberId),
+    Import(crate::wit::MemberId, crate::wit::ImportKind),
     Static(crate::source::StaticMethod),
     Regex(Option<perry_mir::RegexLiteral>),
     ReadMember(InstanceId),
@@ -471,17 +471,12 @@ impl SiteEntry {
     }
 }
 
-pub(crate) enum AdapterResult {
-    Declared(Ty),
-    Inferred(LocId),
-}
-
 pub(crate) enum ExportRoot {
     Function(InstanceId),
     Adapter {
         target: hir_compat::Target<InstanceId>,
-        params: Ty,
-        result: AdapterResult,
+        params: super::super::types::TypeListId,
+        result: Ty,
     },
 }
 
@@ -514,7 +509,6 @@ pub(crate) struct Solved {
 
     pub(crate) dict_reads: BitSet,
     pub(crate) self_nested_locs: BitSet,
-    pub(crate) sparse_writes: bool,
     pub(crate) flags: super::ProgramFlags,
     /// The built-in members installed without their values ([super::BuiltinRead::Presence]).
     pub(crate) present_builtins: Vec<&'static super::Builtin>,

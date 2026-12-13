@@ -610,6 +610,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let value = self.expression(ctx, operand)?;
         let [value] = self.primitives(ctx, [value], conversions)?;
+        if *op == UnaryOp::Pos {
+            return self.convert_number(ctx, value, Intrinsic::JsonToNumber);
+        }
         let value = self.arithmetic(ctx, value)?;
         Ok(match (op, kind(ctx, value)?) {
             (UnaryOp::Neg, Kind::BigInt) => {
@@ -620,11 +623,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let minus_one = self.number(ctx, -1.0);
                 self.binary(ctx, BinaryKind::Mul, minus_one, value)
             }
-            (UnaryOp::Pos, Kind::Number) => value,
             (UnaryOp::BitNot, Kind::Number) => self.intrinsic(ctx, Intrinsic::BitNot, vec![value]),
-            (UnaryOp::Pos, Kind::String) => {
-                self.intrinsic(ctx, Intrinsic::StringToNumber, vec![value])
-            }
             (op, _) => bail_diag!(
                 codes::UNSUPPORTED_OPERATOR,
                 "unary {op:?} on this type is not supported yet"

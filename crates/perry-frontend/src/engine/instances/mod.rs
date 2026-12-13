@@ -193,59 +193,47 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         let mut exports = Vec::with_capacity(roots.len());
         for (i, witness) in roots.into_iter().enumerate() {
             use crate::engine::{NativeBody, NativeFunction, NativeParam, solve::ExportRoot};
-            let id = match &witness.target {
-                None => None,
-                Some(ExportRoot::Function(id)) => Some(self.plans.targets.instance(*id)?),
-                Some(ExportRoot::Adapter {
+            exports.push(witness.try_map(|_, root| match root {
+                ExportRoot::Function(id) => self.plans.targets.instance(id),
+                ExportRoot::Adapter {
                     target,
                     params,
                     result,
-                }) => {
+                } => {
                     use crate::hir_compat::Target;
                     let id = super::fresh_func_id(&mut self.last_func_id)?;
                     let name = crate::hir_compat::adapter_name(i);
                     if let Target::Function(id) = target {
                         let template = self
                             .index
-                            .view(self.solved.instances[*id].template)
+                            .view(self.solved.instances[id].template)
                             .raw_name();
                         self.locations
                             .record_instantiation(name.clone(), template, 0, None);
                     }
                     // An adapter of an async function awaits its promise before converting.
-                    let is_async = match target {
-                        Target::Function(id) | Target::Method(_, id) | Target::Static(_, id) => {
-                            self.index
-                                .view(self.solved.instances[*id].template)
-                                .is_async
-                        }
-                        Target::Constructor(_) | Target::Destructor(..) => false,
-                    };
+                    let is_async = target.result_function().is_some_and(|id| {
+                        self.index.view(self.solved.instances[id].template).is_async
+                    });
                     self.native.push((
                         id,
                         NativeFunction {
                             name,
                             params: self
                                 .types
-                                .tuple_slice(*params)
+                                .ty_slice(params)
                                 .iter()
                                 .copied()
                                 .map(NativeParam::Value)
                                 .collect(),
-                            result: match *result {
-                                super::solve::AdapterResult::Declared(ty) => ty,
-                                super::solve::AdapterResult::Inferred(loc) => {
-                                    self.solved.locations[loc]
-                                }
-                            },
+                            result,
                             is_async,
-                            body: NativeBody::Export(*target),
+                            body: NativeBody::Export(target),
                         },
                     ));
-                    Some(id)
+                    Ok(id)
                 }
-            };
-            exports.push(witness.with_target(id));
+            })?);
         }
         Ok((
             InstanceBodies {

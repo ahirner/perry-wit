@@ -170,6 +170,13 @@ console.log("number-boolean", Number(true), Number(false), Number(true) + Number
   list.push(both);
   console.log("to-primitive-join", String(list), list + "", list.join("-"), JSON.stringify(list.map(String)),
     JSON.stringify(list.map(Number)));
+  function optional(present: boolean) {
+    const item = present ? { valueOf() { return {}; }, toString() { return "8"; } } : undefined;
+    return Number(item);
+  }
+  const big = { valueOf() { return 2n; } };
+  console.log("to-primitive-record", optional(true), optional(false), Number(big));
+  try { console.log(+big); } catch (error) { console.log("unary-bigint", error instanceof TypeError); }
   const literal: any = { toString() { return "custom"; } };
   class Named { toString() { return "named"; } }
   const instance: any = new Named();

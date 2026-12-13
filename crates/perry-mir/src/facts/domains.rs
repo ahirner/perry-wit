@@ -28,25 +28,16 @@ pub(super) trait MirInteger: Sized {
 
 impl MirInteger for Integer {
     fn bounds(self) -> Interval {
-        if self.signed() {
-            Interval {
-                lower: -(1i128 << (self.bits() - 1)),
-                upper: (1i128 << (self.bits() - 1)) - 1,
-            }
-        } else {
-            Interval {
-                lower: 0,
-                upper: (1i128 << self.bits()) - 1,
-            }
-        }
+        let (lower, upper) = self.limits();
+        Interval { lower, upper }
     }
     fn from_type(ctx: &Context, ty: TypeHandle) -> Option<Self> {
-        let ty = ty.deref(ctx);
-        let ty = ty.downcast_ref::<IntegerType>()?;
-        if ty.signedness() == Signedness::Signless {
+        // Index and status carriers impose no arithmetic constraint.
+        let integer = crate::typed::<IntegerType>(ctx, ty)?;
+        if integer.deref(ctx).signedness() == Signedness::Signless {
             return None;
         }
-        Self::new(ty.width(), ty.signedness() == Signedness::Signed)
+        crate::integer_domain(ctx, ty)
     }
 
     fn ty(self, ctx: &Context) -> TypeHandle {
@@ -69,8 +60,7 @@ pub(super) struct Interval {
 
 impl Interval {
     pub(super) fn fits(self, domain: Integer) -> bool {
-        let bounds = domain.bounds();
-        self.lower >= bounds.lower && self.upper <= bounds.upper
+        domain.covers((self.lower, self.upper))
     }
 
     pub(super) fn include(self, domain: Integer) -> Option<Integer> {

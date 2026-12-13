@@ -4,43 +4,6 @@ use super::*;
 use crate::engine::boundary::{BoxedBuiltin, Builtin};
 
 impl<'s> FunctionBuilder<'s, '_> {
-    /// `object.method(args)` on built-in values.
-    pub(super) fn method(
-        &mut self,
-        ctx: &mut Context,
-        object: &'s Expr,
-        method: Option<&str>,
-        args: &'s [Expr],
-    ) -> Result<Option<Value>> {
-        if let Some(method) = method
-            && let Expr::ClassRef(class_name) = object
-        {
-            bail_diag!(
-                codes::TYPE_MISMATCH,
-                "static method {class_name}.{method} not found"
-            );
-        }
-        let receiver = self.defined_operand(ctx, object)?;
-        let resource = perry_mir::typed::<perry_mir::ResourceType>(ctx, receiver.get_type(ctx));
-        if let Some(member) = resource.and_then(|ty| {
-            self.shapes
-                .specialization
-                .instances
-                .expressions()
-                .receiver(object)?
-                .member(self.shapes.decls.world, ty.deref(ctx).key())
-        }) {
-            return self.resource_call(ctx, member, Some(receiver), args);
-        }
-        let method = method.ok_or_else(|| {
-            unsupported!("computed method or element calls are not supported yet")
-        })?;
-        bail_unsupported!(
-            "method {method} is not supported on {} yet",
-            kind(ctx, receiver)?.label()
-        )
-    }
-
     /// Construct an Error with a supported scalar or reference cause.
     pub(super) fn error_with_cause(
         &mut self,
@@ -256,33 +219,22 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         conversion: Intrinsic,
     ) -> Result<Value> {
-        let value = if let Some(json) = self.json_operand(ctx, value) {
-            self.guest_intrinsic(ctx, conversion, vec![json])?
-        } else if crate::lower::value_unions::is_value_union(
-            ctx,
-            present_type(ctx, value.get_type(ctx)),
-        ) {
-            let json = self.box_json(ctx, value)?;
-            self.guest_intrinsic(ctx, conversion, vec![json])?
-        } else {
-            self.arithmetic(ctx, value)?
-        };
-        let value = self.boolean_number(ctx, value)?;
-        Ok(match kind(ctx, value)? {
-            Kind::BigInt if conversion == Intrinsic::JsonNumberCall => {
-                self.intrinsic(ctx, Intrinsic::BigIntToNumber, vec![value])
+        let ty = value.get_type(ctx);
+        match Kind::of(ctx, ty) {
+            Some(Kind::Number) => Ok(value),
+            Some(Kind::Boolean) => self.boolean_number(ctx, value),
+            Some(Kind::String) => Ok(self.intrinsic(ctx, Intrinsic::StringToNumber, vec![value])),
+            Some(Kind::BigInt) if conversion == Intrinsic::JsonNumberCall => {
+                Ok(self.intrinsic(ctx, Intrinsic::BigIntToNumber, vec![value]))
             }
-            // ToNumber of a BigInt throws Node's TypeError, which the dynamic conversion raises.
-            Kind::BigInt => {
-                let json = self.box_json(ctx, value)?;
-                self.intrinsic(ctx, Intrinsic::JsonToNumber, vec![json])
+            _ if optional_value(ctx, ty).is_some_and(|inner| inner.deref(ctx).is::<FP64Type>()) => {
+                self.arithmetic(ctx, value)
             }
-            Kind::String => self.intrinsic(ctx, Intrinsic::StringToNumber, vec![value]),
-            Kind::Number => value,
             _ => {
-                bail_unsupported!("Number conversion requires a number, bigint, string or boolean")
+                let json = self.box_json(ctx, value)?;
+                self.guest_intrinsic(ctx, conversion, vec![json])
             }
-        })
+        }
     }
 
     pub(super) fn data_view(&mut self, ctx: &mut Context, args: &'s [Expr]) -> Result<Value> {

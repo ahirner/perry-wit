@@ -145,7 +145,7 @@ impl<'h> Expressions<'h> {
         self.source_resolution(self.index(expr)?)
     }
 
-    pub(crate) fn receiver(&self, expr: &Expr) -> Option<crate::wit::MemberGroupId> {
+    pub(super) fn receiver(&self, expr: &Expr) -> Option<crate::wit::MemberGroupId> {
         self.receivers.get(self.index(expr)?).copied()
     }
 

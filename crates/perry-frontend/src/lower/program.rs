@@ -217,7 +217,7 @@ pub(crate) fn build_module<'r>(
     let mut functions = HashMap::new();
     let mut command = None;
     let module = ModuleOp::new(ctx, identifier(&module_name(&declarations.name))?);
-    if specialization.flags.error_views {
+    if specialization.flags.error_views() {
         perry_mir::mark_error_views(ctx, module.get_operation());
     }
     let decls = decls.with_classes(
@@ -427,9 +427,12 @@ pub(crate) fn build_module<'r>(
         !matches!(statement, Stmt::Expr(Expr::Call { callee, .. })
             if hir_compat::is_import_initializer(callee))
     });
-    let entries = statements || exports.iter().any(|witness| witness.target.is_some());
+    let exported = exports
+        .iter()
+        .any(|witness| matches!(witness, hir_compat::Witness::Export(..)));
+    let persistent = exported || !specialization.resources.is_empty();
     let installs = specialization.initializes_builtins() || specialization.installs_function_meta();
-    let has_init = (entries && installs)
+    let has_init = (exported && installs)
         || !specialization.resources.is_empty()
         || !bodies.static_fields.is_empty()
         || statements;
@@ -437,8 +440,6 @@ pub(crate) fn build_module<'r>(
         // Without exported functions, the top-level statements (with top-level `await`) form
         // the body of a command's `wasi:cli/run`. With exported functions they initialize the
         // module once before the first entry point, and `run` only awaits that initialization.
-        let persistent = !specialization.resources.is_empty()
-            || exports.iter().any(|witness| witness.target.is_some());
         let async_init = declarations.has_top_level_await;
         let settled = BindingType::plain(void_type(ctx));
         let mut entries = vec![Signature {
@@ -518,30 +519,29 @@ pub(crate) fn build_module<'r>(
     let exports = exports
         .into_iter()
         .map(|witness| {
-            use hir_compat::ExportDeclaration;
-            let declaration = witness.signature.map(|sig| sig.declaration);
-            let Some(id) = witness.target else {
-                let Some(ExportDeclaration::Function(entry, _)) = declaration else {
-                    bail_internal!("command witness missing its WIT declaration");
-                };
-                return command
-                    .map(|f| ExportTarget::Command(f, entry))
-                    .ok_or_else(|| {
-                        diag!(
-                            codes::MISSING_EXPORT,
-                            "wasi:cli/run requires an implementation or top-level statements"
-                        )
-                    });
+            use hir_compat::{ExportDeclaration, Witness};
+            let (declaration, id) = match witness {
+                Witness::Export(declaration, id) => (declaration, id),
+                Witness::Command(entry) => {
+                    return command
+                        .map(|f| ExportTarget::Command(f, entry))
+                        .ok_or_else(|| {
+                            diag!(
+                                codes::MISSING_EXPORT,
+                                "wasi:cli/run requires an implementation or top-level statements"
+                            )
+                        });
+                }
             };
             let &f = functions
                 .get(&id)
                 .ok_or_else(|| internal!("witness function was not emitted"))?;
             let (entry, annotations) = match declaration {
-                Some(ExportDeclaration::Destructor) => {
-                    return Ok(ExportTarget::Destructor(f, witness.name));
+                ExportDeclaration::Destructor(name) => {
+                    return Ok(ExportTarget::Destructor(f, name));
                 }
-                Some(ExportDeclaration::Function(entry, annotations)) => (Some(entry), annotations),
-                None => (None, Vec::new()),
+                ExportDeclaration::Function(entry, annotations) => (Some(entry), annotations),
+                ExportDeclaration::Source(_) => (None, Vec::new()),
             };
             let symbol = f.get_symbol_name(ctx);
             let name = locations.display_function_name(symbol.as_ref());

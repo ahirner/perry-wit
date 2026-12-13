@@ -499,6 +499,16 @@ pub mod numeric {
             self.0 & 1 != 0
         }
 
+        pub fn limits(self) -> (i128, i128) {
+            let end = 1i128 << (self.bits() - u32::from(self.signed()));
+            (if self.signed() { -end } else { 0 }, end - 1)
+        }
+
+        pub fn covers(self, (lower, upper): (i128, i128)) -> bool {
+            let (min, max) = self.limits();
+            lower >= min && upper <= max
+        }
+
         pub fn common(self, other: Self) -> Self {
             let wider = self.max(other);
             if self.signed() == other.signed() {

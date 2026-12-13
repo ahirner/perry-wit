@@ -131,7 +131,7 @@ pub use facts::{
 pub use foreign::{ForeignOp, Phase};
 pub use globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp, INITIALIZER};
 pub use heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp};
-pub use integers::{BigIntConstOp, integer_type};
+pub use integers::{BigIntConstOp, integer_domain, integer_type};
 pub use intrinsics::{
     Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp, JsonStringifyOp, MONOTONIC_CLOCK,
     PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp, PromiseSettleOp,

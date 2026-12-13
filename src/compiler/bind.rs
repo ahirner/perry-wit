@@ -143,7 +143,7 @@ pub(super) fn exports(
             }
         };
         let function = entry.function;
-        let core_name = entry.core_name(resolve);
+        let core_name = entry.core_name();
         let signature = layouts.world.export_signature(function);
         let implementation = mir_function.get_symbol_name(ctx).to_string();
         let expected_async = function.kind.is_async();

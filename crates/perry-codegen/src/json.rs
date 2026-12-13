@@ -19,7 +19,6 @@ use pliron::{
     operation::Operation,
     r#type::{TypeHandle, Typed, TypedHandle},
 };
-use pliron_wasm::attrs::NumOpcode;
 
 impl crate::module::Data {
     pub(super) fn field_names<'a>(&mut self, names: impl Iterator<Item = &'a str>) -> u32 {
@@ -218,9 +217,8 @@ impl FunctionLowering<'_, '_> {
         match value {
             Carriers::Numeric { tag, payload } => (payload, tag),
             Carriers::Scalar(value) => {
-                let bits = if matches!(crate::numeric::integer(ctx, ty), Some((width, true)) if width <= 32)
-                {
-                    self.num(ctx, NumOpcode::I64ExtendI32S, vec![value])
+                let bits = if let Some(domain) = perry_mir::integer_domain(ctx, ty) {
+                    self.integer_payload(ctx, value, domain)
                 } else {
                     self.slot_bits(ctx, value)
                 };

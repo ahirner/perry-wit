@@ -237,13 +237,8 @@ pub(crate) fn binary_result(types: &mut TypeTable, op: BinaryOp, left: Ty, right
 pub(crate) fn unary_result(op: UnaryOp, operand: Ty) -> Ty {
     match op {
         UnaryOp::Not => Ty::BOOLEAN,
-        UnaryOp::Neg | UnaryOp::Pos | UnaryOp::BitNot => {
-            if operand == Ty::BIGINT {
-                Ty::BIGINT
-            } else {
-                Ty::NUMBER
-            }
-        }
+        UnaryOp::Neg | UnaryOp::BitNot if operand == Ty::BIGINT => Ty::BIGINT,
+        UnaryOp::Neg | UnaryOp::Pos | UnaryOp::BitNot => Ty::NUMBER,
     }
 }
 
@@ -573,11 +568,7 @@ pub(crate) fn property_type(
                     ty
                 };
                 if let Some(domain) = types.integer_domain(ctx, decls, ty) {
-                    return Some(if domain.deref(ctx).width() == 64 {
-                        Ty::BIGINT
-                    } else {
-                        Ty::NUMBER
-                    });
+                    return Some(Ty::integer_value(domain));
                 }
                 return Some(ty);
             }

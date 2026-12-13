@@ -42,7 +42,7 @@ mod witnesses;
 pub(crate) use streams::is_writable_to_web;
 pub(crate) use timers::is_timer_module;
 pub(crate) use witnesses::{
-    ExportDeclaration, ResourceClass, ResourceClasses, SourceWitness, Target, Witnesses,
+    ExportDeclaration, ResourceClass, ResourceClasses, SourceWitness, Target, Witness, Witnesses,
     adapter_name,
 };
 

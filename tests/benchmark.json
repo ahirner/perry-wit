@@ -314,8 +314,8 @@
   },
   {
     "workload": "byte indexing (n = 10⁶)",
-    "bytes": 15175,
-    "core_bytes": 15175,
+    "bytes": 15143,
+    "core_bytes": 15143,
     "defined_functions": 43,
     "helper_functions": 41,
     "optimization": {
@@ -330,7 +330,7 @@
       "summarized_heap_sets": 0
     },
     "initialization_fuel": 1009,
-    "invocation_fuel": 124171594,
+    "invocation_fuel": 87171594,
     "initial_memory": 65536,
     "memory": 1114112,
     "counters": [

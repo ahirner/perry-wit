@@ -16,10 +16,24 @@ pub(crate) enum WitView {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct WitKey {
-    resolve: *const wit_parser::Resolve,
-    ty: Type,
-    view: WitView,
+pub(super) enum WitKey {
+    Local(shapes::TypeName),
+    Type {
+        resolve: *const wit_parser::Resolve,
+        ty: Type,
+        view: WitView,
+    },
+}
+
+impl WitView {
+    fn reference(value: WitValue<'_>) -> Self {
+        match perry_contract::type_kind(value.resolve, value.ty) {
+            None | Some(wit_parser::TypeDefKind::Type(_) | wit_parser::TypeDefKind::Future(_)) => {
+                Self::Definition
+            }
+            _ => Self::Reference,
+        }
+    }
 }
 
 impl WitKey {
@@ -30,7 +44,7 @@ impl WitKey {
             }
             _ => value.ty,
         };
-        Self {
+        Self::Type {
             resolve: value.resolve,
             ty,
             view,
@@ -74,26 +88,33 @@ impl TypeTable {
         }
     }
 
-    pub(crate) fn export_type(&mut self, ctx: &Context, value: WitValue<'_>) -> Ty {
-        match value.integer() {
-            Some(domain) if domain.bits() == 64 => Ty::BIGINT,
-            Some(_) => Ty::NUMBER,
-            None => self.wit_type(ctx, value, WitView::Reference),
-        }
-    }
-
-    /// Source annotations and lifted values must name the same declaration before any join.
-    pub(in crate::engine) fn bind_imports(&mut self, decls: &shapes::Declarations<'_>) {
+    /// Bind nominal declarations before projecting futures whose payloads can name them.
+    pub(in crate::engine) fn bind_imports(
+        &mut self,
+        ctx: &Context,
+        decls: &shapes::Declarations<'_>,
+    ) {
+        let mut definitions = Vec::new();
         for (name, value) in decls.imported_types() {
-            if matches!(value.ty, Type::Id(_)) {
+            if WitView::reference(value) == WitView::Reference {
                 let ty = self.intern_kind(TyKind::Named(name));
                 self.wit_shapes
                     .insert(WitKey::new(value, WitView::Reference), ty);
+            } else if perry_contract::is_future(value.resolve, value.ty) {
+                definitions.push((name, value));
             }
+        }
+        for (name, value) in definitions {
+            let ty = self.wit_type(ctx, value, WitView::Definition);
+            self.wit_shapes.insert(WitKey::Local(name), ty);
         }
     }
 
     pub(crate) fn wit_type(&mut self, ctx: &Context, value: WitValue<'_>, view: WitView) -> Ty {
+        let view = match view {
+            WitView::Reference => WitView::reference(value),
+            view => view,
+        };
         let key = WitKey::new(value, view);
         if let Some(&ty) = self.wit_shapes.get(&key) {
             return ty;
@@ -120,9 +141,10 @@ impl TypeTable {
         } else {
             view
         };
-        let definition = match (view, value.ty) {
-            (WitView::Definition, Type::Id(id)) => Type::Id(canonical_type(value.resolve, id)),
-            _ => value.ty,
+        let definition = if view == WitView::Definition {
+            value.canonical().ty
+        } else {
+            value.ty
         };
         let contract = project(value.resolve, definition, |&ty| {
             self.wit_type(ctx, WitValue { ty, ..value }, child_view)
@@ -141,9 +163,7 @@ impl TypeTable {
             Contract::Alias(ty) => ty,
             Contract::Scalar(Scalar::Bool) => Ty::BOOLEAN,
             Contract::Scalar(Scalar::F32 | Scalar::F64) => Ty::NUMBER,
-            Contract::Scalar(Scalar::Integer(domain)) => {
-                self.intern_kind(TyKind::Integer(perry_mir::integer_type(ctx, domain)))
-            }
+            Contract::Scalar(Scalar::Integer(domain)) => Ty::integer_value(domain),
             Contract::String | Contract::Char => Ty::STRING,
             Contract::ErrorContext => Ty::OPEN,
             Contract::Resource { id, .. } => {

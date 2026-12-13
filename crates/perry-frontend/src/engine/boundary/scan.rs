@@ -590,9 +590,9 @@ impl<'h> ModuleIndex<'h> {
             self.expressions.is_dispose_key(key)
         }) {
             match binding {
-                crate::wit::BoundMember::Static(id) => self
+                crate::wit::BoundMember::Known(id, kind) => self
                     .expressions
-                    .declare(site, SiteResolution::ResourceCall(id)),
+                    .declare(site, SiteResolution::Import(id, kind)),
                 crate::wit::BoundMember::Receiver(object, group) => {
                     let id = self.expressions.register(object);
                     self.expressions.receivers.set(id, group);

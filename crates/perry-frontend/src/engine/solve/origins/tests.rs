@@ -17,7 +17,7 @@ fn inspect(source: &str, check: impl FnOnce(&mut Solver<'_, '_>, InstanceId)) {
         &source.locations,
     )
     .unwrap();
-    types.bind_imports(&decls);
+    types.bind_imports(&ctx, &decls);
     let mut index = ModuleIndex::build(
         &ctx,
         &source.bodies,
@@ -406,7 +406,7 @@ console.log(returned, item);
             let item = origin("item");
             assert!(item.is_open());
             assert!(graph.ids(item).any(|id| id == single(origin("x"))));
-            assert!(s.sparse_writes);
+            assert!(s.facts.flags.sparse_arrays());
         },
     );
 }

@@ -145,7 +145,7 @@ impl<'h> Solver<'h, '_> {
                 let TimerRunner {
                     schedule, cb_call, ..
                 } = self.helpers.timers[helper];
-                let (args, _) = hir_compat::call_arguments(expr)?;
+                let args = hir_compat::call_arguments(expr)?;
                 let (callback, args) = args.split_first()?;
                 let args: Vec<_> = args
                     .iter()
@@ -168,7 +168,7 @@ impl<'h> Solver<'h, '_> {
                 ..
             } => {
                 let dest = self.facts.allocation(site);
-                let (args, _) = hir_compat::call_arguments(expr)?;
+                let args = hir_compat::call_arguments(expr)?;
                 actuals.function = self.operand(args.first()?).origin;
                 let handles = executor
                     .handles

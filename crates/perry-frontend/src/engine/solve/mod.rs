@@ -12,6 +12,7 @@ mod exception;
 mod layouts;
 pub(crate) use exception::ExceptionDisplays;
 use exception::PayloadUse;
+mod exports;
 mod expr;
 mod facts;
 mod instances;
@@ -118,8 +119,14 @@ impl ModuleIndex<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Export<'a> {
+    Source(&'a str),
+    Wit(Option<Ty>),
+}
+
 struct InstanceReq<'a> {
-    witness: Option<&'a hir_compat::SourceWitness<'a>>,
+    witness: Option<Export<'a>>,
     template: TemplateId,
     receiver: Option<Receiver>,
     capture_owner: CaptureOwner,
@@ -186,17 +193,10 @@ struct EvalState<'h> {
     local_changed: bool,
     deferred: bool,
     current_span: Option<swc_common::Span>,
-    /// The latest indexed read whose element type omits the `undefined` from a missing index.
-    absent_element: Option<&'h Expr>,
     present_element: Option<&'h Expr>,
 }
 
 impl EvalState<'_> {
-    fn may_read_missing_element(&self, expr: &Expr) -> bool {
-        self.absent_element
-            .is_some_and(|read| std::ptr::eq(read, expr))
-    }
-
     fn new(inst: InstanceId, receiver: Option<Receiver>) -> Self {
         Self {
             inst,
@@ -208,7 +208,6 @@ impl EvalState<'_> {
             local_changed: false,
             deferred: false,
             current_span: None,
-            absent_element: None,
             present_element: None,
         }
     }
@@ -280,7 +279,7 @@ struct Solver<'h, 'a> {
     worklist: Vec<InstanceId>,
     queued: BitSet,
     instances: IdxVec<InstanceId, Instance>,
-    list_exports: IdxVec<TemplateId, Option<Option<crate::wit::WitValue<'h>>>>,
+    list_exports: HashMap<TemplateId, Option<Ty>>,
     instance_index: HashMap<InstanceKey, InstanceId>,
     template_counts: IdxVec<TemplateId, u16>,
     field_locs: Pool<FieldLocSpan, LocId>,
@@ -309,10 +308,6 @@ struct Solver<'h, 'a> {
     /// Types of fresh callback results before writable fields widen their literals.
     callback_results: HashMap<InstanceId, Ty>,
     last_func_id: perry_hir::types::FuncId,
-    sparse_writes: bool,
-    /// Whether a write through a dynamic value can add an element or set a length, which leaves
-    /// holes in a compiled array that dynamic code reaches ([Facts::dynamic_arrays]).
-    dynamic_element_writes: bool,
     generated_calls: IdxVec<InstanceId, GeneratedCalls>,
     init_calls: std::collections::BTreeMap<Runtime, InstanceId>,
     active_site: Option<(InstanceId, super::types::ExprIdx)>,
@@ -376,6 +371,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             values.push(Ty::VOID);
         }
         let mut facts = Facts::new(values);
+        if hir.sparse_arrays {
+            facts.observe_dynamic_source(DynamicSource::SparseArrays);
+        }
         for class in index.classes.values().filter(|c| c.hierarchy) {
             if let Some(template) = class.identity_template() {
                 facts.dynamic.insert(template.index());
@@ -383,7 +381,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             // The class reaches the homes of the built-in class it names. A parent that an
             // expression gives is a value the solver evaluates, which reaches its homes there.
             if let Some(name) = class.declaration.extends_name.as_deref() {
-                facts.homes.insert(Homes::binding(name));
+                facts.flags.homes.insert(Homes::binding(name));
             }
         }
         Self {
@@ -401,7 +399,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             worklist: Vec::new(),
             queued: BitSet::default(),
             instances: IdxVec::default(),
-            list_exports: index.views.filled(None),
+            list_exports: HashMap::new(),
             instance_index: HashMap::with_capacity(64),
             template_counts: index.views.filled(0),
             field_locs: Pool::default(),
@@ -425,8 +423,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             promise_rejections: Default::default(),
             callback_results: HashMap::new(),
             last_func_id: index.max_func_id,
-            sparse_writes: false,
-            dynamic_element_writes: false,
             generated_calls: IdxVec::default(),
             init_calls: Default::default(),
             active_site: None,

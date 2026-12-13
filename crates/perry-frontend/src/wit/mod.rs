@@ -41,16 +41,28 @@ impl<'r> WitValue<'r> {
         Some(canonical_type(self.resolve, id))
     }
 
-    pub(crate) fn result(self) -> Option<&'r wit_parser::Result_> {
-        perry_contract::result_type(self.resolve, self.ty)
+    pub(crate) fn result(self) -> Option<WitResult<'r>> {
+        let result = perry_contract::result_type(self.resolve, self.ty)?;
+        let payload = |ty| Self { ty, ..self };
+        Some(WitResult {
+            ok: result.ok.map(payload),
+            err: result.err.map(payload),
+        })
+    }
+
+    pub(crate) fn canonical(self) -> Self {
+        let Some(id) = self.canonical_id() else {
+            return self;
+        };
+        let ty = match self.resolve.types[id].kind {
+            TypeDefKind::Type(ty) => ty,
+            _ => Type::Id(id),
+        };
+        Self { ty, ..self }
     }
 
     pub(crate) fn integer(self) -> Option<Integer> {
-        let ty = match perry_contract::type_kind(self.resolve, self.ty) {
-            Some(TypeDefKind::Type(ty)) => *ty,
-            Some(_) => return None,
-            None => self.ty,
-        };
+        let ty = self.canonical().ty;
         perry_contract::types::INTEGERS
             .iter()
             .find(|(_, wit, _)| *wit == ty)
@@ -88,10 +100,29 @@ impl std::borrow::Borrow<u32> for ResourceId {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ImportKind {
+    Function,
+    Static,
+    Method,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct WitResult<'r> {
+    pub(crate) ok: Option<WitValue<'r>>,
+    pub(crate) err: Option<WitValue<'r>>,
+}
+
+pub(crate) enum ImportResult<'r> {
+    Value(Option<WitValue<'r>>),
+    Async(Option<WitValue<'r>>),
+    Throws(WitResult<'r>),
+}
+
 pub(crate) struct ImportSignature<'r> {
     pub(crate) abi_params: Option<Vec<WitValue<'r>>>,
     pub(crate) result: Option<WitValue<'r>>,
-    pub(crate) is_async: bool,
+    is_async: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -278,6 +309,18 @@ impl<'r> WorldTypes<'r> {
 }
 
 impl<'r> ImportSignature<'r> {
+    pub(crate) fn outcome(&self, kind: ImportKind) -> ImportResult<'r> {
+        if self.is_async {
+            ImportResult::Async(self.result)
+        } else if kind != ImportKind::Function
+            && let Some(result) = self.result.and_then(WitValue::result)
+        {
+            ImportResult::Throws(result)
+        } else {
+            ImportResult::Value(self.result)
+        }
+    }
+
     fn new(
         resolve: &'r Resolve,
         params: Option<impl IntoIterator<Item = Type>>,
@@ -329,7 +372,7 @@ impl MemberGroupId {
 }
 
 pub(crate) enum BoundMember<'h> {
-    Static(MemberId),
+    Known(MemberId, ImportKind),
     Receiver(&'h Expr, MemberGroupId),
 }
 
@@ -353,6 +396,14 @@ impl<'h> BoundMember<'h> {
                 ..
             } => (class_name.as_str(), world.statics.get(method_name)?),
             Expr::Call { callee, .. } => {
+                if let Expr::ExternFuncRef { name, .. } = callee.as_ref() {
+                    let symbol = crate::shapes::TypeName::new(ctx, name.clone());
+                    let id = match decls.symbol(symbol).and_then(|s| s.import) {
+                        Some(crate::shapes::Imported::Foreign(id)) => id,
+                        _ => world.function(name)?,
+                    };
+                    return Some(Self::Known(id, ImportKind::Function));
+                }
                 let (object, property) = member(callee)?;
                 match property {
                     MemberKey::Named(name, _) => {
@@ -379,7 +430,7 @@ impl<'h> BoundMember<'h> {
             .get(&decls.resource(ctx, crate::shapes::TypeName::new(ctx, class.into()))?)
             .copied()
             .flatten()
-            .map(Self::Static)
+            .map(|id| Self::Known(id, ImportKind::Static))
     }
 }
 

@@ -90,99 +90,81 @@ fn outbound_ts(names: &TsNames<'_>, ty: &Type) -> String {
     }
 }
 
-fn is_future(resolve: &Resolve, ty: Option<Type>) -> bool {
-    ty.and_then(|ty| perry_contract::type_kind(resolve, ty))
-        .is_some_and(|kind| matches!(kind, TypeDefKind::Future(_)))
+#[derive(Clone, Copy)]
+enum Completion {
+    Direct,
+    Async,
+    Either,
 }
 
-/// Result exports accept either explicit tagged results or completion payloads.
-fn export_result_types(names: &TsNames<'_>, function: &Function) -> Vec<(String, bool)> {
-    let mut types = vec![(
-        function
-            .result
-            .map_or_else(|| "void".into(), |ty| outbound_ts(names, &ty)),
-        is_future(names.resolve, function.result),
-    )];
-    if let Some(result) = function
+impl Completion {
+    fn of(function: &Function) -> Self {
+        if function.kind.is_async() {
+            Self::Async
+        } else {
+            Self::Direct
+        }
+    }
+
+    fn result(
+        self,
+        resolve: &Resolve,
+        ty: Option<Type>,
+        render: impl FnOnce(Type) -> String,
+    ) -> String {
+        let value = ty.map_or_else(|| "void".into(), render);
+        if ty.is_some_and(|ty| perry_contract::is_future(resolve, ty)) {
+            return value;
+        }
+        match self {
+            Self::Direct => value,
+            Self::Async => format!("Promise<{value}>"),
+            Self::Either => format!("({value}) | Promise<{value}>"),
+        }
+    }
+}
+
+/// A result export accepts the tagged result or the success payload.
+fn export_results(
+    names: &TsNames<'_>,
+    function: &Function,
+    completion: Completion,
+) -> (String, Option<String>) {
+    let render = |ty| completion.result(names.resolve, ty, |t| outbound_ts(names, &t));
+    let payload = function
         .result
         .and_then(|ty| perry_contract::result_type(names.resolve, ty))
-    {
-        types.push((
-            result
-                .ok
-                .map_or_else(|| "void".into(), |ty| outbound_ts(names, &ty)),
-            is_future(names.resolve, result.ok),
-        ));
-    }
-    types
-}
-
-fn wrap_async_return(result: &str, already_future: bool) -> String {
-    if already_future {
-        result.to_owned()
-    } else {
-        format!("Promise<{result}>")
-    }
+        .map(|r| render(r.ok));
+    (render(function.result), payload)
 }
 
 fn export_return_ts(names: &TsNames<'_>, func: &Function) -> String {
-    let types = export_result_types(names, func);
-    if func.kind.is_async() {
-        let wrapped: Vec<String> = types
-            .iter()
-            .map(|(t, already_future)| wrap_async_return(t, *already_future))
-            .collect();
-        wrapped.join(" | ")
-    } else {
-        let plain: Vec<&str> = types.iter().map(|(t, _)| t.as_str()).collect();
-        plain.join(" | ")
+    let (result, payload) = export_results(names, func, Completion::of(func));
+    match payload {
+        Some(value) => format!("{result} | {value}"),
+        None => result,
     }
 }
 
 fn implementation_signature(
     names: &TsNames<'_>,
     function: &Function,
-    allow_promise: bool,
+    completion: Completion,
 ) -> String {
-    let mut signatures: Vec<String> = export_result_types(names, function)
-        .into_iter()
-        .map(|(result, already_future)| {
-            let mut signature = String::from("(");
-            emit_params(&mut signature, names, function);
-            signature.push_str(") => ");
-            if allow_promise {
-                if already_future {
-                    signature.push_str(&result);
-                } else {
-                    let promised = wrap_async_return(&result, false);
-                    let _ = write!(signature, "({result}) | {promised}");
-                }
-            } else if function.kind.is_async() {
-                signature.push_str(&wrap_async_return(&result, already_future));
-            } else {
-                signature.push_str(&result);
-            }
-            signature
-        })
-        .collect();
-    if signatures.len() == 1 {
-        signatures.swap_remove(0)
-    } else {
-        format!("({})", signatures.join(") | ("))
+    let mut params = String::from("(");
+    emit_params(&mut params, names, function);
+    params.push_str(") => ");
+    let (result, payload) = export_results(names, function, completion);
+    match payload {
+        Some(value) => format!("({params}{result}) | ({params}{value})"),
+        None => format!("{params}{result}"),
     }
 }
 
-/// Formats a WIT function return type into TypeScript.
 fn wit_result_to_ts(names: &TsNames<'_>, func: &Function) -> String {
-    let result = match &func.result {
-        None => "void".to_string(),
-        Some(ty) => type_to_ts(names, Input::Reference(*ty)),
-    };
-    if func.kind.is_async() {
-        wrap_async_return(&result, is_future(names.resolve, func.result))
-    } else {
-        result
-    }
+    Completion::of(func).result(names.resolve, func.result, |ty| {
+        type_to_ts(names, Input::Reference(ty))
+    })
 }
 
 const SUPPORT_TYPES: &str = "/** Outbound byte lists accept UTF-8 text; inbound values remain Uint8Array. */\ndeclare const __witResourceBrand: unique symbol;\nexport interface WitResource { readonly [__witResourceBrand]: true; }\nexport type WitInput<T> = T extends WitResource ? T : T extends Uint8Array ? string | Uint8Array : T extends ReadableStream<Uint8Array> ? T : T extends Promise<infer U> ? Promise<WitInput<U>> : T extends object ? { [K in keyof T]: WitInput<T[K]> } : T;\nexport type u8 = number;\nexport type s8 = number;\nexport type u16 = number;\nexport type s16 = number;\nexport type u32 = number;\nexport type s32 = number;\nexport type u64 = bigint;\nexport type s64 = bigint;\n\n";
@@ -229,7 +211,7 @@ pub(super) fn generate_world_declarations(resolve: &Resolve, world: &World) -> R
                     out,
                     "): {ret_ty};\nexport type {}Fn = {};\n",
                     to_pascal_case(export_name),
-                    implementation_signature(names, func, false),
+                    implementation_signature(names, func, Completion::of(func)),
                 );
             }
             WorldItem::Interface { id, .. } => {
@@ -261,19 +243,12 @@ pub(super) fn generate_world_declarations(resolve: &Resolve, world: &World) -> R
         "export interface ComponentImplementation {\n  readonly [name: string]: unknown;\n",
     );
     for entry in perry_contract::world_functions(resolve, world.exports.iter()) {
-        let opt =
-            if perry_contract::export_names::core_export_name(resolve, entry.key, entry.function)
-                == "wasi:cli/run@0.3.0#run"
-            {
-                "?"
-            } else {
-                ""
-            };
+        let opt = if entry.is_command() { "?" } else { "" };
         let _ = writeln!(
             out,
             "  {}{opt}: {};",
-            entry.implementation_name(resolve, world),
-            implementation_signature(names, entry.function, true),
+            entry.implementation_name(world),
+            implementation_signature(names, entry.function, Completion::Either),
         );
     }
     out.push_str("}\n");

@@ -176,14 +176,13 @@ pub(crate) fn member_assignment(expr: &Expr) -> Option<(&Expr, MemberKey<'_>, &E
     }
 }
 
-pub(crate) fn call_arguments(expr: &Expr) -> Option<(&[Expr], u32)> {
-    let args = match expr {
+pub(crate) fn call_arguments(expr: &Expr) -> Option<&[Expr]> {
+    match expr {
         Expr::New { args, .. } | Expr::Call { args, .. } | Expr::StaticMethodCall { args, .. } => {
-            args
+            Some(args)
         }
-        _ => return None,
-    };
-    Some((args, expr.byte_offset()?))
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

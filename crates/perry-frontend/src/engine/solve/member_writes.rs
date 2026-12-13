@@ -28,8 +28,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 key
             }
         };
-        if !self.reads_enumerable_keys(s.inst) {
-            self.note_then_write_key(key_type);
+        if !self.reads_enumerable_keys(s.inst) && self.may_name(key_type, &["then"]) {
+            self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
         }
         let ty = if self.is_index(key_type)
             && let TyKind::Array(element) = self.types.kind(receiver)
@@ -65,21 +65,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         if receiver == Ty::DYNAMIC || self.types.has_func(receiver) || constructor {
-            match key {
-                hir_compat::MemberKey::Named(name, _) => {
-                    self.note_function_meta_name(name);
-                    if matches!(name, "call" | "apply") {
-                        self.mark_mutates_call_or_apply();
-                        self.make_dynamic(receiver);
-                    }
-                }
-                hir_compat::MemberKey::Computed(..) => {
-                    self.note_function_meta_key(key_type);
-                    if self.note_call_or_apply_write_key(key_type) {
-                        self.make_dynamic(receiver);
-                    }
-                }
-            }
+            self.note_function_write(receiver, key_type);
         }
         if reaches_builtins {
             self.note_dynamic_mutation(s.inst);

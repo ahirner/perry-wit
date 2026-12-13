@@ -24,9 +24,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let homes = match self.types.kind(receiver) {
             TyKind::String | TyKind::Literal(_) => &[Home::StringPrototype],
-            TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 | TyKind::Integer(_) => {
-                &[Home::NumberPrototype]
-            }
+            TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 => &[Home::NumberPrototype],
             TyKind::BigInt => &[Home::BigIntPrototype],
             TyKind::Regex(_) => &[Home::RegExpPrototype],
             TyKind::Array(_)
@@ -290,8 +288,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(member) = resource
                 .and_then(|owner| crate::wit::MemberGroupId::Drop.member(self.decls.world, owner))
             {
-                self.record_site(s.inst, expr, SiteResolution::ResourceCall(member));
-                return Ok(Ty::VOID);
+                return Ok(self.import_method(s.inst, expr, member));
             }
             if matches!(stripped, Ty::VOID | Ty::NEVER) {
                 self.record_site(s.inst, expr, SiteResolution::UsingCheck);
@@ -314,8 +311,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .receiver(object)
                 .and_then(|group| group.member(self.decls.world, owner))
             {
-                self.record_site(s.inst, expr, SiteResolution::ResourceCall(member));
-                return Ok(self.resource_result(member));
+                return Ok(self.import_method(s.inst, expr, member));
             }
             return Err(self.annotate_expr_error(
                 s,
@@ -329,10 +325,9 @@ impl<'h, 'a> Solver<'h, 'a> {
 
         // An absent function throws a TypeError at the call, as reading `call` from it does.
         if matches!(name, "call" | "apply") && self.types.is_function_set(obj_ty) {
-            self.subscriptions.read(s.inst, Fact::MutatesCallOrApply);
             // Only dynamic code can define an own `call` or `apply`, since `Function.prototype`
             // is frozen.
-            if self.facts.mutates_call_or_apply {
+            if self.dynamic_source(s.inst, DynamicSource::CallOrApplyWrite) {
                 let functions: Vec<_> = self.types.func_members(&obj_ty).collect();
                 if (functions.into_iter()).fold(false, |dynamic, f| {
                     self.is_dynamic(f.template, s.inst) | dynamic

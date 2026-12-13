@@ -106,7 +106,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Input::Array(value, holes) | Input::Slice(value, _, holes) => match holes {
                         Holes::Dense => b.array_value(ctx, value, current)?,
                         Holes::Skip | Holes::Preserve(_) => {
-                            let present = if b.shapes.specialization.sparse_arrays {
+                            let present = if b.shapes.specialization.flags.sparse_arrays() {
                                 b.emit_value(
                                     perry_mir::ArrayPresentOp::new(ctx, value, current),
                                     ctx,
@@ -196,7 +196,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(in crate::lower) fn preserve_holes(&mut self, ctx: &mut Context) -> Holes {
-        if self.shapes.specialization.sparse_arrays {
+        if self.shapes.specialization.flags.sparse_arrays() {
             Holes::Preserve(self.new_block(ctx, "missing_element"))
         } else {
             Holes::Skip

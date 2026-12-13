@@ -162,10 +162,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(());
         }
         // A generator resumes at its yield with the argument to Generator.throw.
-        self.facts.throws_symbol |= view.generator_controls.is_some();
+        self.facts.flags.throws_symbol |= view.generator_controls.is_some();
         if let TemplateKind::Builtin(builtin) = view.kind {
-            self.subscriptions.read(inst_id, Fact::HasBoxedCall);
-            if !self.facts.has_boxed_call {
+            if !self.dynamic_source(inst_id, DynamicSource::BoxedCall) {
                 return Ok(());
             }
             use crate::engine::boundary::BoxedBuiltin as B;
@@ -735,7 +734,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && self
                         .types
                         .integer_domain(self.ctx, self.decls, declared)
-                        .is_some_and(|domain| domain.deref(self.ctx).width() == 64);
+                        .is_some_and(|domain| domain.bits() == 64);
                 if is_i64_cast {
                     self.write_local_value(s, lidx, declared)?;
                 }
@@ -931,12 +930,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let Some(list) = self.instances[s.inst].list_result
                 {
                     ty = list;
-                }
-                if value
-                    .as_ref()
-                    .is_some_and(|expr| s.may_read_missing_element(expr))
-                {
-                    ty = self.types.with_absences(ty, Absence::Undefined);
                 }
                 if let (Some(e), Some(declared)) = (value, declared)
                     && let Some(collection) = self.contextual_collection(e, declared)
@@ -1249,7 +1242,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             boxed_locals: facts.boxed_locals,
             dict_reads: self.dict_reads,
             self_nested_locs: facts.self_nested_locs,
-            sparse_writes: self.sparse_writes,
             flags: facts.flags,
             present_builtins,
             present_methods,
@@ -1262,13 +1254,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// array: a compiled one it may be, or one a dynamic value shows.
     pub(super) fn note_element_write(&mut self, receiver: Ty) {
         if self.type_may_be_array(receiver) {
-            self.mark_sparse_writes();
-        }
-        if receiver == Ty::DYNAMIC {
-            self.dynamic_element_writes = true;
-            if self.facts.dynamic_arrays {
-                self.mark_sparse_writes();
-            }
+            self.facts
+                .observe_dynamic_source(DynamicSource::SparseArrays);
+        } else if receiver == Ty::DYNAMIC {
+            self.facts
+                .observe_dynamic_source(DynamicSource::DynamicElementWrite);
         }
     }
 
@@ -1278,8 +1268,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if !self.type_may_be_array(ty) || matches!(elem, Ty::DYNAMIC | Ty::OPEN) {
             return elem;
         }
-        self.subscriptions.read(inst, Fact::SparseWrites);
-        if self.hir.sparse_arrays || self.sparse_writes {
+        if self.dynamic_source(inst, DynamicSource::SparseArrays) {
             self.types.with_absences(elem, Absence::Undefined)
         } else {
             elem

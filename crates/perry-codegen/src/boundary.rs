@@ -454,7 +454,7 @@ impl FunctionLowering<'_, '_> {
         let opcode = match scalar {
             Scalar::Integer(domain) if matches!(repr(ctx, mir)?, Repr::I32 | Repr::I64) => {
                 let source = perry_mir::integer_type(ctx, domain).into();
-                let value = self.normalize_integer(ctx, raw, source);
+                let value = self.normalize_integer(ctx, raw, domain);
                 return self.numeric_cast(ctx, value, source, mir);
             }
             Scalar::Integer(domain) if domain.bits() == 64 => {
@@ -639,8 +639,8 @@ impl FunctionLowering<'_, '_> {
             Scalar::Integer(domain) => {
                 if matches!(repr(ctx, mir)?, Repr::I32 | Repr::I64) || is_numeric_type(ctx, mir) {
                     if domain.bits() == 64
-                        && crate::numeric::integer(ctx, mir)
-                            .is_some_and(|(bits, signed)| bits == 64 && signed != domain.signed())
+                        && perry_mir::integer_domain(ctx, mir)
+                            .is_some_and(|source| source.bits() == 64 && source != domain)
                     {
                         self.check_integer_signedness(ctx, value.scalar()?);
                     }
@@ -652,18 +652,17 @@ impl FunctionLowering<'_, '_> {
                     return self.lower_integer(ctx, domain.signed(), mir, value);
                 }
                 expect_number(ctx, mir, scalar)?;
-                Ok(self.int32_bits(ctx, value, domain.signed(), None))
+                Ok(self.int32_bits(ctx, value, domain, None))
             }
             Scalar::F32 | Scalar::F64 => {
-                let number = if crate::numeric::integer(ctx, mir).is_some_and(|(bits, _)| bits > 1)
-                    || is_numeric_type(ctx, mir)
-                {
-                    self.cast_value(ctx, value, mir, FP64Type::get(ctx).into())?
-                        .scalar()?
-                } else {
-                    expect_number(ctx, mir, scalar)?;
-                    value.scalar()?
-                };
+                let number =
+                    if perry_mir::integer_domain(ctx, mir).is_some() || is_numeric_type(ctx, mir) {
+                        self.cast_value(ctx, value, mir, FP64Type::get(ctx).into())?
+                            .scalar()?
+                    } else {
+                        expect_number(ctx, mir, scalar)?;
+                        value.scalar()?
+                    };
                 Ok(if scalar == Scalar::F32 {
                     self.num(ctx, NumOpcode::F32DemoteF64, vec![number])
                 } else {

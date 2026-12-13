@@ -126,7 +126,6 @@ impl Shapes<'_, Preparing<'_>> {
                     .into()
             }
             TyKind::Number | TyKind::Int32 => FP64Type::get(ctx).into(),
-            TyKind::Integer(domain) => return Ok(BindingType::integer(ctx, domain)),
             TyKind::BigInt => perry_mir::BigIntType::get(ctx).into(),
             TyKind::String => StringType::get(ctx).into(),
             TyKind::Boolean | TyKind::BooleanLiteral(_) => {
@@ -180,8 +179,11 @@ impl Shapes<'_, Preparing<'_>> {
                 id.get(ctx)
             ),
             TyKind::Named(id) => {
-                if let Some(domain) = self.types.source.integer_domain(ctx, self.decls, ty) {
-                    return Ok(BindingType::integer(ctx, domain));
+                if let Some(domain) = self.decls.integer_spec(ctx, id) {
+                    return Ok(BindingType::integer(
+                        ctx,
+                        perry_mir::integer_type(ctx, domain),
+                    ));
                 }
                 self.named(ctx, id)?
             }

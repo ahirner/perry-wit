@@ -323,34 +323,8 @@ impl<'h> Solver<'h, '_> {
         self.subscriptions.read_source(caller, source, &self.facts)
     }
 
-    /// Mark that an array element may have been deleted or written sparsely.
-    pub(super) fn mark_sparse_writes(&mut self) {
-        if !self.sparse_writes {
-            self.sparse_writes = true;
-            self.facts.mark(Fact::SparseWrites);
-        }
-    }
-
     pub(super) fn may_be_object(&self, ty: Ty) -> bool {
-        self.types.alternatives(&ty).iter().any(|&a| {
-            !matches!(
-                self.types.kind(a),
-                TyKind::Number
-                    | TyKind::NumberLiteral(_)
-                    | TyKind::Int32
-                    | TyKind::Integer(_)
-                    | TyKind::String
-                    | TyKind::Literal(_)
-                    | TyKind::Boolean
-                    | TyKind::BooleanLiteral(_)
-                    | TyKind::BigInt
-                    | TyKind::Symbol
-                    | TyKind::Null
-                    | TyKind::Void
-                    | TyKind::Never
-                    | TyKind::Bottom
-            )
-        })
+        ty != Ty::BOTTOM && self.types.may_reference(ty)
     }
 
     /// Guest accessors observe the dynamic view. A union also uses that view to preserve

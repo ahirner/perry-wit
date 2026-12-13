@@ -2,60 +2,31 @@
 use super::*;
 
 impl<'h, 'a> Solver<'h, 'a> {
-    pub(super) fn mark_mutates_call_or_apply(&mut self) {
-        if !self.facts.mutates_call_or_apply {
-            self.facts.mutates_call_or_apply = true;
-            self.facts.mark(Fact::MutatesCallOrApply);
-        }
+    /// The non-indexed names a key can reach after ToPropertyKey.
+    pub(super) fn may_name(&self, key: Ty, names: &[&str]) -> bool {
+        self.types
+            .alternatives(&key)
+            .iter()
+            .any(|&ty| match self.types.kind(ty) {
+                TyKind::Literal(name) => names.contains(&name.get(self.ctx).as_str()),
+                TyKind::Symbol
+                | TyKind::Void
+                | TyKind::Null
+                | TyKind::Never
+                | TyKind::BigInt
+                | TyKind::Boolean
+                | TyKind::BooleanLiteral(_) => false,
+                _ => !self.is_index(ty),
+            })
     }
 
-    /// Records a write of key `key` that may define an own `call` or `apply`, and returns whether
-    /// it may.
-    pub(super) fn note_call_or_apply_write_key(&mut self, key: Ty) -> bool {
-        if self.is_index(key) || key == Ty::SYMBOL {
-            return false;
-        }
-        let mut hits = false;
-        let mut all_literals = true;
-        for &alternative in self.types.alternatives(&key) {
-            if let TyKind::Literal(name) = self.types.kind(alternative) {
-                if matches!(name.get(self.ctx).as_str(), "call" | "apply") {
-                    hits = true;
-                }
-            } else {
-                all_literals = false;
-            }
-        }
-        if hits || !all_literals {
-            self.mark_mutates_call_or_apply();
-        }
-        hits || !all_literals
-    }
-
-    pub(super) fn mark_mutates_then(&mut self) {
-        if !self.facts.mutates_then {
-            self.facts.mutates_then = true;
-            self.facts.mark(Fact::MutatesThen);
-        }
-    }
-
-    pub(super) fn note_then_write_key(&mut self, key: Ty) {
-        if self.is_index(key) || key == Ty::SYMBOL {
-            return;
-        }
-        let mut hits = false;
-        let mut all_literals = true;
-        for &alternative in self.types.alternatives(&key) {
-            if let TyKind::Literal(name) = self.types.kind(alternative) {
-                if name.get(self.ctx).as_str() == "then" {
-                    hits = true;
-                }
-            } else {
-                all_literals = false;
-            }
-        }
-        if hits || !all_literals {
-            self.mark_mutates_then();
+    pub(super) fn note_function_write(&mut self, receiver: Ty, key: Ty) {
+        self.facts.flags.reads_function_name |= self.may_name(key, &["name"]);
+        self.facts.flags.reads_function_length |= self.may_name(key, &["length"]);
+        if self.may_name(key, &["call", "apply"]) {
+            self.facts
+                .observe_dynamic_source(DynamicSource::CallOrApplyWrite);
+            self.make_dynamic(receiver);
         }
     }
 
@@ -65,10 +36,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
         {
             if fields.any(|(name, _)| name == "then") {
-                self.mark_mutates_then();
+                self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
             }
         } else if self.may_be_object(source) {
-            self.mark_mutates_then();
+            self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
             self.note_iterator_write(target);
         }
     }
@@ -76,32 +47,9 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Records that a property read or write touches function `name` or `length` metadata.
     pub(super) fn note_function_meta_name(&mut self, property: &str) {
         if property == "name" {
-            self.facts.reads_function_name = true;
+            self.facts.flags.reads_function_name = true;
         } else if property == "length" {
-            self.facts.reads_function_length = true;
-        }
-    }
-
-    /// Records that a computed key read or write may touch function `name` or `length` metadata.
-    pub(super) fn note_function_meta_key(&mut self, key: Ty) {
-        if self.is_index(key) || key == Ty::SYMBOL {
-            return;
-        }
-        let mut all_literals = true;
-        for &alternative in self.types.alternatives(&key) {
-            if let TyKind::Literal(name) = self.types.kind(alternative) {
-                match name.get(self.ctx).as_str() {
-                    "name" => self.facts.reads_function_name = true,
-                    "length" => self.facts.reads_function_length = true,
-                    _ => {}
-                }
-            } else {
-                all_literals = false;
-            }
-        }
-        if !all_literals {
-            self.facts.reads_function_name = true;
-            self.facts.reads_function_length = true;
+            self.facts.flags.reads_function_length = true;
         }
     }
 
@@ -174,10 +122,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             && !self.reads_enumerable_keys(reader)
             && (read(BuiltinKey::Name("prototype")) || read(BuiltinKey::Name("__proto__")))
         {
-            self.facts.reads_prototype = true;
+            self.facts.flags.reads_prototype = true;
         }
         if named && !self.reads_enumerable_keys(reader) && read(BuiltinKey::Symbol("toStringTag")) {
-            self.facts.reads_to_string_tag = true;
+            self.facts.flags.reads_to_string_tag = true;
         }
         let reads_to_string = read(BuiltinKey::Name("toString"));
         for (template, first) in self.index.builtins().zip(&mut self.builtin_readers) {
@@ -301,8 +249,8 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Records that `reader` observes, as `observed` caps, every built-in member under a key it
     /// does not name.
     fn read_any_key(&mut self, reader: InstanceId, observed: BuiltinRead) {
-        self.facts.reads_function_name = true;
-        self.facts.reads_function_length = true;
+        self.facts.flags.reads_function_name = true;
+        self.facts.flags.reads_function_length = true;
         self.record_builtin_reads(
             reader,
             observed.min(BuiltinRead::Wildcard),
@@ -398,15 +346,12 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Records that `reader` mutates a dynamic object, unless it is a `runtime.ts` function.
     pub(super) fn note_dynamic_mutation(&mut self, reader: InstanceId) {
         if !self.reads_enumerable_keys(reader) {
-            self.facts.mutates_dynamic = true;
+            self.facts.flags.mutates_dynamic = true;
         }
     }
 
     pub(super) fn is_index(&self, key: Ty) -> bool {
-        matches!(
-            self.types.kind(key),
-            TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 | TyKind::Integer(_)
-        )
+        self.types.kind(key).scalar() == Some(perry_mir::ValueKind::Number)
     }
 
     /// Records that a value reaches `home` and that the runtime reads each of its built-in
@@ -421,7 +366,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         observed: BuiltinRead,
         home: Home,
     ) {
-        self.facts.homes.insert(Homes::of(&[home]));
+        self.facts.flags.homes.insert(Homes::of(&[home]));
         for (template, first) in self.index.builtins().zip(&mut self.builtin_readers) {
             if let TemplateKind::Builtin(builtin) = self.index.view(template).kind
                 && builtin.home == home
@@ -483,16 +428,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ),
             },
             JsonNames if lists => {
-                self.facts.reads_function_name = true;
-                self.facts.reads_function_length = true;
+                self.facts.flags.reads_function_name = true;
+                self.facts.flags.reads_function_length = true;
                 self.read_builtins(reader, |key| !key.is_symbol());
             }
             JsonSymbols if lists => {
                 self.read_builtins(reader, |key| key.is_symbol());
             }
             JsonOwnKeys | JsonDescriptors if lists => {
-                self.facts.reads_function_name = true;
-                self.facts.reads_function_length = true;
+                self.facts.flags.reads_function_name = true;
+                self.facts.flags.reads_function_length = true;
                 self.read_builtins(reader, |_| true);
             }
             _ => {}
@@ -506,10 +451,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             target.is_none_or(|target| self.types.alternatives(&target).contains(&Ty::DYNAMIC));
         match op {
             JsonDescriptor | JsonDescriptors if dynamic_target => {
-                self.facts.shows_descriptors = true;
+                self.facts.flags.shows_descriptors = true;
             }
             JsonIsExtensible | JsonIsSealed | JsonIsFrozen if dynamic_target => {
-                self.facts.tests_integrity = true;
+                self.facts.flags.tests_integrity = true;
             }
             _ => {}
         }
@@ -524,11 +469,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.request_init_runtime(Runtime::StackAccessors)?;
         }
         if op == JsonGetPrototype {
-            self.facts.reads_prototype = true;
+            self.facts.flags.reads_prototype = true;
         }
         let receiver = target.unwrap_or(Ty::DYNAMIC);
         if op == JsonSetPrototype && self.observes_property_write(reader, receiver) {
-            self.mark_mutates_then();
+            self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
             self.note_iterator_write(receiver);
         }
         if matches!(
@@ -537,20 +482,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         ) && self.observes_property_write(reader, receiver)
         {
             let (index, key) = second.flatten().unzip();
-            self.note_then_write_key(key.unwrap_or(Ty::DYNAMIC));
-            self.note_symbol_key(
-                reader,
-                target.unwrap_or(Ty::DYNAMIC),
-                index,
-                key.unwrap_or(Ty::DYNAMIC),
-            );
-            if target.is_none_or(|t| t == Ty::DYNAMIC || self.types.has_func(t)) {
-                // The target is an argument of a reflective operation, so it reaches dynamic code.
-                if let Some((_, key)) = second.flatten() {
-                    self.note_call_or_apply_write_key(key);
-                } else {
-                    self.mark_mutates_call_or_apply();
-                }
+            let key = key.unwrap_or(Ty::DYNAMIC);
+            if self.may_name(key, &["then"]) {
+                self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
+            }
+            self.note_symbol_key(reader, receiver, index, key);
+            if (receiver == Ty::DYNAMIC || self.types.has_func(receiver))
+                && self.may_name(key, &["call", "apply"])
+            {
+                self.facts
+                    .observe_dynamic_source(DynamicSource::CallOrApplyWrite);
             }
         }
         // A deletion can leave a hole in an array, and a definition holes before an element or
@@ -598,8 +539,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             None if self.reads_enumerable_keys(reader) => {}
             None => {
-                self.facts.reads_function_name = true;
-                self.facts.reads_function_length = true;
+                self.facts.flags.reads_function_name = true;
+                self.facts.flags.reads_function_length = true;
                 self.read_builtins(reader, |_| true);
             }
         }
@@ -611,7 +552,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// placeholder, and a constructor's own member needs one only where the constructor holds
     /// its value, the one way code reaches it.
     pub(super) fn present_builtins(&self, live: &BitSet) -> Vec<&'static Builtin> {
-        let homes = self.facts.homes;
+        let homes = self.facts.flags.homes;
         let valued: Vec<&Builtin> = (self.boxed.iter())
             .filter(|arm| live.contains(arm.target.index()))
             .filter_map(|arm| match self.index.view(arm.identity.template).kind {
@@ -666,13 +607,13 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// values reach, and each such static method of a class whose constructor is a dynamic
     /// value. These facts only grow, so the order in which they arrive does not matter.
     pub(super) fn activate_builtins(&mut self) -> Result<()> {
-        if self.facts.shows_descriptors && self.facts.reads_prototype {
+        if self.facts.flags.shows_descriptors && self.facts.flags.reads_prototype {
             // A descriptor of a built-in prototype's configurable data property shows the getter
             // and setter that `runtime.ts` makes before the built-ins are frozen.
             self.request_init_runtime(Runtime::Overrides)?;
         }
         loop {
-            if self.facts.reads_constructor && self.facts.mutates_dynamic {
+            if self.facts.reads_constructor && self.facts.flags.mutates_dynamic {
                 for (&cid, class) in &self.index.classes {
                     if class
                         .identity_template()
@@ -682,7 +623,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                 }
             }
-            let homes = self.facts.homes;
+            let homes = self.facts.flags.homes;
             let mut rows: Vec<_> = self
                 .index
                 .builtins()
@@ -693,7 +634,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                         // A wildcard reaches a method body through a boxed call. Evaluating it
                         // earlier would let its own callback calls activate the whole dispatcher.
                         let callable = observed == BuiltinRead::Exact
-                            || (observed == BuiltinRead::Wildcard && self.facts.has_boxed_call);
+                            || (observed == BuiltinRead::Wildcard
+                                && self.facts.flags.observes(DynamicSource::BoxedCall));
                         (callable && builtin.data().is_none())
                             .then_some((template, reader, observed))
                     }
@@ -720,7 +662,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }));
                 }
             }
-            let before = self.facts.homes;
+            let before = self.facts.flags.homes;
             let mut extra = Vec::new();
             for &(template, reader, observed) in &rows {
                 if let TemplateKind::Builtin(builtin) = self.index.view(template).kind {
@@ -741,7 +683,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             for (template, reader, _) in rows {
                 self.boxed_arm(template.uncaptured(), reader)?;
             }
-            if self.facts.homes == before {
+            if self.facts.flags.homes == before {
                 break;
             }
         }

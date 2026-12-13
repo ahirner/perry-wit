@@ -199,11 +199,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             // A global binding reaches its homes; the global object as a receiver reaches none,
             // and the runtime module's uses of a binding reach what its values do.
-            self.facts.homes.insert(Homes::binding(name));
+            self.facts.flags.homes.insert(Homes::binding(name));
         }
         if hir_compat::global_receiver(expr) {
             if hir_compat::global_name(expr) == Some("globalThis") {
-                self.facts.uses_global_this = true;
+                self.facts.flags.uses_global_this = true;
             }
             return Ok(Ty::DYNAMIC);
         }
@@ -282,11 +282,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.eval_collection_constructor(s, expr, constructor);
         }
         if let Some(decision) = declared
-            && let Some((args, _)) = hir_compat::call_arguments(expr)
+            && let Some(args) = hir_compat::call_arguments(expr)
         {
             match decision {
                 SiteResolution::Static(method) => return self.eval_static_call(s, method, args),
-                SiteResolution::ResourceCall(id) => {
+                SiteResolution::Import(id, kind) => {
                     let types = self.eval_args(s, args)?;
                     self.observe_promise_rejections(s.inst, &types);
                     return Ok(
@@ -295,7 +295,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         {
                             Ty::BOTTOM
                         } else {
-                            self.resource_result(id)
+                            self.import_result(id, kind)
                         },
                     );
                 }
@@ -307,7 +307,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
 
         if hir_compat::GlobalLookup::of(expr).is_some() {
-            self.facts.uses_global_this = true;
+            self.facts.flags.uses_global_this = true;
             self.demand_runtime(s.inst, Runtime::GlobalBinding)?;
             return Ok(Ty::DYNAMIC);
         }
@@ -359,7 +359,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         match expr {
             Expr::WellKnownSymbol("toStringTag") => {
-                self.facts.reads_to_string_tag = true;
+                self.facts.flags.reads_to_string_tag = true;
                 Ok(Ty::SYMBOL)
             }
             Expr::LocalGet(id) => {

@@ -186,28 +186,41 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(self.closed_object(props))
     }
 
-    pub(super) fn resource_result(&mut self, member: crate::wit::MemberId) -> Ty {
-        let sig = member.signature(self.decls.world);
-        let ret = sig
-            .result
-            .and_then(|value| {
-                Some(crate::wit::WitValue {
-                    ty: if sig.is_async {
-                        value.ty
-                    } else {
-                        value.result().map_or(Some(value.ty), |r| r.ok)?
-                    },
-                    ..value
-                })
+    pub(super) fn import_result(
+        &mut self,
+        member: crate::wit::MemberId,
+        kind: crate::wit::ImportKind,
+    ) -> Ty {
+        use crate::wit::ImportResult;
+        let result = member.signature(self.decls.world).outcome(kind);
+        let mut reference = |value: Option<crate::wit::WitValue<'_>>| {
+            value.map_or(Ty::VOID, |v| {
+                self.types.wit_type(self.ctx, v, WitView::Reference)
             })
-            .map_or(Ty::VOID, |value| {
-                self.types.wit_type(self.ctx, value, WitView::Reference)
-            });
-        if sig.is_async && !matches!(self.types.kind(ret), TyKind::Promise(..)) {
-            self.types.promise(ret)
-        } else {
-            ret
+        };
+        match result {
+            ImportResult::Value(value) => reference(value),
+            ImportResult::Throws(result) => reference(result.ok),
+            ImportResult::Async(value) => {
+                let ty = reference(value);
+                if matches!(self.types.kind(ty), TyKind::Promise(..)) {
+                    ty
+                } else {
+                    self.types.promise(ty)
+                }
+            }
         }
+    }
+
+    pub(super) fn import_method(
+        &mut self,
+        inst: InstanceId,
+        expr: &'h Expr,
+        member: crate::wit::MemberId,
+    ) -> Ty {
+        let kind = crate::wit::ImportKind::Method;
+        self.record_site(inst, expr, SiteResolution::Import(member, kind));
+        self.import_result(member, kind)
     }
 
     pub(super) fn eval_call(&mut self, s: &mut EvalState<'h>, call: SourceCall<'h>) -> Result<Ty> {
@@ -606,20 +619,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     ));
                 }
                 Some(Imported::WriteFile) => return Ok(self.types.promise(Ty::VOID)),
-                Some(Imported::Foreign(id)) => {
-                    self.observe_promise_rejections(s.inst, &arg_tys);
-                    let sig = id.signature(self.decls.world);
-                    let ret = sig.result.map_or(Ty::VOID, |ty| {
-                        self.types.wit_type(self.ctx, ty, WitView::Reference)
-                    });
-                    return Ok(
-                        if sig.is_async && !matches!(self.types.kind(ret), TyKind::Promise(..)) {
-                            self.types.promise(ret)
-                        } else {
-                            ret
-                        },
-                    );
-                }
                 _ => {}
             }
             if binding.is_none() && hir_compat::is_source_extern(name, byte_offset) {
@@ -642,9 +641,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                         .receiver(object)
                         .and_then(|group| group.member(self.decls.world, owner))
                 {
-                    self.eval_args(s, args)?;
-                    self.record_site(s.inst, expr, SiteResolution::ResourceCall(member));
-                    return Ok(Ty::VOID);
+                    let inputs = self.eval_args(s, args)?;
+                    self.observe_promise_rejections(s.inst, &inputs);
+                    return Ok(self.import_method(s.inst, expr, member));
                 }
                 if self.resource_owner(stripped).is_some() {
                     return Err(self.annotate_expr_error(s, Diagnostic::unsupported("computed method or element calls on WIT resources require a declared member"), offset));
@@ -731,10 +730,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn boxed_dispatcher(&mut self) -> FunctionTarget {
-        if !self.facts.has_boxed_call {
-            self.facts.has_boxed_call = true;
-            self.facts.mark(Fact::HasBoxedCall);
-        }
+        self.facts.observe_dynamic_source(DynamicSource::BoxedCall);
         FunctionTarget::Boxed
     }
 
@@ -808,6 +804,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.boxed_templates[identity.template] = Some(index);
         // A function object reaches `Function.prototype`.
         self.facts
+            .flags
             .homes
             .insert(Homes::of(&[Home::FunctionPrototype]));
         // A constructor's prototype is its parent constructor, which holds inherited statics,
@@ -1001,11 +998,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.contextual_literal(s, expr, target)?
             }
             None => self.eval_expr(s, expr)?,
-        };
-        let ty = if !spread && s.may_read_missing_element(expr) {
-            self.types.with_absences(ty, Absence::Undefined)
-        } else {
-            ty
         };
         let (expanded, first_spread) = inputs;
         if spread && ty != Ty::BOTTOM {

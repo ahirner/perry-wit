@@ -3,7 +3,7 @@
 use crate::{
     function::FunctionLowering,
     module::StaticTable,
-    repr::{Repr, i32_type, optional_inner, repr, slot_kind},
+    repr::{Carriers, Repr, i32_type, optional_inner, repr, slot_kind},
     runtime::Runtime,
 };
 use perry_abi::layout::cell;
@@ -21,13 +21,11 @@ use pliron::{
         attributes::{FPDoubleAttr, IntegerAttr},
         op_interfaces::BranchOpInterface,
         ops::ConstantOp,
-        types::{FP64Type, Signedness},
     },
     context::{Context, Ptr},
     op::Op,
     operation::Operation,
     r#type::{Typed, TypedHandle},
-    utils::apint::APInt,
 };
 use pliron_wasm::{
     attrs::{MemKind, NumOpcode},
@@ -129,9 +127,13 @@ impl FunctionLowering<'_, '_> {
             let attr = constant
                 .get_attr_builtin_constant_value(ctx)
                 .ok_or_else(|| Diagnostic::internal("constant without value"))?;
-            if let Some(&number) = attr.downcast_ref::<perry_mir::NumericConstant>() {
+            if let Some(constant) = attr.downcast_ref::<perry_mir::NumericConstant>() {
+                let (tag, bits) = constant.number().into_numeric();
                 drop(attr);
-                let value = self.numeric_constant(ctx, number);
+                let value = Carriers::Numeric {
+                    tag: self.i32_const(ctx, tag),
+                    payload: self.i64_const(ctx, bits),
+                };
                 self.define_value(ctx, op, value);
                 return Ok(());
             }
@@ -140,21 +142,17 @@ impl FunctionLowering<'_, '_> {
                 drop(attr);
                 self.f64_const(ctx, value)
             } else if let Some(int) = attr.downcast_ref::<IntegerAttr>() {
-                let (width, signed) = {
-                    let ty = int.get_type().deref(ctx);
-                    (ty.width(), ty.signedness() != Signedness::Unsigned)
-                };
-                let bits: APInt = int.clone().into();
-                drop(attr);
-                if width == 64 {
-                    self.i64_const(ctx, bits.to_u64())
+                let domain = perry_mir::integer_domain(ctx, int.get_type().into());
+                let bits = if domain.is_some_and(|d| d.signed()) {
+                    int.value().to_i64() as u64
                 } else {
-                    let value = if signed && width > 1 {
-                        bits.to_i64() as i32
-                    } else {
-                        bits.to_u64() as i32
-                    };
-                    self.i32_const(ctx, value)
+                    int.value().to_u64()
+                };
+                drop(attr);
+                if domain.is_some_and(|d| d.bits() == 64) {
+                    self.i64_const(ctx, bits)
+                } else {
+                    self.i32_const(ctx, bits as i32)
                 }
             } else {
                 bail_internal!("unsupported constant")
@@ -271,19 +269,8 @@ impl FunctionLowering<'_, '_> {
         }
         if Operation::get_op::<NumericCastOp>(op, ctx).is_some() {
             let operand = op.deref(ctx).get_operand(0);
-            let source = operand.get_type(ctx);
             let target = op.deref(ctx).get_result(0).get_type(ctx);
-            let value = self.mapped_value(ctx, operand)?;
-            // A number's proven interval lets its conversion to a narrow integer skip work.
-            if source.deref(ctx).is::<FP64Type>()
-                && let Some((8 | 16 | 32, signed)) = crate::numeric::integer(ctx, target)
-            {
-                let bounds = self.state.program_facts.integral_interval(ctx, operand);
-                let value = self.narrow_number(ctx, value.scalar()?, target, signed, bounds);
-                self.define(ctx, op, value);
-                return Ok(());
-            }
-            let value = self.cast_value(ctx, value, source, target)?;
+            let value = self.cast_operand(ctx, operand, target)?;
             self.define_value(ctx, op, value);
             return Ok(());
         }

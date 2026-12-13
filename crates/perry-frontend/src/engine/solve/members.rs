@@ -361,34 +361,22 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(props) = self.types.closed_record(ty) else {
             return false;
         };
-        let fields: Vec<Ty> = self
+        let mut first = None;
+        let mut mixed = false;
+        let mut scalar = true;
+        let fields = self
             .types
             .object_slice(props)
             .iter()
             .map(|p| p.ty)
-            .collect();
-        let present: Vec<Ty> = fields
-            .into_iter()
-            .map(|field| {
-                let (inner, _) = self.types.strip_nullish(field);
-                self.types.widened(inner)
-            })
-            .collect();
-        let scalar = |ty: Ty| {
-            matches!(
-                self.types.kind(ty),
-                TyKind::Number
-                    | TyKind::Int32
-                    | TyKind::Integer(_)
-                    | TyKind::String
-                    | TyKind::Boolean
-                    | TyKind::BigInt
-            )
-        };
-        present.iter().any(|&ty| !scalar(ty))
-            && present
-                .first()
-                .is_some_and(|&first| present.iter().any(|&ty| ty != first))
+            .collect::<Vec<_>>();
+        for field in fields {
+            let (inner, _) = self.types.strip_nullish(field);
+            let ty = self.types.widened(inner);
+            scalar &= self.types.kind(ty).scalar().is_some();
+            mixed |= *first.get_or_insert(ty) != ty;
+        }
+        mixed && !scalar
     }
 
     pub(super) fn eval_index(
@@ -452,6 +440,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .iter()
                 .any(|&item| self.types.widened(item) == Ty::STRING);
         if named_array_key
+            || self.types.has_func(receiver)
             || indexed.is_none() && !self.may_be_object(receiver)
             || idx_ty == Ty::SYMBOL
             || matches!(index, Expr::WellKnownSymbol(_))
@@ -499,9 +488,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(element);
         }
-        if position.is_none() || !matches!(self.types.kind(receiver), TyKind::Tuple(_)) {
-            s.absent_element = Some(site);
-        }
         if position.is_none() && self.dynamic_record_read(receiver) {
             if let Some(fields) = indexed {
                 self.make_dynamic(fields);
@@ -514,14 +500,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::DYNAMIC);
         }
         let result = indexed.unwrap_or(if boxed { Ty::DYNAMIC } else { Ty::OPEN });
-        let result = match position {
-            Some(_) => result,
-            None => self.element_read(s.inst, receiver, result),
-        };
-        if self.type_may_be_array(receiver) && self.types.has_func(result) {
-            return Ok(self.types.union(&[result, Ty::VOID]));
-        }
-        Ok(result)
+        Ok(
+            if position.is_some() && matches!(self.types.kind(receiver), TyKind::Tuple(_)) {
+                result
+            } else {
+                self.types.with_absences(result, Absence::Undefined)
+            },
+        )
     }
 
     pub(super) fn eval_property_get(
@@ -534,8 +519,8 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Ty> {
         // A built-in constructor's `prototype` reaches the homes of its instances only.
         if let Some(class) = crate::engine::boundary::builtin_prototype(site) {
-            self.facts.reads_prototype = true;
-            self.facts.homes.insert(Homes::instance(class));
+            self.facts.flags.reads_prototype = true;
+            self.facts.flags.homes.insert(Homes::instance(class));
             return Ok(Ty::DYNAMIC);
         }
         if matches!(object, Expr::ClassRef(_))
@@ -614,7 +599,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if b.homes().intersects(receiver_homes) && b.matches(&|key| key.named(property)))
             })
         {
-            self.facts.homes.insert(receiver_homes);
+            self.facts.flags.homes.insert(receiver_homes);
             self.read_builtins(s.inst, |key| key.named(property));
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
             return Ok(Ty::DYNAMIC);
@@ -711,7 +696,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             })
         {
             // A byte view in a union reads its getters through the dispatcher.
-            self.facts.homes.insert(Homes::of(&[Home::TypedArrayPrototype]));
+            self.facts.flags.homes.insert(Homes::of(&[Home::TypedArrayPrototype]));
             self.read_builtins(inst, |key| key.named(property));
             let dispatch = self.boxed_dispatcher();
             self.record_site(inst, site, SiteResolution::DynamicMember(Some(dispatch)));

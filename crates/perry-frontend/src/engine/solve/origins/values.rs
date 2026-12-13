@@ -608,7 +608,7 @@ impl<'h> Solver<'h, '_> {
             };
         }
         if let Some(SiteResolution::Static(method)) = self.index.expressions.declared(expr)
-            && let Some((args, _)) = hir_compat::call_arguments(expr)
+            && let Some(args) = hir_compat::call_arguments(expr)
         {
             use crate::source::StaticMethod;
             let source = args

@@ -330,6 +330,7 @@ macro_rules! span_type {
 
 span_type!(
     FieldLocSpan,
+    ExportParams,
     BindingSpan,
     PromiseSpan,
     PlanSpan,
@@ -448,7 +449,6 @@ pub(crate) enum TyKind {
     NumberLiteral(u64),
     BooleanLiteral(bool),
     Int32,
-    Integer(pliron::r#type::TypedHandle<pliron::builtin::types::IntegerType>),
     BigInt,
     String,
     Symbol,
@@ -492,6 +492,17 @@ pub(crate) enum TyKind {
 }
 
 impl TyKind {
+    pub(crate) fn scalar(self) -> Option<perry_mir::ValueKind> {
+        use perry_mir::ValueKind as K;
+        Some(match self {
+            Self::Number | Self::NumberLiteral(_) | Self::Int32 => K::Number,
+            Self::String | Self::Literal(_) => K::String,
+            Self::Boolean | Self::BooleanLiteral(_) => K::Boolean,
+            Self::BigInt => K::BigInt,
+            _ => return None,
+        })
+    }
+
     pub(crate) fn nominal(self) -> Option<(shapes::TypeName, Option<TypeListId>)> {
         match self {
             Self::Named(id) => Some((id, None)),
@@ -502,6 +513,14 @@ impl TyKind {
 }
 
 impl Ty {
+    pub(crate) fn integer_value(domain: perry_contract::types::Integer) -> Self {
+        if domain.bits() == 64 {
+            Self::BIGINT
+        } else {
+            Self::NUMBER
+        }
+    }
+
     pub(crate) const BOTTOM: Self = Self(0);
     pub(crate) const OPEN: Self = Self(1);
     pub(crate) const DYNAMIC: Self = Self(2);

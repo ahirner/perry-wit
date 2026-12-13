@@ -577,20 +577,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.static_call(ctx, method, args, expected)?
             }
             (UsingCheck, _) if !required => return Ok(None),
-            (ResourceCall(id), _) => {
-                let (args, _) = hir_compat::call_arguments(expr)
-                    .ok_or_else(|| internal!("expected a member invocation"))?;
-                let receiver = if let Expr::Call { callee, .. } = expr
-                    && let Some((object, property)) = hir_compat::member(callee)
-                    && (property.name().is_none() || hir_compat::class_receiver(object).is_none())
-                {
-                    let value = self.expression(ctx, object)?;
-                    Some(self.defined(ctx, value)?)
-                } else {
-                    None
-                };
-                return self.resource_call(ctx, id, receiver, args);
-            }
+            (Import(id, kind), _) => return self.import_call(ctx, id, kind, expr),
             (ClassNew(id), Expr::New { .. } | Expr::NewDynamic { .. }) => {
                 if let Expr::NewDynamic { callee, .. } = expr {
                     self.effect(ctx, callee)?;

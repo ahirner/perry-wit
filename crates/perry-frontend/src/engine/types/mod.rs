@@ -10,7 +10,7 @@ pub(crate) use crate::source::ClassId;
 use crate::{Absence, shapes};
 pub(crate) use idx::*;
 use perry_hir::types::Type as HirType;
-use pliron::{builtin::types::IntegerType, context::Context, r#type::TypedHandle};
+use pliron::context::Context;
 use std::collections::HashMap;
 pub(crate) use wit::WitView;
 
@@ -586,22 +586,12 @@ impl TypeTable {
 
     pub(super) fn may_reference(&self, ty: Ty) -> bool {
         self.alternatives(&ty).iter().any(|&item| {
-            !matches!(
-                self.kind(item),
-                TyKind::Void
-                    | TyKind::Null
-                    | TyKind::Never
-                    | TyKind::Boolean
-                    | TyKind::BooleanLiteral(_)
-                    | TyKind::Number
-                    | TyKind::NumberLiteral(_)
-                    | TyKind::Int32
-                    | TyKind::Integer(_)
-                    | TyKind::BigInt
-                    | TyKind::String
-                    | TyKind::Literal(_)
-                    | TyKind::Symbol
-            )
+            let kind = self.kind(item);
+            kind.scalar().is_none()
+                && !matches!(
+                    kind,
+                    TyKind::Void | TyKind::Null | TyKind::Never | TyKind::Symbol
+                )
         })
     }
 
@@ -759,14 +749,11 @@ impl TypeTable {
         ctx: &Context,
         decls: &shapes::Declarations<'_>,
         ty: Ty,
-    ) -> Option<TypedHandle<IntegerType>> {
-        match self.kind(ty) {
-            TyKind::Integer(domain) => Some(domain),
-            TyKind::Named(name) => {
-                Some(perry_mir::integer_type(ctx, decls.integer_spec(ctx, name)?))
-            }
-            _ => None,
-        }
+    ) -> Option<perry_contract::types::Integer> {
+        let TyKind::Named(name) = self.kind(ty) else {
+            return None;
+        };
+        decls.integer_spec(ctx, name)
     }
 
     fn normalize_atom(&self, ctx: &Context, decls: &shapes::Declarations<'_>, ty: Ty) -> Ty {
@@ -776,7 +763,7 @@ impl TypeTable {
             TyKind::Literal(_) => Ty::STRING,
             _ if self
                 .integer_domain(ctx, decls, ty)
-                .is_some_and(|domain| domain.deref(ctx).width() < 64) =>
+                .is_some_and(|domain| domain.bits() < 64) =>
             {
                 Ty::NUMBER
             }
@@ -836,18 +823,13 @@ impl TypeTable {
     }
 
     pub(crate) fn with_absences(&mut self, ty: Ty, states: impl Into<Option<Absence>>) -> Ty {
-        let Some(states) = states.into() else {
-            return ty;
-        };
-        let (inner, existing) = self.strip_nullish(ty);
-        if matches!(inner, Ty::OPEN | Ty::DYNAMIC | Ty::VOID | Ty::BOTTOM) {
-            return inner;
+        match states.into() {
+            None => ty,
+            _ if ty == Ty::BOTTOM => ty,
+            Some(Absence::Undefined) => self.union(&[ty, Ty::VOID]),
+            Some(Absence::Null) => self.union(&[ty, Ty::NULL]),
+            Some(Absence::Both) => self.union(&[ty, Ty::VOID, Ty::NULL]),
         }
-        let states = existing.map_or(states, |e| e.join(states));
-        let mut members = vec![inner];
-        members.extend(states.admits_null().then_some(Ty::NULL));
-        members.extend(states.admits_undefined().then_some(Ty::VOID));
-        self.union(&members)
     }
 
     pub(crate) fn exclude_absences(&mut self, ty: Ty, excluded: Absence) -> Ty {
@@ -1061,7 +1043,13 @@ impl TypeTable {
                 self.intern_kind(TyKind::TypeVar(shapes::TypeName::new(ctx, name.clone())))
             }
             HirType::StringLiteral(value) => self.literal(ctx, value),
-            HirType::Named(name) => self.named(ctx, name),
+            HirType::Named(name) => {
+                let id = shapes::TypeName::new(ctx, name.clone());
+                self.wit_shapes
+                    .get(&wit::WitKey::Local(id))
+                    .copied()
+                    .unwrap_or_else(|| self.intern_kind(TyKind::Named(id)))
+            }
             HirType::Function(signature) => {
                 let params: Vec<_> = signature
                     .params

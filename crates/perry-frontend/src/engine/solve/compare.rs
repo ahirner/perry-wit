@@ -20,7 +20,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             && self.index.builtin(operand).is_none()
             && !hir_compat::global_receiver(operand)
         {
-            self.facts.uses_global_this = true;
+            self.facts.flags.uses_global_this = true;
             self.clear_site(s.inst, operand);
             self.eval_property_get(s, operand, object, property, *byte_offset)?
         } else {
@@ -49,12 +49,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let tag = resolver.types.literal(self.ctx, tag);
             result = resolver.types.join(result, tag);
         }
-        Ok(if s.may_read_missing_element(operand) {
-            let undefined = self.types.literal(self.ctx, "undefined");
-            self.types.join(result, undefined)
-        } else {
-            result
-        })
+        Ok(result)
     }
 
     pub(super) fn narrow_typeof(
@@ -196,33 +191,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return Ok(Ty::BOOLEAN);
         }
-        // As lowering decides, so that a test selects one branch: no value reaches a test of a
-        // value without type, a primitive, `null` and `undefined` are instances of nothing, an
-        // instance of a static class is an instance of exactly its class, and a plain object of
-        // no class.
-        let primitive = |kind| {
-            matches!(
-                kind,
-                TyKind::Bottom
-                    | TyKind::Never
-                    | TyKind::Void
-                    | TyKind::Null
-                    | TyKind::Number
-                    | TyKind::Int32
-                    | TyKind::Integer(_)
-                    | TyKind::NumberLiteral(_)
-                    | TyKind::String
-                    | TyKind::Literal(_)
-                    | TyKind::Boolean
-                    | TyKind::BooleanLiteral(_)
-                    | TyKind::BigInt
-            )
-        };
-        let alternatives = self.types.alternatives(&value);
-        if alternatives
-            .iter()
-            .all(|&alt| primitive(self.types.kind(alt)))
-        {
+        if !self.may_be_object(value) {
             return Ok(self.types.boolean_literal(false));
         }
         let named = |c: &crate::engine::boundary::ClassInfo<'_>| c.declaration.name == class;
@@ -376,14 +345,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(s.inst, expr, SiteResolution::FoldBool(unequal));
             return Ok(self.types.boolean_literal(unequal));
         }
-        // An unchecked index read may still produce `undefined`: keep those tests, but not of a
-        // parameter, which holds its argument converted to the instance's parameter type.
-        let undefined_test = matches!(
-            (left, right),
-            (Expr::TypeOf(value), Expr::String(tag)) | (Expr::String(tag), Expr::TypeOf(value))
-                if tag == "undefined" && !self.unassigned_parameter(value)
-        );
-        if !undefined_test && let Some(truth) = self.types.compare_literals(op, l, r) {
+        if let Some(truth) = self.types.compare_literals(op, l, r) {
             return Ok(self.types.boolean_literal(truth));
         }
         if matches!(

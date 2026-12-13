@@ -51,11 +51,8 @@ impl TypeTable {
     /// value type, such as `Uint8Array` or `Date`, is an object, except `Error`, which also
     /// carries a caught value of any kind.
     pub(crate) fn typeof_tag(&self, ctx: &Context, ty: Ty) -> Option<&'static str> {
-        Some(match self.kind(self.widened(ty)) {
-            TyKind::Number | TyKind::Int32 | TyKind::Integer(_) => "number",
-            TyKind::String => "string",
-            TyKind::Boolean => "boolean",
-            TyKind::BigInt => "bigint",
+        Some(match self.kind(ty) {
+            kind if let Some(value) = kind.scalar() => value.label(),
             TyKind::Symbol => "symbol",
             TyKind::ClassConstructor(_) | TyKind::Func(_) => "function",
             TyKind::Void => "undefined",

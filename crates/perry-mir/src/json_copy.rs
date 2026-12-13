@@ -448,16 +448,7 @@ fn scalar_copy(
     schemas: (Option<JsonSchema>, Option<JsonSchema>),
 ) -> bool {
     let numeric = source.deref(ctx).is::<crate::NumericType>()
-        || matches!(
-            schemas.0,
-            Some(
-                JsonSchema::Number
-                    | JsonSchema::Integer {
-                        width: 8 | 16 | 32 | 64,
-                        ..
-                    }
-            )
-        );
+        || matches!(schemas.0, Some(JsonSchema::Number | JsonSchema::Integer(_)));
     numeric
         && (target.deref(ctx).is::<crate::NumericType>()
             || matches!(schemas.1, Some(JsonSchema::Number)))

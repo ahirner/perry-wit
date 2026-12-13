@@ -206,7 +206,6 @@ pub(crate) struct Specialization<'s> {
     pub(crate) templates: types::IdxVec<types::TemplateId, boundary::TemplateView<'s>>,
     function_templates: Vec<Option<types::TemplateId>>,
     pub(crate) bodies: crate::source::InstanceBodies<'s>,
-    pub(crate) sparse_arrays: bool,
     pub(crate) freezes_objects: bool,
     pub(crate) flags: solve::ProgramFlags,
     /// The built-in members that code observes only as installed, which the initializer
@@ -252,7 +251,7 @@ impl<'s> Specialization<'s> {
             .peekable();
         let flags = &self.flags;
         let holds = flags.reads_prototype || flags.uses_global_this || members.peek().is_some();
-        holds && (flags.observes_integrity || members.any(|builtin| builtin.writes_receiver()))
+        holds && (flags.observes_integrity() || members.any(|builtin| builtin.writes_receiver()))
     }
 
     /// Whether the initializer installs built-in objects: built-in members, the prototypes,
@@ -261,7 +260,7 @@ impl<'s> Specialization<'s> {
         self.builtin_arms().next().is_some()
             || !self.present_builtins.is_empty()
             || self.flags.uses_global_this
-            || self.flags.error_views
+            || self.flags.error_views()
             || self.flags.reads_prototype
             || self.flags.reads_to_string_tag
             || self
@@ -312,7 +311,7 @@ pub(crate) fn lower_module<'r>(
         world,
         &source.locations,
     )?;
-    types.bind_imports(&decls);
+    types.bind_imports(ctx, &decls);
     let mut index = ModuleIndex::build(
         ctx,
         &source.bodies,
@@ -360,7 +359,6 @@ pub(crate) fn lower_module<'r>(
         templates: index.views,
         function_templates: index.functions,
         bodies,
-        sparse_arrays: source.sparse_arrays || solved.sparse_writes,
         flags: solved.flags,
         present_builtins: solved.present_builtins,
         locations: solved.locations,

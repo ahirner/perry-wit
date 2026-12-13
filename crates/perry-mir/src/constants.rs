@@ -89,53 +89,22 @@ impl ConstFoldInterface for NumericCastOp {
             if target.deref(ctx).is::<crate::types::BigIntType>() {
                 return None;
             }
-            let scalar = input
-                .downcast_ref::<crate::attrs::NumericConstant>()
-                .map(|number| number.scalar(ctx));
-            let input = scalar.as_deref().unwrap_or(input.as_ref());
             if target.deref(ctx).is::<crate::types::NumericType>() {
-                return crate::attrs::NumericConstant::from_scalar(ctx, input)
+                return crate::attrs::NumericConstant::from_scalar(ctx, input.as_ref())
                     .map(|number| Box::new(number) as AttrObj);
             }
-            let target_int = crate::typed::<IntegerType>(ctx, target);
-            if let Some(input) = input.downcast_ref::<IntegerAttr>() {
-                let source = input.get_type().deref(ctx);
-                let signed = source.signedness() != Signedness::Unsigned;
-                if let Some(target) = target_int {
-                    let bits = target.deref(ctx).width();
-                    let width = bw(bits as usize);
-                    let value = if bits < source.width() {
-                        input.value().trunc(width)
-                    } else if signed {
-                        input.value().sext(width)
-                    } else {
-                        input.value().zext(width)
-                    };
-                    return Some(Box::new(IntegerAttr::new(target, value)) as AttrObj);
-                }
-                let value = if signed {
-                    input.value().to_i64() as f64
-                } else {
-                    input.value().to_u64() as f64
-                };
-                return Some(Box::new(FPDoubleAttr::from(value)) as AttrObj);
-            }
-            let value = f64::from(input.downcast_ref::<FPDoubleAttr>()?.clone());
-            let Some(target) = target_int else {
-                return Some(Box::new(FPDoubleAttr::from(value)) as AttrObj);
+            use perry_abi::number::Number;
+            let number = crate::attrs::NumericConstant::of(ctx, input.as_ref())?.number();
+            let Some(target) = crate::typed::<IntegerType>(ctx, target) else {
+                return Some(Box::new(FPDoubleAttr::from(number.as_f64())) as AttrObj);
             };
             let integer = target.deref(ctx);
-            let bits = match (
-                integer.width() == 64,
-                integer.signedness() != Signedness::Unsigned,
-            ) {
-                (false, _) if matches!(integer.width(), 8 | 16 | 32) => {
-                    u64::from(int32_bits(value))
-                }
-                (false, true) => value as i32 as u64,
-                (false, false) => value as u32 as u64,
-                (true, true) => value as i64 as u64,
-                (true, false) => value as u64,
+            let bits = match number {
+                Number::Signed(value) => value as u64,
+                Number::Unsigned(value) => value,
+                Number::Float(_) if integer.width() <= 32 => number.to_int32() as u64,
+                Number::Float(value) if integer.is_unsigned() => value as u64,
+                Number::Float(value) => value as i64 as u64,
             };
             Some(Box::new(IntegerAttr::new(
                 target,
@@ -318,16 +287,5 @@ impl BranchOpFoldInterface for CondBrOp {
         rewriter.insert_operation(ctx, branch);
         rewriter.replace_operation(ctx, self.get_operation(), branch);
         IRStatus::Changed
-    }
-}
-
-/// The bits ECMAScript `ToInt32` and `ToUint32` (and their narrower forms) give `value`, as the
-/// code generated for a runtime conversion computes them: truncate, map `NaN` and infinities to
-/// 0, wrap modulo 2^32. The remainder of an integral `f64` by 2^32 is exact.
-fn int32_bits(value: f64) -> u32 {
-    if value.is_finite() {
-        (value.trunc() % 4_294_967_296.0) as i64 as u32
-    } else {
-        0
     }
 }

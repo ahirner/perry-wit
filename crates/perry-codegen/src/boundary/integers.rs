@@ -21,8 +21,7 @@ impl FunctionLowering<'_, '_> {
         } else {
             self.i32_const(ctx, 0)
         };
-        let inverted = self.num(ctx, NumOpcode::I64Sub, vec![zero, raw]);
-        let magnitude = self.select(ctx, negative, inverted, raw);
+        let magnitude = self.apply_integer_sign(ctx, raw, negative);
         let size = self.i32_const(ctx, bigint::SIZE as i32);
         let value = self.alloc(ctx, size);
         self.store(ctx, MemKind::I64, value, bigint::MAGNITUDE, magnitude);
@@ -59,9 +58,7 @@ impl FunctionLowering<'_, '_> {
         // An invalid canonical value cannot cross the boundary. Compiled bigint arithmetic
         // remains outside the transport domain, so overflow is never silently truncated.
         self.trap_if(ctx, invalid);
-        let zero = self.i64_const(ctx, 0);
-        let inverted = self.num(ctx, NumOpcode::I64Sub, vec![zero, magnitude]);
-        Ok(self.select(ctx, negative, inverted, magnitude))
+        Ok(self.apply_integer_sign(ctx, magnitude, negative))
     }
 
     /// Trap when a 64-bit `raw` value crosses to the other signedness with its top bit set:

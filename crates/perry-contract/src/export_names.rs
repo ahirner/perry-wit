@@ -9,12 +9,8 @@ pub fn validate_implementation_names(
 ) -> Result<(), ImplementationNameCollision> {
     let mut names = std::collections::BTreeMap::new();
     for entry in world_functions(resolve, world.exports.iter()) {
-        let name = entry.implementation_name(resolve, world);
-        let export = if entry.interface.is_some() {
-            core_export_name(resolve, entry.key, entry.function)
-        } else {
-            entry.function.name.clone()
-        };
+        let name = entry.implementation_name(world);
+        let export = entry.core_name();
         match names.entry(name) {
             std::collections::btree_map::Entry::Vacant(entry) => {
                 entry.insert(export);
@@ -31,7 +27,7 @@ pub fn validate_implementation_names(
     Ok(())
 }
 
-pub fn core_export_name(resolve: &Resolve, key: &WorldKey, function: &Function) -> String {
+pub(super) fn core_export_name(resolve: &Resolve, key: &WorldKey, function: &Function) -> String {
     format!("{}#{}", resolve.name_world_key(key), function.name)
 }
 

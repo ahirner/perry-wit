@@ -17,7 +17,8 @@ impl Solver<'_, '_> {
             self.facts.mark(Fact::Origin(id));
             self.facts.mark(Fact::Effects(owner));
             if let Some(array) = self.allocation_layout(id) {
-                self.facts.dynamic_arrays = true;
+                self.facts
+                    .observe_dynamic_source(DynamicSource::DynamicArray);
                 self.make_dynamic(array);
             }
             let mut rows = self.facts.origins.objects[id].slots;

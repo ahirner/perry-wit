@@ -309,7 +309,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
                     scalar |= self
                         .types
                         .integer_domain(self.ctx, self.decls, member)
-                        .is_some_and(|domain| domain.deref(self.ctx).width() <= 32)
+                        .is_some_and(|domain| domain.bits() <= 32)
                 }
             }
         }

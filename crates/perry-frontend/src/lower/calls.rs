@@ -657,22 +657,25 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(None);
         }
         if let Some((object, property)) = hir_compat::member(callee)
-            && (property.name().is_some()
-                || self
-                    .shapes
-                    .specialization
-                    .instances
-                    .expressions()
-                    .receiver(object)
-                    .is_some())
+            && let Some(method) = property.name()
         {
-            return self.method(ctx, object, property.name(), args);
+            if let Expr::ClassRef(class_name) = object {
+                bail_diag!(
+                    codes::TYPE_MISMATCH,
+                    "static method {class_name}.{method} not found"
+                );
+            }
+            let receiver = self.defined_operand(ctx, object)?;
+            bail_unsupported!(
+                "method {method} is not supported on {} yet",
+                kind(ctx, receiver)?.label()
+            )
         }
         if hir_compat::is_import_initializer(callee) {
             // Module initialization of a named built-in import (`Writable`): nothing to run.
             return Ok(None);
         }
-        if let Expr::ExternFuncRef { name, .. } = callee {
+        if let Expr::ExternFuncRef { .. } = callee {
             match self.shapes.symbol(callee).and_then(|s| s.import) {
                 Some(Imported::TimeoutPromise) => return self.timer(ctx, args).map(Some),
                 Some(Imported::Writable) => {
@@ -686,12 +689,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                         "{label} options are not supported yet (recursive, withFileTypes)"
                     );
                     return Ok(Some(self.intrinsic(ctx, op, vec![path])));
-                }
-                Some(Imported::Foreign(signature)) => {
-                    return self.import_call(ctx, signature, args, foreign::CallKind::Function);
-                }
-                _ if let Some(signature) = self.shapes.decls.world.function(name) => {
-                    return self.import_call(ctx, signature, args, foreign::CallKind::Function);
                 }
                 _ => {}
             }
@@ -943,7 +940,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let array = self.expression(ctx, inputs)?;
             let element = perry_mir::typed::<ArrayType>(ctx, array.get_type(ctx))
                 .map(|a| a.deref(ctx).element());
-            if !self.shapes.specialization.sparse_arrays
+            if !self.shapes.specialization.flags.sparse_arrays()
                 && element.is_some_and(|e| e.deref(ctx).is::<PromiseType>())
             {
                 return Ok(array);
@@ -969,7 +966,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Some(crate::engine::solve::SiteResolution::Static(
                     crate::source::StaticMethod::Reject
                 ))
-            ) && let Some(([reason], _)) = hir_compat::call_arguments(item)
+            ) && let Some([reason]) = hir_compat::call_arguments(item)
             {
                 inputs.push(CombinatorInput::Reject(self.throw_operand(ctx, reason)?));
             } else {
