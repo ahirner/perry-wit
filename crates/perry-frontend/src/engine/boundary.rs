@@ -304,19 +304,28 @@ impl<'h> ModuleIndex<'h> {
             return None;
         }
         // A constructor without a boxed value can still supply its frozen static functions.
-        self.script_template(homes, property)
+        self.script_template(homes, BuiltinKey::Name(property))
     }
 
-    fn script_template(&self, homes: &[Home], property: &str) -> Option<TemplateId> {
-        homes.iter().find_map(|&home| self.builtins().find(|&id|
-            matches!(self.views[id].kind, TemplateKind::Builtin(b) if b.script(home, BuiltinKey::Name(property)).is_some())))
+    pub(super) fn script_template(&self, homes: &[Home], key: BuiltinKey) -> Option<TemplateId> {
+        homes.iter().find_map(|&home| {
+            self.builtins().find_map(|id| {
+                let TemplateKind::Builtin(builtin) = self.views[id].kind else {
+                    return None;
+                };
+                builtin.script(home, key).map(|_| id)
+            })
+        })
     }
 
     pub(super) fn prototype_function(&self, expr: &Expr) -> Option<TemplateId> {
         let (base, hir_compat::MemberKey::Named(key, _)) = hir_compat::member(expr)? else {
             return None;
         };
-        self.script_template(Home::prototype(builtin_prototype(base)?), key)
+        self.script_template(
+            Home::prototype(builtin_prototype(base)?),
+            BuiltinKey::Name(key),
+        )
     }
 
     /// The template of the call without `new` of the global constructor `row`, which

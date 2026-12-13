@@ -11,7 +11,9 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Ty> {
         let inferred = self.eval_expected(s, expr, Some(target))?;
         let eligible = match (expr, self.types.kind(inferred)) {
-            (Expr::Array(..), TyKind::Tuple(_)) => !self.types.contains_func(inferred),
+            (Expr::Array(..), TyKind::Tuple(_)) => {
+                !self.types.is_open(target) && !self.types.contains_func(inferred)
+            }
             (_, TyKind::Object { index: None, .. })
                 if hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
                     .is_some() =>
@@ -360,7 +362,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(self.types.regex(shape));
         }
         if let Some(constructor) = constructors::collection(expr) {
-            return self.eval_collection_constructor(s, expr, constructor);
+            return self.eval_collection_constructor(s, expr, constructor, expected);
         }
         if let Some(decision) = declared
             && let Some(args) = hir_compat::call_arguments(expr)
@@ -830,8 +832,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 for arg in member.access.arguments() {
                     self.eval_coerced(s, arg, Ty::DYNAMIC)?;
                 }
-                let target = self.boxed_dispatcher();
-                self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
+                self.record_member(s.inst, expr, MemberPlan::Dispatch);
                 Ok(Ty::DYNAMIC)
             }
             _ if let Some(args) = hir_compat::super_arguments(expr) => {
@@ -855,8 +856,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.eval_coerced(s, argument, Ty::DYNAMIC)?;
                     }
                 }
-                let target = self.boxed_dispatcher();
-                self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
+                self.record_member(s.inst, expr, MemberPlan::Dispatch);
                 Ok(Ty::DYNAMIC)
             }
             Expr::ReflectApply {

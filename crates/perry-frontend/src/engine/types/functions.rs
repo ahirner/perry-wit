@@ -113,6 +113,18 @@ impl TypeTable {
         }
     }
 
+    pub(in crate::engine) fn common<T: PartialEq>(
+        &self,
+        ty: Ty,
+        mut project: impl FnMut(TyKind) -> Option<T>,
+    ) -> Option<T> {
+        let (&first, rest) = self.alternatives(&ty).split_first()?;
+        let answer = project(self.kind(first))?;
+        rest.iter()
+            .all(|&item| project(self.kind(item)).as_ref() == Some(&answer))
+            .then_some(answer)
+    }
+
     pub(crate) fn func_members<'t>(
         &'t self,
         ty: &'t Ty,
@@ -127,6 +139,15 @@ impl TypeTable {
 
     pub(crate) fn has_func(&self, ty: Ty) -> bool {
         self.func_members(&ty).next().is_some()
+    }
+
+    pub(in crate::engine) fn may_call(&self, ty: Ty) -> bool {
+        self.alternatives(&ty).iter().any(|&item| {
+            matches!(
+                self.kind(item),
+                TyKind::Func(_) | TyKind::Signature { .. } | TyKind::Dynamic | TyKind::Open
+            )
+        })
     }
 
     /// Whether `ty` contains a function identity anywhere in its structure.

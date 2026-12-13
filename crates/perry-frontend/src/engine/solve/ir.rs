@@ -351,6 +351,20 @@ pub(crate) enum PromisePlan {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(crate) enum CollectionInit {
+    Contextual,
+    Empty,
+    Populate(InstanceId),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum MemberPlan {
+    Property,
+    Builtin(super::BoxedId),
+    Dispatch,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum MemberCall {
     Get(InstanceId),
     Set(InstanceId),
@@ -423,7 +437,7 @@ pub(crate) enum SiteResolution {
     },
     BranchResult(Ty),
     ObjectSpread(Ty),
-    DynamicMember(Option<FunctionTarget>),
+    DynamicMember(MemberPlan),
     TypedArray(Ty),
     NullishReceiver,
     MissingProperty,
@@ -431,7 +445,7 @@ pub(crate) enum SiteResolution {
     Literal(&'static perry_hir::ir::Expr),
     Local(perry_hir::types::LocalId),
     UsingCheck,
-    CollectionNew(Ty),
+    CollectionNew(Ty, CollectionInit),
     ReadFile {
         text: bool,
     },
@@ -464,9 +478,15 @@ impl SiteResolution {
         let calls = match self {
             Self::Call(call) | Self::Forward { target: call, .. } => [Some(call), None],
             Self::RuntimeCall { target, .. } => [Some(direct(target)), None],
+            Self::CollectionNew(_, CollectionInit::Populate(target)) => [
+                Some(CallTarget::Method(FunctionTarget::Direct(target))),
+                None,
+            ],
             Self::Accessor(call) => [call.getter().map(direct), call.setter().map(direct)],
             Self::Primitive { conversions, .. } => conversions.map(|id| id.map(direct)),
-            Self::DynamicMember(target) => [target.map(CallTarget::Method), None],
+            Self::DynamicMember(MemberPlan::Dispatch) => {
+                [Some(CallTarget::Method(FunctionTarget::Boxed)), None]
+            }
             _ => [None, None],
         };
         calls.into_iter().flatten()

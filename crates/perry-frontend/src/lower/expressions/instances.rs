@@ -515,20 +515,29 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.emit_value(AwaitOp::new(ctx, promise).to_diag(ctx)?, ctx)
             }
             (ReadFile { text }, Expr::Call { args, .. }) => self.read_file(ctx, args, text)?,
-            (CollectionNew(ty), _) => {
-                // A `Map` or `Set` constructed without type arguments or entries takes the layout
-                // wanted where it is written, as TypeScript infers its type arguments from there.
-                let wanted = crate::source::constructors::collection(expr)
-                    .filter(|new| new.types.is_empty() && new.init.is_none())
-                    .and_then(|new| {
-                        expected
-                            .filter(|&ty| self.shapes.boxed_collection(ctx, ty, new.kind).is_some())
-                    });
-                let ty = match wanted {
-                    Some(ty) => ty,
-                    None => self.shapes.resolved_binding(ty)?.carrier,
-                };
-                return self.source_operand(ctx, expr, Some(ty), required);
+            (CollectionNew(ty, init), Expr::Call { args, .. }) => {
+                use crate::engine::solve::CollectionInit;
+                use crate::engine::solve::{CallTarget, FunctionTarget};
+                let carrier = self.shapes.resolved_binding(ty)?.carrier;
+                let layout = self
+                    .shapes
+                    .collection_box(ctx, carrier)
+                    .ok_or_else(|| internal!("expected a collection layout"))?;
+                let layout = expected
+                    .filter(|_| matches!(init, CollectionInit::Contextual))
+                    .and_then(|ty| self.shapes.boxed_collection(ctx, ty, layout.view.source()))
+                    .unwrap_or(layout);
+                let out = self.alloc_collection_box(ctx, layout);
+                if let CollectionInit::Populate(target) = init {
+                    CallTarget::Method(FunctionTarget::Direct(target)).invoke(
+                        self,
+                        ctx,
+                        None,
+                        Some(out),
+                        crate::lower::calls::CallArguments::Expressions(Arguments::Plain(args)),
+                    )?;
+                }
+                out
             }
             (PromiseReaction { helper, .. }, Expr::Call { callee, args, .. })
                 if let Some((receiver, _)) = hir_compat::member(callee) =>

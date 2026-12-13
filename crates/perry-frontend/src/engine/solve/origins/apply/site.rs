@@ -96,6 +96,22 @@ impl<'h> Solver<'h, '_> {
         }
         let resolution = resolution?;
         match resolution {
+            CollectionNew(_, init) => {
+                let dest = self.facts.allocation(site);
+                if let CollectionInit::Populate(target) = init {
+                    let input = hir_compat::call_arguments(expr)?.first()?;
+                    self.apply_instance(
+                        Actuals {
+                            receiver: dest,
+                            args: &[self.operand(input)],
+                            ..actuals
+                        },
+                        0,
+                        target,
+                    );
+                }
+                Some(dest)
+            }
             ClassNew(class) => {
                 let args = match expr {
                     Expr::NewDynamic { args, .. } => args.as_slice(),
@@ -255,7 +271,17 @@ impl<'h> Solver<'h, '_> {
                 Some(dest)
             }
             NullishReceiver => Some(Provenance::EMPTY),
-            DynamicMember(None) => {
+            DynamicMember(MemberPlan::Builtin(arm)) => {
+                let (base, key) = hir_compat::member(expr)?;
+                let receiver = self.operand(base);
+                let key = self.selector(receiver.ty, key);
+                let own = self.load(site, receiver.origin, key);
+                let inherited = self
+                    .facts
+                    .allocation(Site::new(owner, Operation::Builtin(arm)));
+                Some(self.facts.origins.join(own, inherited))
+            }
+            DynamicMember(MemberPlan::Property) => {
                 let reference = hir_compat::Reference::of(expr)?;
                 let name = reference.key.name()?;
                 let receiver = self.operand(reference.object);
@@ -338,7 +364,7 @@ impl<'h> Solver<'h, '_> {
                 }
                 Some(arg.origin)
             }
-            Call(_) | Forward { .. } | RuntimeCall { .. } | DynamicMember(Some(_)) => {
+            Call(_) | Forward { .. } | RuntimeCall { .. } | DynamicMember(MemberPlan::Dispatch) => {
                 let target = resolution.immediate_calls().next()?;
                 let mut forwarded = None;
                 let args = if let Some(call) = SourceCall::of(expr) {

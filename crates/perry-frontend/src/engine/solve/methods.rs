@@ -1,28 +1,15 @@
 //! Method call resolution on classes, resources, function properties, and built-ins.
 use super::*;
 impl<'h, 'a> Solver<'h, 'a> {
-    /// The `builtins.ts` function of the member `key` of a value of type `receiver`, called
-    /// from the nearest built-in prototype that defines it.
     pub(super) fn member_function(
         &self,
         receiver: Ty,
         key: BuiltinKey,
     ) -> Result<Option<TemplateId>> {
-        if let TyKind::Union(span) = self.types.kind(receiver) {
-            let Some((&first, others)) = self.types.ty_slice(span).split_first() else {
-                return Ok(None);
-            };
-            let Some(target) = self.member_function(first, key)? else {
-                return Ok(None);
-            };
-            for &member in others {
-                if self.member_function(member, key)? != Some(target) {
-                    return Ok(None);
-                }
-            }
-            return Ok(Some(target));
-        }
-        crate::engine::boundary::script_member(self.prototypes(self.types.kind(receiver)), key)
+        self.types
+            .common(receiver, |kind| {
+                crate::engine::boundary::script_member(self.prototypes(kind), key)
+            })
             .map(|function| self.index.runtime_template(function))
             .transpose()
     }
@@ -35,25 +22,36 @@ impl<'h, 'a> Solver<'h, 'a> {
         site: &'h Expr,
         template: TemplateId,
         receiver: Option<Ty>,
-        mut inputs: Vec<Ty>,
+        inputs: Vec<Ty>,
     ) -> Result<Ty> {
         if inputs.contains(&Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
         }
+        let (target, ret) = self.request_member(inst_id, site, template, receiver, inputs)?;
+        let call_target = FunctionTarget::Direct(target).call(receiver.is_some());
+        self.record_site(inst_id, site, SiteResolution::Call(call_target));
+        Ok(ret)
+    }
+
+    pub(super) fn request_member(
+        &mut self,
+        inst_id: InstanceId,
+        site: &'h Expr,
+        template: TemplateId,
+        receiver: Option<Ty>,
+        mut inputs: Vec<Ty>,
+    ) -> Result<(InstanceId, Ty)> {
         let view = self.index.view(template);
         let given = view.accepted_inputs(&inputs).len();
         inputs.truncate(given);
         inputs.resize(given.max(view.fixed_params()), Ty::VOID);
-        let (target, ret) = self.request_call(InstanceReq {
+        self.request_call(InstanceReq {
             invocation: Invocation::Member,
             ..InstanceReq::new(template, &inputs, Some(inst_id))
                 .given(given)
                 .receiver(receiver.map(|ty| Receiver::Object(self.types.widened(ty))))
                 .at(site.byte_offset().unwrap_or(0))
-        })?;
-        let call_target = FunctionTarget::Direct(target).call(receiver.is_some());
-        self.record_site(inst_id, site, SiteResolution::Call(call_target));
-        Ok(ret)
+        })
     }
 
     /// The array of the elements of the tuple `expr` of type `ty`, which lowering copies the
@@ -336,18 +334,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             else {
                 return Ok(Ty::NEVER);
             };
-            if name == "set"
-                && self.types.instance_test(self.ctx, stripped, "Map") == Some(true)
-                && arg_tys.get(1).is_some_and(|&ty| self.types.has_func(ty))
-            {
-                return Err(self.annotate_expr_error(
-                    s,
-                    Diagnostic::unsupported(
-                        "storing a function value with Map.set is not supported",
-                    ),
-                    byte_offset,
-                ));
-            }
             if call.args.plain().is_none() {
                 let callee = self.types.func(template.uncaptured());
                 return self.eval_callable(s, call, callee, Some(stripped), &arg_tys, spread);
@@ -392,9 +378,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
 
         if let Some(ty) = self.member_type(s.inst, callee, stripped, name, class)?
-            && (ty == Ty::DYNAMIC
-                || self.types.has_func(ty)
-                || matches!(self.types.kind(ty), TyKind::Signature { .. }))
+            && self.types.may_call(ty)
         {
             return self.eval_callable(s, call, ty, Some(stripped), &arg_tys, spread);
         }
@@ -428,8 +412,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let is_collection = matches!(
             self.types.kind(stripped),
             TyKind::Array(_) | TyKind::Cell { .. }
-        ) || matches!(self.types.kind(stripped), TyKind::Generic { base, .. }
-            if crate::source::CollectionKind::from_type_name(base.get(self.ctx)).is_some());
+        ) || self.collection_kind(stripped).is_some();
         let skip_host_cb = is_collection || (self.types.is_open(stripped) && is_known_js_cb_method);
         if hir_compat::has_source_offset(byte_offset) && !skip_host_cb {
             self.check_host_arguments(s, name, &arg_tys, byte_offset)?;

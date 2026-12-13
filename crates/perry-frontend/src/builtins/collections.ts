@@ -4,6 +4,19 @@ function incompatibleCollection<T>(receiver: T, member: string): never {
   throw new TypeError("Method " + member + " called on incompatible receiver " + shown(receiver));
 }
 
+export function initializeMap<I>(this: unknown, entries: I): void {
+  if (entries === null || entries === undefined) { return; }
+  for (const entry of entries) {
+    if (!isObject(entry)) { throw new TypeError("Iterator value is not an entry object"); }
+    this.set(entry[0], entry[1]);
+  }
+}
+
+export function initializeSet<I>(this: unknown, items: I): void {
+  if (items === null || items === undefined) { return; }
+  for (const item of items) { this.add(item); }
+}
+
 export function mapGet<K>(this: unknown, key: K) {
   if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.get"); }
   const entry = findEntry(collection_slot(this, 0), key);
@@ -274,23 +287,15 @@ function setRecord<O>(other: O, method: string) {
   return { size, has, keys };
 }
 
-function copySet<S>(source: S) {
-  return new Set(makeIterator(source, "values", false));
-}
-
-function emptyTypedSet<T = unknown>(_source: Set<T>): Set<T> {
-  return new Set<T>();
-}
-
-function emptySet<S>(source: S) {
-  return instanceOf(source, "Set") ? emptyTypedSet(source) : new Set<unknown>();
+function unionBase<S>(source: S) {
+  return new Set<unknown>(makeIterator(source, "values", false));
 }
 
 export function setUnion<O>(this: unknown, other: O) {
   if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.union"); }
   const record = setRecord(other, "union");
   const state = openWithMethod(other, record.keys);
-  const result = copySet(this);
+  const result = unionBase(this);
   while (stepIterator(state, 0) !== Infinity) { result.add(iteratorValue(state)); }
   return result;
 }
@@ -298,7 +303,7 @@ export function setUnion<O>(this: unknown, other: O) {
 export function setIntersection<O>(this: unknown, other: O) {
   if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.intersection"); }
   const record = setRecord(other, "intersection");
-  const result = emptySet(this);
+  const result = new Set();
   if (collectionSize(this) <= record.size) {
     for (const value of makeIterator(this, "values", false)) {
       if (Reflect.apply(record.has, other, [value])) { result.add(value); }
@@ -316,7 +321,7 @@ export function setIntersection<O>(this: unknown, other: O) {
 export function setDifference<O>(this: unknown, other: O) {
   if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.difference"); }
   const record = setRecord(other, "difference");
-  const result = copySet(this);
+  const result = new Set(makeIterator(this, "values", false));
   if (collectionSize(this) <= record.size) {
     for (const value of result) {
       if (Reflect.apply(record.has, other, [value])) { result.delete(value); }
@@ -332,7 +337,7 @@ export function setSymmetricDifference<O>(this: unknown, other: O) {
   if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.symmetricDifference"); }
   const record = setRecord(other, "symmetricDifference");
   const state = openWithMethod(other, record.keys);
-  const result = copySet(this);
+  const result = unionBase(this);
   while (stepIterator(state, 0) !== Infinity) {
     const value = iteratorValue(state);
     if (setContains(this, value)) { result.delete(value); } else { result.add(value); }

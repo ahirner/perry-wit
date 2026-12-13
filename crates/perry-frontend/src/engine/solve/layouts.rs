@@ -81,14 +81,27 @@ impl Solver<'_, '_> {
         }
     }
 
+    pub(super) fn collection_kind(&self, ty: Ty) -> Option<crate::source::CollectionKind> {
+        self.types.common(ty, |kind| {
+            let (name, _) = kind.nominal()?;
+            if !self.decls.unshadowed(name) {
+                return None;
+            }
+            crate::source::CollectionKind::from_type_name(name.get(self.ctx))
+        })
+    }
+
     /// Passing an existing object through a structural annotation preserves its identity.
     /// Fresh literals can instead adopt their destination layout at construction.
-    pub(super) fn record_view(&mut self, declared: Ty, value: Ty) -> bool {
+    pub(super) fn identity_view(&mut self, declared: Ty, value: Ty) -> bool {
         let actual = self.types.strip_nullish(value).0;
         if declared == actual {
             return false;
         }
         let (record, _) = self.types.strip_nullish(declared);
+        if let Some(kind) = self.collection_kind(record) {
+            return self.collection_kind(actual) == Some(kind);
+        }
         let Some(view) = self.structural_record(record) else {
             return false;
         };
@@ -120,7 +133,7 @@ impl Solver<'_, '_> {
             let (ty, _) = self.types.strip_nullish(found.ty);
             if wanted.ty != ty
                 && self.types.closed_record(ty).is_some()
-                && !self.record_view(wanted.ty, ty)
+                && !self.identity_view(wanted.ty, ty)
             {
                 return false;
             }

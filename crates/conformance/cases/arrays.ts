@@ -183,6 +183,26 @@ console.log("set-relations", new Set(["a", "b"]).isSubsetOf(sA), sB.isSubsetOf(s
   console.log("set-like-mutate-keys", [...liveU.union(mutU)].join(","), [...liveS.symmetricDifference(mutS)].join(","));
 }
 {
+  const events: string[] = [];
+  function* entries() {
+    try {
+      yield { get 0() { events.push("key"); return "k"; }, get 1() { events.push("value"); return 1; } };
+      yield 42;
+    } finally { events.push("close"); }
+  }
+  try {
+    // @ts-expect-error The extra argument runs before Map consumes the invalid entry.
+    new Map(entries(), events.push("extra"));
+  } catch (e) {
+    console.log("invalid-entry", e instanceof TypeError, events.join(","));
+  }
+  const first = () => 1, second = () => 2;
+  const mixed = new Map([[1 as number | string, first], ["k", second]]);
+  const alias = mixed;
+  alias.set(1, () => second() + 1);
+  console.log("map-functions", mixed.size, mixed.get("k") === second, mixed.get(1)!());
+}
+{
   const changing = new Map<number, string>([[1, "a"], [2, "b"]]);
   const visited: string[] = [];
   function visit(this: { label: string }, value: string, key: number, owner: Map<number, string>) {

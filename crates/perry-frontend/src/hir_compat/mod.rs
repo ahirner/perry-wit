@@ -680,8 +680,7 @@ function builtin() { return new Set<string>(); }
                     Some(crate::source::Constructor {
                         kind: crate::source::CollectionKind::Set,
                         types: [HirType::String],
-                        init: None,
-                        ..
+                        args: [],
                     })
                 ));
             } else {

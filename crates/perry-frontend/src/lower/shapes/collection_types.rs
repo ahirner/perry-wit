@@ -1,22 +1,23 @@
 //! MIR records of `Map`, `Set`, their live views, dictionaries and pairs.
 use super::*;
-use crate::lower::collections::{CollectionKind, CollectionLayout, CollectionViewKind, EntryTypes};
+use crate::collections::Yield;
+use crate::lower::collections::{CollectionKind, CollectionLayout, CollectionViewKind};
 
 impl<T> Shapes<'_, T> {
     pub(in crate::lower) fn collection_type(
         &mut self,
         ctx: &Context,
-        types: EntryTypes,
+        types: Yield<TypeHandle>,
     ) -> Result<CollectionLayout> {
         let live = IntegerType::get(ctx, 1, Signedness::Signless).into();
         let number = FP64Type::get(ctx).into();
         let (kind, fields, entry) = match types {
-            EntryTypes::Map(key, value) => (
+            Yield::Pair(key, value) => (
                 CollectionKind::Map,
                 [key, value],
                 self.positional_record(ctx, RecordKind::Tuple, [key, value, live, number])?,
             ),
-            EntryTypes::Set(item) => (
+            Yield::Item(item) => (
                 CollectionKind::Set,
                 [item; 2],
                 self.positional_record(ctx, RecordKind::Tuple, [item, live, number])?,
@@ -86,12 +87,7 @@ impl Shapes<'_, Preparing<'_>> {
                 };
                 diag!(codes::TYPE_MISMATCH, "{name} needs {needed}")
             })?;
-            let [key, value] = entry.key_value();
-            let key = carrier(self, key)?;
-            let entries = match collection {
-                CollectionKind::Map => EntryTypes::Map(key, carrier(self, value)?),
-                CollectionKind::Set => EntryTypes::Set(key),
-            };
+            let entries = entry.try_map(|ty| carrier(self, ty))?;
             let storage = self.collection_type(ctx, entries)?;
             return Ok(Some(match view {
                 Some(view) => self.collection_view_type(ctx, storage, view)?.into(),

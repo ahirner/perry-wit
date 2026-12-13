@@ -312,7 +312,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.types.promise_rejecting(value, reason)
             } else if !s.has_return_value && !falls_through {
                 Ty::NEVER
-            } else if preserve && self.record_view(declared, returned) {
+            } else if preserve && self.identity_view(declared, returned) {
                 returned
             } else if preserve {
                 self.declared_storage(Some(inst_id), declared, returned)
@@ -666,7 +666,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             && (matches!(
                 self.types.kind(declared),
                 TyKind::Array(_) | TyKind::Tuple(_) | TyKind::Object { .. }
-            ) || self.structural_annotation(declared));
+            ) || self.structural_annotation(declared)
+                || self.collection_kind(declared).is_some());
         if !needs_context && !defer_storage {
             self.write_local_value(s, lidx, declared)?;
         }
@@ -729,15 +730,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.write_local_value(s, lidx, cell)?;
                 return Ok(());
             }
-            let initial = if matches!(init_expr, Expr::MapNew)
-                && matches!(self.types.kind(declared), TyKind::Generic { .. })
-                && !self.types.is_open(declared)
-            {
-                let ty = self.instantiate_annotated_class(declared, 0, Some(s.inst))?;
-                self.complete_value(s.inst, init_expr, ty)
-            } else {
-                self.eval_operand(s, init_expr, (!is_inferred).then_some(declared))?
-            };
+            let initial = self.eval_operand(s, init_expr, (!is_inferred).then_some(declared))?;
             self.bind_value(s.inst, lidx, initial);
             let init_ty = initial.ty;
             let init_ty = if is_inferred && !local.flags.intersects(LocalFlags::WRITTEN) {
@@ -770,7 +763,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 )
                 .is_none()
                     && !local.flags.contains(LocalFlags::REASSIGNED)
-                    && self.record_view(declared, init_ty)
+                    && self.identity_view(declared, init_ty)
                 {
                     init_ty
                 } else {
@@ -886,8 +879,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             .unwrap_or(Ty::OPEN);
                         self.element_read(s.inst, ty, elem)
                     };
-                    let bases = self.operand(source).origin;
-                    let origin = self.project(s.inst, source, bases, Selector::Element);
+                    let origin = self.iterated_origin(s.inst, source);
                     self.bind_value(s.inst, lidx, Value { ty: item, origin });
                     self.write_local_value(s, lidx, item)?;
                     return Ok(FALLTHROUGH);
@@ -957,11 +949,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let Some(list) = self.instances[s.inst].list_result
                 {
                     ty = list;
-                }
-                if let (Some(e), Some(declared)) = (value, declared)
-                    && let Some(collection) = self.contextual_collection(e, declared)
-                {
-                    ty = collection;
                 }
                 if let TyKind::Cell {
                     loc,

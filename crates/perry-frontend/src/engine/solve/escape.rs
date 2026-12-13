@@ -542,22 +542,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// The type of `expr`, a `Map` or `Set` constructed without type arguments or entries,
-    /// written where a value of type `target` is wanted: TypeScript infers its type arguments
-    /// from there.
-    pub(super) fn contextual_collection(&mut self, expr: &Expr, target: Ty) -> Option<Ty> {
-        let constructor = crate::source::constructors::collection(expr)?;
-        let target = self.types.strip_nullish(target).0;
-        let TyKind::Generic { base, .. } = self.types.kind(target) else {
-            return None;
-        };
-        (constructor.types.is_empty()
-            && constructor.init.is_none()
-            && base.get(self.ctx) == constructor.kind.name()
-            && !self.types.is_open(target))
-        .then_some(target)
-    }
-
     pub(super) fn record_coercion(
         &mut self,
         inst_id: InstanceId,

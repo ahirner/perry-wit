@@ -125,8 +125,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn specialized_argument(&mut self, ty: Ty, declared: Option<Ty>) -> bool {
         match self.types.kind(ty) {
             _ if self.types.view_properties(ty).is_some() => true,
-            TyKind::Object { index: None, .. } | TyKind::ClassInst(_) | TyKind::Union(_)
-                if declared.is_some_and(|d| self.record_view(d, ty)) =>
+            TyKind::Object { index: None, .. }
+            | TyKind::ClassInst(_)
+            | TyKind::Generic { .. }
+            | TyKind::Union(_)
+                if declared.is_some_and(|d| self.identity_view(d, ty)) =>
             {
                 true
             }
@@ -153,13 +156,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     TyKind::Array(element) => element,
                     _ => structure,
                 };
-                self.types.kind(element).nominal().is_some_and(|(name, _)| {
-                    self.decls.unshadowed(name)
-                        && crate::source::CollectionKind::from_type_name(name.get(self.ctx))
-                            .is_some()
-                }) || self
-                    .index
-                    .hierarchy_annotation(self.decls, self.types.kind(ty))
+                self.collection_kind(element).is_some()
+                    || self
+                        .index
+                        .hierarchy_annotation(self.decls, self.types.kind(ty))
             }),
             TyKind::Regex(_) => {
                 declared.is_none_or(|d| self.types.is_open(d) || self.regex_annotation(d))

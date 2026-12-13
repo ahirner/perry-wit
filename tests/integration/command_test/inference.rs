@@ -84,6 +84,31 @@ const returned: any = new Edit(values, 0)
 returned[1] = "changed"
 console.log(values === returned, values[0], values[1])
 
+function applyTo(record, read) { return read(record) }
+const viaClosure = [4]
+let visits = 0
+applyTo({list: viaClosure}, row => { visits++; return row.list })[0] = undefined
+console.log(visits, viaClosure[0])
+
+function readEntry(pairs) { return new Map(pairs).get(1) }
+const initial = [7], placed = [8], replacement = [9]
+const pairs = [[1, initial]]
+readEntry(pairs)[0] = undefined
+const map = new Map()
+const live = map.values()
+map.set(1, placed)
+live.next().value[0] = undefined
+map.set(1, replacement)
+for (const [, value] of map) value[0] = "changed"
+console.log(initial[0], placed[0], replacement[0], replacement === map.get(1))
+
+function invoke(method, receiver, args) { return Reflect.apply(method, receiver, args) }
+const viaMethod = [1], viaSet = [2]
+invoke(map.set, map, [2, viaMethod])
+invoke(map.get, map, [2])[0] = undefined
+for (const v of new Set().union(new Set([viaSet]))) v[0] = undefined
+console.log(viaMethod[0], viaSet[0])
+
 function makeState() { return { output: [], issues: undefined } }
 function finish(state) { state.issues = [1] }
 const state = makeState(), other = makeState()
@@ -134,7 +159,7 @@ console.log(numbers[0], current.first === object)
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "undefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n"
+        "undefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\nundefined undefined changed true\nundefined undefined\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n"
     );
     Ok(())
 }

@@ -474,8 +474,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                         if array {
                             self.read_home(s.inst, Home::ArrayIteratorPrototype);
                         } else {
-                            self.read_home(s.inst, Home::MapIteratorPrototype);
-                            self.read_home(s.inst, Home::SetIteratorPrototype);
+                            for home in [Home::MapIteratorPrototype, Home::SetIteratorPrototype] {
+                                self.read_home(s.inst, home);
+                                self.iterator_next(s.inst, expr, home)?;
+                            }
                         }
                         self.record_home_read(s.inst, MemberRead::Exact, Home::IteratorPrototype);
                         self.record_coercion(s.inst, &args[0], source, Ty::DYNAMIC);
@@ -575,12 +577,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.write_local_value(s, local, Ty::DYNAMIC)?;
                         }
                         if op == Accessor {
-                            let target = self.boxed_dispatcher();
-                            self.record_site(
-                                s.inst,
-                                expr,
-                                SiteResolution::DynamicMember(Some(target)),
-                            );
+                            self.record_member(s.inst, expr, MemberPlan::Dispatch);
                         }
                         return Ok(Ty::VOID);
                     }
@@ -724,8 +721,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(Ty::BOTTOM);
             }
         }
-        let target = self.boxed_dispatcher();
-        self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
+        self.record_member(s.inst, expr, MemberPlan::Dispatch);
         Ok(Ty::DYNAMIC)
     }
 
@@ -884,10 +880,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 FunctionTarget::Direct(arm.target)
             };
             (function.call(arm.receiver), result)
-        } else if matches!(callee, Ty::OPEN | Ty::DYNAMIC)
-            || matches!(self.types.kind(callee), TyKind::Signature { .. })
-            || self.types.has_func(callee)
-        {
+        } else if self.types.may_call(callee) {
             if let CallOrigin::Source(call, _) = invocation
                 && let Some(args) = call.args.plain()
             {
@@ -912,7 +905,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 self.site_mut(s.inst, member)?
                     .resolution
-                    .get_or_insert(SiteResolution::DynamicMember(None));
+                    .get_or_insert(SiteResolution::DynamicMember(MemberPlan::Property));
             }
             self.record_site(s.inst, call.site, SiteResolution::Call(target));
         }

@@ -45,7 +45,7 @@ impl CollectionKind {
 pub(crate) struct Constructor<'a> {
     pub(crate) kind: CollectionKind,
     pub(crate) types: &'a [Type],
-    pub(crate) init: Option<&'a Expr>,
+    pub(crate) args: &'a [Expr],
 }
 
 #[derive(Clone, Copy)]
@@ -107,9 +107,10 @@ pub(crate) fn collection(expr: &Expr) -> Option<Constructor<'_>> {
     Some(Constructor {
         kind,
         types,
-        init: args
-            .first()
-            .filter(|arg| !matches!(arg, Expr::Null | Expr::Undefined)),
+        args: match args.as_slice() {
+            [Expr::Null | Expr::Undefined] => &[],
+            args => args,
+        },
     })
 }
 
@@ -178,9 +179,9 @@ pub(super) fn bind(
         "Set" => CollectionKind::Set,
         _ => return Ok(()),
     };
-    let problem = if args.len() > 1 || args.iter().any(|arg| arg.spread.is_some()) {
+    let problem = if args.iter().any(|arg| arg.spread.is_some()) {
         Some(unsupported!(
-            "{} takes at most one iterable argument",
+            "spread arguments to new {} are not supported yet",
             name.sym
         ))
     } else {

@@ -106,9 +106,12 @@ pub(super) enum Selector {
     Field(NameId),
     /// Caller evidence for a read outside the declared fields. Never a write.
     Lookup(NameId),
+    Methods,
     Item(usize),
     Element,
     Index,
+    CollectionKey,
+    CollectionValue,
     Fulfilled,
     Rejected,
     Capture(LocalIdx),
@@ -118,6 +121,8 @@ pub(super) enum Selector {
 }
 
 impl Selector {
+    pub(super) const COLLECTION: [Self; 2] = [Self::CollectionKey, Self::CollectionValue];
+
     fn overlaps(self, other: Self) -> bool {
         use Selector::*;
         self == other
@@ -144,6 +149,8 @@ enum Port {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Operation {
     Expression(ExprIdx),
+    Pair(ExprIdx),
+    Builtin(BoxedId),
     Generated(Option<ExprIdx>, Runtime),
     Recursive,
     Frame,

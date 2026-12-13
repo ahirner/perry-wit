@@ -26,7 +26,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             // Compiled built-in method calls require the original prototype member.
             hir_compat::MemberKey::Named(name, _) => (self.native_properties(receiver)
-                && name != "length"
+                && !(name == "length" && self.type_may_be_array(receiver))
                 && self.builtin_member(receiver, name).is_none())
             .then_some(Ty::DYNAMIC),
         };
@@ -79,7 +79,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             || key.name().is_none() && matches!(self.types.kind(receiver), TyKind::ClassInst(_))
             || error
         {
-            self.record_site(s.inst, expr, SiteResolution::DynamicMember(None));
+            self.record_member(s.inst, expr, MemberPlan::Property);
             self.record_coercion(s.inst, value, ty, Ty::DYNAMIC);
             return Ok(ty);
         }
@@ -131,7 +131,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let declared =
                     builtins::property_type(self.ctx, self.decls, self.types, obj_def, property);
                 let Some(declared) = declared else {
-                    self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+                    self.record_member(s.inst, site, MemberPlan::Property);
                     self.record_coercion(s.inst, value, val_ty, Ty::DYNAMIC);
                     return Ok(());
                 };
@@ -168,7 +168,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     );
                     return Ok(());
                 } else {
-                    self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+                    self.record_member(s.inst, site, MemberPlan::Property);
                     self.record_coercion(s.inst, value, val_ty, Ty::DYNAMIC);
                     return Ok(());
                 }

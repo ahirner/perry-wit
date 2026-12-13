@@ -43,9 +43,13 @@ impl Shapes<'_, Preparing<'_>> {
             }
             (members, _) => self.union_layout(ctx, members, visiting)?,
         };
-        Ok(absence.map_or(inner, |states| {
-            OptionalType::get_with(ctx, inner, states).into()
-        }))
+        Ok(if inner.deref(ctx).is::<perry_mir::JsonType>() {
+            inner
+        } else {
+            absence.map_or(inner, |states| {
+                super::super::coerce::admitting(ctx, inner, states)
+            })
+        })
     }
 
     fn union_layout(

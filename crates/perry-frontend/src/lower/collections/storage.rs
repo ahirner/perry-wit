@@ -142,28 +142,19 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(Some((layout, owner)))
     }
 
-    /// Return the entries array of a collection or view, or the array itself for plain arrays.
-    pub(crate) fn collection_entries_array(
-        &mut self,
-        ctx: &mut Context,
-        val: Value,
-    ) -> Result<Value> {
-        if array_view(ctx, val.get_type(ctx)).is_some() {
-            return self.storage_field(ctx, val, Field::ViewCursor);
-        }
-        match self.collection_storage(ctx, val)? {
-            Some((_, box_val)) => self.storage_field(ctx, box_val, Field::BoxEntries),
-            None => Ok(val),
-        }
-    }
-
     /// The number of entry slots, tombstones included: the bound of a raw index loop.
     pub(crate) fn collection_backing_length(
         &mut self,
         ctx: &mut Context,
         val: Value,
     ) -> Result<Value> {
-        let entries = self.collection_entries_array(ctx, val)?;
+        let entries = if array_view(ctx, val.get_type(ctx)).is_some() {
+            self.storage_field(ctx, val, Field::ViewCursor)?
+        } else if let Some((_, owner)) = self.collection_storage(ctx, val)? {
+            self.storage_field(ctx, owner, Field::BoxEntries)?
+        } else {
+            val
+        };
         Ok(self.array_length(ctx, entries))
     }
 
@@ -224,23 +215,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         fields.try_map(|field| self.storage_field(ctx, entry, field))
     }
 
-    /// The key (`_0`) and value (`_1`) of a key-value entry or pair.
-    pub(super) fn entry_fields(&mut self, ctx: &mut Context, entry: Value) -> Result<[Value; 2]> {
-        let entry = self.defined(ctx, entry)?;
-        let mut read = |index, field| match kind(ctx, entry)? {
-            Kind::Array => {
-                let index = self.number(ctx, index);
-                self.element_at(ctx, entry, index)
-            }
-            Kind::Json => {
-                let index = self.number(ctx, index);
-                Ok(self.intrinsic(ctx, Intrinsic::JsonIndex, vec![entry, index]))
-            }
-            _ => self.storage_field(ctx, entry, field),
-        };
-        Ok([read(0.0, Field::Key)?, read(1.0, Field::MapValue)?])
-    }
-
     /// A fresh `[first, second]` tuple.
     pub(crate) fn pair(&mut self, ctx: &mut Context, first: Value, second: Value) -> Result<Value> {
         let (first_ty, second_ty) = (first.get_type(ctx), second.get_type(ctx));
@@ -248,20 +222,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.shapes
                 .positional_record(ctx, RecordKind::Tuple, [first_ty, second_ty])?;
         Ok(self.emit_value(AllocOp::new(ctx, tuple_rec, vec![first, second]), ctx))
-    }
-
-    pub(super) fn update_counter(
-        &mut self,
-        ctx: &mut Context,
-        storage: Value,
-        field: Field,
-        op: BinaryKind,
-    ) -> Result<(Value, Value)> {
-        let before = self.storage_field(ctx, storage, field)?;
-        let one = self.number(ctx, 1.0);
-        let after = self.binary(ctx, op, before, one);
-        self.set_storage_field(ctx, storage, field, after);
-        Ok((before, after))
     }
 
     fn new_collection_cursor(
@@ -317,13 +277,5 @@ impl<'s> FunctionBuilder<'s, '_> {
 
         self.switch_to(done_bb);
         self.storage_field(ctx, cursor, Field::CursorIndex)
-    }
-
-    /// `size`: a box's live count or a plain array's length.
-    pub(crate) fn collection_size(&mut self, ctx: &mut Context, arr: Value) -> Result<Value> {
-        if let Some((_, box_val)) = self.collection_storage(ctx, arr)? {
-            return self.storage_field(ctx, box_val, Field::BoxLength);
-        }
-        Ok(self.array_length(ctx, arr))
     }
 }

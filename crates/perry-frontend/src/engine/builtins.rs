@@ -561,9 +561,6 @@ pub(crate) fn property_type(
                     let field = property_type(ctx, decls, types, inner, property)?;
                     return Some(types.wit_input(ctx, field));
                 }
-                if property == "size" && CollectionKind::from_type_name(base_name).is_some() {
-                    return Some(Ty::NUMBER);
-                }
                 if base_name == SETTLED {
                     let arg0 = match types.ty_slice(args) {
                         &[v] => Some(v),

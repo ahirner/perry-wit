@@ -128,10 +128,26 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some(value) = self.url_expression(ctx, expr)? {
             return Ok(Some(value));
         }
-        if let Some(value) = self.collection_expression(ctx, expr, expected)? {
-            return Ok(Some(value));
-        }
         let value = match expr {
+            Expr::ObjectKeys(obj) if matches!(**obj, Expr::ProcessEnv) => {
+                self.intrinsic(ctx, Intrinsic::EnvKeys, vec![])
+            }
+            Expr::ForInKeys(obj) => {
+                let view = self.dynamic_operand(ctx, obj)?;
+                self.intrinsic(ctx, Intrinsic::JsonForInKeys, vec![view])
+            }
+            Expr::ObjectIs(a, b) => {
+                if let Some(value) = self.absence_test(ctx, CompareKind::Eq, false, a, b)? {
+                    return Ok(Some(value));
+                }
+                let lhs = self.expression(ctx, a)?;
+                let rhs = self.expression(ctx, b)?;
+                self.same_value(ctx, lhs, rhs, crate::lower::operators::Equality::SameValue)?
+            }
+            Expr::Delete(inner) => {
+                self.discard_function_operand(ctx, inner)?;
+                self.boolean(ctx, true)
+            }
             expr if let Some((op, inputs)) =
                 crate::engine::builtins::hir_intrinsic(expr, self.shapes.is_builtin(expr)) =>
             {

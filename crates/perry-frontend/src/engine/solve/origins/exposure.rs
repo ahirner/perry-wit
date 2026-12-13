@@ -25,6 +25,9 @@ impl Solver<'_, '_> {
             while let Some(row) = rows {
                 let Projection { key, slot, next } = self.facts.origins.slots[row];
                 rows = next;
+                if key == Selector::Methods {
+                    continue;
+                }
                 let value = self.facts.values[slot];
                 pending.extend(self.facts.origins.ids(value.origin));
                 self.observe_exposed_slot(key, value.ty);

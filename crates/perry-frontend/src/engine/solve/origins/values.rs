@@ -31,6 +31,79 @@ impl<'h> Solver<'h, '_> {
             .load(&mut self.subscriptions, site.owner, site, bases, key)
     }
 
+    pub(in crate::engine::solve) fn iterator_next(
+        &mut self,
+        reader: InstanceId,
+        expr: &Expr,
+        home: Home,
+    ) -> Result<()> {
+        if let Some(template) = self
+            .index
+            .script_template(&[home], BuiltinKey::Name("next"))
+            && let Some(index) = self.index.expressions.index(expr)
+        {
+            let arm = self.boxed_arm(template.uncaptured(), reader)?;
+            let method = self
+                .facts
+                .allocation(Site::new(reader, Operation::Builtin(arm)));
+            let iterator = self
+                .facts
+                .allocation(Site::new(reader, Operation::Expression(index)));
+            let key = Selector::Field(self.types.intern_name("next"));
+            self.store(reader, iterator, key, Value::dynamic(method));
+        }
+        Ok(())
+    }
+
+    pub(in crate::engine::solve) fn iterated_origin(
+        &mut self,
+        owner: InstanceId,
+        expr: &Expr,
+    ) -> Provenance {
+        let Some(index) = self.index.expressions.index(expr) else {
+            return Provenance::UNKNOWN;
+        };
+        let site = Site::new(owner, Operation::Expression(index));
+        self.iterator_item(site, self.operand(expr), None)
+    }
+
+    fn iterator_item(
+        &mut self,
+        site: Site,
+        source: Value,
+        method: Option<crate::collections::IteratorMethod>,
+    ) -> Provenance {
+        let ty = self.types.strip_nullish(source.ty).0;
+        let item = if let Some(kind) = self.collection_kind(ty) {
+            let view = method.map_or_else(|| kind.default_view(), |m| m.view(kind));
+            let fields = Selector::COLLECTION.map(|key| self.load(site, source.origin, key));
+            view.project(fields)
+        } else {
+            let value = self.load(site, source.origin, Selector::Element);
+            let Some(method) = method else { return value };
+            if ty == Ty::DYNAMIC {
+                let [key, element] =
+                    Selector::COLLECTION.map(|key| self.load(site, source.origin, key));
+                let payload = self.facts.origins.union(&[key, element, value]);
+                method.project([key, payload])
+            } else {
+                method.project([Provenance::EMPTY, value])
+            }
+        };
+        item.materialize(std::convert::identity, |parts| {
+            let Operation::Expression(index) = site.operation else {
+                return Provenance::UNKNOWN;
+            };
+            let pair = self
+                .facts
+                .allocation(Site::new(site.owner, Operation::Pair(index)));
+            for (i, origin) in parts.into_iter().enumerate() {
+                self.store(site.owner, pair, Selector::Item(i), Value::dynamic(origin));
+            }
+            pair
+        })
+    }
+
     pub(super) fn environment(&mut self, inst: InstanceId, owner: TemplateId) -> Provenance {
         if self.instances[inst].template == owner {
             self.facts.allocation(Site::new(inst, Operation::Frame))
@@ -52,6 +125,16 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn closure_origin(&mut self, site: Site, resolution: Option<SiteResolution>) -> Provenance {
+        if let Some(SiteResolution::Boxed { identity, arm, .. }) = resolution
+            && matches!(
+                self.index.view(identity.template).kind,
+                TemplateKind::Builtin(_)
+            )
+        {
+            return self
+                .facts
+                .allocation(Site::new(site.owner, Operation::Builtin(arm)));
+        }
         let base = self.facts.allocation(site);
         if let Some(SiteResolution::Closure(identity) | SiteResolution::Boxed { identity, .. }) =
             resolution
@@ -112,6 +195,19 @@ impl<'h> Solver<'h, '_> {
 
     pub(in crate::engine::solve) fn seed_inputs(&mut self, inst: InstanceId) {
         let view = self.index.view(self.instances[inst].template);
+        use crate::engine::boundary::{MAP_GET, MAP_SET, SET_ADD};
+        // Private entry arrays never alias guest arrays. Only keys and values escape.
+        let script = crate::modules::runtime_member(&view.name);
+        if script == Some(MAP_GET) {
+            let receiver = self.receiver_origin(inst);
+            let value = self.load(
+                Site::new(inst, Operation::Frame),
+                receiver,
+                Selector::CollectionValue,
+            );
+            self.facts
+                .write_origin(self.instances[inst].return_loc, value);
+        }
         let params = view.source_params().filter(|p| Some(p.id) != view.argc);
         for (i, param) in (0u32..).zip(params) {
             let Some(local) = self.index.local_idx(param.id) else {
@@ -124,6 +220,11 @@ impl<'h> Solver<'h, '_> {
             if ty == Ty::BOTTOM {
                 continue;
             }
+            let slot = match (script, i) {
+                (Some(MAP_SET | SET_ADD), 0) => Some(Selector::CollectionKey),
+                (Some(MAP_SET), 1) => Some(Selector::CollectionValue),
+                _ => None,
+            };
             let origin = if self.types.may_reference(ty) {
                 let port = if param.is_rest {
                     Port::Rest(i)
@@ -135,10 +236,17 @@ impl<'h> Solver<'h, '_> {
                 && self.index.class(class).direct_constructor
             {
                 Provenance::Parameter(i)
+            } else if slot.is_some() {
+                Provenance::EMPTY
             } else {
                 continue;
             };
-            self.bind_value(inst, local, Value { ty, origin });
+            let value = Value { ty, origin };
+            self.bind_value(inst, local, value);
+            if let Some(slot) = slot {
+                let receiver = self.receiver_origin(inst);
+                self.store(inst, receiver, slot, value);
+            }
         }
     }
 
@@ -224,6 +332,7 @@ impl<'h> Solver<'h, '_> {
         if let Some(i) = position {
             return match kind {
                 TyKind::Tuple(_) | TyKind::Dynamic | TyKind::Open => Selector::Item(i),
+                TyKind::Union(_) if self.type_may_be_array(ty) => Selector::Item(i),
                 TyKind::Array(_) | TyKind::Cell { .. } => Selector::Element,
                 _ => Selector::Field(self.types.intern_name(&i.to_string())),
             };
@@ -250,7 +359,7 @@ impl<'h> Solver<'h, '_> {
 
     fn spread_element(&mut self, site: Site, source: &Expr) -> Value {
         let from = self.operand(source);
-        let origin = self.load(site, from.origin, Selector::Element);
+        let origin = self.iterator_item(site, from, None);
         let ty = self.types.listed(from.ty).unwrap_or(Ty::BOTTOM);
         Value { ty, origin }
     }
@@ -417,18 +526,36 @@ impl<'h> Solver<'h, '_> {
             // writes prescribe storage for a particular record.
             .filter(|(stored, _)| *stored != Selector::Any)
             .fold(initial, |layout, (_, value)| {
-                self.types.field_storage(layout, value.ty)
+                if Selector::COLLECTION.contains(&key)
+                    && self.types.may_reference(layout)
+                    && !self.types.same_shape(layout, value.ty, true)
+                {
+                    Ty::DYNAMIC
+                } else {
+                    self.types.field_storage(layout, value.ty)
+                }
             })
     }
 
-    pub(in crate::engine::solve) fn closed_object(&mut self, mut props: Vec<ObjectProp>) -> Ty {
+    pub(in crate::engine::solve) fn projected_fields<'a>(
+        &mut self,
+        fields: impl IntoIterator<Item = (Selector, &'a mut Ty)>,
+    ) {
         if let Some((reader, expr)) = self.active_site {
             let site = Site::new(reader, Operation::Expression(expr));
             let base = self.facts.intern(Origin::Alloc(site));
-            for field in &mut props {
-                field.ty = self.field_layout(reader, base, Selector::Field(field.name), field.ty);
+            for (key, ty) in fields {
+                *ty = self.field_layout(reader, base, key, *ty);
             }
         }
+    }
+
+    pub(in crate::engine::solve) fn closed_object(&mut self, mut props: Vec<ObjectProp>) -> Ty {
+        self.projected_fields(
+            props
+                .iter_mut()
+                .map(|field| (Selector::Field(field.name), &mut field.ty)),
+        );
         self.types.object(&props, None)
     }
 
@@ -621,6 +748,48 @@ impl<'h> Solver<'h, '_> {
             }
             _ => {}
         }
+        if let Expr::Call { callee, args, .. } = expr
+            && let Some(call) = hir_compat::runtime_call(callee, args)
+        {
+            use hir_compat::RuntimeCall::*;
+            use perry_mir::Intrinsic as Op;
+            match call {
+                CopyArraySlots(first, rest) => {
+                    let dest = self.facts.allocation(site);
+                    for item in std::iter::once(first).chain(rest) {
+                        let value = self.spread_element(site, item);
+                        self.store(reader, dest, Selector::Element, value);
+                    }
+                    return dest;
+                }
+                Iterator(source, method, _) => {
+                    let iterator = self.facts.allocation(site);
+                    let item = self.iterator_item(site, self.operand(source), Some(method));
+                    self.store(reader, iterator, Selector::Element, Value::dynamic(item));
+                    return iterator;
+                }
+                MapStorage(rows) => {
+                    let dest = self.facts.allocation(site);
+                    let row = self.load(site, self.operand(rows).origin, Selector::Element);
+                    for (i, key) in Selector::COLLECTION.into_iter().enumerate() {
+                        let origin = self.load(site, row, Selector::Item(i));
+                        self.store(reader, dest, key, Value::dynamic(origin));
+                    }
+                    return dest;
+                }
+                Intrinsic(Op::JsonCollectionIterNext, [iterator, ..]) => {
+                    let result = self.facts.allocation(site);
+                    let value = self.load(site, self.operand(iterator).origin, Selector::Element);
+                    let key = Selector::Field(self.types.intern_name("value"));
+                    self.store(reader, result, key, Value::dynamic(value));
+                    return result;
+                }
+                Intrinsic(Op::NewCollectionEntry | Op::CollectionSlot, _) => {
+                    return Provenance::EMPTY;
+                }
+                _ => {}
+            }
+        }
         if let Expr::Await(inner, _) = expr {
             let from = self.operand(inner);
             if self.types.is_promise_ty(from.ty) {
@@ -692,17 +861,6 @@ impl<'h> Solver<'h, '_> {
                 _ => {}
             }
             return base;
-        }
-        if let Expr::Call { callee, args, .. } = expr
-            && let Some(hir_compat::RuntimeCall::CopyArraySlots(first, rest)) =
-                hir_compat::runtime_call(callee, args)
-        {
-            let dest = self.facts.allocation(site);
-            for item in std::iter::once(first).chain(rest) {
-                let value = self.spread_element(site, item);
-                self.store(reader, dest, Selector::Element, value);
-            }
-            return dest;
         }
         if let Some((object, key)) = hir_compat::member(expr) {
             let base = self.operand(object);
@@ -812,7 +970,10 @@ impl<'h> Solver<'h, '_> {
                 }
                 base
             }
-            Expr::Object(_) | Expr::New { .. } | Expr::MapNew => self.facts.allocation(site),
+            Expr::ObjectCreate(proto, None) if matches!(proto.as_ref(), Expr::Null) => {
+                self.facts.allocation(site)
+            }
+            Expr::Object(_) | Expr::New { .. } => self.facts.allocation(site),
             _ => Provenance::UNKNOWN,
         }
     }

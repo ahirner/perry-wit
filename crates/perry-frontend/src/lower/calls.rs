@@ -577,7 +577,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let [(_, key), (_, value), _, _] = fields else {
                         return Err(internal!("invalid Map storage tuple"));
                     };
-                    let entries = super::collections::EntryTypes::Map(*key, *value);
+                    let entries = crate::collections::Yield::Pair(*key, *value);
                     drop(record);
                     let layout = self.shapes.collection_type(ctx, entries)?;
                     let len = self.array_length(ctx, rows);

@@ -382,10 +382,9 @@ impl<'h> ModuleIndex<'h> {
                     .map(|ty| scan.types.intern_hir(scan.ctx, ty, true))
                     .collect();
                 let base = crate::shapes::TypeName::new(scan.ctx, constructor.kind.name().into());
-                self.expressions.declare(
-                    site,
-                    SiteResolution::CollectionNew(scan.types.generic(base, &args)),
-                );
+                self.expressions
+                    .annotations
+                    .set(site, scan.types.generic(base, &args));
             }
             Expr::NativeMethodCall { .. } => self.locals.index_iterator_value(expr),
             _ => {}
@@ -549,6 +548,11 @@ impl<'h> ModuleIndex<'h> {
             && self.expressions.is_dispose_key(index)
         {
             self.scan_expr(scan, object, owner);
+        } else if let Some(reference) = hir_compat::Reference::of(expr) {
+            // The HIR of an ordinary assignment also contains a clone of its receiver.
+            for operand in reference.operands() {
+                self.scan_expr(scan, operand, owner);
+            }
         } else if let Expr::StringCoerce(value) | Expr::TemplateStringCoerce(value) = expr
             && matches!(value.as_ref(), Expr::LocalGet(_))
         {

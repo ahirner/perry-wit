@@ -330,7 +330,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Member::Field(_, _, ty)
                     | Member::Dictionary(_, _, ty)
                     | Member::Element(_, ty) => self.expression_with(ctx, expr, Some(ty))?,
-                    Member::Private(..) | Member::Dynamic(_) => self.dynamic_operand(ctx, expr)?,
                     _ => self.expression(ctx, expr)?,
                 };
                 // PutValue checks the base and private brand after evaluating the RHS.
@@ -496,7 +495,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.kv_get(ctx, value, key, k_ty, v_ty)?
             }
             (Kind::Array, "length") => self.array_length(ctx, value),
-            (Kind::Array, "size") => self.collection_size(ctx, value)?,
             (Kind::Settled, field) => {
                 let field = match field {
                     "status" => SettledField::Status,
@@ -512,12 +510,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.emit_value(op, ctx)
             }
             (Kind::Variant, field) => self.variant_member(ctx, site, value, field)?,
-            (Kind::Record, "size") if self.shapes.collection_box(ctx, ty).is_some() => {
-                self.collection_size(ctx, value)?
-            }
-            (Kind::Record, "length") if self.shapes.collection(ctx, ty).is_some() => {
-                self.collection_backing_length(ctx, value)?
-            }
             (Kind::Record, "length")
                 if let Some(record) = perry_mir::typed::<RecordType>(ctx, ty)
                     && record.deref(ctx).kind() == RecordKind::Tuple =>

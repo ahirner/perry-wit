@@ -219,6 +219,11 @@ impl Solver<'_, '_> {
         while let Some(row) = rows {
             let Projection { key, slot, next } = self.facts.origins.slots[row];
             rows = next;
+            if key == Selector::Methods {
+                let sources = self.intrinsic_methods(caller, base);
+                self.facts.write_origin(slot, sources);
+                continue;
+            }
             if let Selector::Lookup(name) = key {
                 if !self.field_absent(caller, base, name) {
                     self.facts
@@ -229,8 +234,10 @@ impl Solver<'_, '_> {
             let value = self.import_value(app, slot);
             self.store(caller, base, key, value);
             if matches!(self.facts.origins.objects[id].name, Origin::Alloc(_)) {
-                if let Selector::Field(_) = key
-                    && !matches!(self.allocation_site(id), Some(SiteResolution::ClassNew(_)))
+                if matches!(
+                    key,
+                    Selector::Field(_) | Selector::CollectionKey | Selector::CollectionValue
+                ) && !matches!(self.allocation_site(id), Some(SiteResolution::ClassNew(_)))
                     && let Provenance::Known(Members::One(object)) = base
                 {
                     let needed = self.field_layout(caller, object, key, value.ty);
@@ -380,24 +387,55 @@ impl Solver<'_, '_> {
         result
     }
 
+    /// Only the identity of a frozen built-in crosses back into a shared body.
+    /// Guest closures keep the allocation that supplies their environment.
+    fn intrinsic_methods(&mut self, reader: InstanceId, functions: Provenance) -> Provenance {
+        let mut sources = Provenance::EMPTY;
+        self.for_origins(functions, |solver, id| {
+            let targets = match solver.facts.origins.objects[id].name {
+                Origin::Alloc(Site {
+                    operation: Operation::Builtin(_),
+                    ..
+                }) => Provenance::one(id),
+                Origin::Alloc(_) => return,
+                _ => {
+                    let slot = solver.facts.slot(Target::Named(id), Selector::Methods);
+                    solver.subscribed_value(reader, slot).origin
+                }
+            };
+            sources = solver.facts.origins.join(sources, targets);
+        });
+        sources
+    }
+
     fn apply_boxed(
         &mut self,
         actuals: Actuals<'_>,
         role: usize,
         mut origin: Provenance,
     ) -> Provenance {
-        self.for_origins(actuals.function, |solver, id| {
-            if let Some(SiteResolution::Boxed { arm, .. }) = solver.allocation_site(id) {
-                let known = solver.apply_instance(
-                    Actuals {
-                        function: Provenance::one(id),
-                        ..actuals
-                    },
-                    role,
-                    solver.boxed[arm].target,
-                );
-                origin = solver.facts.origins.join(origin, known);
-            }
+        let methods = self.intrinsic_methods(actuals.site.owner, actuals.function);
+        let sources = self.facts.origins.join(actuals.function, methods);
+        self.for_origins(sources, |solver, id| {
+            let arm = match solver.facts.origins.objects[id].name {
+                Origin::Alloc(Site {
+                    operation: Operation::Builtin(arm),
+                    ..
+                }) => arm,
+                _ => match solver.allocation_site(id) {
+                    Some(SiteResolution::Boxed { arm, .. }) => arm,
+                    _ => return,
+                },
+            };
+            let known = solver.apply_instance(
+                Actuals {
+                    function: Provenance::one(id),
+                    ..actuals
+                },
+                role,
+                solver.boxed[arm].target,
+            );
+            origin = solver.facts.origins.join(origin, known);
         });
         origin
     }
