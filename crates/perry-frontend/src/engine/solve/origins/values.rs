@@ -123,15 +123,19 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn closure_origin(&mut self, site: Site, resolution: Option<SiteResolution>) -> Provenance {
-        if let Some(SiteResolution::Boxed { identity, arm, .. }) = resolution
-            && self.index.view(identity.template).kind.shared_function()
-        {
-            return self.facts.input(site.owner, Port::Function(arm));
-        }
+        let identity = match resolution {
+            Some(SiteResolution::Boxed { arm, .. }) => {
+                let identity = self.boxed[arm].identity;
+                if self.index.view(identity.template).kind.shared_function() {
+                    return self.facts.input(site.owner, Port::Function(arm));
+                }
+                Some(identity)
+            }
+            Some(SiteResolution::Closure(identity)) => Some(identity),
+            _ => None,
+        };
         let base = self.facts.allocation(site);
-        if let Some(SiteResolution::Closure(identity) | SiteResolution::Boxed { identity, .. }) =
-            resolution
-        {
+        if let Some(identity) = identity {
             for &local in self.index.template_captures(identity.template) {
                 let owner = self.index.locals.rows[local].owner;
                 let origin = self.environment(site.owner, owner);
@@ -201,8 +205,13 @@ impl<'h> Solver<'h, '_> {
             self.facts
                 .write_origin(self.instances[inst].return_loc, value);
         }
-        let params = view.source_params().filter(|p| Some(p.id) != view.argc);
-        for (i, param) in (0u32..).zip(params) {
+        if let Some(ArgumentsUse::Object(id)) = view.arguments
+            && let Some(local) = self.index.local_idx(id)
+        {
+            let args = self.facts.input(inst, Port::Pack(ArgumentPack::All));
+            self.bind_value(inst, local, Value::dynamic(args));
+        }
+        for (i, param) in (0u32..).zip(view.source_params()) {
             let Some(local) = self.index.local_idx(param.id) else {
                 continue;
             };
@@ -220,7 +229,7 @@ impl<'h> Solver<'h, '_> {
             };
             let origin = if self.types.may_reference(ty) {
                 let port = if param.is_rest {
-                    Port::Rest(i)
+                    Port::Pack(ArgumentPack::Rest(i))
                 } else {
                     Port::Parameter(i)
                 };

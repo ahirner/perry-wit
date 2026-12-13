@@ -54,8 +54,7 @@ impl CallTarget {
                 b.invoke_arguments(ctx, signature, prefix, args, None)
             }
             CallArguments::Values(args) => {
-                let supplied = signature.supplied_values(prefix.clone().count(), args);
-                b.invoke_arguments(ctx, signature, prefix.chain(supplied), [], None)
+                b.invoke_arguments(ctx, signature, prefix.chain(args.iter().copied()), [], None)
             }
         }
     }
@@ -207,44 +206,50 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     /// Bind an argument, evaluating its default only when omitted or undefined.
-    pub(super) fn bind_parameter(
+    fn bind_parameter(
         &mut self,
         ctx: &mut Context,
         param: &'s perry_hir::ir::Param,
-        value: Option<Value>,
-        binding: BindingType,
-        is_never: bool,
+        value: Value,
+        signature: &program::ParamSig<'s>,
     ) -> Result<()> {
-        let slot = self.entry_slot(ctx, binding.carrier);
-        let has_default = param
+        let value = if signature.is_undefined {
+            self.absent_literal(ctx, false, Some(value.get_type(ctx)))?
+        } else {
+            value
+        };
+        let default = param
             .default
             .as_ref()
-            .is_some_and(|expr| !matches!(expr, Expr::Undefined));
+            .filter(|expr| !matches!(expr, Expr::Undefined));
+        let binding = if default.is_some() {
+            signature.base
+        } else {
+            signature.binding
+        };
+        let slot = self.entry_slot(ctx, binding.carrier);
         let mut join = None;
-        let value = match (value, &param.default) {
-            (Some(value), Some(default))
-                if has_default && admits_undefined(ctx, value.get_type(ctx)) =>
-            {
-                let absent = self.emit_value(IsUndefinedOp::new(ctx, value), ctx);
-                let use_default = self.new_block(ctx, "default_then");
-                let use_argument = self.new_block(ctx, "default_else");
-                let done = self.new_block(ctx, "default_join");
-                self.branch(ctx, absent, use_default, use_argument);
-                self.switch_to(use_argument);
-                let value = self.strip_undefined(ctx, value)?;
-                let value = self.fit_binding(ctx, value, binding)?;
-                self.store(ctx, slot, value);
-                self.jump(ctx, done);
-                self.switch_to(use_default);
-                join = Some(done);
-                self.expression_with(ctx, default, Some(binding.carrier))?
-            }
-            (Some(value), _) => value,
-            (None, Some(default)) => self.expression_with(ctx, default, Some(binding.carrier))?,
-            (None, None) => self.emit_value(UndefinedOp::with_type(ctx, binding.carrier), ctx),
+        let value = if let Some(default) = default
+            && admits_undefined(ctx, value.get_type(ctx))
+        {
+            let absent = self.emit_value(IsUndefinedOp::new(ctx, value), ctx);
+            let use_default = self.new_block(ctx, "default_then");
+            let use_argument = self.new_block(ctx, "default_else");
+            let done = self.new_block(ctx, "default_join");
+            self.branch(ctx, absent, use_default, use_argument);
+            self.switch_to(use_argument);
+            let value = self.strip_undefined(ctx, value)?;
+            let value = self.fit_binding(ctx, value, binding)?;
+            self.store(ctx, slot, value);
+            self.jump(ctx, done);
+            self.switch_to(use_default);
+            join = Some(done);
+            self.expression_with(ctx, default, Some(binding.carrier))?
+        } else {
+            value
         };
         if !self.terminated(ctx) {
-            let value = if has_default {
+            let value = if default.is_some() {
                 self.fit_binding(ctx, value, binding)?
             } else {
                 self.fit(ctx, value, binding.carrier)?
@@ -257,9 +262,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some(done) = join {
             self.switch_to(done);
         }
-        self.shapes
-            .bindings
-            .insert(param.id, LocalBinding::slot(slot, binding, is_never))?;
+        self.shapes.bindings.insert(
+            param.id,
+            LocalBinding::slot(slot, binding, signature.is_never),
+        )?;
         if let Some(crate::engine::Storage::Boxed { ty, .. }) = self.local_storage(param.id) {
             let (record, payload) = self.shapes.box_layout(ctx, ty, false)?;
             let value = self.load(ctx, slot)?;
@@ -280,21 +286,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
     ) -> Result<()> {
         match param.origin {
-            program::Parameter::Source(_, source)
-            | program::Parameter::Count(source)
+            program::Parameter::Source(source)
+            | program::Parameter::Arguments(source, _)
             | program::Parameter::Capture(source, _) => {
-                let binding = if matches!(param.default(), Some((_, expr)) if !matches!(expr, Expr::Undefined))
-                {
-                    param.base
-                } else {
-                    param.binding
-                };
-                let value = if param.is_undefined {
-                    self.absent_literal(ctx, false, Some(value.get_type(ctx)))?
-                } else {
-                    value
-                };
-                return self.bind_parameter(ctx, source, Some(value), binding, param.is_never);
+                return self.bind_parameter(ctx, source, value, param);
             }
             program::Parameter::ClassEnvironment(id) => {
                 self.frame.class_environment = Some((id, value))
@@ -432,7 +427,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         args: impl IntoIterator<Item = (&'s Expr, bool)>,
         result: Option<InlineResult>,
     ) -> Result<Option<Value>> {
-        let values = self.bind_arguments(ctx, signature, 0, implicit, args, None)?;
+        let values = self.bind_arguments(ctx, signature, 0, implicit.enumerate(), args, None)?;
         self.emit_signature_call(ctx, signature, values, result)
     }
 

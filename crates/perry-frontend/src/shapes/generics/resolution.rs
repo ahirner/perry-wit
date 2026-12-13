@@ -554,6 +554,9 @@ impl<'a, 'h> Resolver<'a, 'h> {
                 continue;
             }
             let (shape, _) = self.resolve(arm, Query::Record, depth)?;
+            if !matches!(self.types.kind(shape), TyKind::Object { .. }) {
+                return None;
+            }
             if let Some((ty, missing)) = self.object_property(shape, property) {
                 result = self.types.join(result, ty);
                 optional |= missing;

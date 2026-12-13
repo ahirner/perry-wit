@@ -4,8 +4,8 @@ use pliron::builtin::op_interfaces::SymbolOpInterface;
 
 #[derive(Clone, Copy)]
 pub(super) enum Parameter<'s> {
-    Source(FuncId, &'s perry_hir::ir::Param),
-    Count(&'s perry_hir::ir::Param),
+    Source(&'s perry_hir::ir::Param),
+    Arguments(&'s perry_hir::ir::Param, ArgumentsUse),
     Capture(&'s perry_hir::ir::Param, u32),
     ClassEnvironment(crate::source::ClassId),
     Receiver,
@@ -27,7 +27,7 @@ pub(super) struct ParamSig<'s> {
 
 impl<'s> ParamSig<'s> {
     pub(super) fn is_rest(&self) -> bool {
-        matches!(self.origin, Parameter::Source(_, p) | Parameter::Capture(p, _) if p.is_rest)
+        matches!(self.origin, Parameter::Source(p) | Parameter::Capture(p, _) if p.is_rest)
             || matches!(self.origin, Parameter::NativeRest)
     }
 
@@ -40,13 +40,6 @@ impl<'s> ParamSig<'s> {
 
     pub(super) fn binds_before_defaults(&self) -> bool {
         !matches!(self.origin, Parameter::Source(..))
-    }
-
-    pub(super) fn default(&self) -> Option<(FuncId, &'s Expr)> {
-        match self.origin {
-            Parameter::Source(owner, param) => param.default.as_ref().map(|expr| (owner, expr)),
-            _ => None,
-        }
     }
 
     fn native(
@@ -101,7 +94,7 @@ pub(super) struct Signature<'s> {
 pub(super) struct CallParameters<'a, 's> {
     pub(super) fixed: &'a [ParamSig<'s>],
     pub(super) rest: Option<&'a ParamSig<'s>>,
-    pub(super) argc: bool,
+    pub(super) arguments: Option<ArgumentsUse>,
     pub(super) class_environment: Option<crate::source::ClassId>,
 }
 
@@ -156,9 +149,11 @@ impl<'s> Signature<'s> {
         {
             params = rest;
         }
-        let (params, argc) = match params.split_last() {
-            Some((param, rest)) if matches!(param.origin, Parameter::Count(_)) => (rest, true),
-            _ => (params, false),
+        let (params, arguments) = match params.split_last() {
+            Some((param, rest)) if let Parameter::Arguments(_, usage) = param.origin => {
+                (rest, Some(usage))
+            }
+            _ => (params, None),
         };
         let (fixed, rest) = match params.split_last() {
             Some((last, fixed)) if last.is_rest() => (fixed, Some(last)),
@@ -167,25 +162,9 @@ impl<'s> Signature<'s> {
         CallParameters {
             fixed,
             rest,
-            argc,
+            arguments,
             class_environment,
         }
-    }
-
-    pub(super) fn supplied_values(
-        &self,
-        prefix: usize,
-        values: &[Value],
-    ) -> impl Iterator<Item = Value> {
-        let CallParameters { fixed, rest, .. } = self.parameters();
-        let trailing = rest
-            .and_then(|p| values.get(p.position - prefix..))
-            .unwrap_or_default();
-        fixed
-            .iter()
-            .skip(prefix)
-            .filter_map(move |param| values.get(param.position - prefix).copied())
-            .chain(trailing.iter().copied())
     }
 
     pub(super) fn carrier_results(&self) -> Vec<TypeHandle> {
@@ -335,15 +314,19 @@ pub(crate) fn build_module<'r>(
             };
             params.push(ParamSig {
                 position: prefix + idx,
-                origin: if declaration.argc == Some(param.id) {
-                    Parameter::Count(param)
+                origin: if let Some(usage) = declaration.arguments
+                    && param.arguments_object.is_some()
+                {
+                    Parameter::Arguments(param, usage)
                 } else if let Some(index) = declaration.class_capture(idx) {
                     Parameter::Capture(param, index)
                 } else {
-                    Parameter::Source(function.id, param)
+                    Parameter::Source(param)
                 },
                 is_never,
-                is_undefined: incoming == Some(crate::engine::types::Ty::VOID),
+                is_undefined: matches!(incoming, Some(crate::engine::types::Ty::VOID))
+                    && !param.is_rest
+                    && param.arguments_object.is_none(),
                 binding: BindingType { carrier, ..base },
                 base,
             });

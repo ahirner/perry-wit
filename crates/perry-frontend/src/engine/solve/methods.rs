@@ -135,6 +135,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         name: &str,
     ) -> Result<Ty> {
         self.clear_site(s.inst, call.site);
+        if let crate::source::Callee::Value(member) = call.callee {
+            self.record_member(s.inst, member, MemberPlan::Property);
+        }
         self.make_dynamic(obj_ty);
         self.record_coercion(s.inst, object, obj_ty, Ty::DYNAMIC);
         self.read_builtins(s.inst, |key| key.named(name));
@@ -227,23 +230,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             obj_ty
         };
-        let (present, abs) = self.types.strip_nullish(obj_ty);
-        let obj_ty = if self.types.kind(present).nominal().is_some()
-            && let Some(array) =
-                crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-                    .structure(present)
-            && matches!(self.types.kind(array), TyKind::Array(_))
-        {
-            self.types.with_absences(array, abs)
-        } else {
-            obj_ty
-        };
         self.clear_site(s.inst, callee);
         if obj_ty == Ty::BOTTOM {
             self.call_argument_types(s, call.args)?;
             return Ok(Ty::BOTTOM);
         }
         let (stripped, _) = self.types.strip_nullish(obj_ty);
+        let stripped = self.member_receiver(stripped);
 
         if self.hir.declarations.using_sites.contains(&byte_offset)
             && matches!(name, "__perry_using_check__" | "__perry_dispose__")
@@ -287,6 +280,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
 
         if matches!(obj_ty, Ty::NULL | Ty::VOID | Ty::NEVER) {
+            self.record_member(s.inst, callee, MemberPlan::Property);
             return self.eval_callable(s, call, Ty::NEVER, Some(obj_ty), &[], None);
         }
 
@@ -372,12 +366,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.class_call(s.inst, call, method_tid, Some(cinst_id), &arg_tys);
         }
 
-        if let Some(ty) = self.member_type(s.inst, callee, stripped, name, class)?
-            && self.types.may_call(ty)
-        {
-            return self.eval_callable(s, call, ty, Some(stripped), &arg_tys, spread);
-        }
-
         if stripped == Ty::OPEN && name == "push" {
             // A later dictionary write can still resolve the receiver. Only diagnose the
             // unresolved mutation if this is the site's final resolution.
@@ -389,12 +377,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::BOTTOM);
         }
 
-        if matches!(stripped, Ty::DYNAMIC | Ty::OPEN)
+        let member = self.member_type(s.inst, callee, stripped, name, class)?;
+        if member.is_some_and(|ty| self.types.may_call(ty))
+            || matches!(stripped, Ty::DYNAMIC | Ty::OPEN)
             || self.boxed_members(stripped)
             || self.types.closed_record(stripped).is_some()
             || matches!(self.types.kind(stripped), TyKind::Union(_))
         {
-            return self.eval_callable(s, call, Ty::DYNAMIC, Some(stripped), &arg_tys, None);
+            let ty = member.unwrap_or_else(|| {
+                self.record_member(s.inst, callee, MemberPlan::Property);
+                Ty::DYNAMIC
+            });
+            return self.eval_callable(s, call, ty, Some(stripped), &arg_tys, spread);
         }
 
         if call.args.plain().is_none() {

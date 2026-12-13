@@ -89,7 +89,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 hir_compat::RecordExpr::RequireObject(value) => {
                     let v = self.expression_with(ctx, value, expected)?;
-                    self.defined(ctx, v)
+                    let v = self.defined(ctx, v)?;
+                    if v.get_type(ctx).deref(ctx).is::<JsonType>() {
+                        self.intrinsic_void(ctx, Intrinsic::JsonRequireCoercible, vec![v]);
+                    }
+                    Ok(v)
                 }
                 hir_compat::RecordExpr::Length(source) => {
                     let source = self.expression(ctx, source)?;

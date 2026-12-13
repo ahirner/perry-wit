@@ -65,6 +65,12 @@ pub(super) enum ParameterUse {
     Unused,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArgumentsUse {
+    Count(LocalId),
+    Object(LocalId),
+}
+
 pub(crate) struct TemplateView<'h> {
     pub(crate) kind: TemplateKind,
     pub(super) freezes_objects: bool,
@@ -84,7 +90,7 @@ pub(crate) struct TemplateView<'h> {
     pub(crate) is_generator: bool,
     pub(crate) constructible: bool,
     pub(crate) captures_this: bool,
-    pub(crate) argc: Option<LocalId>,
+    pub(crate) arguments: Option<ArgumentsUse>,
     pub(super) uses_this: bool,
     pub(crate) generator_controls: Option<[LocalId; 5]>,
     /// Whether the body makes generator objects: a generator function.
@@ -168,7 +174,7 @@ impl<'h> TemplateView<'h> {
             is_generator: false,
             constructible: false,
             captures_this: false,
-            argc: None,
+            arguments: None,
             uses_this: false,
             generator_controls: None,
             generator: None,
@@ -376,10 +382,7 @@ impl<'h> ModuleIndex<'h> {
         if matches!(view.kind, TemplateKind::Function | TemplateKind::Closure(_))
             && !param.is_rest
             && param.default.is_none()
-            && !view
-                .params
-                .last()
-                .is_some_and(|last| last.arguments_object.is_some())
+            && view.arguments.is_none()
             && let Some(local) = self.local_idx(param.id)
         {
             let flags = self.locals.rows[local].flags;
@@ -511,7 +514,7 @@ impl<'h> ModuleIndex<'h> {
         }
     }
 
-    /// Add a template. Scanning its body clears `argc` when it uses the `arguments` value.
+    /// Start with the count alone. Scanning can require the complete arguments object.
     fn add_template(&mut self, mut view: TemplateView<'h>) -> TemplateId {
         // Perry appends constructor captures after `arguments` in environment slot order
         // and prepends their rebinding assignments in that same order.
@@ -522,11 +525,11 @@ impl<'h> ModuleIndex<'h> {
         {
             view.capture_start = view.params.iter().take_while(|p| p.id != *id).count();
         }
-        view.argc = view
+        view.arguments = view
             .call_params()
             .next_back()
             .filter(|hidden| hidden.arguments_object.is_some())
-            .map(|hidden| hidden.id);
+            .map(|hidden| ArgumentsUse::Count(hidden.id));
         self.layouts.push(TemplateLayout::default());
         self.views.push(view)
     }

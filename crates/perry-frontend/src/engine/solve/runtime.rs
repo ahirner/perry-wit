@@ -40,6 +40,7 @@ runtime_functions! {
     /// `argumentList(target, list)`, the callable check and CreateListFromArrayLike of
     /// `Function.prototype.apply`.
     ArgumentList = "argumentList",
+    ArgumentObject = "argumentObject",
     /// `openIterator(source, arrayLike)`, open a dynamic iterable or array-like.
     OpenIterator = "openIterator",
     /// `stepIterator(state, position)`, advance a dynamic iterator opened by `openIterator`.

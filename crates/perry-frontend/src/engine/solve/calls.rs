@@ -893,15 +893,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             (CallTarget::ThrowTypeError, Ty::NEVER)
         };
         if let CallOrigin::Source(call, _) = invocation {
-            if let crate::source::Callee::Value(member) = call.callee
-                && hir_compat::member(member).is_some()
-                && (target == CallTarget::ThrowTypeError
-                    || matches!(target.callee(), Some(FunctionTarget::Boxed)))
-            {
-                self.site_mut(s.inst, member)?
-                    .resolution
-                    .get_or_insert(SiteResolution::DynamicMember(MemberPlan::Property));
-            }
             self.record_site(s.inst, call.site, SiteResolution::Call(target));
         }
         Ok((result, Some(target)))

@@ -263,6 +263,36 @@ function create() {
 const first = create(), second = create()
 first.items[0] = "changed"
 console.log(source[0], guard === again, first === second, second.items[0], delete guard.name)
+class Reader {
+    #read = () => 4
+    read() { return this.#read() }
+}
+const reader = new Reader()
+guard.peek = () => reader.read()
+guard.take = function ({}) { return "present" }
+console.log(guard.peek(), guard.take(0))
+for (const value of [undefined, null]) {
+    try { guard.take(value) } catch (e) { console.log(e instanceof TypeError) }
+}
+function observe(x = arguments[1], ...tail) {
+    const frame = arguments;
+    const saved = frame[1];
+    frame[1] = 0;
+    console.log(Object.prototype.toString.call(frame), Object.keys(frame).join(","), x === tail[0], saved === tail[0]);
+    try { frame.callee } catch (e) { console.log(e instanceof TypeError) }
+    return saved;
+}
+const list = [1];
+observe(undefined, list)[0] = undefined;
+console.log(list[0]);
+let fromDefault;
+const factory = { *make(f = fromDefault = () => 4) { yield f(); } };
+console.log(factory.make().next().value, fromDefault());
+function counted(f, ...xs) { return f(xs[0]) + arguments.length; }
+function plain(f, ...xs) { return f(xs[0]); }
+function choose(count) { return count ? counted : plain; }
+const values = [4];
+console.log(choose(true)(inc, ...values), choose(false)(inc, ...values));
 function unobserved() {}
 unobserved.check = check
 "#,
@@ -271,7 +301,7 @@ unobserved.check = check
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\nundefined true false 2 true\n"
+        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\nundefined true false 2 true\n4 present\ntrue\ntrue\n[object Arguments] 0,1 true true\ntrue\nundefined\n4 4\n7 5\n"
     );
     Ok(())
 }
@@ -768,8 +798,22 @@ const record = {a: 1, b: 2};
 for (const name in record) if (record.hasOwnProperty(name)) console.log(name);
 function method(name: string) { return record[name]; }
 console.log(method("propertyIsEnumerable").call(record, "a"), typeof record.constructor);
+const empty = {};
+console.log(empty?.missing?.x);
+interface Series extends Array<number> {}
+interface Metrics { [key: string]: number }
+function containsOne(data: Series | Metrics) {
+    return [1].every(value => data.some(item => item === value));
+}
+console.log(containsOne([1]));
+try { containsOne({some: 10}); } catch (e) { console.log(e.name); }
+function keys(unique) { return unique ? new Set([1]) : [1, 2]; }
+for (const unique of [true, false]) {
+    const k = keys(unique);
+    console.log(k instanceof Set ? k.size : k.length);
+}
 "#,
-            "1\n7 2 2\na\nb\ntrue function\n",
+            "1\n7 2 2\na\nb\ntrue function\nundefined\ntrue\nTypeError\n1\n2\n",
         ),
         (
             "implicit_conversion_calls_a_computed_method",

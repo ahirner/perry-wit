@@ -87,7 +87,7 @@ struct SourceFile<'s> {
 enum Access {
     Property,
     Asserted,
-    Pattern,
+    Optional,
 }
 
 #[derive(Default)]
@@ -424,8 +424,9 @@ impl<'s> Locations<'s> {
             .or_else(|| self.offset_span(byte_offset, 1))
     }
 
-    pub(crate) fn is_pattern_key(&self, byte_offset: u32) -> bool {
-        matches!(self.members.get(&byte_offset), Some((_, Access::Pattern)))
+    pub(crate) fn permits_missing_property(&self, byte_offset: u32) -> bool {
+        matches!(self.members.get(&byte_offset), Some((_, Access::Optional)))
+            || self.is_javascript(byte_offset)
     }
 
     pub(crate) fn asserted_receiver(&self, byte_offset: u32) -> bool {
@@ -549,9 +550,21 @@ impl<'s> Locations<'s> {
                 if let Some(span) = key {
                     self.locations
                         .members
-                        .insert(span.lo.0, (span, Access::Pattern));
+                        .insert(span.lo.0, (span, Access::Optional));
                 }
                 prop.visit_children_with(self);
+            }
+            fn visit_opt_chain_expr(&mut self, chain: &ast::OptChainExpr) {
+                if chain.optional
+                    && let ast::OptChainBase::Member(member) = chain.base.as_ref()
+                {
+                    self.locations
+                        .members
+                        .insert(member.prop.span().lo.0, (member.span, Access::Optional));
+                    member.visit_children_with(self);
+                } else {
+                    chain.visit_children_with(self);
+                }
             }
             fn visit_member_expr(&mut self, member: &ast::MemberExpr) {
                 let access = if crate::source::operand(&member.obj).asserted_non_null {

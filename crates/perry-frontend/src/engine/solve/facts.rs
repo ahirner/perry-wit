@@ -43,7 +43,6 @@ pub(super) enum Fact {
     Storage(LocId),
     Origin(OriginId),
     Effects(InstanceId),
-    Inventory(InstanceId),
     /// The template's function values are dynamic objects from their creation.
     Dynamic(TemplateId),
     /// The class constructor itself escaped as a dynamic value.
@@ -56,7 +55,7 @@ pub(super) enum Fact {
 }
 
 /// The number of [Fact] kinds.
-const KINDS: usize = 10;
+const KINDS: usize = 9;
 
 impl Fact {
     fn key(self) -> (usize, usize) {
@@ -70,7 +69,6 @@ impl Fact {
             Self::Exception(ty) => (6, ty.index()),
             Self::Origin(id) => (7, id.index()),
             Self::Effects(id) => (8, id.index()),
-            Self::Inventory(id) => (9, id.index()),
         }
     }
 }

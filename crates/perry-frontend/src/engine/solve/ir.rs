@@ -261,10 +261,10 @@ pub(crate) struct Dispatcher {
     pub(in crate::engine) result: Ty,
     pub(in crate::engine) callee_ty: Ty,
     pub(crate) arms: ArmsId,
-    pub(in crate::engine) arg_tys: Ty,
+    pub(crate) arg_tys: Ty,
     pub(crate) recv_ty: Option<Ty>,
     /// The last argument after a spread packs the remaining elements.
-    pub(crate) spread: Option<usize>,
+    pub(in crate::engine) spread: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -432,7 +432,6 @@ pub(crate) enum SiteResolution {
     /// A dynamic `FUNCTION` value created at this site; planning fills its environment.
     Boxed {
         arm: crate::engine::types::BoxedId,
-        identity: FuncIdentity,
         env: Option<super::super::ClosureValue>,
     },
     BranchResult(Ty),

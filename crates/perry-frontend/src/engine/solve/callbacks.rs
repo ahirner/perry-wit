@@ -4,11 +4,15 @@ use super::*;
 use crate::engine::boundary::TemplateView;
 
 impl TemplateView<'_> {
+    fn variadic(&self) -> bool {
+        self.arguments.is_some() || self.source_params().any(|p| p.is_rest)
+    }
+
     pub(super) fn accepted_inputs<'i>(&self, inputs: &'i [Ty]) -> &'i [Ty] {
-        if self.argc.is_some() || self.params.iter().any(|p| p.is_rest) {
+        if self.variadic() {
             inputs
         } else {
-            inputs.get(..self.params.len()).unwrap_or(inputs)
+            &inputs[..inputs.len().min(self.fixed_params())]
         }
     }
 
@@ -185,10 +189,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let inputs = match origin {
             CallOrigin::Source(_, Some(at)) => {
                 let views = identities.iter().map(|id| self.index.view(id.template));
-                if views
-                    .clone()
-                    .any(|view| view.argc.is_some() || view.params.iter().any(|p| p.is_rest))
-                {
+                if views.clone().any(TemplateView::variadic) {
                     spread = Some(at);
                     inputs
                 } else {

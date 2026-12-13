@@ -204,6 +204,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let Some(ploc) = activation.locations().nth(p_idx)
                 {
                     let def_ty = self.eval_expr(&mut s, default_expr)?;
+                    if self.types.has_func(def_ty) {
+                        self.make_dynamic(def_ty);
+                    }
                     if let Some(local) = self.index.local_idx(param.id) {
                         self.bind_value(inst_id, local, self.operand(default_expr));
                     }

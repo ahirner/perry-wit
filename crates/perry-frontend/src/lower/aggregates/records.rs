@@ -14,12 +14,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         kind: u64,
         prototype: Option<Value>,
     ) -> Result<Value> {
-        let arms = &self.shapes.specialization.instances.boxed;
-        // Live arms are sorted by id; a function object holds its arm's position.
-        let pos = arms.partition_point(|(id, _)| id.index() < arm.index());
-        let Some(&(_, dispatch)) = arms.get(pos).filter(|(id, _)| *id == arm) else {
-            bail_internal!("unreachable function object");
-        };
+        let (pos, dispatch) = self.shapes.specialization.instances.boxed_arm(arm)?;
         let (kind, shared) = if let Some(generator) =
             self.shapes.specialization.templates[dispatch.identity.template].generator
         {

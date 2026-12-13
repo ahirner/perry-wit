@@ -181,7 +181,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                     NativeBody::Export(target) => self.export_adapter(ctx, *target, args)?,
                     NativeBody::BoxedDispatcher => self.boxed_dispatch(ctx, &args)?,
                     NativeBody::Dispatcher(dispatch) => {
-                        self.dispatch_body(ctx, *dispatch, &args)?
+                        self.dispatch_body(ctx, *dispatch, signature.parameters(), &args)?
                     }
                     NativeBody::Reaction(reaction) => self.reaction_body(ctx, *reaction, &args)?,
                     NativeBody::Timer(schedule, cb_call) => {

@@ -418,8 +418,7 @@ pub(crate) unsafe extern "C" fn std_json_array_push(array: *mut u8, args: &array
     let schema = native_schema(array, &[d::ARRAY]);
     let mut length = to_length(array) as f64;
     unsafe {
-        for &item in core::slice::from_raw_parts(args.data, args.len as usize) {
-            let item = node(item as u32);
+        for item in super::arguments(args) {
             if let Some(schema) = schema {
                 if json_array_append(pointer(array, 8), schema, item) != 0 {
                     perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid array element");

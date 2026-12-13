@@ -106,10 +106,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         arm: BoxedId,
-        identity: FuncIdentity,
         env: Option<ClosureValue>,
     ) -> Result<Value> {
-        let template = &self.shapes.specialization.templates[identity.template];
+        let spec = self.shapes.specialization;
+        let (_, dispatch) = spec.instances.boxed_arm(arm)?;
+        let template = &spec.templates[dispatch.identity.template];
         if matches!(template.kind, TemplateKind::Builtin(_)) {
             let slot = self.builtin_slot(ctx, arm)?;
             return self.load_initialized(ctx, slot);
@@ -175,7 +176,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             Vec::new()
         };
-        for (_, arm) in arms {
+        for arm in arms.values() {
             let view = &spec.templates[arm.identity.template];
             let length = match view.kind {
                 TemplateKind::Builtin(b) | TemplateKind::BuiltinCall(b) => b.length,
@@ -612,7 +613,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mut targets = Vec::with_capacity(arms.len());
         // The arguments the arms read, each read once in the entry block, which precedes them.
         let mut arguments = Vec::new();
-        for &(_, arm) in arms {
+        for &arm in arms.values() {
             let block = self.new_block(ctx, "boxed_arm");
             targets.push(block);
             self.switch_to(block);
@@ -667,8 +668,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             let prefix = values.len();
             for param in signature.params.iter().skip(prefix) {
-                if matches!(param.origin, program::Parameter::Count(_)) {
-                    values.push(argc);
+                if let program::Parameter::Arguments(_, usage) = param.origin {
+                    values.push(match usage {
+                        ArgumentsUse::Count(_) => argc,
+                        ArgumentsUse::Object(_) => self.argument_object(ctx, packed)?,
+                    });
                     continue;
                 }
                 if param.class_capture() {
@@ -749,6 +753,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         dispatch: crate::engine::solve::Dispatcher,
+        parameters: program::CallParameters<'_, '_>,
         args: &[Value],
     ) -> Result<()> {
         let plans = &self.shapes.specialization.instances;
@@ -764,14 +769,33 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             (None, args)
         };
-        let (args, items) = match dispatch.spread {
-            Some(at) => {
+        let hidden = 1 + usize::from(receiver.is_some());
+        use super::arguments::Forwarded;
+        let positions = parameters
+            .fixed
+            .iter()
+            .skip(hidden)
+            .map(|param| param.position - hidden);
+        let (args, forwarded) = match parameters.rest {
+            Some(rest) => {
                 let (&items, args) = args
                     .split_last()
                     .ok_or_else(|| internal!("missing dispatcher spread"))?;
-                (args, Some((at, items)))
+                (
+                    args,
+                    Forwarded {
+                        fixed: rest.position - hidden,
+                        spread: Some(items),
+                    },
+                )
             }
-            None => (args, None),
+            None => (
+                args,
+                Forwarded {
+                    fixed: self.shapes.types.source.tuple_slice(dispatch.arg_tys).len(),
+                    spread: None,
+                },
+            ),
         };
         for null in [true, false] {
             if let Some(test) = self.sentinel_test(ctx, callee, null) {
@@ -799,10 +823,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             };
             let prefix = env.into_iter().chain(receiver.filter(|_| arm.receiver));
             // The spread starts at its source position after the arm's implicit parameters.
-            let items = items.map(|(at, items)| (prefix.clone().count() + at, items));
-            let inputs = prefix.chain(args.iter().copied());
+            let start = prefix.clone().count();
+            let inputs = prefix.enumerate().chain(
+                positions
+                    .clone()
+                    .map(|pos| start + pos)
+                    .zip(args.iter().copied()),
+            );
             let signature = self.signatures.solved.instance(arm.target)?;
-            let values = self.bind_arguments(ctx, signature, 0, inputs, [], items)?;
+            let values = self.bind_arguments(ctx, signature, 0, inputs, [], Some(forwarded))?;
             let value = self.emit_signature_call(ctx, signature, values, None)?;
             self.return_callback(ctx, value, false)?;
             if let Some(next) = next {

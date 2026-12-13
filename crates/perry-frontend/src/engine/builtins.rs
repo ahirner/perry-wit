@@ -584,13 +584,15 @@ pub(crate) fn property_type(
             None
         }
         TyKind::Union(span) => {
-            let res: Vec<Ty> = types
-                .ty_slice(span)
-                .to_vec()
-                .into_iter()
-                .filter_map(|m| property_type(ctx, decls, types, m, property))
-                .collect();
-            (!res.is_empty()).then(|| types.union(&res))
+            if let Some(ty) = field(types) {
+                return Some(ty);
+            }
+            let mut answer = Ty::BOTTOM;
+            for id in types.items(span) {
+                let value = property_type(ctx, decls, types, types[id], property)?;
+                answer = types.join(answer, value);
+            }
+            Some(answer)
         }
         _ => None,
     }

@@ -362,6 +362,12 @@ const holder = {box: known};
 const external: any = JSON.parse("{}");
 external.retained = holder;
 holder.box = child;
+function send(value: any) {
+  const sink: any = JSON.parse("{}");
+  sink.process(value);
+}
+const saved = [5], passed = {list:saved};
+send(passed);
 const earlier = known.list, later = child.list, untouched = privateBox.list;
 console.log(earlier.length, later.length, untouched.length);
 "#,
@@ -379,7 +385,9 @@ console.log(earlier.length, later.length, untouched.length);
                     origin(name)
                 );
             }
-            assert!(graph.objects[object("child")].visibility.exposed());
+            for name in ["child", "passed", "saved"] {
+                assert!(graph.objects[object(name)].visibility.exposed(), "{name}");
+            }
             assert!(!graph.objects[object("privateBox")].visibility.exposed());
             assert_eq!(origin("untouched"), origin("c"));
         },
@@ -412,14 +420,25 @@ console.log(returned, item);
 }
 
 #[test]
-fn a_boxed_guest_arm_can_return_an_independent_allocation() {
+fn boxed_arms_return_their_allocations_and_all_possible_captures() {
     inspect(
         r#"
+function read(value: number[]) { return () => value; }
+const left = [1], right = [2];
+const pick = Date.now() > 0 ? read(left) : read(right);
 const f = Date.now()>0 ? (() => [42]) : JSON.parse("null");
-const result = f();
+const result = f(), captured = pick();
 console.log(result);
 "#,
         |s, owner| {
+            let captured = binding(s, owner, "captured").origin;
+            for name in ["left", "right"] {
+                let input = single(binding(s, owner, name).origin);
+                assert!(
+                    s.facts.origins.ids(captured).any(|id| id == input),
+                    "{name}"
+                );
+            }
             let origin = binding(s, owner, "result").origin;
             assert!(origin.is_open());
             assert!(

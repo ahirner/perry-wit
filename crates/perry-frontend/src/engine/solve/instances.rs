@@ -248,10 +248,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             _ => receiver,
         };
-        let argc = match view.argc {
+        let argc = match view.arguments {
+            Some(ArgumentsUse::Count(_))
+                if invocation == Invocation::VariableArity || invocation.boxed() =>
+            {
+                Ty::NUMBER
+            }
+            Some(ArgumentsUse::Count(_)) => self.types.number_literal(given as f64),
+            Some(ArgumentsUse::Object(_)) => {
+                self.require_shared(Runtime::ArgumentObject)?;
+                for &ty in args {
+                    self.make_dynamic(ty);
+                }
+                Ty::DYNAMIC
+            }
             None => Ty::VOID,
-            Some(_) if invocation == Invocation::VariableArity || invocation.boxed() => Ty::NUMBER,
-            Some(_) => self.types.number_literal(given as f64),
         };
         let index = self.index;
         // Switch parameters keep their literal arguments; dynamic parameters take their declared
@@ -488,11 +499,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             let declared = self.index.locals.rows[local].declared;
             let declared = self.index.substitute(self.types, declared, &type_bindings);
             let supplied = self.types.tuple_slice(param_inputs).get(p_idx).copied();
-            let bound_ty = if Some(param.id) == view.argc {
+            let bound_ty = if param.arguments_object.is_some() {
                 argc
-            } else if matches!(view.kind, TemplateKind::ClassConstructor(_))
-                && param.arguments_object.is_none()
-            {
+            } else if matches!(view.kind, TemplateKind::ClassConstructor(_)) {
                 // The receiver supplies type arguments. Each construction writes its values
                 // into the same parameter slots and the same rest element cell.
                 if self.types.fixes_layout(declared)

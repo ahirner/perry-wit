@@ -280,11 +280,12 @@ impl<'h> ModuleIndex<'h> {
         ) || super_member.is_some()
             || hir_compat::PrivateName::of(expr).is_some();
         // Any use of the `arguments` value other than its length needs the full object.
-        let counted = view.argc.filter(|&arguments| {
+        let counted = view.arguments.filter(|&use_| {
+            let ArgumentsUse::Count(arguments) = use_ else { return false; };
             matches!(expr, Expr::PropertyGet { object, property, .. }
                 if property == "length" && matches!(**object, Expr::LocalGet(id) if id == arguments))
         });
-        if let Some(arguments) = view.argc
+        if let Some(ArgumentsUse::Count(arguments)) = view.arguments
             && match expr {
                 Expr::LocalGet(id) | Expr::LocalSet(id, _) | Expr::Update { id, .. } => {
                     *id == arguments
@@ -297,7 +298,7 @@ impl<'h> ModuleIndex<'h> {
                 _ => false,
             }
         {
-            view.argc = None;
+            view.arguments = Some(ArgumentsUse::Object(arguments));
         }
         if let Expr::LocalGet(id)
         | Expr::LocalSet(id, _)
@@ -571,7 +572,7 @@ impl<'h> ModuleIndex<'h> {
             scan.static_home = outer;
         }
         if counted.is_some() {
-            self.views[owner].argc = counted;
+            self.views[owner].arguments = counted;
         }
         if let Expr::LinkGeneratorPrototype {
             obj,

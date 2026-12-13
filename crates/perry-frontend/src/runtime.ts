@@ -418,6 +418,17 @@ export function toStringTag(value: unknown): any {
   return typeof tag === "string" ? "[object " + tag + "]" : undefined;
 }
 
+function restrictedCallee(): never {
+  throw new TypeError("Cannot access 'callee' in strict mode");
+}
+
+export function argumentObject(items: unknown[]): unknown {
+  const result = json_arguments(items);
+  json_define_property(result, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
+  json_define_property(result, "callee", { get: restrictedCallee, set: restrictedCallee });
+  return result;
+}
+
 /**
  * The arguments that `Reflect.apply` and `Function.prototype.apply` pass to `target`: a
  * `target` that is not callable throws before `list` is read, as the dispatcher would throw;
@@ -692,9 +703,7 @@ export function assign(target: unknown, sources: unknown, hooks): any {
       return target;
     }
   }
-  if (target === undefined || target === null) {
-    throw new TypeError("Cannot convert undefined or null to object");
-  }
+  const {} = target;
   for (let i = 0; i < sources.length; i++) {
     const source: any = sources[i];
     if (typeof source === "string") {

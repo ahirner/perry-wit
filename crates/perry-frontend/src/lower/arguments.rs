@@ -1,18 +1,21 @@
 //! Binding call arguments to a callee's parameters: fixed and rest parameters, spread tuples
 //! and spread arrays.
 use super::*;
+use crate::engine::solve::Runtime;
 
-/// The arguments after the implicit values: a source argument, possibly spread, or the elements
-/// of an array as the arguments from a position on.
-enum Supplied<'s> {
-    Source(&'s Expr, bool),
-    Items(usize, Value),
+/// A dispatcher passes only live operands. An erased argument still has
+/// a source position and contributes to `arguments.length`.
+#[derive(Clone, Copy)]
+pub(super) struct Forwarded {
+    pub(super) fixed: usize,
+    pub(super) spread: Option<Value>,
 }
 
 /// An argument after the implicit values.
 #[derive(Clone, Copy)]
 pub(super) enum Operand<'s> {
     Expr(&'s Expr),
+    Value(Value),
     /// A spread tuple: each field is one argument.
     Tuple(Value, usize),
     /// A spread array: each element is one argument.
@@ -39,21 +42,29 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(Operand::Items(self.spread_items(ctx, source, element)?))
     }
 
+    pub(super) fn argument_object(&mut self, ctx: &mut Context, packed: Value) -> Result<Value> {
+        self.runtime_call(ctx, Runtime::ArgumentObject, &[packed])?
+            .ok_or_else(|| internal!("missing arguments object"))
+    }
+
     pub(super) fn bind_arguments(
         &mut self,
         ctx: &mut Context,
         signature: &'s Signature<'s>,
         reserved: usize,
-        implicit: impl Iterator<Item = Value>,
+        implicit: impl Iterator<Item = (usize, Value)>,
         args: impl IntoIterator<Item = (&'s Expr, bool)>,
-        items: Option<(usize, Value)>,
+        mut forwarded: Option<Forwarded>,
     ) -> Result<Vec<Value>> {
         let program::CallParameters {
             fixed,
             rest,
-            argc,
+            arguments,
             class_environment,
         } = signature.parameters();
+        let argc = matches!(arguments, Some(ArgumentsUse::Count(_)));
+        let record = matches!(arguments, Some(ArgumentsUse::Object(_)))
+            .then(|| self.emit_value(ArrayNewOp::new(ctx, JsonType::get(ctx).into(), vec![]), ctx));
         let rest_element = rest
             .map(|p| Self::rest_element_type(ctx, p.binding.carrier))
             .transpose()?;
@@ -62,26 +73,21 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mut rest_values = Vec::new();
         let mut known_count = 0usize;
         let mut variable_count = None;
-        for value in implicit {
-            if fixed
-                .peek()
-                .is_none_or(|param| matches!(param.origin, program::Parameter::Source(..)))
-            {
-                known_count += 1;
-            }
-            if let Some(param) = fixed.next() {
-                values.push(self.fixed_value(ctx, param, value)?);
-            } else if let Some(element) = rest_element {
-                rest_values.push(self.fit(ctx, value, element)?);
-            }
+        let mut implicit = implicit.fuse();
+        while let Some(&param) = fixed.peek()
+            && !matches!(param.origin, program::Parameter::Source(_))
+            && let Some((_, value)) = implicit.next()
+        {
+            values.push(self.fixed_value(ctx, param, value)?);
+            fixed.next();
         }
         let callee_name = self
             .shapes
             .locations
             .display_function_name(signature.name.as_ref());
-        let mut argument_index = reserved + values.len();
+        let start = reserved + values.len();
+        let mut argument_index = start;
         let mut rest_array = None;
-        // The source arguments, then the elements of `items` as arguments from its position on.
         let mut args = args
             .into_iter()
             .flat_map(|(expr, spread)| match (expr, spread) {
@@ -89,21 +95,30 @@ impl<'s> FunctionBuilder<'s, '_> {
                 (_, true) => Arguments::OneSpread(expr),
                 (_, false) => Arguments::Plain(std::slice::from_ref(expr)),
             })
-            .map(|(expr, spread)| Supplied::Source(expr, spread))
-            .chain(items.map(|(position, source)| Supplied::Items(position, source)))
             .peekable();
-        while let Some(argument) = args.next() {
+        loop {
             let hint = rest_element.or_else(|| fixed.peek().map(|param| param.binding.carrier));
-            let operand = match argument {
-                Supplied::Source(expr, true) => self.call_spread_input(ctx, expr, hint)?,
-                Supplied::Source(expr, false) => Operand::Expr(expr),
-                Supplied::Items(position, source) => {
-                    argument_index = position;
-                    Operand::Items(self.spread_items(ctx, source, hint)?)
+            let operand = if let Some((position, value)) = implicit.next() {
+                argument_index = position;
+                Operand::Value(value)
+            } else if let Some((expr, spread)) = args.next() {
+                if spread {
+                    self.call_spread_input(ctx, expr, hint)?
+                } else {
+                    Operand::Expr(expr)
                 }
+            } else if let Some(tail) = forwarded.take() {
+                known_count = tail.fixed;
+                argument_index = start + tail.fixed;
+                let Some(source) = tail.spread else {
+                    break;
+                };
+                Operand::Items(self.spread_items(ctx, source, hint)?)
+            } else {
+                break;
             };
             let count = match operand {
-                Operand::Expr(_) => 1,
+                Operand::Expr(_) | Operand::Value(_) => 1,
                 Operand::Tuple(_, count) => count,
                 Operand::Items(source) => {
                     let source = if fixed.len() > 0 && args.peek().is_some() {
@@ -112,18 +127,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                         let head = self.array_of(ctx, source, element)?;
                         self.emit(perry_mir::ArrayExtendOp::new(ctx, packed, head), ctx);
                         for arg in args.by_ref() {
-                            match arg {
-                                Supplied::Source(expr, spread) => self
-                                    .array_argument(ctx, element, (expr, spread))?
-                                    .append_to(self, ctx, packed),
-                                Supplied::Items(_, items) => {
-                                    let items = self.spread_items(ctx, items, Some(element))?;
-                                    self.emit(
-                                        perry_mir::ArrayExtendOp::new(ctx, packed, items),
-                                        ctx,
-                                    );
-                                }
-                            }
+                            self.array_argument(ctx, element, arg)?
+                                .append_to(self, ctx, packed);
                         }
                         packed
                     } else {
@@ -166,6 +171,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                         let tail = self.array_of(ctx, tail, element)?;
                         self.emit(perry_mir::ArrayExtendOp::new(ctx, array, tail), ctx);
                     }
+                    if let Some(array) = record {
+                        let items = self.array_of(ctx, source, JsonType::get(ctx).into())?;
+                        self.emit(perry_mir::ArrayExtendOp::new(ctx, array, items), ctx);
+                    }
                     if argc {
                         let len = self.array_length(ctx, source);
                         variable_count = Some(match variable_count {
@@ -182,7 +191,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let index = argument_index;
                 argument_index += 1;
                 let param = fixed.peek().copied();
-                if param.or(rest).is_none_or(|next| index < next.position) {
+                if record.is_none() && param.or(rest).is_none_or(|next| index < next.position) {
                     if let Operand::Expr(expr) = operand {
                         self.discard_function_operand(ctx, expr)?;
                     }
@@ -195,8 +204,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                         self.record_field(ctx, source, &format!("_{field}"))?
                     }
                     Operand::Expr(expr) => self.expression_with(ctx, expr, hint)?,
+                    Operand::Value(value) => value,
                     Operand::Items(_) => bail_internal!("spread elements bound one by one"),
                 };
+                if let Some(array) = record {
+                    let item = self.box_json(ctx, value)?;
+                    self.emit(ArrayPushOp::new(ctx, array, item), ctx);
+                }
                 let note = |error: Diagnostic| {
                     error.with_note(format!("in argument {} of '{callee_name}'", index + 1))
                 };
@@ -231,6 +245,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 None => fixed,
             });
         }
+        if let Some(packed) = record {
+            values.push(self.argument_object(ctx, packed)?);
+        }
         if let Some(id) = class_environment {
             values.push(self.shared_class_environment(ctx, id.0)?);
         }
@@ -255,12 +272,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         let carrier = param.binding.carrier;
         if admits_undefined(ctx, carrier) {
             return Ok(self.emit_value(UndefinedOp::with_type(ctx, carrier), ctx));
-        }
-        if let Some((owner, default)) = param.default() {
-            let saved = std::mem::replace(&mut self.frame.owner, BodyOwner::Function(owner));
-            let value = self.expression_with(ctx, default, Some(carrier));
-            self.frame.owner = saved;
-            return self.fit(ctx, value?, carrier);
         }
         if carrier.deref(ctx).is::<JsonType>() {
             return self.absent_literal(ctx, false, Some(carrier));

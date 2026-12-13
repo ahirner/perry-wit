@@ -40,6 +40,8 @@ pub const FROZEN: u32 = 1;
 pub const SEALED: u32 = 8;
 /// Node flag of an object or function that admits no new property.
 pub const NON_EXTENSIBLE: u32 = 16;
+/// An ordinary object with the `[[ParameterMap]]` slot of unmapped arguments.
+pub const ARGUMENTS: u32 = 32;
 /// Node flag of a built-in prototype. `node --frozen-intrinsics` shows each of its configurable
 /// data properties as a getter and a setter, which defines an own property on an inheriting
 /// object.

@@ -63,7 +63,8 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                             None
                         };
                     }
-                    Some(SiteResolution::Boxed { arm, identity, .. }) => {
+                    Some(SiteResolution::Boxed { arm, .. }) => {
+                        let identity = self.solved.boxed[arm].identity;
                         if matches!(
                             self.index.view(identity.template).kind,
                             TemplateKind::Builtin(_)
@@ -75,7 +76,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                         } else {
                             None
                         };
-                        site.resolution = Some(SiteResolution::Boxed { arm, identity, env });
+                        site.resolution = Some(SiteResolution::Boxed { arm, env });
                     }
                     Some(SiteResolution::Cell(_)) => site.resolution = None,
                     Some(SiteResolution::Promise { plan, .. }) => match plan {

@@ -98,21 +98,6 @@ impl Solver<'_, '_> {
         }
     }
 
-    /// Keep a residual write for future objects. Only visit the names added
-    /// since the previous unrestricted operation in this scope.
-    pub(super) fn expose_all(&mut self, owner: InstanceId) {
-        self.subscriptions.read(owner, Fact::Inventory(owner));
-        let scope = &mut self.facts.origins.scopes[owner];
-        let mut fresh = scope.fresh.take();
-        if !std::mem::replace(&mut scope.unrestricted, true) {
-            self.facts.mark(Fact::Effects(owner));
-        }
-        while let Some(id) = fresh {
-            fresh = self.facts.origins.objects[id].previous;
-            self.expose(Provenance::one(id));
-        }
-    }
-
     pub(super) fn for_origins(
         &mut self,
         origin: Provenance,

@@ -14,6 +14,14 @@ struct Actuals<'a> {
     spread: Option<usize>,
 }
 
+impl<'a> Actuals<'a> {
+    fn inputs(self) -> impl Iterator<Item = Provenance> + 'a {
+        [self.receiver, self.function]
+            .into_iter()
+            .chain(self.args.iter().map(|arg| arg.origin))
+    }
+}
+
 struct Application<'a> {
     edge: EdgeId,
     read_edge: EdgeId,
@@ -112,8 +120,12 @@ impl Solver<'_, '_> {
                 let edge = self.facts.origins.edges[app.edge];
                 debug_assert_eq!(instance, edge.target);
                 match port {
-                    Port::Rest(i) => {
-                        let site = Site::new(instance, Operation::Rest).import(app.edge);
+                    Port::Pack(pack) => {
+                        let i = match pack {
+                            ArgumentPack::All => 0,
+                            ArgumentPack::Rest(i) => i,
+                        };
+                        let site = Site::new(instance, Operation::Pack(pack)).import(app.edge);
                         let base = self.facts.allocation(site);
                         let start = actuals.spread.map_or(i as usize, |s| s.min(i as usize));
                         for &arg in actuals.args.iter().skip(start) {
@@ -221,8 +233,22 @@ impl Solver<'_, '_> {
             let Projection { key, slot, next } = self.facts.origins.slots[row];
             rows = next;
             if key == Selector::Methods {
-                let sources = self.intrinsic_methods(caller, base);
-                self.facts.write_origin(slot, sources);
+                let sources = self.method_sources(caller, base);
+                let target = self.facts.origins.edges[app.edge].target;
+                // Frozen methods carry no closure state. Mint their identities
+                // in the callee so all callers contribute the same object.
+                self.for_origins(sources, |solver, id| {
+                    if let Origin::Input(_, port @ Port::Function(arm)) =
+                        solver.facts.origins.objects[id].name
+                        && matches!(
+                            solver.index.view(solver.boxed[arm].identity.template).kind,
+                            TemplateKind::Builtin(_)
+                        )
+                    {
+                        let local = solver.facts.input(target, port);
+                        solver.facts.write_origin(slot, local);
+                    }
+                });
                 continue;
             }
             if let Selector::Lookup(name) = key {
@@ -301,8 +327,11 @@ impl Solver<'_, '_> {
         }
         self.subscriptions.read(caller, Fact::Effects(target));
         let scope = self.facts.origins.scopes[target];
-        if scope.unrestricted {
-            self.expose_all(caller);
+        if scope.escapes_inputs {
+            for origin in actuals.inputs() {
+                self.expose(origin);
+            }
+            self.escape_inputs(caller);
         }
         let mut rows = scope.residual;
         while let Some(row) = rows {
@@ -363,20 +392,27 @@ impl Solver<'_, '_> {
         }
     }
 
+    // Arbitrary code can retain call inputs and their environments. No
+    // reference to a private allocation is implied by sharing a call frame.
+    fn escape_inputs(&mut self, owner: InstanceId) {
+        if !std::mem::replace(&mut self.facts.origins.scopes[owner].escapes_inputs, true) {
+            self.facts.mark(Fact::Effects(owner));
+            let module = self.environment(owner, TemplateId::INIT);
+            self.expose(module);
+        }
+    }
+
     fn opaque_call(&mut self, actuals: Actuals<'_>) -> Provenance {
         let owner = actuals.site.owner;
         self.invalidate_store(actuals.site, Selector::Any);
         let mut result = Provenance::UNKNOWN;
-        for origin in [actuals.receiver, actuals.function]
-            .into_iter()
-            .chain(actuals.args.iter().map(|arg| arg.origin))
-        {
+        for origin in actuals.inputs() {
             self.expose(origin);
             result = self.facts.origins.join(result, origin);
         }
         self.note_element_write(Ty::DYNAMIC);
         if actuals.function.is_open() && actuals.receiver.is_open() {
-            self.expose_all(owner);
+            self.escape_inputs(owner);
         }
         let payload = Value::dynamic(Provenance::UNKNOWN);
         self.store(owner, Provenance::UNKNOWN, Selector::Any, payload);
@@ -388,58 +424,46 @@ impl Solver<'_, '_> {
         result
     }
 
-    /// Only the identity of a frozen built-in crosses back into a shared body.
-    /// Guest closures keep the allocation that supplies their environment.
-    fn intrinsic_methods(&mut self, reader: InstanceId, functions: Provenance) -> Provenance {
-        let mut sources = Provenance::EMPTY;
+    fn method_sources(&mut self, reader: InstanceId, functions: Provenance) -> Provenance {
+        let mut sources = vec![functions];
         self.for_origins(functions, |solver, id| {
-            let targets = match solver.facts.origins.objects[id].name {
-                Origin::Input(_, Port::Function(arm))
-                    if matches!(
-                        solver.index.view(solver.boxed[arm].identity.template).kind,
-                        TemplateKind::Builtin(_)
-                    ) =>
-                {
-                    Provenance::one(id)
-                }
-                Origin::Input(_, Port::Function(_)) | Origin::Alloc(_) => return,
-                _ => {
-                    let slot = solver.facts.slot(Target::Named(id), Selector::Methods);
-                    solver.subscribed_value(reader, slot).origin
-                }
-            };
-            sources = solver.facts.origins.join(sources, targets);
+            if !matches!(
+                solver.facts.origins.objects[id].name,
+                Origin::Input(_, Port::Function(_)) | Origin::Alloc(_)
+            ) {
+                let slot = solver.facts.slot(Target::Named(id), Selector::Methods);
+                sources.push(solver.subscribed_value(reader, slot).origin);
+            }
         });
-        sources
+        self.facts.origins.union(&sources)
     }
 
-    fn apply_boxed(
-        &mut self,
-        actuals: Actuals<'_>,
-        role: usize,
-        mut origin: Provenance,
-    ) -> Provenance {
-        let methods = self.intrinsic_methods(actuals.site.owner, actuals.function);
-        let sources = self.facts.origins.join(actuals.function, methods);
-        self.for_origins(sources, |solver, id| {
-            let arm = match solver.facts.origins.objects[id].name {
+    fn apply_boxed(&mut self, actuals: Actuals<'_>, role: usize, origin: Provenance) -> Provenance {
+        let sources = self.method_sources(actuals.site.owner, actuals.function);
+        let mut arms = indexmap::IndexMap::<BoxedId, Vec<Provenance>, FxBuildHasher>::default();
+        for id in self.facts.origins.ids(sources) {
+            let arm = match self.facts.origins.objects[id].name {
                 Origin::Input(_, Port::Function(arm)) => arm,
-                _ => match solver.allocation_site(id) {
+                _ => match self.allocation_site(id) {
                     Some(SiteResolution::Boxed { arm, .. }) => arm,
-                    _ => return,
+                    _ => continue,
                 },
             };
-            let known = solver.apply_instance(
+            arms.entry(arm).or_default().push(Provenance::one(id));
+        }
+        let mut results = vec![origin];
+        for (arm, functions) in arms {
+            let function = self.facts.origins.union(&functions);
+            results.push(self.apply_instance(
                 Actuals {
-                    function: Provenance::one(id),
+                    function,
                     ..actuals
                 },
                 role,
-                solver.boxed[arm].target,
-            );
-            origin = solver.facts.origins.join(origin, known);
-        });
-        origin
+                self.boxed[arm].target,
+            ));
+        }
+        self.facts.origins.union(&results)
     }
 
     fn apply_target(

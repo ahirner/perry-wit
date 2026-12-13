@@ -387,7 +387,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             }
             (Environment(value), _) => self.closure_value(ctx, value, expected)?,
-            (Boxed { arm, identity, env }, _) => self.boxed_function(ctx, arm, identity, env)?,
+            (Boxed { arm, env }, _) => self.boxed_function(ctx, arm, env)?,
             (ObjectSpread(ty), Expr::ObjectSpread { parts }) => {
                 self.object_spread(ctx, parts, expected, Some(ty))?
             }

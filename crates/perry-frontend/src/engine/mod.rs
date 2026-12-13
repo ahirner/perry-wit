@@ -186,7 +186,7 @@ impl<T: Copy> CallTargets<T> {
 pub(crate) struct InstancePlans<'s> {
     pub(crate) generated_calls: types::IdxVec<types::InstanceId, solve::GeneratedCalls>,
     pub(crate) shared_calls: std::collections::BTreeMap<solve::Runtime, types::InstanceId>,
-    pub(crate) boxed: Vec<(types::BoxedId, solve::DispatchArm)>,
+    pub(crate) boxed: indexmap::IndexMap<types::BoxedId, solve::DispatchArm>,
     pub(crate) builtin_value_reads: BitSet,
     pub(crate) dispatch_arms: solve::DispatchArms,
     decisions: plans::Decisions<'s>,
@@ -373,6 +373,13 @@ pub(crate) fn lower_module<'r>(
 }
 
 impl<'s> InstancePlans<'s> {
+    pub(crate) fn boxed_arm(&self, id: types::BoxedId) -> Result<(usize, &solve::DispatchArm)> {
+        self.boxed
+            .get_full(&id)
+            .map(|(index, _, arm)| (index, arm))
+            .ok_or_else(|| perry_wit_diagnostics::internal!("unreachable function object"))
+    }
+
     pub(crate) fn expressions(&self) -> &plans::Expressions<'s> {
         &self.decisions.expressions
     }

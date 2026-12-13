@@ -83,6 +83,7 @@ declare function date_set(date: Date, part: number, count: number, a: number, b:
 declare function date_iso(date: Date): string;
 declare function date_json(date: Date): string | null;
 declare function date_text(date: Date, form: number, names: string, zone: string): string;
+declare function json_arguments(items: unknown[]): unknown;
 declare function json_array_construct(items: unknown[]): unknown;
 declare function json_iter_begin(iterator: unknown): unknown;
 declare function json_iter_advance(iterator: unknown, length: number): number;
@@ -296,7 +297,7 @@ export function bytesSet<S, O>(this: unknown, source: S, offset: O): void {
   const capacity = json_typed_array_checked_length(this);
   const at = integerOf(offset);
   if (at < 0) { throw new RangeError("offset is out of bounds"); }
-  if (source === null || source === undefined) { throw new TypeError("Cannot convert undefined or null to object"); }
+  const {} = source;
   const length = lengthOf(source);
   if (at + length > capacity) { throw new RangeError("offset is out of bounds"); }
   written(this, source, length, undefined, undefined, at);

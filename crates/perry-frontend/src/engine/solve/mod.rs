@@ -27,7 +27,8 @@ mod unify;
 mod writes;
 use super::BitSet;
 use super::boundary::{
-    BuiltinKey, GenericOwner, Home, Homes, LocalFlags, ModuleIndex, TemplateKind, global_parent,
+    ArgumentsUse, BuiltinKey, GenericOwner, Home, Homes, LocalFlags, ModuleIndex, TemplateKind,
+    global_parent,
 };
 use super::builtins;
 use super::types::{
@@ -279,7 +280,7 @@ pub(crate) fn solve<'h, 'r: 'h>(
         solver.run_worklist()?;
     }
     solver.verify_fixed_point()?;
-    solver.verify_contracts(init_inst)?;
+    solver.verify_contracts()?;
     let exports = solver.boundary_adapters(exports);
     Ok((solver.finish(init_inst), exports))
 }
@@ -845,7 +846,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    fn verify_contracts(&mut self, init: InstanceId) -> Result<()> {
+    fn verify_contracts(&mut self) -> Result<()> {
         for contract in &self.result_contracts {
             let inst = &self.instances[contract.inst];
             let actual = self
@@ -861,11 +862,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                         ..
                     }
                 ) {
-                self.facts.written_elements(
-                    self.types,
-                    init,
-                    self.facts.values[inst.return_loc].origin,
-                )
+                self.facts
+                    .written_elements(self.types, self.facts.values[inst.return_loc].origin)
             } else {
                 None
             };

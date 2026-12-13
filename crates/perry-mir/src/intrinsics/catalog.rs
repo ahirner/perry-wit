@@ -221,6 +221,7 @@ macro_rules! intrinsic_catalog {
                 JsonPropertyWrite = "std_json_property_write" [JsonPropertyWrite = "json_property_write" (Json, Json, Json, Bool) -> (Json), Throws, Conservative;];
                 JsonPropertyRead = "std_json_property_read" [JsonPropertyRead = "json_property_read" (Json, Json, Bool) -> (Json), Throws, Conservative;];
                 JsonEnumerableKeys = "std_json_enumerable_keys" [JsonEnumerableKeys = "json_enumerable_keys" (Json) -> (JsonArray), Throws, Conservative;];
+                JsonRequireCoercible = "std_json_require_coercible" [JsonRequireCoercible = "json_require_coercible" (Json) -> (), Throws, None;];
                 JsonCheckObject = "std_json_check_object" [JsonCheckObject = "json_check_object" (Json) -> (), Throws, None;];
                 JsonOwnKeys = "std_json_own_keys" [JsonOwnKeys = "json_own_keys" (Json) -> (JsonArray), Throws, Conservative;];
                 JsonDescriptor = "std_json_descriptor" [JsonDescriptor = "json_descriptor" (Json, Json) -> (Json), Throws, Conservative;];
@@ -456,6 +457,7 @@ macro_rules! intrinsic_catalog {
                 JsonIterNext = "std_json_iter_next" [JsonIterNext = "json_iter_next" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonCollectionIterNext = "std_json_collection_iter_next" [JsonCollectionIterNext = "json_collection_iter_next" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonArrayPush = "std_json_array_push" [JsonArrayPush = "json_array_push" (Json, JsonArray) -> (Number), Throws, Conservative;];
+                JsonArguments = "std_json_arguments" [JsonArguments = "json_arguments" (JsonArray) -> (Json), Effectful, Conservative;];
                 JsonArrayConstruct = "std_json_array_construct" [JsonArrayConstruct = "json_array_construct" (JsonArray) -> (Json), Throws, Conservative;];
                 JsonArrayJoin = "std_json_array_join" [JsonArrayJoin = "json_array_join" (Json, Json) -> (String), Throws, Conservative;];
                 JsonIterationBound = "std_json_iteration_bound" [JsonIterationBound = "json_iteration_bound" (Json, Bool) -> (Number), Throws, Conservative;];

@@ -396,7 +396,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.request_instance(
                 InstanceReq::new(template, &[], caller)
                     .receiver(Some(Receiver::Class(cinst_id)))
-                    .variable_arity(self.index.view(template).argc.is_some())
+                    .variable_arity(self.index.view(template).arguments.is_some())
                     .at(byte_offset),
             )
         };

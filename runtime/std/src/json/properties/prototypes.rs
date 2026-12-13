@@ -133,6 +133,9 @@ pub(in crate::json) fn object_to_string(value: Json, check_proto: bool) -> *mut 
                 _ => brand(value),
             },
             ITERATOR if has_tag_registry => b"Object".as_slice(),
+            OBJECT if unsafe { word(value, NODE_FLAGS) } & perry_rt_sys::json::ARGUMENTS != 0 => {
+                b"Arguments".as_slice()
+            }
             OBJECT if view::array_length(value).is_some() => b"Array".as_slice(),
             _ => brand(value),
         }

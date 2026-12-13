@@ -379,10 +379,27 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    pub(super) fn builtin_member(&self, receiver: Ty, property: &str) -> Option<Homes> {
+    pub(super) fn member_receiver(&mut self, ty: Ty) -> Ty {
+        if self.types.kind(ty).nominal().is_some()
+            && let Some(array) =
+                crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                    .structure(ty)
+            && matches!(self.types.kind(array), TyKind::Array(_))
+        {
+            return array;
+        }
+        ty
+    }
+
+    pub(super) fn builtin_member(&mut self, receiver: Ty, property: &str) -> Option<Homes> {
         let mut homes = Homes::of(&[Home::ObjectPrototype]);
-        for &ty in self.types.alternatives(&receiver) {
-            homes.insert(self.direct_homes(self.types.kind(ty)));
+        let receiver = self.member_receiver(receiver);
+        homes.insert(self.direct_homes(self.types.kind(receiver)));
+        if let TyKind::Union(span) = self.types.kind(receiver) {
+            for id in self.types.items(span) {
+                let ty = self.member_receiver(self.types[id]);
+                homes.insert(self.direct_homes(self.types.kind(ty)));
+            }
         }
         self.index
             .builtins()
@@ -544,7 +561,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             if property == "length"
                 && let Expr::LocalGet(id) = object
-                && Some(*id) == self.index.view(self.instances[s.inst].template).argc
+                && Some(ArgumentsUse::Count(*id))
+                    == self.index.view(self.instances[s.inst].template).arguments
             {
                 self.record_site(s.inst, site, SiteResolution::Local(*id));
                 return self.eval_expr(s, object);
@@ -653,9 +671,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let name = self.types.intern_name(property);
             if !self.field_absent(s.inst, self.operand(object).origin, name) {
                 self.record_member(s.inst, site, MemberPlan::Property);
-            } else if self.hir.locations.is_pattern_key(byte_offset)
-                || self.hir.locations.is_javascript(byte_offset)
-            {
+            } else if self.hir.locations.permits_missing_property(byte_offset) {
                 self.record_site(s.inst, site, SiteResolution::MissingProperty);
                 return Ok(Ty::VOID);
             }
@@ -726,7 +742,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         class: Option<ClassInstId>,
     ) -> Result<Option<Ty>> {
         let reflective_class = class.is_some_and(|id| self.reflective_instance(inst, id));
-        if stripped == Ty::OPEN || self.boxed_members(stripped) || reflective_class {
+        let boxed = self.boxed_members(stripped) || reflective_class;
+        if stripped == Ty::OPEN || boxed {
             self.record_member(inst, site, MemberPlan::Property);
         }
         let bytes_union = matches!(self.types.kind(stripped), TyKind::Union(span) if self.types.ty_slice(span).iter().any(|&member| matches!(self.types.kind(member), TyKind::Named(name) if name.get(self.ctx) == "Uint8Array")));
@@ -840,7 +857,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_member(inst, site, plan);
             return Ok(Some(Ty::DYNAMIC));
         }
-        Ok(ty)
+        if ty.is_none() && !boxed && matches!(self.types.kind(stripped), TyKind::Union(_)) {
+            self.make_dynamic(stripped);
+            self.record_member(inst, site, MemberPlan::Property);
+            return Ok(Some(Ty::DYNAMIC));
+        }
+        Ok(ty.or_else(|| boxed.then_some(Ty::DYNAMIC)))
     }
 
     pub(super) fn class_declaration(&self, id: ClassInstId) -> &'h perry_hir::ir::Class {

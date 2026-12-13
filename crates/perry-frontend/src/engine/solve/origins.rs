@@ -140,9 +140,15 @@ impl Selector {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ArgumentPack {
+    All,
+    Rest(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Port {
     Parameter(u32),
-    Rest(u32),
+    Pack(ArgumentPack),
     Receiver,
     Environment(TemplateId),
     Function(BoxedId),
@@ -155,7 +161,7 @@ enum Operation {
     Generated(Option<ExprIdx>, Runtime),
     Recursive,
     Frame,
-    Rest,
+    Pack(ArgumentPack),
     Promise,
 }
 
@@ -215,8 +221,7 @@ struct Projection {
 pub(super) struct Scope {
     outputs: Option<OriginId>,
     residual: Option<ProjectionId>,
-    fresh: Option<OriginId>,
-    unrestricted: bool,
+    escapes_inputs: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -243,11 +248,11 @@ struct Object {
     name: Origin,
     visibility: Visibility,
     slots: Option<ProjectionId>,
-    previous: Option<OriginId>,
 }
 
 #[derive(Default)]
 pub(super) struct Origins {
+    pub(super) module: Option<InstanceId>,
     index: FxHashMap<Origin<()>, OriginId>,
     objects: IdxVec<OriginId, Object>,
     slots: IdxVec<ProjectionId, Projection>,
@@ -380,19 +385,12 @@ impl Facts {
             }
             return id;
         }
-        let owner = self.origins.owner(name);
-        let scope = &mut self.origins.scopes[owner];
         let id = self.origins.objects.push(Object {
             name,
             visibility: Visibility::Private,
             slots: None,
-            previous: scope.fresh,
         });
         self.origins.index.insert(key, id);
-        scope.fresh = Some(id);
-        if scope.unrestricted {
-            self.mark(Fact::Inventory(owner));
-        }
         id
     }
 
@@ -406,12 +404,7 @@ impl Facts {
 
     /// Read a completed projection without creating facts. A free input has no
     /// checking evidence here, except for the unique module frame.
-    pub(super) fn written_elements(
-        &self,
-        types: &mut TypeTable,
-        init: InstanceId,
-        origin: Provenance,
-    ) -> Option<Ty> {
+    pub(super) fn written_elements(&self, types: &mut TypeTable, origin: Provenance) -> Option<Ty> {
         let origins = &self.origins;
         let mut element = Ty::BOTTOM;
         if origin.is_open() {
@@ -432,7 +425,7 @@ impl Facts {
                     }
                     let frame = origins
                         .index
-                        .get(&Origin::Alloc(Site::new(init, Operation::Frame)))?;
+                        .get(&Origin::Alloc(Site::new(origins.module?, Operation::Frame)))?;
                     self.values[origins.lookup(*frame, key)?].origin
                 }
                 Origin::Input(..) => return None,
@@ -571,12 +564,15 @@ impl Facts {
         let mut sources = Vec::new();
         let mut pending = Vec::new();
         let mut exposed = bases.is_open();
+        // Only a caller can supply a deferred projection. The module has none.
+        let defer = self.origins.module != Some(reader);
         if bases.is_open() {
             sources.push(self.open_projection(subscriptions, reader, key));
         }
         for base in self.origins.ids(bases) {
             let object = &self.origins.objects[base];
-            if !matches!(object.name, Origin::Alloc(_)) {
+            debug_assert_eq!(self.origins.owner(object.name), reader);
+            if defer && !matches!(object.name, Origin::Alloc(_)) {
                 pending.push(Provenance::one(base));
             }
             exposed |= object.visibility.exposed();
