@@ -171,7 +171,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<()> {
         let val_ty = self.escaping_type(s.inst, val_ty);
         let field_ty = match self.types.kind(obj_def) {
-            TyKind::Object { props, index } => {
+            TyKind::Object { index, .. } => {
                 let declared =
                     builtins::property_type(self.ctx, self.decls, self.types, obj_def, property);
                 if index.is_none()
@@ -180,8 +180,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && self.types.is_nullish_only(d)
                     && !self.types.accepts(d, val_ty)
                 {
-                    let name = self.types.intern_name(property);
-                    self.facts.widen_field(props, name);
                     Ty::DYNAMIC
                 } else {
                     let touches_func = self.types.has_func(val_ty)

@@ -74,13 +74,19 @@ box.value = original
 const alias: (number | undefined)[] = box.list
 alias[0] = undefined
 console.log(original === alias, original[0], alias[0])
+
+function makeState() { return { output: [], issues: undefined } }
+function finish(state) { state.issues = [1] }
+const state = makeState(), other = makeState()
+finish(state)
+console.log(JSON.stringify(state.issues), other.issues)
 "#,
     )
     .await?;
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "undefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\n"
+        "undefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\n[1] undefined\n"
     );
     Ok(())
 }

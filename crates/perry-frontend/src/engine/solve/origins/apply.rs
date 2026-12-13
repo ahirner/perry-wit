@@ -152,13 +152,25 @@ impl Solver<'_, '_> {
             }
             Origin::Alloc(site) => {
                 let dest = Origin::Alloc(site.import(app.edge));
-                let base = Refs::one(self.facts.intern(dest));
+                let object = self.facts.intern(dest);
+                let base = Refs::one(object);
                 app.mapped.insert(id, base);
                 self.subscriptions.read(reader, Fact::Origin(id));
                 for i in 0..self.facts.origins.objects[id].slots.len() {
                     let (key, loc) = self.facts.origins.objects[id].slots[i];
                     let value = self.import_value(app, loc);
                     self.store(reader, base, key, value);
+                    // Rebased allocations share the producer's representation.
+                    // Propagate the demand for a present carrier, never caller refs.
+                    if let Selector::Field(_) = key
+                        && self.types.is_nullish_only(value.ty)
+                    {
+                        let slot = self.facts.slot(object, key);
+                        let stored = self.read_loc(slot, reader);
+                        if !self.types.accepts(value.ty, stored) {
+                            self.facts.set(loc, Ty::DYNAMIC);
+                        }
+                    }
                 }
                 return base;
             }

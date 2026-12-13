@@ -183,39 +183,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if props.iter().any(|p| p.ty == Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
         }
-        Ok(self.closed_object(s.inst, props))
-    }
-
-    /// Interns a closed record, subscribing `inst` to any later widening of its nullish fields.
-    pub(super) fn closed_object(
-        &mut self,
-        inst: InstanceId,
-        mut props: Vec<crate::engine::types::ObjectProp>,
-    ) -> Ty {
-        let mut has_nullish = props.iter().any(|p| self.types.is_nullish_only(p.ty));
-        while has_nullish {
-            let current = self.types.intern_properties(&props);
-            self.subscriptions.read(inst, Fact::WidenedRecord(current));
-            let Some(widened) = self.facts.widened_fields.get(&current) else {
-                break;
-            };
-            let mut changed = false;
-            has_nullish = false;
-            for prop in &mut props {
-                if self.types.is_nullish_only(prop.ty) {
-                    if widened.contains(&prop.name) {
-                        prop.ty = Ty::DYNAMIC;
-                        changed = true;
-                    } else {
-                        has_nullish = true;
-                    }
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-        self.types.object(&props, None)
+        Ok(self.closed_object(props))
     }
 
     pub(super) fn resource_result(&mut self, member: crate::wit::MemberId) -> Ty {

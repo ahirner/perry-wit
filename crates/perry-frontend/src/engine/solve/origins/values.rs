@@ -281,6 +281,25 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
+    /// Nullish initializers have no present carrier. The literal reads its own
+    /// projected writes, including writes through a structurally different formal.
+    pub(in crate::engine::solve) fn closed_object(&mut self, mut props: Vec<ObjectProp>) -> Ty {
+        if let Some((reader, expr)) = self.active_site {
+            for field in &mut props {
+                if self.types.is_nullish_only(field.ty) {
+                    let site = Site::new(reader, Operation::Expression(expr));
+                    let object = self.facts.intern(Origin::Alloc(site));
+                    let slot = self.facts.slot(object, Selector::Field(field.name));
+                    let stored = self.read_loc(slot, reader);
+                    if stored != Ty::BOTTOM && !self.types.accepts(field.ty, stored) {
+                        field.ty = Ty::DYNAMIC;
+                    }
+                }
+            }
+        }
+        self.types.object(&props, None)
+    }
+
     pub(in crate::engine::solve) fn complete_value(
         &mut self,
         owner: InstanceId,
