@@ -573,24 +573,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    pub(super) fn propagate_writes(&mut self, caller: InstanceId, callee: InstanceId) {
-        if let Ok([caller, callee]) = self
-            .inst_written
-            .as_mut_slice()
-            .get_disjoint_mut([caller.index(), callee.index()])
-        {
-            caller.union_with(callee);
-        }
-    }
-
-    pub(super) fn mark_written(&mut self, inst_id: InstanceId, local: LocalIdx) {
-        let mut cursor = Some(inst_id);
-        while let Some(cur) = cursor {
-            self.inst_written[cur].insert(local.index());
-            cursor = self.instances[cur].capture_owner.instance();
-        }
-    }
-
     pub(super) fn site_mut(&mut self, inst: InstanceId, expr: &Expr) -> Result<&mut SiteEntry> {
         let site = self
             .index
@@ -661,7 +643,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Some(local) = self.index.local_idx(element.id) {
                     self.bind_value(s.inst, local, self.operand(element.value));
                     self.write_local_value(s, local, ty)?;
-                    self.mark_written(s.inst, local);
                 }
                 remaining = tail;
             } else {
@@ -708,7 +689,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                             .unwrap_or(Ty::OPEN);
                         self.element_read(s.inst, ty, elem)
                     };
-                    self.mark_written(s.inst, lidx);
                     let bases = self.operand(source).refs;
                     let refs = self.project(s.inst, source, bases, Selector::Element);
                     self.bind_value(s.inst, lidx, Value { ty: item, refs });
@@ -777,7 +757,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let value = self.complete_value(s.inst, init_expr, array);
                         self.bind_value(s.inst, lidx, value);
                         self.write_local_value(s, lidx, array)?;
-                        self.mark_written(s.inst, lidx);
                         return Ok(FALLTHROUGH);
                     }
                     let cell_kind = if matches!(init_expr, Expr::Array(items, _) if items.is_empty())
@@ -798,7 +777,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                             let value = self.complete_value(s.inst, init_expr, Ty::DYNAMIC);
                             self.bind_value(s.inst, lidx, value);
                             self.write_local_value(s, lidx, Ty::DYNAMIC)?;
-                            self.mark_written(s.inst, lidx);
                             return Ok(FALLTHROUGH);
                         }
                         Some(CellKind::Dict)
@@ -810,7 +788,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let value = self.complete_value(s.inst, init_expr, cell);
                         self.bind_value(s.inst, lidx, value);
                         self.write_local_value(s, lidx, cell)?;
-                        self.mark_written(s.inst, lidx);
                         return Ok(FALLTHROUGH);
                     }
                     let initial = if matches!(init_expr, Expr::MapNew)
@@ -837,9 +814,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                         } = self.types.kind(init_ty)
                     {
                         self.constrain_promise_loc(loc, expected_inner);
-                    }
-                    if !matches!(init_expr, Expr::Undefined) {
-                        self.mark_written(s.inst, lidx);
                     }
                     if matches!(self.types.kind(init_ty), TyKind::Func(_))
                         || self.is_tagged_func_union_in(init_ty, s.inst)
@@ -1058,7 +1032,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(then_flow | else_flow);
             }
             Stmt::While { condition, body } => {
-                self.invalidate_writes(s, body, [condition]);
+                self.invalidate_writes(s, body, Some(condition));
                 let depth = s.guards.depth();
                 self.eval_expr(s, condition)?;
                 s.guards.condition(condition, true);
@@ -1067,7 +1041,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(loop_exits(flow, matches!(condition, Expr::Bool(true))));
             }
             Stmt::DoWhile { condition, body } => {
-                self.invalidate_writes(s, body, [condition]);
+                self.invalidate_writes(s, body, Some(condition));
                 let flow = self.eval_stmts(s, body)?;
                 self.eval_expr(s, condition)?;
                 return Ok(loop_exits(flow, matches!(condition, Expr::Bool(true))));
@@ -1081,11 +1055,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Some(init) = init {
                     self.eval_stmt(s, init)?;
                 }
-                self.invalidate_writes(
-                    s,
-                    body,
-                    condition.as_ref().into_iter().chain(update.as_ref()),
-                );
+                self.invalidate_writes(s, body, condition.as_ref().or(update.as_ref()));
                 let depth = s.guards.depth();
                 if let Some(cond) = condition {
                     self.eval_expr(s, cond)?;
@@ -1242,13 +1212,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         let live_instances = self.live_instances(installed, |id| {
             live_helpers.insert(id.index());
         });
-        let writes = self.write_effects(init_inst, &live_instances);
         let present_builtins = self.present_builtins(&live_instances);
         let present_methods = self.present_methods();
         let facts = self.facts.finish();
         Solved {
             exception_displays: self.exception_displays,
-            writes,
+            writes: self.writes,
             resources: self.resources,
             init_inst,
             instances: self.instances,

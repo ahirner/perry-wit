@@ -995,7 +995,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         });
         self.type_bindings.push(type_bindings.into_boxed_slice());
         self.instance_index.insert(key, inst_id);
-        self.inst_written.push(BitSet::default());
         let mut sites = InstanceSites::default();
         for &(site, kind, resolve_tid, reject_tid) in self.index.promises(template) {
             let resolution = SiteResolution::Promise {
@@ -1017,6 +1016,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.inst_sites.push(sites);
         self.generated_calls.push(GeneratedCalls::default());
         self.subscriptions.inputs.push(Vec::new());
+        self.facts.origins.scopes.push(Default::default());
         self.enqueue(inst_id);
         let result = caller.filter(|_| read_result).map_or(Ty::BOTTOM, |reader| {
             self.read_loc(self.instances[inst_id].return_loc, reader)

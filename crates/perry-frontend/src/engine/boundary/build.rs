@@ -283,7 +283,7 @@ impl<'h> ModuleIndex<'h> {
                     idx.bindings.extend(group.iter().map(|(_, local)| *local));
             }
         }
-        for &(_, expr) in &idx.events {
+        for &(_, (_, expr)) in &idx.calls.0 {
             if let Some(local) =
                 perry_hir::tdz_check::checked_binding(expr).and_then(|id| idx.local_idx(id))
             {
@@ -292,9 +292,6 @@ impl<'h> ModuleIndex<'h> {
                     .insert(LocalFlags::CHECKED_GLOBAL);
             }
         }
-        idx.regions.bodies.sort_unstable_by_key(|row| row.0);
-        idx.events.sort_unstable_by_key(|&(key, _)| key);
-        idx.events.dedup_by_key(|row| row.0);
         idx.external_uses.sort_unstable();
         idx.external_uses.dedup();
         scan.promise_sites.sort_unstable();
@@ -390,7 +387,7 @@ impl ModuleIndex<'_> {
         }
         if locations.has_imports() {
             let functions = &bodies.functions;
-            for &((tid, _), expr) in &self.events {
+            for &(_, (tid, expr)) in &self.calls.0 {
                 let Some(call) = crate::source::SourceCall::of(expr) else {
                     continue;
                 };

@@ -18,7 +18,7 @@ struct Application<'a> {
     edge: u32,
     read_edge: u32,
     actuals: Actuals<'a>,
-    mapped: HashMap<OriginId, Refs>,
+    mapped: HashMap<OriginId, Option<Refs>>,
 }
 
 impl Solver<'_, '_> {
@@ -82,19 +82,32 @@ impl Solver<'_, '_> {
         if refs.is_open() {
             mapped.push(Refs::UNKNOWN);
         }
-        for i in 0..count {
-            let id = self.facts.origins.members(&refs)[i];
-            mapped.push(self.import_origin(app, id));
-        }
+        self.for_origins(refs, |solver, id| {
+            mapped.push(solver.import_origin(app, id))
+        });
         self.facts.origins.union(&mapped)
     }
 
     fn import_origin(&mut self, app: &mut Application<'_>, id: OriginId) -> Refs {
-        if let Some(&refs) = app.mapped.get(&id) {
-            return refs;
-        }
         let actuals = app.actuals;
         let reader = actuals.site.owner;
+        if let Some(&mapped) = app.mapped.get(&id) {
+            if let Some(refs) = mapped {
+                return refs;
+            }
+            // Only a back edge needs a persistent approximation. All other
+            // substitutions read their dependencies directly.
+            let key = (app.read_edge, id);
+            let image = match self.facts.origins.images.get(&key) {
+                Some(&loc) => loc,
+                None => {
+                    let loc = self.facts.alloc(Ty::BOTTOM);
+                    self.facts.origins.images.insert(key, loc);
+                    loc
+                }
+            };
+            return self.subscribed_value(reader, image).refs;
+        }
         let refs = match self.facts.origins.objects[id].name {
             Origin::Input(instance, port) => {
                 let edge = self.facts.origins.edges[app.edge as usize];
@@ -155,39 +168,12 @@ impl Solver<'_, '_> {
                 let dest = Origin::Alloc(site.import(app.edge));
                 let object = self.facts.intern(dest);
                 let base = Refs::one(object);
-                app.mapped.insert(id, base);
-                self.subscriptions.read(reader, Fact::Origin(id));
-                for i in 0..self.facts.origins.objects[id].slots.len() {
-                    let (key, loc) = self.facts.origins.objects[id].slots[i];
-                    let value = self.import_value(app, loc);
-                    self.store(reader, base, key, value);
-                    // Rebased allocations share the producer's representation.
-                    // Propagate the demand for a present carrier, never caller refs.
-                    if let Selector::Field(_) = key
-                        && self.types.is_nullish_only(value.ty)
-                    {
-                        let slot = self.facts.slot(object, key);
-                        let stored = self.read_loc(slot, reader);
-                        if !self.types.accepts(value.ty, stored) {
-                            self.facts.set(loc, Ty::DYNAMIC);
-                        }
-                    }
-                }
+                app.mapped.insert(id, Some(base));
+                self.transfer_slots(app, id, base);
                 return base;
             }
             Origin::Load(site, key) => {
-                // A cyclic image reads the last approximation. A change to that
-                // approximation is an ordinary dependency of this caller.
-                let key_id = (app.read_edge, id);
-                let image = if let Some(&loc) = self.facts.origins.images.get(&key_id) {
-                    loc
-                } else {
-                    let loc = self.facts.alloc(Ty::BOTTOM);
-                    self.facts.origins.images.insert(key_id, loc);
-                    loc
-                };
-                let previous = self.subscribed_value(reader, image);
-                app.mapped.insert(id, previous.refs);
+                app.mapped.insert(id, None);
                 let bases = self.import_value(app, self.facts.origins.bases[&id]);
                 let loaded = self.facts.load(
                     &mut self.subscriptions,
@@ -196,12 +182,76 @@ impl Solver<'_, '_> {
                     bases.refs,
                     key,
                 );
-                self.facts.write_refs(image, loaded);
-                self.facts.values[image].refs
+                if let Some(&image) = self.facts.origins.images.get(&(app.read_edge, id)) {
+                    self.facts.write_refs(image, loaded);
+                    self.facts.values[image].refs
+                } else {
+                    loaded
+                }
             }
         };
-        app.mapped.insert(id, refs);
+        app.mapped.insert(id, Some(refs));
         refs
+    }
+
+    fn invalidate_capture(&mut self, site: Site, key: Selector) {
+        if let Selector::Capture(local) = key
+            && let Operation::Expression(expr) | Operation::Generated(Some(expr), _) =
+                site.operation
+            && !matches!(
+                self.inst_sites[site.owner]
+                    .get(expr)
+                    .and_then(|entry| entry.resolution),
+                Some(SiteResolution::TimerStart { .. } | SiteResolution::PromiseReaction { .. })
+            )
+        {
+            self.call_write(site.owner, expr, local);
+        }
+    }
+
+    fn transfer_slots(&mut self, app: &mut Application<'_>, id: OriginId, base: Refs) {
+        let caller = app.actuals.site.owner;
+        self.subscriptions.read(caller, Fact::Origin(id));
+        let mut rows = self.facts.origins.objects[id].slots;
+        while let Some(row) = rows {
+            let Projection { key, slot, next } = self.facts.origins.slots[row];
+            rows = next;
+            let value = self.import_value(app, slot);
+            self.store(caller, base, key, value);
+            if matches!(self.facts.origins.objects[id].name, Origin::Alloc(_)) {
+                if let Selector::Field(_) = key
+                    && self.types.is_nullish_only(value.ty)
+                    && let Refs::Known(Members::One(object)) = base
+                {
+                    let target = self.facts.slot(Target::Named(object), key);
+                    let stored = self.read_loc(target, caller);
+                    if !self.types.accepts(value.ty, stored) {
+                        self.facts.set(slot, Ty::DYNAMIC);
+                    }
+                }
+                continue;
+            }
+            self.invalidate_capture(app.actuals.site, key);
+            if key == Selector::Element {
+                self.for_origins(base, |solver,id| {
+                    if let Some(array) = solver.allocation_layout(id)
+                        && let TyKind::Cell { loc, kind } = solver.types.kind(array)
+                        && kind.is_array()
+                    {
+                        // Only an inferred element needs a recursive type equation.
+                        // A shared allocation site alone cannot establish one.
+                        let ty = if matches!(solver.types.kind(value.ty), TyKind::Cell { kind, .. } if kind.is_array())
+                            && value.refs == Refs::one(id)
+                        {
+                            array
+                        } else {
+                            value.ty
+                        };
+                        solver.write_cell(loc, ty);
+                    }
+                });
+            }
+        }
     }
 
     fn apply_instance(&mut self, actuals: Actuals<'_>, role: usize, target: InstanceId) -> Refs {
@@ -243,47 +293,28 @@ impl Solver<'_, '_> {
             }
         }
         self.subscriptions.read(caller, Fact::Effects(target));
-        let count = self.facts.origins.exposed.get(&target).map_or(0, Vec::len);
-        for i in 0..count {
-            let id = self.facts.origins.exposed[&target][i];
-            let imported = self.import_origin(&mut app, id);
-            self.expose(imported);
+        let scope = self.facts.origins.scopes[target];
+        if scope.unrestricted {
+            self.expose_all(caller);
         }
-        let count = self.facts.origins.effects.get(&target).map_or(0, Vec::len);
-        for i in 0..count {
-            let Write {
-                target: place,
-                key,
-                slot,
-            } = self.facts.origins.effects[&target][i];
-            let value = self.import_value(&mut app, slot);
-            let base = match place {
-                Target::Named(id) => self.import_origin(&mut app, id),
-                Target::Unknown(scope) => {
-                    self.store_unknown(caller, scope, key, value);
-                    continue;
-                }
-            };
-            self.store(caller, base, key, value);
-            if key == Selector::Element {
-                for j in 0..self.facts.origins.members(&base).len() {
-                    let id = self.facts.origins.members(&base)[j];
-                    if let Some(array) = self.allocation_layout(id)
-                        && let TyKind::Cell { loc, kind } = self.types.kind(array)
-                        && kind.is_array()
-                    {
-                        // Only an inferred element needs a recursive type equation.
-                        // A shared allocation site alone cannot establish one.
-                        let ty = if matches!(self.types.kind(value.ty), TyKind::Cell { kind, .. } if kind.is_array())
-                            && value.refs == Refs::one(id)
-                        {
-                            array
-                        } else {
-                            value.ty
-                        };
-                        self.write_cell(loc, ty);
-                    }
-                }
+        let mut rows = scope.residual;
+        while let Some(row) = rows {
+            let Projection { key, slot, next } = self.facts.origins.slots[row];
+            rows = next;
+            let stored = self.import_value(&mut app, slot);
+            self.store(caller, Refs::UNKNOWN, key, stored);
+            self.invalidate_capture(site, key);
+        }
+        let mut output = scope.outputs;
+        while let Some(id) = output {
+            let visibility = self.facts.origins.objects[id].visibility;
+            output = visibility.next();
+            let base = self.import_origin(&mut app, id);
+            if visibility.exposed() {
+                self.expose(base);
+            }
+            if self.facts.origins.outward(id).is_some() {
+                self.transfer_slots(&mut app, id, base);
             }
         }
         let result = self.import_value(&mut app, self.instances[target].return_loc);
@@ -334,16 +365,14 @@ impl Solver<'_, '_> {
             result = self.facts.origins.join(result, refs);
         }
         self.note_element_write(Ty::DYNAMIC);
-        let scope = if actuals.function.is_open() && actuals.receiver.is_open() {
-            Scope::All
-        } else {
-            Scope::Exposed
-        };
+        if actuals.function.is_open() && actuals.receiver.is_open() {
+            self.expose_all(owner);
+        }
         let payload = Value {
             ty: Ty::DYNAMIC,
             refs: Refs::UNKNOWN,
         };
-        self.store_unknown(owner, scope, Selector::Any, payload);
+        self.store(owner, Refs::UNKNOWN, Selector::Any, payload);
         if let Some(promise) = actuals.reject {
             self.store(owner, promise, Selector::Rejected, payload);
         } else {
@@ -373,20 +402,19 @@ impl Solver<'_, '_> {
                 // A boxed dispatcher can still reach a specific guest closure.
                 // Keep its writes and fresh allocations alongside the open arm.
                 let mut refs = self.opaque_call(actuals);
-                for i in 0..self.facts.origins.members(&actuals.function).len() {
-                    let id = self.facts.origins.members(&actuals.function)[i];
-                    if let Some(SiteResolution::Boxed { arm, .. }) = self.allocation_site(id) {
-                        let known = self.apply_instance(
+                self.for_origins(actuals.function, |solver, id| {
+                    if let Some(SiteResolution::Boxed { arm, .. }) = solver.allocation_site(id) {
+                        let known = solver.apply_instance(
                             Actuals {
                                 function: Refs::one(id),
                                 ..actuals
                             },
                             role,
-                            self.boxed[arm].target,
+                            solver.boxed[arm].target,
                         );
-                        refs = self.facts.origins.join(refs, known);
+                        refs = solver.facts.origins.join(refs, known);
                     }
-                }
+                });
                 refs
             }
             None => Refs::EMPTY,

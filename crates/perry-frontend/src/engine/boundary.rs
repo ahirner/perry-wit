@@ -1,11 +1,11 @@
 //! Single-pass boundary indexing over Perry HIR.
 use super::BitSet;
-use super::plans::{ExprIdx, Expressions, SiteRows};
+use super::plans::{ExprIdx, LoopSite};
 use super::solve::SiteResolution;
 pub(crate) use super::types::LocalFlags;
 use super::types::{
     BindingSpan, CaptureSpan, ClassId, Idx, IdxVec, LocId, LocalIdx, LocalInfo, LocalStorage, Pool,
-    RegionId, TemplateId, Ty, TypeTable,
+    TemplateId, Ty, TypeTable,
 };
 use crate::hir_compat;
 use crate::source::{CallerKind, MemberKind};
@@ -246,49 +246,8 @@ pub(super) enum GenericOwner {
     Class(ClassId),
 }
 
-/// The expression sites one template registers while scanning a statement list or a test.
-pub(super) struct SourceRegion {
-    pub(super) template: TemplateId,
-    pub(super) sites: std::ops::Range<ExprIdx>,
-}
-
-/// Source regions whose writes end narrowing guards. Statement slices refer to the indexed HIR.
-#[derive(Default)]
-pub(crate) struct Regions {
-    bodies: Vec<((*const Stmt, usize), RegionId)>,
-    tests: SiteRows<RegionId>,
-}
-
-impl Regions {
-    pub(crate) fn of<'t>(
-        &self,
-        expressions: &Expressions<'_>,
-        body: &[Stmt],
-        tests: impl IntoIterator<Item = &'t Expr>,
-        found: &mut impl FnMut(RegionId),
-    ) {
-        if !body.is_empty() {
-            let key = (body.as_ptr(), body.len());
-            let Some(&region) = super::plans::lookup(&self.bodies, key) else {
-                panic!("every statement body is indexed");
-            };
-            found(region);
-        }
-        for test in tests {
-            if let Some(&region) = expressions
-                .index(test)
-                .and_then(|site| self.tests.get(site))
-            {
-                found(region);
-            }
-        }
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct ModuleIndex<'h> {
-    pub(super) regions: Regions,
-    pub(super) source_regions: IdxVec<RegionId, SourceRegion>,
     pub(super) type_slots: HashMap<(GenericOwner, crate::shapes::TypeName), usize>,
     external_uses: Vec<(TemplateId, LocalId)>,
     pub(super) expressions: super::plans::Expressions<'h>,
@@ -297,7 +256,7 @@ pub(crate) struct ModuleIndex<'h> {
     runtime_functions: HashMap<&'h str, TemplateId>,
     pub(super) functions: Vec<Option<TemplateId>>,
     layouts: IdxVec<TemplateId, TemplateLayout>,
-    pub(super) events: Vec<((TemplateId, ExprIdx), &'h Expr)>,
+    calls: super::plans::SiteRows<(TemplateId, &'h Expr)>,
     promises: Pool<super::types::PromiseSpan, (ExprIdx, PromiseSiteKind, TemplateId, TemplateId)>,
     bindings: Pool<BindingSpan, SourceLocal<'h>>,
     capture_pool: Pool<CaptureSpan, LocalIdx>,

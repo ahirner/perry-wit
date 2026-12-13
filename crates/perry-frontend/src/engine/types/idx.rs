@@ -134,10 +134,10 @@ id_type!(
     ClassInstId,
     LocId,
     OriginId,
+    ProjectionId,
     LocalIdx,
     BoxedId,
     HelperId,
-    RegionId,
 );
 
 /// Stable IDs into append-only sets. A duplicate lookup borrows the key without allocating.
@@ -245,7 +245,6 @@ span_type!(
     CaptureConversionSpan,
     CaptureSpan,
     ActivationSpan,
-    WriteSpan,
 );
 
 impl<T> IdxVec<LocId, T> {

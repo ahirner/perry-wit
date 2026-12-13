@@ -162,8 +162,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             .map(|ty| ty.guarded(s.guards.primitive(expr)));
         let result = result.map(|ty| self.complete_value(s.inst, expr, ty));
         s.current_span = previous;
-        self.active_site = previous_site;
-        self.invalidate_call(s, expr);
+        if let Some((_, site)) = std::mem::replace(&mut self.active_site, previous_site) {
+            self.invalidate_call(s, site);
+        }
         result
     }
 
@@ -432,7 +433,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if let Some(cur) = self.read_local_value(s.inst, lidx) {
                         self.record_coercion(s.inst, value, val_ty, cur);
                     }
-                    self.mark_written(s.inst, lidx);
                 }
                 Ok(val_ty)
             }
@@ -737,7 +737,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Some(lidx) = self.index.local_idx(*id) {
                     self.write_local_value(s, lidx, val_ty)?;
                     self.bind_value(s.inst, lidx, self.operand(value));
-                    self.mark_written(s.inst, lidx);
                 }
                 self.eval_expr(s, body)
             }
@@ -1054,10 +1053,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let prev = self.eval_local_get(s, *id, None)?;
                 self.convert_to_primitive(s.inst, prev)?;
                 s.guards.assign(*id);
+                let updated = self.updated(prev);
                 if let Some(lidx) = self.index.local_idx(*id) {
-                    self.mark_written(s.inst, lidx);
+                    self.bind_value(s.inst, lidx, Value::scalar(updated));
                 }
-                Ok(self.updated(prev))
+                Ok(updated)
             }
             _ => {
                 if let Expr::NumberCoerce(operand) = expr {

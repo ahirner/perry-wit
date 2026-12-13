@@ -108,7 +108,7 @@ impl<'h> Solver<'h, '_> {
             .objects
             .iter()
             .filter(|object| live.contains(self.facts.origins.owner(object.name).index()))
-            .flat_map(|object| object.slots.iter().map(|&(_, loc)| loc));
+            .flat_map(|object| self.facts.origins.entries(object.slots).map(|row| row.slot));
         let pending: Vec<_> = frames
             .chain(slots)
             .filter(|&loc| {
@@ -171,10 +171,18 @@ impl<'h> Solver<'h, '_> {
             let base = self.environment(inst, info.owner);
             self.store(inst, base, Selector::Capture(local), value);
         }
-        if info.owner == self.instances[inst].template
-            && let Some(loc) = self.local_location(inst, local)
-        {
-            self.facts.write_refs(loc, value.refs);
+        if let Some(loc) = self.local_location(inst, local) {
+            if info.owner == self.instances[inst].template {
+                self.facts.write_refs(loc, value.refs);
+            }
+            // An uninitialized binding reads as undefined. An assignment whose
+            // value is still pending must wait for that value instead.
+            if value.ty == Ty::BOTTOM
+                && info.flags.contains(LocalFlags::DEFERRED)
+                && self.facts.pending_assignments.insert(loc.index())
+            {
+                self.facts.mark(Fact::Storage(loc));
+            }
         }
     }
 
@@ -289,7 +297,9 @@ impl<'h> Solver<'h, '_> {
                 if self.types.is_nullish_only(field.ty) {
                     let site = Site::new(reader, Operation::Expression(expr));
                     let object = self.facts.intern(Origin::Alloc(site));
-                    let slot = self.facts.slot(object, Selector::Field(field.name));
+                    let slot = self
+                        .facts
+                        .slot(Target::Named(object), Selector::Field(field.name));
                     let stored = self.read_loc(slot, reader);
                     if stored != Ty::BOTTOM && !self.types.accepts(field.ty, stored) {
                         field.ty = Ty::DYNAMIC;
@@ -329,16 +339,15 @@ impl<'h> Solver<'h, '_> {
         ) {
             return;
         }
-        for i in 0..self.facts.origins.members(&refs).len() {
-            let origin = self.facts.origins.members(&refs)[i];
-            if let Some(layout) = self.allocation_layout(origin) {
-                if self.types.array_storage_loc(view).is_some() {
-                    self.require_layout(view, layout);
+        self.for_origins(refs, |solver, origin| {
+            if let Some(layout) = solver.allocation_layout(origin) {
+                if solver.types.array_storage_loc(view).is_some() {
+                    solver.require_layout(view, layout);
                 } else {
-                    self.constrain_array_element(layout, view);
+                    solver.constrain_array_element(layout, view);
                 }
             }
-        }
+        });
     }
 
     /// All contexts of a site share one emitted instruction.

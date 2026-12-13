@@ -1,6 +1,6 @@
 //! Reference facts live on value locations. Layout representatives never enter a set of objects.
 use super::*;
-use crate::engine::types::{ExprIdx, NameId, OriginId};
+use crate::engine::types::{ExprIdx, NameId, OriginId, ProjectionId};
 use indexmap::IndexSet;
 
 mod apply;
@@ -146,39 +146,61 @@ enum Origin {
     Load(Site, Selector),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Scope {
-    Exposed,
-    All,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Target {
     Named(OriginId),
-    Unknown(Scope),
+    Residual(InstanceId),
 }
 
 #[derive(Clone, Copy)]
-struct Write {
-    target: Target,
+struct Projection {
     key: Selector,
     slot: LocId,
+    next: Option<ProjectionId>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Scope {
+    outputs: Option<OriginId>,
+    residual: Option<ProjectionId>,
+    fresh: Option<OriginId>,
+    unrestricted: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Visibility {
+    Private,
+    Output(Option<OriginId>),
+    Exposed(Option<OriginId>),
+}
+
+impl Visibility {
+    fn next(self) -> Option<OriginId> {
+        match self {
+            Self::Private => None,
+            Self::Output(next) | Self::Exposed(next) => next,
+        }
+    }
+
+    fn exposed(self) -> bool {
+        matches!(self, Self::Exposed(_))
+    }
 }
 
 struct Object {
-    exposed: bool,
     name: Origin,
-    slots: Vec<(Selector, LocId)>,
+    visibility: Visibility,
+    slots: Option<ProjectionId>,
+    previous: Option<OriginId>,
 }
 
 #[derive(Default)]
 pub(super) struct Origins {
     ids: HashMap<Origin, OriginId>,
     objects: IdxVec<OriginId, Object>,
+    slots: IdxVec<ProjectionId, Projection>,
+    pub(super) scopes: IdxVec<InstanceId, Scope>,
     sets: IndexSet<Box<[OriginId]>>,
-    effects: HashMap<InstanceId, Vec<Write>>,
-    exposed: HashMap<InstanceId, Vec<OriginId>>,
-    inventory: HashMap<InstanceId, Vec<OriginId>>,
     edges: IndexSet<Edge>,
     bases: HashMap<OriginId, LocId>,
     images: HashMap<(u32, OriginId), LocId>,
@@ -186,17 +208,14 @@ pub(super) struct Origins {
 }
 
 impl Origins {
-    pub(super) fn sizes(&self) -> [usize; 9] {
+    pub(super) fn sizes(&self) -> [usize; 6] {
         [
-            self.ids.len(),
+            self.objects.len(),
             self.sets.len(),
-            self.objects.iter().map(|o| o.slots.len()).sum(),
-            self.effects.values().map(Vec::len).sum(),
+            self.slots.len(),
             self.edges.len(),
             self.bases.len(),
             self.images.len(),
-            self.exposed.values().map(Vec::len).sum(),
-            self.inventory.values().map(Vec::len).sum(),
         ]
     }
 
@@ -214,23 +233,23 @@ impl Origins {
         (!matches!(name, Origin::Alloc(_))).then(|| self.owner(name))
     }
 
-    fn residuals(&self, owner: InstanceId, key: Selector) -> impl Iterator<Item = LocId> + '_ {
-        self.effects
-            .get(&owner)
-            .into_iter()
-            .flatten()
-            .filter_map(move |row| {
-                (matches!(row.target, Target::Unknown(_)) && key.overlaps(row.key))
-                    .then_some(row.slot)
-            })
+    fn entries(&self, mut head: Option<ProjectionId>) -> impl Iterator<Item = Projection> + '_ {
+        std::iter::from_fn(move || {
+            let item = self.slots[head?];
+            head = item.next;
+            Some(item)
+        })
     }
 
-    fn candidates(&self, owner: InstanceId, scope: Scope) -> &[OriginId] {
-        let members = match scope {
-            Scope::Exposed => &self.exposed,
-            Scope::All => &self.inventory,
-        };
-        members.get(&owner).map_or(&[], Vec::as_slice)
+    fn lookup(&self, base: OriginId, key: Selector) -> Option<LocId> {
+        self.entries(self.objects[base].slots)
+            .find(|row| row.key == key)
+            .map(|row| row.slot)
+    }
+
+    fn residuals(&self, owner: InstanceId, key: Selector) -> impl Iterator<Item = LocId> + '_ {
+        self.entries(self.scopes[owner].residual)
+            .filter_map(move |row| key.overlaps(row.key).then_some(row.slot))
     }
 
     pub(super) fn members<'a>(&'a self, refs: &'a Refs) -> &'a [OriginId] {
@@ -308,14 +327,18 @@ impl Facts {
             return id;
         }
         let owner = self.origins.owner(name);
+        let scope = &mut self.origins.scopes[owner];
         let id = self.origins.objects.push(Object {
             name,
-            exposed: false,
-            slots: Vec::new(),
+            visibility: Visibility::Private,
+            slots: None,
+            previous: scope.fresh,
         });
         self.origins.ids.insert(name, id);
-        self.origins.inventory.entry(owner).or_default().push(id);
-        self.mark(Fact::Inventory(owner));
+        scope.fresh = Some(id);
+        if scope.unrestricted {
+            self.mark(Fact::Inventory(owner));
+        }
         id
     }
 
@@ -353,11 +376,7 @@ impl Facts {
                     let frame = origins
                         .ids
                         .get(&Origin::Alloc(Site::new(init, Operation::Frame)))?;
-                    let (_, slot) = origins.objects[*frame]
-                        .slots
-                        .iter()
-                        .find(|(k, _)| *k == key)?;
-                    self.values[*slot].refs
+                    self.values[origins.lookup(*frame, key)?].refs
                 }
                 Origin::Input(..) => return None,
             };
@@ -369,13 +388,13 @@ impl Facts {
                     return None;
                 }
                 let storage = &origins.objects[object];
-                if storage.exposed {
+                if storage.visibility.exposed() {
                     let owner = origins.owner(storage.name);
                     for slot in origins.residuals(owner, Selector::Element) {
                         element = types.join(element, self.values[slot].ty);
                     }
                 }
-                for &(key, slot) in &storage.slots {
+                for Projection { key, slot, .. } in origins.entries(storage.slots) {
                     if key.overlaps(Selector::Element) {
                         element = types.join(element, self.values[slot].ty);
                     }
@@ -385,17 +404,40 @@ impl Facts {
         (element != Ty::BOTTOM).then_some(element)
     }
 
-    fn slot(&mut self, base: OriginId, key: Selector) -> LocId {
-        if let Some(&(_, loc)) = self.origins.objects[base]
-            .slots
-            .iter()
-            .find(|(k, _)| *k == key)
-        {
-            return loc;
+    fn slot(&mut self, target: Target, key: Selector) -> LocId {
+        let next = match target {
+            Target::Named(id) => self.origins.objects[id].slots,
+            Target::Residual(owner) => self.origins.scopes[owner].residual,
+        };
+        if let Some(row) = self.origins.entries(next).find(|r| r.key == key) {
+            return row.slot;
         }
-        let loc = self.alloc(Ty::BOTTOM);
-        self.origins.objects[base].slots.push((key, loc));
-        loc
+        let slot = self.alloc(Ty::BOTTOM);
+        let head = Some(self.origins.slots.push(Projection { key, slot, next }));
+        match target {
+            Target::Named(id) => {
+                self.origins.objects[id].slots = head;
+                self.mark(Fact::Origin(id));
+                if next.is_none()
+                    && let Some(owner) = self.origins.outward(id)
+                {
+                    self.publish(owner, id);
+                }
+            }
+            Target::Residual(owner) => {
+                self.origins.scopes[owner].residual = head;
+                self.mark(Fact::Effects(owner));
+            }
+        }
+        slot
+    }
+
+    fn publish(&mut self, owner: InstanceId, id: OriginId) {
+        let object = &mut self.origins.objects[id];
+        if matches!(object.visibility, Visibility::Private) {
+            object.visibility = Visibility::Output(self.origins.scopes[owner].outputs.replace(id));
+            self.mark(Fact::Effects(owner));
+        }
     }
 
     pub(super) fn write_refs(&mut self, loc: LocId, refs: Refs) -> bool {
@@ -417,15 +459,6 @@ impl Facts {
         old != self.values[slot]
     }
 
-    fn publish(&mut self, owner: InstanceId, target: Target, key: Selector, slot: LocId) {
-        self.origins
-            .effects
-            .entry(owner)
-            .or_default()
-            .push(Write { target, key, slot });
-        self.mark(Fact::Effects(owner));
-    }
-
     fn read_slots(
         &self,
         subscriptions: &mut Subscriptions,
@@ -435,7 +468,12 @@ impl Facts {
         sources: &mut Vec<Refs>,
     ) {
         subscriptions.read(reader, Fact::Origin(base));
-        for &(stored, loc) in &self.origins.objects[base].slots {
+        for Projection {
+            key: stored,
+            slot: loc,
+            ..
+        } in self.origins.entries(self.origins.objects[base].slots)
+        {
             if key.overlaps(stored) {
                 subscriptions.read(reader, Fact::Storage(loc));
                 sources.push(self.values[loc].refs);
@@ -454,10 +492,15 @@ impl Facts {
         if let Some(&refs) = self.origins.open_reads.get(&(reader, key)) {
             return refs;
         }
-        subscriptions.read(reader, Fact::Exposed(reader));
+        subscriptions.read(reader, Fact::Effects(reader));
         let mut sources = vec![Refs::UNKNOWN];
-        for &base in self.origins.candidates(reader, Scope::Exposed) {
-            self.read_slots(subscriptions, reader, base, key, &mut sources);
+        let mut outputs = self.origins.scopes[reader].outputs;
+        while let Some(base) = outputs {
+            let visibility = self.origins.objects[base].visibility;
+            outputs = visibility.next();
+            if visibility.exposed() {
+                self.read_slots(subscriptions, reader, base, key, &mut sources);
+            }
         }
         let refs = self.origins.union(&sources);
         self.origins.open_reads.insert((reader, key), refs);
@@ -482,8 +525,8 @@ impl Facts {
             if self.origins.outward(base).is_some() {
                 pending.push(Refs::one(base));
             }
-            exposed |= self.origins.objects[base].exposed;
-            if !bases.is_open() || !self.origins.objects[base].exposed {
+            exposed |= self.origins.objects[base].visibility.exposed();
+            if !bases.is_open() || !self.origins.objects[base].visibility.exposed() {
                 self.read_slots(subscriptions, reader, base, key, &mut sources);
             }
         }

@@ -40,18 +40,12 @@ impl<'h> ModuleIndex<'h> {
         }
     }
 
-    fn record_region(&mut self, template: TemplateId, start: ExprIdx) -> RegionId {
-        let sites = start..self.expressions.end();
-        self.source_regions.push(SourceRegion { template, sites })
-    }
-
     pub(super) fn scan_stmts(
         &mut self,
         scan: &mut ScanCtx<'h, '_>,
         stmts: &'h [Stmt],
         owner: TemplateId,
     ) {
-        let start = self.expressions.end();
         let module_root = owner == TemplateId::INIT && std::ptr::eq(stmts, self.view(owner).body);
         for stmt in stmts {
             match stmt {
@@ -134,15 +128,14 @@ impl<'h> ModuleIndex<'h> {
                     else_branch,
                 } => {
                     self.expressions.control(condition);
-                    self.scan_test(scan, condition, owner);
+                    self.scan_expr(scan, condition, owner);
                     self.scan_stmts(scan, then_branch, owner);
                     if let Some(else_branch) = else_branch {
                         self.scan_stmts(scan, else_branch, owner);
                     }
                 }
                 Stmt::While { condition, body } | Stmt::DoWhile { condition, body } => {
-                    self.scan_test(scan, condition, owner);
-                    self.scan_stmts(scan, body, owner);
+                    self.scan_loop(scan, owner, body, Some(condition), None);
                 }
                 Stmt::For {
                     init,
@@ -153,10 +146,7 @@ impl<'h> ModuleIndex<'h> {
                     if let Some(init) = init {
                         self.scan_stmts(scan, std::slice::from_ref(init), owner);
                     }
-                    for test in condition.iter().chain(update) {
-                        self.scan_test(scan, test, owner);
-                    }
-                    self.scan_stmts(scan, body, owner);
+                    self.scan_loop(scan, owner, body, condition.as_ref(), update.as_ref());
                 }
                 Stmt::Try {
                     body,
@@ -219,19 +209,27 @@ impl<'h> ModuleIndex<'h> {
         }
         if !stmts.is_empty() {
             self.locals.index_elements(stmts);
-            let region = self.record_region(owner, start);
-            self.regions
-                .bodies
-                .push(((stmts.as_ptr(), stmts.len()), region));
         }
     }
 
-    fn scan_test(&mut self, scan: &mut ScanCtx<'h, '_>, expr: &'h Expr, owner: TemplateId) {
+    fn scan_loop(
+        &mut self,
+        scan: &mut ScanCtx<'h, '_>,
+        owner: TemplateId,
+        body: &'h [Stmt],
+        condition: Option<&'h Expr>,
+        update: Option<&'h Expr>,
+    ) {
         let start = self.expressions.end();
-        self.scan_expr(scan, expr, owner);
-        let region = self.record_region(owner, start);
-        let site = self.expressions.register(expr);
-        self.regions.tests.set(site, region);
+        for expr in condition.into_iter().chain(update) {
+            self.scan_expr(scan, expr, owner);
+        }
+        self.scan_stmts(scan, body, owner);
+        if let Some(head) = LoopSite::of(body, condition.or(update)) {
+            self.expressions
+                .loops
+                .insert(head, start..self.expressions.end());
+        }
     }
 
     pub(super) fn scan_expr(
@@ -390,14 +388,8 @@ impl<'h> ModuleIndex<'h> {
             scan.regex_constructors.push((site, args));
         }
         match expr {
-            Expr::Call { .. }
-            | Expr::CallSpread { .. }
-            | Expr::StaticMethodCall { .. }
-            | Expr::FuncRef(_)
-            | Expr::Closure { .. }
-            | Expr::LocalSet(..)
-            | Expr::Update { .. } => {
-                self.events.push(((owner, site), expr));
+            Expr::Call { .. } | Expr::CallSpread { .. } | Expr::StaticMethodCall { .. } => {
+                self.calls.set(site, (owner, expr));
             }
             Expr::New {
                 class_name,
@@ -426,28 +418,10 @@ impl<'h> ModuleIndex<'h> {
             _ => {}
         }
         match expr {
-            Expr::Logical { left, right, .. } => {
-                self.scan_test(scan, left, owner);
-                self.scan_expr(scan, right, owner);
-                return;
-            }
-            Expr::Conditional {
-                condition,
-                then_expr,
-                else_expr,
-                ..
-            } => {
-                self.scan_test(scan, condition, owner);
-                self.scan_expr(scan, then_expr, owner);
-                self.scan_expr(scan, else_expr, owner);
-                return;
-            }
             Expr::This | Expr::SuperMethodCall { .. } => self.views[owner].uses_this = true,
             Expr::LocalGet(id) => self.record_local_use(*id, owner, false),
-            Expr::LocalSet(id, _) => {
-                self.record_local_use(*id, owner, true);
-            }
-            Expr::Update { id, .. } => {
+            Expr::LocalSet(id, _) | Expr::Update { id, .. } => {
+                self.expressions.assignments.insert(site, *id);
                 self.record_local_use(*id, owner, true);
             }
             Expr::ScopedTemp { id, .. } => {

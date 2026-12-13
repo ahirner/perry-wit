@@ -6,21 +6,24 @@ impl Solver<'_, '_> {
     pub(in crate::engine::solve) fn expose(&mut self, bases: Refs) {
         let mut pending = self.facts.origins.members(&bases).to_vec();
         while let Some(id) = pending.pop() {
-            let origins = &mut self.facts.origins;
-            if std::mem::replace(&mut origins.objects[id].exposed, true) {
+            let object = &self.facts.origins.objects[id];
+            if object.visibility.exposed() {
                 continue;
             }
-            let owner = origins.owner(origins.objects[id].name);
-            origins.exposed.entry(owner).or_default().push(id);
-            self.facts.mark(Fact::Exposed(owner));
+            let owner = self.facts.origins.owner(object.name);
+            self.facts.publish(owner, id);
+            let object = &mut self.facts.origins.objects[id];
+            object.visibility = Visibility::Exposed(object.visibility.next());
             self.facts.mark(Fact::Origin(id));
             self.facts.mark(Fact::Effects(owner));
             if let Some(array) = self.allocation_layout(id) {
                 self.facts.dynamic_arrays = true;
                 self.make_dynamic(array);
             }
-            for i in 0..self.facts.origins.objects[id].slots.len() {
-                let (key, slot) = self.facts.origins.objects[id].slots[i];
+            let mut rows = self.facts.origins.objects[id].slots;
+            while let Some(row) = rows {
+                let Projection { key, slot, next } = self.facts.origins.slots[row];
+                rows = next;
                 let value = self.facts.values[slot];
                 pending.extend_from_slice(self.facts.origins.members(&value.refs));
                 self.observe_exposed_slot(key, value.ty);
@@ -43,76 +46,45 @@ impl Solver<'_, '_> {
         key: Selector,
         value: Value,
     ) {
-        if value == Value::pending(Ty::BOTTOM) {
+        if value == Value::pending(Ty::BOTTOM) && !matches!(key, Selector::Capture(_)) {
             return;
         }
-        for i in 0..self.facts.origins.members(&bases).len() {
-            let base = self.facts.origins.members(&bases)[i];
-            self.store_named(base, key, value);
-        }
+        self.for_origins(bases, |solver, base| {
+            let slot = solver.facts.slot(Target::Named(base), key);
+            if solver.facts.write_slot(solver.types, slot, value)
+                && solver.facts.origins.objects[base].visibility.exposed()
+            {
+                solver.expose(value.refs);
+                solver.observe_exposed_slot(key, value.ty);
+            }
+        });
         if bases.is_open() {
-            self.store_unknown(owner, Scope::Exposed, key, value);
-        }
-    }
-
-    fn store_named(&mut self, base: OriginId, key: Selector, value: Value) {
-        let slot = self.facts.slot(base, key);
-        let first = self.facts.values[slot] == Value::pending(Ty::BOTTOM);
-        if !self.facts.write_slot(self.types, slot, value) {
-            return;
-        }
-        if first {
-            self.facts.mark(Fact::Origin(base));
-            if let Some(owner) = self.facts.origins.outward(base) {
-                self.facts.publish(owner, Target::Named(base), key, slot);
-            }
-        }
-        if self.facts.origins.objects[base].exposed {
+            let slot = self.facts.slot(Target::Residual(owner), key);
+            self.facts.write_slot(self.types, slot, value);
             self.expose(value.refs);
-            self.observe_exposed_slot(key, value.ty);
         }
     }
 
-    /// Keep a residual row even if it has no targets yet. Discovering an
-    /// eligible object wakes this same body, including across a void call.
-    pub(super) fn store_unknown(
-        &mut self,
-        owner: InstanceId,
-        scope: Scope,
-        key: Selector,
-        value: Value,
-    ) {
-        let target = Target::Unknown(scope);
-        let slot = self
-            .facts
-            .origins
-            .effects
-            .get(&owner)
-            .and_then(|writes| {
-                writes
-                    .iter()
-                    .find(|row| row.target == target && row.key == key)
-            })
-            .map(|row| row.slot)
-            .unwrap_or_else(|| {
-                let slot = self.facts.alloc(Ty::BOTTOM);
-                self.facts.publish(owner, target, key, slot);
-                slot
-            });
-        self.facts.write_slot(self.types, slot, value);
-        self.expose(value.refs);
-        // Every exposed object reads this same slot. Copying it onto each
-        // formal would export the residual as a new named write at every edge.
-        if scope == Scope::All {
-            self.subscriptions.read(owner, Fact::Inventory(owner));
-            let count = self.facts.origins.candidates(owner, scope).len();
-            if count == self.facts.origins.candidates(owner, Scope::Exposed).len() {
-                return;
-            }
-            for i in 0..count {
-                let base = self.facts.origins.candidates(owner, scope)[i];
-                self.expose(Refs::one(base));
-            }
+    /// Keep a residual write for future objects. Only visit the names added
+    /// since the previous unrestricted operation in this scope.
+    pub(super) fn expose_all(&mut self, owner: InstanceId) {
+        self.subscriptions.read(owner, Fact::Inventory(owner));
+        let scope = &mut self.facts.origins.scopes[owner];
+        let mut fresh = scope.fresh.take();
+        if !std::mem::replace(&mut scope.unrestricted, true) {
+            self.facts.mark(Fact::Effects(owner));
+        }
+        while let Some(id) = fresh {
+            fresh = self.facts.origins.objects[id].previous;
+            self.expose(Refs::one(id));
+        }
+    }
+
+    pub(super) fn for_origins(&mut self, refs: Refs, mut visit: impl FnMut(&mut Self, OriginId)) {
+        let mut i = 0;
+        while let Some(&id) = self.facts.origins.members(&refs).get(i) {
+            visit(self, id);
+            i += 1;
         }
     }
 }

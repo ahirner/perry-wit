@@ -263,12 +263,7 @@ console.log(rest, fallback, member, saved, item, promised, settled, created);
                 let Refs::Known(Members::One(id)) = refs(name) else {
                     panic!("{name} {:?}", refs(name))
                 };
-                let loc = s.facts.origins.objects[id]
-                    .slots
-                    .iter()
-                    .find(|(k, _)| *k == Selector::Fulfilled)
-                    .unwrap_or_else(|| panic!("{name}"))
-                    .1;
+                let loc = s.facts.origins.lookup(id, Selector::Fulfilled).unwrap();
                 assert_eq!(s.facts.values[loc].refs, expected, "{name}");
             }
         },
@@ -309,12 +304,8 @@ console.log(x,y,b);
                 let Refs::Known(Members::One(id)) = v.refs else {
                     panic!()
                 };
-                let (_, loc) = s.facts.origins.objects[id]
-                    .slots
-                    .iter()
-                    .find(|(k, _)| *k == Selector::Element)
-                    .unwrap();
-                s.facts.values[*loc].ty
+                let loc = s.facts.origins.lookup(id, Selector::Element).unwrap();
+                s.facts.values[loc].ty
             };
             assert!(s.types.may_be_undefined(payload(a)));
             assert!(!s.types.may_be_undefined(payload(b)));
@@ -379,8 +370,8 @@ console.log(earlier.length, later.length, untouched.length);
                     refs(name)
                 );
             }
-            assert!(graph.objects[object("child")].exposed);
-            assert!(!graph.objects[object("privateBox")].exposed);
+            assert!(graph.objects[object("child")].visibility.exposed());
+            assert!(!graph.objects[object("privateBox")].visibility.exposed());
             assert_eq!(refs("untouched"), refs("c"));
         },
     );

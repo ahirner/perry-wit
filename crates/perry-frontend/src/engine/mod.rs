@@ -184,7 +184,6 @@ pub(crate) struct Specialization<'s> {
     pub(crate) exception_displays: solve::ExceptionDisplays,
     pub(crate) templates: types::IdxVec<types::TemplateId, boundary::TemplateView<'s>>,
     function_templates: Vec<Option<types::TemplateId>>,
-    regions: boundary::Regions,
     writes: solve::WriteEffects,
     pub(crate) bodies: crate::source::InstanceBodies<'s>,
     pub(crate) sparse_arrays: bool,
@@ -264,29 +263,29 @@ impl<'s> Specialization<'s> {
         })
     }
 
-    /// Calls `write` with each local that `owner` assigns while it runs `body` or `tests`.
-    pub(crate) fn written<'t>(
+    pub(crate) fn loop_written(
         &self,
         owner: BodyOwner,
         body: &[perry_hir::ir::Stmt],
-        tests: impl IntoIterator<Item = &'t perry_hir::ir::Expr>,
-        mut write: impl FnMut(perry_hir::types::LocalId),
+        test: Option<&perry_hir::ir::Expr>,
+        write: impl FnMut(perry_hir::types::LocalId),
     ) {
-        let expressions = self.instances.expressions();
-        self.regions.of(expressions, body, tests, &mut |region| {
-            self.writes.locals(region, owner).for_each(&mut write);
-        });
+        if let Some(inst) = self.instances.decisions.instance(owner) {
+            self.writes
+                .loop_locals(self.instances.expressions(), inst, body, test)
+                .for_each(write);
+        }
     }
 
-    /// Calls `write` with each local that the calls `owner` makes at `expr` may assign.
+    /// Calls `write` with each local that the calls `owner` makes at `site` may assign.
     pub(crate) fn call_written(
         &self,
         owner: BodyOwner,
-        expr: &perry_hir::ir::Expr,
+        site: types::ExprIdx,
         write: impl FnMut(perry_hir::types::LocalId),
     ) {
-        if let Some(site) = self.instances.expressions().index(expr) {
-            self.writes.call_locals(owner, site).for_each(write);
+        if let Some(inst) = self.instances.decisions.instance(owner) {
+            self.writes.call_locals(inst, site).for_each(write);
         }
     }
 
@@ -375,7 +374,6 @@ pub(crate) fn lower_module<'r>(
         }),
         templates: index.views,
         function_templates: index.functions,
-        regions: index.regions,
         writes: solved.writes,
         bodies,
         sparse_arrays: source.sparse_arrays || solved.sparse_writes,

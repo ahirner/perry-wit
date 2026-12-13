@@ -33,7 +33,6 @@ pub(super) enum Fact {
     Storage(LocId),
     Origin(OriginId),
     Effects(InstanceId),
-    Exposed(InstanceId),
     Inventory(InstanceId),
     /// The template's function values are dynamic objects from their creation.
     Dynamic(TemplateId),
@@ -55,7 +54,7 @@ pub(super) enum Fact {
 }
 
 /// The number of [Fact] kinds.
-const KINDS: usize = 15;
+const KINDS: usize = 14;
 
 impl Fact {
     fn key(self) -> (usize, usize) {
@@ -73,8 +72,7 @@ impl Fact {
             Self::Exception(ty) => (10, ty.index()),
             Self::Origin(id) => (11, id.index()),
             Self::Effects(id) => (12, id.index()),
-            Self::Exposed(id) => (13, id.index()),
-            Self::Inventory(id) => (14, id.index()),
+            Self::Inventory(id) => (13, id.index()),
         }
     }
 }
@@ -91,6 +89,7 @@ pub(super) struct Facts {
     pub(super) escaped_constructors: BitSet,
     pub(super) identified: BitSet,
     declared: BitSet,
+    pub(super) pending_assignments: BitSet,
     pub(super) self_nested: BitSet,
     pub(super) declared_arrays: BitSet,
     /// The objects holding built-in functions that dynamic values reach.

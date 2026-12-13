@@ -156,7 +156,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .at(byte_offset),
         )?;
         self.check_callback_params(s.inst, target, arg_tys, byte_offset)?;
-        self.propagate_writes(s.inst, target);
         Ok((
             DispatchArm {
                 next: None,

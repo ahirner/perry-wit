@@ -111,9 +111,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(mut ty) = self.read_local_value(s.inst, lidx) else {
             return Ok(local.declared);
         };
-        if local.flags.contains(LocalFlags::DEFERRED)
-            && !self.inst_written[s.inst].contains(lidx.index())
-            && ty == Ty::BOTTOM
+        if ty == Ty::BOTTOM
+            && local.flags.contains(LocalFlags::DEFERRED)
+            && let Some(loc) = self.local_location(s.inst, lidx)
+            && !self.facts.pending_assignments.contains(loc.index())
         {
             return Ok(Ty::VOID);
         }

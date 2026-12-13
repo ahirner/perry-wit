@@ -55,10 +55,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             Ok(Some(value)) => self.guarded_primitive(ctx, expr, value).map(Some),
             other => other,
         };
-        if self.variant_guards.depth() != 0 {
-            let guards = &mut self.variant_guards;
-            let specialization = &self.shapes.specialization;
-            specialization.call_written(self.frame.owner, expr, |local| guards.assign(local));
+        if self.variant_guards.depth() != 0
+            && let Some(site) = self.runtime_site
+        {
+            self.shapes
+                .specialization
+                .call_written(self.frame.owner, site, |local| {
+                    self.variant_guards.assign(local)
+                });
         }
         self.runtime_site = previous;
         result.map_err(|e| self.shapes.locations.annotate_expression(e, expr))

@@ -282,38 +282,38 @@ impl<'h> Solver<'h, '_> {
                 };
                 let mut refs = Refs::Pending;
                 let mut matched = false;
-                for i in 0..self.facts.origins.members(&receiver.refs).len() {
-                    let id = self.facts.origins.members(&receiver.refs)[i];
-                    let Some(ClassNew(class)) = self.allocation_site(id) else {
-                        continue;
+                self.for_origins(receiver.refs, |solver, id| {
+                    let Some(ClassNew(class)) = solver.allocation_site(id) else {
+                        return;
                     };
-                    let Some(arm) = self
+                    let Some(arm) = solver
                         .index
-                        .ancestry(self.class_insts[class].class)
+                        .ancestry(solver.class_insts[class].class)
                         .find(|&cid| {
-                            self.index
+                            solver
+                                .index
                                 .class(cid)
                                 .members
                                 .iter()
                                 .any(|&(key, _, _)| key == name)
                         })
-                        .and_then(|cid| self.index.prototype_member(cid, name, kind))
-                        .and_then(|template| self.boxed_templates[template])
+                        .and_then(|cid| solver.index.prototype_member(cid, name, kind))
+                        .and_then(|template| solver.boxed_templates[template])
                     else {
-                        continue;
+                        return;
                     };
-                    let result = self.apply_instance(
+                    let result = solver.apply_instance(
                         Actuals {
                             receiver: Refs::one(id),
                             args: value.as_slice(),
                             ..actuals
                         },
                         0,
-                        self.boxed[arm].target,
+                        solver.boxed[arm].target,
                     );
-                    refs = self.facts.origins.join(refs, result);
+                    refs = solver.facts.origins.join(refs, result);
                     matched = true;
-                }
+                });
                 if !matched {
                     return None;
                 }
