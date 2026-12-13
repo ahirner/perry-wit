@@ -714,6 +714,12 @@ export function presence() {
  if(0 in nullable || nullable[0]!==undefined || nullable[1]!==null || !(2 in nullable))return 8;
  const nested=[undefined,[,1],,[,2,,]];
  if(nested.flat().join(',')!==',1,2' || nested.flat().length!==3 || !(0 in nested.flat()))return 9;
+ const leaf=[undefined];
+ const layers=[1,[null,leaf]];
+ const shallow=layers.flat(1);
+ const deep=layers.flat(2);
+ if(shallow[2]!==leaf || deep.length!==3 || !(2 in deep) || deep[2]!==undefined)return 10;
+ if([1,[2,[3]]].flat(2).join(',')!=='1,2,3')return 11;
  return 0;
 }
 

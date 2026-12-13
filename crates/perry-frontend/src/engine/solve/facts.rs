@@ -306,7 +306,16 @@ impl Facts {
         if ra == rb {
             return true;
         }
-        if !self.can_widen(ra, vb) || !self.can_widen(rb, va) {
+        // Flattening can collect adjacent levels in one union. A nullish-only
+        // leaf has no nested position to align with a parent's child. Merging
+        // them through fresh formal locations would grow another level per call.
+        if !self.can_widen(ra, vb)
+            || !self.can_widen(rb, va)
+            || types.is_nullish_only(va) && types.has_layout(vb)
+            || types.is_nullish_only(vb) && types.has_layout(va)
+            || types.contains_cell(va, rb, |l| self.resolve(l))
+            || types.contains_cell(vb, ra, |l| self.resolve(l))
+        {
             return false;
         }
         if self.can_share_elements(types, va, vb) {
@@ -392,7 +401,7 @@ impl Facts {
                     member = types.tracked_array_ty(element, loc);
                 }
             }
-            let (root, value) = self.resolve(loc);
+            let root = self.root(loc);
             let positional = types.tuple_layout(member).is_some();
             let group = groups.iter_mut().find(|(other, peer)| {
                 if (positional || types.tuple_layout(*peer).is_some())
@@ -402,11 +411,7 @@ impl Facts {
                 {
                     return false;
                 }
-                let (rep, stored) = self.resolve(*other);
-                root == rep
-                    || self.can_share_locations(types, root, rep)
-                        && !types.contains_cell(value, rep, |l| self.resolve(l))
-                        && !types.contains_cell(stored, root, |l| self.resolve(l))
+                self.can_share_locations(types, root, *other)
             });
             if let Some((rep, ty)) = group {
                 self.merge_layouts(types, *rep, root);
