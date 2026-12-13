@@ -77,6 +77,15 @@ interface Field { value: number; }
 interface Row { data: { base: number; fields: Field[] }; }
 function set(row: Row, value: number) { row.data.fields.push({value}); }
 function put(rows: {list: number[]}[], list: number[]) { rows.push({list}); }
+function write(target: any[][], data: any) { target[0] = data; }
+export function indexed(key: number) {
+    const groups: Record<number, any[][]> = {};
+    if (!groups[key]) groups[key] = [];
+    const path = JSON.parse('[1, 2]');
+    write(groups[key], path);
+    groups[key].push(path.slice(1));
+    return groups[key].length;
+}
 export function stored() {
     const a = [1], b = [2];
     const left: {list: number[]}[] = [], right: {list: number[]}[] = [];
@@ -96,7 +105,11 @@ export function run(value: number) {
     return row.data.fields[0].value + row.data.base;
 }
 "#,
-        &[("run", &[19.0], 20.0), ("stored", &[], 1.0)],
+        &[
+            ("run", &[19.0], 20.0),
+            ("stored", &[], 1.0),
+            ("indexed", &[2.0], 2.0),
+        ],
     )
 }
 

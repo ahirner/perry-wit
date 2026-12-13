@@ -348,8 +348,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 match runtime_call {
                     AppendArraySlot(array, value) => {
                         let base = self.operand(array);
-                        self.store(s.inst, base.refs, Selector::Element, self.operand(value));
-                        self.push_argument(s.inst, arg_tys[0], value, arg_tys[1], false)?;
+                        let item = self.operand(value);
+                        self.push_argument(s.inst, base.ty, value, item.ty, false)?;
+                        self.store(s.inst, base.refs, Selector::Element, item);
                         return Ok(Ty::VOID);
                     }
                     NativeTypedArray { .. }
