@@ -372,6 +372,10 @@ impl TypeTable {
     }
     pub(crate) fn generic(&mut self, base: shapes::TypeName, args: &[Ty]) -> Ty {
         let args = self.type_list(args);
+        self.generic_with_args(base, args)
+    }
+
+    pub(super) fn generic_with_args(&mut self, base: shapes::TypeName, args: TypeListId) -> Ty {
         self.intern_kind(TyKind::Generic { base, args })
     }
     pub(crate) fn property(&mut self, name: &str, ty: Ty, optional: bool) -> ObjectProp {

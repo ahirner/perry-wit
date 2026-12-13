@@ -4,7 +4,7 @@ use crate::engine::solve::{MemberCall, SiteResolution};
 use crate::engine::types::InstanceId;
 use crate::lower::collections::dict_entry_types;
 use hir_compat::{Access, MemberKey};
-use perry_mir::PrivateAccess;
+use perry_mir::{PrivateAccess, iteration::IterableRecord};
 use std::borrow::Cow;
 
 #[derive(Clone, Copy)]
@@ -224,10 +224,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Some(shape) => match shape.deref(ctx).kind() {
                         RecordKind::Object => return field_slot(ctx, shape, field.into()),
                         RecordKind::Callable => "function",
-                        RecordKind::Map => "Map",
-                        RecordKind::Set => "Set",
+                        RecordKind::Iterable(IterableRecord::Collection(kind)) => kind.name(),
                         RecordKind::Tuple | RecordKind::DictionaryEntry => "tuple",
-                        _ => "iterator",
+                        RecordKind::Iterable(IterableRecord::Iterator(_)) => "iterator",
                     },
                     None => kind.label(),
                 }
@@ -408,15 +407,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 MemberKey::Computed(index, _) => {
                     let ty = present_type(ctx, value.get_type(ctx));
-                    if ty.deref(ctx).is::<StringType>() || self.shapes.collection(ctx, ty).is_some()
-                    {
+                    if ty.deref(ctx).is::<StringType>() {
                         let i = self.index(ctx, index)?;
                         let object = self.defined(ctx, value)?;
-                        if ty.deref(ctx).is::<StringType>() {
-                            Ok(self.intrinsic(ctx, Intrinsic::StringIndex, vec![object, i]))
-                        } else {
-                            self.collection_view_element_at(ctx, object, i)
-                        }
+                        Ok(self.intrinsic(ctx, Intrinsic::StringIndex, vec![object, i]))
                     } else {
                         let member = self.member_slot(ctx, site, ty, key)?;
                         let object = self.defined(ctx, value)?;

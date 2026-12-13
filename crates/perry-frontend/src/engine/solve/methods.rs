@@ -186,7 +186,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(self.types.named(self.ctx, "WritableStream"));
             }
         }
-        let obj_ty = self.eval_object(s, object, hir_compat::MemberKey::Named(name, 0))?;
+        let key = hir_compat::MemberKey::Named(name, 0);
+        let obj_ty = if matches!(name, "call" | "apply") {
+            let receiver = self.eval_receiver(s, object, key)?;
+            if self.types.is_function_set(receiver) {
+                self.clear_site(s.inst, callee);
+                return self.eval_forwarded_call(s, call, object, receiver, name == "apply");
+            }
+            receiver
+        } else {
+            self.eval_object(s, object, key)?
+        };
         let present = self.types.strip_nullish(obj_ty).0;
         let obj_ty = if matches!(self.types.kind(present), TyKind::Tuple(_))
             && self
@@ -302,21 +312,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             ));
         }
         self.check_timer_member(stripped, byte_offset)?;
-
-        // An absent function throws a TypeError at the call, as reading `call` from it does.
-        if matches!(name, "call" | "apply") && self.types.is_function_set(obj_ty) {
-            // Only dynamic code can define an own `call` or `apply`, since `Function.prototype`
-            // is frozen.
-            if self.dynamic_source(s.inst, DynamicSource::CallOrApplyWrite) {
-                let functions: Vec<_> = self.types.func_members(&obj_ty).collect();
-                if (functions.into_iter()).fold(false, |dynamic, f| {
-                    self.is_dynamic(f.template, s.inst) | dynamic
-                }) {
-                    return self.eval_dynamic_method(s, call, object, obj_ty, name);
-                }
-            }
-            return self.eval_forwarded_call(s, call, object, obj_ty, name == "apply");
-        }
 
         if let Some(args) = call.args.plain()
             && matches!(name, "then" | "catch" | "finally")

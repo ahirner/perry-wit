@@ -108,7 +108,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         arm: BoxedId,
         identity: FuncIdentity,
         env: Option<ClosureValue>,
-        module_function: bool,
     ) -> Result<Value> {
         let template = &self.shapes.specialization.templates[identity.template];
         if matches!(template.kind, TemplateKind::Builtin(_)) {
@@ -123,7 +122,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             };
             b.new_function(ctx, arm, env, kind, None)
         };
-        if !module_function {
+        if !template.kind.shared_function() {
             return create(self, ctx);
         }
         self.cached_json(ctx, format!("boxed_{}", arm.index()), create)

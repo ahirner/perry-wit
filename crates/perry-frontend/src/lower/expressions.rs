@@ -58,14 +58,24 @@ impl<'s> FunctionBuilder<'s, '_> {
                 hir_compat::RecordExpr::Payload(payload, expr) => {
                     let value = self.expression(ctx, expr)?;
                     let ty = value.get_type(ctx);
-                    if matches!(
+                    let json = JsonType::get(ctx).into();
+                    let input = if let Some(record) = collections::iterable_record(ctx, ty) {
+                        let source = self.defined(ctx, value)?;
+                        let cursor = collections::LiveCursor::open(self, ctx, source, record)?;
+                        Some(control_flow::DynamicInput::Cursor {
+                            cursor,
+                            output: self.entry_slot(ctx, json),
+                        })
+                    } else if matches!(
                         Kind::of(ctx, present_type(ctx, ty)),
                         Some(Kind::Json | Kind::String)
-                    ) || self.shapes.iterable_record(ctx, ty)
-                    {
-                        let json = JsonType::get(ctx).into();
+                    ) {
                         let source = self.fit(ctx, value, json)?;
-                        let input = self.dynamic_input(ctx, source, false)?;
+                        Some(self.dynamic_input(ctx, source, false)?)
+                    } else {
+                        None
+                    };
+                    if let Some(input) = input {
                         let zero = self.number(ctx, 0.0);
                         let position = self.entry_slot(ctx, zero.get_type(ctx));
                         self.store(ctx, position, zero);

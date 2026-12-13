@@ -254,17 +254,19 @@ pub(crate) unsafe extern "C" fn std_json_new_error(
     std_json_from_exception(error)
 }
 
+use perry_rt_sys::collections::{IteratorView, STRING_ITERATOR};
+
+fn boxed_iterator(iter: Json) -> Option<IteratorView> {
+    (tag(iter) == ITERATOR)
+        .then(|| unsafe { word(iter, 4) })
+        .and_then(IteratorView::from_descriptor)
+}
+
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_iter_new(source: Json, subkind: u32) -> Json {
-    let subkind = if subkind >= 4 && view::native_schema(source, &[descriptor::JSON_SET]).is_some()
-    {
-        subkind + 4
-    } else {
-        subkind
-    };
+pub(crate) extern "C" fn std_json_iter_new(source: Json, kind: u32) -> Json {
     let iter = new_node(ITERATOR);
     unsafe {
-        set_word(iter, 4, subkind);
+        set_word(iter, 4, kind);
         set_word(iter, 8, address(source));
         set_word(iter, 16, address(object::new_object(null_mut())));
     }
@@ -278,10 +280,10 @@ fn iter_result(value: Json, done: bool, done_key: Json) -> Json {
     result
 }
 
-/// Advance a built-in String iterator (`subkind == 3`).
+/// Advance a built-in String iterator.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_iter_next(iter: Json, done_key: Json) -> Json {
-    if tag(iter) != ITERATOR || unsafe { word(iter, 4) } != 3 {
+    if tag(iter) != ITERATOR || unsafe { word(iter, 4) } != STRING_ITERATOR {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
         return null_mut();
     }
@@ -319,24 +321,23 @@ pub(crate) extern "C" fn std_json_iter_begin(iter: Json) -> Json {
     if let Some(cursor) = view::ArrayCursor::of(iter) {
         return cursor.source();
     }
-    if tag(iter) != ITERATOR || unsafe { word(iter, 4) } > 2 {
+    if !matches!(boxed_iterator(iter), Some(IteratorView::Array(_))) {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
         return null_mut();
     }
     unsafe { pointer(iter, 8) }
 }
 
-/// Advance an array/typed-array iterator against `len`: returns `index * 4 + subkind`, or `-1.0`
+/// Advance an array/typed-array iterator against `len`: returns `index * 4 + projection`, or `-1.0`
 /// once exhausted (clearing the iterator's source).
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_iter_advance(iter: Json, len: f64) -> f64 {
     if let Some(cursor) = view::ArrayCursor::of(iter) {
         return cursor.advance(len);
     }
-    if tag(iter) != ITERATOR {
+    let Some(IteratorView::Array(method)) = boxed_iterator(iter) else {
         return -1.0;
-    }
-    let subkind = unsafe { word(iter, 4) };
+    };
     let source = unsafe { pointer(iter, 8) };
     let index = unsafe { word(iter, 12) };
     if source.is_null() || len < 0.0 || f64::from(index) >= len {
@@ -344,27 +345,25 @@ pub(crate) extern "C" fn std_json_iter_advance(iter: Json, len: f64) -> f64 {
         return -1.0;
     }
     unsafe { set_word(iter, 12, index + 1) };
-    f64::from(index) * 4.0 + f64::from(subkind)
+    method.position(f64::from(index))
 }
 
-/// Advance a built-in Map or Set iterator. The low two bits of a collection subkind encode
-/// its projection, and higher bits distinguish the Map and Set prototypes.
+/// Advance a built-in Map or Set iterator.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_collection_iter_next(iter: Json, done_key: Json) -> Json {
     if let Some(item) = view::collections::advance_cursor(iter) {
         return iter_result(item.unwrap_or(null_mut()), item.is_none(), done_key);
     }
-    if tag(iter) != ITERATOR || !matches!(unsafe { word(iter, 4) }, 4..=6 | 8..=10) {
+    let Some(IteratorView::Collection(view)) = boxed_iterator(iter) else {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
         return null_mut();
-    }
+    };
     let source = unsafe { pointer(iter, 8) };
     let index = unsafe { word(iter, 12) };
     let (value, done) = if source.is_null() {
         (null_mut(), true)
     } else {
-        match view::collections::next(source, f64::from(index), Some(unsafe { word(iter, 4) } & 3))
-        {
+        match view::collections::next(source, f64::from(index), Some(view)) {
             Some((_, seq, item)) => {
                 unsafe { set_word(iter, 12, seq as u32 + 1) };
                 (item, false)
@@ -960,10 +959,7 @@ pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
             | descriptor::ARRAY
             | descriptor::JSON_DICTIONARY
             | descriptor::JSON_VARIANT
-            | descriptor::JSON_MAP..=descriptor::JSON_COLLECTION_ENTRIES
-            | descriptor::JSON_WEAK_COLLECTION
-            | descriptor::JSON_INT32_ARRAY
-            | descriptor::JSON_PROMISE
+            | descriptor::JSON_MAP..=descriptor::JSON_PROMISE
             | descriptor::JSON_DATE => native_view(bits as u32, address(desc)),
             descriptor::JSON_VALUE => node(bits as u32),
             descriptor::JSON_BIGINT => scalar_node(BIGINT, bits as u32),

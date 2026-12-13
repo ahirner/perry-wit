@@ -319,7 +319,7 @@ pub(crate) enum RuntimeCall<'a> {
     Unresolved(&'a str),
     Uninitialized(&'a str),
     ThisBeforeSuper,
-    Iterator(&'a Expr, crate::collections::IteratorMethod, bool),
+    Iterator(&'a Expr, perry_mir::iteration::IteratorView),
     CollectionEpoch,
     CollectionCursor {
         collection: &'a Expr,
@@ -380,12 +380,8 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
     if let Some(member) = crate::modules::runtime_member(name) {
         return Some(match (member, args) {
             ("mapWithStorage", [rows]) => RuntimeCall::MapStorage(rows),
-            ("makeIterator", [source, Expr::String(method), Expr::Bool(array)]) => {
-                RuntimeCall::Iterator(
-                    source,
-                    crate::collections::IteratorMethod::named(method)?,
-                    *array,
-                )
+            ("makeIterator", [source, Expr::String(view)]) => {
+                RuntimeCall::Iterator(source, perry_mir::iteration::IteratorView::from_name(view)?)
             }
             ("appendArraySlot", [array, value]) => RuntimeCall::AppendArraySlot(array, value),
             ("nativeTypedArray", [_]) => RuntimeCall::NativeTypedArray { iterator: false },

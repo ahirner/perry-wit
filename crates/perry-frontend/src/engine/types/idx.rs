@@ -517,6 +517,14 @@ impl TyKind {
         })
     }
 
+    pub(crate) fn iterator_view(
+        self,
+        ctx: &pliron::context::Context,
+    ) -> Option<perry_mir::iteration::IteratorView> {
+        let (name, _) = self.nominal()?;
+        perry_mir::iteration::IteratorView::from_name(name.get(ctx))
+    }
+
     pub(crate) fn nominal(self) -> Option<(shapes::TypeName, Option<TypeListId>)> {
         match self {
             Self::Named(id) => Some((id, None)),

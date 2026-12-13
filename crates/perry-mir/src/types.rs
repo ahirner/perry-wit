@@ -102,39 +102,40 @@ pub(crate) fn reaches_cycle(
     cyclic
 }
 
-macro_rules! record_kinds {
-    ($($kind:ident => $name:literal),+ $(,)?) => {
-        /// Logical record role, preserved when numeric storage is specialized.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-        pub enum RecordKind { $($kind),+ }
+use crate::iteration::IterableRecord;
 
-        impl RecordKind {
-            pub fn name(self) -> &'static str {
-                match self { $(Self::$kind => $name),+ }
-            }
-
-            fn parse(name: &str) -> Option<Self> {
-                match name { $($name => Some(Self::$kind),)+ _ => None }
-            }
-        }
-    };
+/// Logical record role, preserved when numeric storage is specialized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RecordKind {
+    Object,
+    Callable,
+    Tuple,
+    DictionaryEntry,
+    Iterable(IterableRecord),
 }
 
-record_kinds! {
-    Object => "object",
-    Callable => "callable",
-    Tuple => "tuple",
-    DictionaryEntry => "dict_tuple",
-    Map => "map_box",
-    Set => "set_box",
-    ArrayKeys => "array_keys",
-    ArrayValues => "array_values",
-    ArrayEntries => "array_entries",
-    MapKeys => "map_keys_box",
-    MapValues => "map_values_box",
-    MapEntries => "map_entries_box",
-    SetValues => "set_values_box",
-    SetEntries => "set_entries_box",
+impl RecordKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Object => "object",
+            Self::Callable => "callable",
+            Self::Tuple => "tuple",
+            Self::DictionaryEntry => "dict_tuple",
+            Self::Iterable(record) => record.record_name(),
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        [
+            Self::Object,
+            Self::Callable,
+            Self::Tuple,
+            Self::DictionaryEntry,
+        ]
+        .into_iter()
+        .find(|k| k.name() == name)
+        .or_else(|| IterableRecord::from_record_name(name).map(Self::Iterable))
+    }
 }
 
 /// Check whether a value can retain native storage, treating unknown dialect types conservatively.

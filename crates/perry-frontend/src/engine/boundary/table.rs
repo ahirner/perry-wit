@@ -218,9 +218,6 @@ impl Home {
             "Promise" => &[Self::PromisePrototype],
             "AsyncGenerator" => &[Self::AsyncGeneratorPrototype, Self::AsyncIteratorPrototype],
             "Date" => &[Self::DatePrototype],
-            name if crate::collections::IteratorMethod::from_array_name(name).is_some() => {
-                &[Self::ArrayIteratorPrototype]
-            }
             "WeakMap" => &[Self::WeakMapPrototype],
             "WeakSet" => &[Self::WeakSetPrototype],
             "Map" | "ReadonlyMap" => &[Self::MapPrototype],
@@ -233,12 +230,20 @@ impl Home {
             "Temporal.PlainDate" => &[Self::PlainDatePrototype],
             "Temporal.PlainDateTime" => &[Self::PlainDateTimePrototype],
             name if NATIVE_ERRORS.contains(&name) => &[Self::ErrorPrototype],
-            _ => match crate::collections::CollectionViewKind::from_type_name(name)
-                .map(|view| view.source())
-            {
-                Some(crate::source::CollectionKind::Map) => &[Self::MapIteratorPrototype],
-                Some(crate::source::CollectionKind::Set) => &[Self::SetIteratorPrototype],
-                None => &[],
+            _ => perry_mir::iteration::IteratorView::from_name(name)
+                .map_or(&[], |view| Self::iterator(view)),
+        }
+    }
+
+    pub(in crate::engine) fn iterator(
+        view: perry_mir::iteration::IteratorView,
+    ) -> &'static [Self; 1] {
+        use perry_mir::iteration::{CollectionKind, IteratorView};
+        match view {
+            IteratorView::Array(_) => &[Self::ArrayIteratorPrototype],
+            IteratorView::Collection(view) => match view.source() {
+                CollectionKind::Map => &[Self::MapIteratorPrototype],
+                CollectionKind::Set => &[Self::SetIteratorPrototype],
             },
         }
     }

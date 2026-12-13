@@ -316,10 +316,25 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    /// A property reference needs the function object, even for a write with no later read.
+    pub(super) fn eval_object(
+        &mut self,
+        s: &mut EvalState<'h>,
+        object: &'h Expr,
+        key: hir_compat::MemberKey<'h>,
+    ) -> Result<Ty> {
+        let ty = self.eval_receiver(s, object, key)?;
+        if self.types.has_func(ty) {
+            self.make_dynamic(ty);
+            return Ok(Ty::DYNAMIC);
+        }
+        Ok(ty)
+    }
+
     /// The object of a member access under `key`. The global object there does not escape: it
     /// reaches the homes of the global bindings that the key names, as a read of each binding
     /// does, and every home only under a key that may name any.
-    pub(super) fn eval_object(
+    pub(super) fn eval_receiver(
         &mut self,
         s: &mut EvalState<'h>,
         object: &'h Expr,

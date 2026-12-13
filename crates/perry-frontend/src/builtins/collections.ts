@@ -41,7 +41,7 @@ export function mapForEach<F, S>(this: unknown, callback: F, self: S): void {
     for (const [k, v] of this) { Reflect.apply(visit, self, [v, k, this]); }
     return;
   }
-  const cursor = makeIterator(this, "entries", false);
+  const cursor = makeIterator(this, "MapEntries");
   for (let step = cursor.next(); !step.done; step = cursor.next()) {
     const kv = step.value;
     Reflect.apply(visit, self, [kv[1], kv[0], this]);
@@ -55,14 +55,14 @@ export function setForEach<F, S>(this: unknown, callback: F, self: S): void {
     for (const value of this) { Reflect.apply(visit, self, [value, value, this]); }
     return;
   }
-  const cursor = makeIterator(this, "values", false);
+  const cursor = makeIterator(this, "SetValues");
   for (let step = cursor.next(); !step.done; step = cursor.next()) {
     const value = step.value;
     Reflect.apply(visit, self, [value, value, this]);
   }
 }
 
-declare function makeIterator<T>(source: T, projection: string, array: boolean): any;
+declare function makeIterator<T>(source: T, view: string): any;
 
 function nativeIteratorNext<T>(iterator: T) {
   for (const value of iterator) { return { value, done: false }; }
@@ -86,57 +86,57 @@ export function setIteratorNext(this: unknown) {
 
 export function mapKeys(this: unknown) {
   if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.keys"); }
-  return makeIterator(this, "keys", false);
+  return makeIterator(this, "MapKeys");
 }
 
 export function mapValues(this: unknown) {
   if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.values"); }
-  return makeIterator(this, "values", false);
+  return makeIterator(this, "MapValues");
 }
 
 export function mapEntries(this: unknown) {
   if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.entries"); }
-  return makeIterator(this, "entries", false);
+  return makeIterator(this, "MapEntries");
 }
 
 export function setValues(this: unknown) {
   if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.values"); }
-  return makeIterator(this, "values", false);
+  return makeIterator(this, "SetValues");
 }
 
 export function setEntries(this: unknown) {
   if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.entries"); }
-  return makeIterator(this, "entries", false);
+  return makeIterator(this, "SetEntries");
 }
 
 export function arrayKeys(this: unknown) {
   objectThis(this, "keys");
-  return makeIterator(this, "keys", true);
+  return makeIterator(this, "ArrayKeys");
 }
 
 export function arrayValues(this: unknown) {
   objectThis(this, "values");
-  return makeIterator(this, "values", true);
+  return makeIterator(this, "ArrayValues");
 }
 
 export function arrayEntries(this: unknown) {
   objectThis(this, "entries");
-  return makeIterator(this, "entries", true);
+  return makeIterator(this, "ArrayEntries");
 }
 
 export function bytesKeys(this: unknown) {
   checkedTypedLength(this, "%TypedArray%.prototype.keys");
-  return makeIterator(this, "keys", true);
+  return makeIterator(this, "ArrayKeys");
 }
 
 export function bytesValues(this: unknown) {
   checkedTypedLength(this, "%TypedArray%.prototype.values");
-  return makeIterator(this, "values", true);
+  return makeIterator(this, "ArrayValues");
 }
 
 export function bytesEntries(this: unknown) {
   checkedTypedLength(this, "%TypedArray%.prototype.entries");
-  return makeIterator(this, "entries", true);
+  return makeIterator(this, "ArrayEntries");
 }
 
 declare function collection_slot(receiver: unknown, index: number): any;
@@ -288,7 +288,7 @@ function setRecord<O>(other: O, method: string) {
 }
 
 function unionBase<S>(source: S) {
-  return new Set<unknown>(makeIterator(source, "values", false));
+  return new Set<unknown>(makeIterator(source, "SetValues"));
 }
 
 export function setUnion<O>(this: unknown, other: O) {
@@ -305,7 +305,7 @@ export function setIntersection<O>(this: unknown, other: O) {
   const record = setRecord(other, "intersection");
   const result = new Set();
   if (collectionSize(this) <= record.size) {
-    for (const value of makeIterator(this, "values", false)) {
+    for (const value of makeIterator(this, "SetValues")) {
       if (Reflect.apply(record.has, other, [value])) { result.add(value); }
     }
   } else {
@@ -321,7 +321,7 @@ export function setIntersection<O>(this: unknown, other: O) {
 export function setDifference<O>(this: unknown, other: O) {
   if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.difference"); }
   const record = setRecord(other, "difference");
-  const result = new Set(makeIterator(this, "values", false));
+  const result = new Set(makeIterator(this, "SetValues"));
   if (collectionSize(this) <= record.size) {
     for (const value of result) {
       if (Reflect.apply(record.has, other, [value])) { result.delete(value); }
@@ -349,7 +349,7 @@ export function setIsSubsetOf<O>(this: unknown, other: O): boolean {
   if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.isSubsetOf"); }
   const record = setRecord(other, "isSubsetOf");
   if (collectionSize(this) > record.size) { return false; }
-  for (const value of makeIterator(this, "values", false)) {
+  for (const value of makeIterator(this, "SetValues")) {
     if (!Reflect.apply(record.has, other, [value])) { return false; }
   }
   return true;
@@ -370,7 +370,7 @@ export function setIsDisjointFrom<O>(this: unknown, other: O): boolean {
   if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.isDisjointFrom"); }
   const record = setRecord(other, "isDisjointFrom");
   if (collectionSize(this) <= record.size) {
-    for (const value of makeIterator(this, "values", false)) {
+    for (const value of makeIterator(this, "SetValues")) {
       if (Reflect.apply(record.has, other, [value])) { return false; }
     }
   } else {

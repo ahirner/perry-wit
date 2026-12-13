@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 
 mod lower;
 pub use lower::{ExportTarget, LoweredProgram, MAIN};
-mod collections;
 mod completion;
 pub(crate) mod engine;
 mod hir_compat;

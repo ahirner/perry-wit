@@ -332,7 +332,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let receiver = self.defined(ctx, receiver)?;
                 let text = self.display(ctx, receiver)?;
                 let text = self.box_json(ctx, text)?;
-                let subkind = self.i32(ctx, 3);
+                let subkind = self.i32(ctx, u64::from(perry_mir::iteration::STRING_ITERATOR));
                 self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![text, subkind])
             }
             BoxedBuiltin::Resume(kind, mode) => {

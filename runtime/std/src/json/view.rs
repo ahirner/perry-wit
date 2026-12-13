@@ -695,8 +695,21 @@ pub(crate) extern "C" fn std_json_iteration_bound(value: Json, array_like: bool)
     0.0
 }
 
+use perry_rt_sys::collections::{IteratorMethod, IteratorView};
+
+fn native_iterator(value: Json) -> Option<(IteratorView, *mut u8)> {
+    if tag(value) != VIEW {
+        return None;
+    }
+    unsafe {
+        let schema = pointer(value, 12);
+        Some((IteratorView::from_descriptor(word(schema, 0))?, schema))
+    }
+}
+
 /// A live, native array cursor that escaped through a boxed reference.
 pub(super) struct ArrayCursor {
+    method: IteratorMethod,
     origin: *mut u8,
     schema: *mut u8,
     index: *mut f64,
@@ -704,17 +717,13 @@ pub(super) struct ArrayCursor {
 
 impl ArrayCursor {
     pub(super) fn of(view: Json) -> Option<Self> {
-        let schema = native_schema(
-            view,
-            &[
-                d::JSON_ARRAY_KEYS,
-                d::JSON_ARRAY_VALUES,
-                d::JSON_ARRAY_ENTRIES,
-            ],
-        )?;
+        let (IteratorView::Array(method), schema) = native_iterator(view)? else {
+            return None;
+        };
         unsafe {
             let origin = pointer(view, 8);
             Some(Self {
+                method,
                 origin,
                 schema,
                 index: slot_address(origin, schema, 0).cast(),
@@ -737,7 +746,7 @@ impl ArrayCursor {
                 return -1.0;
             }
             self.index.write(index + 1.0);
-            index * 4.0 + f64::from(word(self.schema, 0) - d::JSON_ARRAY_VALUES)
+            self.method.position(index)
         }
     }
 }

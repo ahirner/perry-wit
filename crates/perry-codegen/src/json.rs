@@ -94,18 +94,7 @@ impl FunctionLowering<'_, '_> {
         self.state.layout_descriptors.insert(ty, address);
         let words = if let Some(layout) = layout {
             let kind = match layout.record.deref(ctx).kind() {
-                perry_mir::RecordKind::Map => descriptor::JSON_MAP,
-                perry_mir::RecordKind::Set => descriptor::JSON_SET,
-                perry_mir::RecordKind::ArrayKeys => descriptor::JSON_ARRAY_KEYS,
-                perry_mir::RecordKind::ArrayValues => descriptor::JSON_ARRAY_VALUES,
-                perry_mir::RecordKind::ArrayEntries => descriptor::JSON_ARRAY_ENTRIES,
-                perry_mir::RecordKind::MapKeys => descriptor::JSON_COLLECTION_KEYS,
-                perry_mir::RecordKind::MapValues | perry_mir::RecordKind::SetValues => {
-                    descriptor::JSON_COLLECTION_VALUES
-                }
-                perry_mir::RecordKind::MapEntries | perry_mir::RecordKind::SetEntries => {
-                    descriptor::JSON_COLLECTION_ENTRIES
-                }
+                perry_mir::RecordKind::Iterable(record) => record.descriptor(),
                 _ if layout.record.deref(ctx).is_tuple() => JSON_TUPLE,
                 _ => RECORD,
             };

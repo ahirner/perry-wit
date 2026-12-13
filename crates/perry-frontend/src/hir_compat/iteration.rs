@@ -88,6 +88,13 @@ fn runtime(expr: &Expr) -> Option<(&str, &[Expr])> {
     }
 }
 
+impl MemberKey<'_> {
+    /// Perry emits indexed reads for both [x] = iterator and iterator[0].
+    pub(crate) fn iterated(self) -> bool {
+        matches!(self, Self::Computed(expr, _) if matches!(runtime(expr), Some(("arrayRecordIndex", _))))
+    }
+}
+
 pub(crate) fn tuple_position(index: &Expr) -> Option<usize> {
     let position = match runtime(index) {
         Some(("arrayRecordIndex", [_, position])) => position,

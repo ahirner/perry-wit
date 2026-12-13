@@ -241,7 +241,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     builtins::iterated_element(self.ctx, self.decls, self.types, source)
             {
                 match (kind, self.types.kind(elem)) {
-                    (Set, _) => parameters[0] = elem,
+                    (Set, _) => parameters[0] = self.element_read(s.inst, source, elem),
                     (Map, TyKind::Array(value)) => {
                         parameters.fill(self.types.with_absences(value, Absence::Undefined))
                     }
@@ -399,13 +399,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         kind.is_array()
             || kind.nominal().is_some_and(|(name, _)| {
                 self.decls.unshadowed(name)
-                    && (crate::source::CollectionKind::from_type_name(name.get(self.ctx)).is_some()
-                        || crate::collections::CollectionViewKind::from_type_name(
-                            name.get(self.ctx),
-                        )
+                    && (perry_mir::iteration::IterableRecord::from_type_name(name.get(self.ctx))
                         .is_some()
-                        || crate::collections::IteratorMethod::from_array_name(name.get(self.ctx))
-                            .is_some()
                         || matches!(
                             perry_mir::ValueKind::builtin(name.get(self.ctx)),
                             Some(
@@ -464,7 +459,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         let indexed = builtins::index_type(self.ctx, self.decls, self.types, receiver, position);
         if property.is_some()
             || self.native_error(receiver)
-            || self.types.has_func(receiver)
             || indexed.is_none() && !self.may_be_object(receiver)
             || idx_ty == Ty::SYMBOL
             || matches!(index, Expr::WellKnownSymbol(_))
@@ -541,7 +535,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Some((local, _)) = self.index.expressions.static_field(object) {
                     return self.read_binding(s, local, Some(site));
                 }
-                self.note_function_meta_name(property);
                 let constructor = self.eval_expr(s, object)?;
                 self.make_dynamic(constructor);
                 let homes = self.member_homes(constructor);
@@ -575,11 +568,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let previous = match key {
             Named(name, offset) => self.read_property(s, site, object, receiver, name, offset)?,
             Computed(index, offset) => {
-                if let Expr::LocalGet(id) = object
-                    && self.index.locals.row(*id).is_some_and(|r| {
-                        matches!(r.iteration, Some(hir_compat::Binding::Temporary))
-                    })
-                {
+                if key.iterated() {
                     let resolved = self.resolve_cell_read(s.inst, receiver);
                     self.iterated_element_of(s.inst, resolved, object)?;
                 }
@@ -749,6 +738,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         if stripped == Ty::DYNAMIC || constructor {
             let homes = self.member_homes(stripped);
             self.read_builtins_at(inst, homes, property);
+            self.record_member(inst, site, MemberPlan::Property);
+            if constructor {
+                self.make_dynamic(stripped);
+            }
+            return Ok(Some(Ty::DYNAMIC));
         } else if bytes_union
             && self.index.builtins().any(|template| {
                 matches!(self.index.view(template).kind, TemplateKind::Builtin(b) if matches!(b.key, BuiltinKey::Getter(name) if name == property))
@@ -758,13 +752,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.facts.flags.homes.insert(Homes::of(&[Home::TypedArrayPrototype]));
             self.read_builtins(inst, |key| key.named(property));
             self.record_member(inst, site, MemberPlan::Dispatch);
-        }
-        // A class value is its constructor object, which holds the static members.
-        if stripped == Ty::DYNAMIC || self.types.has_func(stripped) || constructor {
-            self.note_function_meta_name(property);
-            self.record_member(inst, site, MemberPlan::Property);
-            self.make_dynamic(stripped);
-            return Ok(Some(Ty::DYNAMIC));
         }
         if let Some(class) = class {
             let update =

@@ -252,7 +252,17 @@ impl<'h> Solver<'h, '_> {
         if self.runs_natively(caller) {
             return Ok(element);
         }
-        let overridden = self.iterator_overridden(caller, source);
+        let mut overridden = self.iterator_overridden(caller, source);
+        if let TyKind::Union(arms) = self.types.kind(source) {
+            for id in self.types.items(arms) {
+                if let Some(view) = self.types.kind(self.types[id]).iterator_view(self.ctx) {
+                    let &[home] = Home::iterator(view);
+                    self.read_home(caller, home);
+                    self.read_home(caller, Home::IteratorPrototype);
+                    overridden = true;
+                }
+            }
+        }
         let generator = matches!(
             builtins::generator(self.ctx, self.decls, self.types, source),
             Some((builtins::GeneratorKind::Sync, _))

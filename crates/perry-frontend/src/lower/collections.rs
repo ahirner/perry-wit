@@ -5,10 +5,10 @@
 //! compactions resynchronize cursor positions against monotonic entry sequence numbers.
 
 use super::*;
-use crate::collections::Yield;
 use crate::lower::control_flow::Input;
 pub(super) use crate::source::CollectionKind;
 use perry_mir::RecordKind;
+use perry_mir::iteration::Yield;
 
 mod keyed;
 mod objects;
@@ -26,6 +26,7 @@ pub(super) enum StorageField {
     BoxEpoch,
     ViewBox,
     ViewCursor,
+    ArraySource,
     CursorIndex,
     CursorSequence,
     CursorEpoch,
@@ -38,6 +39,7 @@ impl StorageField {
             Self::MapValue
             | Self::Live(CollectionKind::Set)
             | Self::ViewCursor
+            | Self::ArraySource
             | Self::CursorSequence => "_1",
             Self::Sequence(CollectionKind::Set)
             | Self::Live(CollectionKind::Map)
@@ -47,71 +49,40 @@ impl StorageField {
     }
 }
 
-impl CollectionKind {
-    /// The collection's box record role.
-    pub(super) fn box_kind(self) -> RecordKind {
-        match self {
-            Self::Map => RecordKind::Map,
-            Self::Set => RecordKind::Set,
-        }
-    }
-}
-
-pub(super) use crate::collections::{CollectionViewKind, IteratorMethod};
-impl CollectionViewKind {
-    pub(super) fn fields(self) -> Yield<StorageField> {
-        self.project([StorageField::Key, StorageField::MapValue])
-    }
-}
-
+use perry_mir::iteration::{IterableRecord, IteratorMethod, IteratorView};
 #[derive(Clone, Copy)]
 pub(super) struct CollectionLayout {
-    pub(super) view: CollectionViewKind,
     pub(super) boxed: TypedHandle<RecordType>,
     pub(super) entry: TypedHandle<RecordType>,
-    pub(super) fields: [TypeHandle; 2],
+    pub(super) fields: Yield<TypeHandle>,
 }
 
-pub(super) fn array_view(ctx: &Context, ty: TypeHandle) -> Option<IteratorMethod> {
+pub(super) fn iterable_record(ctx: &Context, ty: TypeHandle) -> Option<IterableRecord> {
     let record = perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty))?;
-    IteratorMethod::from_array_name(record.deref(ctx).kind().name())
+    match record.deref(ctx).kind() {
+        RecordKind::Iterable(role) => Some(role),
+        _ => None,
+    }
 }
 
 impl<T> Shapes<'_, T> {
-    pub(super) fn iterable_record(&self, ctx: &Context, ty: TypeHandle) -> bool {
-        array_view(ctx, ty).is_some() || self.collection(ctx, ty).is_some()
-    }
-
-    pub(super) fn collection(&self, ctx: &Context, ty: TypeHandle) -> Option<CollectionLayout> {
-        let record = perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty))?;
-        let field =
-            |record: TypedHandle<RecordType>, name| record.deref(ctx).field(name).map(|(_, ty)| ty);
-        let (view, boxed) = match record.deref(ctx).kind() {
-            RecordKind::Map => (CollectionKind::Map.default_view(), record),
-            RecordKind::Set => (CollectionKind::Set.default_view(), record),
-            kind => (
-                CollectionViewKind::from_record(kind)?,
-                perry_mir::typed(ctx, field(record, "_0")?)?,
-            ),
+    pub(super) fn collection_box(&self, ctx: &Context, ty: TypeHandle) -> Option<CollectionLayout> {
+        let boxed = perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty))?;
+        let RecordKind::Iterable(IterableRecord::Collection(kind)) = boxed.deref(ctx).kind() else {
+            return None;
         };
-        let entries = perry_mir::typed::<ArrayType>(ctx, field(boxed, "_0")?)?;
-        let entry = perry_mir::typed(ctx, entries.deref(ctx).element())?;
-        let key = field(entry, "_0")?;
-        let value = match view.source() {
-            CollectionKind::Map => field(entry, "_1")?,
-            CollectionKind::Set => key,
+        let entries = perry_mir::typed::<ArrayType>(ctx, boxed.deref(ctx).field("_0")?.1)?;
+        let entry = perry_mir::typed::<RecordType>(ctx, entries.deref(ctx).element())?;
+        let key = entry.deref(ctx).field("_0")?.1;
+        let fields = match kind {
+            CollectionKind::Map => Yield::Pair(key, entry.deref(ctx).field("_1")?.1),
+            CollectionKind::Set => Yield::Item(key),
         };
         Some(CollectionLayout {
-            view,
             boxed,
             entry,
-            fields: [key, value],
+            fields,
         })
-    }
-
-    pub(super) fn collection_box(&self, ctx: &Context, ty: TypeHandle) -> Option<CollectionLayout> {
-        self.collection(ctx, ty)
-            .filter(|layout| TypeHandle::from(layout.boxed) == present_type(ctx, ty))
     }
 
     pub(super) fn boxed_collection(
@@ -121,7 +92,7 @@ impl<T> Shapes<'_, T> {
         kind: CollectionKind,
     ) -> Option<CollectionLayout> {
         self.collection_box(ctx, ty)
-            .filter(|layout| layout.view.source() == kind)
+            .filter(|layout| layout.fields.entry_kind() == kind)
     }
 }
 
@@ -138,32 +109,36 @@ pub(super) fn dict_entry_types(
     Some((row.field("_0")?.1, row.field("_1")?.1, entry))
 }
 
-impl Yield<Value> {
-    pub(super) fn into_value(self, b: &mut FunctionBuilder, ctx: &mut Context) -> Result<Value> {
-        self.materialize(Ok, |[key, value]| b.pair(ctx, key, value))
-    }
-}
-
 impl<'s> FunctionBuilder<'s, '_> {
+    pub(super) fn yield_value(&mut self, ctx: &mut Context, item: Yield<Value>) -> Result<Value> {
+        item.materialize(Ok, |[key, value]| self.pair(ctx, key, value))
+    }
+
     pub(super) fn iterator_method(
         &mut self,
         ctx: &mut Context,
         receiver: Value,
-        method: IteratorMethod,
+        view: IteratorView,
     ) -> Result<Value> {
         let ty = receiver.get_type(ctx);
-        ensure_unsupported!(
-            dict_entry_types(ctx, ty).is_none(),
-            "dictionary values have no iterator method"
-        );
-        if let Some(layout) = self.shapes.collection_box(ctx, ty) {
-            let kind = layout.view.source();
-            return self.alloc_collection_view(ctx, receiver, layout, method.view(kind));
-        }
-        let index = self.number(ctx, 0.0);
-        let record =
-            self.shapes
-                .positional_record(ctx, method.array_kind(), [index.get_type(ctx), ty])?;
-        Ok(self.emit_value(AllocOp::new(ctx, record, vec![index, receiver]), ctx))
+        let fields = match view {
+            IteratorView::Collection(view)
+                if iterable_record(ctx, ty) == Some(IterableRecord::Collection(view.source())) =>
+            {
+                vec![receiver, self.new_collection_cursor(ctx, receiver)?]
+            }
+            IteratorView::Array(_)
+                if kind(ctx, receiver)? == Kind::Array && dict_entry_types(ctx, ty).is_none() =>
+            {
+                vec![self.number(ctx, 0.0), receiver]
+            }
+            _ => {
+                let source = self.box_json(ctx, receiver)?;
+                let descriptor = self.i32(ctx, u64::from(view.descriptor()));
+                return Ok(self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![source, descriptor]));
+            }
+        };
+        let record = self.shapes.iterator_type(ctx, ty, view)?;
+        Ok(self.emit_value(AllocOp::new(ctx, record, fields), ctx))
     }
 }

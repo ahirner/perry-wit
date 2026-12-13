@@ -7,16 +7,8 @@ use crate::lower::control_flow::{LoopCondition, LoopUpdate};
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn statements(&mut self, ctx: &mut Context, statements: &'s [Stmt]) -> Result<()> {
         for statement in statements {
-            if let Stmt::Let { id, .. } = statement
-                && let Some(
-                    storage @ Storage::Boxed {
-                        init: CellInit::Hoisted,
-                        ..
-                    },
-                ) = self.local_storage(*id)
-            {
-                self.binding(ctx, *id, None, Some(storage))
-                    .map_err(|error| self.shapes.annotate_local(error, *id))?;
+            if let Stmt::Let { id, .. } = statement {
+                self.hoist(ctx, *id)?;
             }
         }
         let mut rest = statements;
@@ -110,17 +102,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Stmt::Let { id, init, .. } => {
                 let init = locals.initializer(*id, init.as_ref());
-                if let BodyOwner::Function(function) = self.frame.owner
-                    && let Some(source) = self.signature(function)?.source()
-                    && locals
-                        .row(*id)
-                        .is_some_and(|binding| binding.owner != source.template)
-                {
-                    if let Some(value) = init {
-                        self.local_set(ctx, *id, value)?;
-                    }
-                    return Ok(());
-                }
                 let storage = self.local_storage(*id);
                 if matches!(storage, Some(Storage::ErasedFunction(_))) {
                     if let Some(expr) = init {
@@ -141,13 +122,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     }
                     return Ok(());
                 }
-                if matches!(
-                    storage,
-                    Some(Storage::Boxed {
-                        init: CellInit::Hoisted,
-                        ..
-                    })
-                ) {
+                if self.shapes.bindings.get(*id).is_some() {
                     if let Some(value) = init {
                         self.local_set(ctx, *id, value)?;
                     }
@@ -364,19 +339,25 @@ impl<'s> FunctionBuilder<'s, '_> {
             } => self.try_(ctx, body, catch.as_ref(), finally.as_deref())?,
             Stmt::PreallocateBoxes(ids) | Stmt::PreallocateTdzBoxes(ids) => {
                 for &id in ids {
-                    if self.shapes.bindings.get(id).is_none()
-                        && let Some(
-                            storage @ Storage::Boxed {
-                                init: CellInit::Hoisted,
-                                ..
-                            },
-                        ) = self.local_storage(id)
-                    {
-                        self.binding(ctx, id, None, Some(storage))?;
-                    }
+                    self.hoist(ctx, id)?;
                 }
             }
             _ => bail_unsupported!("this statement form is not supported yet"),
+        }
+        Ok(())
+    }
+
+    fn hoist(&mut self, ctx: &mut Context, id: LocalId) -> Result<()> {
+        if self.shapes.bindings.get(id).is_none()
+            && let Some(
+                storage @ Storage::Boxed {
+                    init: CellInit::Hoisted,
+                    ..
+                },
+            ) = self.local_storage(id)
+        {
+            self.binding(ctx, id, None, Some(storage))
+                .map_err(|error| self.shapes.annotate_local(error, id))?;
         }
         Ok(())
     }
@@ -534,7 +515,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 ensure_unsupported!(
                     matches!(kind(ctx, source)?, Kind::Array | Kind::Json | Kind::String)
                         || tuple
-                        || self.shapes.iterable_record(ctx, source.get_type(ctx)),
+                        || collections::iterable_record(ctx, source.get_type(ctx)).is_some(),
                     "array destructuring is supported for arrays so far"
                 );
             }

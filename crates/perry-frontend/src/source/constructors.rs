@@ -27,20 +27,7 @@ pub(crate) fn arguments(expr: &Expr) -> Result<(&[Expr], &[Expr])> {
     Ok(args.split_at(count))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CollectionKind {
-    Map,
-    Set,
-}
-
-impl CollectionKind {
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Map => "Map",
-            Self::Set => "Set",
-        }
-    }
-}
+pub(crate) use perry_mir::iteration::CollectionKind;
 
 pub(crate) struct Constructor<'a> {
     pub(crate) kind: CollectionKind,

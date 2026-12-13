@@ -109,6 +109,23 @@ invoke(map.get, map, [2])[0] = undefined
 for (const v of new Set().union(new Set([viaSet]))) v[0] = undefined
 console.log(viaMethod[0], viaSet[0])
 
+const head = [3], tail = [4]
+const cursor = new Set([head, tail]).entries()
+const [pair] = cursor
+pair[0][0] = undefined
+console.log(head[0], pair[0] === pair[1], cursor.next().value[1] === tail, cursor[0])
+function readPairs(useSet) {
+    const source = useSet ? new Set([1]).entries() : new Map([["k", 2]]).entries()
+    for (const [k, v] of source) console.log(k, v)
+}
+readPairs(true)
+readPairs(false)
+const empty = new Set([]), full = new Set([1, 2])
+let result = empty.difference(full)
+console.log(result.size)
+result = full.difference(empty)
+console.log([...result].join())
+
 function makeState() { return { output: [], issues: undefined } }
 function finish(state) { state.issues = [1] }
 const state = makeState(), other = makeState()
@@ -159,7 +176,7 @@ console.log(numbers[0], current.first === object)
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "undefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\nundefined undefined changed true\nundefined undefined\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n"
+        "undefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\nundefined undefined changed true\nundefined undefined\nundefined true true undefined\n1 1\nk 2\n0\n1,2\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n"
     );
     Ok(())
 }
@@ -231,13 +248,30 @@ function outer(n: number) {
     return inner(undefined);
 }
 console.log(outer(40));
+function guard() {}
+guard.check = check
+const source = [1]
+function install() { guard.items = source }
+install()
+const again = guard
+again.items[0] = undefined
+function create() {
+    const fn = () => 1
+    fn.items = [2]
+    return fn
+}
+const first = create(), second = create()
+first.items[0] = "changed"
+console.log(source[0], guard === again, first === second, second.items[0], delete guard.name)
+function unobserved() {}
+unobserved.check = check
 "#,
     )
     .await?;
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\n"
+        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\nundefined true false 2 true\n"
     );
     Ok(())
 }
@@ -662,6 +696,10 @@ function count(start = 3) {
 }
 const step = count();
 console.log(step(), step());
+for (let i = 0; i < 2; i++) {
+    console.log(previous);
+    var previous = i;
+}
 const lf = new LateField();
 const beforeSize = lf.size();
 lf.add("a");
@@ -689,7 +727,7 @@ mixed = [1];
 const ordered = { b: 1, a: "x" };
 console.log(beforeSize, lf.size(), lf.first().toUpperCase(), readCap(), typeof a, a, typeof b, b, typeof c, typeof mixed, JSON.stringify(mixed), JSON.stringify(ordered));
 "#,
-            "4 5\ntrue\n0 1 A 2 number 2 number 2 number object [1] {\"b\":1,\"a\":\"x\"}\n",
+            "4 5\nundefined\n0\ntrue\n0 1 A 2 number 2 number 2 number object [1] {\"b\":1,\"a\":\"x\"}\n",
         ),
         (
             "annotated_fields_keep_declared_types",

@@ -110,6 +110,7 @@ pub(super) enum Selector {
     Item(usize),
     Element,
     Index,
+    Iterated,
     CollectionKey,
     CollectionValue,
     Fulfilled,
@@ -144,13 +145,13 @@ enum Port {
     Rest(u32),
     Receiver,
     Environment(TemplateId),
+    Function(BoxedId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Operation {
     Expression(ExprIdx),
     Pair(ExprIdx),
-    Builtin(BoxedId),
     Generated(Option<ExprIdx>, Runtime),
     Recursive,
     Frame,

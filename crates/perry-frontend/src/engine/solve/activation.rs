@@ -112,16 +112,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         .then_some(Ty::DYNAMIC)
     }
 
-    pub(super) fn note_function_write(&mut self, receiver: Ty, key: Ty) {
-        self.facts.flags.reads_function_name |= self.may_name(key, &["name"]);
-        self.facts.flags.reads_function_length |= self.may_name(key, &["length"]);
-        if self.may_name(key, &["call", "apply"]) {
-            self.facts
-                .observe_dynamic_source(DynamicSource::CallOrApplyWrite);
-            self.make_dynamic(receiver);
-        }
-    }
-
     /// Effects of copying all enumerable own keys from a source to the target of Object.assign.
     pub(super) fn note_assigned_keys(&mut self, target: Ty, expr: &'h Expr, source: Ty) {
         if let Some(mut fields) =
@@ -133,15 +123,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else if self.may_be_object(source) {
             self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
             self.note_iterator_write(target);
-        }
-    }
-
-    /// Records that a property read or write touches function `name` or `length` metadata.
-    pub(super) fn note_function_meta_name(&mut self, property: &str) {
-        if property == "name" {
-            self.facts.flags.reads_function_name = true;
-        } else if property == "length" {
-            self.facts.flags.reads_function_length = true;
         }
     }
 
@@ -199,6 +180,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         homes: Homes,
         read: impl Fn(BuiltinKey) -> bool,
     ) {
+        if homes.intersects(Homes::of(&[Home::FunctionPrototype])) {
+            self.facts.flags.reads_function_name |= read(BuiltinKey::Name("name"));
+            self.facts.flags.reads_function_length |= read(BuiltinKey::Name("length"));
+        }
         if read(BuiltinKey::Name("constructor")) {
             self.facts.reads_constructor = true;
         }
@@ -258,7 +243,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         // A literal key's value is a widened string (see [Self::literal_type]).
         if let hir_compat::MemberKey::Named(name, _) = member {
-            self.note_function_meta_name(name);
             return self.record_builtin_reads(reader, observed, true, homes, |key| key.named(name));
         }
         if self.is_index(key) {
@@ -267,9 +251,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if let Some(names) = self.literal_names(key) {
             let ctx = self.ctx;
-            for &name in &names {
-                self.note_function_meta_name(name.get(ctx).as_str());
-            }
             self.record_builtin_reads(reader, observed, true, homes, |key| {
                 names.iter().any(|&name| key.named(name.get(ctx).as_str()))
             });
@@ -314,8 +295,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Records that `reader` observes, as `observed` caps, every built-in member under a key it
     /// does not name.
     fn read_any_key(&mut self, reader: InstanceId, observed: MemberRead, homes: Homes) {
-        self.facts.flags.reads_function_name = true;
-        self.facts.flags.reads_function_length = true;
         let read = if homes == Homes::ALL {
             observed.min(MemberRead::Wildcard)
         } else {
@@ -507,16 +486,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ),
             },
             JsonNames if lists => {
-                self.facts.flags.reads_function_name = true;
-                self.facts.flags.reads_function_length = true;
                 self.read_builtins(reader, |key| !key.is_symbol());
             }
             JsonSymbols if lists => {
                 self.read_builtins(reader, |key| key.is_symbol());
             }
             JsonOwnKeys | JsonDescriptors if lists => {
-                self.facts.flags.reads_function_name = true;
-                self.facts.flags.reads_function_length = true;
                 self.read_builtins(reader, |_| true);
             }
             _ => {}
@@ -566,12 +541,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
             }
             self.note_symbol_key(reader, receiver, index, key);
-            if (receiver == Ty::DYNAMIC || self.types.has_func(receiver))
-                && self.may_name(key, &["call", "apply"])
-            {
-                self.facts
-                    .observe_dynamic_source(DynamicSource::CallOrApplyWrite);
-            }
         }
         // A deletion can leave a hole in an array, and a definition holes before an element or
         // a longer length.
@@ -622,15 +591,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .iter()
                     .map(|prop| self.types.name_str(prop.name).to_string())
                     .collect();
-                for name in &names {
-                    self.note_function_meta_name(name);
-                }
                 self.read_builtins(reader, |key| names.iter().any(|name| key.named(name)));
             }
             None if self.reads_enumerable_keys(reader) => {}
             None => {
-                self.facts.flags.reads_function_name = true;
-                self.facts.flags.reads_function_length = true;
                 self.read_builtins(reader, |_| true);
             }
         }

@@ -148,6 +148,7 @@ impl Solver<'_, '_> {
                             actuals.receiver
                         }
                     }
+                    Port::Function(_) => self.facts.input(reader, port),
                     Port::Environment(template) => {
                         if template == TemplateId::INIT
                             || matches!(actuals.function, Provenance::Pending | Provenance::EMPTY)
@@ -393,11 +394,15 @@ impl Solver<'_, '_> {
         let mut sources = Provenance::EMPTY;
         self.for_origins(functions, |solver, id| {
             let targets = match solver.facts.origins.objects[id].name {
-                Origin::Alloc(Site {
-                    operation: Operation::Builtin(_),
-                    ..
-                }) => Provenance::one(id),
-                Origin::Alloc(_) => return,
+                Origin::Input(_, Port::Function(arm))
+                    if matches!(
+                        solver.index.view(solver.boxed[arm].identity.template).kind,
+                        TemplateKind::Builtin(_)
+                    ) =>
+                {
+                    Provenance::one(id)
+                }
+                Origin::Input(_, Port::Function(_)) | Origin::Alloc(_) => return,
                 _ => {
                     let slot = solver.facts.slot(Target::Named(id), Selector::Methods);
                     solver.subscribed_value(reader, slot).origin
@@ -418,10 +423,7 @@ impl Solver<'_, '_> {
         let sources = self.facts.origins.join(actuals.function, methods);
         self.for_origins(sources, |solver, id| {
             let arm = match solver.facts.origins.objects[id].name {
-                Origin::Alloc(Site {
-                    operation: Operation::Builtin(arm),
-                    ..
-                }) => arm,
+                Origin::Input(_, Port::Function(arm)) => arm,
                 _ => match solver.allocation_site(id) {
                     Some(SiteResolution::Boxed { arm, .. }) => arm,
                     _ => return,

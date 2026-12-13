@@ -89,25 +89,11 @@ impl TypeTable {
             class,
             "NativeCursor" | "Array Iterator" | "Map Iterator" | "Set Iterator"
         ) {
-            return Some(self.alternatives(&ty).iter().all(|&alternative| {
-                self.kind(alternative).nominal().is_some_and(|(name, _)| {
-                    let name = name.get(ctx);
-                    let family =
-                        if crate::collections::IteratorMethod::from_array_name(name).is_some() {
-                            "Array Iterator"
-                        } else if let Some(view) =
-                            crate::collections::CollectionViewKind::from_type_name(name)
-                        {
-                            match view.source() {
-                                crate::source::CollectionKind::Map => "Map Iterator",
-                                crate::source::CollectionKind::Set => "Set Iterator",
-                            }
-                        } else {
-                            return false;
-                        };
-                    class == "NativeCursor" || class == family
-                })
-            }));
+            return Some(
+                self.kind(ty)
+                    .iterator_view(ctx)
+                    .is_some_and(|view| class == "NativeCursor" || class == view.brand()),
+            );
         }
         if !builtin_class(class) {
             return None;

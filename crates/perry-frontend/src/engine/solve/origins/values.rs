@@ -43,9 +43,7 @@ impl<'h> Solver<'h, '_> {
             && let Some(index) = self.index.expressions.index(expr)
         {
             let arm = self.boxed_arm(template.uncaptured(), reader)?;
-            let method = self
-                .facts
-                .allocation(Site::new(reader, Operation::Builtin(arm)));
+            let method = self.facts.input(reader, Port::Function(arm));
             let iterator = self
                 .facts
                 .allocation(Site::new(reader, Operation::Expression(index)));
@@ -71,24 +69,24 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         site: Site,
         source: Value,
-        method: Option<crate::collections::IteratorMethod>,
+        view: Option<perry_mir::iteration::IteratorView>,
     ) -> Provenance {
-        let ty = self.types.strip_nullish(source.ty).0;
-        let item = if let Some(kind) = self.collection_kind(ty) {
-            let view = method.map_or_else(|| kind.default_view(), |m| m.view(kind));
-            let fields = Selector::COLLECTION.map(|key| self.load(site, source.origin, key));
-            view.project(fields)
-        } else {
-            let value = self.load(site, source.origin, Selector::Element);
-            let Some(method) = method else { return value };
-            if ty == Ty::DYNAMIC {
-                let [key, element] =
-                    Selector::COLLECTION.map(|key| self.load(site, source.origin, key));
-                let payload = self.facts.origins.union(&[key, element, value]);
-                method.project([key, payload])
-            } else {
-                method.project([Provenance::EMPTY, value])
+        use perry_mir::iteration::IteratorView;
+        let view = view.or_else(|| {
+            let ty = self.types.strip_nullish(source.ty).0;
+            self.collection_kind(ty)
+                .map(|k| IteratorView::Collection(k.default_view()))
+        });
+        let item = match view {
+            Some(IteratorView::Collection(view)) => {
+                let fields = Selector::COLLECTION.map(|key| self.load(site, source.origin, key));
+                view.project(fields)
             }
+            Some(IteratorView::Array(method)) => method.project([
+                Provenance::EMPTY,
+                self.load(site, source.origin, Selector::Element),
+            ]),
+            None => return self.load(site, source.origin, Selector::Element),
         };
         item.materialize(std::convert::identity, |parts| {
             let Operation::Expression(index) = site.operation else {
@@ -126,14 +124,9 @@ impl<'h> Solver<'h, '_> {
 
     fn closure_origin(&mut self, site: Site, resolution: Option<SiteResolution>) -> Provenance {
         if let Some(SiteResolution::Boxed { identity, arm, .. }) = resolution
-            && matches!(
-                self.index.view(identity.template).kind,
-                TemplateKind::Builtin(_)
-            )
+            && self.index.view(identity.template).kind.shared_function()
         {
-            return self
-                .facts
-                .allocation(Site::new(site.owner, Operation::Builtin(arm)));
+            return self.facts.input(site.owner, Port::Function(arm));
         }
         let base = self.facts.allocation(site);
         if let Some(SiteResolution::Closure(identity) | SiteResolution::Boxed { identity, .. }) =
@@ -762,9 +755,18 @@ impl<'h> Solver<'h, '_> {
                     }
                     return dest;
                 }
-                Iterator(source, method, _) => {
+                Iterator(source, view) => {
                     let iterator = self.facts.allocation(site);
-                    let item = self.iterator_item(site, self.operand(source), Some(method));
+                    let source = self.operand(source);
+                    if matches!(view, perry_mir::iteration::IteratorView::Array(_)) {
+                        self.store(
+                            reader,
+                            iterator,
+                            Selector::Iterated,
+                            Value::dynamic(source.origin),
+                        );
+                    }
+                    let item = self.iterator_item(site, source, Some(view));
                     self.store(reader, iterator, Selector::Element, Value::dynamic(item));
                     return iterator;
                 }
@@ -776,6 +778,9 @@ impl<'h> Solver<'h, '_> {
                         self.store(reader, dest, key, Value::dynamic(origin));
                     }
                     return dest;
+                }
+                Intrinsic(Op::JsonIterBegin, [iterator]) => {
+                    return self.load(site, self.operand(iterator).origin, Selector::Iterated);
                 }
                 Intrinsic(Op::JsonCollectionIterNext, [iterator, ..]) => {
                     let result = self.facts.allocation(site);
@@ -864,6 +869,9 @@ impl<'h> Solver<'h, '_> {
         }
         if let Some((object, key)) = hir_compat::member(expr) {
             let base = self.operand(object);
+            if key.iterated() && !self.type_may_be_array(base.ty) {
+                return self.iterator_item(site, base, None);
+            }
             let key = self.selector(base.ty, key);
             return self.load(site, base.origin, key);
         }

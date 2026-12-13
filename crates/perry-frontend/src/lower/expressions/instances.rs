@@ -387,10 +387,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             }
             (Environment(value), _) => self.closure_value(ctx, value, expected)?,
-            (Boxed { arm, identity, env }, _) => {
-                let module_function = matches!(expr, Expr::FuncRef(_));
-                self.boxed_function(ctx, arm, identity, env, module_function)?
-            }
+            (Boxed { arm, identity, env }, _) => self.boxed_function(ctx, arm, identity, env)?,
             (ObjectSpread(ty), Expr::ObjectSpread { parts }) => {
                 self.object_spread(ctx, parts, expected, Some(ty))?
             }
@@ -525,7 +522,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .ok_or_else(|| internal!("expected a collection layout"))?;
                 let layout = expected
                     .filter(|_| matches!(init, CollectionInit::Contextual))
-                    .and_then(|ty| self.shapes.boxed_collection(ctx, ty, layout.view.source()))
+                    .and_then(|ty| {
+                        self.shapes
+                            .boxed_collection(ctx, ty, layout.fields.entry_kind())
+                    })
                     .unwrap_or(layout);
                 let out = self.alloc_collection_box(ctx, layout);
                 if let CollectionInit::Populate(target) = init {

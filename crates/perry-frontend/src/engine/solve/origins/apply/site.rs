@@ -276,9 +276,7 @@ impl<'h> Solver<'h, '_> {
                 let receiver = self.operand(base);
                 let key = self.selector(receiver.ty, key);
                 let own = self.load(site, receiver.origin, key);
-                let inherited = self
-                    .facts
-                    .allocation(Site::new(owner, Operation::Builtin(arm)));
+                let inherited = self.facts.input(owner, Port::Function(arm));
                 Some(self.facts.origins.join(own, inherited))
             }
             DynamicMember(MemberPlan::Property) => {

@@ -3,12 +3,14 @@ use super::types::{Ty, TyKind, TypeTable};
 use crate::engine::types::WitView;
 use crate::{
     Absence,
-    collections::{CollectionViewKind, IteratorMethod},
     shapes::{self, Declarations},
     source::CollectionKind,
 };
 use perry_hir::ir::{BinaryOp, Expr, LogicalOp};
-use perry_mir::{BinaryKind, Intrinsic, ValueKind as Kind};
+use perry_mir::{
+    BinaryKind, Intrinsic, ValueKind as Kind,
+    iteration::{IterableRecord, IteratorView},
+};
 use pliron::context::Context;
 
 pub(crate) const URL_STRING_FIELDS: &[&str] = &[
@@ -122,23 +124,17 @@ pub(crate) fn iterated_element(
             if let Some((GeneratorKind::Sync, yielded)) = generator(ctx, decls, types, ty) {
                 return Some(yielded);
             }
-            if let Some(method) = IteratorMethod::from_array_name(name)
-                && let &[element] = arguments
-            {
-                return Some(
-                    method
-                        .project([Ty::NUMBER, element])
-                        .materialize(std::convert::identity, |pair| types.tuple(&pair)),
-                );
-            }
-            let view = CollectionViewKind::from_type_name(name).or_else(|| {
-                CollectionKind::from_type_name(name).map(CollectionKind::default_view)
-            })?;
-            let fields = view.source().entry(arguments)?.key_value();
-            Some(
-                view.project(fields)
-                    .materialize(std::convert::identity, |fields| types.tuple(&fields)),
-            )
+            let view = IterableRecord::from_type_name(name)?.view();
+            let item = match view {
+                IteratorView::Array(method) => {
+                    let &[element] = arguments else { return None };
+                    method.project([Ty::NUMBER, element])
+                }
+                IteratorView::Collection(view) => {
+                    view.project(view.source().entry(arguments)?.key_value())
+                }
+            };
+            Some(item.materialize(std::convert::identity, |fields| types.tuple(&fields)))
         }
         _ => None,
     }
@@ -148,22 +144,17 @@ pub(crate) fn iterator_view(
     ctx: &Context,
     types: &mut TypeTable,
     source: Ty,
-    method: IteratorMethod,
+    view: IteratorView,
 ) -> Option<Ty> {
-    let (source, _) = types.strip_nullish(source);
-    match types.kind(source) {
-        TyKind::Array(elem) => {
-            let name = shapes::TypeName::new(ctx, method.array_kind().name().into());
-            Some(types.generic(name, &[elem]))
-        }
-        TyKind::Generic { base, args } => {
-            let kind = CollectionKind::from_type_name(base.get(ctx))?;
-            let name = shapes::TypeName::new(ctx, method.view(kind).type_name().into());
-            match (kind, types.ty_slice(args)) {
-                (CollectionKind::Map, &[k, v]) => Some(types.generic(name, &[k, v])),
-                (CollectionKind::Set, &[v, ..]) => Some(types.generic(name, &[v])),
-                _ => None,
-            }
+    let source = types.strip_nullish(source).0;
+    let name = shapes::TypeName::new(ctx, view.name().into());
+    match (view, types.kind(source)) {
+        (IteratorView::Array(_), TyKind::Array(elem)) => Some(types.generic(name, &[elem])),
+        (IteratorView::Collection(view), TyKind::Generic { base, args })
+            if CollectionKind::from_type_name(base.get(ctx)) == Some(view.source()) =>
+        {
+            view.source().entry(types.ty_slice(args))?;
+            Some(types.generic_with_args(name, args))
         }
         _ => None,
     }
@@ -631,12 +622,7 @@ pub(crate) fn index_type(
         TyKind::Dynamic | TyKind::Func(_) => Some(Ty::DYNAMIC),
         TyKind::String => Some(Ty::STRING),
         kind if typed_array(ctx, decls, kind).is_some() => Some(Ty::NUMBER),
-        TyKind::Generic { .. } if generator(ctx, decls, types, stripped).is_none() => {
-            iterated_element(ctx, decls, types, stripped).or_else(|| {
-                shapes::generics::Resolver::new(ctx, decls, types).index_signature(stripped)
-            })
-        }
-        TyKind::Named(_) | TyKind::Object { .. } => {
+        TyKind::Generic { .. } | TyKind::Named(_) | TyKind::Object { .. } => {
             shapes::generics::Resolver::new(ctx, decls, types).index_signature(stripped)
         }
         _ => None,

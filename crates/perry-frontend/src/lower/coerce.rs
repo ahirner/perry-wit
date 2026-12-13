@@ -899,18 +899,15 @@ pub(super) fn void_type(ctx: &Context) -> TypeHandle {
 
 impl Shapes<'_> {
     fn describe_type(&self, ctx: &Context, ty: TypeHandle) -> String {
-        if let Some(map) = self.boxed_collection(ctx, ty, crate::source::CollectionKind::Map) {
-            let [k, v] = map.fields;
-            format!(
-                "Map<{}, {}>",
-                self.describe_type(ctx, k),
-                self.describe_type(ctx, v)
-            )
-        } else if self
-            .boxed_collection(ctx, ty, crate::source::CollectionKind::Set)
-            .is_some()
-        {
-            "Set".into()
+        if let Some(layout) = self.collection_box(ctx, ty) {
+            match layout.fields {
+                perry_mir::iteration::Yield::Pair(k, v) => format!(
+                    "Map<{}, {}>",
+                    self.describe_type(ctx, k),
+                    self.describe_type(ctx, v)
+                ),
+                perry_mir::iteration::Yield::Item(_) => "Set".into(),
+            }
         } else if let Some((k, v, _)) = super::collections::dict_entry_types(ctx, ty) {
             format!(
                 "Record<{}, {}>",

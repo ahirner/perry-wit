@@ -67,10 +67,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         args: &'h [Expr],
         types: &[Ty],
     ) -> Option<Ty> {
-        use crate::collections::Yield;
         use perry_mir::Intrinsic::{
             CollectionSlot, NewCollectionEntry, RetireCollectionEntry, SetCollectionSlot,
         };
+        use perry_mir::iteration::Yield;
         if !matches!(
             op,
             CollectionSlot | SetCollectionSlot | NewCollectionEntry | RetireCollectionEntry
@@ -462,23 +462,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let name = shapes::TypeName::new(self.ctx, "Map".into());
                         return Ok(self.types.generic(name, &[key, value]));
                     }
-                    Iterator(_, method, array) => {
+                    Iterator(_, view) => {
                         let source = self.resolve_cell_read(s.inst, arg_tys[0]);
                         if let Some(view) =
-                            builtins::iterator_view(self.ctx, self.types, source, method)
+                            builtins::iterator_view(self.ctx, self.types, source, view)
                         {
                             return Ok(view);
                         }
                         self.facts
                             .observe_dynamic_source(DynamicSource::IteratorProtocol);
-                        if array {
-                            self.read_home(s.inst, Home::ArrayIteratorPrototype);
-                        } else {
-                            for home in [Home::MapIteratorPrototype, Home::SetIteratorPrototype] {
-                                self.read_home(s.inst, home);
-                                self.iterator_next(s.inst, expr, home)?;
-                            }
-                        }
+                        let &[home] = Home::iterator(view);
+                        self.read_home(s.inst, home);
+                        self.iterator_next(s.inst, expr, home)?;
                         self.record_home_read(s.inst, MemberRead::Exact, Home::IteratorPrototype);
                         self.record_coercion(s.inst, &args[0], source, Ty::DYNAMIC);
                         return Ok(Ty::DYNAMIC);

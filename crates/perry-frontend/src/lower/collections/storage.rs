@@ -5,73 +5,98 @@ use super::*;
 use crate::lower::control_flow::Holes;
 
 #[derive(Clone, Copy)]
-pub(crate) struct LiveCursor {
+pub(in crate::lower) struct LiveCursor {
     cursor: Value,
     source: Value,
-    projection: Projection,
-}
-
-#[derive(Clone, Copy)]
-enum Projection {
-    Array(IteratorMethod),
-    Collection(CollectionViewKind, bool),
+    record: IterableRecord,
 }
 
 impl LiveCursor {
-    pub(crate) fn open(
+    pub(in crate::lower) fn open(
         b: &mut FunctionBuilder<'_, '_>,
         ctx: &mut Context,
         value: Value,
-        index: Value,
-    ) -> Result<Option<Self>> {
-        let cursor = if let Some(method) = array_view(ctx, value.get_type(ctx)) {
-            Self {
-                cursor: value,
-                source: b.storage_field(ctx, value, Field::ViewCursor)?,
-                projection: Projection::Array(method),
+        record: IterableRecord,
+    ) -> Result<Self> {
+        let (source, cursor) = match record {
+            IterableRecord::Collection(_) => (value, b.new_collection_cursor(ctx, value)?),
+            IterableRecord::Iterator(IteratorView::Array(_)) => {
+                (b.storage_field(ctx, value, Field::ArraySource)?, value)
             }
-        } else if let Some((layout, source)) = b.collection_storage(ctx, value)? {
-            let shared = source != value;
-            let cursor = if shared {
-                b.storage_field(ctx, value, Field::ViewCursor)?
-            } else {
-                let start = b.load(ctx, index)?;
-                b.new_collection_cursor(ctx, source, start)?
-            };
-            Self {
-                cursor,
-                source,
-                projection: Projection::Collection(layout.view, shared),
-            }
-        } else {
-            return Ok(None);
+            IterableRecord::Iterator(IteratorView::Collection(_)) => (
+                b.storage_field(ctx, value, Field::ViewBox)?,
+                b.storage_field(ctx, value, Field::ViewCursor)?,
+            ),
         };
-        let position = cursor.position(b, ctx)?;
-        b.store(ctx, index, position);
-        Ok(Some(cursor))
+        Ok(Self {
+            cursor,
+            source,
+            record,
+        })
     }
 
-    pub(crate) fn position(
+    pub(in crate::lower) fn bounds(
         self,
         b: &mut FunctionBuilder<'_, '_>,
         ctx: &mut Context,
-    ) -> Result<Value> {
-        match self.projection {
-            Projection::Array(_) => b.storage_field(ctx, self.cursor, Field::CursorIndex),
-            Projection::Collection(view, _) => {
-                b.sync_collection_cursor(ctx, self.source, self.cursor, view.source())
-            }
+    ) -> Result<(Value, Value)> {
+        let (position, entries) = match self.record.view() {
+            IteratorView::Array(_) => (
+                b.storage_field(ctx, self.cursor, Field::CursorIndex)?,
+                self.source,
+            ),
+            IteratorView::Collection(view) => (
+                b.sync_collection_cursor(ctx, self.source, self.cursor, view.source())?,
+                b.storage_field(ctx, self.source, Field::BoxEntries)?,
+            ),
+        };
+        Ok((position, b.array_length(ctx, entries)))
+    }
+
+    pub(in crate::lower) fn shared(self) -> bool {
+        matches!(self.record, IterableRecord::Iterator(_))
+    }
+
+    pub(in crate::lower) fn exhaust(self, b: &mut FunctionBuilder<'_, '_>, ctx: &mut Context) {
+        let inf = b.number(ctx, f64::INFINITY);
+        b.set_storage_field(ctx, self.cursor, Field::CursorIndex, inf);
+        if matches!(self.record.view(), IteratorView::Collection(_)) {
+            b.set_storage_field(ctx, self.cursor, Field::CursorSequence, inf);
         }
     }
 
-    pub(crate) fn exhausted(self, b: &mut FunctionBuilder<'_, '_>, ctx: &mut Context) {
-        if !matches!(self.projection, Projection::Collection(_, false)) {
-            let inf = b.number(ctx, f64::INFINITY);
-            b.set_storage_field(ctx, self.cursor, Field::CursorIndex, inf);
-            if matches!(self.projection, Projection::Collection(..)) {
-                b.set_storage_field(ctx, self.cursor, Field::CursorSequence, inf);
+    pub(in crate::lower) fn advance(
+        self,
+        b: &mut FunctionBuilder<'_, '_>,
+        ctx: &mut Context,
+        index: Value,
+        next: Ptr<BasicBlock>,
+    ) -> Result<Yield<Value>> {
+        let one = b.number(ctx, 1.0);
+        let advanced = b.binary(ctx, BinaryKind::Add, index, one);
+        b.set_storage_field(ctx, self.cursor, Field::CursorIndex, advanced);
+        let view = match self.record.view() {
+            IteratorView::Array(IteratorMethod::Keys) => return Ok(Yield::Item(index)),
+            IteratorView::Array(method) => {
+                let value = b.array_value(ctx, self.source, index)?;
+                return Ok(method.project([index, value]));
             }
-        }
+            IteratorView::Collection(view) => view,
+        };
+        let kind = view.source();
+        let entries = b.storage_field(ctx, self.source, Field::BoxEntries)?;
+        let entry = b.element_at(ctx, entries, index)?;
+        let seq = b.storage_field(ctx, entry, Field::Sequence(kind))?;
+        let next_seq = b.binary(ctx, BinaryKind::Add, seq, one);
+        let epoch = b.storage_field(ctx, self.source, Field::BoxEpoch)?;
+        b.set_storage_field(ctx, self.cursor, Field::CursorSequence, next_seq);
+        b.set_storage_field(ctx, self.cursor, Field::CursorEpoch, epoch);
+        let live = b.storage_field(ctx, entry, Field::Live(kind))?;
+        let visit = b.new_block(ctx, "loop_live");
+        b.branch(ctx, live, visit, next);
+        b.switch_to(visit);
+        view.project([Field::Key, Field::MapValue])
+            .try_map(|field| b.storage_field(ctx, entry, field))
     }
 }
 
@@ -112,109 +137,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
-    /// A `view` over `box_val` with its own cursor at the first entry.
-    pub(super) fn alloc_collection_view(
-        &mut self,
-        ctx: &mut Context,
-        box_val: Value,
-        layout: CollectionLayout,
-        view: CollectionViewKind,
-    ) -> Result<Value> {
-        let zero = self.number(ctx, 0.0);
-        let cursor = self.new_collection_cursor(ctx, box_val, zero)?;
-        let view_rec = self.shapes.collection_view_type(ctx, layout, view)?;
-        Ok(self.emit_value(AllocOp::new(ctx, view_rec, vec![box_val, cursor]), ctx))
-    }
-
-    pub(super) fn collection_storage(
-        &mut self,
-        ctx: &mut Context,
-        val: Value,
-    ) -> Result<Option<(CollectionLayout, Value)>> {
-        let Some(layout) = self.shapes.collection(ctx, val.get_type(ctx)) else {
-            return Ok(None);
-        };
-        let owner = if TypeHandle::from(layout.boxed) == present_type(ctx, val.get_type(ctx)) {
-            val
-        } else {
-            self.storage_field(ctx, val, Field::ViewBox)?
-        };
-        Ok(Some((layout, owner)))
-    }
-
-    /// The number of entry slots, tombstones included: the bound of a raw index loop.
-    pub(crate) fn collection_backing_length(
-        &mut self,
-        ctx: &mut Context,
-        val: Value,
-    ) -> Result<Value> {
-        let entries = if array_view(ctx, val.get_type(ctx)).is_some() {
-            self.storage_field(ctx, val, Field::ViewCursor)?
-        } else if let Some((_, owner)) = self.collection_storage(ctx, val)? {
-            self.storage_field(ctx, owner, Field::BoxEntries)?
-        } else {
-            val
-        };
-        Ok(self.array_length(ctx, entries))
-    }
-
-    /// The value iteration yields for entry slot `idx`: a key, value, element or pair.
-    pub(crate) fn collection_view_element_at(
-        &mut self,
-        ctx: &mut Context,
-        val: Value,
-        idx: Value,
-    ) -> Result<Value> {
-        let Some((layout, source)) = self.collection_storage(ctx, val)? else {
-            return self.array_value(ctx, val, idx);
-        };
-        let entries = self.storage_field(ctx, source, Field::BoxEntries)?;
-        let entry = self.element_at(ctx, entries, idx)?;
-        layout
-            .view
-            .fields()
-            .try_map(|field| self.storage_field(ctx, entry, field))?
-            .into_value(self, ctx)
-    }
-
-    pub(in crate::lower) fn visit_collection_entry(
-        &mut self,
-        ctx: &mut Context,
-        source: Value,
-        index: Value,
-        cursor: Option<LiveCursor>,
-        next: Ptr<BasicBlock>,
-    ) -> Result<Yield<Value>> {
-        let (entry, kind, fields) = if let Some(live) = cursor {
-            let one = self.number(ctx, 1.0);
-            let advanced = self.binary(ctx, BinaryKind::Add, index, one);
-            self.set_storage_field(ctx, live.cursor, Field::CursorIndex, advanced);
-            match live.projection {
-                Projection::Array(method) => {
-                    let value = self.array_value(ctx, live.source, index)?;
-                    return Ok(method.project([index, value]));
-                }
-                Projection::Collection(view, _) => {
-                    let entries = self.storage_field(ctx, live.source, Field::BoxEntries)?;
-                    let entry = self.element_at(ctx, entries, index)?;
-                    let seq = self.storage_field(ctx, entry, Field::Sequence(view.source()))?;
-                    let next_seq = self.binary(ctx, BinaryKind::Add, seq, one);
-                    let epoch = self.storage_field(ctx, live.source, Field::BoxEpoch)?;
-                    self.set_storage_field(ctx, live.cursor, Field::CursorSequence, next_seq);
-                    self.set_storage_field(ctx, live.cursor, Field::CursorEpoch, epoch);
-                    (entry, view.source(), view.fields())
-                }
-            }
-        } else {
-            return self.array_value(ctx, source, index).map(Yield::Item);
-        };
-        let live = self.storage_field(ctx, entry, Field::Live(kind))?;
-        let visit = self.new_block(ctx, "loop_live");
-        self.branch(ctx, live, visit, next);
-        self.switch_to(visit);
-        fields.try_map(|field| self.storage_field(ctx, entry, field))
-    }
-
     /// A fresh `[first, second]` tuple.
     pub(crate) fn pair(&mut self, ctx: &mut Context, first: Value, second: Value) -> Result<Value> {
         let (first_ty, second_ty) = (first.get_type(ctx), second.get_type(ctx));
@@ -224,16 +146,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.emit_value(AllocOp::new(ctx, tuple_rec, vec![first, second]), ctx))
     }
 
-    fn new_collection_cursor(
+    pub(super) fn new_collection_cursor(
         &mut self,
         ctx: &mut Context,
         box_val: Value,
-        idx: Value,
     ) -> Result<Value> {
         let zero = self.number(ctx, 0.0);
         let epoch = self.storage_field(ctx, box_val, Field::BoxEpoch)?;
         let cursor_rec = self.shapes.cursor_tuple_type(ctx)?;
-        Ok(self.emit_value(AllocOp::new(ctx, cursor_rec, vec![idx, zero, epoch]), ctx))
+        Ok(self.emit_value(AllocOp::new(ctx, cursor_rec, vec![zero, zero, epoch]), ctx))
     }
 
     fn sync_collection_cursor(

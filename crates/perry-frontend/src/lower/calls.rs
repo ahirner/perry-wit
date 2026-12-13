@@ -577,7 +577,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let [(_, key), (_, value), _, _] = fields else {
                         return Err(internal!("invalid Map storage tuple"));
                     };
-                    let entries = crate::collections::Yield::Pair(*key, *value);
+                    let entries = perry_mir::iteration::Yield::Pair(*key, *value);
                     drop(record);
                     let layout = self.shapes.collection_type(ctx, entries)?;
                     let len = self.array_length(ctx, rows);
@@ -587,27 +587,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                         ctx,
                     )))
                 }
-                RuntimeCall::Iterator(source, method, array) => {
+                RuntimeCall::Iterator(source, view) => {
                     let source = self.defined_operand(ctx, source)?;
-                    let ty = source.get_type(ctx);
-                    if kind(ctx, source)? == Kind::Array
-                        || self.shapes.collection_box(ctx, ty).is_some()
-                    {
-                        return self.iterator_method(ctx, source, method).map(Some);
-                    }
-                    let source = self.box_json(ctx, source)?;
-                    use crate::collections::IteratorMethod::*;
-                    let index = match method {
-                        Values => 0,
-                        Keys => 1,
-                        Entries => 2,
-                    };
-                    let index = self.i32(ctx, if array { index } else { index + 4 });
-                    Ok(Some(self.intrinsic(
-                        ctx,
-                        Intrinsic::JsonIterNew,
-                        vec![source, index],
-                    )))
+                    self.iterator_method(ctx, source, view).map(Some)
                 }
                 RuntimeCall::CollectionEpoch => Ok(Some(self.number(ctx, 0.0))),
                 RuntimeCall::CollectionCursor { collection, index } => {

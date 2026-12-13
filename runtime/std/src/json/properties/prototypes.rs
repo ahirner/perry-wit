@@ -2,6 +2,7 @@
 use super::*;
 use core::ptr::{NonNull, null_mut};
 use core::sync::atomic::{AtomicPtr, Ordering::Relaxed};
+use perry_rt_sys::collections::{IteratorView, STRING_ITERATOR};
 use perry_rt_sys::layout::exception::{DOM_EXCEPTIONS, is};
 
 static REGISTRY: AtomicPtr<u8> = AtomicPtr::new(null_mut());
@@ -13,57 +14,47 @@ static TYPED_ARRAY_TAG_GETTER: AtomicPtr<u8> = AtomicPtr::new(null_mut());
 #[inline(never)]
 fn brand(value: Json) -> &'static [u8] {
     unsafe {
-        match word(value, 0) {
+        let code = match word(value, 0) {
             VIEW => match word(pointer(value, 12), 0) {
-                descriptor::JSON_BYTES => b"Uint8Array",
-                descriptor::JSON_INT32_ARRAY => b"Int32Array",
-                descriptor::JSON_BUFFER => b"ArrayBuffer",
-                descriptor::JSON_DATA_VIEW => b"DataView",
-                descriptor::JSON_DATE => b"Date",
-                descriptor::JSON_OPAQUE => crate::runtime::bytes(pointer(pointer(value, 12), 4)),
-                descriptor::JSON_PROMISE => b"Promise",
+                descriptor::JSON_BYTES => return b"Uint8Array",
+                descriptor::JSON_INT32_ARRAY => return b"Int32Array",
+                descriptor::JSON_BUFFER => return b"ArrayBuffer",
+                descriptor::JSON_DATA_VIEW => return b"DataView",
+                descriptor::JSON_DATE => return b"Date",
+                descriptor::JSON_OPAQUE => {
+                    return crate::runtime::bytes(pointer(pointer(value, 12), 4));
+                }
+                descriptor::JSON_PROMISE => return b"Promise",
                 descriptor::JSON_WEAK_COLLECTION => {
                     let collection = &*pointer(value, 8).cast::<crate::weak::Collection>();
-                    if collection.is_set {
+                    return if collection.is_set {
                         b"WeakSet"
                     } else {
                         b"WeakMap"
-                    }
+                    };
                 }
-                descriptor::JSON_REGEX => b"RegExp",
-                descriptor::JSON_ARRAY_VALUES..=descriptor::JSON_ARRAY_ENTRIES => b"Array Iterator",
-                descriptor::JSON_COLLECTION_VALUES..=descriptor::JSON_COLLECTION_ENTRIES => {
-                    let schema = pointer(value, 12);
-                    let source = pointer(
-                        schema,
-                        (descriptor::FIELDS + descriptor::FIELD_SCHEMA) as usize,
-                    );
-                    if word(source, 0) == descriptor::JSON_SET {
-                        b"Set Iterator"
-                    } else {
-                        b"Map Iterator"
-                    }
-                }
-                descriptor::JSON_MAP => b"Map",
-                descriptor::JSON_SET => b"Set",
-                descriptor::ARRAY | descriptor::JSON_TUPLE => b"Array",
-                _ => b"Object",
+                descriptor::JSON_REGEX => return b"RegExp",
+                descriptor::JSON_MAP => return b"Map",
+                descriptor::JSON_SET => return b"Set",
+                descriptor::ARRAY | descriptor::JSON_TUPLE => return b"Array",
+                kind => kind,
             },
-            ITERATOR => match word(value, 4) {
-                0..=2 => b"Array Iterator",
-                3 => b"String Iterator",
-                4..=6 => b"Map Iterator",
-                _ => b"Set Iterator",
-            },
-            STRING => b"String",
-            SYMBOL => b"Symbol",
-            BOOLEAN => b"Boolean",
-            BIGINT => b"BigInt",
-            NUMBER | INT64 | UINT64 => b"Number",
-            FUNCTION => b"Function",
-            ARRAY => b"Array",
-            EXCEPTION => b"Error",
-            _ => b"Object",
+            ITERATOR => word(value, 4),
+            STRING => return b"String",
+            SYMBOL => return b"Symbol",
+            BOOLEAN => return b"Boolean",
+            BIGINT => return b"BigInt",
+            NUMBER | INT64 | UINT64 => return b"Number",
+            FUNCTION => return b"Function",
+            ARRAY => return b"Array",
+            EXCEPTION => return b"Error",
+            _ => return b"Object",
+        };
+        match code {
+            STRING_ITERATOR => b"String Iterator",
+            _ => IteratorView::from_descriptor(code)
+                .map_or("Object", IteratorView::brand)
+                .as_bytes(),
         }
     }
 }

@@ -56,9 +56,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         if reaches_builtins {
             self.record_key(s.inst, receiver, (key, key_type), MemberRead::Integrity);
         }
-        if receiver == Ty::DYNAMIC || self.types.has_func(receiver) || constructor {
-            self.note_function_write(receiver, key_type);
-        }
         if inherits_builtin {
             self.note_dynamic_mutation(s.inst);
         }

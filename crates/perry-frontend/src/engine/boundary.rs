@@ -49,6 +49,10 @@ pub(crate) enum TemplateKind {
 }
 
 impl TemplateKind {
+    pub(crate) fn shared_function(self) -> bool {
+        matches!(self, Self::Function | Self::Builtin(_))
+    }
+
     pub(super) fn is_class_member(self) -> bool {
         matches!(self, Self::ClassMember(..))
     }
