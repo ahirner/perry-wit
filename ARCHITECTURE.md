@@ -55,23 +55,25 @@ A WIT resolver and declaration ID identify one type across SDK paths, re-exports
 
 ## Type inference
 
-A worklist solver iterates over templates, locals, storage cells, and call sites until their types stabilize. Writes through aliases constrain empty arrays, non-reassigned `{}` initializers, and promises across branches and loops. Arrays can widen to unions, inferred dictionaries require a single value type, and `any` containers stay dynamic.
+One worklist solves types, reference sets, stored values and layout requirements. A read subscribes the evaluating instance to a fact, even when it is still empty. A new reference, write or exposure can wake a caller whose result type stayed `void`. Each evaluation replaces its subscriptions. Empty elements settle to `never` after the queue drains. An observed reference with a type but no remaining evidence becomes open.
 
 ### Storage origins
 
-A logical type determines which operations a reference permits. Its storage origin tracks the layout required by writes through any alias. Incompatible references in an open slot share a boxed representation.
+**Possible aliases constrain layout. Sharing a layout supplies no evidence of aliasing.** A logical type determines which operations a value permits. A specialization key keeps logical structure, independent of which arguments refer to the same object. A value location in `Facts` holds the type and possible references. Only physical layout locations can merge.
 
-Formal origins let independent allocations share a specialization. Writes propagate to the caller's storage. Result substitution maps formal storage roots back to caller origins, including nested fields and slots. When several inputs share a layout root, substitution conservatively includes every matching input.
+An origin names an allocation, an input or a deferred read. An open set retains its known members. Empty sets and singletons fit in the value. Larger sets share interned slices of occupied bitmap words. Each object has slots for fields, tuple positions, array elements and other projections. Stores join the evaluated value into every possible destination. Replacing a field preserves references previously read from it. An unknown key overlaps future keys. Exposure follows stored references, including later additions. Every exposed object sees the same residual writes in its scope. A read subscribes to the object even before the first matching store.
 
-Array literals are growable by default. Tuple annotations and `as const` supply positional context. Joining positional tuples retains their storage roots. A compatible array alternative can require a shared list layout. Only the selected object changes at runtime.
+At each executing call, one substitution binds parameters, receiver and environments, then imports reachable writes, escapes, returns and throws. Requesting a witness alone executes no call. A fresh result keeps its allocation site and the outermost two call edges. Deeper contexts can merge. A deferred read uses the substituted references directly. A cycle needs a persistent image, which grows on the same queue. Capture writes recorded at the executing call invalidate guards in the caller, including at a loop header.
+
+For `rows.push([a, "x"])`, the element slot of `rows` receives the tuple, and its first position holds a reference to `a`. A write through a wider view of `rows[0][0]` requires the allocator, call signatures, stores and reads to agree on the representation of `undefined`. Another list using that representation retains its own contents. Lowering receives the resolved layouts. The origin graph ends at inference.
 
 ### Structural inference
 
-`ChildPairs` matches fields by name, tuple slots and parameters by position, arrays by element and promises by fulfillment. Unmatched positions on either side stay visible. A record index or callable result has its own slot. Record joins preserve field flags and JavaScript enumeration order.
+`ChildPairs` matches fields by name, tuple slots and parameters by position, arrays by element and promises by fulfillment. Rebuilding the left type preserves its unmatched positions. A record index or callable result has its own slot. Record joins preserve field flags and JavaScript enumeration order.
 
-Inference binds variables and subscribes to projected cells. Storage propagation rebuilds each annotation by looking up the source and previous value at the same slot. Local bindings constrain the initializer’s storage. Arguments and results can retain an existing origin without writing to it.
+`require_layout` aligns corresponding mutable positions on assignment, joins and calls. Both sides subscribe to their layout roots. Equal elements inferred from writes can remain independent until their requirements diverge. A nullish-only leaf has no embedded layout to align with a parent. Recursive records reuse their declaration's field layouts. Tuple annotations and `as const` supply positional context. A compatible list view overlaps all tuple positions. Checking an annotation or pairing a formal with an argument creates no write.
 
-A free parameter binds the original argument with its nested origins. Matching generic declarations pair their arguments directly. Other aliases expand under their own bindings with a bounded budget. Caller variables remain symbolic until substitution. Record fields and array method parameters give fresh literals context before conversion. A concrete element type fixes the layout of an empty literal. A callable signature leaves the layout to the functions stored there.
+A free type parameter binds the original argument shape. Matching generic declarations pair their arguments directly. Other aliases expand under their own bindings with a bounded budget. Caller variables remain symbolic until substitution. Record fields and array method parameters give fresh literals context before conversion. A concrete element type constrains the layout of an empty literal. A callable signature leaves the layout to the functions stored there.
 
 ### Classes
 

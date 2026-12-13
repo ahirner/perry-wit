@@ -351,7 +351,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             LoopCondition::Indices(..) => None,
         };
         let guards = self.variant_guards.depth();
-        self.invalidate_inline_writes(body, tested.into_iter().chain(update.expression));
+        if guards != 0 {
+            self.shapes.specialization.loop_written(
+                self.frame.owner,
+                body,
+                tested.or(update.expression),
+                |id| self.variant_guards.assign(id),
+            );
+        }
         let emit_body = |b: &mut Self, ctx: &mut Context, next, done| {
             b.frame.controls.push(Control::Loop {
                 label,

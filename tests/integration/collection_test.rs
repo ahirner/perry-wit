@@ -76,6 +76,27 @@ fn typed_record_fields_constrain_empty_arrays_through_aliases() -> anyhow::Resul
 interface Field { value: number; }
 interface Row { data: { base: number; fields: Field[] }; }
 function set(row: Row, value: number) { row.data.fields.push({value}); }
+function put(rows: {list: number[]}[], list: number[]) { rows.push({list}); }
+function write(target: any[][], data: any) { target[0] = data; }
+export function indexed(key: number) {
+    const groups: Record<number, any[][]> = {};
+    if (!groups[key]) groups[key] = [];
+    const path = JSON.parse('[1, 2]');
+    write(groups[key], path);
+    groups[key].push(path.slice(1));
+    return groups[key].length;
+}
+export function stored() {
+    const a = [1], b = [2];
+    const left: {list: number[]}[] = [], right: {list: number[]}[] = [];
+    put(right, b);
+    put(left, a);
+    const lists: number[][] = [left[0].list, right[0].list];
+    const first: (number | undefined)[] = lists[0];
+    first[0] = undefined;
+    return a[0] === undefined && left[0].list[0] === undefined
+        && b[0] === 2 && right[0].list[0] === 2 ? 1 : 0;
+}
 export function run(value: number) {
     const row = {data: {fields: [], base: 1}};
     const rows: Row[] = [];
@@ -84,7 +105,11 @@ export function run(value: number) {
     return row.data.fields[0].value + row.data.base;
 }
 "#,
-        &[("run", &[19.0], 20.0)],
+        &[
+            ("run", &[19.0], 20.0),
+            ("stored", &[], 1.0),
+            ("indexed", &[2.0], 2.0),
+        ],
     )
 }
 
@@ -689,6 +714,12 @@ export function presence() {
  if(0 in nullable || nullable[0]!==undefined || nullable[1]!==null || !(2 in nullable))return 8;
  const nested=[undefined,[,1],,[,2,,]];
  if(nested.flat().join(',')!==',1,2' || nested.flat().length!==3 || !(0 in nested.flat()))return 9;
+ const leaf=[undefined];
+ const layers=[1,[null,leaf]];
+ const shallow=layers.flat(1);
+ const deep=layers.flat(2);
+ if(shallow[2]!==leaf || deep.length!==3 || !(2 in deep) || deep[2]!==undefined)return 10;
+ if([1,[2,[3]]].flat(2).join(',')!=='1,2,3')return 11;
  return 0;
 }
 

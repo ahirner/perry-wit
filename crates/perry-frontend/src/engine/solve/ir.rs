@@ -2,9 +2,9 @@
 use super::super::BitSet;
 use super::super::plans::ExprIdx;
 use super::super::types::{
-    ActivationSpan, CaptureOwner, ClassId, ClassInstId, DispatchArmSpan, FieldLocSpan,
-    FuncIdentity, HelperId, Idx, IdxVec, InstanceId, LocId, Pool, TemplateId, Ty, TyKind,
-    TypeTable,
+    ActivationSpan, ArmsId, CaptureOwner, ClassId, ClassInstId, DispatcherId, FieldLocSpan,
+    FuncIdentity, Idx, IdxVec, InstanceId, Interned, LocId, Pool, ReactionId, TemplateId, TimerId,
+    Ty, TyKind, TypeTable,
 };
 use super::super::types::{LocalInfo, LocalStorage};
 use crate::hir_compat;
@@ -149,8 +149,8 @@ pub(crate) enum ReactionKind {
 pub(crate) enum FunctionTarget {
     Direct(InstanceId),
     Closure(InstanceId),
-    Dispatcher(HelperId),
-    Boxed(HelperId),
+    Dispatcher(DispatcherId),
+    Boxed,
 }
 
 impl FunctionTarget {
@@ -186,15 +186,13 @@ impl CallTarget {
         matches!(
             self.callee(),
             Some(
-                FunctionTarget::Closure(_)
-                    | FunctionTarget::Dispatcher(_)
-                    | FunctionTarget::Boxed(_)
+                FunctionTarget::Closure(_) | FunctionTarget::Dispatcher(_) | FunctionTarget::Boxed
             )
         )
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct DispatchArm {
     pub(crate) next: Option<super::BoxedId>,
     pub(crate) identity: FuncIdentity,
@@ -230,26 +228,41 @@ impl PromiseReaction {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) enum HelperSpec {
-    BoxedDispatcher(Ty),
-    Dispatcher {
-        result: Ty,
-        callee_ty: Ty,
-        arms: DispatchArmSpan,
-        arg_tys: Ty,
-        recv_ty: Option<Ty>,
-        /// After an array spread at this input, the last argument is an array of the spread
-        /// elements and the arguments after it, which each arm binds as a source call does.
-        spread: Option<usize>,
-    },
-    PromiseReaction(PromiseReaction),
-    TimerRunner {
-        schedule: crate::engine::TimerSchedule,
-        cb_call: CallTarget,
-        inputs: Ty,
-    },
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum HelperId {
+    Boxed,
+    Dispatcher(DispatcherId),
+    Reaction(ReactionId),
+    Timer(TimerId),
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Dispatcher {
+    pub(in crate::engine) result: Ty,
+    pub(in crate::engine) callee_ty: Ty,
+    pub(crate) arms: ArmsId,
+    pub(in crate::engine) arg_tys: Ty,
+    pub(crate) recv_ty: Option<Ty>,
+    /// The last argument after a spread packs the remaining elements.
+    pub(crate) spread: Option<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(in crate::engine) struct TimerRunner {
+    pub(in crate::engine) schedule: crate::engine::TimerSchedule,
+    pub(in crate::engine) cb_call: CallTarget,
+    pub(in crate::engine) inputs: Ty,
+}
+
+#[derive(Default)]
+pub(in crate::engine) struct Helpers {
+    pub(in crate::engine) dispatchers: Interned<DispatcherId, Dispatcher>,
+    pub(in crate::engine) reactions: Interned<ReactionId, PromiseReaction>,
+    pub(in crate::engine) timers: Interned<TimerId, TimerRunner>,
+    pub(in crate::engine) offsets: std::collections::BTreeMap<DispatcherId, u32>,
+}
+
+pub(crate) type DispatchArms = Interned<ArmsId, Box<[DispatchArm]>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ValueCoercion {
@@ -395,10 +408,10 @@ pub(crate) enum SiteResolution {
     },
     PromiseReaction {
         result: LocId,
-        helper: HelperId,
+        helper: ReactionId,
     },
     TimerStart {
-        helper: HelperId,
+        helper: TimerId,
     },
     TimerClear {
         arg_ty: Option<Ty>,
@@ -457,12 +470,6 @@ impl SiteEntry {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct HelperEntry {
-    pub(crate) spec: HelperSpec,
-    pub(crate) byte_offset: u32,
-}
-
 pub(crate) enum AdapterResult {
     Declared(Ty),
     Inferred(LocId),
@@ -484,6 +491,7 @@ pub(crate) struct ExceptionDisplay {
 }
 
 pub(crate) struct Solved {
+    pub(in crate::engine) last_func_id: perry_hir::types::FuncId,
     pub(crate) exception_displays: super::ExceptionDisplays,
     pub(crate) writes: super::WriteEffects,
     pub(crate) resources: crate::hir_compat::ResourceClasses<ClassInstId>,
@@ -492,14 +500,14 @@ pub(crate) struct Solved {
     pub(crate) class_insts: IdxVec<ClassInstId, ClassInst>,
     pub(crate) locations: IdxVec<LocId, Ty>,
     pub(crate) field_locs: Pool<FieldLocSpan, LocId>,
-    pub(crate) dispatch_arms: Pool<DispatchArmSpan, DispatchArm>,
+    pub(in crate::engine) dispatch_arms: DispatchArms,
     pub(crate) boxed: IdxVec<super::BoxedId, DispatchArm>,
     pub(crate) boxed_templates: IdxVec<TemplateId, Option<super::BoxedId>>,
-    pub(crate) helpers: IdxVec<HelperId, HelperEntry>,
+    pub(in crate::engine) helpers: Helpers,
     pub(in crate::engine) collapsed_locals: IdxVec<super::LocalIdx, Option<LocId>>,
     pub(in crate::engine) inst_sites: IdxVec<InstanceId, InstanceSites>,
     pub(crate) live_instances: BitSet,
-    pub(crate) live_helpers: BitSet,
+    pub(in crate::engine) live_helpers: std::collections::BTreeSet<HelperId>,
     pub(crate) escaping_env_templates: BitSet,
 
     pub(crate) boxed_locals: BitSet,

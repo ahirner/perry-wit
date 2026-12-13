@@ -28,7 +28,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(inferred);
         }
         self.record_coercion(s.inst, expr, inferred, target);
-        Ok(self.declared_storage(target, inferred))
+        Ok(self.declared_storage(Some(s.inst), target, inferred))
     }
 
     fn contextual_branch(&mut self, expr: &Expr, inferred: Ty, other: Ty) -> Ty {
@@ -139,6 +139,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         expr: &'h Expr,
         expected: Option<Ty>,
     ) -> Result<Ty> {
+        Ok(self.eval_operand(s, expr, expected)?.ty)
+    }
+
+    pub(super) fn eval_operand(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        expected: Option<Ty>,
+    ) -> Result<Value> {
         let previous_site = std::mem::replace(
             &mut self.active_site,
             self.index
@@ -151,9 +160,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         let result = self
             .eval_value(s, expr, expected)
             .map(|ty| ty.guarded(s.guards.primitive(expr)));
+        let result = result.map(|ty| self.complete_value(s.inst, expr, ty));
         s.current_span = previous;
-        self.active_site = previous_site;
-        self.invalidate_call(s, expr);
+        if let Some((_, site)) = std::mem::replace(&mut self.active_site, previous_site) {
+            self.invalidate_call(s, site);
+        }
         result
     }
 
@@ -350,10 +361,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if self.index.locals.is_release(expr) {
                     return Ok(Ty::VOID);
                 }
-                let val_ty = self.eval_expr(s, value)?;
+                let stored = self.eval_operand(s, value, None)?;
+                let val_ty = stored.ty;
                 let fields = || self.index.expressions.literal(value);
                 s.guards.assigned(*id, value, fields, None);
                 if let Some(lidx) = self.index.local_idx(*id) {
+                    self.bind_value(s.inst, lidx, stored);
                     if let Some(existing) = self.read_local_value(s.inst, lidx) {
                         let flags = self.index.locals.rows[lidx].flags;
                         if matches!(self.types.kind(existing), TyKind::Func(_))
@@ -392,7 +405,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                     self.types.array_storage_loc(val_ty),
                                 ) && self.facts.can_share_locations(self.types, loc, src)
                                 {
-                                    self.facts.share_elements(self.types, loc, src);
+                                    self.facts.merge_layouts(self.types, loc, src);
                                 } else {
                                     let widened_val = self.types.widened(val_ty);
                                     let widened_existing = self.types.widened(existing);
@@ -404,7 +417,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 }
                             }
                         } else if (!flags.is_explicit()
-                            && flags.intersects(LocalFlags::DEFERRED_OR_NULLISH))
+                            && (flags.contains(LocalFlags::DEFERRED)
+                                || self.types.strip_nullish(existing).1.is_some()))
                             || (flags.contains(LocalFlags::PARAM)
                                 && !flags.contains(LocalFlags::PARAM_ANNOTATED))
                             || self.types.is_open(existing)
@@ -422,7 +436,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if let Some(cur) = self.read_local_value(s.inst, lidx) {
                         self.record_coercion(s.inst, value, val_ty, cur);
                     }
-                    self.mark_written(s.inst, lidx);
                 }
                 Ok(val_ty)
             }
@@ -726,7 +739,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let val_ty = self.eval_expr(s, value)?;
                 if let Some(lidx) = self.index.local_idx(*id) {
                     self.write_local_value(s, lidx, val_ty)?;
-                    self.mark_written(s.inst, lidx);
+                    self.bind_value(s.inst, lidx, self.operand(value));
                 }
                 self.eval_expr(s, body)
             }
@@ -863,7 +876,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.eval_coerced(s, argument, Ty::DYNAMIC)?;
                     }
                 }
-                let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
+                let target = self.boxed_dispatcher();
                 self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
                 Ok(Ty::DYNAMIC)
             }
@@ -907,7 +920,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 self.record_coercion(s.inst, callee, constructor, Ty::DYNAMIC);
                 self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
-                let target = self.boxed_dispatcher(*byte_offset);
+                let target = self.boxed_dispatcher();
                 self.record_site(
                     s.inst,
                     expr,
@@ -1043,10 +1056,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let prev = self.eval_local_get(s, *id, None)?;
                 self.convert_to_primitive(s.inst, prev)?;
                 s.guards.assign(*id);
+                let updated = self.updated(prev);
                 if let Some(lidx) = self.index.local_idx(*id) {
-                    self.mark_written(s.inst, lidx);
+                    self.bind_value(s.inst, lidx, Value::scalar(updated));
                 }
-                Ok(self.updated(prev))
+                Ok(updated)
             }
             _ => {
                 if let Expr::NumberCoerce(operand) = expr {
@@ -1088,7 +1102,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let (def, _) = self.types.strip_nullish(val_ty);
         if let Some(src) = self.types.array_storage_loc(def) {
             if allow_share && self.facts.can_share_locations(self.types, loc, src) {
-                self.facts.share_elements(self.types, loc, src);
+                self.facts.merge_layouts(self.types, loc, src);
             } else {
                 let elem = self.read_loc(src, inst);
                 self.write_cell(loc, elem);

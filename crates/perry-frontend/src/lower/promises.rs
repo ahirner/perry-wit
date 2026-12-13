@@ -256,7 +256,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Option<Value>,
     ) -> Result<Option<Ptr<BasicBlock>>> {
         let Some(value) = value else { return Ok(None) };
-        let test = if matches!(call.callee(), Some(FunctionTarget::Boxed(_))) {
+        let test = if matches!(call.callee(), Some(FunctionTarget::Boxed)) {
             let tag = self.intrinsic(ctx, Intrinsic::JsonTypeOf, vec![value]);
             let function = self.string(ctx, "function");
             self.compare(ctx, CompareKind::Eq, tag, function)

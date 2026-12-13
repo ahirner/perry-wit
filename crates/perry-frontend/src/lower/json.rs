@@ -349,7 +349,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         excluded: &[Value],
     ) -> Result<()> {
         use crate::lower::control_flow::{Holes, Input};
-        if excluded.is_empty() && self.shapes.specialization.instances.dispatcher.is_none() {
+        if excluded.is_empty() && !self.signatures.solved.has_boxed_dispatcher() {
             self.intrinsic_void(ctx, Intrinsic::JsonSpreadProperties, vec![object, source]);
             return Ok(());
         }

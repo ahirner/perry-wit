@@ -183,39 +183,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if props.iter().any(|p| p.ty == Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
         }
-        Ok(self.closed_object(s.inst, props))
-    }
-
-    /// Interns a closed record, subscribing `inst` to any later widening of its nullish fields.
-    pub(super) fn closed_object(
-        &mut self,
-        inst: InstanceId,
-        mut props: Vec<crate::engine::types::ObjectProp>,
-    ) -> Ty {
-        let mut has_nullish = props.iter().any(|p| self.types.is_nullish_only(p.ty));
-        while has_nullish {
-            let current = self.types.intern_properties(&props);
-            self.subscriptions.read(inst, Fact::WidenedRecord(current));
-            let Some(widened) = self.facts.widened_fields.get(&current) else {
-                break;
-            };
-            let mut changed = false;
-            has_nullish = false;
-            for prop in &mut props {
-                if self.types.is_nullish_only(prop.ty) {
-                    if widened.contains(&prop.name) {
-                        prop.ty = Ty::DYNAMIC;
-                        changed = true;
-                    } else {
-                        has_nullish = true;
-                    }
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-        self.types.object(&props, None)
+        Ok(self.closed_object(props))
     }
 
     pub(super) fn resource_result(&mut self, member: crate::wit::MemberId) -> Ty {
@@ -298,7 +266,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 self.make_dynamic(ty);
                             }
                         }
-                        let target = self.boxed_dispatcher(byte_offset).call(true);
+                        let target = self.boxed_dispatcher().call(true);
                         self.record_site(s.inst, expr, SiteResolution::Call(target));
                         return Ok(Ty::DYNAMIC);
                     }
@@ -378,8 +346,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(runtime_call) = hir_compat::runtime_call(callee, args) {
                 use hir_compat::RuntimeCall::*;
                 match runtime_call {
-                    AppendArraySlot(_, value) => {
-                        self.push_argument(s.inst, arg_tys[0], value, arg_tys[1], false)?;
+                    AppendArraySlot(array, value) => {
+                        let base = self.operand(array);
+                        let item = self.operand(value);
+                        self.push_argument(s.inst, base.ty, value, item.ty, false)?;
+                        self.store_member(s.inst, base, Selector::Element, item);
                         return Ok(Ty::VOID);
                     }
                     NativeTypedArray { .. }
@@ -591,7 +562,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.write_local_value(s, local, Ty::DYNAMIC)?;
                         }
                         if op == Accessor {
-                            let target = self.boxed_dispatcher(byte_offset);
+                            let target = self.boxed_dispatcher();
                             self.record_site(
                                 s.inst,
                                 expr,
@@ -754,18 +725,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(Ty::BOTTOM);
             }
         }
-        let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
+        let target = self.boxed_dispatcher();
         self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
         Ok(Ty::DYNAMIC)
     }
 
-    pub(super) fn boxed_dispatcher(&mut self, offset: u32) -> FunctionTarget {
+    pub(super) fn boxed_dispatcher(&mut self) -> FunctionTarget {
         if !self.facts.has_boxed_call {
             self.facts.has_boxed_call = true;
             self.facts.mark(Fact::HasBoxedCall);
         }
-        let args = self.types.array(Ty::DYNAMIC);
-        FunctionTarget::Boxed(self.intern_helper(HelperSpec::BoxedDispatcher(args), offset))
+        FunctionTarget::Boxed
     }
 
     pub(super) fn is_dynamic(&mut self, template: TemplateId, reader: InstanceId) -> bool {
@@ -931,8 +901,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             (
-                self.boxed_dispatcher(invocation.offset())
-                    .call(receiver.is_some()),
+                self.boxed_dispatcher().call(receiver.is_some()),
                 Ty::DYNAMIC,
             )
         } else {
@@ -942,7 +911,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let crate::source::Callee::Value(member) = call.callee
                 && hir_compat::member(member).is_some()
                 && (target == CallTarget::ThrowTypeError
-                    || matches!(target.callee(), Some(FunctionTarget::Boxed(_))))
+                    || matches!(target.callee(), Some(FunctionTarget::Boxed)))
             {
                 self.site_mut(s.inst, member)?
                     .resolution
@@ -1024,7 +993,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         });
         let ty = match self.literal_type(expr) {
-            Some(literal) => literal,
+            Some(literal) => {
+                self.complete_value(s.inst, expr, literal);
+                literal
+            }
             None if !spread && let Some(target) = target => {
                 self.contextual_literal(s, expr, target)?
             }

@@ -59,8 +59,8 @@ impl<'h> Solver<'h, '_> {
         expected: crate::engine::types::TypeListId,
     ) -> Result<Ty> {
         let mut elem_tys = Vec::with_capacity(elements.len());
-        for (i, item) in elements.iter().enumerate() {
-            let slot = self.types.ty_slice(expected)[i];
+        for (item, position) in elements.iter().zip(self.types.items(expected)) {
+            let slot = self.types[position];
             let ty = self.eval_expected(s, item, Some(slot))?;
             if ty == Ty::BOTTOM {
                 return Ok(Ty::BOTTOM);
@@ -126,12 +126,13 @@ impl<'h> Solver<'h, '_> {
             .copied()
             .fold(Ty::BOTTOM, |acc, t| self.join_values(acc, t));
         let joined = self.escaping_type(s.inst, joined);
-        if element == Some(Ty::OPEN) || self.types.has_func(joined) || joined == Ty::DYNAMIC {
-            let array = self.array_storage(s.inst, expr, joined)?;
+        if element == Some(Ty::OPEN) {
+            let array = self.alloc_expr_cell(s.inst, expr, CellKind::Array)?;
+            self.infer_element_write(array, None, &[joined]);
             self.coerce_array_write(s.inst, array, elements, &elem_tys);
             return Ok(array);
         }
-        if self.types.contains_func(joined) {
+        if !self.types.has_func(joined) && self.types.contains_func(joined) {
             let array = self.types.array(joined);
             let (present, absence) = self.types.strip_nullish(joined);
             if absence.is_some() && present != Ty::VOID {
@@ -148,7 +149,7 @@ impl<'h> Solver<'h, '_> {
     /// what code writes into it, such as a symbol pushed into the keys from `Object.keys`.
     pub(super) fn fresh_array(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) -> Result<Ty> {
         match self.types.kind(ty) {
-            TyKind::Array(element) => self.array_storage(inst, expr, element),
+            TyKind::Array(element) => self.tracked_array_storage(inst, expr, element),
             _ => Ok(ty),
         }
     }
@@ -203,7 +204,7 @@ impl<'h> Solver<'h, '_> {
             joined = self.types.with_absences(Ty::NUMBER, abs);
         }
         if self.types.has_func(joined) {
-            let array = self.array_storage(s.inst, expr, joined)?;
+            let array = self.tracked_array_storage(s.inst, expr, joined)?;
             for (value, ty, spread) in functions {
                 self.push_argument(s.inst, array, value, ty, spread)?;
             }

@@ -1,7 +1,6 @@
 //! Worklist monomorphization and storage-join solver over dense indices.
 use crate::source::{Arguments, MemberKind, SourceCall, SourceModule};
 mod activation;
-mod array_layouts;
 mod arrays;
 mod callbacks;
 mod calls;
@@ -10,6 +9,7 @@ mod compare;
 mod escape;
 mod eval;
 mod exception;
+mod layouts;
 pub(crate) use exception::ExceptionDisplays;
 use exception::PayloadUse;
 mod expr;
@@ -19,6 +19,7 @@ mod ir;
 mod member_writes;
 mod members;
 mod methods;
+mod origins;
 mod promises;
 mod runtime;
 mod unify;
@@ -30,20 +31,21 @@ use super::boundary::{
 };
 use super::builtins;
 use super::types::{
-    ActivationSpan, BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatchArmSpan,
-    FieldLocSpan, FuncIdentity, HelperId, Idx, IdxVec, InstanceId, LocId, LocalIdx, ObjectProp,
-    Pool, TemplateId, Ty, TyKind, TypeContext, TypeTable,
+    ActivationSpan, BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatcherId,
+    FieldLocSpan, FuncIdentity, Idx, IdxVec, InstanceId, LocId, LocalIdx, ObjectProp, Pool,
+    TemplateId, Ty, TyKind, TypeContext, TypeTable,
 };
 use crate::{
     Absence, hir_compat,
     narrowing::{DefinedGuard, Guards},
     shapes::{self, Declarations},
 };
-use array_layouts::{ArgumentKey, ArrayLayouts};
 use eval::first_type_var_name;
 pub(crate) use facts::ProgramFlags;
 use facts::{DynamicSource, Fact, Facts, Subscriptions};
 pub(crate) use ir::*;
+use layouts::ArgumentKey;
+use origins::{Origins, Refs, Selector, Value};
 use perry_hir::{
     ir::{CompareOp, Expr, LogicalOp, Stmt},
     types::{LocalId, Type as HirType},
@@ -61,7 +63,7 @@ type InstanceKey = (
     Option<Receiver<ArgumentKey>>,
     CaptureOwner,
     ArgumentKey,
-    Ty,
+    ArgumentKey,
     Option<Ty>,
     Ty,
     Invocation,
@@ -257,7 +259,7 @@ pub(crate) fn solve<'h, 'r: 'h>(
         solver.run_worklist()?;
     }
     solver.verify_fixed_point()?;
-    solver.verify_contracts()?;
+    solver.verify_contracts(init_inst)?;
     let exports = solver.boundary_adapters(exports);
     Ok((solver.finish(init_inst), exports))
 }
@@ -273,7 +275,7 @@ struct Solver<'h, 'a> {
     decls: &'a Declarations<'a>,
     types: &'a mut TypeTable,
     facts: Facts,
-    arrays: ArrayLayouts,
+    iterator_views: crate::engine::plans::SiteRows<LocId>,
     subscriptions: Subscriptions,
     worklist: Vec<InstanceId>,
     queued: BitSet,
@@ -282,15 +284,13 @@ struct Solver<'h, 'a> {
     instance_index: HashMap<InstanceKey, InstanceId>,
     template_counts: IdxVec<TemplateId, u16>,
     field_locs: Pool<FieldLocSpan, LocId>,
-    dispatch_arms: Pool<DispatchArmSpan, DispatchArm>,
+    dispatch_arms: DispatchArms,
     boxed: IdxVec<BoxedId, DispatchArm>,
     /// Head of the boxed closure identities for each template.
     boxed_templates: IdxVec<TemplateId, Option<BoxedId>>,
-    dispatch_arm_spans: Vec<DispatchArmSpan>,
-    helpers: IdxVec<HelperId, HelperEntry>,
-    helper_index: HashMap<HelperSpec, HelperId>,
+    helpers: Helpers,
     collapsed_locals: IdxVec<LocalIdx, Option<LocId>>,
-    inst_written: IdxVec<InstanceId, BitSet>,
+    writes: WriteEffects,
     inst_sites: IdxVec<InstanceId, InstanceSites>,
     inst_superseded: BitSet,
     collapsed_closures: BitSet,
@@ -308,7 +308,7 @@ struct Solver<'h, 'a> {
     promise_rejections: HashMap<LocId, LocId>,
     /// Types of fresh callback results before writable fields widen their literals.
     callback_results: HashMap<InstanceId, Ty>,
-    next_func_id: u32,
+    last_func_id: perry_hir::types::FuncId,
     sparse_writes: bool,
     /// Whether a write through a dynamic value can add an element or set a length, which leaves
     /// holes in a compiled array that dynamic code reaches ([Facts::dynamic_arrays]).
@@ -316,9 +316,10 @@ struct Solver<'h, 'a> {
     generated_calls: IdxVec<InstanceId, GeneratedCalls>,
     init_calls: std::collections::BTreeMap<Runtime, InstanceId>,
     active_site: Option<(InstanceId, super::types::ExprIdx)>,
+    operands: rustc_hash::FxHashMap<super::types::ExprIdx, Value>,
     /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
     places_dynamic: bool,
-    raised: Ty,
+    raised: Value,
 }
 
 pub(crate) fn attach_inst_chain(
@@ -393,7 +394,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             decls,
             types,
             facts,
-            arrays: Default::default(),
+            iterator_views: Default::default(),
             exception_displays: Default::default(),
             payload_uses: Default::default(),
             subscriptions: Subscriptions::default(),
@@ -404,14 +405,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             instance_index: HashMap::with_capacity(64),
             template_counts: index.views.filled(0),
             field_locs: Pool::default(),
-            dispatch_arms: Pool::default(),
+            dispatch_arms: DispatchArms::default(),
             boxed: Default::default(),
             boxed_templates: index.views.filled(None),
-            dispatch_arm_spans: Vec::new(),
-            helpers: IdxVec::default(),
-            helper_index: HashMap::with_capacity(16),
+            helpers: Helpers::default(),
             collapsed_locals: index.locals.rows.filled(None),
-            inst_written: IdxVec::default(),
+            writes: WriteEffects::default(),
             inst_sites: IdxVec::default(),
             inst_superseded: BitSet::default(),
             collapsed_closures: BitSet::default(),
@@ -425,14 +424,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             result_contracts: Default::default(),
             promise_rejections: Default::default(),
             callback_results: HashMap::new(),
-            next_func_id: index.max_func_id.saturating_add(1),
+            last_func_id: index.max_func_id,
             sparse_writes: false,
             dynamic_element_writes: false,
             generated_calls: IdxVec::default(),
             init_calls: Default::default(),
             active_site: None,
+            operands: Default::default(),
             places_dynamic: false,
-            raised: Ty::BOTTOM,
+            raised: Value::pending(Ty::BOTTOM),
         }
     }
 
@@ -480,7 +480,9 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn write_loc(&mut self, loc: LocId, value: Ty) {
         self.facts.write(self.types, loc, value);
-        self.absorb(loc, value);
+        if self.facts[loc] == Ty::DYNAMIC {
+            self.make_dynamic(value);
+        }
     }
 
     /// Open parameters and fields share one layout across writes. Incompatible references
@@ -493,15 +495,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 || self.array_receiver(reader, joined) == Ty::DYNAMIC)
         {
             self.facts.set(root, Ty::DYNAMIC);
-        }
-    }
-
-    /// A value written into a dynamic location, or into a cell or class field that a dynamic value
-    /// reaches, becomes dynamic.
-    pub(super) fn absorb(&mut self, loc: LocId, value: Ty) {
-        let (root, stored) = self.facts.resolve(loc);
-        if stored == Ty::DYNAMIC || self.facts.escaped.contains(root.index()) {
-            self.make_dynamic(value);
         }
     }
 
@@ -532,16 +525,14 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) {
         let mut function = |target| match target {
             FunctionTarget::Direct(target) | FunctionTarget::Closure(target) => instance(target),
-            FunctionTarget::Boxed(id) => {
-                helper(id);
+            FunctionTarget::Boxed => {
+                helper(HelperId::Boxed);
                 self.boxed_builtin_targets().for_each(&mut instance);
             }
             FunctionTarget::Dispatcher(id) => {
-                helper(id);
-                if let HelperSpec::Dispatcher { arms, .. } = self.helpers[id].spec {
-                    for arm in &self.dispatch_arms[arms] {
-                        instance(arm.target);
-                    }
+                helper(HelperId::Dispatcher(id));
+                for arm in &self.dispatch_arms[self.helpers.dispatchers[id].arms] {
+                    instance(arm.target);
                 }
             }
         };
@@ -577,21 +568,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ..
             } => callback(executor.call),
             SiteResolution::PromiseReaction { helper: id, .. } => {
-                if let HelperSpec::PromiseReaction(reaction) = self.helpers[id].spec {
-                    for (call, _) in reaction.arguments().into_iter().flatten() {
-                        callback(call);
-                    }
-                    if let Some(target) = reaction.assimilate {
-                        instance(target);
-                    }
+                let reaction = self.helpers.reactions[id];
+                for (call, _) in reaction.arguments().into_iter().flatten() {
+                    callback(call);
                 }
-                helper(id);
+                if let Some(target) = reaction.assimilate {
+                    instance(target);
+                }
+                helper(HelperId::Reaction(id));
             }
             SiteResolution::TimerStart { helper: id } => {
-                if let HelperSpec::TimerRunner { cb_call, .. } = self.helpers[id].spec {
-                    callback(cb_call);
-                }
-                helper(id);
+                callback(self.helpers.timers[id].cb_call);
+                helper(HelperId::Timer(id));
             }
             _ => {}
         }
@@ -712,11 +700,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             for inst_id in wave.drain(..) {
                 self.queued.remove(inst_id.index());
                 if !self.inst_superseded.contains(inst_id.index()) {
+                    self.subscriptions.forget(inst_id);
                     self.evaluate_instance(inst_id)?;
                 }
             }
             self.activate_builtins()?;
-            self.enqueue_affected();
+            // Finish discovering requested bodies before replaying their readers.
+            // Keep every dirty fact until the queued requests have been visited.
+            if self.worklist.is_empty() {
+                self.enqueue_affected();
+            }
         }
         Ok(())
     }
@@ -772,6 +765,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
         }
+        if !changed {
+            changed = self.settle_references();
+        }
         self.enqueue_affected();
         changed
     }
@@ -781,17 +777,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(());
         }
         let live = self.analysis_instances();
-        let live_ids: Vec<InstanceId> = self
-            .instances
-            .iter_enumerated()
-            .filter_map(|(id, _)| live.contains(id.index()).then_some(id))
-            .collect();
         let prev_inst_count = self.instances.len();
         let prev_loc_count = self.facts.len();
+        let origin_sizes = self.facts.origins.sizes();
         let prev_collapsed = self.collapsed_closures.clone();
         self.facts.dirty.iter_mut().for_each(BitSet::make_empty);
-        for id in live_ids {
+        // Replay without forgetting subscriptions. Each new edge grows the input list.
+        let edges = |s: &Subscriptions| s.inputs.iter().map(Vec::len).sum::<usize>();
+        let observed = edges(&self.subscriptions);
+        for id in self.instances.ids().filter(|id| live.contains(id.index())) {
             self.evaluate_instance(id)?;
+        }
+        if edges(&self.subscriptions) != observed {
+            return Err(Diagnostic::internal(
+                "fixed-point check discovered a dependency",
+            ));
         }
         if self.collapsed_closures != prev_collapsed {
             return Err(Diagnostic::internal(
@@ -801,6 +801,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.instances.len() != prev_inst_count {
             return Err(Diagnostic::internal(
                 "fixed-point check spawned a new instance",
+            ));
+        }
+        if self.facts.origins.sizes() != origin_sizes {
+            return Err(Diagnostic::internal(
+                "fixed-point check extended the origin graph",
             ));
         }
         if self.facts.len() != prev_loc_count {
@@ -821,31 +826,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(())
     }
 
-    pub(super) fn intern_dispatch_arms(&mut self, arms: &[DispatchArm]) -> DispatchArmSpan {
-        for &span in &self.dispatch_arm_spans {
-            if &self.dispatch_arms[span] == arms {
-                return span;
-            }
+    fn for_each_arm(&mut self, id: DispatcherId, mut visit: impl FnMut(&mut Self, InstanceId)) {
+        let arms = self.helpers.dispatchers[id].arms;
+        let mut i = 0;
+        while let Some(arm) = self.dispatch_arms[arms].get(i) {
+            visit(self, arm.target);
+            i += 1;
         }
-        let span = self.dispatch_arms.extend(arms.iter().copied());
-        self.dispatch_arm_spans.push(span);
-        span
     }
 
-    pub(super) fn intern_helper(&mut self, spec: HelperSpec, byte_offset: u32) -> HelperId {
-        if let Some(&id) = self.helper_index.get(&spec) {
-            let offset = &mut self.helpers[id].byte_offset;
-            if !hir_compat::has_source_offset(*offset) {
-                *offset = byte_offset;
-            }
-            return id;
-        }
-        let id = self.helpers.push(HelperEntry { spec, byte_offset });
-        self.helper_index.insert(spec, id);
-        id
-    }
-
-    fn verify_contracts(&mut self) -> Result<()> {
+    fn verify_contracts(&mut self, init: InstanceId) -> Result<()> {
         for contract in &self.result_contracts {
             let inst = &self.instances[contract.inst];
             let actual = self
@@ -853,6 +843,23 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .get(&contract.inst)
                 .copied()
                 .unwrap_or(self.facts[inst.return_loc]);
+            let logical = if inst.declared_result.is_none()
+                && matches!(
+                    self.types.kind(actual),
+                    TyKind::Cell {
+                        kind: CellKind::Array,
+                        ..
+                    }
+                ) {
+                self.facts.written_elements(
+                    self.types,
+                    init,
+                    self.facts.values[inst.return_loc].refs,
+                )
+            } else {
+                None
+            };
+            let actual = logical.map_or(actual, |element| self.types.array(element));
             if !self
                 .types
                 .accepts_result(self.ctx, self.decls, contract.expected, actual, |loc| {

@@ -3,8 +3,7 @@ use super::InstancePlanner;
 use crate::engine::EnvironmentField;
 use crate::engine::boundary::{LocalFlags, TemplateKind};
 use crate::engine::types::{CaptureOwner, FuncIdentity, Idx, LocalIdx, TemplateId, Ty};
-use perry_hir::types::FuncId;
-use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
+use perry_wit_diagnostics::{Result, codes, diag};
 
 impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
     pub(super) fn cell_init(&self, local: LocalIdx) -> Option<crate::engine::CellInit> {
@@ -128,13 +127,5 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
 
     pub(super) fn is_env_template(&self, tid: TemplateId) -> bool {
         self.solved.escaping_env_templates.contains(tid.index())
-    }
-
-    pub(super) fn fresh_func_id(&mut self) -> Result<FuncId> {
-        let next = self.next_func_id;
-        self.next_func_id = next
-            .checked_add(1)
-            .ok_or_else(|| Diagnostic::internal("function identifier limit"))?;
-        Ok(next)
     }
 }

@@ -160,26 +160,21 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                 return Ok(func);
             }
             Body::Native(body) => {
-                use crate::engine::{NativeBody, solve::HelperSpec};
+                use crate::engine::NativeBody;
                 let args = builder.entry.deref(ctx).arguments().collect::<Vec<_>>();
                 match body {
                     NativeBody::Property(access) => builder.property_body(ctx, *access, &args)?,
                     NativeBody::Export(target) => builder.export_adapter(ctx, *target, args)?,
-                    NativeBody::Helper(HelperSpec::BoxedDispatcher(_)) => {
-                        builder.boxed_dispatch(ctx, &args)?
+                    NativeBody::BoxedDispatcher => builder.boxed_dispatch(ctx, &args)?,
+                    NativeBody::Dispatcher(dispatch) => {
+                        builder.dispatch_body(ctx, *dispatch, &args)?
                     }
-                    NativeBody::Helper(HelperSpec::Dispatcher {
-                        recv_ty,
-                        arms,
-                        spread,
-                        ..
-                    }) => builder.dispatch_body(ctx, recv_ty.is_some(), *arms, *spread, &args)?,
-                    NativeBody::Helper(HelperSpec::PromiseReaction(reaction)) => {
+                    NativeBody::Reaction(reaction) => {
                         builder.reaction_body(ctx, *reaction, &args)?
                     }
-                    NativeBody::Helper(HelperSpec::TimerRunner {
-                        schedule, cb_call, ..
-                    }) => builder.timer_body(ctx, *schedule, *cb_call, &args)?,
+                    NativeBody::Timer(schedule, cb_call) => {
+                        builder.timer_body(ctx, *schedule, *cb_call, &args)?
+                    }
                     NativeBody::Settle {
                         kind,
                         reject_payload,

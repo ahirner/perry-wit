@@ -551,8 +551,9 @@ impl<'a, 'h> Resolver<'a, 'h> {
         let TyKind::Object { props, index } = self.types.kind(ty) else {
             return None;
         };
+        let layout = self.types.record_layout(props).unwrap_or(props);
         self.types
-            .object_slice(props)
+            .object_slice(layout)
             .iter()
             .find(|p| self.types.name_str(p.name) == property)
             .map(|p| (p.ty, p.optional))

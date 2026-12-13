@@ -111,9 +111,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(mut ty) = self.read_local_value(s.inst, lidx) else {
             return Ok(local.declared);
         };
-        if local.flags.contains(LocalFlags::DEFERRED)
-            && !self.inst_written[s.inst].contains(lidx.index())
-            && ty == Ty::BOTTOM
+        if ty == Ty::BOTTOM
+            && local.flags.contains(LocalFlags::DEFERRED)
+            && let Some(loc) = self.local_location(s.inst, lidx)
+            && !self.facts.pending_assignments.contains(loc.index())
         {
             return Ok(Ty::VOID);
         }
@@ -623,7 +624,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let mut result = Ty::BOTTOM;
         let mut excluded = false;
-        for arm in self.types.ty_slice(arms).to_vec() {
+        for id in self.types.items(arms) {
+            let arm = self.types[id];
             if guards.clone().any(|(name, label, equal)| {
                 builtins::property_type(self.ctx, self.decls, self.types, arm, name)
                     .is_some_and(|ty| matches!(self.types.kind(ty), TyKind::Literal(tag) if (tag.get(self.ctx) == label) != equal))
@@ -667,7 +669,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             // A byte view in a union reads its getters through the dispatcher.
             self.facts.homes.insert(Homes::of(&[Home::TypedArrayPrototype]));
             self.read_builtins(inst, |key| key.named(property));
-            let dispatch = self.boxed_dispatcher(site.byte_offset().unwrap_or_default());
+            let dispatch = self.boxed_dispatcher();
             self.record_site(inst, site, SiteResolution::DynamicMember(Some(dispatch)));
         }
         // A class value is its constructor object, which holds the static members.
@@ -789,6 +791,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.note_dynamic_mutation(s.inst);
             }
             self.note_element_write(obj_ty);
+            self.assign_member(s.inst, object, key, Value::scalar(Ty::VOID));
         } else {
             self.eval_children(s, expr, None)?;
         }
@@ -806,7 +809,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         use builtins::IntrinsicInput::*;
         use perry_mir::Intrinsic::*;
         if matches!(op, JsonDefineProperty | JsonReflectDefineProperty) {
-            let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
+            let target = self.boxed_dispatcher();
             self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
         }
         let inputs: Vec<_> = inputs.collect();
@@ -908,6 +911,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 if get.is_some() || set.is_some() {
                     self.record_site(s.inst, expr, SiteResolution::UpdateMember { get, set });
+                    return Ok(Ty::NUMBER);
                 }
             }
         } else if receiver != Ty::DYNAMIC {
@@ -921,7 +925,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => self.reflective_call(s.inst, Runtime::ToPrimitive, None)?,
             }
         }
-        Ok(self.updated(previous))
+        let updated = self.updated(previous);
+        self.assign_member(s.inst, object, key, Value::scalar(updated));
+        Ok(updated)
     }
     pub(super) fn class_field_loc(&self, cinst_id: ClassInstId, property: &str) -> Option<LocId> {
         let cinst = &self.class_insts[cinst_id];
@@ -1027,7 +1033,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else if is_dynamic {
             Ok(Ty::DYNAMIC)
         } else {
-            Ok(self.closed_object(s.inst, props))
+            Ok(self.closed_object(props))
         }
     }
 }

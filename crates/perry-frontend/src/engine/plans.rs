@@ -3,7 +3,10 @@ use super::{
     solve::{SiteEntry, SiteResolution, Solved},
     types::{DeclaredId, IdxVec, InstanceId, LocalIdx, LocalPlanSpan, PlanSpan, Pool},
 };
-use perry_hir::{ir::Expr, types::FuncId};
+use perry_hir::{
+    ir::{Expr, Stmt},
+    types::FuncId,
+};
 use std::collections::HashMap;
 
 pub(crate) use super::types::ExprIdx;
@@ -42,11 +45,6 @@ impl<V> SiteRows<V> {
     {
         *self.entry(site, || value) = value;
     }
-    pub(super) fn range(&self, sites: std::ops::Range<ExprIdx>) -> &[(ExprIdx, V)] {
-        let start = self.0.partition_point(|r| r.0 < sites.start);
-        let end = self.0.partition_point(|r| r.0 < sites.end);
-        &self.0[start..end]
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -55,8 +53,25 @@ enum SourcePlan {
     Resolved(DeclaredId),
 }
 
+/// A loop with no test or update is identified by its first statement.
+/// The empty loop has no writes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum LoopSite {
+    Test(*const Expr),
+    Body(*const Stmt),
+}
+
+impl LoopSite {
+    pub(super) fn of(body: &[Stmt], test: Option<&Expr>) -> Option<Self> {
+        test.map(|expr| Self::Test(expr))
+            .or_else(|| body.first().map(|stmt| Self::Body(stmt)))
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Expressions<'h> {
+    pub(super) assignments: std::collections::BTreeMap<ExprIdx, perry_hir::types::LocalId>,
+    pub(super) loops: HashMap<LoopSite, std::ops::Range<ExprIdx>>,
     pub(super) dispose_aliases: &'h [perry_hir::types::LocalId],
     sites: HashMap<*const Expr, ExprIdx>,
     declared: IdxVec<DeclaredId, SiteResolution>,

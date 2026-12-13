@@ -106,8 +106,8 @@ pub(crate) fn iterated_element(
         TyKind::String => Some(Ty::STRING),
         TyKind::Union(span) => {
             let mut elems = Vec::new();
-            for m in types.ty_slice(span).to_vec() {
-                elems.push(iterated_element(ctx, decls, types, m)?);
+            for id in types.items(span) {
+                elems.push(iterated_element(ctx, decls, types, types[id])?);
             }
             (!elems.is_empty()).then(|| types.union(&elems))
         }

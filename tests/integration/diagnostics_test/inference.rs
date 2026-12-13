@@ -193,6 +193,20 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
     let err = perry_wit::compile_core(&source, "wrong-result.ts").unwrap_err();
     assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
     assert!(err.primary().message().contains("callback result"), "{err}");
+    let wrong_alias = r#"
+        function keep(x) { return x }
+        function read(get: () => number[]) { return get()[0] }
+        export function run() {
+            const a = [], b = []
+            a.push(1)
+            b.push(2)
+            const x = keep(a), y = keep(b)
+            y.push("wrong")
+            return read(() => x) + read(() => y)
+        }"#;
+    let err = perry_wit::compile_core(wrong_alias, "wrong-alias.ts").unwrap_err();
+    assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
+    assert!(err.primary().message().contains("callback result"), "{err}");
     let dynamic = r#"function apply(f:(n:number)=>number) {return f(1) + 1;}
         export function run():number {const v:any = JSON.parse('"s"'); return apply(x => v);}"#;
     let err = perry_wit::compile_core(dynamic, "boxed-result.ts").unwrap_err();
@@ -351,6 +365,26 @@ fn unresolved_parameter_patterns_keep_the_source_location() -> anyhow::Result<()
 }
 
 #[test]
+fn nested_layout_widening_preserves_the_declared_element_contract() {
+    let error = perry_wit::compile_core(
+        r#"
+        export function run(): number {
+            const xs: number[] = [1]
+            const rows: Array<[number[], string]> = []
+            rows.push([xs, "x"])
+            const wider: (number | undefined)[] = rows[0][0]
+            wider[0] = undefined
+            xs.push("wrong")
+            return xs.length
+        }"#,
+        "element.ts",
+    )
+    .unwrap_err();
+    assert_eq!(error.primary().code(), codes::TYPE_MISMATCH, "{error}");
+    assert!(error.primary().message().contains("string"), "{error}");
+}
+
+#[test]
 fn generic_specialization_budget_is_per_function() -> anyhow::Result<()> {
     use anyhow::Context;
     use std::fmt::Write;
@@ -391,8 +425,11 @@ fn generic_specialization_budget_is_per_function() -> anyhow::Result<()> {
     for id in 0..255 {
         writeln!(finite, "n += count({{field{id}: 1}});")?;
     }
-    // The same record shape has two alias patterns, bringing the instance count to 257.
-    finite.push_str("const a=[inc], b=[inc]; return n + count({x:a,y:a}) + count({x:a,y:b});}");
+    // Both alias patterns share the 256th body. Only a new logical shape exceeds the budget.
+    finite.push_str("const a=[inc], b=[inc]; n += count({x:a,y:a}) + count({x:a,y:b});");
+    let at_limit = format!("{finite} return n;}}");
+    api::compile_core(&program_with("alias-patterns.ts", &at_limit, &[]))?;
+    finite.push_str("return n + count({field255: 1});}");
     let ignored = finite.replace("count<T>(v:T)", "count(v)");
     api::compile_core(&program_with("unused-parameter.ts", &ignored, &[]))?;
     let forwarded = ignored.replace(

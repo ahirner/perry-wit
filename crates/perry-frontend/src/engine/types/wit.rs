@@ -217,7 +217,7 @@ impl TypeTable {
                     .into_iter()
                     .map(|(tag, payload)| (shapes::TypeName::new(ctx, tag.into()), payload))
                     .collect();
-                let cases = CasesId::intern(&mut self.cases, &cases);
+                let cases = self.cases.intern(cases.as_slice());
                 self.intern_kind(TyKind::Variant(cases))
             }
             Contract::Variant(_, cases) => {

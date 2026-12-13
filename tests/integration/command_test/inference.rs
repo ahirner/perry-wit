@@ -3,6 +3,110 @@ use anyhow::Context as _;
 use anyhow::Result;
 
 #[tokio::test(flavor = "current_thread")]
+async fn writes_through_stored_tuple_members_reach_the_original_array() -> Result<()> {
+    for (store, load) in [
+        (r#"rows.push([a, "x"])"#, "rows[0][0]"),
+        (r#"rows.push([a, "x"])"#, "a"),
+        (r#"rows[0] = [a, "x"]"#, "rows[0][0]"),
+        (
+            r#"function put(r: Array<[number[], string]>, x: number[]): void { r.push([x, "x"]) }
+put(rows, a)"#,
+            "rows[0][0]",
+        ),
+    ] {
+        let run = execute(&format!(
+            r#"
+const a: number[] = [1]
+const rows: Array<[number[], string]> = []
+{store}
+const item = rows[0][0]
+item.push(NaN)
+console.log(a.length, item.length)
+const b: (number | undefined)[] = {load}
+b[0] = undefined
+console.log(a[0], b[0], a[1])
+"#
+        ))
+        .await?;
+        assert!(run.ok, "{}", run.stderr);
+        assert_eq!(
+            run.stdout, "2 2\nundefined undefined NaN\n",
+            "{store} → {load}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn projected_writes_preserve_identity_across_calls_and_recursive_layouts() -> Result<()> {
+    let run = execute(
+        r#"
+function twins(n: number) {
+    const z = [n]
+    return {x:z, y:z, w:[n]}
+}
+const first = twins(1), second = twins(2)
+const saved: (number | undefined)[] = first.x
+first.x = second.x
+saved[0] = undefined
+console.log(first.y[0], first.w[0], first.x[0], second.y[0])
+
+interface Link { list: number[], next?: Link }
+function walk(p: Link, n: number): number[] {
+    if (n > 0 && p.next) return walk(p.next, n - 1)
+    return p.list
+}
+const a = [1], b = [2]
+const x: Link = {list:a}, y: Link = {list:b}
+x.next = y
+y.next = x
+const selected: (number | undefined)[] = walk(x, 3)
+selected[0] = undefined
+console.log(a[0], b[0], selected[0])
+
+class Base {
+    list: number[] = []
+    set value(v: number[]) { this.list = v }
+}
+class Child extends Base {}
+const box = new Child(), original = [3]
+box.value = original
+const alias: (number | undefined)[] = box.list
+alias[0] = undefined
+console.log(original === alias, original[0], alias[0])
+
+function makeState() { return { output: [], issues: undefined } }
+function finish(state) { state.issues = [1] }
+const state = makeState(), other = makeState()
+finish(state)
+console.log(JSON.stringify(state.issues), other.issues)
+
+function seed(items) { items[0] = 1 }
+function checked() { const items = []; items[0] = 1; seed(items); return items }
+function mixed(value: any) {
+    const items = []
+    items[0] = 2
+    seed(items)
+    items.push(value)
+    return items
+}
+const numbers: number[] = checked()
+const object: any = JSON.parse('{"x":42}')
+let current = ({item: undefined}).item
+if (current === undefined) current = {first: mixed(object)[1]}
+console.log(numbers[0], current.first === object)
+"#,
+    )
+    .await?;
+    assert!(run.ok, "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "undefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\n[1] undefined\n1 true\n"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn callable_instances_preserve_arguments_identity_captures_and_exceptions() -> Result<()> {
     let run = execute(
         r#"

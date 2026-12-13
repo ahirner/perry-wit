@@ -31,7 +31,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         if !self.reads_enumerable_keys(s.inst) {
             self.note_then_write_key(key_type);
         }
-        let ty = self.eval_expr(s, value)?;
+        let ty = if self.is_index(key_type)
+            && let TyKind::Array(element) = self.types.kind(receiver)
+            && matches!(value, Expr::Array(..) | Expr::Object(..))
+        {
+            self.contextual_literal(s, value, element)?
+        } else {
+            self.eval_expr(s, value)?
+        };
         self.write_member(s.inst, receiver, key_type, ty)?;
         // A class value is its constructor object, which holds the static members and inherits
         // from the constructor of the class it extends.
@@ -121,8 +128,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         byte_offset: u32,
     ) -> Result<Ty> {
         self.clear_site(s.inst, expr);
-        let key = hir_compat::MemberKey::Computed(index, byte_offset);
-        let receiver = self.eval_object(s, object, key)?;
+        let member = hir_compat::MemberKey::Computed(index, byte_offset);
+        let receiver = self.eval_object(s, object, member)?;
         let present = self.types.strip_nullish(receiver).0;
         self.check_timer_member(present, byte_offset)?;
         let key = self.eval_expr(s, index)?;
@@ -132,6 +139,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let receiver = present;
         self.note_element_write(receiver);
         self.write_member(s.inst, receiver, key, updated)?;
+        self.assign_member(s.inst, object, member, Value::scalar(updated));
         Ok(updated)
     }
 
@@ -164,7 +172,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<()> {
         let val_ty = self.escaping_type(s.inst, val_ty);
         let field_ty = match self.types.kind(obj_def) {
-            TyKind::Object { props, index } => {
+            TyKind::Object { index, .. } => {
                 let declared =
                     builtins::property_type(self.ctx, self.decls, self.types, obj_def, property);
                 if index.is_none()
@@ -173,8 +181,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && self.types.is_nullish_only(d)
                     && !self.types.accepts(d, val_ty)
                 {
-                    let name = self.types.intern_name(property);
-                    self.facts.widen_field(props, name);
                     Ty::DYNAMIC
                 } else {
                     let touches_func = self.types.has_func(val_ty)
@@ -242,7 +248,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             match self.types.kind(existing) {
                 TyKind::Cell { loc: prior, kind } if kind.is_array() => {
-                    self.facts.share_elements(self.types, prior, element);
+                    self.facts.merge_layouts(self.types, prior, element);
                     storage = existing;
                 }
                 TyKind::Array(declared) => {
@@ -252,7 +258,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => {}
             }
         }
-        self.share_array_absences(inst_id, loc, ty);
+        self.constrain_slot_layout(inst_id, loc, ty);
         if !self.types.is_open(storage) || self.types.is_open(existing) {
             self.write_joined(inst_id, loc, storage);
         }
@@ -295,34 +301,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// `receiver[key] = value`. A key that is not an index can name a conversion method.
     /// Writing a symbol key (such as `Symbol.iterator = null`) can also disable iteration even
     /// without a boxed guest function.
-    pub(super) fn write_cell_indexed(&mut self, obj_def: Ty, idx_ty: Ty, val_ty: Ty) {
-        if let Some(loc) = self.types.tracked_array(obj_def) {
-            if CellKind::Array.accepts_index(self.types.widened(idx_ty)) {
-                self.write_cell(loc, val_ty);
-            }
-            return;
-        }
-        match self.types.kind(obj_def) {
-            TyKind::Union(span) => {
-                for member in self.types.ty_slice(span).to_vec() {
-                    self.write_cell_indexed(member, idx_ty, val_ty);
-                }
-            }
-            TyKind::Cell { kind, .. }
-                if kind.is_array()
-                    && matches!(self.types.kind(idx_ty), TyKind::Literal(name) if name.get(self.ctx) == "length") =>
-                {}
-            TyKind::Cell { loc, kind } => {
-                if kind.accepts_index(self.types.widened(idx_ty)) {
-                    self.write_cell(loc, val_ty);
-                } else if idx_ty != Ty::BOTTOM {
-                    self.write_loc(loc, Ty::OPEN);
-                }
-            }
-            _ => {}
-        }
-    }
-
     pub(super) fn write_member(
         &mut self,
         reader: InstanceId,
@@ -330,7 +308,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         key: Ty,
         value: Ty,
     ) -> Result<()> {
-        self.write_cell_indexed(receiver, key, value);
+        self.infer_element_write(receiver, Some(key), &[value]);
         if self.is_index(key) {
             return Ok(());
         }

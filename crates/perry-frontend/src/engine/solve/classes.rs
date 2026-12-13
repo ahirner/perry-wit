@@ -98,7 +98,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if class_name == "Array" {
             let array = self.alloc_expr_cell(s.inst, expr, CellKind::Array)?;
             if let [element] = self.eval_type_args(s.inst, type_args).as_slice() {
-                self.push_into_cells(array, &[*element]);
+                self.infer_element_write(array, None, &[*element]);
             }
             if !matches!(arg_tys.as_slice(), [ty] if matches!(self.types.widened(*ty), Ty::NUMBER | Ty::INT32))
             {
@@ -179,7 +179,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             && let Some(tid) = self.index.class(cid).identity_template()
             && self.is_dynamic(tid, reader)
         {
-            self.class_insts[instance].prototype = Some(self.boxed_dispatcher(byte_offset));
+            self.class_insts[instance].prototype = Some(self.boxed_dispatcher());
             self.class_arm(instance)?;
             if let Some(arm) = self.class_insts[instance].boxed {
                 self.boxed[arm].receiver = true;
@@ -246,12 +246,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             if param.is_rest {
                 let rest = self.facts[slot];
                 if matches!(call, Construction::Dynamic(_)) {
-                    self.push_into_cells(rest, &[Ty::DYNAMIC]);
+                    self.infer_element_write(rest, None, &[Ty::DYNAMIC]);
                 } else if let Some(extra) = args.get(i..) {
                     if let Some(values) = direct.and_then(|exprs| exprs.get(i..)) {
                         self.push_values(reader, rest, values, extra);
                     } else {
-                        self.push_into_cells(rest, extra);
+                        self.infer_element_write(rest, None, extra);
                     }
                 }
                 break;
@@ -260,7 +260,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Construction::Dynamic(_) => Ty::DYNAMIC,
                 _ => args.get(i).copied().unwrap_or(Ty::VOID),
             };
-            let before = self.facts[slot];
             let declared = self.index.local_idx(param.id).map(|local| {
                 self.index.substitute(
                     self.types,
@@ -280,9 +279,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.record_coercion(reader, expr, source, parameter);
                 }
             }
-            if self.share_array_absences(reader, slot, source) || before != self.facts[slot] {
-                self.enqueue(ctor);
-            }
+            self.constrain_slot_layout(reader, slot, source);
         }
     }
 
@@ -335,12 +332,13 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<ClassInstId> {
         let inputs = self.types.tuple(type_args);
         // A class instance keeps its identity as later writes refine its fields' array storage.
-        let args_key = self.class_argument_key(inputs);
+        let args_key = self.argument_key(inputs, caller);
         let key = (class, args_key);
         if let Some(&id) = self.class_index.get(&key) {
-            self.share_array_layouts(inputs, self.class_insts[id].args);
+            self.require_layout(inputs, self.class_insts[id].args);
             return Ok(id);
         }
+        let inputs = self.formal_layout(inputs, caller);
         let cinfo = self.index.class(class);
         let hir_class = cinfo.declaration;
 

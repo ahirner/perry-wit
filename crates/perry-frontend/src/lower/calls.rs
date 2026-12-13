@@ -32,7 +32,7 @@ impl CallTarget {
             return Ok(None);
         };
         let (signature, callee) = function.bind(b, ctx, value)?;
-        if matches!(function, FunctionTarget::Boxed(_)) {
+        if matches!(function, FunctionTarget::Boxed) {
             let callee = callee.ok_or_else(|| internal!("missing dynamic callee"))?;
             let callee = b.box_json(ctx, callee)?;
             let packed = match args {
@@ -71,7 +71,7 @@ impl FunctionTarget {
         let signature = b.signatures.solved.callee(self)?;
         let operand = match (self, value) {
             (Self::Direct(_), _) => None,
-            (Self::Dispatcher(_) | Self::Boxed(_), Some(value)) => Some(value),
+            (Self::Dispatcher(_) | Self::Boxed, Some(value)) => Some(value),
             (Self::Closure(_), Some(value)) => {
                 let wrapper = b.defined(ctx, value)?;
                 Some(b.capture_field(ctx, wrapper, 0)?)
@@ -113,13 +113,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         packed: Value,
         construct: bool,
     ) -> Result<Value> {
-        let target = self
-            .shapes
-            .specialization
-            .instances
-            .dispatcher
-            .ok_or_else(|| internal!("missing dynamic dispatcher"))?;
-        let signature = self.signatures.solved.callee(target)?;
+        let signature = self.signatures.solved.callee(FunctionTarget::Boxed)?;
         let mode = self.boolean(ctx, construct);
         let index = self.intrinsic(ctx, Intrinsic::JsonFunctionIndex, vec![callee, mode]);
         let argc = self.array_length(ctx, packed);

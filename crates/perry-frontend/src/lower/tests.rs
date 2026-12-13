@@ -152,7 +152,7 @@ export function run(flag: boolean): number {
   }
   return total;
 }"#;
-    for callback in ["flip", "flag ? flip : (): void => {}"] {
+    for callback in ["flip", "flag ? flip : (): void => {}", "() => flip()"] {
         let diagnostic = rejection(&source.replace("CALLBACK", callback), "narrowing.ts");
         assert_eq!(
             diagnostic.message(),
@@ -165,6 +165,7 @@ export function run(flag: boolean): number {
     let source = r#"type Shape = { tag: "a"; val: number } | { tag: "b"; val: string };
 let current: Shape = { tag: "a", val: 1 };
 function count(n: number): number { return n > 0 ? count(n - 1) : 0; }
+function invoke(f: () => void): void { f(); }
 function flip(): void { current = { tag: "b", val: "x" }; }
 export function run(): number {
   switch (current.tag) {
@@ -178,10 +179,13 @@ export function run(): number {
         "calls.ts",
     )
     .unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(
-        rejection(&source.replace("CALL", "flip()"), "calls.ts").message(),
-        "narrow a heterogeneous variant by its tag before reading val"
-    );
+    for call in ["flip()", "invoke(flip)"] {
+        assert_eq!(
+            rejection(&source.replace("CALL", call), "calls.ts").message(),
+            "narrow a heterogeneous variant by its tag before reading val",
+            "{call}"
+        );
+    }
 }
 
 #[test]

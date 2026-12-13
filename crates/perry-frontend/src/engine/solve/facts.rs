@@ -1,10 +1,10 @@
 use super::*;
-use crate::engine::types::{NameId, PropertiesId};
+use crate::engine::types::OriginId;
 use perry_mir::ValueKind;
 use std::ops::Index;
 
 /// Dynamic values and writes that can change the protocol used by reflective reads.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy)]
 pub(super) enum DynamicSource {
     CallableProperty,
     DateValue,
@@ -27,10 +27,13 @@ impl DynamicSource {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy)]
 pub(super) enum Fact {
     Escape(TemplateId),
     Storage(LocId),
+    Origin(OriginId),
+    Effects(InstanceId),
+    Inventory(InstanceId),
     /// The template's function values are dynamic objects from their creation.
     Dynamic(TemplateId),
     /// The class constructor itself escaped as a dynamic value.
@@ -48,12 +51,10 @@ pub(super) enum Fact {
     Exception(Ty),
     /// A `"then"` property or prototype may have been added dynamically to a guest object.
     MutatesThen,
-    /// A nullish-initialized field of this closed record was assigned a non-nullish value.
-    WidenedRecord(PropertiesId),
 }
 
 /// The number of [Fact] kinds.
-const KINDS: usize = 12;
+const KINDS: usize = 14;
 
 impl Fact {
     fn key(self) -> (usize, usize) {
@@ -69,14 +70,17 @@ impl Fact {
             Self::HasBoxedCall => (8, 0),
             Self::MutatesThen => (9, 0),
             Self::Exception(ty) => (10, ty.index()),
-            Self::WidenedRecord(id) => (11, id.index()),
+            Self::Origin(id) => (11, id.index()),
+            Self::Effects(id) => (12, id.index()),
+            Self::Inventory(id) => (13, id.index()),
         }
     }
 }
 
 #[derive(Default)]
 pub(super) struct Facts {
-    values: IdxVec<LocId, Ty>,
+    pub(super) values: IdxVec<LocId, Value>,
+    pub(super) origins: Origins,
     parents: IdxVec<LocId, LocId>,
     pub(super) dirty: [BitSet; KINDS],
     pub(super) escaping: BitSet,
@@ -85,11 +89,9 @@ pub(super) struct Facts {
     pub(super) escaped_constructors: BitSet,
     pub(super) identified: BitSet,
     declared: BitSet,
+    pub(super) pending_assignments: BitSet,
     pub(super) self_nested: BitSet,
     pub(super) declared_arrays: BitSet,
-    /// Roots of the cells and class fields that a dynamic value reaches: a value written into
-    /// one later becomes dynamic too.
-    pub(super) escaped: BitSet,
     /// The objects holding built-in functions that dynamic values reach.
     pub(super) homes: Homes,
     /// Whether a compiled array reaches dynamic code, whose writes can leave holes in it.
@@ -121,8 +123,6 @@ pub(super) struct Facts {
     pub(super) has_boxed_call: bool,
     /// Whether a `"then"` property or prototype may have been written dynamically.
     pub(super) mutates_then: bool,
-    /// Fields initialized with `undefined` or `null` that received a non-nullish write.
-    pub(super) widened_fields: HashMap<PropertiesId, Vec<NameId>>,
 }
 
 pub(super) struct ResolvedFacts {
@@ -160,7 +160,7 @@ impl Facts {
             parents.push(id);
         }
         Self {
-            values,
+            values: values.map(|&ty| Value::pending(ty)),
             parents,
             // Every object reaches `Object.prototype`, and the runtime makes arrays and strings
             // from dynamic values, as `JSON.parse` and string concatenation do.
@@ -176,14 +176,6 @@ impl Facts {
     pub(super) fn observe_dynamic_source(&mut self, source: DynamicSource) {
         if self.dynamic_sources.insert(source.index()) {
             self.mark(Fact::DynamicSource(source));
-        }
-    }
-
-    pub(super) fn widen_field(&mut self, props: PropertiesId, name: NameId) {
-        let fields = self.widened_fields.entry(props).or_default();
-        if !fields.contains(&name) {
-            fields.push(name);
-            self.mark(Fact::WidenedRecord(props));
         }
     }
 
@@ -211,13 +203,15 @@ impl Facts {
     }
 
     pub(super) fn alloc(&mut self, initial: Ty) -> LocId {
-        let id = self.values.push(initial);
+        let id = self.values.push(Value::pending(initial));
         self.parents.push(id);
         id
     }
 
     pub(super) fn activation(&mut self, values: Vec<Ty>) -> ActivationSpan {
-        let span = self.values.append_activation(values);
+        let span = self
+            .values
+            .append_activation(values.into_iter().map(Value::pending));
         for id in span.locations() {
             self.parents.push(id);
         }
@@ -237,7 +231,7 @@ impl Facts {
         while self.parents[loc] != loc {
             loc = self.parents[loc];
         }
-        (loc, self.values[loc])
+        (loc, self.values[loc].ty)
     }
 
     pub(super) fn write(&mut self, types: &mut TypeTable, loc: LocId, value: Ty) {
@@ -251,13 +245,13 @@ impl Facts {
         if self.declared.contains(root.index()) {
             return false;
         }
-        let old = self.values[root];
+        let old = self.values[root].ty;
         let (next, nested) = types.join_bounded(old, value);
         if nested {
             self.self_nested.insert(root.index());
         }
-        let next = self.share_joined_arrays(types, next);
-        self.values[root] = next;
+        let next = self.join_layouts(types, next);
+        self.values[root].ty = next;
         old != next
     }
 
@@ -312,7 +306,35 @@ impl Facts {
         if ra == rb {
             return true;
         }
-        self.can_widen(ra, vb) && self.can_widen(rb, va) && self.can_share_elements(types, va, vb)
+        // Flattening can collect adjacent levels in one union. A nullish-only
+        // leaf has no nested position to align with a parent's child. Merging
+        // them through fresh formal locations would grow another level per call.
+        if !self.can_widen(ra, vb)
+            || !self.can_widen(rb, va)
+            || types.is_nullish_only(va) && types.has_layout(vb)
+            || types.is_nullish_only(vb) && types.has_layout(va)
+            || types.contains_cell(va, rb, |l| self.resolve(l))
+            || types.contains_cell(vb, ra, |l| self.resolve(l))
+        {
+            return false;
+        }
+        if self.can_share_elements(types, va, vb) {
+            return true;
+        }
+        // A shared signature may already cover every alternative of the
+        // narrower input. A declared reference still needs matching positions.
+        if (self.declared_arrays.contains(ra.index()) || self.declared_arrays.contains(rb.index()))
+            && (types.may_reference(va) || types.may_reference(vb))
+        {
+            return false;
+        }
+        let covers = |wide, narrow| {
+            types
+                .alternatives(&narrow)
+                .iter()
+                .all(|t| types.alternatives(&wide).contains(t))
+        };
+        covers(va, vb) || covers(vb, va)
     }
 
     fn can_widen(&self, root: LocId, incoming: Ty) -> bool {
@@ -329,7 +351,7 @@ impl Facts {
 
     /// Merge compatible mutable array storages that meet in a union (directly or inside tuples,
     /// records, or nested containers) so every alias observes writes through the shared layout.
-    pub(super) fn share_joined_arrays(&mut self, types: &mut TypeTable, ty: Ty) -> Ty {
+    pub(super) fn join_layouts(&mut self, types: &mut TypeTable, ty: Ty) -> Ty {
         match types.kind(ty) {
             TyKind::Union(_)
             | TyKind::Tuple(_)
@@ -339,29 +361,31 @@ impl Facts {
             | TyKind::Generic { .. } => {}
             _ => return ty,
         }
-        let rebuilt = types.map_children(ty, |types, child| self.share_joined_arrays(types, child));
+        let rebuilt = types.map_children(ty, |types, child| self.join_layouts(types, child));
         let TyKind::Union(span) = types.kind(rebuilt) else {
             return rebuilt;
         };
         if !types
             .ty_slice(span)
             .iter()
-            .any(|&ty| types.list_origin(ty).is_some())
+            .any(|&ty| types.list_layout(ty).is_some())
         {
             return rebuilt;
         }
-        let members = types.ty_slice(span).to_vec();
+        let members = types.items(span);
         let mut groups: Vec<(LocId, Ty)> = Vec::new();
         // Decide which tuples need an array layout against the original alternatives.
         // Another tuple becoming an array cannot justify the conversion.
-        for &member in &members {
-            let Some(loc) = types.list_origin(member) else {
+        for id in members.clone() {
+            let member = types[id];
+            let Some(loc) = types.list_layout(member) else {
                 continue;
             };
             let mut member = member;
             if let TyKind::Tuple(slots) = types.kind(member) {
                 let element = types.union_span(slots);
-                if members.iter().any(|&other| {
+                if members.clone().any(|id| {
+                    let other = types[id];
                     if let Some(array) = types.array_storage_loc(other) {
                         let (root, stored) = self.resolve(array);
                         self.can_widen(root, element)
@@ -377,26 +401,22 @@ impl Facts {
                     member = types.tracked_array_ty(element, loc);
                 }
             }
-            let (root, value) = self.resolve(loc);
-            let positional = types.tuple_origin(member).is_some();
+            let root = self.root(loc);
+            let positional = types.tuple_layout(member).is_some();
             let group = groups.iter_mut().find(|(other, peer)| {
-                if (positional || types.tuple_origin(*peer).is_some())
+                if (positional || types.tuple_layout(*peer).is_some())
                     && types
                         .paired_tuples(types.kind(member), types.kind(*peer))
                         .is_none()
                 {
                     return false;
                 }
-                let (rep, stored) = self.resolve(*other);
-                root == rep
-                    || self.can_share_locations(types, root, rep)
-                        && !types.contains_cell(value, rep, |l| self.resolve(l))
-                        && !types.contains_cell(stored, root, |l| self.resolve(l))
+                self.can_share_locations(types, root, *other)
             });
             if let Some((rep, ty)) = group {
-                self.share_elements(types, *rep, root);
+                self.merge_layouts(types, *rep, root);
                 *rep = self.root(*rep);
-                let state = self.values[*rep];
+                let state = self.values[*rep].ty;
                 *ty = if positional {
                     let a = types.array_at(*ty, *rep);
                     let b = types.array_at(member, *rep);
@@ -413,18 +433,19 @@ impl Facts {
             }
         }
         let mut kept = Vec::new();
-        for member in members {
-            if types.list_origin(member).is_some() {
+        for id in members {
+            let member = types[id];
+            if types.list_layout(member).is_some() {
                 continue;
             }
             if let TyKind::Array(element) = types.kind(member)
                 && let Some((rep, ty)) = groups.iter_mut().find(|(rep, ty)| {
                     types.array_storage_loc(*ty).is_some()
-                        && self.accepts_context(types, *rep, self.values[*rep], element)
+                        && self.accepts_context(types, *rep, self.values[*rep].ty, element)
                 })
             {
                 self.write(types, *rep, element);
-                *ty = types.array_at_state(*ty, self.values[*rep], *rep);
+                *ty = types.array_at_state(*ty, self.values[*rep].ty, *rep);
             } else {
                 kept.push(member);
             }
@@ -440,13 +461,13 @@ impl Facts {
     }
 
     pub(super) fn set(&mut self, loc: LocId, value: Ty) {
-        if self.values[loc] != value {
-            self.values[loc] = value;
+        if self.values[loc].ty != value {
+            self.values[loc].ty = value;
             self.mark(Fact::Storage(loc));
         }
     }
 
-    pub(super) fn share_elements(&mut self, types: &mut TypeTable, left: LocId, right: LocId) {
+    pub(super) fn merge_layouts(&mut self, types: &mut TypeTable, left: LocId, right: LocId) {
         let left = self.root(left);
         let right = self.root(right);
         if left == right {
@@ -454,12 +475,15 @@ impl Facts {
         }
         let root = left.min(right);
         let alias = left.max(right);
-        let merged = self.values[alias];
+        debug_assert_eq!(self.values[alias].refs, Refs::Pending);
+        debug_assert_eq!(self.values[root].refs, Refs::Pending);
+        let merged = self.values[alias].ty;
         let self_nested = types.contains_cell(merged, root, |loc| self.resolve(loc))
-            || types.contains_cell(self.values[root], alias, |loc| self.resolve(loc));
+            || types.contains_cell(self.values[root].ty, alias, |loc| self.resolve(loc));
         self.parents[alias] = root;
         // Readers of the retired location must resubscribe even when its type matched.
         self.mark(Fact::Storage(alias));
+        self.mark(Fact::Storage(root));
         if self_nested {
             self.self_nested.insert(root.index());
             self.set(root, Ty::OPEN);
@@ -472,21 +496,18 @@ impl Facts {
         if self.declared_arrays.contains(alias.index()) {
             self.declared_arrays.insert(root.index());
         }
-        if self.escaped.contains(alias.index()) {
-            self.escaped.insert(root.index());
-        }
     }
 
     pub(super) fn finish(mut self) -> ResolvedFacts {
         for alias in self.parents.ids() {
             let root = self.root(alias);
-            self.values[alias] = self.values[root];
+            self.values[alias].ty = self.values[root].ty;
             if self.self_nested.contains(root.index()) {
                 self.self_nested.insert(alias.index());
             }
         }
         ResolvedFacts {
-            locations: self.values,
+            locations: self.values.map(|v| v.ty),
             self_nested_locs: self.self_nested,
             escaping_env_templates: self.escaping,
             boxed_locals: self.boxed_locals,
@@ -511,7 +532,7 @@ impl Index<LocId> for Facts {
     type Output = Ty;
 
     fn index(&self, loc: LocId) -> &Ty {
-        &self.values[self.resolve(loc).0]
+        &self.values[self.resolve(loc).0].ty
     }
 }
 
@@ -558,6 +579,13 @@ impl Subscriptions {
         }
     }
 
+    pub(super) fn observed(&self, fact: Fact) -> bool {
+        let (kind, id) = fact.key();
+        self.readers[kind]
+            .get(id)
+            .is_some_and(|readers| !readers.is_empty())
+    }
+
     pub(super) fn forget(&mut self, reader: InstanceId) {
         for fact in self.inputs[reader].drain(..) {
             let (kind, id) = fact.key();
@@ -595,13 +623,38 @@ fn incompatible_array_alternatives_leave_storage_unchanged() {
     let array = types.tracked_array_ty(Ty::NUMBER, numbers);
     let dynamic = types.array(Ty::DYNAMIC);
     let joined = types.union(&[array, dynamic]);
-    facts.share_joined_arrays(&mut types, joined);
+    facts.join_layouts(&mut types, joined);
     assert_eq!(facts[numbers], Ty::NUMBER);
 
     let origin = facts.alloc(Ty::BOTTOM);
     let tuple = types.tuple(&[Ty::STRING, Ty::BOOLEAN]);
     let positional = types.array_at(tuple, origin);
     let joined = types.union(&[positional, array]);
-    facts.share_joined_arrays(&mut types, joined);
+    facts.join_layouts(&mut types, joined);
     assert_eq!(facts[origin], Ty::BOTTOM);
+}
+
+#[test]
+fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
+    let mut types = TypeTable::new();
+    let mut facts = Facts::new(IdxVec::default());
+    let left = facts.alloc(Ty::NUMBER);
+    let right = facts.alloc(Ty::NUMBER);
+    let mut subscriptions = Subscriptions::default();
+    let reader = subscriptions.inputs.push(Vec::new());
+    subscriptions.read_storage(&facts, Some(reader), right);
+    facts.merge_layouts(&mut types, left, right);
+    assert_eq!(
+        subscriptions.affected(&facts.dirty).collect::<Vec<_>>(),
+        [reader]
+    );
+    subscriptions.forget(reader);
+    facts.dirty.iter_mut().for_each(BitSet::make_empty);
+    subscriptions.read_storage(&facts, Some(reader), right);
+    facts.write(&mut types, left, Ty::VOID);
+    assert_eq!(
+        subscriptions.affected(&facts.dirty).collect::<Vec<_>>(),
+        [reader]
+    );
+    assert!(types.may_be_undefined(facts[right]));
 }

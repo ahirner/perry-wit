@@ -248,52 +248,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let item = self.boundary_type(item, Ty::NUMBER);
                 self.types.array(item)
             }
-            (_, TyKind::Array(item)) if dynamic => {
-                let item = self.boundary_type(Ty::DYNAMIC, item);
-                self.types.array(item)
-            }
-            (_, TyKind::Object { props, index: None }) if dynamic => {
-                let fields: Vec<_> = self
-                    .types
-                    .object_slice(props)
-                    .to_vec()
-                    .into_iter()
-                    .map(|field| ObjectProp {
-                        ty: self.boundary_type(Ty::DYNAMIC, field.ty),
-                        ..field
-                    })
-                    .collect();
-                self.types.object(&fields, None)
-            }
-            (_, TyKind::Union(members)) if dynamic => {
-                let members: Vec<_> = self
-                    .types
-                    .ty_slice(members)
-                    .to_vec()
-                    .into_iter()
-                    .map(|member| self.boundary_type(Ty::DYNAMIC, member))
-                    .collect();
-                self.types.union(&members)
+            (_, TyKind::Array(_) | TyKind::Object { index: None, .. } | TyKind::Union(_))
+                if dynamic =>
+            {
+                self.map_children(wit, |solver, part| solver.boundary_type(Ty::DYNAMIC, part))
             }
             _ if dynamic => declared,
-            (TyKind::Object { props, index: None }, TyKind::Object { props: wit, .. }) => {
-                let fields = self.types.object_slice(props).to_vec();
-                let wit = self.types.object_slice(wit).to_vec();
-                let merged: Vec<_> = fields
-                    .into_iter()
-                    .map(|field| match wit.iter().find(|w| w.name == field.name) {
-                        Some(w) => ObjectProp {
-                            ty: self.boundary_type(field.ty, w.ty),
-                            ..field
-                        },
-                        None => field,
-                    })
-                    .collect();
-                self.types.object(&merged, None)
-            }
-            (TyKind::Array(item), TyKind::Array(wit)) => {
-                let item = self.boundary_type(item, wit);
-                self.types.array(item)
+            (left @ (TyKind::Array(_) | TyKind::Object { index: None, .. }), right)
+                if let Some(pairs) = ChildPairs::new(left, right) =>
+            {
+                pairs.map_left(self, inferred, None, |solver, value, target, _| {
+                    solver.boundary_type(value, target)
+                })
             }
             _ => inferred,
         }
@@ -496,7 +462,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             TyKind::Regex(_) => {
                 declared.is_none_or(|d| self.types.is_open(d) || self.regex_annotation(d))
             }
-            _ => self.arrays.contains(self.types, ty),
+            _ => self.types.has_tracked_array(ty) && self.types.contains_func(ty),
         }
     }
 
@@ -662,7 +628,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             let mut declared = self.declared_arguments(template)?;
             for (slot, &actual) in declared.iter_mut().zip(args) {
-                *slot = self.declared_storage(*slot, actual);
+                *slot = self.declared_storage(caller, *slot, actual);
             }
             canonical_buf = declared;
             canonical_buf.as_slice()
@@ -673,13 +639,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             view.kind,
             TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_)
         );
-        let args = if is_promise_handle {
-            args.get(..1).unwrap_or(&[])
-        } else {
-            args
+        let args = match args {
+            [first, ..] if is_promise_handle => std::slice::from_ref(first),
+            _ => args,
         };
         let inputs = self.types.tuple(args);
-        let (mut args_key, mut args_bindings, args_open) = self.array_argument_key(inputs, caller);
+        let args_key = self.argument_key(inputs, caller);
         let list_result =
             if self.index.returns_empty_list.contains(template.index()) && !view.explicit_return {
                 let result = match witness {
@@ -697,28 +662,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else {
                 None
             };
-        let mut recv_bindings = Vec::new();
-        let mut recv_open = false;
-        let mut receiver_key = receiver.map(|receiver| match receiver {
-            Receiver::Object(ty) => {
-                let (key, bindings, open) = self.array_argument_key(ty, caller);
-                recv_bindings = bindings;
-                recv_open = open;
-                Receiver::Object(key)
-            }
+        let receiver_key = receiver.map(|receiver| match receiver {
+            Receiver::Object(ty) => Receiver::Object(self.argument_key(ty, caller)),
             Receiver::Class(class) => Receiver::Class(class),
         });
-        // While any array input is still unresolved, keep all caller array cells directly so
-        // transitional instances cannot write temporary parameter cells into the open array.
-        if args_open || recv_open {
-            args_key = ArgumentKey(inputs);
-            args_bindings.clear();
-            receiver_key = receiver.map(|receiver| match receiver {
-                Receiver::Object(ty) => Receiver::Object(ArgumentKey(ty)),
-                Receiver::Class(class) => Receiver::Class(class),
-            });
-            recv_bindings.clear();
-        }
         let declaration = GenericOwner::Function(template);
         let mut arguments = vec![Ty::OPEN; view.type_params.len()];
         for (slot, &ty) in arguments.iter_mut().zip(explicit_type_args) {
@@ -743,12 +690,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let type_arguments = self.types.tuple(&arguments);
-        let type_arguments_key =
-            self.array_type_arguments_key(type_arguments, &args_bindings, &recv_bindings);
+        let type_arguments_key = self.argument_key(type_arguments, caller);
         let key: InstanceKey = (
             template,
             receiver_key,
-            capture_owner,
+            self.capture_key(capture_owner, caller, &mut Vec::new()),
             args_key,
             type_arguments_key,
             list_result,
@@ -756,15 +702,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             invocation,
         );
         if let Some(&id) = self.instance_index.get(&key) {
-            if let Some(caller) = caller {
-                self.propagate_instance_arrays(caller, id, &args_bindings, &recv_bindings);
-            } else {
-                self.share_array_layouts(inputs, self.instances[id].args);
-                if let (Some(Receiver::Object(actual)), Some(Receiver::Object(original))) =
-                    (receiver, self.instances[id].receiver)
-                {
-                    self.share_array_layouts(actual, original);
-                }
+            self.require_layout(inputs, self.instances[id].args);
+            if let Some(scope) = self.type_bindings[id].first()
+                && scope.declaration == declaration
+            {
+                self.require_layout(type_arguments, scope.arguments);
+            }
+            if let (Some(Receiver::Object(actual)), Some(Receiver::Object(original))) =
+                (receiver, self.instances[id].receiver)
+            {
+                self.require_layout(actual, original);
             }
             self.instances[id].is_witness |= witness.is_some();
             if self.inst_superseded.remove(id.index()) {
@@ -772,7 +719,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.enqueue(id);
             }
             let result = caller.filter(|_| read_result).map_or(Ty::BOTTOM, |reader| {
-                self.read_instance_result(reader, id, &args_bindings, &recv_bindings)
+                self.read_loc(self.instances[id].return_loc, reader)
             });
             return Ok((id, result));
         }
@@ -780,7 +727,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.template_counts[template] >= INSTANCE_BUDGET {
             self.prune_unreachable();
             if self.template_counts[template] >= INSTANCE_BUDGET {
-                return Err(self.budget_error(template, args, caller, call_byte_offset));
+                return Err(self.budget_error(template, args_key, caller, call_byte_offset));
             }
         }
         let first_instance = self.template_counts[template] == 0;
@@ -808,28 +755,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                 caller,
             ));
         }
-        let (param_inputs, param_args_locs) = self.parameterize_array_cells(inputs, &args_bindings);
-        let (param_receiver, param_recv_locs) = match receiver {
-            Some(Receiver::Object(ty)) => {
-                let (rewritten, params) = self.parameterize_array_cells(ty, &recv_bindings);
-                (Some(Receiver::Object(rewritten)), params)
-            }
-            other => (other, Box::default()),
-        };
-        let param_args_buf: Vec<Ty>;
-        let args = if param_args_locs.is_empty() {
-            args
-        } else {
-            param_args_buf = self.types.tuple_slice(param_inputs).to_vec();
-            param_args_buf.as_slice()
-        };
+        let param_inputs = self.formal_layout(inputs, caller);
+        let param_receiver = receiver.map(|receiver| match receiver {
+            Receiver::Object(ty) => Receiver::Object(self.formal_layout(ty, caller)),
+            Receiver::Class(class) => Receiver::Class(class),
+        });
         let mut type_bindings = Vec::new();
         if !arguments.is_empty() {
-            let bound = self.rewrite_array_cells(type_arguments, &args_bindings, &param_args_locs);
-            let bound = self.rewrite_array_cells(bound, &recv_bindings, &param_recv_locs);
             type_bindings.push(TypeScope {
                 declaration,
-                arguments: bound,
+                arguments: self.formal_layout(type_arguments, caller),
             });
         }
         if let Some(class) = receiver.and_then(Receiver::class) {
@@ -851,6 +786,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let local = self.index.param_local(param)?;
             let declared = self.index.locals.rows[local].declared;
             let declared = self.index.substitute(self.types, declared, &type_bindings);
+            let supplied = self.types.tuple_slice(param_inputs).get(p_idx).copied();
             let bound_ty = if Some(param.id) == view.argc {
                 argc
             } else if matches!(view.kind, TemplateKind::ClassConstructor(_))
@@ -872,15 +808,20 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Ty::BOTTOM
                 }
             } else if param.is_rest {
-                if let Some(extra_args @ [_, ..]) = args.get(p_idx..) {
-                    let elem = extra_args.iter().fold(Ty::BOTTOM, |acc, &x| {
-                        let norm = self.types.normalize_for_storage(self.ctx, self.decls, x);
+                if supplied.is_some()
+                    && let TyKind::Tuple(items) = self.types.kind(param_inputs)
+                {
+                    let extra_args = self.types.items(items).skip(p_idx);
+                    let elem = extra_args.clone().fold(Ty::BOTTOM, |acc, id| {
+                        let norm =
+                            self.types
+                                .normalize_for_storage(self.ctx, self.decls, self.types[id]);
                         self.types.join(acc, norm)
                     });
                     let elem = caller.map_or(elem, |reader| self.escaping_type(reader, elem));
                     if elem == Ty::DYNAMIC {
-                        for &argument in extra_args {
-                            self.make_dynamic(argument);
+                        for id in extra_args {
+                            self.make_dynamic(self.types[id]);
                         }
                     }
                     self.types.array(elem)
@@ -890,7 +831,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.types.array(Ty::NEVER)
                 }
             } else {
-                let incoming = args.get(p_idx).copied().unwrap_or(Ty::VOID);
+                let incoming = supplied.unwrap_or(Ty::VOID);
                 let incoming = if self.index.locals.rows[local]
                     .flags
                     .intersects(LocalFlags::WRITTEN)
@@ -912,16 +853,21 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.defaulted_argument(incoming)
                     }
                 } else if self.types.fixes_layout(declared) {
-                    self.declared_storage(declared, incoming)
+                    self.declared_storage(caller, declared, incoming)
                 } else {
                     incoming
                 }
             };
             // A generic annotation takes its type arguments here; a closed one took its element
             // above, at every call.
-            if let Some(&incoming) = args.get(p_idx).filter(|_| !param.is_rest) {
+            if let Some(incoming) = supplied.filter(|_| !param.is_rest) {
                 self.constrain_array_element(incoming, declared);
             }
+            let bound_ty = if invocation.boxed() || param.is_rest {
+                self.declaration_layout(bound_ty)
+            } else {
+                bound_ty
+            };
             local_slots.push(bound_ty);
             if let Some(cloc) = self.collapsed_locals[local] {
                 self.write_loc(cloc, bound_ty);
@@ -973,9 +919,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let emitted_func_id = if keep_original {
             view.func_id
         } else {
-            let id = self.next_func_id;
-            self.next_func_id = self.next_func_id.saturating_add(1);
-            id
+            crate::engine::fresh_func_id(&mut self.last_func_id)?
         };
         let emitted_name = if let Some(w) = witness.filter(|w| w.signature.is_none()) {
             w.name.clone()
@@ -1019,13 +963,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             emitted_func_id,
             emitted_name,
         });
-        self.record_instance_array_params(inst_id, param_args_locs, param_recv_locs);
-        if let Some(caller) = caller {
-            self.propagate_instance_arrays(caller, inst_id, &args_bindings, &recv_bindings);
-        }
         self.type_bindings.push(type_bindings.into_boxed_slice());
         self.instance_index.insert(key, inst_id);
-        self.inst_written.push(BitSet::default());
         let mut sites = InstanceSites::default();
         for &(site, kind, resolve_tid, reject_tid) in self.index.promises(template) {
             let resolution = SiteResolution::Promise {
@@ -1047,17 +986,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.inst_sites.push(sites);
         self.generated_calls.push(GeneratedCalls::default());
         self.subscriptions.inputs.push(Vec::new());
+        self.facts.origins.scopes.push(Default::default());
         self.enqueue(inst_id);
         let result = caller.filter(|_| read_result).map_or(Ty::BOTTOM, |reader| {
-            self.read_instance_result(reader, inst_id, &args_bindings, &recv_bindings)
+            self.read_loc(self.instances[inst_id].return_loc, reader)
         });
         Ok((inst_id, result))
     }
 
     fn budget_error(
-        &self,
+        &mut self,
         template: TemplateId,
-        next_args: &[Ty],
+        next_args: ArgumentKey,
         caller: Option<InstanceId>,
         call_byte_offset: u32,
     ) -> Diagnostic {
@@ -1070,7 +1010,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             .map(|c| &self.instances[c])
             .filter(|i| i.template == template)
         {
-            let prev_args = self.types.tuple_slice(caller_inst.args);
+            let prev = self.argument_key(caller_inst.args, None);
+            let prev_args = self.types.tuple_slice(prev.0);
+            let next_args = self.types.tuple_slice(next_args.0);
             for (idx, (&prev, &next)) in prev_args.iter().zip(next_args).enumerate() {
                 if prev != next && self.types.contains_ty(next, prev) {
                     let param_name = view

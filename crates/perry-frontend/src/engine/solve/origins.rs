@@ -1,0 +1,596 @@
+//! Reference facts live on value locations. Layout representatives never enter a set of objects.
+use super::*;
+use crate::engine::types::{
+    EdgeId, ExprIdx, Interned, NameId, OriginId, OriginSetId, OriginUnion, OriginWord, ProjectionId,
+};
+use rustc_hash::{FxBuildHasher, FxHashMap};
+
+type OriginSets = Interned<OriginSetId, Box<[OriginWord]>, FxBuildHasher>;
+
+mod apply;
+mod exposure;
+mod values;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Value {
+    pub(super) ty: Ty,
+    pub(super) refs: Refs,
+}
+
+impl Value {
+    pub(super) fn pending(ty: Ty) -> Self {
+        Self {
+            ty,
+            refs: Refs::Pending,
+        }
+    }
+
+    fn dynamic(refs: Refs) -> Self {
+        Self {
+            ty: Ty::DYNAMIC,
+            refs,
+        }
+    }
+
+    pub(super) fn scalar(ty: Ty) -> Self {
+        Self {
+            ty,
+            refs: Refs::EMPTY,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Refs {
+    #[default]
+    Pending,
+    Known(Members),
+    Open(Members),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Members {
+    Empty,
+    One(OriginId),
+    Set(OriginSetId),
+}
+
+impl Members {
+    fn words(self, sets: &OriginSets) -> impl Iterator<Item = OriginWord> {
+        let (one, rest): (_, &[_]) = match self {
+            Self::Empty => (None, &[]),
+            Self::One(id) => (Some(OriginWord::one(id)), &[]),
+            Self::Set(key) => (None, &sets[key]),
+        };
+        one.into_iter().chain(rest.iter().copied())
+    }
+}
+
+impl Refs {
+    fn members(self) -> Members {
+        match self {
+            Self::Pending => Members::Empty,
+            Self::Known(members) | Self::Open(members) => members,
+        }
+    }
+
+    pub(super) const EMPTY: Self = Self::Known(Members::Empty);
+    pub(super) const UNKNOWN: Self = Self::Open(Members::Empty);
+
+    pub(super) fn one(id: OriginId) -> Self {
+        Self::Known(Members::One(id))
+    }
+
+    pub(super) fn is_open(self) -> bool {
+        matches!(self, Self::Open(_))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Selector {
+    Field(NameId),
+    Item(usize),
+    Element,
+    Index,
+    Fulfilled,
+    Rejected,
+    Capture(LocalIdx),
+    Environment(TemplateId),
+    This,
+    Any,
+}
+
+impl Selector {
+    fn overlaps(self, other: Self) -> bool {
+        use Selector::*;
+        self == other
+            || matches!(
+                (self, other),
+                (Any, Field(_) | Item(_) | Element | Index)
+                    | (Field(_) | Item(_) | Element | Index, Any)
+                    | (Item(_), Element)
+                    | (Element, Item(_))
+                    | (Field(_), Index)
+                    | (Index, Field(_))
+            )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Port {
+    Parameter(usize),
+    Rest(usize),
+    Receiver,
+    Environment(TemplateId),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Operation {
+    Expression(ExprIdx),
+    Generated(Option<ExprIdx>, Runtime),
+    Recursive,
+    Frame,
+    Rest,
+    Promise,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+struct Edge {
+    caller: InstanceId,
+    operation: Operation,
+    role: usize,
+    target: InstanceId,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+struct Site {
+    owner: InstanceId,
+    operation: Operation,
+    context: Option<(EdgeId, Option<EdgeId>)>,
+}
+
+impl Site {
+    fn new(owner: InstanceId, operation: Operation) -> Self {
+        Self {
+            owner,
+            operation,
+            context: None,
+        }
+    }
+
+    fn import(self, edge: EdgeId) -> Self {
+        Self {
+            context: Some((edge, self.context.map(|(parent, _)| parent))),
+            ..self
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Origin<B = Refs> {
+    Input(InstanceId, Port),
+    Alloc(Site),
+    Load(Site, Selector, B),
+}
+
+#[derive(Clone, Copy)]
+enum Target {
+    Named(OriginId),
+    Residual(InstanceId),
+}
+
+#[derive(Clone, Copy)]
+struct Projection {
+    key: Selector,
+    slot: LocId,
+    next: Option<ProjectionId>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Scope {
+    outputs: Option<OriginId>,
+    residual: Option<ProjectionId>,
+    fresh: Option<OriginId>,
+    unrestricted: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Visibility {
+    Private,
+    Output(Option<OriginId>),
+    Exposed(Option<OriginId>),
+}
+
+impl Visibility {
+    fn next(self) -> Option<OriginId> {
+        match self {
+            Self::Private => None,
+            Self::Output(next) | Self::Exposed(next) => next,
+        }
+    }
+
+    fn exposed(self) -> bool {
+        matches!(self, Self::Exposed(_))
+    }
+}
+
+struct Object {
+    name: Origin,
+    visibility: Visibility,
+    slots: Option<ProjectionId>,
+    previous: Option<OriginId>,
+}
+
+#[derive(Default)]
+pub(super) struct Origins {
+    index: FxHashMap<Origin<()>, OriginId>,
+    objects: IdxVec<OriginId, Object>,
+    slots: IdxVec<ProjectionId, Projection>,
+    pub(super) scopes: IdxVec<InstanceId, Scope>,
+    sets: OriginSets,
+    scratch: OriginUnion,
+    edges: Interned<EdgeId, Edge, FxBuildHasher>,
+    images: FxHashMap<(EdgeId, OriginId), LocId>,
+    pub(super) open_reads: FxHashMap<(InstanceId, Selector), Refs>,
+}
+
+impl Origins {
+    pub(super) fn sizes(&self) -> [usize; 5] {
+        [
+            self.objects.len(),
+            self.sets.len(),
+            self.slots.len(),
+            self.edges.len(),
+            self.images.len(),
+        ]
+    }
+
+    fn owner(&self, name: Origin) -> InstanceId {
+        match name {
+            Origin::Input(owner, _) => owner,
+            Origin::Alloc(site) | Origin::Load(site, ..) => site
+                .context
+                .map_or(site.owner, |(edge, _)| self.edges[edge].caller),
+        }
+    }
+
+    fn outward(&self, id: OriginId) -> Option<InstanceId> {
+        let name = self.objects[id].name;
+        (!matches!(name, Origin::Alloc(_))).then(|| self.owner(name))
+    }
+
+    fn entries(&self, mut head: Option<ProjectionId>) -> impl Iterator<Item = Projection> + '_ {
+        std::iter::from_fn(move || {
+            let item = self.slots[head?];
+            head = item.next;
+            Some(item)
+        })
+    }
+
+    fn lookup(&self, base: OriginId, key: Selector) -> Option<LocId> {
+        self.entries(self.objects[base].slots)
+            .find(|row| row.key == key)
+            .map(|row| row.slot)
+    }
+
+    fn residuals(&self, owner: InstanceId, key: Selector) -> impl Iterator<Item = LocId> + '_ {
+        self.entries(self.scopes[owner].residual)
+            .filter_map(move |row| key.overlaps(row.key).then_some(row.slot))
+    }
+
+    fn ids(&self, refs: Refs) -> impl Iterator<Item = OriginId> {
+        refs.members().words(&self.sets).flat_map(OriginWord::ids)
+    }
+
+    pub(super) fn join(&mut self, a: Refs, b: Refs) -> Refs {
+        if a == b || b == Refs::Pending || (b == Refs::EMPTY && a != Refs::Pending) {
+            return a;
+        }
+        if matches!(a, Refs::Pending | Refs::EMPTY) {
+            return b;
+        }
+        self.union(&[a, b])
+    }
+
+    /// Intern only the final set, even when a projection reads many overlapping slots.
+    fn union(&mut self, sources: &[Refs]) -> Refs {
+        let mut inputs = sources.iter().copied().filter(|&r| r != Refs::Pending);
+        let Some(first) = inputs.next() else {
+            return Refs::Pending;
+        };
+        let mut open = first.is_open();
+        let mut members = first.members();
+        let mut merging = false;
+        for source in inputs {
+            open |= source.is_open();
+            let next = source.members();
+            if next == Members::Empty || next == members {
+                continue;
+            }
+            if members == Members::Empty {
+                members = next;
+                continue;
+            }
+            if !merging {
+                self.scratch.extend(members.words(&self.sets));
+                merging = true;
+            }
+            self.scratch.extend(next.words(&self.sets));
+        }
+        if merging {
+            members = Members::Set(self.sets.intern(self.scratch.finish()));
+        }
+        if open {
+            Refs::Open(members)
+        } else {
+            Refs::Known(members)
+        }
+    }
+}
+
+impl Facts {
+    fn intern(&mut self, name: Origin) -> OriginId {
+        let key = match name {
+            Origin::Input(owner, port) => Origin::Input(owner, port),
+            Origin::Alloc(site) => Origin::Alloc(site),
+            Origin::Load(site, selector, _) => Origin::Load(site, selector, ()),
+        };
+        if let Some(&id) = self.origins.index.get(&key) {
+            if let (Origin::Load(site, selector, old), Origin::Load(_, _, added)) =
+                (self.origins.objects[id].name, name)
+            {
+                let bases = self.origins.join(old, added);
+                if bases != old {
+                    self.origins.objects[id].name = Origin::Load(site, selector, bases);
+                    self.mark(Fact::Origin(id));
+                }
+            }
+            return id;
+        }
+        let owner = self.origins.owner(name);
+        let scope = &mut self.origins.scopes[owner];
+        let id = self.origins.objects.push(Object {
+            name,
+            visibility: Visibility::Private,
+            slots: None,
+            previous: scope.fresh,
+        });
+        self.origins.index.insert(key, id);
+        scope.fresh = Some(id);
+        if scope.unrestricted {
+            self.mark(Fact::Inventory(owner));
+        }
+        id
+    }
+
+    fn allocation(&mut self, site: Site) -> Refs {
+        Refs::one(self.intern(Origin::Alloc(site)))
+    }
+
+    fn input(&mut self, owner: InstanceId, port: Port) -> Refs {
+        Refs::one(self.intern(Origin::Input(owner, port)))
+    }
+
+    /// Read a completed projection without creating facts. A free input has no
+    /// checking evidence here, except for the unique module frame.
+    pub(super) fn written_elements(
+        &self,
+        types: &mut TypeTable,
+        init: InstanceId,
+        refs: Refs,
+    ) -> Option<Ty> {
+        let origins = &self.origins;
+        let mut element = Ty::BOTTOM;
+        if refs.is_open() {
+            return None;
+        }
+        for origin in origins.ids(refs) {
+            let objects = match origins.objects[origin].name {
+                Origin::Alloc(_) => Refs::one(origin),
+                Origin::Load(_, key, bases) => {
+                    let Refs::Known(Members::One(base)) = bases else {
+                        return None;
+                    };
+                    if !matches!(
+                        origins.objects[base].name,
+                        Origin::Input(_, Port::Environment(TemplateId::INIT))
+                    ) {
+                        return None;
+                    }
+                    let frame = origins
+                        .index
+                        .get(&Origin::Alloc(Site::new(init, Operation::Frame)))?;
+                    self.values[origins.lookup(*frame, key)?].refs
+                }
+                Origin::Input(..) => return None,
+            };
+            if objects.is_open() || objects.members() == Members::Empty {
+                return None;
+            }
+            for object in origins.ids(objects) {
+                if !matches!(origins.objects[object].name, Origin::Alloc(_)) {
+                    return None;
+                }
+                let storage = &origins.objects[object];
+                if storage.visibility.exposed() {
+                    let owner = origins.owner(storage.name);
+                    for slot in origins.residuals(owner, Selector::Element) {
+                        element = types.join(element, self.values[slot].ty);
+                    }
+                }
+                for Projection { key, slot, .. } in origins.entries(storage.slots) {
+                    if key.overlaps(Selector::Element) {
+                        element = types.join(element, self.values[slot].ty);
+                    }
+                }
+            }
+        }
+        (element != Ty::BOTTOM).then_some(element)
+    }
+
+    fn slot(&mut self, target: Target, key: Selector) -> LocId {
+        let next = match target {
+            Target::Named(id) => self.origins.objects[id].slots,
+            Target::Residual(owner) => self.origins.scopes[owner].residual,
+        };
+        if let Some(row) = self.origins.entries(next).find(|r| r.key == key) {
+            return row.slot;
+        }
+        let slot = self.alloc(Ty::BOTTOM);
+        let head = Some(self.origins.slots.push(Projection { key, slot, next }));
+        match target {
+            Target::Named(id) => {
+                self.origins.objects[id].slots = head;
+                self.mark(Fact::Origin(id));
+                if next.is_none()
+                    && let Some(owner) = self.origins.outward(id)
+                {
+                    self.publish(owner, id);
+                }
+            }
+            Target::Residual(owner) => {
+                self.origins.scopes[owner].residual = head;
+                self.mark(Fact::Effects(owner));
+            }
+        }
+        slot
+    }
+
+    fn publish(&mut self, owner: InstanceId, id: OriginId) {
+        let object = &mut self.origins.objects[id];
+        if matches!(object.visibility, Visibility::Private) {
+            object.visibility = Visibility::Output(self.origins.scopes[owner].outputs.replace(id));
+            self.mark(Fact::Effects(owner));
+        }
+    }
+
+    pub(super) fn write_refs(&mut self, loc: LocId, refs: Refs) {
+        debug_assert_eq!(loc, self.resolve(loc).0);
+        let old = self.values[loc].refs;
+        let next = self.origins.join(old, refs);
+        if old != next {
+            self.values[loc].refs = next;
+            self.mark(Fact::Storage(loc));
+        }
+    }
+
+    fn write_slot(&mut self, types: &mut TypeTable, slot: LocId, value: Value) -> bool {
+        let old = self.values[slot];
+        self.write(types, slot, value.ty);
+        self.write_refs(slot, value.refs);
+        old != self.values[slot]
+    }
+
+    fn read_slots(
+        &self,
+        subscriptions: &mut Subscriptions,
+        reader: InstanceId,
+        base: OriginId,
+        key: Selector,
+        sources: &mut Vec<Refs>,
+    ) {
+        subscriptions.read(reader, Fact::Origin(base));
+        for Projection {
+            key: stored,
+            slot: loc,
+            ..
+        } in self.origins.entries(self.origins.objects[base].slots)
+        {
+            if key.overlaps(stored) {
+                subscriptions.read(reader, Fact::Storage(loc));
+                sources.push(self.values[loc].refs);
+            }
+        }
+    }
+
+    /// The open remainder has the same candidates at every site in a body.
+    /// Its first read subscribes to all of them. Later writes requeue this reader.
+    fn open_projection(
+        &mut self,
+        subscriptions: &mut Subscriptions,
+        reader: InstanceId,
+        key: Selector,
+    ) -> Refs {
+        if let Some(&refs) = self.origins.open_reads.get(&(reader, key)) {
+            return refs;
+        }
+        subscriptions.read(reader, Fact::Effects(reader));
+        let mut sources = vec![Refs::UNKNOWN];
+        let mut outputs = self.origins.scopes[reader].outputs;
+        while let Some(base) = outputs {
+            let visibility = self.origins.objects[base].visibility;
+            outputs = visibility.next();
+            if visibility.exposed() {
+                self.read_slots(subscriptions, reader, base, key, &mut sources);
+            }
+        }
+        let refs = self.origins.union(&sources);
+        self.origins.open_reads.insert((reader, key), refs);
+        refs
+    }
+
+    fn load(
+        &mut self,
+        subscriptions: &mut Subscriptions,
+        reader: InstanceId,
+        site: Site,
+        bases: Refs,
+        key: Selector,
+    ) -> Refs {
+        let mut sources = Vec::new();
+        let mut pending = Vec::new();
+        let mut exposed = bases.is_open();
+        if bases.is_open() {
+            sources.push(self.open_projection(subscriptions, reader, key));
+        }
+        for base in self.origins.ids(bases) {
+            let object = &self.origins.objects[base];
+            if !matches!(object.name, Origin::Alloc(_)) {
+                pending.push(Refs::one(base));
+            }
+            exposed |= object.visibility.exposed();
+            if !bases.is_open() || !object.visibility.exposed() {
+                self.read_slots(subscriptions, reader, base, key, &mut sources);
+            }
+        }
+        if exposed {
+            subscriptions.read(reader, Fact::Effects(reader));
+            for slot in self.origins.residuals(reader, key) {
+                subscriptions.read(reader, Fact::Storage(slot));
+                sources.push(self.values[slot].refs);
+            }
+        }
+        if !pending.is_empty() {
+            let bases = self.origins.union(&pending);
+            let load = self.intern(Origin::Load(site, key, bases));
+            sources.push(Refs::one(load));
+        }
+        self.origins.union(&sources)
+    }
+}
+
+impl TypeTable {
+    pub(super) fn may_reference(&self, ty: Ty) -> bool {
+        self.alternatives(&ty).iter().any(|&item| {
+            !matches!(
+                self.kind(item),
+                TyKind::Void
+                    | TyKind::Null
+                    | TyKind::Never
+                    | TyKind::Boolean
+                    | TyKind::BooleanLiteral(_)
+                    | TyKind::Number
+                    | TyKind::NumberLiteral(_)
+                    | TyKind::Int32
+                    | TyKind::Integer(_)
+                    | TyKind::BigInt
+                    | TyKind::String
+                    | TyKind::Literal(_)
+                    | TyKind::Symbol
+            )
+        })
+    }
+}
