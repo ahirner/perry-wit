@@ -166,7 +166,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let ty = self.escaping_type(s.inst, ty);
             // An object the runtime module makes, such as an iterator result, holds values the
             // program already reaches.
-            if !self.reads_enumerable_keys(s.inst) {
+            if !self.runs_natively(s.inst) {
                 self.place(ty)?;
             }
             self.site_mut(s.inst, expr)?.erased = self
@@ -326,6 +326,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.boxed_dispatcher();
                 self.record_site(s.inst, expr, SiteResolution::Call(CallTarget::Construct));
                 return Ok(Ty::DYNAMIC);
+            }
+            crate::source::Callee::Math => {
+                let Some((inputs, spread)) = self.reachable_call_inputs(s, call, None)? else {
+                    return Ok(Ty::NEVER);
+                };
+                for ty in inputs {
+                    if spread.is_some() {
+                        self.make_dynamic(ty);
+                    }
+                    self.convert_to_primitive(s.inst, ty)?;
+                }
+                return Ok(Ty::NUMBER);
             }
             crate::source::Callee::Builtin(function)
             | crate::source::Callee::Constructor(function) => {
@@ -562,7 +574,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     Iterator(_, view) => {
                         let source = self.resolve_cell_read(s.inst, arg_tys[0]);
-                        let &[home] = Home::iterator(view);
+                        let home = view.home();
                         self.iterator_methods(s.inst, expr, home);
                         if let Some(view) =
                             builtins::iterator_view(self.ctx, self.types, source, view)
@@ -572,7 +584,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.facts
                             .observe_dynamic_source(DynamicSource::IteratorProtocol);
                         self.read_home(s.inst, home);
-                        self.record_home_read(s.inst, MemberRead::Exact, Home::IteratorPrototype);
                         self.record_coercion(s.inst, &args[0], source, Ty::DYNAMIC);
                         return Ok(Ty::DYNAMIC);
                     }
@@ -671,14 +682,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.raise_type(error);
                         return Ok(Ty::NEVER);
                     }
-                    Unresolved(_, function)
+                    Unresolved(name, function)
                         if self.hir.locations.javascript_binding(
                             byte_offset,
                             s.current_span,
                             &self.index.view(self.instances[s.inst].template).name,
                         ) =>
                     {
-                        self.facts.flags.uses_global_this = true;
+                        self.global_binding(s.inst, name);
                         let target = self.runtime_instance(function, Some(s.inst), [], None)?;
                         if function == Runtime::AssignGlobal {
                             self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);

@@ -113,25 +113,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(self.boolean(ctx, matches));
         }
         let Some(statuses) = perry_mir::ErrorStatuses::of(ty) else {
-            if matches!(
-                ty,
-                "Map"
-                    | "Set"
-                    | "WeakMap"
-                    | "WeakSet"
-                    | "Object"
-                    | "Function"
-                    | "Date"
-                    | "Promise"
-                    | "AbortController"
-                    | "AbortSignal"
-                    | "RegExp"
-                    | "Array"
-                    | "Uint8Array"
-                    | "DataView"
-                    | "ArrayBuffer"
-                    | "SharedArrayBuffer"
-            ) {
+            if perry_mir::BuiltinHome::exposed(ty) || ty == "SharedArrayBuffer" {
                 let name = self.string(ctx, ty);
                 return Ok(self.intrinsic(ctx, Intrinsic::JsonInstanceOf, vec![value, name]));
             }
@@ -281,6 +263,83 @@ impl<'s> FunctionBuilder<'s, '_> {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
+    /// All argument expressions precede ToNumber, which can run guest code.
+    pub(super) fn math_values(
+        &mut self,
+        ctx: &mut Context,
+        op: Intrinsic,
+        mut args: Vec<Value>,
+    ) -> Result<Value> {
+        for arg in &mut args {
+            *arg = self.convert_number(ctx, *arg, Intrinsic::JsonToNumber)?;
+        }
+        Ok(match op {
+            Intrinsic::MathMin | Intrinsic::MathMax => {
+                let initial = self.extremum_identity(ctx, op);
+                args.into_iter().fold(initial, |previous, item| {
+                    self.intrinsic(ctx, op, vec![previous, item])
+                })
+            }
+            Intrinsic::MathHypot => {
+                let array =
+                    self.emit_value(ArrayNewOp::new(ctx, FP64Type::get(ctx).into(), args), ctx);
+                self.intrinsic(ctx, op, vec![array])
+            }
+            _ => self.intrinsic(ctx, op, args),
+        })
+    }
+
+    fn extremum_identity(&mut self, ctx: &mut Context, op: Intrinsic) -> Value {
+        self.number(
+            ctx,
+            if op == Intrinsic::MathMax {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            },
+        )
+    }
+
+    pub(super) fn math_array(
+        &mut self,
+        ctx: &mut Context,
+        op: Intrinsic,
+        array: Value,
+    ) -> Result<Value> {
+        match op {
+            Intrinsic::MathMin | Intrinsic::MathMax => {
+                let initial = self.extremum_identity(ctx, op);
+                let slot = self.entry_slot(ctx, initial.get_type(ctx));
+                self.store(ctx, slot, initial);
+                let zero = self.number(ctx, 0.0);
+                let len = self.array_length(ctx, array);
+                self.index_loop(ctx, "extremum", zero, len, |b, ctx, i, _, _| {
+                    let item = b.element_at(ctx, array, i)?;
+                    let value = b.convert_number(ctx, item, Intrinsic::JsonToNumber)?;
+                    let previous = b.load(ctx, slot)?;
+                    let next = b.intrinsic(ctx, op, vec![previous, value]);
+                    b.store(ctx, slot, next);
+                    Ok(())
+                })?;
+                self.load(ctx, slot)
+            }
+            Intrinsic::MathHypot => {
+                let input = self.iterable_input(ctx, array)?;
+                let numbers = self.collect_items(ctx, input, |b, ctx, item, _, _| {
+                    b.convert_number(ctx, item, Intrinsic::JsonToNumber)
+                        .map(super::control_flow::ArrayOutput::Item)
+                })?;
+                Ok(self.intrinsic(ctx, op, vec![numbers]))
+            }
+            _ => {
+                let args = (0..op.arity())
+                    .map(|i| self.packed_argument(ctx, array, i as f64))
+                    .collect::<Result<_>>()?;
+                self.math_values(ctx, op, args)
+            }
+        }
+    }
+
     pub(super) fn boxed_builtin(
         &mut self,
         ctx: &mut Context,
@@ -288,9 +347,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         receiver: Value,
         packed: Value,
     ) -> Result<Value> {
-        let first = self.packed_argument(ctx, packed, 0.0)?;
-        let builtin = row.action;
-        Ok(match builtin {
+        Ok(match row.action {
+            BoxedBuiltin::Math(op) => return self.math_array(ctx, op, packed),
             BoxedBuiltin::Throws(message) => {
                 self.raise_error(ctx, ErrorKind::TypeError, message);
                 self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])
@@ -323,11 +381,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.emit(ReturnOp::new(ctx, vec![value]), ctx);
                     self.switch_to(valid);
                 }
+                let first = self.packed_argument(ctx, packed, 0.0)?;
                 let mode = self.number(ctx, f64::from(mode));
                 let args = self.packed_values(ctx, &[mode, first])?;
                 self.dispatch_packed(ctx, frame, args, Invocation::Call(None))?
             }
             BoxedBuiltin::SetIntegrity(level) => {
+                let first = self.packed_argument(ctx, packed, 0.0)?;
                 self.set_integrity(ctx, first, level);
                 first
             }

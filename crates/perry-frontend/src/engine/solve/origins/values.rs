@@ -67,14 +67,8 @@ impl<'h> Solver<'h, '_> {
         let iterator = self
             .facts
             .allocation(Site::new(reader, Operation::Expression(index)));
-        let prototype = match home {
-            Home::AsyncGeneratorPrototype => Home::AsyncIteratorPrototype,
-            _ => Home::IteratorPrototype,
-        };
-        for template in self.index.builtins() {
-            if let TemplateKind::Builtin(builtin) = self.index.view(template).kind
-                && (builtin.home == home || builtin.home == prototype)
-            {
+        for (template, builtin) in self.index.builtins() {
+            if home.chain().contains(&builtin.home) {
                 self.subscriptions.read(reader, Fact::Dynamic(template));
                 let Some(arm) = self.template_uses[template].arm else {
                     continue;

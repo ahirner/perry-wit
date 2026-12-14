@@ -183,7 +183,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                         Dynamic(Some(expr)) => self.dynamic_operand(ctx, expr),
                         Dynamic(None) => Ok(self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
                         Length(expr) => self.number_or(ctx, expr, 0.0),
-                        Number(expr) => self.number_operand(ctx, expr),
                         CoerceNumber(expr) => {
                             self.number_coerce(ctx, expr, Intrinsic::JsonToNumber)
                         }
@@ -384,15 +383,15 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .append_to(self, ctx, array);
                 self.array_length(ctx, array)
             }
-            Expr::CallSpread { callee, args, .. } => self.call_spread(ctx, callee, args)?,
-            Expr::MathHypot(values) => self.math_hypot(ctx, values)?,
-            Expr::MathMin(values) => self.math_extremum(ctx, false, Arguments::Plain(values))?,
-            Expr::MathMax(values) => self.math_extremum(ctx, true, Arguments::Plain(values))?,
-            Expr::MathMinSpread(array) => {
-                self.math_extremum(ctx, false, Arguments::OneSpread(array))?
-            }
-            Expr::MathMaxSpread(array) => {
-                self.math_extremum(ctx, true, Arguments::OneSpread(array))?
+            expr if let Some((op, args)) = crate::engine::boundary::math_call(expr) => {
+                if matches!(args, Arguments::OneSpread(_)) {
+                    let packed = self.pack_arguments(ctx, args)?;
+                    return self.math_array(ctx, op, packed).map(Some);
+                }
+                let values = args
+                    .map(|(arg, _)| self.expression(ctx, arg))
+                    .collect::<Result<_>>()?;
+                self.math_values(ctx, op, values)?
             }
             Expr::StructuredClone { value, .. } => {
                 let val = self.expression_with(ctx, value, expected)?;

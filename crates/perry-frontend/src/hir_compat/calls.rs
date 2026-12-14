@@ -30,7 +30,8 @@ pub(crate) fn is_source_extern(name: &str, offset: u32) -> bool {
 }
 
 pub(crate) fn global_receiver(expr: &Expr) -> bool {
-    matches!(expr, Expr::GlobalGet(0)) || global_name(expr) == Some("globalThis")
+    matches!(expr, Expr::GlobalGet(0) | Expr::GlobalThisExpr)
+        || global_name(expr) == Some("globalThis")
 }
 
 /// The name of a global binding that `expr` reads: a named property of the global object, which
@@ -46,9 +47,9 @@ pub(crate) fn global_name(expr: &Expr) -> Option<&str> {
 
 /// A realm lookup that HIR leaves to the guest. A bare binding throws on absence,
 /// while the lookup HIR emits for `typeof` returns undefined.
-pub(crate) enum GlobalLookup<'a> {
-    Required(&'a str),
-    Optional(&'a str),
+pub(crate) struct GlobalLookup<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) required: bool,
 }
 
 impl<'a> GlobalLookup<'a> {
@@ -59,13 +60,19 @@ impl<'a> GlobalLookup<'a> {
             } if matches!(object.as_ref(), Expr::GlobalGet(0))
                 && !perry_hir::analysis::is_global_intrinsic_value_name(property) =>
             {
-                Some(Self::Required(property))
+                Some(Self {
+                    name: property,
+                    required: true,
+                })
             }
             Expr::Call { callee, args, .. }
                 if matches!(callee.as_ref(), Expr::ExternFuncRef { name, .. } if name == "js_global_get_optional")
                     && let [Expr::String(name)] = args.as_slice() =>
             {
-                Some(Self::Optional(name))
+                Some(Self {
+                    name,
+                    required: false,
+                })
             }
             _ => None,
         }

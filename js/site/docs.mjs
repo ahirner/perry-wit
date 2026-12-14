@@ -292,8 +292,9 @@ async function inventory(repository, compiler) {
 
   const lower = join(repository, 'crates/perry-frontend/src/lower');
   const table = await readFile(join(repository, 'crates/perry-frontend/src/engine/boundary/table.rs'), 'utf8');
-  const receivers = new Map([...table.matchAll(/^\s*Self::(\w+Prototype) => "([^"]+)\.prototype",/gm)]
-    .map(([, home, receiver]) => [home, receiver]));
+  const objects = await readFile(join(repository, 'runtime/abi/src/builtin.rs'), 'utf8');
+  const receivers = new Map([...objects.matchAll(/^\s*\w+ "([^"]+)"(?: \| "[^"]+")* => (\w+Prototype)\b/gm)]
+    .map(([, receiver, home]) => [home, receiver]));
   const methods = new Map();
   for (const [, home, descriptor] of table.matchAll(/^\s*(\w+Prototype), ([^\n]+);$/gm)) {
     if (/\bThrows\(/.test(descriptor)) continue;
@@ -314,11 +315,17 @@ async function inventory(repository, compiler) {
     }
   }
   if (!methods.size) throw new Error('No built-in prototypes in the standard-library inventory');
-  const expressions = await readFile(join(lower, 'expressions.rs'), 'utf8');
+  const namespaces = new Map([...objects.matchAll(/^\s*"([^"]+)" => (\w+);$/gm)]
+    .map(([, name, home]) => [home, { name, functions: [] }]));
+  for (const [, name] of table.matchAll(/^\s*"([^"]+)" => Math\w+/gm)) {
+    namespaces.get('Math').functions.push(name);
+  }
+  for (const [, home, name] of table.matchAll(/^\s*(\w+), Name\("([^"]+)"\), \d+, false, Script\(/gm)) {
+    namespaces.get(home)?.functions.push(name);
+  }
   const program = await readFile(join(lower, 'program.rs'), 'utf8');
-  const math = [...new Set([...expressions.matchAll(/Expr::Math([A-Za-z]+)\b/g)].map(match => match[1].replace(/Spread$/, '').toLowerCase()))];
   const modules = [
-    ['`Math`', math],
+    ...[...namespaces.values()].map(({ name, functions }) => [`\`${name}\``, functions]),
     ['`node:fs/promises`', [...program.matchAll(/\(BuiltinModule::Fs,\s*"([^"]+)"\)/g)].map(match => match[1])],
     ['`node:timers`', ['setTimeout', 'setInterval', 'setImmediate', 'clearTimeout', 'clearInterval']],
     ['`node:timers/promises`', [...program.matchAll(/\(BuiltinModule::Timers,\s*"([^"]+)"\)/g)].map(match => match[1])],

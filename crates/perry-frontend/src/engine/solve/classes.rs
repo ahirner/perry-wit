@@ -454,7 +454,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 // The class holds its static fields as properties, and calls the
                 // functions of its static blocks.
                 let values: Vec<_> = statics.values().collect();
-                self.eval_children_boxing(s, expr, None, &values)?;
+                self.eval_children(s, expr, &values)?;
                 for init in statics.initializers() {
                     if let Some(hir_compat::StaticInit::Block(name)) = init
                         && let Some((_, template)) = self.index.static_member(id, &name)

@@ -22,7 +22,7 @@ use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 mod globals;
 pub(crate) use globals::static_name;
 
-use globals::{GlobalRefs, MATH, REFLECT, WEB_GLOBALS, free_globals, install_global_this_stmt};
+use globals::{GlobalRefs, WEB_GLOBALS, free_globals, install_global_this_stmt};
 
 type Exports = BTreeMap<String, ast::Ident>;
 
@@ -144,7 +144,7 @@ const BUILTINS: [(&str, &str); 5] = [
 /// Operations that call guest functions, such as getters, `toJSON` and `valueOf` methods,
 /// implemented in TypeScript. Every program runs this module first; the compiler calls its
 /// functions where a dynamic value needs them ([crate::engine::solve::Runtime]).
-const RUNTIME: (&str, &str) = (
+pub(crate) const RUNTIME: (&str, &str) = (
     "perry:runtime",
     concat!(
         include_str!("runtime.ts"),
@@ -152,7 +152,8 @@ const RUNTIME: (&str, &str) = (
         include_str!("builtins/array.ts"),
         include_str!("builtins/collections.ts"),
         include_str!("builtins/regex.ts"),
-        include_str!("builtins/host.ts")
+        include_str!("builtins/host.ts"),
+        include_str!("builtins/reflect.ts")
     ),
 );
 
@@ -193,25 +194,16 @@ pub(crate) fn candidates(parent: &Path, name: &str) -> Result<Vec<PathBuf>> {
     Ok(candidates)
 }
 
-pub(crate) fn intrinsic_namespace(path: &Path) -> bool {
-    [REFLECT.0, MATH.0].map(Path::new).contains(&path)
-}
-
 fn resolve(parent: &Path, name: &str, sources: &BTreeMap<String, String>) -> Result<PathBuf> {
     if let Some(specifier) = builtin(name) {
         return Ok(PathBuf::from(specifier));
     }
-    // Built-in modules import the internals of the globals module, and the Reflect module those
-    // of the runtime module; source modules cannot.
     if name == WEB_GLOBALS.0 || name == RUNTIME.0 {
-        let internal = if name == RUNTIME.0 {
-            intrinsic_namespace(parent)
-        } else {
-            BUILTINS
+        if name == WEB_GLOBALS.0
+            && BUILTINS
                 .iter()
                 .any(|(specifier, _)| parent == Path::new(specifier))
-        };
-        if internal {
+        {
             return Ok(PathBuf::from(name));
         }
         bail_diag!(
@@ -328,7 +320,7 @@ impl<'a> Graph<'a, '_> {
         }
         BUILTINS
             .iter()
-            .chain([&RUNTIME, &WEB_GLOBALS, &REFLECT, &MATH])
+            .chain([&RUNTIME, &WEB_GLOBALS])
             .find(|(specifier, _)| path == Path::new(specifier))
             .map(|(_, text)| *text)
             .or_else(|| {
@@ -504,31 +496,21 @@ impl<'a> Graph<'a, '_> {
         let unresolved = Mark::new();
         resolve_module_scopes(&mut module, unresolved);
         // The embedded modules that implement globals use the native ones.
-        let globals = if [RUNTIME.0, WEB_GLOBALS.0, REFLECT.0, MATH.0]
-            .map(Path::new)
-            .contains(&path)
-        {
+        let globals = if [RUNTIME.0, WEB_GLOBALS.0].map(Path::new).contains(&path) {
             GlobalRefs::default()
         } else {
             free_globals(&module, SyntaxContext::empty().apply_mark(unresolved))
         };
         let mut evaluated = Vec::new();
-        let mut embedded_module = |specifier: &str| -> Result<_> {
-            let path = PathBuf::from(specifier);
+        let global_exports = if globals.free.is_empty() && globals.on_global_this.is_empty() {
+            None
+        } else {
+            let path = PathBuf::from(WEB_GLOBALS.0);
             let exports = self.require(&path)?;
             evaluated.push(path);
-            Ok(exports)
+            Some(exports)
         };
-        let global_exports = (!globals.free.is_empty() || !globals.on_global_this.is_empty())
-            .then(|| embedded_module(WEB_GLOBALS.0))
-            .transpose()?;
-        let embedded = globals
-            .namespaces
-            .into_iter()
-            .map(|(specifier, id)| Ok((id, embedded_module(specifier)?)))
-            .collect::<Result<_>>()?;
-        let (mut renamer, exports) =
-            self.bind_module(&module, path, index, embedded, &mut evaluated)?;
+        let (mut renamer, exports) = self.bind_module(&module, path, index, &mut evaluated)?;
         let mut items = Vec::new();
         if let Some(exports) = global_exports {
             for id in globals.free {
@@ -608,7 +590,6 @@ impl<'a> Graph<'a, '_> {
         module: &ast::Module,
         path: &Path,
         index: usize,
-        embedded: HashMap<ast::Id, Rc<Exports>>,
         evaluated: &mut Vec<PathBuf>,
     ) -> Result<(Rename, Exports)> {
         let entry = path == self.entry_path;
@@ -827,7 +808,6 @@ impl<'a> Graph<'a, '_> {
                 types,
                 names,
                 namespaces,
-                embedded,
                 error: None,
             },
             exports,
@@ -955,7 +935,6 @@ struct Rename {
     types: HashMap<ast::Id, ast::Ident>,
     names: HashMap<ast::Id, ast::Ident>,
     namespaces: HashMap<ast::Id, Namespace>,
-    embedded: HashMap<ast::Id, Rc<Exports>>,
     error: Option<(Diagnostic, swc_common::Span)>,
 }
 impl Rename {
@@ -974,9 +953,6 @@ impl Rename {
             return None;
         };
         let id = object.to_id();
-        if let Some(exports) = self.embedded.get(&id) {
-            return exports.get(globals::static_name(&member.prop)?).cloned();
-        }
         let Namespace { specifier, exports } = self.namespaces.get(&id)?;
         let error = match globals::static_name(&member.prop) {
             Some(name) => match exports.get(name) {
@@ -1080,14 +1056,6 @@ impl VisitMut for Rename {
             return;
         }
         expression.visit_mut_children_with(self);
-    }
-    fn visit_mut_call_expr(&mut self, call: &mut ast::CallExpr) {
-        if globals::native_call(call, |id| self.embedded.contains_key(&id.to_id())) {
-            call.args.visit_mut_with(self);
-            call.type_args.visit_mut_with(self);
-        } else {
-            call.visit_mut_children_with(self);
-        }
     }
     fn visit_mut_unary_expr(&mut self, unary: &mut ast::UnaryExpr) {
         if unary.op == ast::UnaryOp::Delete {

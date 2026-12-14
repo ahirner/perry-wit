@@ -3,7 +3,6 @@
 // does, so its conversions call guest methods, while the `runtime.ts` functions it calls run as
 // that module's do. Each ambient `json_` function is the perry-std intrinsic of that name.
 
-export declare function math_hypot(values: number[]): number;
 declare function json_number_call(value: unknown): number;
 declare function json_new_error(message: unknown, options: unknown, name: string): unknown;
 declare function json_error_to_string(error: unknown): string;
@@ -120,6 +119,16 @@ declare function number_to_string_radix(value: number, radix: number): string;
 declare function number_to_fixed(value: number, digits: number): string;
 declare function bigint_to_string(value: bigint, radix: number): string;
 declare function bigint_display(value: bigint): string;
+
+export function jsonParse(text: any, reviver: any): any {
+  if (typeof reviver === "function") throw new TypeError("JSON revivers are not supported");
+  return JSON.parse(String(text));
+}
+
+export function jsonStringify(value: any, replacer: any, space: any): any {
+  if (space != null) throw new TypeError("JSON indentation is not supported");
+  return JSON.stringify(value, replacer);
+}
 
 async function settlement(value: unknown): Promise<unknown> {
   try {

@@ -296,7 +296,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::VOID);
         }
         if hir_compat::global_receiver(expr) {
-            if hir_compat::global_name(expr) == Some("globalThis") {
+            if !matches!(expr, Expr::GlobalGet(0)) {
                 self.facts.flags.uses_global_this = true;
             }
             return Ok(Ty::DYNAMIC);
@@ -411,8 +411,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(text);
         }
 
-        if hir_compat::GlobalLookup::of(expr).is_some() {
-            self.facts.flags.uses_global_this = true;
+        if let Some(lookup) = hir_compat::GlobalLookup::of(expr) {
+            self.global_binding(s.inst, lookup.name);
             self.demand_runtime(s.inst, Runtime::GlobalBinding)?;
             return Ok(Ty::DYNAMIC);
         }
@@ -434,6 +434,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             ..
         } = expr
             && matches!(object.as_ref(), Expr::GlobalGet(0))
+            && Home::namespace(property).is_none()
         {
             return Err(self.unsupported_global(s, property, *byte_offset, "a value"));
         }
@@ -521,7 +522,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let (home, driver) = if self.index.view(self.instances[s.inst].template).generator
                     == Some(builtins::GeneratorKind::Async)
                 {
-                    self.read_home(s.inst, Home::AsyncIteratorPrototype);
                     let target =
                         self.runtime_instance(Runtime::AsyncGenerator, Some(s.inst), [], None)?;
                     // The prototype methods dispatch through the returned closure.
@@ -529,7 +529,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.make_dynamic(resume);
                     (Home::AsyncGeneratorPrototype, Some(target))
                 } else {
-                    self.read_home(s.inst, Home::IteratorPrototype);
                     (Home::GeneratorPrototype, None)
                 };
                 self.read_home(s.inst, home);
@@ -611,7 +610,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             | Expr::RangeErrorNew(message)
             | Expr::ReferenceErrorNew(message)
             | Expr::SyntaxErrorNew(message) => {
-                self.eval_children_boxing(s, expr, None, &[message])?;
+                self.eval_children(s, expr, &[message])?;
                 Ok(builtins::leaf_expr_type(self.ctx, self.types, expr))
             }
             Expr::ErrorNewWithCause {
@@ -621,7 +620,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             | Expr::ErrorNewWithOptions {
                 message, options, ..
             } => {
-                self.eval_children_boxing(s, expr, None, &[message, options])?;
+                self.eval_children(s, expr, &[message, options])?;
                 Ok(builtins::leaf_expr_type(self.ctx, self.types, expr))
             }
             // The keys of an object include its methods.
@@ -1007,7 +1006,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Ok(Ty::NUMBER)
             }
             Expr::Delete(_) => {
-                self.eval_children(s, expr, None)?;
+                self.eval_children(s, expr, &[])?;
                 Ok(Ty::BOOLEAN)
             }
             Expr::In {
@@ -1036,19 +1035,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Some((op, inputs)) = builtins::hir_intrinsic(expr, false) {
                     self.eval_intrinsic(s, expr, op, inputs)?;
                 } else {
-                    let child_obj = self.eval_children(s, expr, None)?;
-                    if child_obj
-                        && matches!(
-                            expr,
-                            Expr::MathMin(_)
-                                | Expr::MathMax(_)
-                                | Expr::MathMinSpread(_)
-                                | Expr::MathMaxSpread(_)
-                                | Expr::ParseInt { .. }
-                        )
-                    {
-                        self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
-                    }
+                    self.eval_children(s, expr, &[])?;
                 }
                 let ty = builtins::leaf_expr_type(self.ctx, self.types, expr);
                 self.fresh_array(s.inst, expr, ty)

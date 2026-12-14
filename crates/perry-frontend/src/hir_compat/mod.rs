@@ -45,6 +45,7 @@ pub(crate) use witnesses::{
 };
 
 struct Prepare<'a> {
+    locations: &'a Locations<'a>,
     analysis: &'a mut crate::source::Analysis,
     local_types: Vec<ast::ModuleItem>,
     type_names: LocalTypeNames,
@@ -346,7 +347,12 @@ impl VisitMut for Prepare<'_> {
 
     fn visit_mut_call_expr(&mut self, call: &mut ast::CallExpr) {
         call.visit_mut_children_with(self);
-        methods::preserve_arguments(call, self.unresolved, &self.analysis.classes);
+        methods::preserve_arguments(
+            call,
+            self.unresolved,
+            &self.analysis.classes,
+            self.locations,
+        );
     }
 
     fn visit_mut_opt_call(&mut self, call: &mut ast::OptCall) {
@@ -383,6 +389,7 @@ pub(crate) fn lower<'s, 'r>(
         ))
     })?;
     let mut prepare = Prepare {
+        locations: &locations,
         analysis: &mut analysis,
         local_types: Vec::new(),
         type_names: LocalTypeNames::default(),

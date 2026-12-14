@@ -284,9 +284,7 @@ impl<'h> Solver<'h, '_> {
         if let TyKind::Union(arms) = self.types.kind(source) {
             for id in self.types.items(arms) {
                 if let Some(view) = self.types.kind(self.types[id]).iterator_view(self.ctx) {
-                    let &[home] = Home::iterator(view);
-                    self.read_home(caller, home);
-                    self.read_home(caller, Home::IteratorPrototype);
+                    self.read_home(caller, view.home());
                     overridden = true;
                 }
             }

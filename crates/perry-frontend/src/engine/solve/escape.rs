@@ -327,6 +327,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ty)
     }
 
+    pub(super) fn global_binding(&mut self, reader: InstanceId, name: &str) {
+        self.facts.flags.uses_global_this = true;
+        self.facts.flags.homes.insert(Homes::binding(name));
+        if crate::engine::boundary::global_property(name) {
+            let global = Homes::of(&[Home::Global]);
+            self.facts.flags.homes.insert(global);
+            self.read_builtins_at(reader, global, name);
+        }
+    }
+
     /// The object of a member access under `key`. The global object there does not escape: it
     /// reaches the homes of the global bindings that the key names, as a read of each binding
     /// does, and every home only under a key that may name any.
@@ -336,7 +346,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         object: &'h Expr,
         key: hir_compat::MemberKey<'h>,
     ) -> Result<Ty> {
-        if hir_compat::global_name(object) != Some("globalThis") {
+        if !hir_compat::global_receiver(object) {
             let value = self.eval_expr(s, object)?;
             if let Some(key) = key.name()
                 && !matches!(object, Expr::PrivateGuard { .. })
@@ -346,6 +356,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(Ty::DYNAMIC);
             }
             return Ok(value);
+        }
+        // The global binding helpers receive names the source sites already observed.
+        if self.runs_natively(s.inst) {
+            return Ok(self.complete_value(s.inst, object, Ty::DYNAMIC).ty);
         }
         self.facts.flags.uses_global_this = true;
         let key = match key {
@@ -361,13 +375,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         for alternative in self.types.alternatives(&key).to_vec() {
             match self.types.kind(alternative) {
-                TyKind::Literal(name) => {
-                    let name = name.get(self.ctx);
-                    if crate::engine::boundary::global_property(name) {
-                        self.facts.flags.homes.insert(Homes::of(&[Home::Global]));
-                    }
-                    self.facts.flags.homes.insert(Homes::binding(name));
-                }
+                TyKind::Literal(name) => self.global_binding(s.inst, name.get(self.ctx)),
                 _ if self.is_index(alternative) => {}
                 _ => self.facts.flags.homes.insert(Homes::GLOBAL),
             }

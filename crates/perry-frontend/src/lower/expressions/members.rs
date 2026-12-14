@@ -133,7 +133,8 @@ impl<'a> Member<'a> {
             }
             Self::Length => b.set_array_length(ctx, object, value)?,
             Self::LastIndex => {
-                b.intrinsic_void(ctx, Intrinsic::RegexSetLastIndex, vec![object, value])
+                let stored = b.require_number(ctx, value)?;
+                b.intrinsic_void(ctx, Intrinsic::RegexSetLastIndex, vec![object, stored])
             }
             Self::Private(key, _) | Self::Dynamic(key) => {
                 b.dynamic_property(ctx, object, key, Some(value))?;

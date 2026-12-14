@@ -5,6 +5,7 @@ use crate::engine::builtins::GeneratorKind;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BoxedBuiltin {
     Resume(GeneratorKind, u8),
+    Math(perry_mir::Intrinsic),
     StringIterator,
     /// `Object.preventExtensions`, `Object.seal` or `Object.freeze`, by the node flag of its
     /// integrity level.
@@ -27,34 +28,22 @@ pub(crate) const SET_ADD: &str = "setAdd";
 /// The value of a built-in data property.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Constant {
-    MaxValue,
-    MinValue,
-    NaN,
-    NegativeInfinity,
-    PositiveInfinity,
-    MaxSafeInteger,
-    MinSafeInteger,
-    Epsilon,
+    Number(u64),
     /// `Error.stackTraceLimit`, which is enumerable.
     StackTraceLimit,
-    BytesPerElement,
     Undefined,
+}
+
+const fn number(value: f64) -> BoxedBuiltin {
+    BoxedBuiltin::Data(Constant::Number(value.to_bits()))
 }
 
 impl Constant {
     /// The number, or `None` for `undefined`.
     pub(crate) fn number(self) -> Option<f64> {
         Some(match self {
-            Self::MaxValue => f64::MAX,
-            Self::MinValue => f64::from_bits(1),
-            Self::NaN => f64::NAN,
-            Self::NegativeInfinity => f64::NEG_INFINITY,
-            Self::PositiveInfinity => f64::INFINITY,
-            Self::MaxSafeInteger => 9_007_199_254_740_991.0,
-            Self::MinSafeInteger => -9_007_199_254_740_991.0,
-            Self::Epsilon => f64::EPSILON,
+            Self::Number(bits) => f64::from_bits(bits),
             Self::StackTraceLimit => 10.0,
-            Self::BytesPerElement => 1.0,
             Self::Undefined => return None,
         })
     }
@@ -121,264 +110,32 @@ impl<'k> BuiltinKey<'k> {
     }
 }
 
-/// The object that holds a built-in function: the global object, a constructor or a prototype.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Home {
-    Global,
-    NumberConstructor,
-    MapConstructor,
-    ArrayConstructor,
-    ObjectConstructor,
-    ErrorConstructor,
-    StringConstructor,
-    Uint8ArrayConstructor,
-    TypedArrayConstructor,
-    DateConstructor,
-    ObjectPrototype,
-    ArrayPrototype,
-    StringPrototype,
-    NumberPrototype,
-    BigIntPrototype,
-    RegExpPrototype,
-    FunctionPrototype,
-    GeneratorPrototype,
-    IteratorPrototype,
-    ArrayIteratorPrototype,
-    StringIteratorPrototype,
-    MapIteratorPrototype,
-    SetIteratorPrototype,
-    MapPrototype,
-    SetPrototype,
-    WeakMapPrototype,
-    WeakSetPrototype,
-    DatePrototype,
-    Uint8ArrayPrototype,
-    TypedArrayPrototype,
-    ArrayBufferPrototype,
-    DataViewPrototype,
-    ErrorPrototype,
-    // The remaining homes have no direct global binding.
-    TemporalNow,
-    InstantConstructor,
-    PlainDateConstructor,
-    PlainDateTimeConstructor,
-    InstantPrototype,
-    PlainDatePrototype,
-    PlainDateTimePrototype,
-    StatsPrototype,
-    TextEncoderPrototype,
-    TextDecoderPrototype,
-    URLPrototype,
-    URLSearchParamsPrototype,
-    AbortControllerPrototype,
-    AbortSignalPrototype,
-    HeadersPrototype,
-    RequestPrototype,
-    ResponsePrototype,
-    WritableStreamPrototype,
-    WritableStreamDefaultWriterPrototype,
-    ReadableStreamPrototype,
-    ReadableStreamDefaultReaderPrototype,
-    ReadableStreamBYOBReaderPrototype,
-    ReadableStreamReadResultPrototype,
-    PromisePrototype,
-    AsyncGeneratorPrototype,
-    AsyncIteratorPrototype,
-    AsyncFunctionPrototype,
-    GeneratorFunctionPrototype,
-    AsyncGeneratorFunctionPrototype,
-}
+pub(crate) use perry_mir::BuiltinHome as Home;
 
-impl Home {
-    /// The built-in prototypes that an instance of the built-in class `name` inherits methods
-    /// from, nearest first.
-    pub(crate) fn prototype(name: &str) -> &'static [Self] {
-        match name {
-            "Stats" | "fs.Stats" => &[Self::StatsPrototype],
-            "Function" => &[Self::FunctionPrototype],
-            "%AsyncFunction%" => &[Self::AsyncFunctionPrototype],
-            "%GeneratorFunction%" => &[Self::GeneratorFunctionPrototype],
-            "%AsyncGeneratorFunction%" => &[Self::AsyncGeneratorFunctionPrototype],
-            "TextEncoder" => &[Self::TextEncoderPrototype],
-            "TextDecoder" => &[Self::TextDecoderPrototype],
-            "URL" => &[Self::URLPrototype],
-            "URLSearchParams" => &[Self::URLSearchParamsPrototype],
-            "AbortController" => &[Self::AbortControllerPrototype],
-            "AbortSignal" => &[Self::AbortSignalPrototype],
-            "Headers" => &[Self::HeadersPrototype],
-            "Request" => &[Self::RequestPrototype],
-            "Response" => &[Self::ResponsePrototype],
-            "WritableStream" => &[Self::WritableStreamPrototype],
-            "WritableStreamDefaultWriter" => &[Self::WritableStreamDefaultWriterPrototype],
-            "ReadableStream" => &[Self::ReadableStreamPrototype],
-            "ReadableStreamDefaultReader" => &[Self::ReadableStreamDefaultReaderPrototype],
-            "ReadableStreamBYOBReader" => &[Self::ReadableStreamBYOBReaderPrototype],
-            "ReadableStreamReadResult" => &[Self::ReadableStreamReadResultPrototype],
-            "Array" => &[Self::ArrayPrototype],
-            "Number" => &[Self::NumberPrototype],
-            "Object" => &[Self::ObjectPrototype],
-            "String" => &[Self::StringPrototype],
-            "BigInt" => &[Self::BigIntPrototype],
-            "RegExp" => &[Self::RegExpPrototype],
-            "Generator" => &[Self::GeneratorPrototype, Self::IteratorPrototype],
-            "Array Iterator" => &[Self::ArrayIteratorPrototype],
-            "String Iterator" => &[Self::StringIteratorPrototype],
-            "Map Iterator" => &[Self::MapIteratorPrototype],
-            "Set Iterator" => &[Self::SetIteratorPrototype],
-            "Promise" => &[Self::PromisePrototype],
-            "AsyncGenerator" => &[Self::AsyncGeneratorPrototype, Self::AsyncIteratorPrototype],
-            "Date" => &[Self::DatePrototype],
-            "WeakMap" => &[Self::WeakMapPrototype],
-            "WeakSet" => &[Self::WeakSetPrototype],
-            "Map" | "ReadonlyMap" => &[Self::MapPrototype],
-            "Set" | "ReadonlySet" => &[Self::SetPrototype],
-            "Uint8Array" => &[Self::Uint8ArrayPrototype, Self::TypedArrayPrototype],
-            "Int32Array" | TYPED_ARRAY => &[Self::TypedArrayPrototype],
-            "ArrayBuffer" => &[Self::ArrayBufferPrototype],
-            "DataView" => &[Self::DataViewPrototype],
-            "Temporal.Instant" => &[Self::InstantPrototype],
-            "Temporal.PlainDate" => &[Self::PlainDatePrototype],
-            "Temporal.PlainDateTime" => &[Self::PlainDateTimePrototype],
-            name if NATIVE_ERRORS.contains(&name) => &[Self::ErrorPrototype],
-            _ => perry_mir::iteration::IteratorView::from_name(name)
-                .map_or(&[], |view| Self::iterator(view)),
-        }
-    }
-
-    pub(in crate::engine) fn iterator(
-        view: perry_mir::iteration::IteratorView,
-    ) -> &'static [Self; 1] {
-        use perry_mir::iteration::{CollectionKind, IteratorView};
-        match view {
-            IteratorView::Array(_) => &[Self::ArrayIteratorPrototype],
-            IteratorView::Collection(view) => match view.source() {
-                CollectionKind::Map => &[Self::MapIteratorPrototype],
-                CollectionKind::Set => &[Self::SetIteratorPrototype],
-            },
-        }
-    }
-
-    /// The homes of the statics of the global constructor `name`, its own first.
-    pub(crate) fn statics(name: &str) -> &'static [Self] {
-        match name {
-            "Number" => &[Self::NumberConstructor],
-            "Object" => &[Self::ObjectConstructor],
-            "Array" => &[Self::ArrayConstructor],
-            "Map" => &[Self::MapConstructor],
-            "String" => &[Self::StringConstructor],
-            "Uint8Array" => &[Self::Uint8ArrayConstructor, Self::TypedArrayConstructor],
-            "Date" => &[Self::DateConstructor],
-            "Temporal.Now" => &[Self::TemporalNow],
-            "Temporal.Instant" => &[Self::InstantConstructor],
-            "Temporal.PlainDate" => &[Self::PlainDateConstructor],
-            "Temporal.PlainDateTime" => &[Self::PlainDateTimeConstructor],
-            name if NATIVE_ERRORS.contains(&name) => &[Self::ErrorConstructor],
-            _ => &[],
-        }
-    }
-
-    /// The global constructor whose own properties this home holds.
-    pub(crate) fn constructor(self) -> Option<&'static str> {
-        match self {
-            Self::NumberConstructor
-            | Self::MapConstructor
-            | Self::ArrayConstructor
-            | Self::ObjectConstructor
-            | Self::ErrorConstructor
-            | Self::StringConstructor
-            | Self::Uint8ArrayConstructor
-            | Self::TypedArrayConstructor
-            | Self::DateConstructor
-            | Self::TemporalNow
-            | Self::InstantConstructor
-            | Self::PlainDateConstructor
-            | Self::PlainDateTimeConstructor => Some(self.path()),
-            _ => None,
-        }
-    }
-
-    /// The home's path from the global object, where the runtime installs its functions;
-    /// `%TypedArray%` is the constructor of its prototype.
-    pub(crate) fn path(self) -> &'static str {
-        match self {
-            Self::StatsPrototype => "Stats.prototype",
-            Self::TextEncoderPrototype => "TextEncoder.prototype",
-            Self::TextDecoderPrototype => "TextDecoder.prototype",
-            Self::URLPrototype => "URL.prototype",
-            Self::URLSearchParamsPrototype => "URLSearchParams.prototype",
-            Self::AbortControllerPrototype => "AbortController.prototype",
-            Self::AbortSignalPrototype => "AbortSignal.prototype",
-            Self::HeadersPrototype => "Headers.prototype",
-            Self::RequestPrototype => "Request.prototype",
-            Self::ResponsePrototype => "Response.prototype",
-            Self::WritableStreamPrototype => "WritableStream.prototype",
-            Self::WritableStreamDefaultWriterPrototype => "WritableStreamDefaultWriter.prototype",
-            Self::ReadableStreamPrototype => "ReadableStream.prototype",
-            Self::ReadableStreamDefaultReaderPrototype => "ReadableStreamDefaultReader.prototype",
-            Self::ReadableStreamBYOBReaderPrototype => "ReadableStreamBYOBReader.prototype",
-            Self::ReadableStreamReadResultPrototype => "ReadableStreamReadResult.prototype",
-            Self::Global => "",
-            Self::NumberConstructor => "Number",
-            Self::MapConstructor => "Map",
-            Self::ArrayConstructor => "Array",
-            Self::ObjectConstructor => "Object",
-            Self::ErrorConstructor => NATIVE_ERRORS[0],
-            Self::StringConstructor => "String",
-            Self::Uint8ArrayConstructor => "Uint8Array",
-            Self::TypedArrayConstructor => TYPED_ARRAY,
-            Self::DateConstructor => "Date",
-            Self::ObjectPrototype => "Object.prototype",
-            Self::ArrayPrototype => "Array.prototype",
-            Self::StringPrototype => "String.prototype",
-            Self::NumberPrototype => "Number.prototype",
-            Self::BigIntPrototype => "BigInt.prototype",
-            Self::RegExpPrototype => "RegExp.prototype",
-            Self::FunctionPrototype => "Function.prototype",
-            Self::AsyncFunctionPrototype => "%AsyncFunction%.prototype",
-            Self::GeneratorFunctionPrototype => "%GeneratorFunction%.prototype",
-            Self::AsyncGeneratorFunctionPrototype => "%AsyncGeneratorFunction%.prototype",
-            Self::PromisePrototype => "Promise.prototype",
-            Self::AsyncGeneratorPrototype => "AsyncGenerator.prototype",
-            Self::AsyncIteratorPrototype => "%AsyncIterator%.prototype",
-            Self::GeneratorPrototype => "Generator.prototype",
-            Self::IteratorPrototype => "%Iterator%.prototype",
-            Self::ArrayIteratorPrototype => "Array Iterator.prototype",
-            Self::StringIteratorPrototype => "String Iterator.prototype",
-            Self::MapIteratorPrototype => "Map Iterator.prototype",
-            Self::SetIteratorPrototype => "Set Iterator.prototype",
-            Self::MapPrototype => "Map.prototype",
-            Self::SetPrototype => "Set.prototype",
-            Self::WeakMapPrototype => "WeakMap.prototype",
-            Self::WeakSetPrototype => "WeakSet.prototype",
-            Self::DatePrototype => "Date.prototype",
-            Self::Uint8ArrayPrototype => "Uint8Array.prototype",
-            Self::TypedArrayPrototype => "%TypedArray%.prototype",
-            Self::ArrayBufferPrototype => "ArrayBuffer.prototype",
-            Self::DataViewPrototype => "DataView.prototype",
-            Self::ErrorPrototype => "Error.prototype",
-            Self::TemporalNow => "Temporal.Now",
-            Self::InstantConstructor => "Temporal.Instant",
-            Self::PlainDateConstructor => "Temporal.PlainDate",
-            Self::PlainDateTimeConstructor => "Temporal.PlainDateTime",
-            Self::InstantPrototype => "Temporal.Instant.prototype",
-            Self::PlainDatePrototype => "Temporal.PlainDate.prototype",
-            Self::PlainDateTimePrototype => "Temporal.PlainDateTime.prototype",
-        }
-    }
-}
-
-/// A set of [Home]s.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Homes(u64);
+pub(crate) struct Homes(u128);
 
 impl Homes {
-    pub(crate) const ALL: Self = Self(u64::MAX);
-    /// Homes reachable by a computed global name. Indirect constructors such as
-    /// %AsyncFunction% require an instance of their own kind.
-    pub(crate) const GLOBAL: Self = Self((1 << Home::TemporalNow as u64) - 1);
+    pub(crate) const ALL: Self = Self::of(Home::ALL);
+    pub(crate) const GLOBAL: Self = {
+        let mut homes = Home::ALL;
+        let mut bits = 0;
+        while let [first, rest @ ..] = homes {
+            if first.global() {
+                bits |= Self::of(first.chain()).0;
+            }
+            homes = rest;
+        }
+        Self(bits)
+    };
 
-    pub(crate) fn of(homes: &[Home]) -> Self {
-        Self(homes.iter().fold(0, |bits, &home| bits | 1 << home as u64))
+    pub(crate) const fn of(mut homes: &[Home]) -> Self {
+        let mut bits = 0;
+        while let [first, rest @ ..] = homes {
+            bits |= 1 << *first as u8;
+            homes = rest;
+        }
+        Self(bits)
     }
 
     pub(crate) fn insert(&mut self, other: Self) {
@@ -413,6 +170,9 @@ impl Homes {
     pub(crate) fn binding(name: &str) -> Self {
         if name == "globalThis" {
             return Self::GLOBAL;
+        }
+        if let Some(object) = Home::namespace(name) {
+            return Self::of(&[object, Home::ObjectPrototype]);
         }
         let mut homes = Self::instance(name);
         homes.insert(Self::constructor(name));
@@ -450,22 +210,25 @@ impl Builtin {
         let Script(function) = self.action else {
             return None;
         };
-        ((self.home == home || self.also.contains(&home))
-            && self.matches(&|k| k == key || matches!((k, key), (BuiltinKey::Field(field), BuiltinKey::Getter(name)) if field == name)))
-            .then_some(function)
+        self.member(home, key).then_some(function)
+    }
+
+    pub(super) fn member(&self, home: Home, key: BuiltinKey) -> bool {
+        (self.home == home || self.also.contains(&home))
+            && self.matches(&|k| k == key || matches!((k, key), (BuiltinKey::Field(field), BuiltinKey::Getter(name)) if field == name))
     }
 
     /// The objects that hold this function; a constructor's prototype holds it as its
     /// `constructor`.
     pub(crate) fn homes(&self) -> Homes {
-        if self.home == Home::Global && self.key.name().starts_with('%') {
-            return Homes::instance(self.key.name());
-        }
         let mut homes = Homes::of(self.also);
-        homes.insert(Homes::of(&[self.home]));
-        if self.is_global_constructor() {
-            homes.insert(Homes::instance(self.key.name()));
+        if let Some(proto) = self.prototype() {
+            homes.insert(Homes::of(&[proto]));
+            if !proto.global() {
+                return homes;
+            }
         }
+        homes.insert(Homes::of(&[self.home]));
         homes
     }
 
@@ -479,29 +242,28 @@ impl Builtin {
     pub(crate) fn matches(&self, read: &impl Fn(BuiltinKey) -> bool) -> bool {
         read(self.key)
             || self.alias.iter().copied().any(&read)
-            || self.is_global_constructor() && read(BuiltinKey::Name("constructor"))
+            || self.prototype().is_some() && read(BuiltinKey::Name("constructor"))
     }
 
-    fn is_global_constructor(&self) -> bool {
-        self.home == Home::Global && !Home::prototype(self.key.name()).is_empty()
+    pub(crate) fn prototype(&self) -> Option<Home> {
+        if self.home != Home::Global {
+            return None;
+        }
+        Home::prototype(self.key.name()).first().copied()
     }
 
     /// The global constructor whose statics this one inherits as its prototype: `Error` for the
     /// other native errors, `%TypedArray%` for `Uint8Array`.
     pub(crate) fn parent(&self) -> Option<&'static str> {
-        if !self.is_global_constructor() {
-            return None;
+        let proto = self.prototype()?;
+        let name = self.key.name();
+        if proto == Home::ErrorPrototype && name != proto.name() {
+            return Some(proto.name());
         }
-        match self.key.name() {
-            "Uint8Array" => Some(TYPED_ARRAY),
-            "%AsyncFunction%" | "%GeneratorFunction%" | "%AsyncGeneratorFunction%" => {
-                Some("Function")
-            }
-            name if name != NATIVE_ERRORS[0] && NATIVE_ERRORS.contains(&name) => {
-                Some(NATIVE_ERRORS[0])
-            }
-            _ => None,
-        }
+        proto
+            .parent()
+            .filter(|home| *home != Home::ObjectPrototype)
+            .map(Home::name)
     }
 
     /// Whether the row is a data property, installed with its value and never boxed.
@@ -530,14 +292,15 @@ pub(crate) fn builtin_prototype(expr: &perry_hir::ir::Expr) -> Option<&str> {
     };
     let name = crate::hir_compat::global_name(object)?;
     // A prototype can exist independently of a first-class constructor.
-    (!Home::prototype(name).is_empty()).then_some(name)
+    Home::exposed(name).then_some(name)
 }
 
 /// Whether evaluating `expr` has no effect: a read of a built-in global binding, a data
 /// property, such as a bundler leaves of a declaration it removed.
 pub(crate) fn inert(expr: &perry_hir::ir::Expr) -> bool {
-    crate::hir_compat::global_name(expr)
-        .is_some_and(|name| global_property(name) || !Home::prototype(name).is_empty())
+    crate::hir_compat::global_name(expr).is_some_and(|name| {
+        global_property(name) || Home::exposed(name) || Home::namespace(name).is_some()
+    })
 }
 
 /// Whether the global object holds a built-in function under `name`.
@@ -564,12 +327,14 @@ pub(crate) fn static_function(class: &str, name: &str) -> Option<&'static str> {
         ("Array", "from") => return Some("arrayFromItems"),
         ("Uint8Array", "from") => return Some("bytesFrom"),
         ("Uint8Array", "of") => return Some("bytesOfItems"),
+        ("Reflect", "ownKeys") => return None,
         ("Object", "groupBy") => return script_member(Home::statics(class), Name(name)),
         _ => {}
     }
     matches!(
         class,
         "Uint8Array"
+            | "Reflect"
             | "Map"
             | "String"
             | "Temporal.Now"
@@ -586,30 +351,91 @@ pub(crate) fn prototype_method(name: &str) -> bool {
     BUILTINS.iter().any(|row| {
         matches!(row.action, Script(_))
             && row.home != Home::Global
-            && row.home.constructor().is_none()
+            && !row.home.is_static()
             && row.matches(&|key| key == BuiltinKey::Name(name))
     })
 }
 
-const TYPED_ARRAY: &str = "%TypedArray%";
-/// The native error classes, whose instances inherit from `Error.prototype`.
-const NATIVE_ERRORS: [&str; 5] = [
-    "Error",
-    "TypeError",
-    "RangeError",
-    "ReferenceError",
-    "SyntaxError",
-];
 use BoxedBuiltin::{Data, Script, Throws};
 use BuiltinKey::{Field, Getter, Name, Symbol, SymbolGetter};
 use Home::*;
 use perry_mir::integrity;
+use std::f64::consts;
+
 macro_rules! builtins {
-    ($( $home:expr, $key:expr, $length:literal, $constructible:literal, $action:expr $(, also $also:expr)? $(, alias $alias:expr)* $(, call $call:literal)?; )*) => {
+    (
+        math { $( $method:literal => $op:ident $(($($arg:ident),+))?; )* }
+        variadic { $( $name:literal => $fold:ident $(, $spread:ident)?; )* }
+        $($rows:tt)*
+    ) => {
+        pub(super) const BUILTINS: &[Builtin] = builtins! {
+            $(Math, Name($method), perry_mir::Intrinsic::$op.arity(), false, BoxedBuiltin::Math(perry_mir::Intrinsic::$op);)*
+            $(Math, Name($name), 2, false, BoxedBuiltin::Math(perry_mir::Intrinsic::$fold);)*
+            $($rows)*
+        };
+
+        /// A direct call supplies HIR operands to the operation its boxed row runs.
+        pub(crate) fn math_call(expr: &perry_hir::ir::Expr)
+            -> Option<(perry_mir::Intrinsic, crate::source::Arguments<'_>)> {
+            use crate::source::Arguments;
+            use perry_mir::Intrinsic;
+            use perry_hir::ir::Expr;
+            Some(match expr {
+                $(Expr::$op$(($($arg),+))? => (Intrinsic::$op, builtins!(@args $($($arg),+)?)),)*
+                $(Expr::$fold(items) => (Intrinsic::$fold, Arguments::Plain(items)),
+                  $(Expr::$spread(items) => (Intrinsic::$fold, Arguments::OneSpread(items)),)?)*
+                _ => return None,
+            })
+        }
+    };
+    (@args) => { Arguments::Plain(&[]) };
+    (@args $x:ident) => { Arguments::Plain(std::slice::from_ref($x)) };
+    (@args $x:ident, $y:ident) => { Arguments::Pair($x, $y) };
+    ($( $home:expr, $key:expr, $length:expr, $constructible:literal, $action:expr $(, also $also:expr)? $(, alias $alias:expr)* $(, call $call:literal)?; )*) => {
         &[$(Builtin {home: $home, also: &[$($also)?], key: $key, alias: &[$($alias),*], length: $length, constructible: $constructible, action: $action, call: [$(Some($call),)? None][0]}),*]
     };
 }
-pub(super) const BUILTINS: &[Builtin] = builtins! {
+builtins! {
+    math {
+        "exp" => MathExp(x);
+        "expm1" => MathExpm1(x);
+        "log" => MathLog(x);
+        "log1p" => MathLog1p(x);
+        "log2" => MathLog2(x);
+        "log10" => MathLog10(x);
+        "cbrt" => MathCbrt(x);
+        "sin" => MathSin(x);
+        "cos" => MathCos(x);
+        "tan" => MathTan(x);
+        "asin" => MathAsin(x);
+        "acos" => MathAcos(x);
+        "atan" => MathAtan(x);
+        "sinh" => MathSinh(x);
+        "cosh" => MathCosh(x);
+        "tanh" => MathTanh(x);
+        "asinh" => MathAsinh(x);
+        "acosh" => MathAcosh(x);
+        "atanh" => MathAtanh(x);
+        "atan2" => MathAtan2(y, x);
+        "pow" => MathPow(base, exponent);
+        "sign" => MathSign(v);
+        "floor" => MathFloor(v);
+        "ceil" => MathCeil(v);
+        "trunc" => MathTrunc(v);
+        "abs" => MathAbs(v);
+        "round" => MathRound(v);
+        "sqrt" => MathSqrt(v);
+        "imul" => MathImul(a, b);
+        "clz32" => MathClz32(v);
+        "f16round" => MathF16round(v);
+        "fround" => MathFround(v);
+        "random" => MathRandom;
+    }
+    variadic {
+        "min" => MathMin, MathMinSpread;
+        "max" => MathMax, MathMaxSpread;
+        "hypot" => MathHypot;
+    }
     StatsPrototype, Field("size"), 0, false, Script("statsSize");
     StatsPrototype, Name("isFile"), 0, false, Script("statsIsFile");
     StatsPrototype, Name("isDirectory"), 0, false, Script("statsIsDirectory");
@@ -674,15 +500,15 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     Global, Name("%AsyncGeneratorFunction%"), 1, true, Script("asyncGeneratorFunctionNew");
     Global, Name("Number"), 1, false, Script("numberCall");
     Global, Name("String"), 1, false, Script("stringCall");
-    Global, Name(NATIVE_ERRORS[0]), 1, true, Script("errorCall");
-    Global, Name(NATIVE_ERRORS[1]), 1, true, Script("typeErrorCall");
-    Global, Name(NATIVE_ERRORS[2]), 1, true, Script("rangeErrorCall");
-    Global, Name(NATIVE_ERRORS[3]), 1, true, Script("referenceErrorCall");
-    Global, Name(NATIVE_ERRORS[4]), 1, true, Script("syntaxErrorCall");
+    Global, Name("Error"), 1, true, Script("errorCall");
+    Global, Name("TypeError"), 1, true, Script("typeErrorCall");
+    Global, Name("RangeError"), 1, true, Script("rangeErrorCall");
+    Global, Name("ReferenceError"), 1, true, Script("referenceErrorCall");
+    Global, Name("SyntaxError"), 1, true, Script("syntaxErrorCall");
     ErrorPrototype, Name("toString"), 0, false, Script("errorPrototypeToString");
     Global, Name("Object"), 1, true, Script("objectCall");
     // Not a global binding: the constructor of `%TypedArray%.prototype`.
-    Global, Name(TYPED_ARRAY), 0, true, Throws("Abstract class TypedArray not directly constructable");
+    Global, Name(TypedArrayPrototype.name()), 0, true, Throws("Abstract class TypedArray not directly constructable");
     Global, Name("Uint8Array"), 3, true, Script("uint8ArrayNew"), call "uint8ArrayCall";
     Global, Name("Date"), 7, true, Script("dateNew"), call "dateCall";
     // The statics of each constructor, in Node's order.
@@ -692,14 +518,14 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     NumberConstructor, Name("isSafeInteger"), 1, false, Script("numberIsSafeInteger");
     NumberConstructor, Name("parseFloat"), 1, false, Script("parseFloat"), also Global;
     NumberConstructor, Name("parseInt"), 2, false, Script("parseInt"), also Global;
-    NumberConstructor, Name("MAX_VALUE"), 0, false, Data(Constant::MaxValue);
-    NumberConstructor, Name("MIN_VALUE"), 0, false, Data(Constant::MinValue);
-    NumberConstructor, Name("NaN"), 0, false, Data(Constant::NaN);
-    NumberConstructor, Name("NEGATIVE_INFINITY"), 0, false, Data(Constant::NegativeInfinity);
-    NumberConstructor, Name("POSITIVE_INFINITY"), 0, false, Data(Constant::PositiveInfinity);
-    NumberConstructor, Name("MAX_SAFE_INTEGER"), 0, false, Data(Constant::MaxSafeInteger);
-    NumberConstructor, Name("MIN_SAFE_INTEGER"), 0, false, Data(Constant::MinSafeInteger);
-    NumberConstructor, Name("EPSILON"), 0, false, Data(Constant::Epsilon);
+    NumberConstructor, Name("MAX_VALUE"), 0, false, number(f64::MAX);
+    NumberConstructor, Name("MIN_VALUE"), 0, false, number(f64::from_bits(1));
+    NumberConstructor, Name("NaN"), 0, false, number(f64::NAN);
+    NumberConstructor, Name("NEGATIVE_INFINITY"), 0, false, number(f64::NEG_INFINITY);
+    NumberConstructor, Name("POSITIVE_INFINITY"), 0, false, number(f64::INFINITY);
+    NumberConstructor, Name("MAX_SAFE_INTEGER"), 0, false, number(9_007_199_254_740_991.0);
+    NumberConstructor, Name("MIN_SAFE_INTEGER"), 0, false, number(-9_007_199_254_740_991.0);
+    NumberConstructor, Name("EPSILON"), 0, false, number(f64::EPSILON);
     ErrorConstructor, Name("captureStackTrace"), 2, false, Script("captureStackTrace");
     ErrorConstructor, Name("prepareStackTrace"), 0, false, Data(Constant::Undefined);
     ErrorConstructor, Name("isError"), 1, false, Script("errorIsError");
@@ -707,7 +533,7 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     StringConstructor, Name("fromCharCode"), 1, false, Script("fromCharCode");
     StringConstructor, Name("fromCodePoint"), 1, false, Script("fromCodePoint");
     StringConstructor, Name("raw"), 1, false, Throws("String.raw is not supported");
-    Uint8ArrayConstructor, Name("BYTES_PER_ELEMENT"), 0, false, Data(Constant::BytesPerElement);
+    Uint8ArrayConstructor, Name("BYTES_PER_ELEMENT"), 0, false, number(1.0);
     Uint8ArrayConstructor, Name("fromBase64"), 1, false, Script("bytesFromBase64");
     Uint8ArrayConstructor, Name("fromHex"), 1, false, Throws("Uint8Array.fromHex is not supported");
     TypedArrayConstructor, Name("of"), 0, false, Script("typedArrayOfCall");
@@ -964,6 +790,29 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     StringIteratorPrototype, Name("next"), 0, false, Script("stringIteratorNext");
     MapIteratorPrototype, Name("next"), 0, false, Script("mapIteratorNext");
     SetIteratorPrototype, Name("next"), 0, false, Script("setIteratorNext");
+    Json, Name("parse"), 2, false, Script("jsonParse");
+    Json, Name("stringify"), 3, false, Script("jsonStringify");
+    Math, Name("E"), 0, false, number(consts::E);
+    Math, Name("LN10"), 0, false, number(consts::LN_10);
+    Math, Name("LN2"), 0, false, number(consts::LN_2);
+    Math, Name("LOG10E"), 0, false, number(consts::LOG10_E);
+    Math, Name("LOG2E"), 0, false, number(consts::LOG2_E);
+    Math, Name("PI"), 0, false, number(consts::PI);
+    Math, Name("SQRT1_2"), 0, false, number(consts::FRAC_1_SQRT_2);
+    Math, Name("SQRT2"), 0, false, number(consts::SQRT_2);
+    Reflect, Name("apply"), 3, false, Script("reflectApply");
+    Reflect, Name("construct"), 2, false, Script("reflectConstruct");
+    Reflect, Name("get"), 2, false, Script("reflectGet");
+    Reflect, Name("set"), 3, false, Script("reflectSet");
+    Reflect, Name("has"), 2, false, Script("reflectHas");
+    Reflect, Name("deleteProperty"), 2, false, Script("reflectDeleteProperty");
+    Reflect, Name("defineProperty"), 3, false, Script("reflectDefineProperty");
+    Reflect, Name("getOwnPropertyDescriptor"), 2, false, Script("reflectGetOwnPropertyDescriptor");
+    Reflect, Name("getPrototypeOf"), 1, false, Script("reflectGetPrototypeOf");
+    Reflect, Name("setPrototypeOf"), 2, false, Script("reflectSetPrototypeOf");
+    Reflect, Name("isExtensible"), 1, false, Script("reflectIsExtensible");
+    Reflect, Name("preventExtensions"), 1, false, Script("reflectPreventExtensions");
+    Reflect, Name("ownKeys"), 1, false, Script("reflectOwnKeys");
     PromisePrototype, Name("then"), 2, false, Script("promiseThen");
     PromisePrototype, Name("catch"), 1, false, Script("promiseCatch");
     PromisePrototype, Name("finally"), 1, false, Script("promiseFinally");
@@ -981,4 +830,4 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     ObjectPrototype, Name("isPrototypeOf"), 1, false, Script("objectIsPrototypeOf");
     ObjectPrototype, Name("hasOwnProperty"), 1, false, Script("objectHasOwnProperty");
     ObjectPrototype, Name("propertyIsEnumerable"), 1, false, Script("objectPropertyIsEnumerable");
-};
+}

@@ -2,7 +2,8 @@
 use super::*;
 use core::ptr::{NonNull, null_mut};
 use core::sync::atomic::{AtomicPtr, Ordering::Relaxed};
-use perry_rt_sys::collections::{IteratorView, STRING_ITERATOR};
+use perry_rt_sys::builtin::Home;
+use perry_rt_sys::collections::STRING_ITERATOR;
 use perry_rt_sys::layout::exception::{DOM_EXCEPTIONS, is};
 
 static REGISTRY: AtomicPtr<u8> = AtomicPtr::new(null_mut());
@@ -16,15 +17,9 @@ fn brand(value: Json) -> &'static [u8] {
     unsafe {
         let code = match word(value, 0) {
             VIEW => match word(pointer(value, 12), 0) {
-                descriptor::JSON_BYTES => return b"Uint8Array",
-                descriptor::JSON_INT32_ARRAY => return b"Int32Array",
-                descriptor::JSON_BUFFER => return b"ArrayBuffer",
-                descriptor::JSON_DATA_VIEW => return b"DataView",
-                descriptor::JSON_DATE => return b"Date",
                 descriptor::JSON_OPAQUE => {
                     return crate::runtime::bytes(pointer(pointer(value, 12), 4));
                 }
-                descriptor::JSON_PROMISE => return b"Promise",
                 descriptor::JSON_WEAK_COLLECTION => {
                     let collection = &*pointer(value, 8).cast::<crate::weak::Collection>();
                     return if collection.is_set {
@@ -33,13 +28,12 @@ fn brand(value: Json) -> &'static [u8] {
                         b"WeakMap"
                     };
                 }
-                descriptor::JSON_REGEX => return b"RegExp",
-                descriptor::JSON_MAP => return b"Map",
-                descriptor::JSON_SET => return b"Set",
-                descriptor::ARRAY | descriptor::JSON_TUPLE => return b"Array",
-                kind => kind,
+                code => code,
             },
-            ITERATOR => word(value, 4),
+            ITERATOR => match word(value, 4) {
+                STRING_ITERATOR => return Home::StringIteratorPrototype.name().as_bytes(),
+                code => code,
+            },
             STRING => return b"String",
             SYMBOL => return b"Symbol",
             BOOLEAN => return b"Boolean",
@@ -50,12 +44,7 @@ fn brand(value: Json) -> &'static [u8] {
             EXCEPTION => return b"Error",
             _ => return b"Object",
         };
-        match code {
-            STRING_ITERATOR => b"String Iterator",
-            _ => IteratorView::from_descriptor(code)
-                .map_or("Object", IteratorView::brand)
-                .as_bytes(),
-        }
+        Home::view_brand(code).as_bytes()
     }
 }
 
@@ -205,17 +194,10 @@ fn prototype_chain(registry: Json, mut name: &[u8]) -> (Json, bool) {
     let mut created = fresh;
     let mut child = leaf;
     while created {
-        name = match name {
-            b"Function" => b"Object",
-            b"Uint8Array" | b"Int32Array" => b"%TypedArray%",
-            b"Generator" | b"Array Iterator" | b"String Iterator" | b"Set Iterator"
-            | b"Map Iterator" => b"%Iterator%",
-            b"AsyncGenerator" => b"%AsyncIterator%",
-            b"%GeneratorFunction%" | b"%AsyncFunction%" | b"%AsyncGeneratorFunction%" => {
-                b"Function"
-            }
-            name if name != b"Error" && error_class(name).is_some() => b"Error",
-            _ => break,
+        name = match Home::prototype_parent(name) {
+            Some(base) => base,
+            None if name != b"Error" && error_class(name).is_some() => b"Error",
+            None => break,
         };
         let (parent, new) = prototype_entry(registry, name);
         // Only a newly registered prototype gets its default parent.
@@ -370,48 +352,6 @@ pub(super) fn freeze_members(holder: Json, global: Json, depth: u32) {
             }
         }
     }
-}
-
-/// Installs `value` as the built-in member `name` of the object at `home` in `global`, with the
-/// attribute `flags`: an accessor's getter, or an enumerable data property. An undefined `value`
-/// installs a member whose value no code reads, which only its presence and attributes show, as
-/// for the `constructor` of a global constructor's prototype. A constructor whose name starts
-/// with `%`, such as `%TypedArray%`, is no global binding: its prototype's `constructor` holds it.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn std_json_install_builtin(
-    global: Json,
-    home: *mut u8,
-    name: Json,
-    value: Json,
-    flags: u32,
-) {
-    let home = unsafe { crate::runtime::bytes(home) };
-    let constructor = home.is_empty().then(|| string_bytes(name));
-    let prototype_home = home.strip_suffix(b".prototype");
-    // The prototype that holds the member, or whose `constructor` does.
-    let prototype = (constructor.or(prototype_home))
-        .or_else(|| home.starts_with(b"%").then_some(home))
-        .map(builtin_prototype);
-    let object = match (prototype, constructor) {
-        (Some(proto), Some(constructor)) => {
-            // A global function is a class whose prototype exists even where `new` is
-            // unsupported.
-            if !value.is_null() {
-                std_json_define(value, keys::PROTOTYPE.node(), proto, null_mut(), PERMANENT);
-            }
-            put_member(storage(proto), keys::CONSTRUCTOR.node(), value, 0);
-            if constructor.starts_with(b"%") {
-                return;
-            }
-            global
-        }
-        // A global function that is no class, such as `parseInt`.
-        (None, Some(_)) => global,
-        (Some(proto), None) if prototype_home.is_none() => object_member(proto, b"constructor"),
-        (Some(proto), None) => proto,
-        (None, None) => object_member(global, home),
-    };
-    std_json_define(object, name, value, null_mut(), flags);
 }
 
 pub(super) fn prototype(value: Json) -> Json {

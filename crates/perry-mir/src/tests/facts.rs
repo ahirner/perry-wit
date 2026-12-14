@@ -299,12 +299,14 @@ builtin.module @lengths { ^module():
 
 #[test]
 fn branch_bounds_require_stable_aliased_lengths() -> Result<()> {
+    // The caller must still inspect shrink after its local length proves constant.
     let fixture = r#"
 builtin.module @bounds { ^module():
   builtin.func @shrink: builtin.function <(perry.array <builtin.fp64>) -> ()> {
     ^entry(items: perry.array <builtin.fp64>):
-      zero = builtin.constant <builtin.integer <0: i32>> : builtin.integer i32;
-      perry.array_truncate items, zero;
+      empty = perry.array_new Unassigned () : perry.array <builtin.fp64>;
+      limit = perry.array_len empty : builtin.integer i32;
+      perry.array_truncate items, limit;
       perry.return
   };
   builtin.func @grow: builtin.function <(perry.array <builtin.fp64>) -> ()> {
@@ -377,8 +379,8 @@ builtin.module @bounds { ^module():
                 "@shrink: builtin.function <(perry.array <builtin.fp64>)",
                 "@shrink: builtin.function <(perry.record <Holder { items: perry.array <builtin.fp64> }>)",
             ).replace(
-                "^entry(items: perry.array <builtin.fp64>):\n      zero = builtin.constant <builtin.integer",
-                "^entry(record: perry.record <Holder>):\n      items = perry.field_get record.\"items\" : perry.array <builtin.fp64>;\n      zero = builtin.constant <builtin.integer",
+                "^entry(items: perry.array <builtin.fp64>):\n      empty = perry.array_new",
+                "^entry(record: perry.record <Holder>):\n      items = perry.field_get record.\"items\" : perry.array <builtin.fp64>;\n      empty = perry.array_new",
             );
         }
         let module = parse(ctx, &input);
@@ -387,7 +389,7 @@ builtin.module @bounds { ^module():
         set_exported(ctx, &run);
         let numeric = facts(ctx, module)?;
         let mut dominance = DomInfo::default();
-        crate::ranges::prove_bounds(module, ctx, &numeric, &mut dominance)?;
+        crate::ranges::prove_bounds(module, ctx, &numeric, &mut dominance)?.apply(ctx)?;
         let operations = crate::aggregates::operations(ctx, &run);
         for checked_op in [ArrayGetOp::get_opid_static(), ArraySetOp::get_opid_static()] {
             let retained = operations

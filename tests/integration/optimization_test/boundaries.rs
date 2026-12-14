@@ -76,7 +76,7 @@ fn unused_host_imports_do_not_root_the_allocator() -> Result<()> {
 }
 
 #[test]
-fn unreachable_functions_do_not_add_code_or_host_requirements() {
+fn unreachable_functions_do_not_add_code_or_host_requirements() -> Result<()> {
     let source = r#"
 function recur(n: number): number { if (n <= 0) return 2; return recur(n - 1) + 1; }
 async function next(n: number) { return recur(n); }
@@ -93,6 +93,20 @@ function unusedLog() { console.log('unreachable'); }
     assert_eq!(core, build(&format!("{source}{extra}")));
     let mut program = Program::from_wasm(core);
     assert_eq!(program.number("run", 5.0), 7.0);
+
+    let borrowed = r#"
+const abs = Math.abs;
+const table: any = JSON.parse('{"a": -1}');
+export function run(key: string) { return typeof missing + String(abs(table[key])); }
+"#;
+    let signature = "func(key: string) -> string";
+    compile(borrowed, signature)?;
+    let unknown = "export function run(key: string) { return typeof globalThis[key]; }";
+    let Err(error) = compile(unknown, signature) else {
+        anyhow::bail!("an arbitrary global can expose Math.random");
+    };
+    assert!(error.to_string().contains("wasi:random"), "{error}");
+    Ok(())
 }
 
 /// A parameter of a type without `null` or `undefined` is neither, so the branch of such a test

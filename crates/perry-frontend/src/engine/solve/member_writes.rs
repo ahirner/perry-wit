@@ -261,7 +261,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         key: Ty,
         value: Ty,
     ) -> Result<()> {
-        if !self.reads_enumerable_keys(reader) && self.may_name(key, &["then"]) {
+        if !self.runs_natively(reader) && self.may_name(key, &["then"]) {
             self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
         }
         let indexed = self.may_index(key);

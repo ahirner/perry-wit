@@ -77,6 +77,21 @@ const variadicHypot: any = Math.hypot;
 console.log("math-coercion", Math.E === Math.exp(1), Math.PI, (Math.abs as any)("-3"),
   variadicHypot.length, variadicHypot("3", 4), (Math.max as any)(), (Math.min as any)(undefined));
 console.log("math-references", applyPair(Math.hypot), applyPair(Math.pow), Math.abs === Math["abs"]);
+const math = Math;
+const parse = JSON.parse;
+const get = Reflect.get;
+console.log("namespace identity", math === globalThis.Math, math.abs === Math.abs,
+  parse === globalThis.JSON.parse, get === globalThis.Reflect.get, get(math, "PI") === Math.PI,
+  Object.prototype.toString.call(Reflect), Object.isFrozen(math), Object.isFrozen(math.abs));
+const operands: any = parse("[null,5]");
+operands[0] = { valueOf() { operands[1] = 100; return 3; } };
+console.log("argument snapshot", Math.max(...operands), operands[1]);
+let mathOrder = "";
+function argument(n: number) {
+  mathOrder += "read" + n;
+  return { valueOf() { mathOrder += "convert" + n; return n; } };
+}
+console.log("argument order", Math.pow(argument(2) as any, argument(3) as any), mathOrder);
 console.log("math-hypot", parsedHypot("3", "4"));
 const textBytes: any = JSON.parse("[]");
 textBytes.push(new Uint8Array([0, 9, 10, 99, 100, 255]));

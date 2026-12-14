@@ -452,9 +452,9 @@ impl<'s> Locations<'s> {
         (end <= file.source.len()).then(|| file.lines.span(&file.path, file.source, start, end))
     }
 
-    pub(crate) fn is_namespace_method(&self, position: u32) -> bool {
+    pub(crate) fn in_runtime(&self, position: u32) -> bool {
         self.file_at(position)
-            .is_some_and(|file| crate::modules::intrinsic_namespace(&file.path))
+            .is_some_and(|file| file.path == std::path::Path::new(crate::modules::RUNTIME.0))
     }
 
     // The HIR omits the position on strict assignments to a global name.

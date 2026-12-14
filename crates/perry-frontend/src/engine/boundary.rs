@@ -272,7 +272,6 @@ pub(crate) struct ModuleIndex<'h> {
     pub(super) type_slots: HashMap<(GenericOwner, crate::shapes::TypeName), usize>,
     pub(super) expressions: super::plans::Expressions<'h>,
     pub(crate) views: IdxVec<TemplateId, TemplateView<'h>>,
-    builtin_templates_end: usize,
     runtime_functions: HashMap<&'h str, TemplateId>,
     pub(super) functions: Vec<Option<TemplateId>>,
     layouts: IdxVec<TemplateId, TemplateLayout>,
@@ -298,11 +297,14 @@ impl<'h> ModuleIndex<'h> {
         })
     }
 
-    pub(super) fn builtins(&self) -> impl Iterator<Item = TemplateId> + use<'h> {
+    pub(super) fn builtins(&self) -> impl Iterator<Item = (TemplateId, &'static Builtin)> {
         self.views
-            .ids()
-            .take(self.builtin_templates_end)
+            .iter_enumerated()
             .skip(TemplateId::INIT.index() + 1)
+            .map_while(|(id, view)| match view.kind {
+                TemplateKind::Builtin(row) => Some((id, row)),
+                _ => None,
+            })
     }
 
     pub(super) fn hierarchy_annotation(
@@ -330,24 +332,20 @@ impl<'h> ModuleIndex<'h> {
         if homes.is_empty() || self.global_builtin(class).is_some() {
             return None;
         }
-        // A constructor without a boxed value can still supply its frozen static functions.
-        self.script_template(homes, BuiltinKey::Name(property))
+        // Reading a frozen method does not expose its entire namespace.
+        self.method_template(homes, BuiltinKey::Name(property))
     }
 
     pub(super) fn builtin_at(&self, homes: Homes, name: &str) -> Option<TemplateId> {
-        self.builtins().find(|&id| {
-            matches!(self.view(id).kind, TemplateKind::Builtin(b) if b.homes().intersects(homes) && b.matches(&|key| key.named(name)))
+        self.builtins().find_map(|(id, row)| {
+            (row.homes().intersects(homes) && row.matches(&|key| key.named(name))).then_some(id)
         })
     }
 
-    pub(super) fn script_template(&self, homes: &[Home], key: BuiltinKey) -> Option<TemplateId> {
+    pub(super) fn method_template(&self, homes: &[Home], key: BuiltinKey) -> Option<TemplateId> {
         homes.iter().find_map(|&home| {
-            self.builtins().find_map(|id| {
-                let TemplateKind::Builtin(builtin) = self.views[id].kind else {
-                    return None;
-                };
-                builtin.script(home, key).map(|_| id)
-            })
+            self.builtins()
+                .find_map(|(id, row)| (row.data().is_none() && row.member(home, key)).then_some(id))
         })
     }
 
@@ -355,7 +353,7 @@ impl<'h> ModuleIndex<'h> {
         let (base, hir_compat::MemberKey::Named(key, _)) = hir_compat::member(expr)? else {
             return None;
         };
-        self.script_template(
+        self.method_template(
             Home::prototype(builtin_prototype(base)?),
             BuiltinKey::Name(key),
         )
@@ -365,16 +363,15 @@ impl<'h> ModuleIndex<'h> {
     /// [Self::build] adds after the rows.
     pub(super) fn call_template(&self, row: &Builtin) -> Option<TemplateId> {
         row.call?;
-        (self.views.ids().skip(self.builtin_templates_end)).find(|&id| {
+        self.views.ids().find(|&id| {
             matches!(self.views[id].kind, TemplateKind::BuiltinCall(call) if call.key == row.key)
         })
     }
 
     /// The row of the global function `name`.
     pub(super) fn global_builtin(&self, name: &str) -> Option<TemplateId> {
-        self.builtins().find(|&id| {
-            matches!(self.views[id].kind, TemplateKind::Builtin(b) if b.home == Home::Global)
-                && self.views[id].name == name
+        self.builtins().find_map(|(id, row)| {
+            (row.home == Home::Global && row.key == BuiltinKey::Name(name)).then_some(id)
         })
     }
 
@@ -573,8 +570,7 @@ impl<'h> ModuleIndex<'h> {
         self.max_func_id = self.max_func_id.max(func.id);
         let mut view = TemplateView::from_function(kind, func, explicit_return, scan);
         // Perry makes a method of an object literal that captures nothing a module function.
-        view.constructible &= !scan.declarations.is_method_at(func.byte_offset)
-            && !scan.locations.is_namespace_method(func.byte_offset);
+        view.constructible &= !scan.declarations.is_method_at(func.byte_offset);
         let tid = self.add_template(view);
         self.set_func_template(func.id, tid);
         self.scan_params(scan, &func.params, tid);

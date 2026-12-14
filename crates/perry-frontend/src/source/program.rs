@@ -56,6 +56,7 @@ pub(crate) enum Callee<'s> {
     /// A function of `builtins.ts`: a static of a built-in constructor that the global binding
     /// names, or a built-in that perry-hir represents as its own expression.
     Builtin(&'static str),
+    Math,
     Constructor(&'static str),
 }
 
@@ -288,6 +289,9 @@ impl<'s> SourceCall<'s> {
                 &[][..],
                 0,
             ),
+            expr if let Some((_, args)) = crate::engine::boundary::math_call(expr) => {
+                (Callee::Math, args, &[][..], 0)
+            }
             Expr::DateNew(args) => (
                 Callee::Constructor("dateNew"),
                 Arguments::Plain(args),

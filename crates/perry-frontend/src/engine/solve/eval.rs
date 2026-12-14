@@ -192,7 +192,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             if !self.dynamic_source(inst_id, DynamicSource::BoxedCall) {
                 return Ok(());
             }
-            if builtin.action == crate::engine::boundary::BoxedBuiltin::StringIterator {
+            if matches!(
+                builtin.action,
+                crate::engine::boundary::BoxedBuiltin::StringIterator
+                    | crate::engine::boundary::BoxedBuiltin::Math(_)
+            ) {
                 self.reflective_call(inst_id, Runtime::ToPrimitive, None)?;
             }
             return Ok(());

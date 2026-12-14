@@ -267,7 +267,6 @@ impl Binary {
 
 #[derive(Clone, Copy)]
 pub(crate) enum IntrinsicInput<'h> {
-    Number(&'h Expr),
     Length(Option<&'h Expr>),
     CoerceNumber(&'h Expr),
     Dynamic(Option<&'h Expr>),
@@ -358,45 +357,12 @@ pub(crate) fn hir_intrinsic<'h>(
         Expr::ObjectGetOwnPropertyDescriptor(v, k) => JsonDescriptor(json(v), json(k));
         Expr::ObjectGetOwnPropertyNames(v) => JsonNames(json(v));
         Expr::ObjectGetOwnPropertySymbols(v) => JsonSymbols(json(v));
-        Expr::MathExp(x) => MathExp(Number(x));
-        Expr::MathExpm1(x) => MathExpm1(Number(x));
-        Expr::MathLog(x) => MathLog(Number(x));
-        Expr::MathLog1p(x) => MathLog1p(Number(x));
-        Expr::MathLog2(x) => MathLog2(Number(x));
-        Expr::MathLog10(x) => MathLog10(Number(x));
-        Expr::MathCbrt(x) => MathCbrt(Number(x));
-        Expr::MathSin(x) => MathSin(Number(x));
-        Expr::MathCos(x) => MathCos(Number(x));
-        Expr::MathTan(x) => MathTan(Number(x));
-        Expr::MathAsin(x) => MathAsin(Number(x));
-        Expr::MathAcos(x) => MathAcos(Number(x));
-        Expr::MathAtan(x) => MathAtan(Number(x));
-        Expr::MathSinh(x) => MathSinh(Number(x));
-        Expr::MathCosh(x) => MathCosh(Number(x));
-        Expr::MathTanh(x) => MathTanh(Number(x));
-        Expr::MathAsinh(x) => MathAsinh(Number(x));
-        Expr::MathAcosh(x) => MathAcosh(Number(x));
-        Expr::MathAtanh(x) => MathAtanh(Number(x));
-        Expr::MathAtan2(y, x) => MathAtan2(Number(y), Number(x));
-        Expr::MathPow(base, exponent) => MathPow(Number(base), Number(exponent));
-        Expr::MathSign(v) => MathSign(Number(v));
-        Expr::MathFloor(v) => MathFloor(Number(v));
-        Expr::MathCeil(v) => MathCeil(Number(v));
-        Expr::MathTrunc(v) => MathTrunc(Number(v));
-        Expr::MathAbs(v) => MathAbs(Number(v));
-        Expr::MathRound(v) => MathRound(Number(v));
-        Expr::MathSqrt(v) => MathSqrt(Number(v));
-        Expr::MathImul(a, b) => MathImul(Number(a), Number(b));
-        Expr::MathClz32(v) => MathClz32(Number(v));
-        Expr::MathF16round(v) => MathF16round(Number(v));
-        Expr::MathFround(v) => MathFround(Number(v));
         Expr::IsNaN(v) => NumberIsNaN(CoerceNumber(v));
         Expr::IsFinite(v) => NumberIsFinite(CoerceNumber(v));
         Expr::NumberIsNaN(v) => JsonIsNaN(json(v));
         Expr::NumberIsFinite(v) => JsonIsFinite(json(v));
         Expr::NumberIsInteger(v) => JsonIsInteger(json(v));
         Expr::NumberIsSafeInteger(v) => JsonIsSafeInteger(json(v));
-        Expr::MathRandom => MathRandom();
         Expr::DateNow => DateNow();
         Expr::DateParse(v) => DateParse(string(v));
         Expr::Atob(v) => Atob(Display(v));

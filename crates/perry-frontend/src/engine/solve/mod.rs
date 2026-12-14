@@ -628,7 +628,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let mut builtin_by_reader = self.instances.filled(Vec::new());
-        for template in self.index.builtins() {
+        for (template, _) in self.index.builtins() {
             let usage = self.template_uses[template];
             if let Some((reader, MemberRead::Exact)) = usage.reader
                 && let Some(arm) = usage.arm

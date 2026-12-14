@@ -362,7 +362,7 @@ impl<'h> Locals<'h> {
             | ("arrayRecordForValue", [guard, _, value])
                 if self.dense_test(guard) == Some(false) =>
             {
-                RecordExpr::Value(value)
+                self.expression(value).unwrap_or(RecordExpr::Value(value))
             }
             ("arrayRecordIndex", [value] | [value, Expr::Integer(_)]) => RecordExpr::Value(value),
             ("requireObjectCoercible", [value, ..]) => RecordExpr::RequireObject(value),

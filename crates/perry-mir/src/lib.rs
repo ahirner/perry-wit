@@ -146,6 +146,7 @@ pub use optional::{
     UndefinedOp, UnwrapOp, WrapOp, absence, admits_undefined, field_order_may_change,
     optional_parts, optional_value, present_type, void_type,
 };
+pub use perry_abi::builtin::Home as BuiltinHome;
 pub use perry_abi::collections as iteration;
 pub use perry_abi::json::function;
 pub use perry_abi::json::{PrivateAccess, array_index, member as property_flags, numeric_index};

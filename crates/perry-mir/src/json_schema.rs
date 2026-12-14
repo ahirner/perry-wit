@@ -56,7 +56,9 @@ impl JsonSchema {
             }),
             _ if ty.deref(ctx).is::<crate::NeverType>() => Some(d::JSON_NEVER),
             _ if ty.deref(ctx).is::<crate::NumericType>() => Some(d::JSON_NUMERIC),
-            _ if ty.deref(ctx).is::<crate::PromiseType>() => Some(d::JSON_PROMISE),
+            _ if ty.deref(ctx).is::<crate::PromiseType>() => {
+                Some(crate::BuiltinHome::PromisePrototype.descriptor())
+            }
             _ => crate::types::opaque_descriptor(ctx, ty),
         }
     }

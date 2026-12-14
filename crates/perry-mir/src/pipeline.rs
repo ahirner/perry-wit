@@ -190,10 +190,11 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
         let mut result = PassResult::default();
         result.set_preserved::<DomInfo>();
         loop {
-            let (changed, retry) = {
+            let bounds = {
                 let (facts, mut dom) = crate::facts::guards::analyses(root, ctx, analyses)?;
                 crate::ranges::prove_bounds(root, ctx, &facts, &mut dom)?
             };
+            let (changed, retry) = bounds.apply(ctx)?;
             result.ir_changed |= changed;
             if !retry {
                 break;

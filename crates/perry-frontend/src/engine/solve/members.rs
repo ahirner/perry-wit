@@ -7,36 +7,21 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         s: &mut EvalState<'h>,
         expr: &'h Expr,
-        evaluated: Option<&Expr>,
-    ) -> Result<bool> {
-        self.eval_children_boxing(s, expr, evaluated, &[])
-    }
-
-    /// [Self::eval_children], where the children in `boxed` are operands that generated code
-    /// converts with ToPrimitive or passes to dynamic code, which can call their methods.
-    /// Returns whether a child may be an object whose conversion calls its methods.
-    pub(super) fn eval_children_boxing(
-        &mut self,
-        s: &mut EvalState<'h>,
-        expr: &'h Expr,
-        evaluated: Option<&Expr>,
         boxed: &[&Expr],
-    ) -> Result<bool> {
-        let mut result = Ok(false);
+    ) -> Result<()> {
+        let mut result = Ok(());
         perry_hir::walker::walk_expr_children(expr, &mut |child| {
-            if let Ok(may_hook) = &mut result
-                && !evaluated.is_some_and(|e| std::ptr::eq(e, child))
-            {
-                match self.eval_expr(s, child) {
-                    Ok(ty) => {
-                        if boxed.iter().any(|&operand| std::ptr::eq(operand, child)) {
-                            self.make_dynamic(ty);
-                        }
-                        *may_hook |= self.may_be_object(ty);
-                    }
-                    Err(err) => result = Err(err),
-                }
+            if result.is_err() {
+                return;
             }
+            result = self.eval_expr(s, child).and_then(|ty| {
+                if matches!(expr, Expr::ParseInt { .. }) {
+                    self.convert_to_primitive(s.inst, ty)?;
+                } else if boxed.iter().any(|&operand| std::ptr::eq(operand, child)) {
+                    self.make_dynamic(ty);
+                }
+                Ok(())
+            });
         });
         result
     }
@@ -744,12 +729,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return Ok(Some(Ty::DYNAMIC));
         } else if bytes_union
-            && self.index.builtins().any(|template| {
-                matches!(self.index.view(template).kind, TemplateKind::Builtin(b) if matches!(b.key, BuiltinKey::Getter(name) if name == property))
-            })
+            && self
+                .index
+                .builtins()
+                .any(|(_, row)| row.key == BuiltinKey::Getter(property))
         {
             // A byte view in a union reads its getters through the dispatcher.
-            self.facts.flags.homes.insert(Homes::of(&[Home::TypedArrayPrototype]));
+            self.facts
+                .flags
+                .homes
+                .insert(Homes::of(&[Home::TypedArrayPrototype]));
             self.read_builtins(inst, |key| key.named(property));
             self.record_member(inst, site, MemberPlan::Dispatch);
         }
@@ -832,7 +821,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.read_builtins_at(inst, homes, property);
             let plan = match self.types.common(stripped, |kind| {
                 self.index
-                    .script_template(self.prototypes(kind), BuiltinKey::Name(property))
+                    .method_template(self.prototypes(kind), BuiltinKey::Name(property))
             }) {
                 Some(template) => MemberPlan::Builtin(self.boxed_arm(template.uncaptured(), inst)?),
                 None => MemberPlan::Property,
@@ -939,11 +928,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     operands.push((operand, ty));
                 }
                 // ToNumber and ToString call an object's methods through ToPrimitive.
-                Number(e)
-                | Length(Some(e))
-                | CoerceNumber(e)
-                | Display(e)
-                | ErrorMessage(Some(e)) => {
+                Length(Some(e)) | CoerceNumber(e) | Display(e) | ErrorMessage(Some(e)) => {
                     let ty = self.eval_expr(s, e)?;
                     self.convert_to_primitive(s.inst, ty)?;
                 }

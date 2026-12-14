@@ -8,6 +8,7 @@ pub(super) fn preserve_arguments(
     call: &mut ast::CallExpr,
     unresolved: swc_common::SyntaxContext,
     classes: &HashSet<ast::Id>,
+    locations: &super::Locations,
 ) {
     let ast::Callee::Expr(callee) = &mut call.callee else {
         return;
@@ -20,6 +21,23 @@ pub(super) fn preserve_arguments(
         && class.ctxt == unresolved
         && let Some(method) = crate::modules::static_name(&member.prop)
     {
+        // A dense argument list reaches the native ReflectApply unchanged.
+        if class.sym == "Reflect" {
+            if locations.in_runtime(class.span.lo.0) {
+                return;
+            }
+            if method == "apply"
+                && let [_, _, list] = call.args.as_slice()
+                && call.args.iter().all(|arg| arg.spread.is_none())
+                && let ast::Expr::Array(array) = list.expr.unwrap_parens()
+                && array
+                    .elems
+                    .iter()
+                    .all(|arg| arg.as_ref().is_some_and(|a| a.spread.is_none()))
+            {
+                return;
+            }
+        }
         if crate::engine::boundary::static_function(&class.sym, method).is_some() {
             if let ast::MemberProp::Computed(property) = &member.prop {
                 member.prop =
@@ -30,8 +48,7 @@ pub(super) fn preserve_arguments(
             return;
         }
         // Native statics such as Response.json keep their HIR even when a prototype has the same method.
-        if class.sym == "Reflect"
-            || perry_mir::ValueKind::builtin(&class.sym).is_some()
+        if perry_mir::ValueKind::builtin(&class.sym).is_some()
             || !crate::engine::boundary::Home::statics(&class.sym).is_empty()
         {
             return;

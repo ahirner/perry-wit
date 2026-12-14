@@ -180,7 +180,7 @@ macro_rules! intrinsics {
             }
 
             /// (operands, results).
-            fn types(self) -> (&'static [Operand], &'static [Ty]) {
+            const fn types(self) -> (&'static [Operand], &'static [Ty]) {
                 match self {
                     $(Intrinsic::$variant => (&[$(operand!($operand)),*], &[$(Ty::$result),*]),)*
                 }
@@ -226,7 +226,7 @@ impl Intrinsic {
     }
 
     /// The number of operands.
-    pub fn arity(self) -> usize {
+    pub const fn arity(self) -> usize {
         self.types().0.len()
     }
 
