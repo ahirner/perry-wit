@@ -195,12 +195,38 @@ function checkArrayLengthLimit(length: number): void {
   if (length >= 4294967296) { throw new RangeError("Invalid array length"); }
 }
 
+function requireIterator(iterator: any) {
+  if (!isObject(iterator)) throw new TypeError("Result of the Symbol.iterator method is not an object");
+  return iterator;
+}
+
+export function getIterator<S>(source: S) {
+  return requireIterator(source[Symbol.iterator]());
+}
+
+// Perry's step ABI uses 2 for an iterator result forwarded intact by yield*.
+export function delegateKind() { return 2; }
+
+export function delegateStep(iterator: any, method: any, value: any) {
+  return iteratorResult(Reflect.apply(method, iterator, [value]));
+}
+
+export function delegateReturn(iterator: any, value: any) {
+  const close = iterator.return;
+  if (close === undefined || close === null) return undefined;
+  return delegateStep(iterator, close, value);
+}
+
+export function delegateThrow(iterator: any, value: any) {
+  const fail = iterator.throw;
+  if (fail !== undefined && fail !== null) return delegateStep(iterator, fail, value);
+  closeSync(iterator);
+  throw new TypeError("Missing iterator method");
+}
+
 /** Open an iterator by calling `method` on `source` and snapshotting its `next`. */
 function openWithMethod(source: unknown, method: unknown): any {
-  const iterator: any = Reflect.apply(method, source, []);
-  if (!isObject(iterator)) {
-    throw new TypeError("Result of the Symbol.iterator method is not an object");
-  }
+  const iterator = requireIterator(Reflect.apply(method, source, []));
   const state: unknown = Object.create(null);
   state.i = iterator;
   state.n = iterator.next;
@@ -380,22 +406,16 @@ export function iteratorValue(state: unknown): unknown {
   return state.l < 0 ? state.v.value : state.v;
 }
 
-/** Close a dynamic iterator on early exit (`break`/`return`/`throw`), per IteratorClose. */
+function closeSync(iterator: any) {
+  const close = iterator.return;
+  if (close !== undefined && close !== null) iteratorResult(Reflect.apply(close, iterator, []));
+}
+
 export function closeIterator(state: unknown, abrupt: boolean): number {
   if (state.l < 0) {
     if (abrupt) {
-      try {
-        const close: any = state.i.return;
-        if (close !== undefined && close !== null) {
-          Reflect.apply(close, state.i, []);
-        }
-      } catch {}
-    } else {
-      const close: any = state.i.return;
-      if (close !== undefined && close !== null) {
-        iteratorResult(Reflect.apply(close, state.i, []));
-      }
-    }
+      try { closeSync(state.i); } catch {}
+    } else closeSync(state.i);
   }
   return 0;
 }

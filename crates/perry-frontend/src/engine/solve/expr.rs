@@ -467,10 +467,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .as_deref()
                 .map_or(Ok(Ty::DYNAMIC), |e| self.eval_expr(s, e)),
             Expr::ClassEnvSet { value, .. } => self.eval_coerced(s, value, Ty::DYNAMIC),
-            Expr::GetIterator(input) => {
-                self.eval_coerced(s, input, Ty::DYNAMIC)?;
-                Ok(Ty::DYNAMIC)
-            }
             Expr::InstanceOf {
                 expr: value,
                 ty,

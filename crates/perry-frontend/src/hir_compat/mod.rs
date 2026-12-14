@@ -18,7 +18,7 @@ mod calls;
 mod classes;
 mod dispose;
 pub(crate) use calls::{
-    Access, Delegate, GlobalLookup, LiteralOp, MemberKey, Reference, RuntimeCall, call_arguments,
+    Access, GlobalLookup, LiteralOp, MemberKey, Reference, RuntimeCall, call_arguments,
     checked_local, class_receiver, collection_slot, global_name, global_receiver, instance_class,
     member, runtime_call,
 };

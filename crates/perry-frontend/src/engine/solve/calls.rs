@@ -562,6 +562,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     Iterator(_, view) => {
                         let source = self.resolve_cell_read(s.inst, arg_tys[0]);
+                        let &[home] = Home::iterator(view);
+                        self.iterator_next(s.inst, expr, home);
                         if let Some(view) =
                             builtins::iterator_view(self.ctx, self.types, source, view)
                         {
@@ -569,9 +571,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                         self.facts
                             .observe_dynamic_source(DynamicSource::IteratorProtocol);
-                        let &[home] = Home::iterator(view);
                         self.read_home(s.inst, home);
-                        self.iterator_next(s.inst, expr, home)?;
                         self.record_home_read(s.inst, MemberRead::Exact, Home::IteratorPrototype);
                         self.record_coercion(s.inst, &args[0], source, Ty::DYNAMIC);
                         return Ok(Ty::DYNAMIC);
@@ -637,14 +637,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                             return self.fresh_array(s.inst, expr, result);
                         }
                         return Ok(result);
-                    }
-                    Delegate(_, op) => {
-                        self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
-                        return Ok(if matches!(op, hir_compat::Delegate::Kind(_)) {
-                            self.types.number_literal(2.0)
-                        } else {
-                            Ty::DYNAMIC
-                        });
                     }
                     Literal(op, _) => {
                         use hir_compat::LiteralOp::*;
@@ -856,6 +848,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         // A constructor's prototype is its parent constructor, which holds inherited statics,
         // and a call without `new` may run another function than `new` does.
         if let TemplateKind::Builtin(builtin) = kind {
+            self.facts.mark(Fact::Dynamic(identity.template));
             if let Some(name) = builtin.parent() {
                 let parent = (self.index.global_builtin(name)).ok_or_else(|| {
                     perry_wit_diagnostics::internal!("no built-in row for `{name}`")

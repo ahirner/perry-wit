@@ -36,13 +36,16 @@ impl<'h> Solver<'h, '_> {
         reader: InstanceId,
         expr: &Expr,
         home: Home,
-    ) -> Result<()> {
+    ) {
         if let Some(template) = self
             .index
             .script_template(&[home], BuiltinKey::Name("next"))
             && let Some(index) = self.index.expressions.index(expr)
         {
-            let arm = self.boxed_arm(template.uncaptured(), reader)?;
+            self.subscriptions.read(reader, Fact::Dynamic(template));
+            let Some(arm) = self.template_uses[template].arm else {
+                return;
+            };
             let method = self.facts.input(reader, Port::Function(Code::Arm(arm)));
             let iterator = self
                 .facts
@@ -50,7 +53,6 @@ impl<'h> Solver<'h, '_> {
             let key = Selector::Field(self.types.intern_name("next"));
             self.store(reader, iterator, key, Value::dynamic(method));
         }
-        Ok(())
     }
 
     pub(in crate::engine::solve) fn iterated_origin(
@@ -777,6 +779,16 @@ impl<'h> Solver<'h, '_> {
             use hir_compat::RuntimeCall::*;
             use perry_mir::Intrinsic as Op;
             match call {
+                Literal(hir_compat::LiteralOp::Data, [object, key, value]) => {
+                    let base = self.operand(object);
+                    let key = self.selector(Ty::DYNAMIC, hir_compat::MemberKey::computed(key, 0));
+                    self.store(reader, base.origin, key, self.operand(value));
+                    return Provenance::EMPTY;
+                }
+                Literal(hir_compat::LiteralOp::Spread, [object, source]) => {
+                    self.copy_fields(site, self.operand(object).origin, self.operand(source), &[]);
+                    return Provenance::EMPTY;
+                }
                 CopyArraySlots(first, rest) => {
                     let dest = self.facts.allocation(site);
                     for item in std::iter::once(first).chain(rest) {

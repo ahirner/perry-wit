@@ -305,16 +305,7 @@ impl LiteralOp {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Delegate<'a> {
-    Step(&'a Expr, &'a Expr),
-    Kind(&'a Expr),
-    Return(&'a Expr),
-    Throw(&'a Expr),
-}
-
 pub(crate) enum RuntimeCall<'a> {
-    Delegate(&'a Expr, Delegate<'a>),
     MapStorage(&'a Expr),
     Literal(LiteralOp, &'a [Expr]),
     Unresolved(&'a str, Runtime),
@@ -399,18 +390,6 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
         return Some(RuntimeCall::Literal(op, args));
     }
     Some(match (name.as_str(), args) {
-        ("js_iterator_delegate_kind", [iter, kind]) => {
-            RuntimeCall::Delegate(iter, Delegate::Kind(kind))
-        }
-        ("js_iterator_delegate_step", [iter, method, value]) => {
-            RuntimeCall::Delegate(iter, Delegate::Step(method, value))
-        }
-        ("js_iterator_delegate_return", [iter, value]) => {
-            RuntimeCall::Delegate(iter, Delegate::Return(value))
-        }
-        ("js_iterator_delegate_throw", [iter, value]) => {
-            RuntimeCall::Delegate(iter, Delegate::Throw(value))
-        }
         ("js_global_get_or_throw_unresolved", [Expr::String(name)]) => {
             RuntimeCall::Unresolved(name, Runtime::GlobalBinding)
         }

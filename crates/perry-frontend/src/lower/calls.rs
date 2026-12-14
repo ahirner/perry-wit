@@ -478,64 +478,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(())
     }
 
-    pub(super) fn iterator_call(
-        &mut self,
-        ctx: &mut Context,
-        method: Value,
-        object: Value,
-        args: &[Value],
-    ) -> Result<Value> {
-        let packed = self.packed_values(ctx, args)?;
-        let result = self.dispatch_packed(ctx, method, packed, Invocation::Call(Some(object)))?;
-        self.intrinsic_void(ctx, Intrinsic::JsonCheckObject, vec![result]);
-        Ok(result)
-    }
-
-    fn delegate(
-        &mut self,
-        ctx: &mut Context,
-        iter: &'s Expr,
-        op: hir_compat::Delegate<'s>,
-    ) -> Result<Value> {
-        use hir_compat::Delegate;
-        let iter = self.dynamic_operand(ctx, iter)?;
-        let (name, input) = match op {
-            Delegate::Kind(kind) => {
-                self.dynamic_operand(ctx, kind)?;
-                return Ok(self.number(ctx, 2.0));
-            }
-            Delegate::Step(method, value) => {
-                let method = self.dynamic_operand(ctx, method)?;
-                let value = self.dynamic_operand(ctx, value)?;
-                return self.iterator_call(ctx, method, iter, &[value]);
-            }
-            Delegate::Return(value) => ("return", value),
-            Delegate::Throw(value) => ("throw", value),
-        };
-        let value = self.dynamic_operand(ctx, input)?;
-        let method = self.named_property(ctx, iter, name)?;
-        let absent = self.is_nullish(ctx, method)?;
-        self.choose(
-            ctx,
-            iter.get_type(ctx),
-            absent,
-            |b, ctx| {
-                if matches!(op, Delegate::Throw(_)) {
-                    let close = b.named_property(ctx, iter, "return")?;
-                    let missing = b.is_nullish(ctx, close)?;
-                    let present = b.not(ctx, missing);
-                    let fail = b.enter_case(ctx, present);
-                    b.iterator_call(ctx, close, iter, &[])?;
-                    b.jump(ctx, fail);
-                    b.switch_to(fail);
-                    b.raise_error(ctx, ErrorKind::TypeError, "Iterator has no throw method");
-                }
-                Ok(b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]))
-            },
-            |b, ctx| b.iterator_call(ctx, method, iter, &[value]),
-        )
-    }
-
     pub(super) fn call(
         &mut self,
         ctx: &mut Context,
@@ -569,7 +511,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                         self.emit_value(ConcatOp::from_sources(ctx, sources), ctx),
                     ))
                 }
-                RuntimeCall::Delegate(iter, op) => self.delegate(ctx, iter, op).map(Some),
                 RuntimeCall::Literal(op, args) => self.literal_operation(ctx, op, args),
                 RuntimeCall::Unresolved(ident, _) => Err(self.shapes.annotate_byte_offset(
                     diag!(codes::TYPE_MISMATCH, "cannot find name '{ident}'"),

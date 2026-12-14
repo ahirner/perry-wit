@@ -62,6 +62,15 @@ pub(crate) enum Callee<'s> {
 impl<'s> Callee<'s> {
     fn of(expr: &'s Expr) -> Self {
         use crate::hir_compat::MemberKey::Named;
+        if let Expr::ExternFuncRef { name, .. } = expr {
+            return match name.as_str() {
+                "js_iterator_delegate_kind" => Self::Builtin("delegateKind"),
+                "js_iterator_delegate_step" => Self::Builtin("delegateStep"),
+                "js_iterator_delegate_return" => Self::Builtin("delegateReturn"),
+                "js_iterator_delegate_throw" => Self::Builtin("delegateThrow"),
+                _ => Self::Value(expr),
+            };
+        }
         match crate::hir_compat::member(expr) {
             Some((Expr::ClassRef(class), Named(method, _))) => Self::Static { class, method },
             Some((object, Named(method, _)))
@@ -246,6 +255,12 @@ impl<'s> SourceCall<'s> {
                     Some(receiver) => Arguments::Triple(iterable, map_fn, receiver),
                     None => Arguments::Pair(iterable, map_fn),
                 },
+                &[][..],
+                0,
+            ),
+            Expr::GetIterator(source) => (
+                Callee::Builtin("getIterator"),
+                Arguments::Plain(std::slice::from_ref(source)),
                 &[][..],
                 0,
             ),

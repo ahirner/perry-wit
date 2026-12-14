@@ -96,6 +96,16 @@ let visits = 0
 applyTo({list: viaClosure}, row => { visits++; return row.list })[0] = undefined
 console.log(visits, viaClosure[0])
 
+const payload = [5]
+const source = {
+    [Symbol.iterator]() { return this },
+    next() { return { done: false, value: payload } }
+}
+const copy = { [Symbol.toStringTag]: "Iterator", ...source }
+const delivered = copy.next().value
+delivered[0] = undefined
+console.log(delivered === payload, payload[0])
+
 function readEntry(pairs) { return new Map(pairs).get(1) }
 const initial = [7], placed = [8], replacement = [9]
 const pairs = [[1, initial]]
@@ -182,7 +192,7 @@ console.log(numbers[0], current.first === object)
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "2 9\nundefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\nundefined undefined changed true\nundefined undefined\nundefined true true undefined\n1 1\nk 2\n0\n1,2\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n"
+        "2 9\nundefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\ntrue undefined\nundefined undefined changed true\nundefined undefined\nundefined true true undefined\n1 1\nk 2\n0\n1,2\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n"
     );
     Ok(())
 }

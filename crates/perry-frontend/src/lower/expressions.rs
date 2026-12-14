@@ -251,12 +251,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.intern_symbol(ctx, name, true)?
             }
             Expr::WellKnownSymbol(name) => self.well_known_symbol(ctx, name)?,
-            Expr::GetIterator(input) => {
-                let object = self.dynamic_operand(ctx, input)?;
-                let key = self.well_known_symbol(ctx, "iterator")?;
-                let method = self.dynamic_property(ctx, object, key, None)?;
-                self.iterator_call(ctx, method, object, &[])?
-            }
             Expr::SetFunctionPrototype { func, proto, .. } => {
                 let target = self.dynamic_operand(ctx, func)?;
                 let key = self.string(ctx, "prototype");

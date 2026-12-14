@@ -30,6 +30,21 @@ function sum(input: number, make: (n: number) => Generator<number, void, undefin
     for (const n of make(input)) total += n;
     return total;
 }
+export function delegated() {
+    let closed = 0;
+    const step = { done: false, value: 7 };
+    const source = {
+        [Symbol.iterator]() { return this; },
+        next() { return step; },
+        return() { closed++; return { done: true }; }
+    };
+    function* sequence() { yield* [1]; yield* source; }
+    const it = sequence();
+    if (it.next().value !== 1 || it.next() !== step) return -1;
+    try { it.throw(0); return -2; }
+    catch (e) { return e instanceof TypeError ? closed : -3; }
+}
+
 export function parameters(n: number) {
     let calls = 0;
     function* take([head = ++calls, ...rest]) { calls += 10; yield head; yield rest[0]; }
@@ -47,6 +62,7 @@ export function recursive(n: number) { return sum(n, x => countdown(x)); }
             ("run", &[7.0], 60.0),
             ("recursive", &[7.0], 30.0),
             ("parameters", &[7.0], 11.0),
+            ("delegated", &[], 1.0),
         ],
     )
 }
