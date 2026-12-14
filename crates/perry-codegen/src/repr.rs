@@ -1,6 +1,6 @@
 //! How MIR types are represented in Wasm values and memory slots.
 pub(crate) use crate::values::Carriers;
-use perry_mir::{ByteInputType, OptionalType, SlotType, TransferType, is_reference_type};
+use perry_mir::{ByteInputType, SlotType, TransferType, is_reference_type};
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::bail_internal;
 use pliron::{
@@ -21,15 +21,7 @@ pub(crate) fn i32_type(ctx: &Context) -> TypeHandle {
     IntegerType::get(ctx, 32, Signedness::Signless).into()
 }
 
-/// How a MIR type is represented in Wasm.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Repr {
-    F64,
-    Bool,
-    I32,
-    I64,
-    Ref,
-}
+pub(crate) use perry_abi::layout::descriptor::Repr;
 
 /// The value of `value` when it is a constant non-zero `i32` integer, as a divisor.
 pub(crate) fn nonzero_i32_constant(ctx: &Context, value: Value) -> Option<i32> {
@@ -42,21 +34,8 @@ pub(crate) fn nonzero_i32_constant(ctx: &Context, value: Value) -> Option<i32> {
 }
 
 pub(crate) fn repr(ctx: &Context, ty: TypeHandle) -> Result<Repr> {
+    let ty = perry_mir::present_type(ctx, ty);
     let deref = ty.deref(ctx);
-    if deref.is::<FP64Type>() || deref.is::<perry_mir::NeverType>() {
-        return Ok(Repr::F64);
-    }
-    if deref.is::<perry_mir::NumericType>() {
-        return Ok(Repr::I32);
-    }
-    if let Some(int) = deref.downcast_ref::<IntegerType>() {
-        return match int.width() {
-            1 => Ok(Repr::Bool),
-            8 | 16 | 32 => Ok(Repr::I32),
-            64 => Ok(Repr::I64),
-            width => bail_internal!("integers of width {width} are not supported"),
-        };
-    }
     if is_reference_type(ctx, ty)
         || deref.is::<ByteInputType>()
         || deref.is::<TransferType>()
@@ -64,46 +43,30 @@ pub(crate) fn repr(ctx: &Context, ty: TypeHandle) -> Result<Repr> {
     {
         return Ok(Repr::Ref);
     }
-    if let Some(optional) = deref.downcast_ref::<OptionalType>() {
-        let inner = optional.value();
-        drop(deref);
-        return repr(ctx, inner);
+    if let Some((kind, detail)) = perry_mir::JsonSchema::scalar_descriptor(ctx, ty) {
+        return Ok(Repr::decode(kind, detail));
     }
     bail_internal!("type {} has no Wasm representation", ty.disp(ctx))
 }
 
 pub(crate) fn wasm_type(ctx: &Context, ty: TypeHandle) -> Result<TypeHandle> {
-    Ok(match repr(ctx, ty)? {
-        Repr::F64 => FP64Type::get(ctx).into(),
-        Repr::I64 => IntegerType::get(ctx, 64, Signedness::Signless).into(),
+    Ok(match slot_kind(ctx, ty)? {
+        MemKind::F64 => FP64Type::get(ctx).into(),
+        MemKind::I64 => IntegerType::get(ctx, 64, Signedness::Signless).into(),
         _ => i32_type(ctx),
     })
 }
 
 pub(crate) fn slot_kind(ctx: &Context, ty: TypeHandle) -> Result<MemKind> {
-    Ok(repr(ctx, ty)?.slot_kind())
+    Ok(memory_kind(repr(ctx, ty)?))
 }
 
-impl Repr {
-    pub(crate) fn slot_kind(self) -> MemKind {
-        match self {
-            Self::F64 => MemKind::F64,
-            Self::I64 => MemKind::I64,
-            Self::Bool | Self::Ref | Self::I32 => MemKind::I32,
-        }
+pub(crate) fn memory_kind(repr: Repr) -> MemKind {
+    match repr {
+        Repr::F64 => MemKind::F64,
+        Repr::Integer(domain) if domain.bits() == 64 => MemKind::I64,
+        Repr::Integer(_) | Repr::Bool | Repr::Ref | Repr::Numeric => MemKind::I32,
     }
 }
 
-pub(crate) fn optional_inner(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
-    perry_mir::optional_value(ctx, ty)
-}
-
-/// Bytes an aggregate slot occupies: numeric alternatives keep a tag and a payload.
-pub(crate) fn slot_size(ctx: &Context, ty: TypeHandle) -> u32 {
-    if crate::values::is_numeric_type(ctx, ty) {
-        perry_abi::layout::array::Elements::Numeric
-    } else {
-        perry_abi::layout::array::Elements::Scalar
-    }
-    .stride()
-}
+pub(crate) use perry_mir::optional_value as optional_inner;

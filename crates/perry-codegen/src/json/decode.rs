@@ -1,4 +1,5 @@
 use crate::{function::FunctionLowering, runtime::Runtime};
+use perry_abi::layout::{array, descriptor};
 use perry_mir::{CopySlot, JsonCopyPlan, PlironResultExt};
 use perry_wit_diagnostics::{Result, internal};
 use pliron::{
@@ -41,7 +42,7 @@ impl FunctionLowering<'_, '_> {
             .ok_or_else(|| internal!("incompatible JSON copy types"))??;
             let plan = self.i32_const(ctx, plan as i32);
             let (bits, tag) = self.json_carrier_bits(ctx, operand.get_type(ctx), source);
-            let position = self.i32_const(ctx, 0);
+            let position = self.i32_const(ctx, descriptor::COPY_ROOT);
             let schema = self.i32_const(ctx, schema as i32);
             self.call_json_engine(
                 ctx,
@@ -86,30 +87,27 @@ impl FunctionLowering<'_, '_> {
         decoder: Runtime,
         input: [Value; 5],
     ) -> (Value, Value, Value) {
-        let address = if let Some(address) = self.state.json_result {
-            address
-        } else {
-            let mut bytes = vec![0; 16];
-            for message in [
-                "undefined value is not valid in JSON at this position",
-                "unexpected absent value in JSON copy",
-                "non-finite number is not valid for non-nullable target schema",
-                "JSON tag is not a case of the declared variant",
-                "incompatible receiver for native byte storage",
-            ] {
-                bytes.extend_from_slice(&self.state.data.string(message).to_le_bytes());
-            }
-            let address = self.state.data.append(8, &bytes);
-            self.state.json_result = Some(address);
-            address
-        };
+        let address = self.json_result();
         let out = self.i32_const(ctx, address as i32);
         let failed = self.runtime(ctx, decoder, input.into_iter().chain([out]).collect());
         (
-            self.load(ctx, MemKind::I64, out, 0),
+            self.load(ctx, MemKind::I64, out, descriptor::VALUE_BITS),
             failed,
-            self.load(ctx, MemKind::I32, out, 8),
+            self.load(ctx, MemKind::I32, out, descriptor::VALUE_TAG),
         )
+    }
+
+    fn json_result(&mut self) -> u32 {
+        if let Some(address) = self.state.json_result {
+            return address;
+        }
+        let mut bytes = vec![0; array::NUMERIC_SLOT as usize];
+        for &message in descriptor::FAILURE_MESSAGES {
+            bytes.extend_from_slice(&self.state.data.string(message).to_le_bytes());
+        }
+        let address = self.state.data.append(8, &bytes);
+        self.state.json_result = Some(address);
+        address
     }
 
     fn json_copy_plan(
@@ -124,11 +122,12 @@ impl FunctionLowering<'_, '_> {
         let slots = layout
             .slots(pair)
             .ok_or_else(|| internal!("missing JSON copy layout"))?;
-        let target = self.layout_descriptor(ctx, pair.1)?;
+        // A scalar copy finishes before the next child is decoded.
+        let result = self.json_result();
         let source = self.layout_descriptor(ctx, pair.0)?;
         let plan = self.state.data.append(4, &vec![0; 8 + 8 * slots.len()]);
         self.state.json_copy_plans.insert(pair, plan);
-        let mut words = vec![target, source];
+        let mut words = vec![result, source];
         for slot in slots {
             let entry = if let Some(slot) = slot {
                 let offset = match *slot {

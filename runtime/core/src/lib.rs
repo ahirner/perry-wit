@@ -16,6 +16,7 @@ pub mod array;
 #[cfg(feature = "collectible")]
 mod buffers;
 mod collectible;
+mod descriptor;
 pub mod exception;
 pub mod future;
 pub mod host;
@@ -38,11 +39,6 @@ mod heap;
 #[cfg(target_arch = "wasm32")]
 #[global_allocator]
 static ALLOCATOR: heap::Allocator = heap::Allocator::new();
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_absence_base(kind: u32) -> u64 {
-    layout::descriptor::Absent::Undefined.bits(kind)
-}
 
 macro_rules! dlist_push_front {
     ($head:expr, $node:expr, $prev:ident, $next:ident) => {{

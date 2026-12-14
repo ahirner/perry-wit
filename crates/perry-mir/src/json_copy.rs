@@ -430,7 +430,7 @@ impl JsonCopyPlan {
                     slots.push(child);
                 }
             }
-            _ if scalar_copy(ctx, source, target, schemas) => slots.push(None),
+            _ if scalar_copy(ctx, source, target) => {}
             _ => return None,
         }
         for slot in slots.iter().flatten() {
@@ -441,19 +441,19 @@ impl JsonCopyPlan {
     }
 }
 
-fn scalar_copy(
-    ctx: &Context,
-    source: TypeHandle,
-    target: TypeHandle,
-    schemas: (Option<JsonSchema>, Option<JsonSchema>),
-) -> bool {
-    let numeric = source.deref(ctx).is::<crate::NumericType>()
-        || matches!(schemas.0, Some(JsonSchema::Number | JsonSchema::Integer(_)));
-    numeric
-        && (target.deref(ctx).is::<crate::NumericType>()
-            || matches!(schemas.1, Some(JsonSchema::Number)))
-        || source == target
-            && (numeric || matches!(schemas.0, Some(JsonSchema::Boolean | JsonSchema::String)))
+fn scalar_copy(ctx: &Context, source: TypeHandle, target: TypeHandle) -> bool {
+    use perry_abi::layout::descriptor::Codec;
+    let codec = |ty| JsonSchema::scalar_descriptor(ctx, ty).map(|(kind, _)| Codec::of(kind));
+    match codec(target) {
+        Some(Codec::Number) => matches!(
+            codec(source),
+            Some(Codec::Number | Codec::Signed | Codec::Unsigned)
+        ),
+        Some(Codec::Signed | Codec::Unsigned | Codec::Boolean | Codec::String | Codec::Empty) => {
+            source == target
+        }
+        Some(Codec::Value | Codec::Opaque | Codec::Aggregate) | None => false,
+    }
 }
 
 #[derive(Eq, PartialEq, Hash)]

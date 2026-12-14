@@ -110,6 +110,7 @@ macro_rules! intrinsic_catalog {
                 NumberSub = "perry_number_sub" (I32, I64, I32, I64, I32, I32) -> I32;
                 NumberMul = "perry_number_mul" (I32, I64, I32, I64, I32, I32) -> I32;
                 NumberRem = "perry_number_rem" (I32, I64, I32, I64, I32, I32) -> I32;
+                NumberFloat = "perry_number_float" (I32, I64, I32) -> F64;
                 NumberAbs = "perry_number_abs" (I32, I64, I32) -> I32;
                 NumberExtremum = "perry_number_extremum" (I32, I64, I32, I64, I32, I32) -> I32;
                 NumberRelation = "perry_number_relation" (I32, I64, I32, I64) -> I32;

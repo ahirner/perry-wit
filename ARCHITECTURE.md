@@ -55,13 +55,13 @@ A WIT resolver and declaration ID identify one type across SDK paths, re-exports
 
 ## Type inference
 
-One worklist solves types, value dependencies, stored values and layout requirements. A read subscribes the evaluating instance to a fact, even when it is still empty. A new reference, write or exposure can wake a caller whose result type stayed `void`. Each evaluation replaces its subscriptions. Empty elements settle to `never` after the queue drains. An observed reference with a type but no remaining evidence becomes open.
+One worklist solves types, value dependencies, stored values and layout requirements. A read subscribes the evaluating instance to a fact, even when it is still empty. A new reference, write or exposure can wake a caller whose result type stayed `void`. Each evaluation replaces its subscriptions. The solver discovers requested bodies before replaying readers of changed facts. Empty elements settle to `never` after the queue drains. An observed reference with a type but no remaining evidence becomes open.
 
 ### Storage origins
 
 **Possible aliases constrain layout. Sharing a layout supplies no evidence of aliasing.** A logical type determines which operations a value permits. A specialization key keeps logical structure, independent of which arguments refer to the same object. A value location in `Facts` holds a logical type and its provenance. A scalar can depend on a field without referencing the object that owns it. Only physical layout locations can merge.
 
-An origin names an allocation, an input or a deferred read. An open set retains its known members. Empty sets and singletons fit in the value. Larger sets share interned slices of occupied bitmap words. Each object has slots for fields, tuple positions, array elements and other projections. Stores join the evaluated value into every possible destination. Replacing a field preserves references previously read from it. An unknown key overlaps future keys. A read subscribes to the object even before the first matching store.
+An origin names an allocation, an input, a deferred read or a call outcome. An open set retains its known members. Empty sets and singletons fit in the value. Larger sets share interned slices of occupied bitmap words. Each object has slots for fields, tuple positions, array elements and other projections. Stores join the evaluated value into every possible destination. Replacing a field preserves references previously read from it. An unknown key overlaps future keys. A read subscribes to the object even before the first matching store.
 
 A local that saves an unknown object gives it a stable name without proving freshness. Reads project known members and keep an open result for unknown ones. Exposure follows stored references, including later additions. Every exposed object sees the same residual writes in its scope. Looking up one method on an unknown receiver therefore needs no scan of unrelated exposed objects.
 
@@ -70,6 +70,12 @@ At each executing call, one substitution binds parameters, receiver and environm
 For `rows.push([a, "x"])`, the element slot of `rows` receives the tuple, and its first position holds a reference to `a`. A write through a wider view of `rows[0][0]` requires the allocator, call signatures, stores and reads to agree on the representation of `undefined`. Another list using that representation retains its own contents. Lowering receives the resolved layouts. The origin graph ends at inference.
 
 A structural annotation can describe a view of an existing record. Arguments and results keep the original object, including any extra fields. If a conditional selects between two records, both allocations must support the shared field layout. The compiler checks the actual allocations after substitution. A fresh literal can take its destination layout at construction.
+
+### Property access
+
+A property read can select a data slot or call a getter. The solver tracks both possibilities and keeps the lookup base separate from the receiver. In `super.x` the getter comes from the prototype and runs with the original `this`. Its result carries the references returned by that call. A setter receives the original argument. Lowering uses the selected access at the source site.
+
+Checking presence, inspecting a descriptor and deleting a key do not read the property value. Copying takes a snapshot of own keys, checks each key’s current enumerability and then reads it. A getter can delete a later key. `Object.assign` writes through a target setter. Object spread creates an own data property.
 
 ### Narrowing
 
@@ -107,6 +113,8 @@ Reading or writing a function as an object, or storing it in a dynamic value, gi
 
 `SourceCall` describes calls, forwarded calls and construction for inference, effect substitution and lowering. All three expand literal spreads in the same order. A bound function retains the target, original receiver and argument prefix. Construction supplies its own receiver. The callee initializes parameters from the supplied arguments and allocates an `arguments` object only when observing the count alone is insufficient.
 
+A built-in’s home identifies the namespace, constructor or prototype that owns it. The ABI registry supplies its global visibility, prototype chain, display tag and native descriptor. Direct calls and calls through a saved function use the same member identity. Borrowed calls keep the supplied receiver.
+
 ### Composite layouts
 
 Dictionaries lower to arrays of key-value entry records, allowing MIR heap analysis to track dictionary values uniformly with array elements. Open heap summaries mark parsed JSON, spreads, external inputs, and overflowed alias sets so the optimizer preserves retained JSON fields whenever downstream operations can observe them.
@@ -122,13 +130,17 @@ Dictionaries lower to arrays of key-value entry records, allowing MIR heap analy
 `ProgramFacts` computes interprocedural numeric refinements (integer domains and intervals with two-step loop widening), purity and allocation effects, parameter escape provenance, receiver presence, regex origins, promise outcomes, and heap summaries across recursive call cycles. The numeric analysis propagates ranges forward and bitwidth demand backward [[3]](#ref-3).
 Refinements select native `i32`, `i64`, `f64`, or lossless tagged 64-bit `perry.numeric` representations and specialize synchronous and asynchronous callees for known integer arguments. Numeric ranges and heap facts eliminate redundant access checks.
 
+A MIR heap cell shares layout constraints with cells that can hold the same value. Object references travel forward along value flow. Sharing a layout never adds the other cell’s objects to the source. This also applies to the fulfillment slot of a promise.
+
 MIR preparation promotes slots, specializes callees, inlines small leaves, and promotes read-only record parameters.
 
 Each cleanup round runs one pliron canonicalization worklist. Local rules implement `CanonicalizeInterface` and notify the rewriter of changes so it can revisit users. The outer loop coordinates SCCP, block arguments, closed-record SROA and dead-code elimination. Debug and test builds check that each changing round decreases the IR complexity measure.
 
 JSON round-trip normalization, unwrap reuse, and bounds elision run next, followed by a second cleanup fixed point. Finally, ownership lowering reuses uniquely owned appends in place, lowers single characters to Unicode scalars, splits oversized functions into parts the Wasm engine compiles separately (dominator subtrees and groups of branch-table arms with one entry and returning or scalar-selected exits), and assigns synchronous frame lifetimes.
 
-Shared WAT codecs use static layout descriptors for `JSON.parse` on known shapes, while `JSON.stringify` boxes a value into a dynamic node and serializes it in the standard library. A single-use stringify/parse pair lowers to a descriptor-driven deep copy when a compatible copy plan preserves observable fields and intervening effects preserve the snapshot.
+A native descriptor selects a physical representation and a JSON conversion independently. For example, an absence-only field and a number share the same 64-bit carrier. Only the number accepts a numeric token. The ABI defines both decisions, slot access and absence encoding. The WAT decoder traverses fields and elements using dispatch generated from that table.
+
+`JSON.stringify` normally serializes a boxed value. MIR can replace a single-use stringify/parse pair with a native copy when the schemas preserve observable fields and intervening effects preserve the snapshot. The copy converts an undefined array element to `null` and omits an undefined object property.
 
 ## Code generation
 

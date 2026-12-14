@@ -97,7 +97,7 @@ impl FunctionLowering<'_, '_> {
             if repr == Repr::Ref {
                 self.runtime_void(ctx, Runtime::GcStoreGlobal, vec![slot, value]);
             } else {
-                self.store(ctx, repr.slot_kind(), slot, 0, value);
+                self.store(ctx, crate::repr::memory_kind(repr), slot, 0, value);
                 let one = self.i32_const(ctx, 1);
                 self.store(ctx, MemKind::I32, slot, cell::INITIALIZED, one);
             }
@@ -438,7 +438,7 @@ impl FunctionLowering<'_, '_> {
                 ctx,
                 i32::from(combinator.combinator(ctx) == Combinator::All),
             );
-            let elements = self.i32_const(ctx, Self::array_element_kind(ctx, payload)? as i32);
+            let elements = self.i32_const(ctx, repr(ctx, payload)?.elements() as i32);
             let promise = self.runtime(ctx, Runtime::PromiseCombine, vec![inputs, all, elements]);
             self.define(ctx, op, promise);
             return Ok(());

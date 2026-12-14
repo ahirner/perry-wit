@@ -277,14 +277,12 @@ impl FunctionLowering<'_, '_> {
             let undef = self.absence_test(ctx, value, source, false)?;
             let null = self.absence_test(ctx, value, source, true)?;
             let omit = self.is_omitted(ctx, value, source)?;
-            let not_omit = self.num(ctx, NumOpcode::I32Eqz, vec![omit]);
-            let undef_not_omit = self.num(ctx, NumOpcode::I32And, vec![undef, not_omit]);
             let tag_float = self.i32_const(ctx, FLOAT);
             let tag_null = self.i32_const(ctx, NULL);
             let tag_undef = self.i32_const(ctx, UNDEFINED);
             let tag_omit = self.i32_const(ctx, OMITTED);
             let tag = self.select(ctx, null, tag_null, tag_float);
-            let tag = self.select(ctx, undef_not_omit, tag_undef, tag);
+            let tag = self.select(ctx, undef, tag_undef, tag);
             let tag = self.select(ctx, omit, tag_omit, tag);
             // `undefined` already covers omission.
             let absent = self.num(ctx, NumOpcode::I32Or, vec![undef, null]);
@@ -304,8 +302,6 @@ impl FunctionLowering<'_, '_> {
         Ok((self.i32_const(ctx, tag), payload))
     }
 
-    /// Convert present numeric payloads with nontrapping conversions and select the absent
-    /// sentinel when the tag indicates absence.
     fn untag_numeric(
         &mut self,
         ctx: &mut Context,
@@ -313,43 +309,18 @@ impl FunctionLowering<'_, '_> {
         payload: Value,
         target: TypeHandle,
     ) -> Result<Value> {
-        let inner = crate::repr::optional_inner(ctx, target);
-        let scalar = inner.unwrap_or(target);
-        let float_type = FP64Type::get(ctx).into();
-        let float = self.num(ctx, NumOpcode::F64ReinterpretI64, vec![payload]);
-        let float = self.numeric_cast(ctx, float, float_type, scalar)?;
-        let signed_type = integer_type(ctx, Integer::I64).into();
-        let mut integer = self.numeric_cast(ctx, payload, signed_type, scalar)?;
-        if scalar == float_type {
-            let unsigned_type = integer_type(ctx, Integer::U64).into();
-            let unsigned = self.numeric_cast(ctx, payload, unsigned_type, scalar)?;
-            let one = self.i32_const(ctx, 1);
-            let signed = self.num(ctx, NumOpcode::I32And, vec![tag, one]);
-            integer = self.select(ctx, signed, integer, unsigned);
+        if repr(ctx, target)? == Repr::F64 {
+            let optional =
+                self.i32_const(ctx, i32::from(perry_mir::absence(ctx, target).is_some()));
+            return Ok(self.runtime(ctx, Runtime::NumberFloat, vec![tag, payload, optional]));
         }
-        let is_float = self.num(ctx, NumOpcode::I32Eqz, vec![tag]);
-        let present = self.select(ctx, is_float, float, integer);
-        let Some(_) = inner else { return Ok(present) };
-        let absent = self.is_absent_tag(ctx, tag);
-        let null_tag = self.i32_const(ctx, NULL);
-        let omit_tag = self.i32_const(ctx, OMITTED);
-        let is_null = self.num(ctx, NumOpcode::I32Eq, vec![tag, null_tag]);
-        let is_omit = self.num(ctx, NumOpcode::I32Eq, vec![tag, omit_tag]);
-        let undef_val = self.undefined(ctx, target)?;
-        let null_val = self.null(ctx, target)?;
-        let omit_val = self.omitted(ctx, target)?;
-        let absent_val = self.select(ctx, is_null, null_val, undef_val);
-        let absent_val = self.select(ctx, is_omit, omit_val, absent_val);
-        Ok(self.select(ctx, absent, absent_val, present))
-    }
-
-    /// Whether `tag` is `undefined`, `null` or omitted.
-    fn is_absent_tag(&mut self, ctx: &mut Context, tag: Value) -> Value {
-        let undef_tag = self.i32_const(ctx, UNDEFINED);
-        let omit_tag = self.i32_const(ctx, OMITTED);
-        let ge_undef = self.num(ctx, NumOpcode::I32GeU, vec![tag, undef_tag]);
-        let le_omit = self.num(ctx, NumOpcode::I32LeU, vec![tag, omit_tag]);
-        self.num(ctx, NumOpcode::I32And, vec![ge_undef, le_omit])
+        let float = self.num(ctx, NumOpcode::F64ReinterpretI64, vec![payload]);
+        let float = self.numeric_cast(ctx, float, FP64Type::get(ctx).into(), target)?;
+        let integer =
+            self.numeric_cast(ctx, payload, integer_type(ctx, Integer::I64).into(), target)?;
+        let float_tag = self.i32_const(ctx, FLOAT);
+        let is_float = self.num(ctx, NumOpcode::I32Eq, vec![tag, float_tag]);
+        Ok(self.select(ctx, is_float, float, integer))
     }
 
     pub(super) fn binary(

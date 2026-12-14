@@ -8,16 +8,20 @@ use wasmtime::Val;
 fn normalize_json_copy_rewrites_parse_stringify_and_preserves_edge_cases() -> Result<()> {
     let compiled = compile(
         r#"
-interface Item { a: number; b?: number; tags: string[] }
+interface Item { a: number; b?: number; tags: string[]; nil: null; missing: undefined }
 export function run(x: number) {
-    const src: Item = { a: x === 0 ? -0 : x, b: undefined, tags: ["ok"] };
-    const other: Item = { a: 1, tags: [] };
+    const src: Item = { a: x === 0 ? -0 : x, b: undefined, tags: ["ok"], nil: null, missing: undefined };
+    const other: Item = { a: 1, tags: [], nil: null, missing: undefined };
     const text = JSON.stringify(src);
     other.a = 99;
     const copy = JSON.parse<Item>(text);
     const second = JSON.parse<Item>(JSON.stringify(copy));
     second.tags.push("second");
-    const mutated: Item = { a: 10, tags: [] };
+    if (second.nil !== null || !("nil" in second) || "missing" in second) return -3;
+    const sparse: (null | undefined)[] = [null, , undefined, null];
+    const dense = JSON.parse<null[]>(JSON.stringify(sparse));
+    if (dense.length !== 4 || !(1 in dense) || dense[1] !== null || dense[2] !== null) return -4;
+    const mutated: Item = { a: 10, tags: [], nil: null, missing: undefined };
     const mText = JSON.stringify(mutated);
     mutated.a = 20;
     const preserved = JSON.parse<Item>(mText);
@@ -27,7 +31,7 @@ export function run(x: number) {
     if (Object.keys(dictionary).length !== 1 || ("drop" in dictionary) || dictionary.keep !== x) return -2;
     let threw = false;
     try {
-        JSON.parse<Item>(JSON.stringify({ a: NaN, tags: ["bad"] }));
+        JSON.parse<Item>(JSON.stringify({ a: NaN, tags: ["bad"], nil: null, missing: undefined }));
     } catch (_e) {
         threw = true;
     }

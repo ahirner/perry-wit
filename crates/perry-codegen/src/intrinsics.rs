@@ -30,7 +30,7 @@ impl FunctionLowering<'_, '_> {
         let byte_type =
             perry_mir::integer_type(ctx, perry_abi::layout::numeric::Integer::U8).into();
         self.counted_loop(ctx, len, |b, ctx, index| {
-            let slot = b.slot_address(ctx, data, index, element);
+            let slot = b.slot_address(ctx, data, index, element)?;
             let value = b.load_slot_value(ctx, slot, 0, element)?;
             let byte = b.cast_value(ctx, value, element, byte_type)?.scalar()?;
             let target = b.num(ctx, NumOpcode::I32Add, vec![buffer, index]);

@@ -1,5 +1,5 @@
 //! ECMAScript Math operations over binary64 numbers.
-use perry_rt_sys::layout::array;
+use perry_rt_sys::layout::{array, descriptor::NativeValue};
 
 /// `base ** exponent` of two numbers: IEEE pow, except that a NaN exponent, or an infinite one
 /// on a base of magnitude 1, gives NaN.
@@ -22,19 +22,14 @@ pub(crate) extern "C" fn std_math_hypot(values: &array::Header) -> f64 {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_math_hypot_numeric(values: &array::Header) -> f64 {
-    #[repr(C)]
-    struct Slot {
-        tag: i32,
-        payload: u64,
-    }
-    const _: () = assert!(size_of::<Slot>() == array::NUMERIC_SLOT as usize);
     // SAFETY: a dense array of tagged numbers. The padding after each tag is uninitialized.
-    let slots =
-        unsafe { core::slice::from_raw_parts(values.data.cast::<Slot>(), values.len as usize) };
+    let slots = unsafe {
+        core::slice::from_raw_parts(values.data.cast::<NativeValue>(), values.len as usize)
+    };
     hypot(
         slots
             .iter()
-            .map(|slot| crate::number::number(slot.tag, slot.payload).as_f64()),
+            .map(|slot| crate::number::number(slot.tag, slot.bits).as_f64()),
     )
 }
 

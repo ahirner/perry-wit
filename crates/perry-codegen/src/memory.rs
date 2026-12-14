@@ -586,7 +586,7 @@ impl FunctionLowering<'_, '_> {
     }
 
     pub(super) fn new_promise(&mut self, ctx: &mut Context, payload: TypeHandle) -> Result<Value> {
-        let payload = self.i32_const(ctx, Self::array_element_kind(ctx, payload)? as i32);
+        let payload = self.i32_const(ctx, repr(ctx, payload)?.elements() as i32);
         Ok(self.runtime(ctx, Runtime::PromiseNew, vec![payload]))
     }
 
@@ -620,7 +620,7 @@ impl FunctionLowering<'_, '_> {
         capacity: Value,
         element: TypeHandle,
     ) -> Result<Value> {
-        let elem_kind = Self::array_element_kind(ctx, element)?;
+        let elem_kind = repr(ctx, element)?.elements();
         if self.state.collectible {
             let references = self.i32_const(ctx, elem_kind as i32);
             Ok(self.runtime(

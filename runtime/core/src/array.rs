@@ -132,6 +132,45 @@ unsafe fn concat_holes(
     }
 }
 
+/// A JSON copy visits every index. A hole has no source slot.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn perry_array_slot(
+    array: &Array,
+    index: u32,
+    elements: u32,
+) -> *const u64 {
+    unsafe {
+        if is_hole(array.holes, index) {
+            return core::ptr::null();
+        }
+        array
+            .data
+            .add(index as usize * Elements::decode(elements).words())
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn perry_append_slot(
+    array: *mut Array,
+    elements: u32,
+    bits: u64,
+    tag: i32,
+) {
+    use crate::layout::descriptor::NativeValue;
+    unsafe {
+        let elements = Elements::decode(elements);
+        let index = (*array).len;
+        let len = crate::sequence_length(index, 1);
+        reserve(array, len, elements);
+        let slot = (*array).data.add(index as usize * elements.words());
+        NativeValue { bits, tag }.write(slot.cast(), elements);
+        if !(*array).holes.is_null() {
+            set_hole((*array).holes, index, false);
+        }
+        (*array).len = len;
+    }
+}
+
 /// Extend a write beyond the current length, clearing references and marking skipped slots.
 ///
 /// # Safety

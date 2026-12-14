@@ -991,37 +991,22 @@ pub(crate) fn primitive_text(value: Json) -> Option<*mut u8> {
 #[unsafe(export_name = "std_json_box")]
 pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
     let flags = address(desc) & descriptor::ABSENCE_MASK;
-    let desc = node(address(desc) & descriptor::SCHEMA_MASK as u32);
     unsafe {
-        let kind = word(desc, 0);
-        if kind == descriptor::JSON_NUMERIC {
-            use perry_rt_sys::layout::numeric::Tag;
-            return match Tag::try_from(tag) {
-                Ok(Tag::Null) => new_node(NULL),
-                Ok(Tag::Undefined | Tag::Omitted) | Err(_) => null_mut(),
-                Ok(tag) => super::numeric_node(Number::from_numeric(tag, bits)),
-            };
-        }
-        if flags != 0
-            && let Some(absent) = descriptor::Absent::decode(kind, bits)
-            && absent.allowed(flags)
-        {
+        let (kind, repr) = descriptor::header(address(desc));
+        let desc = node(address(desc) & descriptor::SCHEMA_MASK as u32);
+        let value = descriptor::NativeValue { bits, tag }.normalized(repr);
+        let bits = value.bits;
+        if let Some(absent) = value.absence(repr, flags) {
             return match absent {
                 descriptor::Absent::Null => new_node(NULL),
                 descriptor::Absent::Undefined | descriptor::Absent::Omitted => null_mut(),
             };
         }
+        if let Some(value) = value.number(repr) {
+            return numeric_node(value);
+        }
         match kind {
-            descriptor::NUMBER => std_json_from_number(f64::from_bits(bits)),
             descriptor::BOOLEAN => scalar_node(BOOLEAN, bits as u32),
-            descriptor::SIGNED_INT | descriptor::UNSIGNED_INT => {
-                let shift = 64 - word(desc, 4);
-                if kind == descriptor::SIGNED_INT {
-                    numeric_node(Number::Signed(((bits << shift) as i64) >> shift))
-                } else {
-                    numeric_node(Number::Unsigned((bits << shift) >> shift))
-                }
-            }
             descriptor::STRING => node(bits as u32),
             descriptor::JSON_READ_RESULT => {
                 let read = &mut *node(bits as u32).cast::<perry_rt_sys::ReadResult>();
