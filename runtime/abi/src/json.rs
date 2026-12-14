@@ -84,6 +84,7 @@ pub const STRING_FLAGS: usize = crate::layout::string::FLAGS as usize;
 /// String flag of a compiled property name: one node per name and module, so two atoms with
 /// different addresses name different keys.
 pub const ATOM: u32 = 1;
+/// Wrapped primitive pointer on objects, tuple tail offset on arrays.
 pub const METADATA: usize = 28;
 pub const NODE_BYTES: u32 = 32;
 pub use crate::layout::record::PACKED_FIELDS;
@@ -231,7 +232,7 @@ pub fn syntax_message(input: &[u8], offset: u32, mut emit: impl FnMut(&[u8])) {
                 carriage_return = false;
             }
             _ => {
-                if byte & 0xC0 != 0x80 {
+                if !crate::utf8::is_continuation(byte) {
                     column += 1;
                 }
                 carriage_return = false;

@@ -13,6 +13,7 @@ pub(super) fn preserve_arguments(
     let ast::Callee::Expr(callee) = &mut call.callee else {
         return;
     };
+    use crate::engine::boundary::{Home, drops_arguments};
     // Perry's microtask intrinsics discard the call site. An ordinary call retains it.
     // A static that `builtins.ts` implements stays a call of a member of the constructor, which
     // perry-hir reads as the global binding only within parentheses.
@@ -38,7 +39,10 @@ pub(super) fn preserve_arguments(
                 return;
             }
         }
-        if crate::engine::boundary::static_function(&class.sym, method).is_some() {
+        if crate::engine::boundary::static_function(&class.sym, method).is_some()
+            || class.sym == "Number"
+                && drops_arguments(Home::NumberConstructor, method, call.args.len())
+        {
             if let ast::MemberProp::Computed(property) = &member.prop {
                 member.prop =
                     ast::MemberProp::Ident(ast::IdentName::new(method.into(), property.span));
@@ -55,7 +59,10 @@ pub(super) fn preserve_arguments(
         }
     }
     let preserve = match &**callee {
-        ast::Expr::Ident(id) => id.sym == "queueMicrotask",
+        ast::Expr::Ident(id) => {
+            id.sym == "queueMicrotask"
+                || id.ctxt == unresolved && drops_arguments(Home::Global, &id.sym, call.args.len())
+        }
         ast::Expr::Member(member) if let ast::MemberProp::Ident(method) = &member.prop => {
             method.sym == "nextTick"
                 && matches!(&*member.obj, ast::Expr::Ident(_))

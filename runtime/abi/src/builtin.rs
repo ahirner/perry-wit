@@ -55,13 +55,14 @@ macro_rules! objects {
             }
 
             /// Instance lookup and the runtime traverse the same inheritance edges.
-            pub fn prototype_parent(name: &[u8]) -> Option<&'static [u8]> {
+            pub fn prototype_parent(name: &[u8]) -> Option<&'static str> {
                 $($(
                     if name == $name.as_bytes() {
-                        return Some(Self::$parent.name().as_bytes());
+                        return Some(Self::$parent.name());
                     }
                 )?)*
-                None
+                let base = Self::ErrorPrototype.name();
+                (name != base.as_bytes() && crate::layout::exception::error_statuses(name).is_some()).then_some(base)
             }
 
             /// A view without a dedicated layout stores its class name beside the payload.
@@ -138,8 +139,9 @@ objects! {
     Global "Object" => ObjectPrototype, ObjectConstructor;
     Global "Function" => FunctionPrototype: ObjectPrototype;
     Global "Array" => ArrayPrototype, ArrayConstructor;
-    Global "String" => StringPrototype, StringConstructor;
-    Global "Number" => NumberPrototype, NumberConstructor;
+    Global "String" => StringPrototype: ObjectPrototype, StringConstructor;
+    Global "Number" => NumberPrototype: ObjectPrototype, NumberConstructor;
+    Global "Boolean" => BooleanPrototype: ObjectPrototype;
     Global "BigInt" => BigIntPrototype;
     Global "Date" => DatePrototype, DateConstructor = JSON_DATE;
     Global "RegExp" => RegExpPrototype = JSON_REGEX;
@@ -187,11 +189,11 @@ objects! {
 }
 
 impl Home {
-    pub const fn parent(self) -> Option<Self> {
-        match self.chain() {
-            [_, parent, ..] => Some(*parent),
-            _ => None,
-        }
+    pub const fn wraps_primitive(self) -> bool {
+        matches!(
+            self,
+            Self::StringPrototype | Self::NumberPrototype | Self::BooleanPrototype
+        )
     }
 
     pub const fn global(self) -> bool {

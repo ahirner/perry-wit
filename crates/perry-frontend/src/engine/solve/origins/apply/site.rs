@@ -234,10 +234,7 @@ impl<'h> Solver<'h, '_> {
                 Some(dest)
             }
             ClassNew(class) => {
-                let args = match expr {
-                    Expr::NewDynamic { args, .. } => args.as_slice(),
-                    _ => crate::source::constructors::arguments(expr).ok()?.0,
-                };
+                let args = crate::source::constructors::arguments(expr).ok()?.0;
                 let (args, spread) = self.operands_for(site, Arguments::Plain(args));
                 actuals.receiver = self.facts.allocation(site);
                 Some(self.apply_constructor(

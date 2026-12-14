@@ -11,9 +11,7 @@ use perry_rt_sys::json::{
     member::{self, ACCESSOR, ENUMERABLE, NATIVE_FIELD, PERMANENT, PRIVATE, READ_ONLY},
     object::{self, Member},
 };
-pub(super) use prototypes::{
-    ancestors, error_kind, has_null_prototype, inherited_element, object_to_string,
-};
+pub(super) use prototypes::{ancestors, has_null_prototype, inherited_element, object_to_string};
 use prototypes::{builtin_prototype, prototype, prototype_value};
 use view::ArrayValue;
 
@@ -716,7 +714,7 @@ impl ErrorField {
 /// undefined when absent. Unlike [read] it neither formats a stack nor converts a key, so
 /// formatting an error recurses into no other formatting. `None` after a raise.
 pub(crate) fn error_field(value: Json, field: ErrorField) -> Option<Json> {
-    if tag(value) == EXCEPTION && !prototypes::replaced(value) {
+    if tag(value) == EXCEPTION && prototypes::explicit_prototype(value).is_none() {
         return builtin_chain_field(value, field);
     }
     for holder in ancestors(value) {

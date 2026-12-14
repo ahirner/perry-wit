@@ -29,7 +29,6 @@ impl<'h> ModuleIndex<'h> {
         {
             idx.add_template(TemplateView {
                 result: Ty::DYNAMIC,
-                constructible: builtin.constructible,
                 ..TemplateView::synthetic(TemplateKind::Builtin(builtin), builtin.key.name())
             });
         }

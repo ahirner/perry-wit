@@ -316,9 +316,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                         return Ok(self.instance_type(s.inst, id));
                     }
                     self.coerce_arguments(s.inst, args, &inputs, Ty::DYNAMIC);
+                } else if let Arguments::Packed(list) = call.args {
+                    self.eval_expr(s, list)?;
                 } else {
-                    for (arg, _) in call.args {
-                        self.eval_expr(s, arg)?;
+                    let Some((inputs, _)) = self.reachable_call_inputs(s, call, None)? else {
+                        return Ok(Ty::NEVER);
+                    };
+                    for ty in inputs {
+                        self.make_dynamic(ty);
                     }
                 }
                 self.record_coercion(s.inst, constructor, ty, Ty::DYNAMIC);
@@ -329,7 +334,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.record_site(s.inst, expr, SiteResolution::Call(CallTarget::Construct));
                 return Ok(Ty::DYNAMIC);
             }
-            crate::source::Callee::Math => {
+            crate::source::Callee::Numeric => {
                 let Some((inputs, spread)) = self.reachable_call_inputs(s, call, None)? else {
                     return Ok(Ty::NEVER);
                 };

@@ -14,13 +14,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             if result.is_err() {
                 return;
             }
-            result = self.eval_expr(s, child).and_then(|ty| {
-                if matches!(expr, Expr::ParseInt { .. }) {
-                    self.convert_to_primitive(s.inst, ty)?;
-                } else if boxed.iter().any(|&operand| std::ptr::eq(operand, child)) {
+            result = self.eval_expr(s, child).map(|ty| {
+                if boxed.iter().any(|&operand| std::ptr::eq(operand, child)) {
                     self.make_dynamic(ty);
                 }
-                Ok(())
             });
         });
         result

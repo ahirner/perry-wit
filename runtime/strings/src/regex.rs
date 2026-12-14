@@ -307,7 +307,10 @@ unsafe fn next_match(text: &[u8], mut pos: usize, program: *const u8) -> Option<
     while pos <= text.len() {
         let end = unsafe { forward.find::<false>(text, pos, text.len()) }?;
         // Only empty matches can split a UTF-8 scalar. Resume at the next boundary.
-        if text.get(end).is_some_and(|b| b & 0xc0 == 0x80) {
+        if text
+            .get(end)
+            .is_some_and(|b| perry_rt_sys::utf8::is_continuation(*b))
+        {
             pos = crate::text::pattern::next_boundary(text, end);
             continue;
         }

@@ -363,8 +363,20 @@ impl FunctionLowering<'_, '_> {
                 None
             }
             Intrinsic::JsonIsUndefined => Some(self.num(ctx, NumOpcode::I32Eqz, args)),
+            Intrinsic::ExceptionIs => {
+                let &[exception, statuses] = args.as_slice() else {
+                    return Err(internal!(
+                        "an exception test takes an error and a status mask"
+                    ));
+                };
+                Some(self.exception_in(ctx, exception, statuses))
+            }
             Intrinsic::ExceptionSetCause => {
-                let (exception, cause) = (args[0], args[1]);
+                let &[exception, cause] = args.as_slice() else {
+                    return Err(internal!(
+                        "setting an exception cause takes an error and its cause"
+                    ));
+                };
                 use perry_abi::layout::exception::{CAUSE, FLAGS, HAS_CAUSE};
                 self.store(ctx, MemKind::I32, exception, CAUSE, cause);
                 let flags = self.load(ctx, MemKind::I32, exception, FLAGS);

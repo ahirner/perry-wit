@@ -3,10 +3,9 @@
 // does, so its conversions call guest methods, while the `runtime.ts` functions it calls run as
 // that module's do. Each ambient `json_` function is the perry-std intrinsic of that name.
 
-declare function json_number_call(value: unknown): number;
 declare function json_new_error(message: unknown, options: unknown, name: string): unknown;
 declare function json_error_to_string(error: unknown): string;
-declare function json_to_object(value: unknown): unknown;
+declare function json_primitive_value(value: unknown): any;
 declare function json_bytes_new(source: unknown, offset: unknown, length: unknown): Uint8Array;
 declare function bytes_new(length: number): Uint8Array;
 declare function int32_array_new(length: number): Int32Array;
@@ -144,14 +143,16 @@ export async function promiseAllSettled(values: unknown) {
   return Promise.all(pending);
 }
 
-export function numberCall(...values: unknown[]): number { return values.length === 0 ? 0 : json_number_call(values[0]); }
+export function numberCall(...values: unknown[]): number { return values.length === 0 ? 0 : Number(values[0]); }
+export function stringNew(...values: unknown[]): string { return values.length === 0 ? "" : text(values[0], []); }
+export function booleanCall(value: unknown): boolean { return !!value; }
 export function stringCall(...values: unknown[]): string { return values.length === 0 ? "" : String(values[0]); }
 export function errorCall(message: unknown, options: unknown): unknown { return json_new_error(message, options, "Error"); }
 export function typeErrorCall(message: unknown, options: unknown): unknown { return json_new_error(message, options, "TypeError"); }
 export function rangeErrorCall(message: unknown, options: unknown): unknown { return json_new_error(message, options, "RangeError"); }
 export function referenceErrorCall(message: unknown, options: unknown): unknown { return json_new_error(message, options, "ReferenceError"); }
 export function syntaxErrorCall(message: unknown, options: unknown): unknown { return json_new_error(message, options, "SyntaxError"); }
-export function objectCall(value: unknown): unknown { return json_to_object(value); }
+export function objectCall(value: unknown): unknown { return Object(value); }
 /** `Array` called with `items`; a subclass instance holds its prototype, so the array is a dynamic one. */
 export function arrayCall(...items: unknown[]): unknown { return json_array_construct(items); }
 export function uint8ArrayNew<T, O, L>(source: T, offset: O, length: L): Uint8Array {
@@ -194,8 +195,6 @@ export function numberIsFinite(value: unknown): boolean { return json_is_finite(
 export function numberIsInteger(value: unknown): boolean { return json_is_integer(value); }
 export function numberIsNaN(value: unknown): boolean { return json_is_nan(value); }
 export function numberIsSafeInteger(value: unknown): boolean { return json_is_safe_integer(value); }
-export function parseFloat(value: unknown): number { return Number.parseFloat(text(value, [])); }
-export function parseInt(value: unknown, radix: unknown): number { return Number.parseInt(text(value, []), toNumber(radix)); }
 export function errorIsError(value: unknown): boolean { return json_is_error(value); }
 export function arrayIsArray(value: unknown): boolean { return json_is_array(value); }
 export function arrayFromCall(this: unknown, items: unknown, map: unknown, self: unknown): unknown { return arrayFrom(this, json_is_constructor(this), items, map, self); }
@@ -307,6 +306,10 @@ export function fromCodePoint<T>(...points: T[]): string {
 
 /** `get [Symbol.species]` and an iterator's `[Symbol.iterator]`. */
 export function receiverOf(this: unknown): unknown { return this; }
+export function objectValueOf(this: unknown): unknown {
+  const {} = this;
+  return Object(this);
+}
 export function objectToString(this: unknown): string { const tag = toStringTag(this); return tag === undefined ? json_object_to_string(this) : tag; }
 export function objectIsPrototypeOf(this: unknown, value: unknown): boolean {
   if (!isObject(value)) return false;
@@ -495,10 +498,23 @@ export function viewSetFloat64<O, V, L>(this: unknown, offset: O, value: V, litt
   data_view_set_f64(view, viewIndex(offset, value), toNumber(value), !!little, "Offset is outside the bounds of the DataView");
 }
 
-/** The date a `Date.prototype` method is called on. */
-/** The receiver of the `Number.prototype` method `name`. */
+export function booleanValueOf(this: unknown): boolean {
+  const value = json_primitive_value(this);
+  if (typeof value !== "boolean") throw new TypeError("Expected a Boolean receiver");
+  return value;
+}
+
+export function booleanToString(this: unknown): string {
+  return booleanValueOf.call(this) ? "true" : "false";
+}
+
+export function numberValueOf(this: unknown): number {
+  return numberThis(this, "valueOf");
+}
+
 function numberThis<T>(receiver: T, name: string): number {
-  if (typeof receiver === "number") { return receiver; }
+  const value = json_primitive_value(receiver);
+  if (typeof value === "number") { return value; }
   throw new TypeError("Number.prototype." + name + " requires that 'this' be a Number");
 }
 
@@ -518,13 +534,14 @@ export function numberToFixed<D>(this: unknown, digits: D): string {
   return number_to_fixed(numberThis(this, "toFixed"), toNumber(digits));
 }
 
-function bigintThis<T>(receiver: T): bigint {
-  if (typeof receiver === "bigint") { return receiver; }
-  throw new TypeError("BigInt.prototype.toString requires that 'this' be a BigInt");
+export function bigintValueOf(this: unknown): bigint {
+  const value = json_primitive_value(this);
+  if (typeof value !== "bigint") throw new TypeError("Expected a BigInt receiver");
+  return value;
 }
 
 export function bigintToString<R>(this: unknown, radix: R): string {
-  const value = bigintThis(this);
+  const value = bigintValueOf.call(this);
   return radix === undefined ? bigint_display(value) : bigint_to_string(value, radixOf(radix));
 }
 
@@ -704,10 +721,9 @@ export function concat<T = string>(this: unknown, ...values: T[]): string {
 }
 
 export function stringToString(this: unknown): string {
-  if (typeof this !== "string") {
-    throw new TypeError("String.prototype.toString requires that 'this' be a String");
-  }
-  return this;
+  const value = json_primitive_value(this);
+  if (typeof value !== "string") throw new TypeError("Expected a String receiver");
+  return value;
 }
 
 // Temporal in the ISO calendar. Parts, units and overflow are the codes of

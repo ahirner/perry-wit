@@ -28,7 +28,6 @@ mod writes;
 use super::BitSet;
 use super::boundary::{
     ArgumentsUse, BuiltinKey, GenericOwner, Home, Homes, LocalFlags, ModuleIndex, TemplateKind,
-    global_parent,
 };
 use super::builtins;
 use super::types::{

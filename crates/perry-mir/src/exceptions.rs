@@ -15,9 +15,9 @@
 //!   [RethrowOp] leaves the function with a status.
 //! - [CatchOp] takes the pending exception or materializes one for a status raised by the
 //!   runtime, such as the `TypeError` from `perry.unwrap`.
-//! - [ErrorNewOp] and [ExceptionIsOp] implement `new Error(...)` and `instanceof`; the
-//!   runtime reads an error's properties, which its first dynamic view moves.
-use crate::attrs::{Absence, ErrorKind, ErrorStatuses, ExceptionSite};
+//! - [ErrorNewOp] creates an error. Its first dynamic view retains the error's
+//!   properties and identity for subsequent reads and prototype checks.
+use crate::attrs::{Absence, ErrorKind, ExceptionSite};
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, ResultType, Ty};
 use pliron::{
@@ -194,21 +194,6 @@ pub(crate) fn clear_caught(ctx: &mut Context, op: Ptr<Operation>) {
         .get_result(ctx)
         .replace_all_uses_with(ctx, &zero.get_result(ctx));
     Operation::erase(caught.get_operation(), ctx);
-}
-
-op_schema! {
-    /// `e instanceof C`: whether the status of `e` is one of the [ErrorStatuses] of `C`.
-    pub ExceptionIsOp(exception) -> infallible;
-    name = "perry.exception_is";
-    format = "attr($perry_error_statuses, $ErrorStatuses) ` ` $0";
-    attributes = (perry_error_statuses: ErrorStatuses);
-    constructors { pub new(statuses: ErrorStatuses, exception: Value) => infer(); }
-    attribute(statuses: ErrorStatuses, get_attr_perry_error_statuses,
-        set_attr_perry_error_statuses) = statuses;
-    result(ctx): Ty = Ty::Predicate;
-    error = ExceptionErr::Result("perry.exception_is");
-    check_before Ty::Exception.matches(ctx, exception.get_type(ctx))
-        => ExceptionErr::Exception("perry.exception_is");
 }
 
 /// Mark the status-only bypass that sends process.exit around catch and finally.

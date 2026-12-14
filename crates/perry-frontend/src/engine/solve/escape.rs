@@ -155,6 +155,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             _ => match kind.scalar() {
                 Some(ValueKind::String) => &[Home::StringPrototype],
                 Some(ValueKind::Number) => &[Home::NumberPrototype],
+                Some(ValueKind::Boolean) => &[Home::BooleanPrototype],
                 Some(ValueKind::BigInt) => &[Home::BigIntPrototype],
                 _ => kind
                     .nominal()

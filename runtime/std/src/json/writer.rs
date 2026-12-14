@@ -47,6 +47,11 @@ fn quote(text: &mut Buffer, string: *mut u8) {
 /// Write a scalar JSON node (`Number`, `null`, `boolean`, `string`, or `BigInt` error).
 /// Returns `Some(ok)` if `value` was a scalar (`ok = false` on `BigInt`), or `None` for containers.
 pub(super) unsafe fn write_scalar(text: &mut Buffer, value: *mut u8) -> Option<bool> {
+    let scalar = reflection::std_json_primitive_value(value);
+    if scalar != value && tag(scalar) == SYMBOL {
+        return None;
+    }
+    let value = scalar;
     if let Some(number) = json_number(value) {
         append_number(text, number);
         return Some(true);

@@ -84,6 +84,7 @@ macro_rules! intrinsic_catalog {
                 PlainDateTimePart = "plain_date_time_part" (PlainDateTime, Number) -> (Number), Throws, None;
                 PlainDateTimeString = "plain_date_time_string" (PlainDateTime) -> (String), Pure, Atomic;
 
+                ExceptionIs = "exception_is" (Exception, Index) -> (Bool), Pure, None;
                 ExceptionSetCause = "exception_set_cause" (Exception, Json) -> (), Effectful, None;
                 // Without error views ([crate::error_views]) an error's struct holds all its
                 // properties, which this and the `Plain` reads read.
@@ -195,7 +196,6 @@ macro_rules! intrinsic_catalog {
                 JsonGetPrototype = "std_json_get_prototype" [JsonGetPrototype = "json_get_prototype" (Json) -> (Json), Throws, None;];
                 JsonSetPrototype = "std_json_set_prototype" [JsonSetPrototype = "json_set_prototype" (Json, Json) -> (Json), Throws, None;];
                 JsonLinkPrototype = "std_json_link_prototype" [JsonLinkPrototype = "json_link_prototype" (Json, Json) -> (), Throws, None;];
-                JsonSuperResult = "std_json_super_result" [JsonSuperResult = "json_super_result" (Json, Json, Json) -> (Json), Throws, None;];
                 JsonReflectSetPrototype = "std_json_reflect_set_prototype" [JsonReflectSetPrototype = "json_reflect_set_prototype" (Json, Json) -> (Bool), Throws, None;];
                 JsonPropertyKey = "std_json_property_key" [JsonPropertyKey = "json_property_key" (Json) -> (Json), Throws, Conservative;];
                 JsonSetIntegrity = "std_json_set_integrity" [JsonSetIntegrity = "json_set_integrity" (Json, Index) -> (), Throws, Conservative;];
@@ -219,8 +219,7 @@ macro_rules! intrinsic_catalog {
                 JsonSetFunctionName = "std_json_set_function_name" [JsonSetFunctionName = "json_set_function_name" (Json, Json, Index) -> (), Effectful, Conservative;];
                 JsonIsConstructor = "std_json_is_constructor" [JsonIsConstructor = "json_is_constructor" (Json) -> (Bool), Pure, None;];
                 JsonConstructReceiver = "std_json_construct_receiver" [JsonConstructReceiver = "json_construct_receiver" (Json, Json) -> (Json), Throws, Conservative;];
-                JsonConstructResult = "std_json_construct_result" [JsonConstructResult = "json_construct_result" (Json, Json) -> (Json), Pure, None;];
-                JsonConstructFinish = "std_json_construct_finish" [JsonConstructFinish = "json_construct_finish" (Json, Json) -> (), Effectful, Conservative;];
+                JsonConstructResult = "std_json_construct_result" [JsonConstructResult = "json_construct_result" (Json, Json, Json, Json) -> (Json), Throws, Conservative;];
                 JsonHasPrivate = "std_json_has_private" [JsonHasPrivate = "json_has_private" (Json, Json, String, Index) -> (Bool), Throws, Conservative;];
                 JsonHasProperty = "std_json_has_property" [JsonHasProperty = "json_has_property" (Json, Json, Bool) -> (Bool), Throws, Conservative;];
                 JsonPropertyWrite = "std_json_property_write" [JsonPropertyWrite = "json_property_write" (Json, Json, Json, Bool) -> (Json), Throws, Conservative;];
@@ -416,6 +415,7 @@ macro_rules! intrinsic_catalog {
                 StdJsonKeys = "std_json_keys" [JsonKeys = "json_keys" (Json) -> (StringArray), Throws, Conservative;];
                 StdJsonForInKeys = "std_json_for_in_keys" [JsonForInKeys = "json_for_in_keys" (Json) -> (StringArray), Throws, Conservative;];
                 ArrayConstructorLength = "std_array_constructor_length" [ArrayConstructorLength = "array_constructor_length" (Json) -> (Number), Throws, None;];
+                JsonPrimitiveValue = "std_json_primitive_value" [JsonPrimitiveValue = "json_primitive_value" (Json) -> (Json), Pure, None;];
                 JsonToObject = "std_json_to_object" [JsonToObject = "json_to_object" (Json) -> (Json), Effectful, Conservative;];
                 JsonPromiseOrigin = "std_json_promise_origin" [JsonPromiseOrigin = "json_promise_origin" (Json) -> (OptPromiseVoid), Pure, None;];
                 JsonPromiseValue = "std_json_promise_value" [JsonPromiseValue = "json_promise_value" (Json) -> (Json), Effectful, Conservative;];

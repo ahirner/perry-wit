@@ -903,8 +903,9 @@ function propertyList(replacer: unknown): any {
   const length: number = replacer.length;
   for (let i = 0; i < length; i++) {
     const item: any = replacer[i];
-    if (typeof item === "string" || typeof item === "number") {
-      const key = "" + item;
+    const type = typeof json_primitive_value(item);
+    if (type === "string" || type === "number") {
+      const key = text(item, []);
       if (keys.indexOf(key) < 0) {
         keys.push(key);
       }
@@ -938,8 +939,13 @@ function serialized(
   if (value === undefined || typeof value === "function" || typeof value === "symbol") {
     return undefined;
   }
-  if (!isObject(value)) {
-    return JSON.stringify(value);
+  if (!isObject(value)) return JSON.stringify(value);
+  const wrapped = json_primitive_value(value);
+  switch (typeof wrapped) {
+    case "number": return JSON.stringify(toNumber(value));
+    case "string": return JSON.stringify(text(value, []));
+    case "boolean":
+    case "bigint": return JSON.stringify(wrapped);
   }
   if (open.indexOf(value) >= 0) {
     throw new TypeError("Converting circular structure to JSON");

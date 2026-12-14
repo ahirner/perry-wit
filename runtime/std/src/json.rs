@@ -306,16 +306,19 @@ fn builtin_property(value: *mut u8, name: &[u8]) -> Option<*mut u8> {
             STRING if name == b"length" => {
                 std_json_from_number(f64::from(scalars_length(string_bytes(value))))
             }
-            STRING => {
-                let bytes = string_bytes(value);
-                let (start, scalar) = core::str::from_utf8_unchecked(bytes)
-                    .char_indices()
-                    .nth(array_index(name)? as usize)?;
-                string_node(&bytes[start..start + scalar.len_utf8()])
-            }
+            STRING => string_elements(value).nth(array_index(name)? as usize)?,
             _ => return None,
         })
     }
+}
+
+fn string_elements(value: Json) -> impl Iterator<Item = Json> {
+    string_bytes(value)
+        .chunk_by(|_, &b| perry_rt_sys::utf8::is_continuation(b))
+        .map(|scalar| unsafe {
+            // An interior pointer retains the immutable payload.
+            perry_rt_sys::adopt_counted(scalar.as_ptr().cast_mut(), scalar.len() as u32, 1)
+        })
 }
 
 /// The members of a property object with their entries, in property order; none for null.
@@ -631,6 +634,7 @@ perry_rt_sys::wasm_imports!("__perry_helper";
 /// ECMAScript ToNumber of a JSON primitive other than a BigInt, or of a Date; `None` for a BigInt
 /// or another object.
 fn primitive_number(value: Json) -> Option<f64> {
+    let value = reflection::std_json_primitive_value(value);
     if let Some(number) = json_number(value) {
         return Some(number.as_f64());
     }

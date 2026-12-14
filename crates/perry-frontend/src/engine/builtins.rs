@@ -367,7 +367,6 @@ pub(crate) fn hir_intrinsic<'h>(
         Expr::DateParse(v) => DateParse(string(v));
         Expr::Atob(v) => Atob(Display(v));
         Expr::Btoa(v) => Btoa(Display(v));
-        Expr::ParseFloat(v) => ParseFloat(Display(v));
         Expr::EncodeURIComponent(v) => EncodeUriComponent(string(v));
         Expr::EnvGet(name) => EnvGet(Literal(name));
         Expr::UrlSearchParamsNew(v) => ParamsNew(optional_string(v.as_deref()));

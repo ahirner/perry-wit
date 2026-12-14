@@ -486,19 +486,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(result)
     }
 
-    /// Demands the check of the parent value of a class unless a global binding names a
-    /// built-in constructor. A built-in function that makes no object of its own, as `Number`
-    /// makes no `Number` object, is no parent here.
     fn demand_heritage(&mut self, s: &EvalState<'h>, parent: &Expr) -> Result<()> {
-        match global_parent(parent) {
-            None => self.demand_runtime(s.inst, Runtime::Heritage),
-            Some(row) if row.constructible => Ok(()),
-            Some(row) => {
-                let offset = parent.byte_offset().ok_or_else(|| {
-                    perry_wit_diagnostics::internal!("a global binding without an offset")
-                })?;
-                Err(self.unsupported_global(s, row.key.name(), offset, "a class parent"))
-            }
+        if hir_compat::global_name(parent)
+            .and_then(|name| self.index.global_builtin(name))
+            .is_none()
+        {
+            self.demand_runtime(s.inst, Runtime::Heritage)?;
         }
+        Ok(())
     }
 }

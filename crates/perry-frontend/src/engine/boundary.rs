@@ -323,7 +323,7 @@ impl<'h> ModuleIndex<'h> {
             return None;
         };
         if hir_compat::global_receiver(object) {
-            return self.global_builtin(property);
+            return self.builtin_at(Homes::of(&[Home::Global]), property);
         }
         let class = hir_compat::global_name(object)?;
         let homes = Home::statics(class);

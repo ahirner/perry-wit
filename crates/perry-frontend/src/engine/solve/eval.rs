@@ -195,7 +195,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if matches!(
                 builtin.action,
                 crate::engine::boundary::BoxedBuiltin::StringIterator
-                    | crate::engine::boundary::BoxedBuiltin::Math(_)
+                    | crate::engine::boundary::BoxedBuiltin::Numeric(_)
             ) {
                 self.reflective_call(inst_id, Runtime::ToPrimitive, None)?;
             }

@@ -63,13 +63,19 @@ pub(crate) enum Callee<'s> {
     /// A function of `builtins.ts`: a static of a built-in constructor that the global binding
     /// names, or a built-in that perry-hir represents as its own expression.
     Builtin(&'static str),
-    Math,
+    Numeric,
     Constructor(&'static str),
 }
 
 impl<'s> Callee<'s> {
-    fn of(expr: &'s Expr) -> Self {
+    fn of(expr: &'s Expr, types: &[perry_hir::types::Type]) -> Self {
         use crate::hir_compat::MemberKey::Named;
+        if super::constructors::by_value(types) {
+            return Self::New {
+                constructor: expr,
+                new_target: None,
+            };
+        }
         if let Expr::ExternFuncRef { name, .. } = expr {
             return match name.as_str() {
                 "js_iterator_delegate_kind" => Self::Builtin("delegateKind"),
@@ -147,7 +153,7 @@ impl<'s> SourceCall<'s> {
                 byte_offset,
                 ..
             } => (
-                Callee::of(callee),
+                Callee::of(callee, type_args),
                 Arguments::Plain(args),
                 type_args.as_slice(),
                 *byte_offset,
@@ -159,7 +165,7 @@ impl<'s> SourceCall<'s> {
                 byte_offset,
                 ..
             } => (
-                Callee::of(callee),
+                Callee::of(callee, type_args),
                 Arguments::Spread(args),
                 type_args.as_slice(),
                 *byte_offset,
@@ -203,6 +209,20 @@ impl<'s> SourceCall<'s> {
                 Arguments::list(args),
                 &[][..],
                 0,
+            ),
+            Expr::NewDynamicSpread {
+                callee,
+                args,
+                byte_offset,
+                ..
+            } => (
+                Callee::New {
+                    constructor: callee,
+                    new_target: None,
+                },
+                Arguments::Spread(args),
+                &[][..],
+                *byte_offset,
             ),
             Expr::NewDynamic {
                 callee,
@@ -293,8 +313,8 @@ impl<'s> SourceCall<'s> {
                 &[][..],
                 0,
             ),
-            expr if let Some((_, args)) = crate::engine::boundary::math_call(expr) => {
-                (Callee::Math, args, &[][..], 0)
+            expr if let Some((_, args)) = crate::engine::boundary::numeric_call(expr) => {
+                (Callee::Numeric, args, &[][..], 0)
             }
             Expr::DateNew(args) => (
                 Callee::Constructor("dateNew"),

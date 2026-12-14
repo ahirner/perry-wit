@@ -420,8 +420,8 @@
   },
   {
     "workload": "HTTP handler with error paths",
-    "bytes": 76259,
-    "core_bytes": 68229,
+    "bytes": 76255,
+    "core_bytes": 68225,
     "defined_functions": 189,
     "helper_functions": 159,
     "optimization": {
@@ -438,10 +438,10 @@
   },
   {
     "workload": "example: merge_docs",
-    "bytes": 137602,
-    "core_bytes": 131133,
-    "defined_functions": 252,
-    "helper_functions": 245,
+    "bytes": 137613,
+    "core_bytes": 131144,
+    "defined_functions": 253,
+    "helper_functions": 246,
     "optimization": {
       "cleanup_rounds": 6,
       "constraint_visits": 372,

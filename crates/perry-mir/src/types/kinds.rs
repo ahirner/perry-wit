@@ -57,7 +57,11 @@ macro_rules! value_types {
             }
 
             pub fn builtin(name: &str) -> Option<Self> {
-                match Home::prototype(name).first()? { $($(Home::$home => Some(Self::$variant),)*)* _ => None }
+                match Home::prototype(name).first()? {
+                    $($(Home::$home => Some(Self::$variant),)*)*
+                    home if home.wraps_primitive() => Some(Self::Json),
+                    _ => None,
+                }
             }
         }
 

@@ -11,8 +11,8 @@ use crate::{
     control::ReturnOp,
     effects::{Allocation, Mutation},
     exceptions::{
-        CatchOp, CaughtOp, ErrorNewOp, ExceptionIsOp, ExceptionReceiverOp, ExitOp, RaiseOp,
-        RethrowOp, TypedExceptionOp,
+        CatchOp, CaughtOp, ErrorNewOp, ExceptionReceiverOp, ExitOp, RaiseOp, RethrowOp,
+        TypedExceptionOp,
     },
     foreign::{ForeignOp, Phase},
     globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp},
@@ -199,7 +199,7 @@ primitive_semantics! { _ctx, _this;
         ArrayGetOp, ArrayAtOp => OperationKind::Read { slot: Slot::ELEMENT };
         ArrayLenOp, StringLenOp => OperationKind::Length;
         UndefinedOp, OmittedOp, NullOp, FieldPresentOp, ArrayPresentOp, ArrayIsDenseOp, IsNullOp, IsUndefinedOp => OperationKind::None;
-        BigIntConstOp, CompareOp, ExceptionIsOp, ExceptionReceiverOp, GlobalInitializedOp, GlobalOp,
+        BigIntConstOp, CompareOp, ExceptionReceiverOp, GlobalInitializedOp, GlobalOp,
         LoadOp, RegexConstOp, StringConstOp, ToStringOp, UndefOp,
         VariantTagOp => OperationKind::Unknown;
     }

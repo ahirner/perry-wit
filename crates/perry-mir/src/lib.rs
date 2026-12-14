@@ -102,8 +102,8 @@ pub use aggregates::{
     block_operations, function_values, functions, operations, reachable_functions,
 };
 pub use attrs::{
-    Absence, BinaryKind, CallableInfo, CallableMeta, CompareKind, ErrorKind, ErrorStatuses,
-    FieldOrder, NumericConstant, Tier,
+    Absence, BinaryKind, CallableInfo, CallableMeta, CompareKind, ErrorKind, FieldOrder,
+    NumericConstant, Tier,
 };
 pub use calls::{
     AsyncCallOp, AwaitOp, CallOp, TimerOp, is_async, is_exported, set_async, set_exported,
@@ -122,7 +122,7 @@ pub use diagnostics::{
 };
 pub use effects::{Allocation, Effects, Failure, Summary, allocates, allocation};
 pub use exceptions::{
-    CatchOp, CaughtOp, ErrorNewOp, ExceptionIsOp, ExceptionReceiverOp, ExitOp, RaiseOp, RethrowOp,
+    CatchOp, CaughtOp, ErrorNewOp, ExceptionReceiverOp, ExitOp, RaiseOp, RethrowOp,
     TypedExceptionOp, branch_on_throw, error_views, mark_error_views, set_exit_only,
 };
 pub use facts::{
@@ -150,6 +150,7 @@ pub use perry_abi::builtin::Home as BuiltinHome;
 pub use perry_abi::collections as iteration;
 pub use perry_abi::json::function;
 pub use perry_abi::json::{PrivateAccess, array_index, member as property_flags, numeric_index};
+pub use perry_abi::layout::exception::error_statuses;
 /// The node flags of the integrity levels `Object.preventExtensions`, `Object.seal` and
 /// `Object.freeze` raise an object to.
 pub mod integrity {

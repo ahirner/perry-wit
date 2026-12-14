@@ -828,6 +828,31 @@ class Scale {
     sized instanceof Sized);
 }
 {
+  class Scalar extends Number {}
+  const number = new Scalar(5);
+  const flag = new Boolean(false);
+  const boxed = Object("abc");
+  let inherited = false;
+  try { Object.create(boxed).valueOf(); } catch (e) { inherited = e instanceof TypeError; }
+  console.log("wrapper-slots", number.constructor === Scalar, number.valueOf(), flag.valueOf(), !!flag,
+    Object.prototype.valueOf.call(flag) === flag, inherited, boxed[1], Reflect.ownKeys(boxed).join(),
+    Reflect.deleteProperty(boxed, "0"), JSON.stringify([number, flag, boxed]));
+}
+{
+  function Pair(this: any, x: number, y: number) { this.sum = x + y; }
+  // @ts-expect-error An ordinary function with no declared construct signature.
+  const pair = new Pair(...[2, 3]);
+  class Target {}
+  const text = Reflect.construct(String, ["abc"], Target);
+  const error = Reflect.construct(TypeError, ["message"], Target);
+  const original = Object.freeze({ x: 1 });
+  class Derived extends Object {}
+  const instance = new Derived(original);
+  console.log("construction-prototype", pair.sum, text instanceof Target, text instanceof String, String.prototype.valueOf.call(text),
+    error instanceof Target, error instanceof TypeError, error.message, Object.create(TypeError.prototype) instanceof TypeError,
+    instance instanceof Derived, instance === original, Object.getPrototypeOf(original) === Object.prototype);
+}
+{
   // A caught value is what was thrown, such as an instance of a subclass of `Error` or of
   // another class, and writes and deletes change a caught error's own properties.
   class Coded extends Error { code = 7; }

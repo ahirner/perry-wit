@@ -132,29 +132,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         let value = self
             .emit_signature_call(ctx, signature, vec![callee, receiver, packed, mode], None)?
             .ok_or_else(|| internal!("missing dynamic result"))?;
-        if matches!(invocation, Invocation::Construct(_)) {
-            self.intrinsic_void(ctx, Intrinsic::JsonConstructFinish, vec![callee, receiver]);
-        }
-        Ok(if construct {
-            self.intrinsic(ctx, Intrinsic::JsonConstructResult, vec![value, receiver])
-        } else {
-            value
-        })
-    }
-
-    pub(super) fn construct_parent(
-        &mut self,
-        ctx: &mut Context,
-        parent: Value,
-        this: Value,
-        packed: Value,
-    ) -> Result<Value> {
-        let proto = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![this]);
-        let instance = self.dispatch_packed(ctx, parent, packed, Invocation::Super(this))?;
+        let requested = match invocation {
+            Invocation::Call(_) => return Ok(value),
+            Invocation::Construct(target) => target,
+            Invocation::Super(_) => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
+        };
         Ok(self.intrinsic(
             ctx,
-            Intrinsic::JsonSuperResult,
-            vec![instance, proto, parent],
+            Intrinsic::JsonConstructResult,
+            vec![callee, requested, receiver, value],
         ))
     }
 

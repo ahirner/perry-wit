@@ -383,25 +383,19 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .append_to(self, ctx, array);
                 self.array_length(ctx, array)
             }
-            expr if let Some((op, args)) = crate::engine::boundary::math_call(expr) => {
+            expr if let Some((op, args)) = crate::engine::boundary::numeric_call(expr) => {
                 if matches!(args, Arguments::OneSpread(_)) {
                     let packed = self.pack_arguments(ctx, args)?;
-                    return self.math_array(ctx, op, packed).map(Some);
+                    return self.numeric_array(ctx, op, packed).map(Some);
                 }
                 let values = args
                     .map(|(arg, _)| self.expression(ctx, arg))
                     .collect::<Result<_>>()?;
-                self.math_values(ctx, op, values)?
+                self.numeric_values(ctx, op, values)?
             }
             Expr::StructuredClone { value, .. } => {
                 let val = self.expression_with(ctx, value, expected)?;
                 self.clone_structured_value(ctx, val)?
-            }
-            Expr::ParseInt { string, radix } => {
-                let value = self.expression(ctx, string)?;
-                let text = self.display(ctx, value)?;
-                let radix = self.number_or(ctx, radix.as_deref(), 0.0)?;
-                self.intrinsic(ctx, Intrinsic::ParseInt, vec![text, radix])
             }
             Expr::TextDecoderNew {
                 label,
@@ -549,7 +543,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let constructor = self.json_get(ctx, env, "class");
                 let base = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![constructor]);
                 let packed = self.pack_arguments(ctx, args)?;
-                let instance = self.construct_parent(ctx, base, allocation, packed)?;
+                let instance =
+                    self.dispatch_packed(ctx, base, packed, Invocation::Super(allocation))?;
                 let current = self.load(ctx, slot)?;
                 let missing = self.is_undefined(ctx, current)?;
                 let duplicate = self.not(ctx, missing);

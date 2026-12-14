@@ -118,7 +118,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         builtin: &Builtin,
     ) -> Result<Value> {
         let spec = self.shapes.specialization;
-        let kind = if builtin.constructible {
+        let kind = if builtin.home == Home::Global {
             let call = match spec.instances.boxed_arm(id)?.1.link {
                 ArmLink::Call(body) => spec.instances.boxed.get_index_of(&body),
                 _ => None,
@@ -568,7 +568,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 if matches!(signature.body, Body::Constructor(class, _) if class.runtime_parent() && class.declaration.constructor.is_none())
                 {
                     let parent = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![callee]);
-                    receiver = self.construct_parent(ctx, parent, receiver, packed)?;
+                    receiver =
+                        self.dispatch_packed(ctx, parent, packed, Invocation::Super(receiver))?;
                 }
                 values.push(receiver);
             }

@@ -24,7 +24,10 @@ pub fn trim_start_bytes(mut bytes: &[u8]) -> &[u8] {
 }
 
 pub fn trim_end_bytes(mut bytes: &[u8]) -> &[u8] {
-    while let Some(start) = bytes.iter().rposition(|byte| byte & 0xc0 != 0x80) {
+    while let Some(start) = bytes
+        .iter()
+        .rposition(|byte| !crate::utf8::is_continuation(*byte))
+    {
         let size = prefix(&bytes[start..]);
         if size == 0 || start + size != bytes.len() {
             break;

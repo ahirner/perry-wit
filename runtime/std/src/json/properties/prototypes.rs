@@ -4,7 +4,7 @@ use core::ptr::{NonNull, null_mut};
 use core::sync::atomic::{AtomicPtr, Ordering::Relaxed};
 use perry_rt_sys::builtin::Home;
 use perry_rt_sys::collections::STRING_ITERATOR;
-use perry_rt_sys::layout::exception::{DOM_EXCEPTIONS, is};
+use perry_rt_sys::layout::exception::{DOM_EXCEPTIONS, Exception, error_statuses, is};
 
 static REGISTRY: AtomicPtr<u8> = AtomicPtr::new(null_mut());
 static TO_STRING_TAG: AtomicPtr<u8> = AtomicPtr::new(null_mut());
@@ -14,6 +14,7 @@ static TYPED_ARRAY_TAG_GETTER: AtomicPtr<u8> = AtomicPtr::new(null_mut());
 /// data section, which every program copies whole.
 #[inline(never)]
 fn brand(value: Json) -> &'static [u8] {
+    let value = reflection::std_json_primitive_value(value);
     unsafe {
         let code = match word(value, 0) {
             VIEW => match word(pointer(value, 12), 0) {
@@ -159,8 +160,7 @@ pub(crate) extern "C" fn std_json_object_to_string_plain(value: Json) -> *mut u8
 
 /// Whether `value`'s prototype is `null`, as `Object.create(null)` sets it.
 pub(in crate::json) fn has_null_prototype(value: Json) -> bool {
-    let storage = existing_storage(value);
-    !storage.is_null() && tag(unsafe { pointer(storage, PROTOTYPE_OFFSET) }) == NULL
+    explicit_prototype(value).is_some_and(|parent| tag(parent) == NULL)
 }
 
 /// The prototype the registry holds for the built-in class `name`. Not inlined: each caller
@@ -194,11 +194,10 @@ fn prototype_chain(registry: Json, mut name: &[u8]) -> (Json, bool) {
     let mut created = fresh;
     let mut child = leaf;
     while created {
-        name = match Home::prototype_parent(name) {
-            Some(base) => base,
-            None if name != b"Error" && error_class(name).is_some() => b"Error",
-            None => break,
+        let Some(base) = Home::prototype_parent(name) else {
+            break;
         };
+        name = base.as_bytes();
         let (parent, new) = prototype_entry(registry, name);
         // Only a newly registered prototype gets its default parent.
         unsafe { set_word(storage(child), PROTOTYPE_OFFSET, address(parent)) };
@@ -214,10 +213,12 @@ fn prototype_entry(registry: Json, name: &[u8]) -> (Json, bool) {
     if !stored.is_null() {
         return (stored, false);
     }
-    let result = if name == b"Function" {
-        reflection::std_json_closure(function::PROTOTYPE, null_mut(), 0, null_mut())
-    } else {
-        object::new_object(null_mut())
+    let result = match name {
+        b"Function" => reflection::std_json_closure(function::PROTOTYPE, null_mut(), 0, null_mut()),
+        b"Number" => reflection::std_json_to_object(std_json_from_number(0.0)),
+        b"Boolean" => reflection::std_json_to_object(object::boolean(false)),
+        b"String" => reflection::std_json_to_object(string_node(b"")),
+        _ => object::new_object(null_mut()),
     };
     // `Array.prototype` is itself an array, with no elements.
     let flags = match name {
@@ -230,8 +231,8 @@ fn prototype_entry(registry: Json, name: &[u8]) -> (Json, bool) {
     // SAFETY: a copy of UTF-8 bytes.
     let key = unsafe { crate::runtime::Buffer::join([name], b"").into_string() };
     put_member(registry, key, result, 0);
-    if let Some(dom) = error_class(name) {
-        seed_error_prototype(result, key, dom);
+    if let Some(statuses) = error_statuses(name) {
+        seed_error_prototype(result, key, statuses == DOM_EXCEPTIONS);
     }
     // A prototype made after the built-ins were frozen is frozen as the registry is.
     if crate::weak::is_frozen(registry) {
@@ -274,26 +275,43 @@ pub(crate) extern "C" fn std_json_link_prototype(object: Json, parent: Json) {
     }
 }
 
-/// The object of a `super(...)` call to `parent`: a built-in constructor makes it as for
-/// `new.target`, with the receiver's prototype `prototype`, which an object without property
-/// storage, such as a Date, cannot take. Another parent's object stays as that parent returned
-/// it.
+/// A top-level construction supplies its `new.target`. A call to `super` borrows
+/// its receiver and leaves the outer constructor to finish the shared layout.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_super_result(
-    instance: Json,
-    prototype: Json,
-    parent: Json,
+pub(crate) extern "C" fn std_json_construct_result(
+    callee: Json,
+    requested: Json,
+    receiver: Json,
+    result: Json,
 ) -> Json {
-    // SAFETY: a `FUNCTION` node has a kind word.
-    if tag(parent) == FUNCTION
-        && unsafe { word(parent, function::CONSTRUCTIBLE) } >= function::BUILTIN_CONSTRUCTOR
-    {
-        if storage(instance).is_null() {
+    let target = reflection::std_json_function_target(callee);
+    if tag(requested) == FUNCTION {
+        // SAFETY: construct_receiver checked both functions and began an ordinary object.
+        unsafe {
+            let archetype = object::finish(receiver);
+            set_word(target, function::ARCHETYPE, address(archetype));
+        }
+    }
+    // SAFETY: dispatch only calls constructors.
+    if unsafe { word(target, function::CONSTRUCTIBLE) } < function::BUILTIN_CONSTRUCTOR {
+        return if is_object(result) { result } else { receiver };
+    }
+    // A built-in returns the new object or the primitive the new object wraps.
+    let result = reflection::std_json_to_object(result);
+    if requested == callee || requested == target {
+        return result;
+    }
+    // A derived Object ignores the argument, which may be someone else's object.
+    if object_member(storage(target), b"prototype") == builtin_prototype(b"Object") {
+        return receiver;
+    }
+    if let Some(parent) = explicit_prototype(receiver) {
+        if storage(result).is_null() {
             perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::FixedValue));
         }
-        std_json_link_prototype(instance, prototype);
+        std_json_link_prototype(result, parent);
     }
-    instance
+    result
 }
 
 /// Freezes the built-in objects as `node --frozen-intrinsics` does: every prototype of the
@@ -358,19 +376,19 @@ pub(super) fn prototype(value: Json) -> Json {
     if matches!(tag(value), NULL | UNDEFINED | ABSENT) {
         return null_mut();
     }
-    prototype_from_storage(value, existing_storage(value))
+    explicit_prototype(value).unwrap_or_else(|| default_prototype(value))
 }
 
-/// Whether a change replaced the prototype [default_prototype] gives `value`.
-pub(super) fn replaced(value: Json) -> bool {
-    NonNull::new(existing_storage(value))
-        .is_some_and(|storage| !unsafe { pointer(storage.as_ptr(), PROTOTYPE_OFFSET) }.is_null())
-}
-
-pub(super) fn prototype_from_storage(value: Json, storage: Json) -> Json {
-    NonNull::new(storage)
-        .and_then(|object| NonNull::new(unsafe { pointer(object.as_ptr(), PROTOTYPE_OFFSET) }))
-        .map_or_else(|| default_prototype(value), NonNull::as_ptr)
+/// Inspecting the prototype of an error must not materialize its own properties.
+pub(super) fn explicit_prototype(value: Json) -> Option<Json> {
+    let properties = if tag(value) == EXCEPTION {
+        // SAFETY: the view holds a live error, whose properties are null until first accessed.
+        unsafe { (*pointer(value, 8).cast::<Exception>()).properties }
+    } else {
+        existing_storage(value)
+    };
+    let storage = NonNull::new(properties)?;
+    NonNull::new(unsafe { pointer(storage.as_ptr(), PROTOTYPE_OFFSET) }).map(NonNull::as_ptr)
 }
 
 /// The prototype of `value` that no change replaced: its class's, and for an error its kind's.
@@ -390,25 +408,6 @@ fn default_prototype(value: Json) -> Json {
         name.extend_from_slice(b"Error");
     }
     builtin_prototype(name.as_slice())
-}
-
-/// For the name of a built-in error class, whether it is `DOMException`.
-fn error_class(name: &[u8]) -> Option<bool> {
-    if name == b"DOMException" {
-        return Some(true);
-    }
-    error_kind(name).map(|_| false)
-}
-
-/// The kind of the native error class `name`, such as `TypeError`.
-pub(in crate::json) fn error_kind(name: &[u8]) -> Option<u32> {
-    let stem = name.strip_suffix(b"Error")?;
-    (0..u32::BITS)
-        .filter(|&kind| !is(DOM_EXCEPTIONS, kind))
-        .find(|&kind| {
-            perry_rt_sys::layout::exception::error_stem(kind)
-                .is_some_and(|known| known.as_bytes() == stem)
-        })
 }
 
 /// Makes the new prototype `object` of the error class `name` hold what Node's holds before its

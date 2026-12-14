@@ -176,6 +176,20 @@ for (const digits of [0.9, NaN, 100, 101, -1]) {
 }
 
 console.log("number-boolean", Number(true), Number(false), Number(true) + Number(false) * 2);
+{
+  let order = "";
+  const value = {
+    valueOf() { order += "v"; return 7; },
+    toString() { order += "s"; return "17"; }
+  };
+  function* inputs() { yield value; order += "a"; yield 0; }
+  const wrapped = new Number(...inputs());
+  // @ts-expect-error Extra arguments run before Number converts its first operand.
+  const n = Number(value, order += "b");
+  // @ts-expect-error parseInt also evaluates arguments beyond its radix.
+  const parsed = Number.parseInt(value as any, 10, order += "c");
+  console.log("coercion-arguments", wrapped.valueOf(), n, parsed, order, parseInt === Number.parseInt);
+}
 
 // ToPrimitive calls valueOf and toString, guest methods included, in the order of the hint: string
 // for String() and templates, number for arithmetic and ordering, default for `+`.

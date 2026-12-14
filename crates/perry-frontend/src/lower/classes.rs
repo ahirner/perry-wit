@@ -53,14 +53,14 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// global binding names, or a value that `runtime.ts` checks as ClassDefinitionEvaluation
     /// does.
     pub(super) fn heritage(&mut self, ctx: &mut Context, parent: &'s Expr) -> Result<Heritage> {
-        let builtin = crate::engine::boundary::global_parent(parent);
         let parent = self.dynamic_operand(ctx, parent)?;
-        if builtin.is_some_and(|row| row.constructible) {
+        let Some(target) = self.runtime_target(Runtime::Heritage) else {
             return Ok(Heritage::Class(parent));
-        }
+        };
         let constructor = self.intrinsic(ctx, Intrinsic::JsonIsConstructor, vec![parent]);
-        let prototype = (self.runtime_call(ctx, Runtime::Heritage, &[parent, constructor])?)
-            .ok_or_else(|| internal!("no `heritage` instance for a class's parent value"))?;
+        let prototype = self
+            .invoke_runtime(ctx, target, (&[parent, constructor]).into())?
+            .ok_or_else(|| internal!("heritage returned no prototype"))?;
         Ok(Heritage::Value { parent, prototype })
     }
 

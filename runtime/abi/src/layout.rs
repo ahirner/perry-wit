@@ -265,6 +265,22 @@ pub mod exception {
         status < u32::BITS && (statuses >> status) & 1 != 0
     }
 
+    pub fn error_kind(name: &[u8]) -> Option<u32> {
+        let stem = name.strip_suffix(b"Error")?;
+        (0..u32::BITS).find(|&kind| {
+            !is(DOM_EXCEPTIONS, kind)
+                && error_stem(kind).is_some_and(|known| known.as_bytes() == stem)
+        })
+    }
+
+    pub fn error_statuses(name: &[u8]) -> Option<u32> {
+        match name {
+            b"Error" => Some(ERRORS),
+            b"DOMException" => Some(DOM_EXCEPTIONS),
+            _ => error_kind(name).map(|kind| 1 << kind),
+        }
+    }
+
     /// The stem of the name of the native error kind of `status`.
     pub fn error_stem(status: u32) -> Option<&'static str> {
         if !is(ERRORS, status) {
@@ -272,55 +288,11 @@ pub mod exception {
         }
         // Rows ascend by status, so the row of `status` counts the statuses below it.
         let row = (ERRORS & ((1 << status) - 1)).count_ones() as usize;
-        // SAFETY: the linked artifact returns its immutable static table.
-        let NativeErrorNames { stems, ends } = unsafe { &*native_error_stems() };
-        // SAFETY: a row's stem spans from the end of the previous stem to its own end.
-        unsafe {
-            let (start, end) = (*ends.get_unchecked(row), *ends.get_unchecked(row + 1));
-            let stem = stems.get_unchecked(usize::from(start)..usize::from(end));
-            Some(core::str::from_utf8_unchecked(stem))
-        }
+        // SAFETY: each set bit names exactly one row.
+        Some(unsafe { table_text(row) })
     }
 
-    #[repr(C)]
-    struct NativeErrorNames {
-        stems: [u8; STEM_BYTES],
-        ends: [u8; NATIVE_ERRORS.len() + 1],
-    }
-
-    // The guest linker supplies one name table when formatting is reachable.
-    #[cfg(all(target_arch = "wasm32", not(feature = "error-names")))]
-    #[link(wasm_import_module = "__perry_helper")]
-    unsafe extern "C" {
-        fn native_error_stems() -> *const NativeErrorNames;
-    }
-
-    #[cfg(any(not(target_arch = "wasm32"), feature = "error-names"))]
-    #[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
-    unsafe extern "C" fn native_error_stems() -> *const NativeErrorNames {
-        static NAMES: NativeErrorNames = {
-            let mut stems = [0; STEM_BYTES];
-            let mut ends = [0; NATIVE_ERRORS.len() + 1];
-            let mut row = 0;
-            while row < NATIVE_ERRORS.len() {
-                let (stem, start) = (NATIVE_ERRORS[row].1.as_bytes(), ends[row] as usize);
-                let (_, free) = stems.split_at_mut(start);
-                free.split_at_mut(stem.len()).0.copy_from_slice(stem);
-                ends[row + 1] = (start + stem.len()) as u8;
-                row += 1;
-            }
-            NativeErrorNames { stems, ends }
-        };
-        &NAMES
-    }
-    const STEM_BYTES: usize = {
-        let (mut bytes, mut rest) = (0, NATIVE_ERRORS.as_slice());
-        while let [(_, stem, _), tail @ ..] = rest {
-            (bytes, rest) = (bytes + stem.len(), tail);
-        }
-        assert!(bytes <= u8::MAX as usize, "stem ends must fit a byte");
-        bytes
-    };
+    crate::utf8::linked_text!(native_error_stems, "error-names", u8, NATIVE_ERRORS, row => row.1);
 }
 
 pub mod foreign {
