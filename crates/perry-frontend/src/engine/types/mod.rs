@@ -753,13 +753,17 @@ impl TypeTable {
         if old == value || value == Ty::BOTTOM || (value == Ty::NEVER && old != Ty::BOTTOM) {
             return (old, false);
         }
-        let self_nested = self.alternatives(&old).iter().any(|&member| {
-            Self::is_composite(self.kind(member)) && self.contains_nested_ty(value, member)
-        });
-        if self_nested {
+        let joined = combine(self, old, value);
+        // Keep a finite union of a parent and its child. A recursive result
+        // grows around the previous type as a whole.
+        let prior = self.entries[old].depth;
+        if prior > 0
+            && self.entries[joined].depth > prior
+            && !self.alternatives(&joined).contains(&old)
+            && self.contains_ty(joined, old)
+        {
             return (Ty::OPEN, true);
         }
-        let joined = combine(self, old, value);
         if joined != value && self.entries[joined].depth > MAX_TYPE_DEPTH {
             (Ty::OPEN, false)
         } else {
@@ -1186,16 +1190,6 @@ impl TypeTable {
 
     pub(crate) fn contains_ty(&self, haystack: Ty, needle: Ty) -> bool {
         self.any_descendant(haystack, &mut BitSet::default(), &|ty| ty == needle)
-    }
-
-    fn contains_nested_ty(&self, haystack: Ty, needle: Ty) -> bool {
-        let mut visited = BitSet::default();
-        self.alternatives(&haystack).iter().any(|&member| {
-            Self::is_composite(self.kind(member))
-                && self.any_child(member, &mut |child| {
-                    self.any_descendant(child, &mut visited, &|ty| ty == needle)
-                })
-        })
     }
 }
 

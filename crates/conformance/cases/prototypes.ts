@@ -770,10 +770,11 @@ class Scale {
   // A sealed array shortens past its holes and refuses only to delete an element it holds.
   // Freezing a byte view with elements fixes its other properties before it throws, and its
   // elements stay writable.
+  function removeLast(values: any) { Reflect.deleteProperty(values, "3"); }
   const holed = (f: (xs: number[]) => unknown) => {
     const xs = [1, 2, 3, 4];
     delete xs[2];
-    delete xs[3];
+    removeLast(xs);
     Object.seal(xs);
     return t(() => f(xs)) + "=" + xs.length + Object.keys(xs).join("");
   };

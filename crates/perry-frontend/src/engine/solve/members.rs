@@ -527,7 +527,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         match access {
             Assign(value) => return self.eval_member_assignment(s, site, receiver, key, value),
-            Delete => return self.eval_delete(s, object, receiver, key),
+            Delete => return self.eval_delete(s, receiver, key),
             Read | Update { .. } => {}
         }
         let previous = match key {
@@ -854,7 +854,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn eval_delete(
         &mut self,
         s: &mut EvalState<'h>,
-        object: &'h Expr,
         obj_ty: Ty,
         key: hir_compat::MemberKey<'h>,
     ) -> Result<Ty> {
@@ -878,7 +877,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.note_dynamic_mutation(s.inst);
         }
         self.note_element_write(obj_ty);
-        self.define_member(s.inst, object, key, Value::scalar(Ty::VOID));
         Ok(Ty::BOOLEAN)
     }
 
@@ -936,25 +934,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.eval_expr(s, e)?;
                 }
                 Literal(_) | Dynamic(None) | Length(None) | ErrorMessage(None) => {}
-            }
-        }
-        if let (Some(key), [(object, _), _, rest @ ..]) = (key, operands.as_slice()) {
-            let stored = match (op, rest) {
-                (JsonReflectDelete, _) => Some(Value::scalar(Ty::VOID)),
-                (JsonDefineProperty | JsonReflectDefineProperty, [(descriptor, ty)]) => {
-                    builtins::property_type(self.ctx, self.decls, self.types, *ty, "value").map(
-                        |ty| {
-                            let field = Selector::Field(self.types.intern_name("value"));
-                            let origin =
-                                self.project(s.inst, expr, self.operand(descriptor).origin, field);
-                            Value { ty, origin }
-                        },
-                    )
-                }
-                _ => None,
-            };
-            if let Some(value) = stored {
-                self.define_member(s.inst, object, key, value);
             }
         }
         self.observe_reflectively(s.inst, op, Some(&operands))

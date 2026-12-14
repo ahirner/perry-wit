@@ -56,27 +56,31 @@ impl Solver<'_, '_> {
             if !solver.facts.write_slot(solver.types, slot, value) {
                 return;
             }
-            // Typed element writes already constrain the receiver's view. An erased
-            // key and payload together can invalidate a proof but supply no layout.
-            if key.overlaps(Selector::Element)
+            // An erased key and payload invalidate a proof without supplying a layout.
+            if key.overlaps(Selector::Element, solver.types)
                 && (key != Selector::Any || value.ty != Ty::DYNAMIC)
                 && let Some(array) = solver.allocation_layout(base)
                 && let Some(loc) = solver.types.array_storage_loc(array)
-                && (key != Selector::Element || matches!(solver.types.kind(array), TyKind::Cell { .. }))
             {
                 let recursive = matches!(solver.types.kind(array), TyKind::Cell { .. })
                     && matches!(solver.types.kind(value.ty), TyKind::Cell { kind, .. } if kind.is_array())
                     && value.origin == Provenance::one(base);
                 solver.write_cell(loc, if recursive { array } else { value.ty });
             }
-            if (key == Selector::Index || matches!(key, Selector::Field(_)) && value.ty == Ty::VOID)
+            let aliases_field = match key {
+                Selector::Index | Selector::Element | Selector::Item(_) | Selector::Absent(_) => true,
+                Selector::Field(_) => value.ty == Ty::VOID,
+                _ => false,
+            };
+            if aliases_field
                 && let Some(SiteResolution::ClassNew(class)) = solver.allocation_site(base)
             {
                 let instance = &solver.class_insts[class];
                 let fields = &solver.index.class(instance.class).fields;
                 for (&(field, _), loc) in fields.iter().zip(instance.field_locs.locations()) {
+                    let name = solver.types.intern_name(&field.name);
                     if hir_compat::hidden_field(field)
-                        || matches!(key, Selector::Field(name) if solver.types.name_str(name) != field.name)
+                        || !key.overlaps(Selector::Field(name), solver.types)
                     {
                         continue;
                     }

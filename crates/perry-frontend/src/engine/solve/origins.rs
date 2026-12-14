@@ -9,6 +9,7 @@ type OriginSets = Interned<OriginSetId, Box<[OriginWord]>, FxBuildHasher>;
 
 mod apply;
 mod exposure;
+mod projections;
 mod values;
 
 #[cfg(test)]
@@ -110,6 +111,10 @@ pub(super) enum Probe {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Selector {
     Field(NameId),
+    Prototype,
+    Own(Option<NameId>),
+    /// A deletion needs absence storage on fixed fields. Arrays track holes separately.
+    Absent(Option<NameId>),
     Symbol(Option<NameId>),
     /// Only the caller can establish whether a symbolic input has this property.
     Lookup(Probe),
@@ -135,20 +140,33 @@ pub(super) enum Selector {
 impl Selector {
     pub(super) const COLLECTION: [Self; 2] = [Self::CollectionKey, Self::CollectionValue];
 
-    fn overlaps(self, other: Self) -> bool {
+    fn is_property(self) -> bool {
         use Selector::*;
-        self == other
-            || matches!(
-                (self, other),
-                (Any, Field(_) | Symbol(_) | Item(_) | Element | Index)
-                    | (Field(_) | Symbol(_) | Item(_) | Element | Index, Any)
-                    | (Symbol(None), Symbol(_))
-                    | (Symbol(_), Symbol(None))
-                    | (Item(_), Element)
-                    | (Element, Item(_))
-                    | (Field(_), Index)
-                    | (Index, Field(_))
-            )
+        matches!(self, Field(_) | Symbol(_) | Item(_) | Element | Index | Any)
+    }
+
+    fn overlaps(self, other: Self, types: &TypeTable) -> bool {
+        use Selector::*;
+        match (self, other) {
+            (Any, key) | (key, Any) => key.is_property(),
+            (Symbol(None), Symbol(_))
+            | (Symbol(_), Symbol(None))
+            | (Item(_), Element)
+            | (Element, Item(_))
+            | (Field(_) | Item(_) | Element, Index)
+            | (Index, Field(_) | Item(_) | Element) => true,
+            (Absent(key), Field(name)) | (Field(name), Absent(key)) => {
+                key.is_none_or(|k| k == name)
+            }
+            (Field(name), Item(position)) | (Item(position), Field(name)) => {
+                perry_mir::array_index(types.name_str(name).as_bytes())
+                    .is_some_and(|i| i as usize == position)
+            }
+            (Field(name), Element) | (Element, Field(name)) => {
+                activation::numeric_name(types.name_str(name))
+            }
+            _ => self == other,
+        }
     }
 }
 
@@ -233,6 +251,15 @@ enum Origin<B = Provenance> {
 enum Target {
     Named(OriginId),
     Residual(InstanceId),
+}
+
+impl Target {
+    fn fact(self) -> Fact {
+        match self {
+            Self::Named(id) => Fact::Origin(id),
+            Self::Residual(owner) => Fact::Effects(owner),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -322,13 +349,31 @@ impl Origins {
             .map(|row| row.slot)
     }
 
-    fn residuals(&self, owner: InstanceId, key: Selector) -> impl Iterator<Item = LocId> + '_ {
-        self.entries(self.scopes[owner].residual)
-            .filter_map(move |row| key.overlaps(row.key).then_some(row.slot))
+    fn head(&self, target: Target) -> Option<ProjectionId> {
+        match target {
+            Target::Named(id) => self.objects[id].slots,
+            Target::Residual(owner) => self.scopes[owner].residual,
+        }
     }
 
     fn ids(&self, origin: Provenance) -> impl Iterator<Item = OriginId> {
         origin.members().words(&self.sets).flat_map(OriginWord::ids)
+    }
+
+    /// Exposed objects can also observe writes made through an unknown receiver.
+    fn targets(&self, reader: InstanceId, bases: Provenance) -> impl Iterator<Item = Target> {
+        let mut ids = self.ids(bases);
+        let mut residual = bases.is_open();
+        std::iter::from_fn(move || {
+            if let Some(id) = ids.next() {
+                let object = &self.objects[id];
+                debug_assert_eq!(self.owner(object.name), reader);
+                residual |= object.visibility.exposed();
+                Some(Target::Named(id))
+            } else {
+                std::mem::take(&mut residual).then_some(Target::Residual(reader))
+            }
+        })
     }
 
     pub(super) fn join(&mut self, a: Provenance, b: Provenance) -> Provenance {
@@ -460,15 +505,12 @@ impl Facts {
                 if !matches!(origins.objects[object].name, Origin::Alloc(_)) {
                     return None;
                 }
-                let storage = &origins.objects[object];
-                if storage.visibility.exposed() {
-                    let owner = origins.owner(storage.name);
-                    for slot in origins.residuals(owner, Selector::Element) {
-                        element = types.join(element, self.values[slot].ty);
-                    }
-                }
-                for Projection { key, slot, .. } in origins.entries(storage.slots) {
-                    if key.overlaps(Selector::Element) {
+                let owner = origins.owner(origins.objects[object].name);
+                for Projection { key, slot, .. } in origins
+                    .targets(owner, Provenance::one(object))
+                    .flat_map(|target| origins.entries(origins.head(target)))
+                {
+                    if key.overlaps(Selector::Element, types) {
                         element = types.join(element, self.values[slot].ty);
                     }
                 }
@@ -478,27 +520,21 @@ impl Facts {
     }
 
     fn slot(&mut self, target: Target, key: Selector) -> LocId {
-        let next = match target {
-            Target::Named(id) => self.origins.objects[id].slots,
-            Target::Residual(owner) => self.origins.scopes[owner].residual,
-        };
+        let next = self.origins.head(target);
         if let Some(row) = self.origins.entries(next).find(|r| r.key == key) {
             return row.slot;
         }
         let slot = self.alloc(Ty::BOTTOM);
         let head = Some(self.origins.slots.push(Projection { key, slot, next }));
+        self.mark(target.fact());
         match target {
             Target::Named(id) => {
                 self.origins.objects[id].slots = head;
-                self.mark(Fact::Origin(id));
                 if next.is_none() {
                     self.publish(id);
                 }
             }
-            Target::Residual(owner) => {
-                self.origins.scopes[owner].residual = head;
-                self.mark(Fact::Effects(owner));
-            }
+            Target::Residual(owner) => self.origins.scopes[owner].residual = head,
         }
         slot
     }
@@ -535,76 +571,19 @@ impl Facts {
 
     fn projections<'a>(
         &'a self,
+        types: &'a TypeTable,
         subscriptions: &'a mut Subscriptions,
         reader: InstanceId,
-        base: OriginId,
+        target: Target,
         key: Selector,
     ) -> impl Iterator<Item = (Selector, Value)> + 'a {
-        subscriptions.read(reader, Fact::Origin(base));
+        subscriptions.read(reader, target.fact());
         self.origins
-            .entries(self.origins.objects[base].slots)
-            .filter(move |row| key.overlaps(row.key))
+            .entries(self.origins.head(target))
+            .filter(move |row| key.overlaps(row.key, types))
             .map(move |row| {
                 subscriptions.read(reader, Fact::Storage(row.slot));
                 (row.key, self.values[row.slot])
             })
-    }
-
-    fn load(
-        &mut self,
-        subscriptions: &mut Subscriptions,
-        site: Site,
-        bases: Provenance,
-        key: Selector,
-    ) -> Provenance {
-        let reader = site.owner;
-        let mut sources = Vec::new();
-        let mut pending = Vec::new();
-        let mut exposed = bases.is_open();
-        // Only a caller can supply a deferred projection. The module has none.
-        let defer = self.origins.module != Some(reader);
-        if bases.is_open() {
-            sources.push(Provenance::UNKNOWN);
-        }
-        for base in self.origins.ids(bases) {
-            let object = &self.origins.objects[base];
-            debug_assert_eq!(self.origins.owner(object.name), reader);
-            // The caller can send a value into a frame allocated in this body.
-            if defer && (key == Selector::Sent || !matches!(object.name, Origin::Alloc(_))) {
-                pending.push(Provenance::one(base));
-            }
-            exposed |= object.visibility.exposed();
-            sources.extend(
-                self.projections(subscriptions, reader, base, key)
-                    .map(|(_, value)| value.origin),
-            );
-        }
-        if exposed {
-            subscriptions.read(reader, Fact::Effects(reader));
-            for slot in self.origins.residuals(reader, key) {
-                subscriptions.read(reader, Fact::Storage(slot));
-                sources.push(self.values[slot].origin);
-            }
-        }
-        if !pending.is_empty() {
-            let bases = self.origins.union(&pending);
-            // The lexical slot identifies a capture even when several expressions
-            // read it. Once a closure supplies the frame, keep its call context.
-            let site = if let Members::One(id) = bases.members() {
-                let frame = Site::new(reader, Operation::Frame);
-                match (self.origins.objects[id].name, key) {
-                    (Origin::Input(_, Port::Environment(_)), Selector::Capture(_)) => frame,
-                    (Origin::Load(source, Selector::Capture(local), _), _) if source == frame => {
-                        Site::new(reader, Operation::Binding(local))
-                    }
-                    _ => site,
-                }
-            } else {
-                site
-            };
-            let load = self.intern(Origin::Load(site, key, bases));
-            sources.push(Provenance::one(load));
-        }
-        self.origins.union(&sources)
     }
 }

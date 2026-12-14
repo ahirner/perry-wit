@@ -10,14 +10,16 @@ impl<'h> Solver<'h, '_> {
             if !expand {
                 values.push(value);
             } else if let TyKind::Tuple(items) = self.types.kind(value.ty) {
-                for (i, &ty) in self.types.ty_slice(items).iter().enumerate() {
-                    let origin = self.facts.load(
-                        &mut self.subscriptions,
-                        site,
-                        value.origin,
-                        Selector::Item(i),
-                    );
-                    values.push(Value { ty, origin });
+                let start = values.len();
+                values.extend(
+                    self.types
+                        .ty_slice(items)
+                        .iter()
+                        .copied()
+                        .map(Value::scalar),
+                );
+                for (i, item) in values.iter_mut().skip(start).enumerate() {
+                    item.origin = self.load(site, value.origin, Selector::Item(i));
                 }
             } else {
                 spread.get_or_insert(values.len());
@@ -493,6 +495,9 @@ impl<'h> Solver<'h, '_> {
                     };
                     Arguments::Plain(member.access.arguments())
                 } else {
+                    if matches!(resolution, DynamicMember(_)) {
+                        return None;
+                    }
                     if let Some((base, _)) = hir_compat::member(expr) {
                         actuals.receiver = self.operand(base).origin;
                     }

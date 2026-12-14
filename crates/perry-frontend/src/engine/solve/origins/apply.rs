@@ -211,8 +211,12 @@ impl Solver<'_, '_> {
         {
             let write = match key {
                 Selector::Capture(local) => Write::Local(self.index.locals.rows[local].id),
-                Selector::Field(_) | Selector::Symbol(_) | Selector::Index => Write::Heap,
                 Selector::Any => Write::Reentry,
+                key if key.is_property()
+                    || matches!(key, Selector::Prototype | Selector::Absent(_)) =>
+                {
+                    Write::Heap
+                }
                 _ => return,
             };
             self.record_write(site.owner, expr, write);
@@ -530,13 +534,11 @@ impl Solver<'_, '_> {
         }
     }
 
-    fn opaque_call(&mut self, actuals: Actuals<'_>) -> Provenance {
+    fn opaque_call(&mut self, actuals: Actuals<'_>) {
         let owner = actuals.site.owner;
         self.invalidate_store(actuals.site, Selector::Any);
-        let mut result = Provenance::UNKNOWN;
         for origin in actuals.inputs() {
             self.expose(origin);
-            result = self.facts.origins.join(result, origin);
         }
         self.note_element_write(Ty::DYNAMIC);
         if actuals.function.is_open() && actuals.receiver.is_open() {
@@ -544,12 +546,7 @@ impl Solver<'_, '_> {
         }
         let payload = Value::dynamic(Provenance::UNKNOWN);
         self.store(owner, Provenance::UNKNOWN, Selector::Any, payload);
-        if let Some(promise) = actuals.reject {
-            self.store(owner, promise, Selector::Rejected, payload);
-        } else {
-            self.raised.origin = self.facts.origins.join(self.raised.origin, result);
-        }
-        result
+        self.propagate_rejection(owner, actuals.reject, payload);
     }
 
     pub(super) fn builtin_row(
@@ -602,7 +599,13 @@ impl Solver<'_, '_> {
 
     fn apply_boxed(&mut self, actuals: Actuals<'_>, role: usize, construct: bool) -> Provenance {
         let site = actuals.site;
-        let mut results = vec![self.opaque_call(actuals)];
+        self.opaque_call(actuals);
+        // Exposure covers aliases of an opaque result. Only a known arm can
+        // supply a particular function as the result of this invocation.
+        let mut results = vec![Provenance::UNKNOWN];
+        if construct {
+            results.push(actuals.receiver);
+        }
         let mut arms =
             indexmap::IndexMap::<(BoxedId, bool), Vec<Provenance>, FxBuildHasher>::default();
         let mut bindings = Vec::new();

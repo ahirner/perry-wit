@@ -112,6 +112,31 @@ console.log(first, second, old, current)
 }
 
 #[test]
+fn prototype_lookup_follows_replacements_but_copying_skips_inherited_fields() {
+    inspect(
+        r#"
+const row = [1]
+const proto = {row}
+const child = Object.create(proto)
+const inherited = child.row
+const copy = Object.assign({}, child)
+const own = copy.row
+Object.setPrototypeOf(child, null)
+Reflect.setPrototypeOf(proto, child)
+console.log(inherited, own)
+"#,
+        |s, owner| {
+            let origin = |name| binding(s, owner, name).origin;
+            let row = single(origin("row"));
+            let graph = &s.facts.origins;
+            assert!(graph.ids(origin("inherited")).any(|id| id == row));
+            assert!(!graph.ids(origin("own")).any(|id| id == row));
+            assert_ne!(origin("proto"), origin("child"));
+        },
+    );
+}
+
+#[test]
 fn discarded_calls_rebase_writes_and_returns_together() {
     inspect(
         r#"
@@ -413,9 +438,9 @@ console.log(earlier.length, later.length, untouched.length);
 fn an_opaque_arm_keeps_aliases_and_clobbers_future_slots() {
     inspect(
         r#"
-const f = Date.now()>0 ? ((v:number[][]) => v) : JSON.parse("null");
+const f = Date.now()>0 ? ((v:number[][], unused:number[]) => v) : JSON.parse("null");
 const outer: number[][] = [], x = [1];
-const returned = f(outer);
+const returned = f(outer, x);
 outer[0] = x;
 const item = outer[0];
 console.log(returned, item);
@@ -426,9 +451,12 @@ console.log(returned, item);
             let returned = origin("returned");
             assert!(returned.is_open());
             assert!(graph.ids(returned).any(|id| id == single(origin("outer"))));
+            let x = single(origin("x"));
+            assert!(graph.objects[x].visibility.exposed());
+            assert!(!graph.ids(returned).any(|id| id == x));
             let item = origin("item");
             assert!(item.is_open());
-            assert!(graph.ids(item).any(|id| id == single(origin("x"))));
+            assert!(graph.ids(item).any(|id| id == x));
             assert!(s.facts.flags.sparse_arrays());
         },
     );

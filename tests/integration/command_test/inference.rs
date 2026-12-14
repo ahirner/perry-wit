@@ -51,6 +51,13 @@ buffer = 2
 retained.push(9)
 console.log(buffer, retained[0])
 
+const leaf = {x: 2}, parent = {child: leaf}
+const siblings = []
+siblings.push(leaf)
+siblings.push(parent)
+const path = [parent, "child", leaf]
+console.log(path[0] === siblings[1], path[2] === siblings[0])
+
 const first = twins(1), second = twins(2)
 const saved: (number | undefined)[] = first.x
 first.x = second.x
@@ -105,6 +112,13 @@ const copy = { [Symbol.toStringTag]: "Iterator", ...source }
 const delivered = copy.next().value
 delivered[0] = undefined
 console.log(delivered === payload, payload[0])
+
+const viaIndex = [9]
+const assign = Object.assign
+const arrayLike = assign({}, {0: viaIndex, length: 1})
+const row = Reflect.get(Object(Array.from(arrayLike)), "0")
+row[0] = undefined
+console.log(row === viaIndex, viaIndex[0])
 
 function readEntry(pairs) { return new Map(pairs).get(1) }
 const initial = [7], placed = [8], replacement = [9]
@@ -192,7 +206,7 @@ console.log(numbers[0], current.first === object)
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "2 9\nundefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\ntrue undefined\nundefined undefined changed true\nundefined undefined\nundefined true true undefined\n1 1\nk 2\n0\n1,2\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n"
+        "2 9\ntrue true\nundefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\ntrue undefined\ntrue undefined\nundefined undefined changed true\nundefined undefined\nundefined true true undefined\n1 1\nk 2\n0\n1,2\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n"
     );
     Ok(())
 }

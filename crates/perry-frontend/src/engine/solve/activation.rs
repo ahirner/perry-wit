@@ -1,6 +1,10 @@
 //! Built-in function reading, reflective observation, and activation.
 use super::*;
 
+pub(super) fn numeric_name(name: &str) -> bool {
+    name.parse::<f64>().is_ok()
+}
+
 enum Key {
     Number,
     IndexName,
@@ -245,7 +249,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.record_builtin_reads(reader, observed, true, homes, |key| key.named(name));
         }
         if self.is_index(key) {
-            self.record_class_reads(reader, observed, |name| name.parse::<f64>().is_ok());
+            self.record_class_reads(reader, observed, numeric_name);
             return;
         }
         if let Some(names) = self.literal_names(key) {
