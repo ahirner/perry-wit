@@ -391,7 +391,6 @@ impl MemberCall {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SiteResolution {
-    Unsupported(&'static str),
     Selected(usize),
     /// Evaluation of the source call stops at this argument.
     DivergingArgument(usize),
@@ -587,7 +586,6 @@ pub(crate) struct Solved {
 
     pub(crate) boxed_locals: BitSet,
 
-    pub(crate) dict_reads: BitSet,
     pub(crate) self_nested_locs: BitSet,
     pub(crate) flags: super::ProgramFlags,
     pub(in crate::engine) builtins: Vec<super::super::InstalledBuiltin>,

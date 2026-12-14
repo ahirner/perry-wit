@@ -45,6 +45,46 @@ export function delegated() {
     catch (e) { return e instanceof TypeError ? closed : -3; }
 }
 
+class Brand {
+    #token;
+    static *check() { return #token in (yield 1); }
+}
+export function checkBrand() {
+    const iterator = Brand.check();
+    const first = iterator.next();
+    const last = iterator.next(new Brand());
+    return !first.done && first.value === 1 && last.done && last.value ? 1 : 0;
+}
+
+export function storage() {
+    const row = [1], failure = [2];
+    function* feed() {
+        yield* [{row}];
+        throw failure;
+    }
+    const iterator = feed();
+    iterator.next().value.row[0] = undefined;
+    try {
+        for (const unexpected of iterator) return -1;
+        return -2;
+    } catch (error) {
+        error[0] = undefined;
+        return row[0] === undefined && failure[0] === undefined ? 1 : 0;
+    }
+}
+
+export function pattern() {
+    let closed = 0;
+    function* pair() {
+        try { yield 1; yield 2; }
+        finally { closed++; }
+    }
+    const [a] = pair();
+    let b;
+    [b] = pair();
+    return a === 1 && b === a ? closed : 0;
+}
+
 export function parameters(n: number) {
     let calls = 0;
     function* take([head = ++calls, ...rest]) { calls += 10; yield head; yield rest[0]; }
@@ -63,6 +103,9 @@ export function recursive(n: number) { return sum(n, x => countdown(x)); }
             ("recursive", &[7.0], 30.0),
             ("parameters", &[7.0], 11.0),
             ("delegated", &[], 1.0),
+            ("checkBrand", &[], 1.0),
+            ("storage", &[], 1.0),
+            ("pattern", &[], 2.0),
         ],
     )
 }
@@ -729,16 +772,34 @@ export function run() {
     return shared[0]() * 100 + distinct[0]() * 10 + last;
 }
 
+export function projected() {
+    const row = [1];
+    const source: any = {};
+    source[Symbol.iterator] = () => ({ next() { return { done: false, value: row }; } });
+    function mutate(input: any) {
+        for (const item of input) { item[0] = undefined; break; }
+    }
+    mutate(source);
+    return row[0] === undefined ? 1 : 0;
+}
+
 export function saved() {
     var source = {};
     source[Symbol.iterator] = function* () { yield 7; };
     const previous = source;
     source = {};
     const [item] = previous;
-    return item === 7 ? 7 : 0;
+    const receiver: any = {};
+    receiver[Symbol.iterator] = previous[Symbol.iterator];
+    for (const next of receiver) return item === 7 && next === item ? 7 : 0;
+    return -1;
 }
 "#,
-        &[("run", &[], 314.0), ("saved", &[], 7.0)],
+        &[
+            ("run", &[], 314.0),
+            ("saved", &[], 7.0),
+            ("projected", &[], 1.0),
+        ],
     )
 }
 

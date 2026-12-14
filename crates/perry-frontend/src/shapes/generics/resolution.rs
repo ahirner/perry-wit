@@ -319,10 +319,6 @@ impl<'a, 'h> Resolver<'a, 'h> {
             match self.types.kind(layout) {
                 TyKind::Array(_) | TyKind::Tuple(_) => array = true,
                 TyKind::Cell { kind, .. } if kind.is_array() => array = true,
-                TyKind::Cell {
-                    kind: crate::engine::types::CellKind::Dict,
-                    ..
-                } => dictionary = true,
                 TyKind::Object { index, .. } => {
                     record |= index.is_none();
                     dictionary |= index.is_some();

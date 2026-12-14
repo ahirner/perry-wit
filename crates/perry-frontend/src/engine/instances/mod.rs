@@ -75,11 +75,9 @@ struct InstancePlanner<'h, 'a, 's> {
 
 impl<'h> InstancePlanner<'h, '_, '_> {
     fn is_resolved(&self, ty: Ty) -> bool {
-        !self.types.is_open_with(
-            ty,
-            |loc| (loc, self.solved.locations[loc]),
-            &self.solved.dict_reads,
-        )
+        !self
+            .types
+            .is_open_with(ty, |loc| (loc, self.solved.locations[loc]))
     }
 
     fn annotate_local(&self, err: Diagnostic, id: LocalId) -> Diagnostic {

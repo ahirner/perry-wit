@@ -37,7 +37,7 @@ impl Solver<'_, '_> {
         function: Runtime,
         target: InstanceId,
         args: &[Value],
-    ) {
+    ) -> Provenance {
         let site = Site::new(caller, Operation::Generated(expr, function));
         self.apply_instance(
             Actuals {
@@ -50,7 +50,7 @@ impl Solver<'_, '_> {
             },
             0,
             target,
-        );
+        )
     }
 
     pub(super) fn subscribed_value(&mut self, reader: InstanceId, loc: LocId) -> Value {
@@ -236,47 +236,54 @@ impl Solver<'_, '_> {
                 let target = self.facts.origins.edges[app.edge].target;
                 // A caller supplies code. Its closure environment stays on
                 // the substituted receiver, never in the callee's scope.
-                let template = self.instances[target].template;
-                let guest = !self.runs_natively(target);
-                let asynchronous = self.index.view(template).is_async
-                    || self
-                        .index
-                        .closure_owner(template)
-                        .is_some_and(|parent| self.index.view(parent).is_async);
                 self.method_candidates(caller, base, |solver, _, code| {
-                    let external = match code {
-                        Code::Bound => true,
-                        Code::Arm(arm) => {
-                            !solver.index.in_runtime(solver.boxed[arm].identity.template)
-                        }
+                    let code = if let Code::Arm(arm) = code
+                        && solver
+                            .index
+                            .view(solver.boxed[arm].identity.template)
+                            .generator_controls
+                            .is_some()
+                    {
+                        Code::Step
+                    } else {
+                        code
                     };
-                    if guest || solver.builtin_home(code).is_some() || asynchronous && external {
-                        let local = solver.facts.input(target, Port::Function(code));
-                        solver.facts.write_origin(slot, local);
-                    }
+                    let local = solver.facts.input(target, Port::Function(code));
+                    solver.facts.write_origin(slot, local);
                 });
                 continue;
             }
-            if let Selector::Lookup(name) = key {
-                if !self.field_absent(caller, base, name) {
-                    self.facts
-                        .write_slot(self.types, slot, Value::scalar(Ty::DYNAMIC));
+            if let Selector::Lookup(probe) = key {
+                if self.has_property(caller, base, probe) {
+                    self.facts.write(self.types, slot, Ty::DYNAMIC);
                 }
                 continue;
             }
             let value = self.import_value(app, slot);
             self.store(caller, base, key, value);
-            if matches!(self.facts.origins.objects[id].name, Origin::Alloc(_)) {
-                if matches!(
-                    key,
-                    Selector::Field(_) | Selector::CollectionKey | Selector::CollectionValue
-                ) && !matches!(self.allocation_site(id), Some(SiteResolution::ClassNew(_)))
-                    && let Provenance::Known(Members::One(object)) = base
-                {
-                    let needed = self.field_layout(caller, object, key, value.ty);
-                    if needed != value.ty {
-                        self.write_loc(slot, needed);
+            if matches!(self.facts.origins.objects[id].name, Origin::Alloc(_))
+                && let Provenance::Known(Members::One(object)) = base
+            {
+                match key {
+                    // Only demand travels back. Keep the argument in the caller until substitution.
+                    Selector::Sent => {
+                        let sent = self.facts.slot(Target::Named(object), key);
+                        if self.read_loc(sent, caller) != Ty::BOTTOM {
+                            self.facts.write(self.types, slot, Ty::VOID);
+                        }
                     }
+                    Selector::Field(_) | Selector::CollectionKey | Selector::CollectionValue
+                        if !matches!(
+                            self.allocation_site(id),
+                            Some(SiteResolution::ClassNew(_))
+                        ) =>
+                    {
+                        let needed = self.field_layout(caller, object, key, value.ty);
+                        if needed != value.ty {
+                            self.write_loc(slot, needed);
+                        }
+                    }
+                    _ => {}
                 }
                 continue;
             }
@@ -290,6 +297,45 @@ impl Solver<'_, '_> {
         }
     }
 
+    fn resume_step(
+        &mut self,
+        site: Site,
+        frame: Provenance,
+        input: Option<&Value>,
+        kind: builtins::GeneratorKind,
+    ) -> Provenance {
+        let sent = input.copied().unwrap_or(Value::scalar(Ty::VOID));
+        self.store(site.owner, frame, Selector::Sent, sent);
+        if kind == builtins::GeneratorKind::Sync {
+            let reason = self.load(site, frame, Selector::Rejected);
+            self.raised.origin = self.facts.origins.join(self.raised.origin, reason);
+        }
+        self.load(site, frame, Selector::Step)
+    }
+
+    pub(super) fn implicit_next(&mut self, site: Site, source: Provenance) -> Provenance {
+        use Runtime::*;
+        if !self.has_property(site.owner, source, Probe::Iterator) {
+            return Provenance::EMPTY;
+        }
+        let owner = site.owner;
+        let index = self.generated_site(owner);
+        let mut call = |function: Runtime, args: &[Value]| {
+            let Some(call) = function.generated(&self.generated_calls[owner], index) else {
+                return Provenance::EMPTY;
+            };
+            self.apply_generated(owner, index, function, call.target, args)
+        };
+        let state = Value::dynamic(call(
+            OpenIterator,
+            &[Value::dynamic(source), Value::scalar(Ty::BOOLEAN)],
+        ));
+        call(StepIterator, &[state, Value::scalar(Ty::NUMBER)]);
+        let item = call(IteratorValue, &[state]);
+        call(CloseIterator, &[state, Value::scalar(Ty::BOOLEAN)]);
+        item
+    }
+
     fn apply_instance(
         &mut self,
         actuals: Actuals<'_>,
@@ -298,6 +344,21 @@ impl Solver<'_, '_> {
     ) -> Provenance {
         let site = actuals.site;
         let caller = site.owner;
+        if let TemplateKind::Builtin(builtin) =
+            self.index.view(self.instances[target].template).kind
+            && let crate::engine::boundary::BoxedBuiltin::Resume(kind, mode) = builtin.action
+        {
+            let input = actuals.args.first();
+            let result = self.resume_step(site, actuals.receiver, input, kind);
+            if kind == builtins::GeneratorKind::Sync
+                && mode == 1
+                && let Some(&value) = input
+            {
+                let completed = self.iteration_result(site, value);
+                return self.facts.origins.join(result, completed);
+            }
+            return result;
+        }
         let edges = &mut self.facts.origins.edges;
         let key = Edge {
             caller,
@@ -476,13 +537,23 @@ impl Solver<'_, '_> {
         let mut arms =
             indexmap::IndexMap::<(BoxedId, bool), Vec<Provenance>, FxBuildHasher>::default();
         let mut bindings = Vec::new();
-        self.method_candidates(site.owner, actuals.function, |_, id, code| match code {
-            Code::Arm(arm) => arms
-                .entry((arm, false))
-                .or_default()
-                .push(Provenance::one(id)),
-            Code::Bound => bindings.push(Provenance::one(id)),
-        });
+        self.method_candidates(
+            site.owner,
+            actuals.function,
+            |solver, id, code| match code {
+                Code::Arm(arm) => arms
+                    .entry((arm, false))
+                    .or_default()
+                    .push(Provenance::one(id)),
+                Code::Bound => bindings.push(Provenance::one(id)),
+                Code::Step => results.push(solver.resume_step(
+                    site,
+                    Provenance::one(id),
+                    actuals.args.get(1),
+                    builtins::GeneratorKind::Sync,
+                )),
+            },
+        );
         let single;
         let rebound = if bindings.is_empty() {
             actuals

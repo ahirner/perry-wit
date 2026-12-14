@@ -20,6 +20,7 @@ enum LocalSlot {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Binding {
+    Step,
     Guard,
     Expanded,
     Temporary,
@@ -237,17 +238,53 @@ impl<'h> Locals<'h> {
         self.rows[local].iteration = Some(binding);
     }
 
-    fn guard(&self, id: LocalId) -> bool {
-        matches!(
-            self.row(id).and_then(|row| row.iteration),
-            Some(Binding::Guard)
-        )
+    fn binding(&self, id: LocalId) -> Option<Binding> {
+        self.row(id)?.iteration
+    }
+
+    pub(crate) fn iterator_result<'a>(&self, stmts: &'a [Stmt]) -> Option<(&'a Expr, bool)> {
+        let [Stmt::Expr(Expr::LocalSet(id, kind)), result, ..] = stmts else {
+            return None;
+        };
+        if !matches!(self.binding(*id), Some(Binding::Step)) {
+            return None;
+        }
+        let done = match kind.as_ref() {
+            Expr::Number(0.0) => false,
+            Expr::Number(1.0) => true,
+            _ => return None,
+        };
+        let value = match result {
+            Stmt::Return(Some(value), _) => value,
+            // A private frame saves the result across its redundant brand pop.
+            Stmt::If {
+                condition: Expr::Bool(true),
+                then_branch,
+                else_branch: None,
+            } if let [
+                Stmt::Let {
+                    id,
+                    init: Some(value),
+                    ..
+                },
+                Stmt::Expr(Expr::PrivateLexicalBrandPop),
+                Stmt::Return(Some(Expr::LocalGet(result)), _),
+            ] = then_branch.as_slice()
+                && id == result =>
+            {
+                value
+            }
+            _ => return None,
+        };
+        Some((value, done))
     }
 
     fn dense_test(&self, expr: &Expr) -> Option<bool> {
         match expr {
             Expr::ArrayIterationPatched => Some(false),
-            Expr::LocalGet(id) => self.guard(*id).then_some(false),
+            Expr::LocalGet(id) => {
+                matches!(self.binding(*id), Some(Binding::Guard)).then_some(false)
+            }
             Expr::Unary {
                 op: perry_hir::UnaryOp::Not,
                 operand,
@@ -266,9 +303,11 @@ impl<'h> Locals<'h> {
         }
     }
 
-    pub(crate) fn dense_statements<'a>(&self, stmt: &'a Stmt) -> Option<&'a [Stmt]> {
+    pub(crate) fn normalized_statements<'a>(&self, stmt: &'a Stmt) -> Option<&'a [Stmt]> {
         match stmt {
-            Stmt::Let { id, .. } | Stmt::Expr(Expr::LocalSet(id, _)) if self.guard(*id) => {
+            Stmt::Let { id, .. } | Stmt::Expr(Expr::LocalSet(id, _))
+                if matches!(self.binding(*id), Some(Binding::Guard | Binding::Step)) =>
+            {
                 Some(&[])
             }
             // The builtin array iterator has no observable close operation.
@@ -328,7 +367,7 @@ impl<'h> Locals<'h> {
             ("arrayRecordLength", [source]) => RecordExpr::Length(source),
             ("iteratorRestAppend", [array, value]) => RecordExpr::RestAppend(array, value),
             ("arrayRecordPayload", [Expr::LocalGet(source), Expr::LocalSet(id, value), _]) => {
-                if matches!(self.row(*source)?.iteration, Some(Binding::Expanded)) {
+                if matches!(self.binding(*source), Some(Binding::Expanded)) {
                     RecordExpr::Value(value)
                 } else {
                     RecordExpr::Payload(*id, value)
@@ -344,11 +383,11 @@ impl<'h> Locals<'h> {
     }
 
     pub(crate) fn is_release(&self, expr: &Expr) -> bool {
-        matches!(expr, Expr::LocalSet(id, value) if self.row(*id).and_then(|r| r.iteration).is_some() && matches!(&**value, Expr::Undefined))
+        matches!(expr, Expr::LocalSet(id, value) if self.binding(*id).is_some() && matches!(&**value, Expr::Undefined))
     }
 
     pub(crate) fn initializer<'a>(&self, id: LocalId, init: Option<&'a Expr>) -> Option<&'a Expr> {
-        match (self.row(id).and_then(|row| row.iteration), init) {
+        match (self.binding(id), init) {
             (Some(Binding::YieldedValue), Some(Expr::Undefined)) => None,
             (_, init) => init,
         }

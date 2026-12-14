@@ -220,7 +220,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         if !is_witness {
                             self.write_loc(ploc, Ty::VOID);
                         }
-                    } else if !self.types.is_open_with(norm, &mut read, &self.dict_reads)
+                    } else if !self.types.is_open_with(norm, &mut read)
                         || self.types.is_open(stored)
                     {
                         self.write_loc(ploc, norm);
@@ -399,10 +399,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(())
     }
 
-    pub(super) fn invalidate_conservative_cell(&mut self, ty: Ty) {
+    pub(super) fn invalidate_local_array(&mut self, ty: Ty) {
         let (stripped, _) = self.types.strip_nullish(ty);
-        if let TyKind::Cell { loc, kind } = self.types.kind(stripped)
-            && kind.is_conservative()
+        if let TyKind::Cell {
+            loc,
+            kind: CellKind::LocalArray,
+        } = self.types.kind(stripped)
         {
             self.write_loc(loc, Ty::OPEN);
         }
@@ -445,46 +447,22 @@ impl<'h, 'a> Solver<'h, 'a> {
         values: &[Expr],
         types: &[Ty],
     ) -> bool {
-        let pushed = self.infer_element_write(target, None, types);
+        let pushed = self.infer_element_write(target, types);
         self.coerce_array_write(inst, target, values, types);
         pushed
     }
 
-    pub(super) fn indexed_cell(&self, kind: CellKind, index: Option<Ty>) -> bool {
-        match kind {
-            CellKind::Array | CellKind::LocalArray => index.is_none_or(|key| self.may_index(key)),
-            CellKind::Dict => index.is_some_and(|key| self.types.widened(key) == Ty::STRING),
-            CellKind::Promise => false,
-        }
-    }
-
     /// Infer the element constraint of an indexed write or of appending values.
     /// The evaluated operation publishes its reference payload separately.
-    pub(super) fn infer_element_write(
-        &mut self,
-        receiver: Ty,
-        index: Option<Ty>,
-        values: &[Ty],
-    ) -> bool {
+    pub(super) fn infer_element_write(&mut self, receiver: Ty, values: &[Ty]) -> bool {
         let mut constrained = false;
         for i in 0..self.types.alternatives(&receiver).len() {
             let alternative = self.types.alternatives(&receiver)[i];
-            let (loc, kind) = match self.types.kind(alternative) {
-                TyKind::Cell { loc, kind } => (loc, kind),
-                _ if let Some(loc) = self.types.tracked_array(alternative) => {
-                    (loc, CellKind::Array)
+            if let Some(loc) = self.types.array_storage_loc(alternative) {
+                constrained = true;
+                for &value in values {
+                    self.write_cell(loc, value);
                 }
-                _ => continue,
-            };
-            constrained = true;
-            if !self.indexed_cell(kind, index) {
-                if !kind.is_array() && index != Some(Ty::BOTTOM) {
-                    self.write_loc(loc, Ty::OPEN);
-                }
-                continue;
-            }
-            for &value in values {
-                self.write_cell(loc, value);
             }
         }
         constrained
@@ -509,7 +487,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.require_layout(target, ty);
             let source = self.resolve_cell_read(inst, ty);
             if let Some(element) = self.iterated_element_of(inst, source, value)? {
-                self.infer_element_write(target, None, &[element]);
+                self.infer_element_write(target, &[element]);
             }
         } else {
             self.push_values(inst, target, std::slice::from_ref(value), &[ty]);
@@ -528,30 +506,17 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.types.with_absences(arr, abs);
         }
         match self.types.kind(stripped) {
-            TyKind::Cell { loc, kind } => {
+            TyKind::Cell {
+                loc,
+                kind: CellKind::Promise,
+            } => {
                 let elem = self.read_loc(loc, inst_id);
-                if kind.is_promise() {
-                    if elem == Ty::BOTTOM {
-                        return Ty::BOTTOM;
-                    }
-                    let reason = self.promise_reason(inst_id, stripped);
-                    let p = self.types.promise_rejecting(elem, reason);
-                    return self.types.with_absences(p, abs);
+                if elem == Ty::BOTTOM {
+                    return Ty::BOTTOM;
                 }
-                if self
-                    .types
-                    .is_valid_dict_value(elem, self.dict_reads.contains(loc.index()))
-                {
-                    let obj = self.types.object(&[], Some(elem));
-                    return self.types.with_absences(obj, abs);
-                }
-                // Function objects and dynamic values, which no dictionary holds, read as
-                // dynamic values; others stay unknown.
-                if elem == Ty::DYNAMIC || self.types.is_function_set(elem) {
-                    Ty::DYNAMIC
-                } else {
-                    Ty::OPEN
-                }
+                let reason = self.promise_reason(inst_id, stripped);
+                let promise = self.types.promise_rejecting(elem, reason);
+                self.types.with_absences(promise, abs)
             }
             TyKind::Union(span) => {
                 let members = self.types.ty_slice(span);
@@ -709,14 +674,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     None
                 }
             } else if needs_context && self.index.is_empty_object_expr(init_expr) {
-                // Functions written into it decide its values, which no dictionary holds.
-                if is_inferred || infer_functions {
-                    let value = self.complete_value(s.inst, init_expr, Ty::DYNAMIC);
-                    self.bind_value(s.inst, lidx, value);
-                    self.write_local_value(s, lidx, Ty::DYNAMIC)?;
-                    return Ok(());
-                }
-                Some(CellKind::Dict)
+                let value = self.complete_value(s.inst, init_expr, Ty::DYNAMIC);
+                self.bind_value(s.inst, lidx, value);
+                self.write_local_value(s, lidx, Ty::DYNAMIC)?;
+                return Ok(());
             } else {
                 None
             };
@@ -752,20 +713,20 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && let Some(promise) = self.contextual_promise(s.inst, declared, init_ty)
             {
                 self.write_local_value(s, lidx, promise)?;
-            } else if defer_storage {
-                let current = self.read_local_value(s.inst, lidx);
-                let stored = if hir_compat::object_literal_pairs(
+            } else if (defer_storage || local.flags.contains(LocalFlags::ASSERTED))
+                && !local.flags.contains(LocalFlags::REASSIGNED)
+                && !matches!(init_expr, Expr::JsonParse(_))
+                && hir_compat::object_literal_pairs(
                     init_expr,
                     self.index.expressions.literal(init_expr),
                 )
                 .is_none()
-                    && !local.flags.contains(LocalFlags::REASSIGNED)
-                    && self.identity_view(declared, init_ty)
-                {
-                    init_ty
-                } else {
-                    self.local_storage(s.inst, declared, init_ty, current)
-                };
+                && self.identity_view(declared, init_ty)
+            {
+                self.write_local_value(s, lidx, init_ty)?;
+            } else if defer_storage {
+                let current = self.read_local_value(s.inst, lidx);
+                let stored = self.local_storage(s.inst, declared, init_ty, current);
                 // An annotated tuple needs a common array layout only if it meets
                 // another list. Keep the allocation separate from its slot types.
                 let stored = if matches!(init_expr, Expr::Array(..))
@@ -818,6 +779,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         while exits & FALLTHROUGH != 0
             && let Some((stmt, rest)) = remaining.split_first()
         {
+            if let Some((value, _)) = self.index.locals.iterator_result(remaining) {
+                self.eval_coerced(s, value, Ty::DYNAMIC)?;
+                let origin = self.step_result(s.inst, value);
+                self.facts
+                    .write_origin(self.instances[s.inst].return_loc, origin);
+                s.has_return_value = true;
+                s.returned = Ty::DYNAMIC;
+                exits = sequence(exits, RETURN);
+                break;
+            }
             if let Some((element, tail)) = self.index.locals.element(remaining) {
                 let value = self.eval_expr(s, element.value)?;
                 let ty = match element.available {
@@ -849,7 +820,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_stmt(&mut self, s: &mut EvalState<'h>, stmt: &'h Stmt) -> Result<u8> {
         use crate::completion::*;
-        if let Some(body) = self.index.locals.dense_statements(stmt) {
+        if let Some(body) = self.index.locals.normalized_statements(stmt) {
             return self.eval_stmts(s, body);
         }
         match stmt {
@@ -948,14 +919,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let Some(list) = self.instances[s.inst].list_result
                 {
                     ty = list;
-                }
-                if let TyKind::Cell {
-                    loc,
-                    kind: CellKind::Dict,
-                } = self.types.kind(ty)
-                {
-                    self.write_loc(loc, Ty::OPEN);
-                    ty = self.types.object(&[], None);
                 }
                 if let Some(declared) = annotation
                     && let TyKind::Promise(expected_inner, _) = self.types.kind(declared)
@@ -1251,7 +1214,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             live_helpers,
             escaping_env_templates: facts.escaping_env_templates,
             boxed_locals: facts.boxed_locals,
-            dict_reads: self.dict_reads,
             self_nested_locs: facts.self_nested_locs,
             flags: facts.flags,
             builtins,

@@ -13,6 +13,24 @@ impl<'h> Solver<'h, '_> {
             .unwrap_or(Value::pending(Ty::BOTTOM))
     }
 
+    pub(in crate::engine::solve) fn step_result(
+        &mut self,
+        inst: InstanceId,
+        expr: &Expr,
+    ) -> Provenance {
+        let Some(index) = self.index.expressions.index(expr) else {
+            return Provenance::UNKNOWN;
+        };
+        self.iteration_result(Site::new(inst, Operation::Step(index)), self.operand(expr))
+    }
+
+    pub(super) fn iteration_result(&mut self, site: Site, value: Value) -> Provenance {
+        let result = self.facts.allocation(site);
+        let field = Selector::Field(self.types.intern_name("value"));
+        self.store(site.owner, result, field, value);
+        result
+    }
+
     pub(in crate::engine::solve) fn project(
         &mut self,
         owner: InstanceId,
@@ -31,27 +49,45 @@ impl<'h> Solver<'h, '_> {
             .load(&mut self.subscriptions, site.owner, site, bases, key)
     }
 
-    pub(in crate::engine::solve) fn iterator_next(
+    fn symbol_selector(&mut self, name: &'static str) -> Selector {
+        self.selector(
+            Ty::DYNAMIC,
+            hir_compat::MemberKey::Computed(&Expr::WellKnownSymbol(name), 0),
+        )
+    }
+
+    pub(in crate::engine::solve) fn iterator_methods(
         &mut self,
         reader: InstanceId,
         expr: &Expr,
         home: Home,
     ) {
-        if let Some(template) = self
-            .index
-            .script_template(&[home], BuiltinKey::Name("next"))
-            && let Some(index) = self.index.expressions.index(expr)
-        {
-            self.subscriptions.read(reader, Fact::Dynamic(template));
-            let Some(arm) = self.template_uses[template].arm else {
-                return;
-            };
-            let method = self.facts.input(reader, Port::Function(Code::Arm(arm)));
-            let iterator = self
-                .facts
-                .allocation(Site::new(reader, Operation::Expression(index)));
-            let key = Selector::Field(self.types.intern_name("next"));
-            self.store(reader, iterator, key, Value::dynamic(method));
+        let Some(index) = self.index.expressions.index(expr) else {
+            return;
+        };
+        let iterator = self
+            .facts
+            .allocation(Site::new(reader, Operation::Expression(index)));
+        let prototype = match home {
+            Home::AsyncGeneratorPrototype => Home::AsyncIteratorPrototype,
+            _ => Home::IteratorPrototype,
+        };
+        for template in self.index.builtins() {
+            if let TemplateKind::Builtin(builtin) = self.index.view(template).kind
+                && (builtin.home == home || builtin.home == prototype)
+            {
+                self.subscriptions.read(reader, Fact::Dynamic(template));
+                let Some(arm) = self.template_uses[template].arm else {
+                    continue;
+                };
+                let method = self.facts.input(reader, Port::Function(Code::Arm(arm)));
+                let key = match builtin.key {
+                    BuiltinKey::Name(name) => Selector::Field(self.types.intern_name(name)),
+                    BuiltinKey::Symbol(name) => self.symbol_selector(name),
+                    _ => continue,
+                };
+                self.store(reader, iterator, key, Value::dynamic(method));
+            }
         }
     }
 
@@ -67,7 +103,7 @@ impl<'h> Solver<'h, '_> {
         self.iterator_item(site, self.operand(expr), None)
     }
 
-    fn iterator_item(
+    pub(super) fn iterator_item(
         &mut self,
         site: Site,
         source: Value,
@@ -88,7 +124,16 @@ impl<'h> Solver<'h, '_> {
                 Provenance::EMPTY,
                 self.load(site, source.origin, Selector::Element),
             ]),
-            None => return self.load(site, source.origin, Selector::Element),
+            None => {
+                let item = self.load(site, source.origin, Selector::Element);
+                if source.ty == Ty::DYNAMIC
+                    || builtins::generator(self.ctx, self.decls, self.types, source.ty).is_some()
+                {
+                    let next = self.implicit_next(site, source.origin);
+                    return self.facts.origins.join(item, next);
+                }
+                return item;
+            }
         };
         item.materialize(std::convert::identity, |parts| {
             let Operation::Expression(index) = site.operation else {
@@ -195,6 +240,12 @@ impl<'h> Solver<'h, '_> {
     pub(in crate::engine::solve) fn seed_inputs(&mut self, inst: InstanceId) {
         let view = self.index.view(self.instances[inst].template);
         use crate::engine::boundary::{MAP_GET, MAP_SET, SET_ADD};
+        if let Some([_, _, sent, _]) = view.generator_controls
+            && let Some(local) = self.index.local_idx(sent)
+        {
+            let argument = self.facts.input(inst, Port::Parameter(1));
+            self.bind_value(inst, local, Value::dynamic(argument));
+        }
         // Private entry arrays never alias guest arrays. Only keys and values escape.
         let script = crate::modules::runtime_member(&view.name);
         if script == Some(MAP_GET) {
@@ -213,7 +264,7 @@ impl<'h> Solver<'h, '_> {
             let args = self.facts.input(inst, Port::Pack(ArgumentPack::All));
             self.bind_value(inst, local, Value::dynamic(args));
         }
-        for (i, param) in (0u32..).zip(view.source_params()) {
+        for (i, param) in (u32::from(view.next_only())..).zip(view.source_params()) {
             let Some(local) = self.index.local_idx(param.id) else {
                 continue;
             };
@@ -333,14 +384,7 @@ impl<'h> Solver<'h, '_> {
         }
         let ty = self.types.strip_nullish(receiver).0;
         let kind = self.types.kind(ty);
-        if matches!(
-            kind,
-            TyKind::Object { index: Some(_), .. }
-                | TyKind::Cell {
-                    kind: CellKind::Dict,
-                    ..
-                }
-        ) {
+        if matches!(kind, TyKind::Object { index: Some(_), .. }) {
             return Selector::Index;
         }
         let position = match key {
@@ -500,39 +544,39 @@ impl<'h> Solver<'h, '_> {
         });
     }
 
-    pub(in crate::engine::solve) fn field_absent(
+    pub(in crate::engine::solve) fn has_property(
         &mut self,
         reader: InstanceId,
         objects: Provenance,
-        name: NameId,
+        probe: Probe,
     ) -> bool {
-        if objects.is_open() || objects == Provenance::EMPTY {
-            return false;
-        }
-        let mut absent = true;
+        // A field read needs proof of absence. An implicit call only needs
+        // substitution when a known method can contribute a reference.
+        let (key, opaque) = match probe {
+            Probe::Field(name) => (Selector::Field(name), true),
+            Probe::Iterator => (self.symbol_selector("iterator"), false),
+        };
+        let mut present = opaque && (objects.is_open() || objects == Provenance::EMPTY);
         self.for_origins(objects, |solver, base| {
+            if present {
+                return;
+            }
             let object = &solver.facts.origins.objects[base];
-            if object.visibility.exposed()
+            solver.subscriptions.read(reader, Fact::Origin(base));
+            present = opaque && object.visibility.exposed()
                 || solver
                     .facts
-                    .projections(
-                        &mut solver.subscriptions,
-                        reader,
-                        base,
-                        Selector::Field(name),
-                    )
-                    .next()
-                    .is_some()
-            {
-                absent = false;
-            } else if !matches!(object.name, Origin::Alloc(_)) {
+                    .origins
+                    .entries(object.slots)
+                    .any(|p| key.overlaps(p.key) && (opaque || p.key != Selector::Any));
+            if !present && !matches!(object.name, Origin::Alloc(_)) {
                 let slot = solver
                     .facts
-                    .slot(Target::Named(base), Selector::Lookup(name));
-                absent &= solver.read_loc(slot, reader) == Ty::BOTTOM;
+                    .slot(Target::Named(base), Selector::Lookup(probe));
+                present = solver.read_loc(slot, reader) != Ty::BOTTOM;
             }
         });
-        absent
+        present
     }
 
     pub(super) fn field_layout(
@@ -851,11 +895,8 @@ impl<'h> Solver<'h, '_> {
                     return self.load(site, self.operand(iterator).origin, Selector::Iterated);
                 }
                 Intrinsic(Op::JsonCollectionIterNext, [iterator, ..]) => {
-                    let result = self.facts.allocation(site);
                     let value = self.load(site, self.operand(iterator).origin, Selector::Element);
-                    let key = Selector::Field(self.types.intern_name("value"));
-                    self.store(reader, result, key, Value::dynamic(value));
-                    return result;
+                    return self.iteration_result(site, Value::dynamic(value));
                 }
                 Intrinsic(Op::NewCollectionEntry | Op::CollectionSlot, _) => {
                     return Provenance::EMPTY;

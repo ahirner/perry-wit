@@ -38,10 +38,7 @@ impl Solver<'_, '_> {
                     TyKind::Cell { loc, kind } => kind.is_array() && read(loc).1 == Ty::NEVER,
                     _ => false,
                 };
-                if skip_open
-                    && (holds_nothing
-                        || self.types.is_open_with(arg_ty, &mut read, &self.dict_reads))
-                {
+                if skip_open && (holds_nothing || self.types.is_open_with(arg_ty, &mut read)) {
                     continue;
                 }
                 let pattern = self.index.locals.rows[self.index.param_local(param)?].declared;

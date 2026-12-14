@@ -23,12 +23,13 @@ impl<'h> Solver<'h, '_> {
             } else {
                 spread.get_or_insert(values.len());
                 let element = self.types.listed(value.ty);
-                let key = if matches!(args, Arguments::OneSpread(_)) && element.is_none() {
-                    Selector::Any
-                } else {
-                    Selector::Element
+                let origin = match args {
+                    Arguments::Spread(_) => self.iterator_item(site, value, None),
+                    Arguments::OneSpread(_) if element.is_none() => {
+                        self.load(site, value.origin, Selector::Any)
+                    }
+                    _ => self.load(site, value.origin, Selector::Element),
                 };
-                let origin = self.load(site, value.origin, key);
                 let ty = element.unwrap_or(Ty::DYNAMIC);
                 values.push(Value { ty, origin });
             }
@@ -57,6 +58,34 @@ impl<'h> Solver<'h, '_> {
         } else {
             actuals.receiver
         }
+    }
+
+    /// Re-evaluate the step in its defining frame. A shared request driver
+    /// sees the callback protocol, never the union of every generator body.
+    fn drive_frame(&mut self, actuals: Actuals<'_>, frame: Provenance, handler: Provenance) {
+        let site = actuals.site;
+        let mut demanded = false;
+        self.for_origins(frame, |solver, id| {
+            let sent = solver.facts.slot(Target::Named(id), Selector::Sent);
+            demanded |= solver.read_loc(sent, site.owner) != Ty::BOTTOM;
+        });
+        if !demanded {
+            return;
+        }
+        let input = Value::dynamic(self.load(site, frame, Selector::Sent));
+        self.method_candidates(site.owner, handler, |solver, id, code| {
+            let Code::Arm(arm) = code else {
+                return;
+            };
+            let request = Actuals {
+                args: &[Value::scalar(Ty::NUMBER), input],
+                function: Provenance::one(id),
+                reject: Some(frame),
+                ..actuals
+            };
+            let result = solver.apply_instance(request, 0, solver.boxed[arm].target);
+            solver.store(site.owner, frame, Selector::Step, Value::dynamic(result));
+        });
     }
 
     fn member_origin(
@@ -252,22 +281,27 @@ impl<'h> Solver<'h, '_> {
                 );
                 Some(Provenance::EMPTY)
             }
-            Generator {
-                driver: Some(target),
-            } => {
+            Generator { driver } => {
                 let Expr::LinkGeneratorPrototype { obj, .. } = expr else {
                     return None;
                 };
                 let step = self.operand(obj);
-                self.apply_instance(
-                    Actuals {
-                        args: &[step],
-                        ..actuals
-                    },
-                    0,
-                    target,
-                );
-                Some(self.facts.allocation(site))
+                let frame = self.facts.allocation(site);
+                if let Some(target) = driver {
+                    let requests = self.apply_instance(
+                        Actuals {
+                            args: &[step],
+                            ..actuals
+                        },
+                        0,
+                        target,
+                    );
+                    self.drive_frame(actuals, frame, requests);
+                    self.drive_frame(actuals, step.origin, step.origin);
+                } else {
+                    self.drive_frame(actuals, frame, step.origin);
+                }
+                Some(frame)
             }
             Promise {
                 plan: PromisePlan::DynamicAwait(target),

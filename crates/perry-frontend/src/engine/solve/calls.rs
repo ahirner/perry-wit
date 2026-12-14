@@ -162,7 +162,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let ty = context
                 .and_then(|target| self.contextual_array(expr, ty, target))
                 .unwrap_or(ty);
-            self.invalidate_conservative_cell(ty);
+            self.invalidate_local_array(ty);
             let ty = self.escaping_type(s.inst, ty);
             // An object the runtime module makes, such as an iterator result, holds values the
             // program already reaches.
@@ -563,7 +563,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Iterator(_, view) => {
                         let source = self.resolve_cell_read(s.inst, arg_tys[0]);
                         let &[home] = Home::iterator(view);
-                        self.iterator_next(s.inst, expr, home);
+                        self.iterator_methods(s.inst, expr, home);
                         if let Some(view) =
                             builtins::iterator_view(self.ctx, self.types, source, view)
                         {
@@ -913,7 +913,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             );
             if !self.index.in_runtime(identity.template) {
                 for &input in inputs {
-                    self.invalidate_conservative_cell(input);
+                    self.invalidate_local_array(input);
                 }
             }
             let (arm, result) = self.select_call_arm(s, identity, receiver, inputs, invocation)?;

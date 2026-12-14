@@ -2,6 +2,7 @@
 //! value can reach guest code: a getter, a `toJSON` method or a conversion method. The Rust
 //! runtime cannot make such calls, since the collector runs only at guest safe points.
 use super::*;
+use crate::engine::types::ExprIdx;
 
 /// Declares [Runtime], each function by its name in `runtime.ts`.
 macro_rules! runtime_functions {
@@ -106,7 +107,20 @@ pub(crate) struct GeneratedCall {
 
 /// Calls generated for a source expression or directly in a synthesized body.
 pub(crate) type GeneratedCalls =
-    std::collections::BTreeMap<(Option<crate::engine::types::ExprIdx>, Runtime), GeneratedCall>;
+    std::collections::BTreeMap<(Option<ExprIdx>, Runtime), GeneratedCall>;
+
+impl Runtime {
+    pub(in crate::engine) fn generated(
+        self,
+        calls: &GeneratedCalls,
+        site: Option<ExprIdx>,
+    ) -> Option<GeneratedCall> {
+        calls
+            .get(&(site, self))
+            .or_else(|| calls.get(&(None, self)))
+            .copied()
+    }
+}
 
 impl<'h> Solver<'h, '_> {
     /// Whether `caller` runs with native operations in place of runtime calls: a function of the
@@ -130,21 +144,35 @@ impl<'h> Solver<'h, '_> {
         if self.runs_natively(caller) {
             return Ok(());
         }
-        let site = self
-            .active_site
+        let (site, target) = self.plan_runtime_call(caller, function, operands, hooks)?;
+        self.apply_generated(caller, site, function, target, operands);
+        Ok(())
+    }
+
+    pub(super) fn generated_site(&self, caller: InstanceId) -> Option<ExprIdx> {
+        self.active_site
             .filter(|&(owner, _)| owner == caller)
-            .and_then(|(_, site)| site);
+            .and_then(|(_, site)| site)
+    }
+
+    fn plan_runtime_call(
+        &mut self,
+        caller: InstanceId,
+        function: Runtime,
+        operands: &[Value],
+        hooks: Option<bool>,
+    ) -> Result<(Option<ExprIdx>, InstanceId)> {
+        let site = self.generated_site(caller);
         let target = self.runtime_instance(
             function,
             Some(caller),
             operands.iter().map(|arg| arg.ty),
             hooks,
         )?;
-        self.apply_generated(caller, site, function, target, operands);
         let reason = self.callee_throws(caller, target);
         self.raise_type(reason);
         self.generated_calls[caller].insert((site, function), GeneratedCall { target, hooks });
-        Ok(())
+        Ok((site, target))
     }
 
     pub(super) fn require_shared(&mut self, function: Runtime) -> Result<()> {
@@ -277,7 +305,8 @@ impl<'h> Solver<'h, '_> {
                 Runtime::IteratorValue,
                 Runtime::CloseIterator,
             ] {
-                self.demand_runtime(caller, function)?;
+                // The next operation receives the state returned by the opener.
+                self.plan_runtime_call(caller, function, &[], None)?;
             }
         }
         if overridden {

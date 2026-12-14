@@ -326,32 +326,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             })
     }
 
-    pub(super) fn dict_cell(&self, ty: Ty) -> bool {
-        matches!(
-            self.types.kind(ty),
-            TyKind::Cell {
-                kind: CellKind::Dict,
-                ..
-            }
-        )
-    }
-
-    /// What a member expression reads from `ty`: a dictionary, then read, gives its values.
-    pub(super) fn read_dict(&mut self, inst: InstanceId, ty: Ty) -> Ty {
-        let present = self.types.strip_nullish(ty).0;
-        let TyKind::Cell {
-            loc,
-            kind: CellKind::Dict,
-        } = self.types.kind(present)
-        else {
-            return ty;
-        };
-        if self.dict_reads.insert(loc.index()) {
-            self.facts.mark(Fact::Storage(loc));
-        }
-        self.resolve_cell_read(inst, ty)
-    }
-
     pub(super) fn record_shape(&mut self, ty: Ty) -> Option<Ty> {
         let shape =
             shapes::generics::Resolver::new(self.ctx, self.decls, self.types).structure(ty)?;
@@ -440,14 +414,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         if idx_ty == Ty::BOTTOM {
             return Ok(Ty::BOTTOM);
         }
-        if let TyKind::Cell { loc, kind } = self.types.kind(obj_def) {
-            if kind == CellKind::Dict && self.dict_reads.insert(loc.index()) {
-                self.facts.mark(Fact::Storage(loc));
-            }
-            if !kind.is_array() && !self.indexed_cell(kind, Some(idx_ty)) {
-                self.write_loc(loc, Ty::OPEN);
-            }
-        }
         let obj_ty = self.resolve_cell_read(s.inst, obj_ty);
         if matches!(obj_ty, Ty::BOTTOM | Ty::NEVER) {
             return Ok(obj_ty);
@@ -500,7 +466,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
         }
-        if boxed || receiver == Ty::OPEN && self.dict_cell(obj_def) || is_class {
+        if boxed || is_class {
             self.record_member(s.inst, site, MemberPlan::Property);
         }
         if let TyKind::Array(element) = self.types.kind(receiver)
@@ -608,7 +574,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         s: &mut EvalState<'h>,
         site: &'h Expr,
         object: &'h Expr,
-        mut obj_ty: Ty,
+        obj_ty: Ty,
         property: &'h str,
         byte_offset: u32,
     ) -> Result<Ty> {
@@ -627,8 +593,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             ))
             .with_fallback_span(self.hir.locations.member_span(byte_offset)));
         }
-        obj_ty = self.read_dict(s.inst, obj_ty);
-        let stripped = self.types.strip_nullish(obj_ty).0;
         if let Some(path) = crate::narrowing::path(object)
             && let Some(payload) = self.guarded_property(s, &path, stripped, property)
         {
@@ -665,7 +629,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if self.record_shape(stripped).is_some() {
             let name = self.types.intern_name(property);
-            if !self.field_absent(s.inst, self.operand(object).origin, name) {
+            if self.has_property(
+                s.inst,
+                self.operand(object).origin,
+                origins::Probe::Field(name),
+            ) {
                 self.record_member(s.inst, site, MemberPlan::Property);
             } else if self.hir.locations.permits_missing_property(byte_offset) {
                 self.record_site(s.inst, site, SiteResolution::MissingProperty);

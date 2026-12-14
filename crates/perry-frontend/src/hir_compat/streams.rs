@@ -150,18 +150,7 @@ impl super::Prepare<'_> {
             let element =
                 ast::Ident::new_no_ctxt(format!("{prefix}element").into(), iteration.span);
             self.analysis.record_iteration(iteration.span);
-            // The initializer carries the iterable. Only the solver knows the type of its element.
-            let source = ast::TsAsExpr {
-                span: DUMMY_SP,
-                expr: source,
-                type_ann: Box::new(
-                    ast::TsKeywordType {
-                        span: DUMMY_SP,
-                        kind: ast::TsKeywordTypeKind::TsUnknownKeyword,
-                    }
-                    .into(),
-                ),
-            };
+            let source = iteration_source(source);
             let init = source.into_var_decl(ast::VarDeclKind::Const, element.clone().into());
             return Ok(label_loop(
                 ast::ForStmt {
@@ -181,6 +170,23 @@ impl super::Prepare<'_> {
         }
         .into())
     }
+}
+
+/// Keep the same iterator record for a known generator, an array and an
+/// unresolved call. The solver picks the cursor once the source has a layout.
+pub(super) fn iteration_source(source: Box<ast::Expr>) -> Box<ast::Expr> {
+    ast::TsAsExpr {
+        span: DUMMY_SP,
+        expr: source,
+        type_ann: Box::new(
+            ast::TsKeywordType {
+                span: DUMMY_SP,
+                kind: ast::TsKeywordTypeKind::TsUnknownKeyword,
+            }
+            .into(),
+        ),
+    }
+    .into()
 }
 
 fn bind(head: ast::ForHead, value: ast::Ident) -> Result<ast::Stmt> {

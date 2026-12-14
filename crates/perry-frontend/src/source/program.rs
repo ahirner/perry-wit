@@ -239,7 +239,7 @@ impl<'s> SourceCall<'s> {
                 &[][..],
                 *byte_offset,
             ),
-            Expr::ArrayFrom(items, _) => (
+            Expr::ArrayFrom(items, _) | Expr::IteratorToArray(items) => (
                 Callee::Builtin("arrayFromItems"),
                 Arguments::Plain(std::slice::from_ref(items)),
                 &[][..],

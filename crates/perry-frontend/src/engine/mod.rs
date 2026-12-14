@@ -214,7 +214,6 @@ pub(crate) struct Specialization<'s> {
     pub(crate) flags: solve::ProgramFlags,
     pub(crate) builtins: Vec<InstalledBuiltin>,
     pub(crate) locations: types::IdxVec<types::LocId, types::Ty>,
-    pub(crate) dict_reads: BitSet,
     pub(crate) capture_free: BitSet,
 
     pub(crate) instances: InstancePlans<'s>,
@@ -357,7 +356,6 @@ pub(crate) fn lower_module<'r>(
         flags: solved.flags,
         builtins: solved.builtins,
         locations: solved.locations,
-        dict_reads: solved.dict_reads,
         capture_free,
 
         instances,
@@ -429,11 +427,7 @@ impl<'s> InstancePlans<'s> {
         function: solve::Runtime,
     ) -> Option<solve::GeneratedCall> {
         let id = arm.or_else(|| self.decisions.instance(owner))?;
-        let calls = &self.generated_calls[id];
-        calls
-            .get(&(site, function))
-            .or_else(|| calls.get(&(None, function)))
-            .copied()
+        function.generated(&self.generated_calls[id], site)
     }
 
     pub(crate) fn site(

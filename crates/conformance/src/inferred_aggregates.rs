@@ -433,28 +433,28 @@ pub(crate) fn dictionary_contract() -> Contract {
             "open-json-source",
             "const d:any=JSON.parse('{}');d['field_'+1]=1;console.log(JSON.stringify(d));",
         ),
-    ] {
-        witnesses.push((partition, Case::command(source)));
-    }
-    for (partition, source, diagnostic) in [
         (
             "unknown-call",
-            "function mutate(d:Record<string,number>):void{d.x=2;}const d:any={};d['field_'+1]=1;mutate(d);",
-            "differs from the expected type",
+            "function mutate(d:Record<string,number>){d.x=2;return d;}const d:any={};d['field_'+1]=1;const changed=mutate(d);console.log(changed===d,d.x,JSON.stringify(d));",
         ),
         (
             "stored-alias",
-            "const d:any={};d['field_'+1]=1;const holder={d};holder.d.x='bad';",
-            "cannot infer the type",
+            "const d:any={};d['field_'+1]=1;const holder={d};holder.d.x='bad';console.log(holder.d===d,d.x,JSON.stringify(d));",
         ),
         (
             "mutable-element-alias",
-            "const d:any={};d['field_'+1]={tags:['ok']};d['field_'+1].tags.push(1);",
-            "push requires a dense array receiver",
+            "const d:any={};d['field_'+1]={tags:['ok']};const tags=d['field_'+1].tags;d['field_'+1].tags.push(1);console.log(JSON.stringify(d),JSON.stringify(tags));",
         ),
     ] {
-        witnesses.push((partition, Case::reject(source, diagnostic)));
+        witnesses.push((partition, Case::command(source)));
     }
+    witnesses.push((
+        "declared-value-type",
+        Case::reject(
+            "const d:Record<string,number>={};d['field_'+1]='bad';",
+            "differs from the expected type",
+        ),
+    ));
     witnesses.extend(uniform_witnesses(Storage::Dictionary));
     Contract::equivalence(
         "ecma.object.inferred_storage",

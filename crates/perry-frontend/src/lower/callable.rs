@@ -448,7 +448,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.box_json(ctx, item)
     }
 
-    fn iterator_result(&mut self, ctx: &mut Context, value: Value, done: Value) -> Result<Value> {
+    pub(super) fn iterator_result(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        done: Value,
+    ) -> Result<Value> {
         let result = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
         for (field, item) in [("value", value), ("done", done)] {
             self.json_put(ctx, result, field, item);
@@ -466,11 +471,11 @@ impl<'s> FunctionBuilder<'s, '_> {
     fn enter_generator(
         &mut self,
         ctx: &mut Context,
-        cells: [Value; 5],
+        cells: [Value; 4],
         packed: Value,
         next_only: bool,
     ) -> Result<()> {
-        let [state, done, sent, executing, step] = cells;
+        let [state, done, sent, executing] = cells;
         let running = self.record_field(ctx, executing, "v")?;
         let running = self.truthy(ctx, running)?;
         let ready = self.enter_case(ctx, running);
@@ -480,7 +485,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mode = self.require_number(ctx, mode)?;
         let arg = self.packed_argument(ctx, packed, 1.0)?;
         let zero = self.number(ctx, 0.0);
-        let one = self.number(ctx, 1.0);
         let next = self.compare(ctx, CompareKind::Eq, mode, zero);
         let completed = self.new_block(ctx, "completed");
         let resume = self.new_block(ctx, "resume");
@@ -509,7 +513,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         let reason = self.rejection_reason(ctx, arg, None)?;
         self.raise_reason(ctx, reason);
         self.switch_to(returns);
-        self.write_resume_cell(ctx, step, one)?;
         let value = self.choose(
             ctx,
             arg.get_type(ctx),
@@ -586,7 +589,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 );
             }
             let view = &self.shapes.specialization.templates[arm.identity.template];
-            let next_only = view.generator_controls.is_some() && view.params.len() == 1;
+            let next_only = view.next_only();
             let cells = if let Some(controls) = view.generator_controls {
                 let layout = self.shapes.environment(arm.identity)?;
                 let fields =
@@ -594,7 +597,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let &env = values
                     .first()
                     .ok_or_else(|| internal!("generator is missing its environment"))?;
-                let mut cells = [env; 5];
+                let mut cells = [env; 4];
                 for (slot, id) in cells.iter_mut().zip(controls) {
                     let position = fields.iter().position(|field| matches!(field, crate::engine::EnvironmentField::Capture { local, cell: Some(_), .. } if *local == id))
                                 .ok_or_else(|| internal!("missing generator control cell"))?;
@@ -665,27 +668,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Some(value) => self.box_json(ctx, value)?,
                     None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
                 };
-                let result = if let Some([_, _, _, executing, step]) = cells {
+                if let Some([_, _, _, executing]) = cells {
                     let no = self.boolean(ctx, false);
                     self.write_resume_cell(ctx, executing, no)?;
-                    let step = self.record_field(ctx, step, "v")?;
-                    let step = self.require_number(ctx, step)?;
-                    let two = self.number(ctx, 2.0);
-                    let delegated = self.compare(ctx, CompareKind::Eq, step, two);
-                    self.choose(
-                        ctx,
-                        result.get_type(ctx),
-                        delegated,
-                        |_, _| Ok(result),
-                        |b, ctx| {
-                            let one = b.number(ctx, 1.0);
-                            let done = b.compare(ctx, CompareKind::Eq, step, one);
-                            b.iterator_result(ctx, result, done)
-                        },
-                    )?
-                } else {
-                    result
-                };
+                }
                 self.emit(ReturnOp::new(ctx, vec![result]), ctx);
             }
         }

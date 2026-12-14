@@ -102,16 +102,24 @@ impl Provenance {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Probe {
+    Field(NameId),
+    Iterator,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Selector {
     Field(NameId),
     Symbol(Option<NameId>),
-    /// Caller evidence for a read outside the declared fields. Never a write.
-    Lookup(NameId),
+    /// Only the caller can establish whether a symbolic input has this property.
+    Lookup(Probe),
     Methods,
     Item(usize),
     Element,
     Index,
     Iterated,
+    Sent,
+    Step,
     CollectionKey,
     CollectionValue,
     Fulfilled,
@@ -163,6 +171,7 @@ enum Port {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Code {
     Arm(BoxedId),
+    Step,
     Bound,
 }
 
@@ -176,6 +185,7 @@ enum Operation {
     Generated(Option<ExprIdx>, Runtime),
     Recursive,
     Frame,
+    Step(ExprIdx),
     Pack(ArgumentPack),
     Promise,
 }
@@ -557,7 +567,8 @@ impl Facts {
         for base in self.origins.ids(bases) {
             let object = &self.origins.objects[base];
             debug_assert_eq!(self.origins.owner(object.name), reader);
-            if defer && !matches!(object.name, Origin::Alloc(_)) {
+            // The caller can send a value into a frame allocated in this body.
+            if defer && (key == Selector::Sent || !matches!(object.name, Origin::Alloc(_))) {
                 pending.push(Provenance::one(base));
             }
             exposed |= object.visibility.exposed();

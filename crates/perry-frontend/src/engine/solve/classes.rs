@@ -90,7 +90,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if class_name == "Array" {
             let array = self.alloc_expr_cell(s.inst, expr, CellKind::Array)?;
             if let [element] = self.eval_type_args(s.inst, type_args).as_slice() {
-                self.infer_element_write(array, None, &[*element]);
+                self.infer_element_write(array, &[*element]);
             }
             if !matches!(arg_tys.as_slice(), [ty] if matches!(self.types.widened(*ty), Ty::NUMBER | Ty::INT32))
             {
@@ -252,12 +252,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             if param.is_rest {
                 let rest = self.facts[slot];
                 if matches!(call, Construction::Dynamic(_)) {
-                    self.infer_element_write(rest, None, &[Ty::DYNAMIC]);
+                    self.infer_element_write(rest, &[Ty::DYNAMIC]);
                 } else if let Some(extra) = args.get(i..) {
                     if let Some(values) = direct.and_then(|exprs| exprs.get(i..)) {
                         self.push_values(reader, rest, values, extra);
                     } else {
-                        self.infer_element_write(rest, None, extra);
+                        self.infer_element_write(rest, extra);
                     }
                 }
                 break;

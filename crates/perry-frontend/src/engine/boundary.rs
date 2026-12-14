@@ -81,7 +81,7 @@ pub(crate) struct TemplateView<'h> {
     pub(crate) captures_this: bool,
     pub(crate) arguments: Option<ArgumentsUse>,
     pub(super) uses_this: bool,
-    pub(crate) generator_controls: Option<[LocalId; 5]>,
+    pub(crate) generator_controls: Option<[LocalId; 4]>,
     /// Whether the body makes generator objects: a generator function.
     pub(crate) generator: Option<super::builtins::GeneratorKind>,
     pub(crate) explicit_return: bool,
@@ -112,6 +112,10 @@ impl<'h> TemplateView<'h> {
 
     fn call_params(&self) -> impl DoubleEndedIterator<Item = &'h Param> + use<'h> {
         self.params.iter().take(self.capture_start)
+    }
+
+    pub(crate) fn next_only(&self) -> bool {
+        self.generator_controls.is_some() && self.params.len() == 1
     }
 
     pub(super) fn input_arity(&self) -> usize {

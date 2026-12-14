@@ -128,6 +128,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             TyKind::Object { index: None, .. }
             | TyKind::ClassInst(_)
             | TyKind::Generic { .. }
+            | TyKind::Dynamic
             | TyKind::Union(_)
                 if declared.is_some_and(|d| self.identity_view(d, ty)) =>
             {
@@ -148,19 +149,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     )
                 })
             }
-            TyKind::Dynamic => declared.is_some_and(|ty| {
-                let structure = shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-                    .structure(ty)
-                    .unwrap_or(ty);
-                let element = match self.types.kind(structure) {
-                    TyKind::Array(element) => element,
-                    _ => structure,
-                };
-                self.collection_kind(element).is_some()
-                    || self
-                        .index
-                        .hierarchy_annotation(self.decls, self.types.kind(ty))
-            }),
             TyKind::Regex(_) => {
                 declared.is_none_or(|d| self.types.is_open(d) || self.regex_annotation(d))
             }

@@ -314,7 +314,6 @@ struct Solver<'h, 'a> {
     inst_superseded: BitSet,
     collapsed_closures: BitSet,
 
-    dict_reads: BitSet,
     class_insts: IdxVec<ClassInstId, ClassInst>,
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
     type_bindings: IdxVec<InstanceId, Box<[TypeScope]>>,
@@ -434,7 +433,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             inst_superseded: BitSet::default(),
             collapsed_closures: BitSet::default(),
 
-            dict_reads: BitSet::default(),
             class_insts: IdxVec::default(),
             class_index: HashMap::with_capacity(16),
             type_bindings: IdxVec::default(),

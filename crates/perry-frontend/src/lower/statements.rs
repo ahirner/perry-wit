@@ -18,6 +18,23 @@ impl<'s> FunctionBuilder<'s, '_> {
             if !self.reachable(ctx, self.block) {
                 break;
             }
+            if let Some((value, done)) = self
+                .shapes
+                .specialization
+                .instances
+                .locals
+                .iterator_result(rest)
+            {
+                let value = self.dynamic_operand(ctx, value)?;
+                let done = self.boolean(ctx, done);
+                let result = self.iterator_result(ctx, value, done)?;
+                self.run_finallies(ctx, 0)?;
+                if !self.terminated(ctx) {
+                    self.emit(ReturnOp::new(ctx, vec![result]), ctx);
+                }
+                self.after_terminator(ctx);
+                break;
+            }
             rest = match self.shapes.specialization.instances.locals.element(rest) {
                 Some((element, rest)) => {
                     let element_ty = self
@@ -85,7 +102,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         loop_cells: &[LocalId],
     ) -> Result<()> {
         let locals = &self.shapes.specialization.instances.locals;
-        if let Some(body) = locals.dense_statements(statement) {
+        if let Some(body) = locals.normalized_statements(statement) {
             return self.statements(ctx, body);
         }
         match statement {
@@ -526,11 +543,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                     _ => self.shapes.specialization.instances.local(id)?.annotation,
                 };
                 let facts = self.shapes.specialization;
-                if self.shapes.types.source.is_json_encodable_union(
-                    ty,
-                    &facts.locations,
-                    &facts.dict_reads,
-                ) {
+                if self
+                    .shapes
+                    .types
+                    .source
+                    .is_json_encodable_union(ty, &facts.locations)
+                {
                     (
                         BindingType::plain(perry_mir::JsonType::get(ctx).into()),
                         false,

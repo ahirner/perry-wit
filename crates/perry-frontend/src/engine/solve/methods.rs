@@ -307,7 +307,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         if !self.types.may_reference(stripped) && crate::engine::boundary::prototype_method(name) {
             return self.eval_dynamic_method(s, call, object, stripped, name);
         }
-        let stripped = self.read_dict(s.inst, stripped);
         let (arg_tys, spread) = self.call_inputs(s, call.args)?;
         if let Some(args) = call.args.plain()
             && hir_compat::is_array_insertion(name)
@@ -339,17 +338,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             )
         {
             return self.class_call(s.inst, call, method_tid, Some(cinst_id), &arg_tys);
-        }
-
-        if stripped == Ty::OPEN && name == "push" {
-            // A later dictionary write can still resolve the receiver. Only diagnose the
-            // unresolved mutation if this is the site's final resolution.
-            self.record_site(
-                s.inst,
-                expr,
-                SiteResolution::Unsupported("push requires a dense array receiver"),
-            );
-            return Ok(Ty::BOTTOM);
         }
 
         let member = self.member_type(s.inst, callee, stripped, name, class)?;

@@ -67,11 +67,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         if property == Some(Ty::DYNAMIC)
             || receiver == Ty::DYNAMIC
             || constructor
-            || self.dict_cell(receiver)
-                && matches!(
-                    self.resolve_cell_read(s.inst, receiver),
-                    Ty::OPEN | Ty::DYNAMIC
-                )
             || self.empty_record(receiver)
             || key.name().is_none() && matches!(self.types.kind(receiver), TyKind::ClassInst(_))
             || error
@@ -269,13 +264,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         if !self.reads_enumerable_keys(reader) && self.may_name(key, &["then"]) {
             self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
         }
-        if self.may_index(key) || self.may_name(key, &["length"]) {
+        let indexed = self.may_index(key);
+        if indexed {
+            self.infer_element_write(receiver, &[value]);
+        }
+        if indexed || self.may_name(key, &["length"]) {
             self.note_element_write(receiver);
         }
         if receiver == Ty::DYNAMIC || self.types.kind(receiver).is_array() && !self.is_index(key) {
             self.note_dynamic_mutation(reader);
         }
-        self.infer_element_write(receiver, Some(key), &[value]);
         if self.is_index(key) {
             return Ok(());
         }

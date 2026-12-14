@@ -465,17 +465,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(ThenLookup::None);
         }
         match self.types.kind(ty) {
-            TyKind::Cell {
-                kind: CellKind::Dict,
-                loc,
-            } => {
-                let value_ty = self.read_loc(loc, s.inst);
-                Ok(if written {
-                    ThenLookup::Dynamic
-                } else {
-                    self.classify_then_field(value_ty, true)
-                })
-            }
             TyKind::Func(_)
             | TyKind::Array(_)
             | TyKind::Tuple(_)

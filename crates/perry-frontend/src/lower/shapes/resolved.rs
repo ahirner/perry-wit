@@ -233,12 +233,7 @@ impl Shapes<'_, Preparing<'_>> {
             }
             TyKind::Cell { loc, kind } => {
                 if visiting.contains(&loc) {
-                    return match kind {
-                        CellKind::Dict => {
-                            Ok(BindingType::plain(self.mir_record(ctx, Vec::new())?.into()))
-                        }
-                        _ => Err(missing_type_annotation()),
-                    };
+                    return Err(missing_type_annotation());
                 }
                 visiting.push(loc);
                 let elem = facts.locations[loc];
@@ -247,15 +242,6 @@ impl Shapes<'_, Preparing<'_>> {
                         ArrayType::get(ctx, slot(self, elem, visiting)?.carrier).into()
                     }
                     CellKind::Promise => promise(self, elem, visiting)?,
-                    CellKind::Dict
-                        if self
-                            .types
-                            .source
-                            .is_valid_dict_value(elem, facts.dict_reads.contains(loc.index())) =>
-                    {
-                        dict(self, elem, visiting)?
-                    }
-                    CellKind::Dict => self.mir_record(ctx, Vec::new())?.into(),
                 };
                 visiting.pop();
                 carrier

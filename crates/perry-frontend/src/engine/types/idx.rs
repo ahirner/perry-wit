@@ -412,7 +412,6 @@ pub(crate) struct ObjectProp {
 pub(crate) enum CellKind {
     Array,
     LocalArray,
-    Dict,
     Promise,
 }
 impl CellKind {
@@ -421,9 +420,6 @@ impl CellKind {
     }
     pub(crate) fn is_promise(self) -> bool {
         matches!(self, Self::Promise)
-    }
-    pub(crate) fn is_conservative(self) -> bool {
-        matches!(self, Self::LocalArray | Self::Dict)
     }
 }
 

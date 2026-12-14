@@ -123,7 +123,7 @@ impl<'h> ModuleIndex<'h> {
                     }
                     self.scan_expr(scan, val, owner);
                 }
-                _ if let Some(branch) = self.locals.dense_statements(stmt) => {
+                _ if let Some(branch) = self.locals.normalized_statements(stmt) => {
                     self.scan_stmts(scan, branch, owner)
                 }
                 Stmt::If {
@@ -431,6 +431,27 @@ impl<'h> ModuleIndex<'h> {
                     hir_compat::declaration_flags(scan.declarations, *id),
                 );
             }
+            Expr::LinkGeneratorPrototype {
+                obj,
+                fixed_state: true,
+                ..
+            } if let Expr::Closure {
+                func_id, captures, ..
+            } = obj.as_ref()
+                && let &[state, done, sent, executing, step, ..] = captures.as_slice()
+                && let Some(local) = self.local_idx(step) =>
+            {
+                self.locals.rows[local].iteration = Some(hir_compat::Binding::Step);
+                self.scan_expr(scan, obj, owner);
+                if let Some(tid) = self.template_of_func(*func_id) {
+                    let controls = [state, done, sent, executing];
+                    self.views[tid].generator_controls = Some(controls);
+                    for id in controls {
+                        self.record_local_use(scan, id, tid, LocalFlags::REASSIGNED);
+                    }
+                }
+                return;
+            }
             Expr::Closure {
                 func_id,
                 params,
@@ -543,22 +564,6 @@ impl<'h> ModuleIndex<'h> {
         }
         if counted.is_some() {
             self.views[owner].arguments = counted;
-        }
-        if let Expr::LinkGeneratorPrototype {
-            obj,
-            fixed_state: true,
-            ..
-        } = expr
-            && let Expr::Closure {
-                func_id, captures, ..
-            } = obj.as_ref()
-            && let Some(tid) = self.template_of_func(*func_id)
-            && let Some(controls) = captures.get(..5).and_then(|c| c.try_into().ok())
-        {
-            self.views[tid].generator_controls = Some(controls);
-            for id in controls {
-                self.record_local_use(scan, id, tid, LocalFlags::REASSIGNED);
-            }
         }
         if let Expr::ClassExprFresh { template, .. } = expr {
             scan.per_evaluation.push(template);

@@ -128,7 +128,7 @@ impl<'h> Solver<'h, '_> {
         let joined = self.escaping_type(s.inst, joined);
         if element == Some(Ty::OPEN) {
             let array = self.alloc_expr_cell(s.inst, expr, CellKind::Array)?;
-            self.infer_element_write(array, None, &[joined]);
+            self.infer_element_write(array, &[joined]);
             self.coerce_array_write(s.inst, array, elements, &elem_tys);
             return Ok(array);
         }

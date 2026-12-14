@@ -106,6 +106,22 @@ const row = dynamicRows.next();
 console.log("local row", row instanceof Promise, Object.getPrototypeOf(row) === Promise.prototype,
   await row.then((step: any) => step.value.id));
 
+async function* cells(): AsyncGenerator<number[] | number, void, number[]> {
+  const values = [1];
+  const before = values[0];
+  const sent = yield await Promise.resolve(values);
+  (sent as any)[0] = undefined;
+  yield before;
+  yield values[0];
+}
+const left = cells(), right = cells();
+const saved: any = (await left.next()).value;
+const fresh: any = (await right.next()).value;
+saved[0] = undefined;
+const passed = [2];
+console.log("frame", saved === fresh, fresh[0], (await left.next(passed)).value,
+  passed[0], (await left.next()).value);
+
 async function* recover() {
   try { return Promise.reject("rejected return"); }
   catch (error) { yield error; }

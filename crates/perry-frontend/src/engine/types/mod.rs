@@ -965,12 +965,7 @@ impl TypeTable {
         })
     }
 
-    pub(crate) fn is_json_encodable_union(
-        &self,
-        ty: Ty,
-        locations: &IdxVec<LocId, Ty>,
-        dict_reads: &BitSet,
-    ) -> bool {
+    pub(crate) fn is_json_encodable_union(&self, ty: Ty, locations: &IdxVec<LocId, Ty>) -> bool {
         let TyKind::Union(span) = self.kind(ty) else {
             return false;
         };
@@ -984,13 +979,7 @@ impl TypeTable {
                 &mut |loc| (loc, locations[loc]),
                 &mut Vec::new(),
                 &mut BitSet::default(),
-                &|loc, kind, elem| match kind {
-                    CellKind::Promise => Some(true),
-                    CellKind::Dict => (!self
-                        .is_valid_dict_value(elem, dict_reads.contains(loc.index())))
-                    .then_some(true),
-                    _ => None,
-                },
+                &|_, kind, _| kind.is_promise().then_some(true),
                 &|kind| {
                     use TyKind::*;
                     match kind {
@@ -1011,20 +1000,13 @@ impl TypeTable {
         &self,
         ty: Ty,
         mut resolve: impl FnMut(LocId) -> (LocId, Ty),
-        dict_reads: &BitSet,
     ) -> bool {
         self.any_with_cells(
             ty,
             &mut resolve,
             &mut Vec::new(),
             &mut BitSet::default(),
-            &|loc, ck, elem| match ck {
-                CellKind::Dict => {
-                    Some(!self.is_valid_dict_value(elem, dict_reads.contains(loc.index())))
-                }
-                CellKind::Promise => (elem == Ty::BOTTOM).then_some(false),
-                _ => None,
-            },
+            &|_, kind, elem| (kind.is_promise() && elem == Ty::BOTTOM).then_some(false),
             &|k| matches!(k, TyKind::Bottom | TyKind::Open | TyKind::TypeVar(_)),
         )
     }
@@ -1152,18 +1134,6 @@ impl TypeTable {
                 self.object(&props, index)
             }
         }
-    }
-
-    pub(crate) fn is_valid_dict_value(&self, elem: Ty, dict_read: bool) -> bool {
-        let primitive = matches!(
-            elem,
-            Ty::NUMBER | Ty::INT32 | Ty::STRING | Ty::BOOLEAN | Ty::BIGINT
-        );
-        elem != Ty::BOTTOM
-            && !self.is_open(elem)
-            && elem != Ty::DYNAMIC
-            && !matches!(self.kind(elem), TyKind::Union(_))
-            && (!dict_read || primitive)
     }
 
     pub(crate) fn substitute(&mut self, ty: Ty, bindings: &[(shapes::TypeName, Ty)]) -> Ty {

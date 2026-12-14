@@ -199,6 +199,25 @@ impl VisitMut for Prepare<'_> {
         self.generator = outer;
     }
 
+    fn visit_mut_var_declarator(&mut self, decl: &mut ast::VarDeclarator) {
+        decl.visit_mut_children_with(self);
+        if matches!(decl.name, ast::Pat::Array(_))
+            && let Some(source) = &mut decl.init
+        {
+            *source = streams::iteration_source(source.take());
+        }
+    }
+
+    fn visit_mut_assign_expr(&mut self, assign: &mut ast::AssignExpr) {
+        assign.visit_mut_children_with(self);
+        if matches!(
+            assign.left,
+            ast::AssignTarget::Pat(ast::AssignTargetPat::Array(_))
+        ) {
+            assign.right = streams::iteration_source(assign.right.take());
+        }
+    }
+
     fn visit_mut_expr(&mut self, expr: &mut ast::Expr) {
         let async_generator =
             matches!(expr, ast::Expr::Fn(f) if f.function.is_async && f.function.is_generator);

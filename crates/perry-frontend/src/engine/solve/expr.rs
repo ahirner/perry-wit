@@ -202,12 +202,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.write_local_value(s, lidx, joined)?;
         } else if let Some(promise) = self.contextual_promise(s.inst, existing, val_ty) {
             self.write_local_value(s, lidx, promise)?;
-        } else if let TyKind::Cell {
-            loc,
-            kind: CellKind::Dict,
-        } = self.types.kind(existing)
-        {
-            self.write_loc(loc, Ty::OPEN);
         } else if self.types.array_storage_loc(existing).is_some() {
             if flags.is_explicit() && self.types.fixes_layout(local.declared) {
                 self.require_layout(existing, val_ty);
@@ -495,21 +489,22 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                 }
                 self.eval_coerced(s, obj, Ty::DYNAMIC)?;
-                let driver = if self.index.view(self.instances[s.inst].template).generator
+                let (home, driver) = if self.index.view(self.instances[s.inst].template).generator
                     == Some(builtins::GeneratorKind::Async)
                 {
-                    self.read_home(s.inst, Home::AsyncGeneratorPrototype);
                     self.read_home(s.inst, Home::AsyncIteratorPrototype);
                     let target =
                         self.runtime_instance(Runtime::AsyncGenerator, Some(s.inst), [], None)?;
                     // The prototype methods dispatch through the returned closure.
                     let resume = self.read_loc(self.instances[target].return_loc, s.inst);
                     self.make_dynamic(resume);
-                    Some(target)
+                    (Home::AsyncGeneratorPrototype, Some(target))
                 } else {
-                    self.read_home(s.inst, Home::GeneratorPrototype);
-                    None
+                    self.read_home(s.inst, Home::IteratorPrototype);
+                    (Home::GeneratorPrototype, None)
                 };
+                self.read_home(s.inst, home);
+                self.iterator_methods(s.inst, expr, home);
                 self.record_site(s.inst, expr, SiteResolution::Generator { driver });
                 Ok(Ty::DYNAMIC)
             }
@@ -531,7 +526,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 for local in self.index.closure_references(template) {
                     if let Some(ty) = self.read_local_value(s.inst, local) {
-                        self.invalidate_conservative_cell(ty);
+                        self.invalidate_local_array(ty);
                     }
                 }
                 let identity = self.closure_identity(s.inst, template);

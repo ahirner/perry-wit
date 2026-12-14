@@ -28,15 +28,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     .then(|| self.index.view(ident.template).func_id),
             ));
         }
-        if !self.is_resolved(ty)
-            && !matches!(
-                self.types.kind(ty),
-                TyKind::Cell {
-                    kind: CellKind::Dict,
-                    ..
-                }
-            )
-        {
+        if !self.is_resolved(ty) {
             return None;
         }
         Some(Storage::local(ty, init))

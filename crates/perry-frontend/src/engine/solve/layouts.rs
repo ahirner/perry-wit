@@ -69,7 +69,7 @@ impl Solver<'_, '_> {
             matches!(
                 self.decls.declaration(name),
                 Some(Declaration::Alias(_) | Declaration::Interface(_))
-            )
+            ) || name.get(self.ctx) == "Record" && self.decls.unshadowed(name)
         })
     }
 
@@ -99,6 +99,20 @@ impl Solver<'_, '_> {
             return false;
         }
         let (record, _) = self.types.strip_nullish(declared);
+        if actual == Ty::DYNAMIC {
+            let structure = shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                .structure(record)
+                .unwrap_or(record);
+            let element = match self.types.kind(structure) {
+                TyKind::Object { index: Some(_), .. } => return true,
+                TyKind::Array(element) => element,
+                _ => structure,
+            };
+            return self.collection_kind(element).is_some()
+                || self
+                    .index
+                    .hierarchy_annotation(self.decls, self.types.kind(record));
+        }
         if let Some(kind) = self.collection_kind(record) {
             return self.collection_kind(actual) == Some(kind);
         }
@@ -402,13 +416,6 @@ impl Solver<'_, '_> {
                 let reason = reader.map_or(Ty::BOXED_REASON, |id| self.promise_reason(id, ty));
                 self.types.promise_rejecting(item, reason)
             }
-            (
-                _,
-                TyKind::Cell {
-                    kind: CellKind::Dict,
-                    ..
-                },
-            ) => self.types.object(&[], Some(item)),
             _ => {
                 let item = if item == Ty::BOTTOM { Ty::OPEN } else { item };
                 if self.inferred_array(ty, root) {

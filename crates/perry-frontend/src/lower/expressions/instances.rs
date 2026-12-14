@@ -239,7 +239,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             (ResolvedIntrinsic(op), Expr::Call { args, .. }) => {
                 return self.bridged_intrinsic(ctx, op, args);
             }
-            (Unsupported(message), _) => bail_unsupported!("{message}"),
             (Generator { driver }, Expr::LinkGeneratorPrototype { obj, .. }) => {
                 use crate::engine::builtins::GeneratorKind;
                 let step = self.dynamic_operand(ctx, obj)?;
