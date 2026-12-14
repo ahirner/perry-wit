@@ -112,9 +112,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             Body::Constructor(class, function) => {
                 let inputs = self.entry.deref(ctx).arguments().collect::<Vec<_>>();
                 self.frame.owner = BodyOwner::Function(function.id);
-                let arguments = signature.params.iter().zip(&inputs);
-                for (param, &value) in arguments.clone().filter(|(p, _)| p.binds_before_defaults())
-                {
+                for (param, &value) in signature.params.iter().zip(&inputs) {
                     self.bind_argument(ctx, param, value)?;
                 }
                 let instance = self.construct(
@@ -134,9 +132,6 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                         };
                     } else {
                         self.initialize_class_fields(ctx, instance, class)?;
-                    }
-                    for (param, &value) in arguments.filter(|(p, _)| !p.binds_before_defaults()) {
-                        self.bind_argument(ctx, param, value)?;
                     }
                     use super::inline::InlineResult;
                     let returned = if explicit && class.mode.reflective() {
@@ -187,7 +182,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                 return Ok(());
             }
         };
-        for (index, param) in signature.binding_order() {
+        for (index, param) in signature.params.iter().enumerate() {
             let value = self.entry.deref(ctx).get_argument(index);
             self.bind_argument(ctx, param, value)?;
         }
@@ -207,11 +202,15 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             }
         }
         self.statements(ctx, statements)?;
+        self.implicit_return(ctx);
+        Ok(())
+    }
+
+    pub(super) fn implicit_return(&mut self, ctx: &mut Context) {
         if !self.terminated(ctx) {
             let values = self.implicit_results(ctx);
             self.emit(ReturnOp::new(ctx, values), ctx);
         }
-        Ok(())
     }
 
     pub(super) fn new(
@@ -450,6 +449,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         local: LocalBinding,
         value: Value,
     ) -> Result<Value> {
+        if value.get_type(ctx).deref(ctx).is::<NeverType>() {
+            return Ok(value);
+        }
         let result = self.fit_binding(ctx, value, local.writes)?;
         if local.cell {
             let record = self.load(ctx, local.slot)?;

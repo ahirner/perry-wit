@@ -724,6 +724,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let mut last = Ty::VOID;
                 for part in parts {
                     last = self.eval_expr(s, part)?;
+                    if last == Ty::NEVER {
+                        break;
+                    }
                 }
                 Ok(last)
             }

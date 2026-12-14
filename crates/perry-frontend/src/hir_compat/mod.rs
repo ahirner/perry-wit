@@ -18,9 +18,9 @@ mod calls;
 mod classes;
 mod dispose;
 pub(crate) use calls::{
-    Access, GlobalLookup, LiteralOp, MemberKey, Reference, RuntimeCall, call_arguments,
-    checked_local, class_receiver, collection_slot, global_name, global_receiver, instance_class,
-    member, runtime_call,
+    Access, GlobalLookup, LiteralOp, MemberKey, Reference, RuntimeCall, THIS_BEFORE_SUPER,
+    call_arguments, checked_local, class_receiver, collection_slot, global_name, global_receiver,
+    instance_class, member, runtime_call,
 };
 pub(crate) use classes::{
     ClassOp, FieldKey, FreshStatics, PrivateName, StaticInit, SuperAccess, class_op,

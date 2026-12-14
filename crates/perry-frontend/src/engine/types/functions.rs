@@ -106,7 +106,7 @@ impl TypeTable {
         (out.len() >= 2 || (allow_nullish_single && has_nullish && out.len() == 1)).then_some(out)
     }
 
-    pub(in crate::engine) fn alternatives<'t>(&'t self, ty: &'t Ty) -> &'t [Ty] {
+    pub(crate) fn alternatives<'t>(&'t self, ty: &'t Ty) -> &'t [Ty] {
         match self.kind(*ty) {
             TyKind::Union(span) => self.ty_slice(span),
             _ => std::slice::from_ref(ty),

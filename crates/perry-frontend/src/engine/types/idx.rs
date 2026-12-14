@@ -529,6 +529,14 @@ impl TyKind {
 }
 
 impl Ty {
+    pub(crate) fn absence(self) -> Option<perry_mir::Absence> {
+        match self {
+            Self::VOID => Some(perry_mir::Absence::Undefined),
+            Self::NULL => Some(perry_mir::Absence::Null),
+            _ => None,
+        }
+    }
+
     pub(crate) fn integer_value(domain: perry_contract::types::Integer) -> Self {
         if domain.bits() == 64 {
             Self::BIGINT

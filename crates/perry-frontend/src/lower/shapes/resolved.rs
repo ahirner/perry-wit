@@ -101,11 +101,13 @@ impl Shapes<'_, Preparing<'_>> {
         let carrier = match kind {
             TyKind::Open | TyKind::Bottom => return Err(missing_type_annotation()),
             TyKind::Never => perry_mir::NeverType::get(ctx).into(),
-            TyKind::Void => crate::lower::coerce::void_type(ctx),
-            TyKind::Null => {
-                OptionalType::get_with(ctx, FP64Type::get(ctx).into(), perry_mir::Absence::Null)
-                    .into()
-            }
+            TyKind::Void => perry_mir::void_type(ctx),
+            TyKind::Null => OptionalType::get_with(
+                ctx,
+                perry_mir::NeverType::get(ctx).into(),
+                perry_mir::Absence::Null,
+            )
+            .into(),
             TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 => FP64Type::get(ctx).into(),
             TyKind::BigInt => perry_mir::BigIntType::get(ctx).into(),
             TyKind::String | TyKind::Literal(_) => StringType::get(ctx).into(),

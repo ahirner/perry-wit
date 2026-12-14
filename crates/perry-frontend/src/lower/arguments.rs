@@ -78,7 +78,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             && !matches!(param.origin, program::Parameter::Source(_))
             && let Some((_, value)) = implicit.next()
         {
-            values.push(self.fixed_value(ctx, param, value)?);
+            values.push(self.fit(ctx, value, param.binding.carrier)?);
             fixed.next();
         }
         let callee_name = self
@@ -137,12 +137,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                         let index = self.number(ctx, offset as f64);
                         let read = ArrayGetOp::new(ctx, source, index).to_diag(ctx)?;
                         let item = self.emit_value(read, ctx);
-                        values.push(self.fixed_value(ctx, param, item).map_err(|error| {
-                            error.with_note(format!(
-                                "in argument {} of '{callee_name}'",
-                                param.position + 1
-                            ))
-                        })?);
+                        values.push(self.fit(ctx, item, param.binding.carrier).map_err(
+                            |error| {
+                                error.with_note(format!(
+                                    "in argument {} of '{callee_name}'",
+                                    param.position + 1
+                                ))
+                            },
+                        )?);
                     }
                     if let (Some(element), Some(rest)) = (rest_element, rest) {
                         let array = *rest_array.get_or_insert_with(|| {
@@ -209,7 +211,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     error.with_note(format!("in argument {} of '{callee_name}'", index + 1))
                 };
                 if let Some(param) = fixed.next() {
-                    values.push(self.fixed_value(ctx, param, value).map_err(note)?);
+                    values.push(self.fit(ctx, value, param.binding.carrier).map_err(note)?);
                 } else if let Some(element) = rest_element {
                     let value = self.fit(ctx, value, element).map_err(note)?;
                     match rest_array {
@@ -271,21 +273,5 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.absent_literal(ctx, false, Some(carrier));
         }
         bail_diag!(codes::TYPE_MISMATCH, "missing required argument")
-    }
-
-    pub(super) fn fixed_value(
-        &mut self,
-        ctx: &mut Context,
-        param: &program::ParamSig<'_>,
-        value: Value,
-    ) -> Result<Value> {
-        let carrier = param.binding.carrier;
-        if value.get_type(ctx) == carrier {
-            return Ok(value);
-        }
-        match param.absent {
-            Some(states) => self.convert_absence(ctx, value, states, carrier),
-            _ => self.fit(ctx, value, carrier),
-        }
     }
 }

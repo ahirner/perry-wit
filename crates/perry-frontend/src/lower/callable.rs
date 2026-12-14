@@ -12,7 +12,6 @@ impl ValueCoercion {
         self,
         b: &mut FunctionBuilder<'s, 'm>,
         ctx: &mut Context,
-        expected: Option<TypeHandle>,
         read: impl FnOnce(
             &mut FunctionBuilder<'s, 'm>,
             &mut Context,
@@ -29,20 +28,6 @@ impl ValueCoercion {
                 let ty = b.shapes.callable_type(from)?;
                 let value = read(b, ctx, ty)?;
                 b.fit(ctx, value, b.shapes.resolved_binding(to)?.carrier)
-            }
-            Self::Absent { states, to } => {
-                let value = read(b, ctx, None)?;
-                let target = match expected {
-                    Some(ty)
-                        if ty.deref(ctx).is::<JsonType>()
-                            || perry_mir::absence(ctx, ty)
-                                .is_some_and(|allowed| states.join(allowed) == allowed) =>
-                    {
-                        ty
-                    }
-                    _ => b.shapes.resolved_binding(to)?.carrier,
-                };
-                b.convert_absence(ctx, value, states, target)
             }
             Self::Elements(array) => {
                 let array = b.shapes.resolved_binding(array)?.carrier;
@@ -80,27 +65,6 @@ impl CallTarget {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
-    pub(super) fn convert_absence(
-        &mut self,
-        ctx: &mut Context,
-        value: Value,
-        states: perry_mir::Absence,
-        target: TypeHandle,
-    ) -> Result<Value> {
-        if states == perry_mir::Absence::Both {
-            let is_null = self.is_null(ctx, value)?;
-            self.choose(
-                ctx,
-                target,
-                is_null,
-                |b, ctx| b.absent_literal(ctx, true, Some(target)),
-                |b, ctx| b.absent_literal(ctx, false, Some(target)),
-            )
-        } else {
-            self.absent_literal(ctx, states == perry_mir::Absence::Null, Some(target))
-        }
-    }
-
     pub(super) fn call_values(
         &mut self,
         ctx: &mut Context,
@@ -680,7 +644,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.switch_to(entry);
         self.emit(perry_mir::BrTableOp::new(ctx, index, targets, default), ctx);
         self.switch_to(default);
-        self.raise_error(ctx, ErrorKind::TypeError, "callee is not a function");
+        self.raise_non_callable(ctx);
         Ok(())
     }
 
@@ -735,7 +699,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         for null in [true, false] {
             if let Some(test) = self.sentinel_test(ctx, callee, null) {
                 let next = self.enter_case(ctx, test);
-                self.raise_error(ctx, ErrorKind::TypeError, "callee is not a function");
+                self.raise_non_callable(ctx);
                 self.switch_to(next);
             }
         }
@@ -782,8 +746,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn raise_non_callable(&mut self, ctx: &mut Context) -> Value {
-        self.raise_error(ctx, ErrorKind::TypeError, "callee is not a function");
-        self.never_value(ctx)
+        self.raise_error(ctx, ErrorKind::TypeError, "callee is not a function")
     }
 
     pub(super) fn never_value(&mut self, ctx: &mut Context) -> Value {

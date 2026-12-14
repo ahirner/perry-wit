@@ -949,7 +949,9 @@ export function presence() {
  if(Object.keys({...partialBox.value}).join(',')!=='b,a') return 15;
  const text:any = 'ab';
  if(JSON.stringify({...text})!=='{"0":"a","1":"b"}') return 21;
- const child = Object.create({inherited:1});
+ try { Object.create({}, null); return 23; }
+ catch (e) { if (!(e instanceof TypeError)) return 24; }
+ const child = Object.create({inherited:1}, undefined);
  child.own = 2;
  const copy = {...child};
  if(JSON.stringify(copy)!=='{"own":2}' || 'inherited' in copy) return 22;

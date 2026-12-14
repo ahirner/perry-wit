@@ -92,8 +92,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Ok(value)
                 }
                 hir_compat::RecordExpr::RequireObject(value) => {
-                    let v = self.expression_with(ctx, value, expected)?;
-                    let v = self.defined(ctx, v)?;
+                    let v = self.defined_operand(ctx, value)?;
                     if v.get_type(ctx).deref(ctx).is::<JsonType>() {
                         self.intrinsic_void(ctx, Intrinsic::JsonRequireCoercible, vec![v]);
                     }
@@ -155,9 +154,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.intrinsic(ctx, Intrinsic::JsonForInKeys, vec![view])
             }
             Expr::ObjectIs(a, b) => {
-                if let Some(value) = self.absence_test(ctx, CompareKind::Eq, false, a, b)? {
-                    return Ok(Some(value));
-                }
                 let lhs = self.expression(ctx, a)?;
                 let rhs = self.expression(ctx, b)?;
                 self.same_value(ctx, lhs, rhs, crate::lower::operators::Equality::SameValue)?
@@ -288,7 +284,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     return Ok(None);
                 };
                 for part in effects {
-                    self.effect(ctx, part)?;
+                    if let Some(value) = self.effect(ctx, part)? {
+                        return Ok(Some(value));
+                    }
                 }
                 return self.instance_operand(ctx, last, expected, required);
             }
@@ -770,7 +768,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.emit_value(perry_mir::BigIntConstOp::new(ctx, magnitude), ctx))
     }
 
-    /// Emit an absent literal in an optional or unknown type, defaulting to an optional number when unconstrained.
+    /// Without a contextual type, the literal has no present payload.
     pub(super) fn absent_literal(
         &mut self,
         ctx: &mut Context,
@@ -788,13 +786,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         let ty = match expected {
             Some(ty) => ty,
             None => {
-                let number = FP64Type::get(ctx).into();
                 let kind = if null {
                     perry_mir::Absence::Null
                 } else {
                     perry_mir::Absence::Undefined
                 };
-                perry_mir::OptionalType::get_with(ctx, number, kind).into()
+                perry_mir::OptionalType::get_with(ctx, NeverType::get(ctx).into(), kind).into()
             }
         };
         let allowed = absence(ctx, ty).is_some_and(|a| {

@@ -286,10 +286,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.expression(ctx, object)
                 .map_err(|e| self.shapes.annotate_member(e, key.offset()))?
         };
-        if receiver.get_type(ctx).deref(ctx).is::<NeverType>() {
-            return Ok(Some(receiver));
-        }
         let mut ty = present_type(ctx, receiver.get_type(ctx));
+        if ty.deref(ctx).is::<NeverType>() {
+            return self.defined(ctx, receiver).map(Some);
+        }
         if dynamic {
             ty = JsonType::get(ctx).into();
         }
@@ -299,7 +299,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 if let Some(SiteResolution::Accessor(MemberCall::Set(id))) = resolution {
                     let signature = self.signatures.solved.instance(id)?;
                     let value = if let Some(param) = signature.params.get(1) {
-                        Some(self.expression_with(ctx, expr, Some(param.local))?)
+                        Some(self.expression_with(ctx, expr, Some(param.binding.carrier))?)
                     } else {
                         self.discard_function_operand(ctx, expr)?;
                         None

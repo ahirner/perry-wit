@@ -236,18 +236,6 @@ impl<'h, T> Shapes<'h, T> {
 }
 
 impl<'h, T> Shapes<'h, T> {
-    pub(super) fn deferred_storage(
-        &self,
-        ctx: &mut Context,
-        flags: crate::engine::types::LocalFlags,
-        ty: TypeHandle,
-    ) -> Option<TypeHandle> {
-        (flags.contains(crate::engine::types::LocalFlags::DEFERRED)
-            && !perry_mir::admits_undefined(ctx, ty)
-            && !ty.deref(ctx).is::<perry_mir::JsonType>())
-        .then(|| crate::lower::coerce::admitting(ctx, ty, perry_mir::Absence::Undefined))
-    }
-
     pub(super) fn class_of_type(
         &self,
         ctx: &Context,
@@ -300,9 +288,7 @@ impl<'h> Shapes<'h> {
                     .carrier,
             )
             .into(),
-            Storage::Boxed { ty, init } => {
-                self.box_layout(ctx, ty, init.admits_undefined())?.0.into()
-            }
+            Storage::Boxed { ty, init } => self.box_layout(ctx, ty, init)?.0.into(),
         };
         Ok(BindingType::plain(ty))
     }
@@ -311,10 +297,10 @@ impl<'h> Shapes<'h> {
         &mut self,
         ctx: &Context,
         ty: Ty,
-        deferred: bool,
+        init: crate::engine::CellInit,
     ) -> Result<(TypedHandle<RecordType>, TypeHandle)> {
         let binding = self.resolved_binding(ty)?;
-        let value = if deferred {
+        let value = if init != crate::engine::CellInit::AtDeclaration {
             crate::lower::coerce::admitting(ctx, binding.carrier, perry_mir::Absence::Undefined)
         } else {
             binding.expected_type(ctx)

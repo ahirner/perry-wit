@@ -18,6 +18,9 @@ pub(super) fn is_integer64(ctx: &Context, ty: TypeHandle) -> bool {
 /// `ty` widened to also admit `state`: `T | undefined` from `T`, and `T | null | undefined`
 /// from `T | null`.
 pub(super) fn admitting(ctx: &Context, ty: TypeHandle, state: perry_mir::Absence) -> TypeHandle {
+    if ty.deref(ctx).is::<JsonType>() {
+        return ty;
+    }
     let states = absence(ctx, ty).map_or(state, |existing| existing.join(state));
     let inner = present_type(ctx, ty);
     perry_mir::OptionalType::get_with(ctx, inner, states).into()
@@ -28,11 +31,9 @@ pub(super) fn result_carrier(
     solved: TypeHandle,
     operands: &[Value],
 ) -> TypeHandle {
-    if !admits_undefined(ctx, solved)
-        && !solved.deref(ctx).is::<JsonType>()
-        && operands
-            .iter()
-            .any(|v| admits_undefined(ctx, v.get_type(ctx)))
+    if operands
+        .iter()
+        .any(|v| admits_undefined(ctx, v.get_type(ctx)))
     {
         admitting(ctx, solved, perry_mir::Absence::Undefined)
     } else {
@@ -153,15 +154,23 @@ impl<'s> FunctionBuilder<'s, '_> {
         null: impl FnOnce(&mut Self, &mut Context) -> Result<Value>,
         present: impl FnOnce(&mut Self, &mut Context, Value) -> Result<Value>,
     ) -> Result<Value> {
-        let present = |b: &mut Self, ctx: &mut Context, value: Value| {
-            if value.get_type(ctx).deref(ctx).is::<NeverType>() {
-                b.fit(ctx, value, target)
+        let ty = value.get_type(ctx);
+        let Some((inner, states)) = optional_parts(ctx, ty) else {
+            return if ty.deref(ctx).is::<NeverType>() {
+                self.fit(ctx, value, target)
             } else {
-                present(b, ctx, value)
-            }
+                present(self, ctx, value)
+            };
         };
-        if !self.is_optional(ctx, value) {
-            return present(self, ctx, value);
+        if inner.deref(ctx).is::<NeverType>() {
+            return match states {
+                perry_mir::Absence::Undefined => undefined(self, ctx),
+                perry_mir::Absence::Null => null(self, ctx),
+                perry_mir::Absence::Both => {
+                    let is_null = self.is_null(ctx, value)?;
+                    self.choose(ctx, target, is_null, null, undefined)
+                }
+            };
         }
         let is_undefined = self.emit_value(IsUndefinedOp::new(ctx, value), ctx);
         self.choose(ctx, target, is_undefined, undefined, |b, ctx| {
@@ -171,30 +180,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 present(b, ctx, defined)
             })
         })
-    }
-
-    /// View `value` with `undefined` excluded from its absence states (after a `!== undefined` check).
-    pub(super) fn strip_undefined(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        let ty = value.get_type(ctx);
-        match optional_parts(ctx, ty) {
-            Some((_, perry_mir::Absence::Undefined)) => self.defined(ctx, value),
-            Some((inner, perry_mir::Absence::Both)) => {
-                let target =
-                    perry_mir::OptionalType::get_with(ctx, inner, perry_mir::Absence::Null).into();
-                let is_null = self.emit_value(IsNullOp::new(ctx, value), ctx);
-                self.choose(
-                    ctx,
-                    target,
-                    is_null,
-                    |b, ctx| Ok(b.emit_value(NullOp::new(ctx, target), ctx)),
-                    |b, ctx| {
-                        let defined = b.defined(ctx, value)?;
-                        b.fit(ctx, defined, target)
-                    },
-                )
-            }
-            _ => Ok(value),
-        }
     }
 
     /// View `value` as `T | undefined`.
@@ -215,6 +200,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         target: TypeHandle,
     ) -> Result<Value> {
         let ty = value.get_type(ctx);
+        if ty == target {
+            return Ok(value);
+        }
         // A value that never materializes takes any type.
         if ty.deref(ctx).is::<NeverType>() {
             return Ok(if admits_undefined(ctx, target) {
@@ -349,9 +337,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let alloc = self.emit_value(AllocOp::new(ctx, rec, vec![flag]), ctx);
             return self.fit(ctx, alloc, target);
         }
-        if ty == target {
-            Ok(value)
-        } else if ty.deref(ctx).is::<JsonType>() && target.deref(ctx).is::<perry_mir::DateType>() {
+        if ty.deref(ctx).is::<JsonType>() && target.deref(ctx).is::<perry_mir::DateType>() {
             // A dynamic value is a date where it has a date's time value, which `JsonDate` checks.
             Ok(self.intrinsic(ctx, Intrinsic::JsonDate, vec![value]))
         } else if optional_value(ctx, target) == Some(ty) {
@@ -601,14 +587,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         message: &str,
     ) -> Result<Value> {
-        if value.get_type(ctx).deref(ctx).is::<NeverType>() {
-            return self.fit(ctx, value, FP64Type::get(ctx).into());
-        }
+        let present = present_type(ctx, value.get_type(ctx));
         ensure_diag!(
-            matches!(
-                Kind::of(ctx, present_type(ctx, value.get_type(ctx))),
-                Some(Kind::Number | Kind::Json)
-            ),
+            present.deref(ctx).is::<NeverType>()
+                || matches!(Kind::of(ctx, present), Some(Kind::Number | Kind::Json)),
             codes::TYPE_MISMATCH,
             "{message}"
         );
@@ -861,12 +843,6 @@ fn record_projection(
             admits_undefined(ctx, *ty) || fields.iter().any(|(source, _)| source == name)
         })
         .then_some(dst_rec)
-}
-
-/// The settled type of `Promise<void>`: `undefined` as `number | undefined`.
-pub(super) fn void_type(ctx: &Context) -> TypeHandle {
-    let number = FP64Type::get(ctx).into();
-    perry_mir::OptionalType::get(ctx, number).into()
 }
 
 impl Shapes<'_> {

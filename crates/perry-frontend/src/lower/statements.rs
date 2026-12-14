@@ -154,7 +154,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Stmt::Expr(expr) if crate::engine::boundary::inert(expr) => {}
             Stmt::Expr(expr) => {
-                self.effect(ctx, expr)?;
+                if self.effect(ctx, expr)?.is_some() {
+                    self.implicit_return(ctx);
+                    self.after_terminator(ctx);
+                }
             }
             Stmt::Return(value, _) => {
                 let erased = matches!(self.frame.owner, BodyOwner::Function(id) if self.signatures.named.get(&id).and_then(Signature::source)
@@ -199,9 +202,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                             // `undefined`, as a parameter instantiated with it holds, is no value.
                             let value = self.optional_operand(ctx, expr, None)?;
                             ensure_diag!(
-                                value.is_none_or(
-                                    |v| v.get_type(ctx) == super::coerce::void_type(ctx)
-                                ),
+                                value.is_none_or(|v| v.get_type(ctx) == void_type(ctx)),
                                 codes::TYPE_MISMATCH,
                                 "a void function returns a value"
                             );
@@ -416,7 +417,9 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         use crate::engine::types::Idx;
         let ty = value.get_type(ctx);
-        match (Kind::of(ctx, present_type(ctx, ty)), source) {
+        let payload = present_type(ctx, ty);
+        match (Kind::of(ctx, payload), source) {
+            (None, _) if payload.deref(ctx).is::<NeverType>() => Ok(value),
             (Some(Kind::Number | Kind::Boolean | Kind::String | Kind::BigInt), _) => Ok(value),
             (Some(Kind::Exception | Kind::Json), _) if absence(ctx, ty).is_none() => Ok(value),
             (Some(Kind::Array | Kind::Record), Some(source)) if absence(ctx, ty).is_none() => {
@@ -467,6 +470,22 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
+    pub(super) fn declare_cell(
+        &mut self,
+        ctx: &mut Context,
+        id: LocalId,
+        (record, payload): (TypedHandle<RecordType>, TypeHandle),
+        value: Value,
+    ) -> Result<()> {
+        let value = self.fit(ctx, value, payload)?;
+        let value = self.emit_value(AllocOp::new(ctx, record, vec![value]), ctx);
+        let ty = record.into();
+        let layout = LocalBinding::slot(ty, BindingType::plain(ty)).captured(payload);
+        let slot = self.declare_slot(ctx, id, layout)?;
+        self.store(ctx, slot, value);
+        Ok(())
+    }
+
     pub(super) fn binding(
         &mut self,
         ctx: &mut Context,
@@ -479,12 +498,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             init: cell_init,
         }) = storage
         {
-            let deferred = cell_init.admits_undefined();
-            let (record, payload) = self.shapes.box_layout(ctx, ty, deferred)?;
+            let layout @ (_, payload) = self.shapes.box_layout(ctx, ty, cell_init)?;
             let value = match init {
                 Some(expr) => self.expression_with(ctx, expr, Some(payload))?,
-                None if deferred
-                    || payload.deref(ctx).is::<JsonType>()
+                None if payload.deref(ctx).is::<JsonType>()
                     || perry_mir::admits_undefined(ctx, payload) =>
                 {
                     self.absent_literal(ctx, false, Some(payload))?
@@ -505,13 +522,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     }
                 },
             };
-            let value = self.fit(ctx, value, payload)?;
-            let value = self.emit_value(AllocOp::new(ctx, record, vec![value]), ctx);
-            let ty = record.into();
-            let layout = LocalBinding::slot(ty, BindingType::plain(ty)).captured(payload);
-            let slot = self.declare_slot(ctx, id, layout)?;
-            self.store(ctx, slot, value);
-            return Ok(());
+            return self.declare_cell(ctx, id, layout, value);
         }
         if let Some(expr) = init {
             let source = self.shapes.specialization;
@@ -579,13 +590,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         binding.integer = binding
             .integer
             .filter(|ty| explicit || ty.deref(ctx).width() == 64);
-        let deferred = self.shapes.deferred_storage(ctx, flags, declared);
+        let deferred = flags.contains(LocalFlags::DEFERRED);
+        let init = init.filter(|e| !deferred || !matches!(e, Expr::Undefined));
         let init = if is_never {
             if let Some(expr) = init {
                 self.effect(ctx, expr)?;
             }
-            None
-        } else if deferred.is_some() {
             None
         } else {
             init.map(|e| self.expression_with(ctx, e, Some(binding.expected_type(ctx))))
@@ -601,12 +611,19 @@ impl<'s> FunctionBuilder<'s, '_> {
         {
             binding.carrier = crate::lower::coerce::result_carrier(ctx, declared, &[value]);
         }
-        let storage = deferred.unwrap_or(binding.carrier);
+        let storage = if deferred {
+            super::coerce::admitting(ctx, binding.carrier, perry_mir::Absence::Undefined)
+        } else {
+            binding.carrier
+        };
+        if !explicit && deferred {
+            binding.carrier = storage;
+        }
         let slot = self.declare_slot(ctx, id, LocalBinding::slot(storage, binding))?;
         if let Some(value) = init {
             let value = self.fit_binding(ctx, value, binding)?;
             self.store(ctx, slot, value);
-        } else if flags.contains(LocalFlags::DEFERRED) {
+        } else if deferred {
             let undef = self.absent_literal(ctx, false, Some(storage))?;
             self.store(ctx, slot, undef);
         } else if is_never {
@@ -663,7 +680,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::IndexGet { object, index, .. }
                 if hir_compat::class_receiver(object).is_some() =>
             {
-                self.effect(ctx, index)
+                self.effect(ctx, index).map(drop)
             }
             Expr::ExternFuncRef { .. } => Ok(()),
             _ => {
@@ -673,7 +690,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
-    pub(super) fn effect(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<()> {
-        self.optional_operand(ctx, expr, None).map(|_| ())
+    /// Only an abrupt completion survives discarding the value of an expression.
+    pub(super) fn effect(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Option<Value>> {
+        let result = self.instance_operand(ctx, expr, None, false)?;
+        Ok(result.filter(|value| value.get_type(ctx).deref(ctx).is::<NeverType>()))
     }
 }

@@ -82,20 +82,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 )?
                 .ok_or_else(|| internal!("missing instanceof runtime"));
         }
-        if self.is_optional(ctx, value) {
-            let absent = self.is_nullish(ctx, value)?;
-            return self.choose(
-                ctx,
-                absent.get_type(ctx),
-                absent,
-                |b, ctx| Ok(b.boolean(ctx, false)),
-                |b, ctx| {
-                    let value = b.defined(ctx, value)?;
-                    b.instance_of_class(ctx, value, ty)
-                },
-            );
-        }
-        self.instance_of_class(ctx, value, ty)
+        let boolean = IntegerType::get(ctx, 1, Signedness::Signless).into();
+        let absent = |b: &mut Self, ctx: &mut Context| Ok(b.boolean(ctx, false));
+        self.map_present(ctx, value, boolean, absent, absent, |b, ctx, v| {
+            b.instance_of_class(ctx, v, ty)
+        })
     }
 
     fn instance_of_class(&mut self, ctx: &mut Context, value: Value, ty: &str) -> Result<Value> {
@@ -184,28 +175,35 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         conversion: Intrinsic,
     ) -> Result<Value> {
-        let ty = value.get_type(ctx);
-        match Kind::of(ctx, ty) {
-            Some(Kind::Number) => Ok(value),
-            Some(Kind::Boolean) => self.choose(
-                ctx,
-                FP64Type::get(ctx).into(),
-                value,
-                |b, ctx| Ok(b.number(ctx, 1.0)),
-                |b, ctx| Ok(b.number(ctx, 0.0)),
-            ),
-            Some(Kind::String) => Ok(self.intrinsic(ctx, Intrinsic::StringToNumber, vec![value])),
-            Some(Kind::BigInt) if conversion == Intrinsic::JsonNumberCall => {
-                Ok(self.intrinsic(ctx, Intrinsic::BigIntToNumber, vec![value]))
-            }
-            _ if optional_value(ctx, ty).is_some_and(|inner| inner.deref(ctx).is::<FP64Type>()) => {
-                Ok(self.emit_value(ToNumberOp::new(ctx, value), ctx))
-            }
-            _ => {
-                let json = self.box_json(ctx, value)?;
-                self.guest_intrinsic(ctx, conversion, vec![json])
-            }
+        let number = FP64Type::get(ctx).into();
+        if optional_value(ctx, value.get_type(ctx)) == Some(number) {
+            return Ok(self.emit_value(ToNumberOp::new(ctx, value), ctx));
         }
+        self.map_present(
+            ctx,
+            value,
+            number,
+            |b, ctx| Ok(b.number(ctx, f64::NAN)),
+            |b, ctx| Ok(b.number(ctx, 0.0)),
+            |b, ctx, value| match Kind::of(ctx, value.get_type(ctx)) {
+                Some(Kind::Number) => Ok(value),
+                Some(Kind::Boolean) => b.choose(
+                    ctx,
+                    number,
+                    value,
+                    |b, ctx| Ok(b.number(ctx, 1.0)),
+                    |b, ctx| Ok(b.number(ctx, 0.0)),
+                ),
+                Some(Kind::String) => Ok(b.intrinsic(ctx, Intrinsic::StringToNumber, vec![value])),
+                Some(Kind::BigInt) if conversion == Intrinsic::JsonNumberCall => {
+                    Ok(b.intrinsic(ctx, Intrinsic::BigIntToNumber, vec![value]))
+                }
+                _ => {
+                    let json = b.box_json(ctx, value)?;
+                    b.guest_intrinsic(ctx, conversion, vec![json])
+                }
+            },
+        )
     }
 
     pub(super) fn data_view(&mut self, ctx: &mut Context, args: &'s [Expr]) -> Result<Value> {
@@ -226,17 +224,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.intrinsic(ctx, Intrinsic::DataViewNew, vec![buffer, offset, length]))
     }
 
-    pub(super) fn raise_error(&mut self, ctx: &mut Context, kind: ErrorKind, msg: &str) {
+    pub(super) fn raise_error(&mut self, ctx: &mut Context, kind: ErrorKind, msg: &str) -> Value {
         let message = self.string(ctx, msg);
-        self.raise_message(ctx, kind, message);
-    }
-
-    /// Raise a new error of `kind` with the string `message`.
-    pub(super) fn raise_message(&mut self, ctx: &mut Context, kind: ErrorKind, message: Value) {
         let error = self.emit_value(ErrorNewOp::new(ctx, kind, message), ctx);
-        let status = self.emit_value(RaiseOp::new(ctx, error), ctx);
-        self.propagate(ctx, status);
-        self.after_terminator(ctx);
+        self.raise_reason(ctx, error);
+        self.never_value(ctx)
     }
 
     /// `new TextDecoder(label?, { fatal?, ignoreBOM? })`, UTF-8 only.

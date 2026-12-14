@@ -297,14 +297,35 @@ impl<'h, 'a> Solver<'h, 'a> {
             });
         }
         self.clear_site(s.inst, expr);
-        // A parameter holds its argument converted to its storage type, even if that
-        // parameter is a known function with no runtime slot.
-        let present =
-            |value, ty| self.unassigned_parameter(value) && self.types.never_absent(self.ctx, ty);
-        let decided = match (left, right) {
-            (Expr::Null | Expr::Undefined, value) => present(value, r),
-            (value, Expr::Null | Expr::Undefined) => present(value, l),
-            _ => false,
+        // A parameter has passed through its binding conversion. An unchecked
+        // property read can still yield undefined outside its inferred type.
+        let comparison = match (left, right) {
+            (Expr::LocalGet(id), Expr::Null | Expr::Undefined) => Some((*id, l, r)),
+            (Expr::Null | Expr::Undefined, Expr::LocalGet(id)) => Some((*id, r, l)),
+            _ => None,
+        };
+        let decided = if let Some((id, ty, literal)) = comparison
+            && let Some(state) = literal.absence()
+            && self
+                .index
+                .locals
+                .row(id)
+                .is_some_and(|local| local.flags.contains(LocalFlags::PARAM))
+        {
+            let state = if matches!(op, CompareOp::LooseEq | CompareOp::LooseNe) {
+                Absence::Both
+            } else {
+                state
+            };
+            let mut resolver =
+                crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
+            let alternatives = resolver.flatten(&[ty], 0);
+            !alternatives.is_empty()
+                && alternatives
+                    .into_iter()
+                    .all(|member| !resolver.types.may_be_absent(member, state))
+        } else {
+            false
         };
         if decided {
             let unequal = matches!(op, CompareOp::Ne | CompareOp::LooseNe);
@@ -364,21 +385,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         Ok(Ty::BOOLEAN)
-    }
-
-    /// Whether `expr` reads a parameter that is never assigned: the argument, which the call
-    /// converted to the instance's parameter type.
-    fn unassigned_parameter(&self, expr: &Expr) -> bool {
-        let Expr::LocalGet(id) = expr else {
-            return false;
-        };
-        (self
-            .index
-            .local_idx(*id)
-            .and_then(|lidx| self.index.locals.rows.get(lidx)))
-        .is_some_and(|local| {
-            local.flags.contains(LocalFlags::PARAM) && !local.flags.contains(LocalFlags::REASSIGNED)
-        })
     }
 
     /// The closure templates that strict equality between the function sets `l` and `r` cannot

@@ -50,8 +50,9 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         {
             return Ok(Some(Storage::UnusedArgument));
         }
-        let loc = self.local_location(CaptureOwner::Instance(inst_id), index);
-        let resolved = loc.map(|loc| self.solved.locations[loc]);
+        let (loc, resolved) = self
+            .local_value(CaptureOwner::Instance(inst_id), index)
+            .unzip();
         let init = self.cell_init(index);
         if let Some(storage) = resolved.and_then(|ty| self.value_storage(ty, init, local.flags)) {
             return Ok(Some(storage));

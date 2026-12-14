@@ -73,6 +73,19 @@ export function storage() {
     }
 }
 
+export function captured() {
+    function* sequence() {
+        let value: any;
+        yield value;
+        value = null;
+        yield value;
+        value = 2;
+        yield value;
+    }
+    const it = sequence();
+    return it.next().value === undefined && it.next().value === null && it.next().value === 2 ? 1 : 0;
+}
+
 export function pattern() {
     let closed = 0;
     function* pair() {
@@ -93,7 +106,14 @@ export function parameters(n: number) {
     if (iter.next().value !== 1 || iter.next().value !== n) return -2;
     try { take(null); return -3; }
     catch (e) { if (!(e instanceof TypeError)) return -4; }
-    return calls;
+    function* nested({w: {x} = undefined}) { yield x; }
+    try { nested({}); return -5; }
+    catch (e) { if (!(e instanceof TypeError)) return -6; }
+    function* early(head = tail, tail = 2) { yield head; }
+    try { early(); return -7; }
+    catch (e) { if (!(e instanceof ReferenceError)) return -8; }
+    function* delayed(head = () => tail, tail = n) { yield head(); }
+    return delayed().next().value === n ? calls : -9;
 }
 export function run(n: number) { return sum(n, x => unpack(x)); }
 export function recursive(n: number) { return sum(n, x => countdown(x)); }
@@ -106,6 +126,7 @@ export function recursive(n: number) { return sum(n, x => countdown(x)); }
             ("checkBrand", &[], 1.0),
             ("storage", &[], 1.0),
             ("pattern", &[], 2.0),
+            ("captured", &[], 1.0),
         ],
     )
 }
@@ -834,6 +855,8 @@ export function presence() {
  if(visited!==2 || holes.some(()=>true) || !holes.every(()=>false))return 7;
  const nullable=[,null,undefined];
  if(0 in nullable || nullable[0]!==undefined || nullable[1]!==null || !(2 in nullable))return 8;
+ const copied=Array.from(nullable);
+ if(!(0 in copied) || copied[0]!==undefined || copied[1]!==null || copied[1]!=copied[2])return 12;
  const nested=[undefined,[,1],,[,2,,]];
  if(nested.flat().join(',')!==',1,2' || nested.flat().length!==3 || !(0 in nested.flat()))return 9;
  const leaf=[undefined];

@@ -28,18 +28,7 @@ impl<'h> ModuleIndex<'h> {
                 .slot(owner)
                 .push((local, Binding::Parameter(param)));
             self.locals.rows[local].annotation = annotation;
-        }
-        for param in params {
             scan.defined_locals.insert(param.id as usize);
-            if let Some(default) = &param.default {
-                self.scan_expr(scan, default, owner);
-                if let Expr::Closure { func_id, .. } = default
-                    && let Some(tid) = self.template_of_func(*func_id)
-                    && self.views[tid].js_name.is_empty()
-                {
-                    self.views[tid].js_name = param.name.as_str().into();
-                }
-            }
         }
     }
 
@@ -470,7 +459,6 @@ impl<'h> ModuleIndex<'h> {
                 ..
             } if let Some(signature) = hir_compat::Signature::closure(expr) => {
                 self.max_func_id = self.max_func_id.max(*func_id);
-                let body = crate::source::authored_body(params, body);
                 let name = scan.declarations.closure_name(*func_id);
                 let tid = self.add_template(TemplateView {
                     name: name.into(),

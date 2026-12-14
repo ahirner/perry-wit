@@ -171,7 +171,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .get(index as usize)
                     .ok_or_else(|| internal!("missing constructor capture {index}"))?;
                 let value = self.expression_with(ctx, capture, Some(param.binding.carrier))?;
-                values.insert(position, self.fixed_value(ctx, param, value)?);
+                values.insert(position, self.fit(ctx, value, param.binding.carrier)?);
             }
         }
         self.emit_signature_call(ctx, signature, values, None)?
@@ -610,14 +610,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(())
     }
 
-    pub(super) fn this_before_super(&mut self, ctx: &mut Context) {
-        self.raise_error(
-            ctx,
-            ErrorKind::ReferenceError,
-            "Must call super constructor in derived class before accessing 'this' or returning from derived constructor",
-        );
-    }
-
     pub(super) fn class_this(&mut self, ctx: &mut Context) -> Result<Value> {
         match self.frame.this {
             This::Bound(value) => Ok(value),
@@ -625,7 +617,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let value = self.load(ctx, slot)?;
                 let missing = self.is_undefined(ctx, value)?;
                 let next = self.enter_case(ctx, missing);
-                self.this_before_super(ctx);
+                self.raise_error(
+                    ctx,
+                    ErrorKind::ReferenceError,
+                    hir_compat::THIS_BEFORE_SUPER,
+                );
                 self.switch_to(next);
                 Ok(value)
             }

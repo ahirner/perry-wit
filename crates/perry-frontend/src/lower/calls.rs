@@ -32,10 +32,8 @@ impl CallTarget {
                         b.discard_function_operand(ctx, arg)?;
                     }
                 }
-                return Ok(Some(b.raise_non_callable(ctx)));
             }
-            b.raise_error(ctx, ErrorKind::TypeError, "callee is not a function");
-            return Ok(None);
+            return Ok(Some(b.raise_non_callable(ctx)));
         };
         let (signature, callee) = function.bind(b, ctx, value)?;
         if matches!(function, FunctionTarget::Boxed) {
@@ -213,84 +211,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             .ok_or_else(|| internal!("unknown function {}", id))
     }
 
-    /// Bind an argument, evaluating its default only when omitted or undefined.
-    fn bind_parameter(
-        &mut self,
-        ctx: &mut Context,
-        param: &'s perry_hir::ir::Param,
-        value: Value,
-        signature: &program::ParamSig<'s>,
-    ) -> Result<()> {
-        let value = match signature.absent {
-            Some(state) if state != perry_mir::Absence::Both => {
-                self.convert_absence(ctx, value, state, value.get_type(ctx))?
-            }
-            _ => value,
-        };
-        let default = param
-            .default
-            .as_ref()
-            .filter(|expr| !matches!(expr, Expr::Undefined));
-        let binding = if default.is_some() {
-            BindingType {
-                carrier: signature.local,
-                ..signature.binding
-            }
-        } else {
-            signature.binding
-        };
-        let slot = self.entry_slot(ctx, binding.carrier);
-        let mut join = None;
-        let value = if let Some(default) = default
-            && (admits_undefined(ctx, value.get_type(ctx))
-                || value.get_type(ctx).deref(ctx).is::<JsonType>())
-        {
-            let absent = self.is_undefined(ctx, value)?;
-            let use_default = self.new_block(ctx, "default_then");
-            let use_argument = self.new_block(ctx, "default_else");
-            let done = self.new_block(ctx, "default_join");
-            self.branch(ctx, absent, use_default, use_argument);
-            self.switch_to(use_argument);
-            let value = self.strip_undefined(ctx, value)?;
-            let value = self.fit_binding(ctx, value, binding)?;
-            self.store(ctx, slot, value);
-            self.jump(ctx, done);
-            self.switch_to(use_default);
-            join = Some(done);
-            self.expression_with(ctx, default, Some(binding.carrier))?
-        } else {
-            value
-        };
-        if !self.terminated(ctx) {
-            let value = if default.is_some() {
-                self.fit_binding(ctx, value, binding)?
-            } else {
-                self.fit(ctx, value, binding.carrier)?
-            };
-            self.store(ctx, slot, value);
-            if let Some(done) = join {
-                self.jump(ctx, done);
-            }
-        }
-        if let Some(done) = join {
-            self.switch_to(done);
-        }
-        self.shapes
-            .bindings
-            .insert(param.id, LocalBinding::slot(slot, binding))?;
-        if let Some(crate::engine::Storage::Boxed { ty, .. }) = self.local_storage(param.id) {
-            let (record, payload) = self.shapes.box_layout(ctx, ty, false)?;
-            let value = self.load(ctx, slot)?;
-            let value = self.fit(ctx, value, payload)?;
-            let value = self.emit_value(AllocOp::new(ctx, record, vec![value]), ctx);
-            let binding = self.initialized_local(ctx, value);
-            self.shapes
-                .bindings
-                .insert(param.id, binding.captured(payload))?;
-        }
-        Ok(())
-    }
-
     pub(super) fn bind_argument(
         &mut self,
         ctx: &mut Context,
@@ -301,7 +221,20 @@ impl<'s> FunctionBuilder<'s, '_> {
             program::Parameter::Source(source)
             | program::Parameter::Arguments(source, _)
             | program::Parameter::Capture(source, _) => {
-                return self.bind_parameter(ctx, source, value, param);
+                if let Some(crate::engine::Storage::Boxed { ty, init }) =
+                    self.local_storage(source.id)
+                {
+                    let layout = self.shapes.box_layout(ctx, ty, init)?;
+                    return self.declare_cell(ctx, source.id, layout, value);
+                }
+                let binding = param.binding;
+                let slot = self.declare_slot(
+                    ctx,
+                    source.id,
+                    LocalBinding::slot(binding.carrier, binding),
+                )?;
+                let value = self.fit(ctx, value, binding.carrier)?;
+                self.store(ctx, slot, value);
             }
             program::Parameter::ClassEnvironment(id) => {
                 self.frame.class_environment = Some((id, value))
@@ -334,8 +267,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                             let captured = self.capture_field(ctx, value, slot)?;
                             let mut binding = self.initialized_local(ctx, captured);
                             if let Some(init) = cell {
-                                let deferred = init.admits_undefined();
-                                let (_, payload) = self.shapes.box_layout(ctx, ty, deferred)?;
+                                let (_, payload) = self.shapes.box_layout(ctx, ty, init)?;
                                 binding = binding.captured(payload);
                             }
                             self.shapes.bindings.insert(local, binding)?;
@@ -516,17 +448,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                     byte_offset,
                     ident.len() as u32,
                 )),
-                RuntimeCall::ThisBeforeSuper => {
-                    self.this_before_super(ctx);
-                    Ok(Some(self.never_value(ctx)))
-                }
-                RuntimeCall::Uninitialized(name) => {
-                    self.raise_error(
-                        ctx,
-                        ErrorKind::ReferenceError,
-                        &format!("Cannot access '{name}' before initialization"),
-                    );
-                    Ok(Some(self.never_value(ctx)))
+                RuntimeCall::Throw(kind, message) => {
+                    Ok(Some(self.raise_error(ctx, kind, &message)))
                 }
                 RuntimeCall::MapStorage(rows) => {
                     let rows = self.defined_operand(ctx, rows)?;
@@ -688,8 +611,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             );
             self.inline_functions.push(function.id);
             let result = self.with_inline_scope(ctx, function.id, |this, ctx| {
-                for (index, param) in signature.binding_order() {
-                    this.bind_argument(ctx, param, values[index])?;
+                for (param, &value) in signature.params.iter().zip(&values) {
+                    this.bind_argument(ctx, param, value)?;
                 }
                 let result = expected.unwrap_or_else(|| {
                     signature

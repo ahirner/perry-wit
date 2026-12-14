@@ -209,13 +209,12 @@ impl<'h> TemplateView<'h> {
         scan: &mut ScanCtx<'h, '_>,
     ) -> Self {
         let signature = hir_compat::Signature::function(f);
-        let body = crate::source::authored_body(&f.params, &f.body);
         Self {
             js_name: "".into(),
             func_id: f.id,
             params: &f.params,
             result: scan.types.intern_hir(scan.ctx, signature.result, true),
-            body,
+            body: &f.body,
             type_params: signature.type_params,
             generator: signature.generator,
             is_async: f.is_async,

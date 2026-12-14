@@ -3,15 +3,6 @@ use super::*;
 use crate::engine::types::ChildPairs;
 
 impl<'h, 'a> Solver<'h, 'a> {
-    pub(super) fn defaulted_argument(&mut self, incoming: Ty) -> Ty {
-        let value = self.types.exclude_absences(incoming, Absence::Undefined);
-        if value == Ty::NEVER {
-            Ty::BOTTOM
-        } else {
-            value
-        }
-    }
-
     pub(super) fn declared_arguments(&mut self, template: TemplateId) -> Result<Vec<Ty>> {
         let bindings = self.default_type_param_bindings(template);
         self.index
@@ -566,12 +557,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     || self.specialized_argument(incoming, Some(declared))
                 {
                     incoming
-                } else if param.default.is_some() {
-                    if !self.types.is_open(declared) {
-                        declared
-                    } else {
-                        self.defaulted_argument(incoming)
-                    }
                 } else if self.types.fixes_layout(declared) {
                     self.declared_storage(caller, declared, incoming)
                 } else {
@@ -583,6 +568,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(incoming) = supplied.filter(|_| !param.is_rest) {
                 self.constrain_array_element(incoming, declared);
             }
+            let bound_ty = if param.default.is_some()
+                && supplied.is_none_or(|ty| self.types.may_be_undefined(ty))
+            {
+                self.types.with_absences(bound_ty, Absence::Undefined)
+            } else {
+                bound_ty
+            };
             let bound_ty = if invocation.boxed() || param.is_rest {
                 self.declaration_layout(bound_ty)
             } else {

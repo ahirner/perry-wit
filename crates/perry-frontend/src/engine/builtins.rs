@@ -420,10 +420,8 @@ pub(super) fn signature_result(
     types: &mut TypeTable,
     kinds: &[perry_mir::SignatureType],
 ) -> Ty {
-    use perry_mir::SignatureType;
     match kinds {
         [] => Ty::VOID,
-        [SignatureType::PromiseVoid] => types.promise(Ty::VOID),
         [kind] => signature_value(ctx, types, kind.canonical(ctx)),
         _ => Ty::OPEN,
     }
@@ -467,6 +465,7 @@ fn signature_value(ctx: &Context, types: &mut TypeTable, value: pliron::r#type::
         match Kind::of(ctx, present) {
             Some(Kind::Json) => Ty::DYNAMIC,
             Some(kind) => native_ty(ctx, types, kind),
+            None if present.deref(ctx).is::<perry_mir::NeverType>() => Ty::NEVER,
             None => Ty::OPEN,
         }
     };
@@ -612,21 +611,13 @@ pub(crate) fn index_type(
 }
 
 pub(crate) fn logical_result(types: &mut TypeTable, op: LogicalOp, left: Ty, right: Ty) -> Ty {
-    let (l_in, l_abs) = types.strip_nullish(left);
-    let (r_in, r_abs) = types.strip_nullish(right);
-    match op {
-        LogicalOp::Coalesce => match l_abs {
-            None => left,
-            Some(_) if l_in == Ty::VOID => right,
-            Some(_) => types.join(l_in, right),
-        },
-        LogicalOp::Or => {
-            let j = types.join(l_in, r_in);
-            types.with_absences(j, r_abs)
-        }
-        LogicalOp::And => {
-            let j = types.join(left, right);
-            types.with_absences(j, Absence::join_optional(l_abs, r_abs))
-        }
+    if op == LogicalOp::And {
+        return types.join(left, right);
+    }
+    let (present, absence) = types.strip_nullish(left);
+    if op == LogicalOp::Coalesce && absence.is_none() {
+        left
+    } else {
+        types.join(present, right)
     }
 }

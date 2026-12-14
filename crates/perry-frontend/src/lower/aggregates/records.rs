@@ -178,7 +178,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 EnvironmentField::Capture { local, .. } => {
                     if let Some((_, conversion)) = conversions.next_if(|&(id, _)| id == local) {
-                        conversion.emit(self, ctx, None, |b, ctx, _| b.load_local(ctx, local))?
+                        conversion.emit(self, ctx, |b, ctx, _| b.load_local(ctx, local))?
                     } else {
                         self.load_local(ctx, local)?
                     }

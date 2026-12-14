@@ -144,7 +144,7 @@ pub use locals::{LoadOp, LocalOp, StoreOp, UndefOp};
 pub use optional::{
     IsNullOp, IsUndefinedOp, NullOp, OmittedOp, OptionalCastOp, ToNumberOp, ToStringOp,
     UndefinedOp, UnwrapOp, WrapOp, absence, admits_undefined, field_order_may_change,
-    optional_parts, optional_value, present_type,
+    optional_parts, optional_value, present_type, void_type,
 };
 pub use perry_abi::collections as iteration;
 pub use perry_abi::json::function;

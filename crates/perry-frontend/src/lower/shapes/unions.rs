@@ -23,10 +23,8 @@ impl Shapes<'_, Preparing<'_>> {
         let mut members = Resolver::new(ctx, self.decls, self.types.source).flatten(types, 0);
         let mut absence = None;
         members.retain(|ty| {
-            let state = match *ty {
-                Ty::VOID => perry_mir::Absence::Undefined,
-                Ty::NULL => perry_mir::Absence::Null,
-                _ => return true,
+            let Some(state) = ty.absence() else {
+                return true;
             };
             absence = perry_mir::Absence::join_optional(absence, Some(state));
             false
@@ -38,7 +36,7 @@ impl Shapes<'_, Preparing<'_>> {
             return Ok(perry_mir::JsonType::get(ctx).into());
         }
         let inner = match (members.as_slice(), absence) {
-            ([], Some(_)) => FP64Type::get(ctx).into(),
+            ([], Some(_)) => perry_mir::NeverType::get(ctx).into(),
             ([one], Some(_)) => self.project_type(ctx, *one, visiting)?.carrier,
             (members, _)
                 if members
@@ -49,13 +47,9 @@ impl Shapes<'_, Preparing<'_>> {
             }
             (members, _) => self.union_layout(ctx, members, family, visiting)?,
         };
-        Ok(if inner.deref(ctx).is::<perry_mir::JsonType>() {
-            inner
-        } else {
-            absence.map_or(inner, |states| {
-                super::super::coerce::admitting(ctx, inner, states)
-            })
-        })
+        Ok(absence.map_or(inner, |states| {
+            super::super::coerce::admitting(ctx, inner, states)
+        }))
     }
 
     fn union_layout(

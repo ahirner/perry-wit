@@ -274,12 +274,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 )
             });
             if declared.is_some_and(|ty| !self.types.fixes_layout(ty)) {
-                let value = if param.default.is_some() {
-                    self.defaulted_argument(source)
-                } else {
-                    source
-                };
-                self.write_joined(reader, slot, self.types.widened(value));
+                self.write_joined(reader, slot, self.types.widened(source));
                 if let Some(expr) = direct.and_then(|exprs| exprs.get(i)) {
                     let parameter = self.read_loc(slot, reader);
                     self.record_coercion(reader, expr, source, parameter);

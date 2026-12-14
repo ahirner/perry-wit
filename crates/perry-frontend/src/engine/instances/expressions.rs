@@ -128,13 +128,13 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                         else {
                             return None;
                         };
-                        let loc = self.local_location(
+                        let (_, source) = self.local_value(
                             CaptureOwner::Instance(instance),
                             self.index.local_idx(local)?,
                         )?;
                         let conversion = ValueCoercion::into_union(
                             self.types,
-                            self.solved.locations[loc],
+                            source,
                             ty,
                             &self.index.capture_free_templates,
                             &self.solved.escaping_env_templates,

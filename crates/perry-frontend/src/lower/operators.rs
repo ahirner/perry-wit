@@ -185,21 +185,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         [left, right]: [&'s Expr; 2],
         conversions: [Option<InstanceId>; 2],
     ) -> Result<Value> {
-        let (equality, loose) = match op {
-            CompareOp::Eq => (Some(CompareKind::Eq), false),
-            CompareOp::Ne => (Some(CompareKind::Ne), false),
-            CompareOp::LooseEq => (Some(CompareKind::Eq), true),
-            CompareOp::LooseNe => (Some(CompareKind::Ne), true),
-            _ => (None, false),
-        };
-        if let Some(equality) = equality
-            && let Some(value) = self.absence_test(ctx, equality, loose, left, right)?
-        {
-            return Ok(value);
-        }
-        if loose {
-            bail_unsupported!("loose equality is not supported; use === or !==");
-        }
         let operands = [self.expression(ctx, left)?, self.expression(ctx, right)?];
         self.with_primitives(ctx, operands, conversions, |b, ctx, [lhs, rhs]| {
             b.comparison_values(ctx, op, lhs, rhs)
@@ -331,17 +316,43 @@ impl<'s> FunctionBuilder<'s, '_> {
         rhs: Value,
     ) -> Result<Value> {
         let kind = match op {
-            CompareOp::Eq => CompareKind::Eq,
-            CompareOp::Ne => CompareKind::Ne,
+            CompareOp::Eq | CompareOp::LooseEq => CompareKind::Eq,
+            CompareOp::Ne | CompareOp::LooseNe => CompareKind::Ne,
             CompareOp::Lt => CompareKind::Lt,
             CompareOp::Le => CompareKind::Le,
             CompareOp::Gt => CompareKind::Gt,
             CompareOp::Ge => CompareKind::Ge,
-            CompareOp::LooseEq | CompareOp::LooseNe => {
-                bail_unsupported!("loose equality is not supported; use === or !==")
-            }
         };
         let equality = matches!(kind, CompareKind::Eq | CompareKind::Ne);
+        if equality {
+            use perry_mir::Absence;
+            let loose = matches!(op, CompareOp::LooseEq | CompareOp::LooseNe);
+            for (value, other) in [(lhs, rhs), (rhs, lhs)] {
+                if let Some((inner, states)) = optional_parts(ctx, value.get_type(ctx))
+                    && inner.deref(ctx).is::<NeverType>()
+                {
+                    let equal = match states {
+                        _ if loose => self.is_nullish(ctx, other)?,
+                        Absence::Null => self.is_null(ctx, other)?,
+                        Absence::Undefined => self.is_undefined(ctx, other)?,
+                        Absence::Both => {
+                            let test = self.is_null(ctx, value)?;
+                            self.choose(
+                                ctx,
+                                test.get_type(ctx),
+                                test,
+                                |b, ctx| b.is_null(ctx, other),
+                                |b, ctx| b.is_undefined(ctx, other),
+                            )?
+                        }
+                    };
+                    return Ok(self.equality_result(ctx, kind, equal));
+                }
+            }
+            if loose {
+                bail_unsupported!("loose equality is not supported; use === or !==");
+            }
+        }
         let types = [lhs, rhs].map(|v| present_type(ctx, v.get_type(ctx)));
         let [left, right] = types.map(|ty| Kind::of(ctx, ty));
         let boxed = [left, right]
@@ -429,44 +440,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             [lhs, rhs]
         };
         Ok(self.compare(ctx, kind, lhs, rhs))
-    }
-
-    /// Strict or loose (in)equality with a `null` or `undefined` literal: a test of the other
-    /// operand's absence state. `None` when neither side is such a literal.
-    pub(super) fn absence_test(
-        &mut self,
-        ctx: &mut Context,
-        equality: CompareKind,
-        loose: bool,
-        left: &'s Expr,
-        right: &'s Expr,
-    ) -> Result<Option<Value>> {
-        let literal = |expr: &Expr| match expr {
-            Expr::Null => Some(true),
-            Expr::Undefined | Expr::Void(_) => Some(false),
-            _ => None,
-        };
-        let (value, null) = match (literal(left), literal(right)) {
-            (Some(a), Some(b)) => {
-                self.effect(ctx, left)?;
-                self.effect(ctx, right)?;
-                return Ok(Some(
-                    self.boolean(ctx, (loose || a == b) == (equality == CompareKind::Eq)),
-                ));
-            }
-            (Some(null), None) => {
-                self.effect(ctx, left)?;
-                (self.expression(ctx, right)?, null)
-            }
-            (None, Some(null)) => {
-                let value = self.expression(ctx, left)?;
-                self.effect(ctx, right)?;
-                (value, null)
-            }
-            (None, None) => return Ok(None),
-        };
-        let absent = self.absence_match(ctx, value, (!loose).then_some(null))?;
-        Ok(Some(self.equality_result(ctx, equality, absent)))
     }
 
     /// Whether `value` is `null`.

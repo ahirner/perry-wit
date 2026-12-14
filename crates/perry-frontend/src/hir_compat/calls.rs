@@ -305,12 +305,13 @@ impl LiteralOp {
     }
 }
 
+pub(crate) const THIS_BEFORE_SUPER: &str = "Must call super constructor in derived class before accessing 'this' or returning from derived constructor";
+
 pub(crate) enum RuntimeCall<'a> {
     MapStorage(&'a Expr),
     Literal(LiteralOp, &'a [Expr]),
     Unresolved(&'a str, Runtime),
-    Uninitialized(&'a str),
-    ThisBeforeSuper,
+    Throw(perry_mir::ErrorKind, std::borrow::Cow<'a, str>),
     Iterator(&'a Expr, perry_mir::iteration::IteratorView),
     CollectionEpoch,
     CollectionCursor {
@@ -365,7 +366,9 @@ pub(crate) fn checked_local<'a>(
 }
 
 pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<RuntimeCall<'a>> {
+    use RuntimeCall::Throw;
     use perry_hir::tdz_check::TDZ_THROW;
+    use perry_mir::ErrorKind::{ReferenceError, SyntaxError, TypeError};
     let Expr::ExternFuncRef { name, .. } = callee else {
         return None;
     };
@@ -399,8 +402,54 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
         ("js_global_update", [Expr::String(name), _, _]) => {
             RuntimeCall::Unresolved(name, Runtime::UpdateGlobal)
         }
-        ("js_throw_reference_error_this_before_super", []) => RuntimeCall::ThisBeforeSuper,
-        (TDZ_THROW, [Expr::String(name)]) => RuntimeCall::Uninitialized(name),
+        // HIR folds both references of an unbound x = x into this call.
+        ("js_throw_reference_error_unresolvable_assignment", [Expr::String(name)]) => {
+            RuntimeCall::Unresolved(name, Runtime::ReassignGlobal)
+        }
+        ("js_throw_reference_error_this_before_super", []) => {
+            Throw(ReferenceError, THIS_BEFORE_SUPER.into())
+        }
+        (TDZ_THROW, [Expr::String(name)]) => Throw(
+            ReferenceError,
+            format!("Cannot access '{name}' before initialization").into(),
+        ),
+        (
+            "js_throw_reference_error_unresolved_get"
+            | "js_throw_reference_error_unresolved_assignment",
+            [],
+        ) => Throw(
+            ReferenceError,
+            "Cannot access uninitialized binding before initialization".into(),
+        ),
+        ("js_throw_reference_error_super_delete", []) => {
+            Throw(ReferenceError, "Unsupported reference to 'super'".into())
+        }
+        ("js_throw_eval_syntax_error", [Expr::String(message)]) => {
+            Throw(SyntaxError, message.as_str().into())
+        }
+        ("js_throw_strict_eval_arguments_syntax_error", []) => Throw(
+            SyntaxError,
+            "Unexpected eval or arguments in strict mode".into(),
+        ),
+        ("js_throw_type_error_const_assignment", [Expr::String(_)]) => {
+            Throw(TypeError, "Assignment to constant variable.".into())
+        }
+        ("js_throw_restricted_function_property_assignment", []) => {
+            Throw(TypeError, "Restricted function property assignment".into())
+        }
+        ("js_throw_symbol_constructor_type_error", []) => {
+            Throw(TypeError, "Symbol is not a constructor".into())
+        }
+        ("js_throw_bigint_constructor_type_error", []) => {
+            Throw(TypeError, "BigInt is not a constructor".into())
+        }
+        ("js_throw_json_constructor_type_error", []) => {
+            Throw(TypeError, "JSON is not a constructor".into())
+        }
+        ("js_throw_math_constructor_type_error", []) => {
+            Throw(TypeError, "Math is not a constructor".into())
+        }
+        ("js_throw_not_a_constructor", []) => Throw(TypeError, "value is not a constructor".into()),
         ("js_map_compaction_epoch" | "js_set_compaction_epoch", _) => RuntimeCall::CollectionEpoch,
         ("js_map_cursor_next" | "js_set_cursor_next", [collection, index, _]) => {
             RuntimeCall::CollectionCursor { collection, index }

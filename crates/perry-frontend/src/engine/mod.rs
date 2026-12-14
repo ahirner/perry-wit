@@ -30,12 +30,6 @@ pub(crate) enum CellInit {
     Hoisted,
 }
 
-impl CellInit {
-    pub(crate) fn admits_undefined(self) -> bool {
-        self != Self::AtDeclaration
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(crate) enum Storage {
     UnusedArgument,
@@ -460,6 +454,12 @@ mod tests {
 
         assert_eq!(table.join(Ty::BOTTOM, Ty::NUMBER), Ty::NUMBER);
         assert_eq!(table.join(Ty::NUMBER, Ty::NEVER), Ty::NUMBER);
+
+        let absent = table.union(&[Ty::NULL, Ty::VOID]);
+        assert_eq!(
+            table.strip_nullish(absent),
+            (Ty::NEVER, Some(Absence::Both))
+        );
 
         let (defined, abs) = table.strip_nullish(u3);
         assert_eq!(defined, u1);

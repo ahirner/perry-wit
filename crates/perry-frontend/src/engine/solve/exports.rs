@@ -277,7 +277,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .unwrap_or(declared);
         if !dynamic
             && absence == Some(Absence::Undefined)
-            && present != Ty::VOID
+            && present != Ty::NEVER
             && (self.types.kind(wit).scalar().is_some()
                 || matches!(
                     self.types.kind(wit),

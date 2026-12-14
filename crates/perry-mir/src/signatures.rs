@@ -117,10 +117,7 @@ type_kinds! {
     PromiseJson = PromiseType::get(ctx, Ty::Json.get(ctx)).into();
     PromiseStats = PromiseType::get(ctx, Ty::Stats.get(ctx)).into();
     PromiseStringArray = PromiseType::get(ctx, Ty::StringArray.get(ctx)).into();
-    /// `Promise<void>`: settles `undefined`, admitting any optional-number absence.
-    PromiseVoid = PromiseType::get(ctx, Ty::OptNumber.get(ctx)).into(),
-        accepts crate::typed::<PromiseType>(ctx, ty)
-            .is_some_and(|promise| optional_of(ctx, promise.deref(ctx).value(), Ty::Number));
+    PromiseVoid = PromiseType::get(ctx, crate::void_type(ctx)).into();
     AnyPromise = Ty::PromiseVoid.get(ctx), accepts ty.deref(ctx).is::<PromiseType>();
     OptPromiseVoid = OptionalType::get_with(ctx, Ty::PromiseVoid.get(ctx), crate::attrs::Absence::Undefined).into();
     OptBytes = OptionalType::get(ctx, Ty::Bytes.get(ctx)).into(),

@@ -375,7 +375,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         let inline = constructed.is_none() && !is_env_fn && captures_frame;
         self.plans.targets.instances[inst_id] = Some(inst.emitted_func_id);
         Ok(InstanceFunction {
-            arguments: inst.args,
             template: inst.template,
             inline,
             environment,

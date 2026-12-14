@@ -2,7 +2,6 @@
 use super::*;
 use crate::engine::solve::{
     CallTarget, FunctionTarget, HelperId, MemberCall, Runtime, SiteEntry, SiteResolution,
-    ValueCoercion,
 };
 use crate::engine::types::Ty;
 use crate::lower::classes::Heritage;
@@ -57,14 +56,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.discard_function_operand(ctx, expr)?;
             }
             conversion
-                .emit(self, ctx, expected, |b, ctx, input| {
-                    match read(b, ctx, input, true)? {
-                        Some(value) => Ok(value),
-                        None if matches!(conversion, ValueCoercion::Absent { .. }) => {
-                            b.absent_literal(ctx, false, input)
-                        }
-                        None => Err(internal!("missing value operand for conversion")),
-                    }
+                .emit(self, ctx, |b, ctx, input| {
+                    read(b, ctx, input, true)?
+                        .ok_or_else(|| internal!("missing value operand for conversion"))
                 })
                 .map(Some)
         } else {
@@ -375,7 +369,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                             Expr::StaticFieldSet { field_name, .. } => {
                                 self.class_slot(ctx, env, field_name, step)?;
                             }
-                            step => self.effect(ctx, step)?,
+                            step => {
+                                self.effect(ctx, step)?;
+                            }
                         }
                     }
                     if let Some(members) = self.frame.class_members.remove(&own) {
@@ -540,12 +536,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.discard_function_operand(ctx, operand)?;
                 }
                 if matches!(site, NullishReceiver) {
-                    self.raise_error(
+                    return Ok(Some(self.raise_error(
                         ctx,
                         ErrorKind::TypeError,
                         "Cannot access a property of null or undefined",
-                    );
-                    return Ok(Some(self.never_value(ctx)));
+                    )));
                 }
                 return if required {
                     self.absent_literal(ctx, false, expected).map(Some)

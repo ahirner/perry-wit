@@ -19,9 +19,7 @@ pub(super) struct ParamSig<'s> {
     /// Position before erasing function-valued arguments, including the implicit prefix.
     pub(super) position: usize,
     pub(super) origin: Parameter<'s>,
-    pub(super) absent: Option<perry_mir::Absence>,
     pub(super) binding: BindingType,
-    pub(super) local: TypeHandle,
 }
 
 impl<'s> ParamSig<'s> {
@@ -37,10 +35,6 @@ impl<'s> ParamSig<'s> {
         )
     }
 
-    pub(super) fn binds_before_defaults(&self) -> bool {
-        !matches!(self.origin, Parameter::Source(..))
-    }
-
     fn native(
         shapes: &Shapes<'_>,
         param: NativeParam,
@@ -53,8 +47,6 @@ impl<'s> ParamSig<'s> {
                 position,
                 origin,
                 binding,
-                local: binding.carrier,
-                absent: None,
             })
         };
         match param {
@@ -67,8 +59,6 @@ impl<'s> ParamSig<'s> {
                     position,
                     origin,
                     binding: BindingType::plain(local),
-                    local,
-                    absent: None,
                 })
             }
         }
@@ -108,14 +98,6 @@ pub(super) struct CallParameters<'a, 's> {
 }
 
 impl<'s> Signature<'s> {
-    pub(super) fn binding_order(&self) -> impl Iterator<Item = (usize, &ParamSig<'s>)> {
-        let params = self.params.iter().enumerate();
-        params
-            .clone()
-            .filter(|(_, p)| p.binds_before_defaults())
-            .chain(params.filter(|(_, p)| !p.binds_before_defaults()))
-    }
-
     fn native(shapes: &Shapes<'_>, function: &'s crate::engine::NativeFunction) -> Result<Self> {
         Ok(Self {
             name: identifier(&function.name)?,
@@ -298,21 +280,6 @@ pub(crate) fn build_module<'r>(
                 locations.annotate_caller(error, &function.name)
             })?;
 
-            let incoming = shapes
-                .types
-                .source
-                .tuple_slice(function.arguments)
-                .get(idx)
-                .copied();
-            let carrier = if param.default.is_some()
-                && !base.carrier.deref(ctx).is::<JsonType>()
-                && !function.is_exported
-                && incoming.is_none_or(|ty| shapes.types.source.may_be_undefined(ty))
-            {
-                crate::lower::coerce::admitting(ctx, base.carrier, perry_mir::Absence::Undefined)
-            } else {
-                base.carrier
-            };
             params.push(ParamSig {
                 position: prefix + idx,
                 origin: if let Some(usage) = declaration.arguments
@@ -324,13 +291,7 @@ pub(crate) fn build_module<'r>(
                 } else {
                     Parameter::Source(param)
                 },
-                absent: if !param.is_rest && param.arguments_object.is_none() {
-                    incoming.and_then(|ty| shapes.types.source.only_absences(ty))
-                } else {
-                    None
-                },
-                binding: BindingType { carrier, ..base },
-                local: base.carrier,
+                binding: base,
             });
         }
         if let Some(id) = declaration.class_environment() {

@@ -25,6 +25,7 @@ macro_rules! runtime_functions {
 runtime_functions! {
     GlobalBinding = "globalBinding",
     AssignGlobal = "assignGlobal",
+    ReassignGlobal = "reassignGlobal",
     UpdateGlobal = "updateGlobal",
     /// `toPrimitive(value, hint)`, ToPrimitive with hint `"default"`, `"number"` or `"string"`.
     ToPrimitive = "toPrimitive",
@@ -532,7 +533,7 @@ impl<'h> Solver<'h, '_> {
         init_ty: Ty,
     ) -> Result<()> {
         let stripped = self.types.strip_nullish(init_ty).0;
-        if stripped == Ty::BOTTOM || stripped == Ty::VOID || stripped == Ty::NULL {
+        if matches!(stripped, Ty::BOTTOM | Ty::NEVER) {
             return Ok(());
         }
         let needs_hook = self.object_props_of(stripped).is_none_or(|props| {

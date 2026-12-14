@@ -4,6 +4,7 @@
 (module
   (import "env" "memory" (memory 0))
   (import "__perry_helper" "perry_alloc_shaped" (func $allocate (param i32 i32) (result i32)))
+  (import "__perry_helper" "perry_absence_base" (func $absence-base (param i32) (result i64)))
   (import "__perry_helper" "perry_status" (func $status (result i32)))
   (import "__perry_helper" "perry_exception_new" (func $exception (param i32 i32 i64) (result i32)))
   (import "__perry_helper" "perry_exception_raise" (func $raise (param i32) (result i32)))
@@ -46,12 +47,6 @@
   (import "__perry_helper" "json_cursor_tail" (func $cursor-tail (param i32 i32 i32) (result i32)))
   (import "__perry_helper" "json_cursor_seek" (func $cursor-seek (param i32 i32) (result i32)))
   (import "__perry_helper" "json_cursor_key" (func $cursor-key (param i32 i32 i32 i32) (result i32)))
-
-  ;; Each carrier has consecutive undefined, null, and omitted encodings.
-  (func $absence-base (param $kind i32) (result i64)
-    (if (i32.or (i32.eq (local.get $kind) (i32.const @descriptor.NUMBER@)) (i32.eq (local.get $kind) (i32.const @descriptor.JSON_NUMERIC@)))
-      (then (return (i64.const @descriptor.UNDEFINED_BITS@))))
-    (select (i64.const @descriptor.UNDEFINED_BOOL@) (i64.const 0) (i32.eq (local.get $kind) (i32.const @descriptor.BOOLEAN@))))
 
   (func $absent-bits (param $schema i32) (param $tag i32) (result i64)
     (i64.add (call $absence-base (i32.load (i32.and (local.get $schema) (i32.const @descriptor.SCHEMA_MASK@))))

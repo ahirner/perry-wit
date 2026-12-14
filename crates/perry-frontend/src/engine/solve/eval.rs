@@ -139,7 +139,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.operands.clear();
         let inst = &self.instances[inst_id];
         let is_witness = inst.is_witness;
-        let activation = inst.activation;
         let (template, receiver, return_loc, declared_result, args_ty) = (
             inst.template,
             inst.receiver,
@@ -211,47 +210,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && let Some(reason) = self.caught_reason(ty)
             {
                 self.observe_exception(reason);
-            }
-            if let Some(default_expr) = &param.default {
-                let incoming = self
-                    .types
-                    .tuple_slice(args_ty)
-                    .get(p_idx)
-                    .copied()
-                    .unwrap_or(Ty::VOID);
-                if self.types.may_be_undefined(incoming)
-                    && let Some(ploc) = activation.locations().nth(p_idx)
-                {
-                    let def_ty = self.eval_expr(&mut s, default_expr)?;
-                    if self.types.has_func(def_ty) {
-                        self.make_dynamic(def_ty);
-                    }
-                    if let Some(local) = self.index.local_idx(param.id) {
-                        self.bind_value(inst_id, local, self.operand(default_expr));
-                    }
-                    // An annotated parameter is the context of its default.
-                    let stored = self.read_loc(ploc, inst_id);
-                    let annotated = self.types.strip_nullish(stored).0;
-                    let def_ty = self
-                        .contextual_array(default_expr, def_ty, annotated)
-                        .unwrap_or(def_ty);
-                    let norm = self
-                        .types
-                        .normalize_for_storage(self.ctx, self.decls, def_ty);
-                    let mut read = |loc| {
-                        self.subscriptions
-                            .read_storage(&self.facts, Some(inst_id), loc)
-                    };
-                    if matches!(default_expr, Expr::Undefined) {
-                        if !is_witness {
-                            self.write_loc(ploc, Ty::VOID);
-                        }
-                    } else if !self.types.is_open_with(norm, &mut read)
-                        || self.types.is_open(stored)
-                    {
-                        self.write_loc(ploc, norm);
-                    }
-                }
             }
         }
 
@@ -828,7 +786,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.eval_stmts(s, body);
         }
         match stmt {
-            Stmt::Let { id, init, .. } => {
+            Stmt::Let {
+                id, init, lexical, ..
+            } => {
                 let Some(lidx) = self.index.local_idx(*id) else {
                     if let Some(init) = init {
                         self.eval_expr(s, init)?;
@@ -859,6 +819,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(FALLTHROUGH);
                 }
                 self.initialize_binding(s, lidx, init)?;
+                // Repeated var declarations write the existing binding, including across a loop or catch.
+                if !lexical
+                    && self.index.locals.rows[lidx]
+                        .flags
+                        .contains(LocalFlags::REASSIGNED)
+                    && let Some(site) = init.and_then(|e| self.index.expressions.index(e))
+                {
+                    self.record_write(s.inst, site, writes::Write::Local(*id));
+                    s.guards.assign(*id);
+                }
             }
             Stmt::Throw(e) => {
                 let value = self.eval_expr(s, e)?;
@@ -875,7 +845,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             Stmt::LabeledBreak(_) | Stmt::LabeledContinue(_) => return Ok(LABELLED),
             Stmt::Expr(e) if crate::engine::boundary::inert(e) => {}
             Stmt::Expr(e) => {
-                self.eval_expr(s, e)?;
+                if self.eval_expr(s, e)? == Ty::NEVER {
+                    return Ok(0);
+                }
             }
             Stmt::Return(value, offset) => {
                 s.has_return_value = true;

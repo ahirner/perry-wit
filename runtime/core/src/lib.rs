@@ -39,9 +39,10 @@ mod heap;
 #[global_allocator]
 static ALLOCATOR: heap::Allocator = heap::Allocator::new();
 
-/// Bits of `undefined` in a `number | undefined` slot (`perry_abi::UNDEFINED_BITS`), the
-/// value of `Promise<void>`.
-pub(crate) const UNDEFINED_BITS: u64 = 0x7FF0_0000_0000_0001;
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn perry_absence_base(kind: u32) -> u64 {
+    layout::descriptor::Absent::Undefined.bits(kind)
+}
 
 macro_rules! dlist_push_front {
     ($head:expr, $node:expr, $prev:ident, $next:ident) => {{

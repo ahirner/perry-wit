@@ -968,6 +968,7 @@ export function run() {
     a.valueOf = () => 4;
     const b: any = JSON.parse("{}");
     b.valueOf = () => 2;
+    if (Math.log10(null) !== -Infinity || !Number.isNaN(Math.log2(undefined))) return 0;
     return Math.abs(a) === 4 && "a".repeat(b) === "aa" && "abcd".slice(b) === "cd" ? 1 : 0;
 }
 "#,

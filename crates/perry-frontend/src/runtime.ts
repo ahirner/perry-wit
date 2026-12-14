@@ -22,6 +22,10 @@ export function assignGlobal(name: string, value: unknown): any {
   return globalThis[name] = value;
 }
 
+export function reassignGlobal(name: string): any {
+  return assignGlobal(name, globalBinding(name));
+}
+
 export function updateGlobal(name: string, increment: boolean, prefix: boolean): any {
   requireGlobal(name);
   if (increment) return prefix ? ++globalThis[name] : globalThis[name]++;

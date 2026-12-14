@@ -813,47 +813,33 @@ impl TypeTable {
         res
     }
 
-    pub(crate) fn only_absences(&self, ty: Ty) -> Option<Absence> {
-        match self.kind(ty) {
-            TyKind::Void => Some(Absence::Undefined),
-            TyKind::Null => Some(Absence::Null),
-            TyKind::Union(span)
-                if self
-                    .ty_slice(span)
-                    .iter()
-                    .all(|&m| matches!(m, Ty::NULL | Ty::VOID)) =>
-            {
-                Some(Absence::Both)
-            }
-            _ => None,
-        }
-    }
-
     pub(crate) fn is_nullish_only(&self, ty: Ty) -> bool {
-        self.only_absences(ty).is_some()
+        self.alternatives(&ty)
+            .iter()
+            .all(|ty| ty.absence().is_some())
     }
 
     pub(crate) fn may_be_undefined(&self, ty: Ty) -> bool {
-        matches!(ty, Ty::DYNAMIC | Ty::OPEN | Ty::BOTTOM)
-            || self.alternatives(&ty).contains(&Ty::VOID)
+        self.may_be_absent(ty, Absence::Undefined)
+    }
+
+    pub(in crate::engine) fn may_be_absent(&self, ty: Ty, states: Absence) -> bool {
+        self.alternatives(&ty).iter().any(|&member| {
+            matches!(
+                self.kind(member),
+                TyKind::Dynamic
+                    | TyKind::Open
+                    | TyKind::Bottom
+                    | TyKind::Caught(_)
+                    | TyKind::BoxedReason
+                    | TyKind::TypeVar(_)
+                    | TyKind::WitCarrier(_)
+            ) || member.absence().is_some_and(|s| s.join(states) == states)
+        })
     }
 
     pub(crate) fn strip_nullish(&mut self, ty: Ty) -> (Ty, Option<Absence>) {
-        match self.kind(ty) {
-            TyKind::Null => (Ty::VOID, Some(Absence::Null)),
-            TyKind::Void => (Ty::VOID, Some(Absence::Undefined)),
-            TyKind::Union(span) => {
-                let members = self.ty_slice(span);
-                let null = members.contains(&Ty::NULL).then_some(Absence::Null);
-                let undefined = members.contains(&Ty::VOID).then_some(Absence::Undefined);
-                let inner = match self.exclude_absences(ty, Absence::Both) {
-                    Ty::NEVER => Ty::VOID,
-                    inner => inner,
-                };
-                (inner, Absence::join_optional(null, undefined))
-            }
-            _ => (ty, None),
-        }
+        self.partition_absences(ty, Absence::Both)
     }
 
     pub(crate) fn with_absences(&mut self, ty: Ty, states: impl Into<Option<Absence>>) -> Ty {
@@ -867,25 +853,34 @@ impl TypeTable {
     }
 
     pub(crate) fn exclude_absences(&mut self, ty: Ty, excluded: Absence) -> Ty {
+        self.partition_absences(ty, excluded).0
+    }
+
+    fn partition_absences(&mut self, ty: Ty, excluded: Absence) -> (Ty, Option<Absence>) {
+        let remove = |value: Ty| value.absence().filter(|a| a.join(excluded) == excluded);
         let TyKind::Union(span) = self.kind(ty) else {
-            return match ty {
-                Ty::NULL if excluded.admits_null() => Ty::NEVER,
-                Ty::VOID if excluded.admits_undefined() => Ty::NEVER,
-                _ => ty,
+            return match remove(ty) {
+                Some(a) => (Ty::NEVER, Some(a)),
+                None => (ty, None),
             };
         };
         let mut kept = std::mem::take(&mut self.scratch);
         kept.clear();
+        let mut removed = None;
         for &m in self.ty_slice(span) {
-            if !((m == Ty::NULL && excluded.admits_null())
-                || (m == Ty::VOID && excluded.admits_undefined()))
-            {
+            if let Some(state) = remove(m) {
+                removed = Absence::join_optional(removed, Some(state));
+            } else {
                 kept.push(m);
             }
         }
-        let res = self.intern_sorted_union(&kept);
+        let result = if removed.is_some() {
+            self.intern_sorted_union(&kept)
+        } else {
+            ty
+        };
         self.scratch = kept;
-        res
+        (result, removed)
     }
 
     pub(crate) fn children(&self, kind: TyKind) -> impl Iterator<Item = Ty> {

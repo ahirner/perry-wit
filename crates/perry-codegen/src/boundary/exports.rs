@@ -421,9 +421,7 @@ fn async_export(
                     && !mir_ty.is_some_and(|ty| {
                         perry_mir::typed::<perry_mir::PromiseType>(ctx, ty).is_some()
                     }) {
-                    let inner_mir = mir_ty.unwrap_or_else(|| {
-                        perry_mir::OptionalType::get(ctx, FP64Type::get(ctx).into()).into()
-                    });
+                    let inner_mir = mir_ty.unwrap_or_else(|| perry_mir::void_type(ctx));
                     let promise_mir: TypeHandle =
                         perry_mir::PromiseType::get(ctx, inner_mir).into();
                     Some((promise_mir, Carriers::Scalar(promise)))
@@ -595,9 +593,10 @@ fn async_export(
             b.cond_br(ctx, is_rejected, (call_finish, vec![]), (publish, vec![]));
             b.block = publish;
             b.expire_call_borrows(ctx);
-            let inner_mir = mir_results.first().copied().unwrap_or_else(|| {
-                perry_mir::OptionalType::get(ctx, FP64Type::get(ctx).into()).into()
-            });
+            let inner_mir = mir_results
+                .first()
+                .copied()
+                .unwrap_or_else(|| perry_mir::void_type(ctx));
             let promise_mir: TypeHandle = perry_mir::PromiseType::get(ctx, inner_mir).into();
             let flat = b
                 .lower_return(

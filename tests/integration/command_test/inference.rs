@@ -526,6 +526,20 @@ function check(o: { v: number | string }) {
 check({v: 1})
 function read(flag) { let x; if (flag) x = 1; return x }
 console.log(read(false), read(true))
+function redeclare() {
+    var x
+    x = 1
+    for (let i = 0; i < 2; i++) {
+        console.log(x === undefined)
+        var x = void 0
+    }
+    x = 2
+    try { var x = "reset"; throw 1 }
+    catch { console.log(x) }
+    var x = undefined
+    console.log(x === undefined)
+}
+redeclare()
 function recover(fail) {
     const cell: { v?: string } = { v: "ok" }
     if (cell.v === undefined) return
@@ -540,7 +554,7 @@ function recover(fail) {
 }
 console.log(recover(true), recover(false))
 "#,
-            "9 bigint 10 4 number 5\nstring ok number 3\nstring x\nundefined 1\ntrue\nfalse\nundefined ok\n",
+            "9 bigint 10 4 number 5\nstring ok number 3\nstring x\nundefined 1\nfalse\ntrue\nreset\ntrue\ntrue\nfalse\nundefined ok\n",
         ),
         (
             "static_accessor_without_construction",

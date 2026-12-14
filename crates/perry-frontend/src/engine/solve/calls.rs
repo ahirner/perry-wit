@@ -666,7 +666,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                         return Ok(Ty::VOID);
                     }
-                    ThisBeforeSuper | Uninitialized(_) => return Ok(Ty::NEVER),
+                    Throw(..) => {
+                        let error = self.types.named(self.ctx, "Error");
+                        self.raise_type(error);
+                        return Ok(Ty::NEVER);
+                    }
                     Unresolved(_, function)
                         if self.hir.locations.javascript_binding(
                             byte_offset,

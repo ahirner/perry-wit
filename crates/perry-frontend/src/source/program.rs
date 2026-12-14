@@ -1,7 +1,7 @@
 //! Source declarations and executable bodies have separate lifetimes during specialization.
 use crate::engine::{BodyOwner, Storage, types::LocalFlags};
 use perry_hir::{
-    ir::{Class, Expr, Function, Import, Interface, Module, Param, Stmt, TypeAlias},
+    ir::{Class, Expr, Function, Import, Interface, Module, Stmt, TypeAlias},
     types::{FuncId, LocalId},
 };
 use perry_wit_diagnostics::Result;
@@ -487,38 +487,6 @@ pub(crate) struct Bodies {
     pub(crate) classes: Vec<Class>,
 }
 
-/// Perry also emits default parameter assignments as a prefix of the function body.
-/// Parameter binding owns their evaluation. Match at most one generated assignment per default.
-pub(crate) fn authored_body<'a>(params: &[Param], mut body: &'a [Stmt]) -> &'a [Stmt] {
-    for param in params.iter().filter(|p| !p.is_rest && p.default.is_some()) {
-        let Some((
-            Stmt::If {
-                condition:
-                    Expr::Compare {
-                        op: perry_hir::ir::CompareOp::Eq,
-                        left,
-                        right,
-                        ..
-                    },
-                then_branch,
-                else_branch: None,
-            },
-            rest,
-        )) = body.split_first()
-        else {
-            break;
-        };
-        if !matches!(left.as_ref(), Expr::LocalGet(id) if *id == param.id)
-            || !matches!(right.as_ref(), Expr::Undefined)
-            || !matches!(then_branch.as_slice(), [Stmt::Expr(Expr::LocalSet(id, _))] if *id == param.id)
-        {
-            break;
-        }
-        body = rest;
-    }
-    body
-}
-
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum CallerKind {
     Initializer,
@@ -528,7 +496,6 @@ pub(crate) enum CallerKind {
 }
 
 pub(crate) struct InstanceFunction<'s> {
-    pub(crate) arguments: crate::engine::types::Ty,
     pub(crate) template: crate::engine::types::TemplateId,
     pub(crate) id: FuncId,
     pub(crate) name: std::borrow::Cow<'s, str>,
