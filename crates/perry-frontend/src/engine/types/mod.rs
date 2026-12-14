@@ -344,6 +344,9 @@ impl TypeTable {
         self.promise_rejecting(inner, Ty::BOXED_REASON)
     }
     pub(in crate::engine) fn promise_rejecting(&mut self, inner: Ty, reason: Ty) -> Ty {
+        if inner == Ty::BOTTOM {
+            return Ty::BOTTOM;
+        }
         let reason = if reason == Ty::DYNAMIC {
             Ty::BOXED_REASON
         } else {

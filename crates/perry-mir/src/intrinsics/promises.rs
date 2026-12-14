@@ -28,12 +28,7 @@ op_schema! {
     attribute(combinator: Combinator, get_attr_perry_combinator, set_attr_perry_combinator) = combinator => IntrinsicErr::Combinator;
     prepare(_this) { let combinator = *combinator; }
     result(ctx, promises: Value, combinator: Combinator): TypeHandle = {
-        let element = crate::typed::<ArrayType>(ctx, promises.get_type(ctx))?
-            .deref(ctx)
-            .element();
-        let value = crate::typed::<PromiseType>(ctx, element)?
-            .deref(ctx)
-            .value();
+        let value = PromiseCombinatorOp::input_payload(ctx, promises)?;
         let settled = match combinator {
             Combinator::All => ArrayType::get(ctx, value).into(),
             Combinator::Race => value,
@@ -41,6 +36,15 @@ op_schema! {
         Some(PromiseType::get(ctx, settled).into())
     };
     error = IntrinsicErr::Combinator;
+}
+
+impl PromiseCombinatorOp {
+    pub fn input_payload(ctx: &Context, promises: Value) -> Option<TypeHandle> {
+        let element = crate::typed::<ArrayType>(ctx, promises.get_type(ctx))?
+            .deref(ctx)
+            .element();
+        PromiseType::payload(ctx, element).ok()
+    }
 }
 
 op_schema! {
@@ -100,7 +104,7 @@ op_schema! {
 #[pliron::derive::pliron_attr(name = "perry.settle_kind", format, verifier = "succ")]
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
 pub enum SettleKind {
-    /// Fulfil with a value matching the promise's settled type.
+    /// Fulfil with a matching payload or adopt a promise with the same layout.
     Fulfill,
     /// Reject with an error or value converted to an exception.
     Reject,
@@ -117,10 +121,9 @@ op_schema! {
     }
     attribute(kind: SettleKind, get_attr_perry_settle_kind, set_attr_perry_settle_kind) = kind => IntrinsicErr::Settle;
     prepare(_this) {
-        let settled = crate::typed::<PromiseType>(ctx, promise.get_type(ctx))
-            .map(|p| p.deref(ctx).value());
+        let settled = PromiseType::payload(ctx, promise.get_type(ctx)).ok();
         let matches_payload = match (*kind, settled) {
-            (SettleKind::Fulfill, Some(ty)) => value.get_type(ctx) == ty,
+            (SettleKind::Fulfill, Some(ty)) => value.get_type(ctx) == ty || promise.get_type(ctx) == value.get_type(ctx),
             (SettleKind::Reject, Some(_)) => true,
             (_, None) => false,
         };

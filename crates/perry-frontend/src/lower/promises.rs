@@ -1,17 +1,34 @@
-//! Guest promise creation, settlement, and reaction handlers.
+//! Guest promise creation and settlement.
 use super::*;
 use crate::engine::{
-    solve::{CallTarget, FunctionTarget, PromiseReaction, ReactionKind},
+    solve::{CallTarget, FunctionValue, Settler},
     types::Ty,
 };
 use crate::lower::calls::CallArguments::Values;
+use crate::source::Settlement;
 
 impl<'s> FunctionBuilder<'s, '_> {
+    pub(super) fn assimilate(
+        &mut self,
+        ctx: &mut Context,
+        target: crate::engine::types::InstanceId,
+        input: Value,
+        action: Adoption<Value>,
+    ) -> Result<Value> {
+        let resolve = self.boolean(ctx, action.resolves());
+        let result = match action {
+            Adoption::Settle(promise) => {
+                self.call_instance(ctx, target, &[input, resolve, promise])
+            }
+            _ => self.call_instance(ctx, target, &[input, resolve]),
+        };
+        result?.ok_or_else(|| internal!("missing assimilation promise"))
+    }
+
     pub(super) fn settle_body(
         &mut self,
         ctx: &mut Context,
-        kind: perry_mir::SettleKind,
-        reject_payload: Option<Ty>,
+        body: Settler,
         args: &[Value],
     ) -> Result<()> {
         let (&env, values) = args
@@ -22,15 +39,39 @@ impl<'s> FunctionBuilder<'s, '_> {
             .ok_or_else(|| internal!("expected a captured promise"))?
             .deref(ctx)
             .value();
-        let expected = (kind == perry_mir::SettleKind::Fulfill).then_some(settled);
+        let expected = matches!(body, Settler::Resolve(_)).then_some(settled);
         let value = match values {
             [value] => *value,
             [] => self.absent_literal(ctx, false, expected)?,
             _ => bail_internal!("too many promise settlement arguments"),
         };
-        let value = match expected {
-            Some(ty) => self.fit(ctx, value, ty)?,
-            None => self.rejection_reason(ctx, value, reject_payload)?,
+        use perry_mir::SettleKind;
+        let (kind, value) = match body {
+            Settler::Reject(payload) => (
+                SettleKind::Reject,
+                self.rejection_reason(ctx, value, payload)?,
+            ),
+            Settler::Resolve(Settlement::Direct(_)) => {
+                (SettleKind::Fulfill, self.fit(ctx, value, settled)?)
+            }
+            Settler::Resolve(plan) => {
+                let claimed = self.intrinsic(ctx, Intrinsic::PromiseClaim, vec![promise]);
+                let resolve = self.new_block(ctx, "resolve");
+                let done = self.new_block(ctx, "already_resolved");
+                self.branch(ctx, claimed, resolve, done);
+                self.switch_to(done);
+                self.emit(ReturnOp::new(ctx, Vec::new()), ctx);
+                self.switch_to(resolve);
+                let input = if let Settlement::Thenable(target) = plan {
+                    self.assimilate(ctx, target, value, Adoption::Settle(promise))?
+                } else {
+                    value
+                };
+                (
+                    SettleKind::Fulfill,
+                    self.coerce_promise(ctx, input, settled)?,
+                )
+            }
         };
         self.emit(PromiseSettleOp::new(ctx, kind, promise, value), ctx);
         self.emit(ReturnOp::new(ctx, Vec::new()), ctx);
@@ -72,47 +113,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             );
             self.switch_to(valid);
         }
-        self.execute_promise(ctx, value_loc, executor, handles, value, None)
-    }
-
-    pub(super) fn await_thenable(
-        &mut self,
-        ctx: &mut Context,
-        value_loc: crate::engine::types::LocId,
-        executor: crate::engine::solve::PromiseExecutor,
-        operand: &'s Expr,
-        byte_offset: u32,
-    ) -> Result<Value> {
-        ensure_unsupported!(self.is_async, "await is only valid in async functions");
-        let receiver = self.expression(ctx, operand)?;
-        let callee = if executor.call.needs_value() {
-            Some(self.property_of_value(ctx, operand, receiver, "then", byte_offset)?)
-        } else {
-            None
-        };
-        let tick = self.intrinsic(ctx, Intrinsic::PromiseYield, vec![]);
-        let _ = self.emit_value(AwaitOp::new(ctx, tick).to_diag(ctx)?, ctx);
-        let promise = self.execute_promise(
-            ctx,
-            value_loc,
-            executor.call,
-            executor.handles,
-            callee,
-            Some(receiver),
-        )?;
-        let op = AwaitOp::new(ctx, promise).to_diag(ctx)?;
-        Ok(self.emit_value(op, ctx))
-    }
-
-    fn execute_promise(
-        &mut self,
-        ctx: &mut Context,
-        value_loc: crate::engine::types::LocId,
-        executor: CallTarget,
-        handles: [Option<crate::engine::types::FuncIdentity>; 2],
-        value: Option<Value>,
-        receiver: Option<Value>,
-    ) -> Result<Value> {
         let settled = self.shapes.specialization.locations[value_loc];
         let settled = self
             .shapes
@@ -125,13 +125,29 @@ impl<'s> FunctionBuilder<'s, '_> {
         let promise = self.emit_value(PromisePendingOp::new(ctx, settled), ctx);
         let mut inputs = Vec::new();
         for handle in handles.into_iter().flatten() {
-            let record = self.shapes.environment(handle)?.record;
+            let identity = match handle {
+                FunctionValue::Typed(identity) => identity,
+                FunctionValue::Boxed(arm) => {
+                    self.shapes
+                        .specialization
+                        .instances
+                        .boxed_arm(arm)?
+                        .1
+                        .identity
+                }
+            };
+            let record = self.shapes.environment(identity)?.record;
             let capture = self.emit_value(AllocOp::new(ctx, record, vec![promise]), ctx);
-            inputs.push(self.function_value(ctx, handle, Some(capture), None)?);
+            inputs.push(match handle {
+                FunctionValue::Typed(_) => {
+                    self.function_value(ctx, identity, Some(capture), None)?
+                }
+                FunctionValue::Boxed(arm) => self.new_function(ctx, arm, capture, 0, None)?,
+            });
         }
         let handler = self.catch_handler(ctx);
         self.with_handler(ctx, Some(handler), None, |b, ctx| {
-            executor.invoke(b, ctx, value, receiver, Values(&inputs))
+            executor.invoke(b, ctx, value, None, Values(&inputs))
         })?;
         let done = self.new_block(ctx, "executor_done");
         self.jump(ctx, done);
@@ -143,23 +159,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.jump(ctx, done);
         self.switch_to(done);
         Ok(promise)
-    }
-
-    pub(super) fn return_callback(
-        &mut self,
-        ctx: &mut Context,
-        value: Option<Value>,
-        discard: bool,
-    ) -> Result<()> {
-        let value = value.map(|v| self.adopt(ctx, v)).transpose()?;
-        let values = match (self.result, value) {
-            (Some(binding), Some(value)) if !discard => {
-                vec![self.fit_binding(ctx, value, binding)?]
-            }
-            _ => self.implicit_results(ctx),
-        };
-        self.emit(ReturnOp::new(ctx, values), ctx);
-        Ok(())
     }
 
     /// Convert `promise` into `Promise<target>`, converting its fulfilled value while preserving
@@ -229,7 +228,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let item = b.absent_literal(ctx, null, Some(settled))?;
             Ok(b.emit_value(PromiseResolvedOp::new(ctx, item), ctx))
         };
-        self.match_optional(
+        self.map_present(
             ctx,
             value,
             target,
@@ -240,131 +239,16 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn adopt(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        if self.is_async && value.get_type(ctx).deref(ctx).is::<PromiseType>() {
+        if self.is_async
+            && present_type(ctx, value.get_type(ctx))
+                .deref(ctx)
+                .is::<PromiseType>()
+        {
+            let value = self.as_promise_value(ctx, value)?;
             let op = AwaitOp::new(ctx, value).to_diag(ctx)?;
             Ok(self.emit_value(op, ctx))
         } else {
             Ok(value)
         }
-    }
-
-    fn if_callable(
-        &mut self,
-        ctx: &mut Context,
-        call: CallTarget,
-        value: Option<Value>,
-    ) -> Result<Option<Ptr<BasicBlock>>> {
-        let Some(value) = value else { return Ok(None) };
-        let test = if matches!(call.callee(), Some(FunctionTarget::Boxed)) {
-            let tag = self.intrinsic(ctx, Intrinsic::JsonTypeOf, vec![value]);
-            let function = self.string(ctx, "function");
-            self.compare(ctx, CompareKind::Eq, tag, function)
-        } else if absence(ctx, value.get_type(ctx)).is_some() {
-            self.truthy(ctx, value)?
-        } else {
-            return Ok(None);
-        };
-        let invoke = self.new_block(ctx, "handler_present");
-        let skip = self.new_block(ctx, "handler_absent");
-        self.branch(ctx, test, invoke, skip);
-        self.switch_to(invoke);
-        Ok(Some(skip))
-    }
-
-    fn invoke_reaction(
-        &mut self,
-        ctx: &mut Context,
-        reaction: PromiseReaction,
-        call: CallTarget,
-        callback: Option<Value>,
-        args: &[Value],
-    ) -> Result<Option<Value>> {
-        let result = call.invoke(self, ctx, callback, None, Values(args))?;
-        if let (Some(target), Some(value)) = (reaction.assimilate, result)
-            && value.get_type(ctx).deref(ctx).is::<JsonType>()
-        {
-            return self.call_instance(ctx, target, &[value]);
-        }
-        Ok(result)
-    }
-
-    fn finalizer(
-        &mut self,
-        ctx: &mut Context,
-        reaction: PromiseReaction,
-        call: CallTarget,
-        value: Option<Value>,
-    ) -> Result<()> {
-        let skip = self.if_callable(ctx, call, value)?;
-        if let Some(result) = self.invoke_reaction(ctx, reaction, call, value, &[])? {
-            self.adopt(ctx, result)?;
-        }
-        if let Some(skip) = skip {
-            self.jump(ctx, skip);
-            self.switch_to(skip);
-        }
-        Ok(())
-    }
-
-    pub(super) fn reaction_body(
-        &mut self,
-        ctx: &mut Context,
-        reaction: PromiseReaction,
-        args: &[Value],
-    ) -> Result<()> {
-        let (&promise, mut args) = args
-            .split_first()
-            .ok_or_else(|| internal!("missing source promise"))?;
-        let discard = reaction.result() == Ty::VOID;
-        let fulfilled = reaction.on_fulfilled.map(|(call, _)| call);
-        let rejected = reaction.on_rejected.map(|(call, _)| call);
-        let finalizer = fulfilled.filter(|_| reaction.kind == ReactionKind::Finally);
-        let f = fulfilled
-            .map(|cb| cb.take_operand(&mut args))
-            .transpose()?
-            .flatten();
-        let g = rejected
-            .map(|cb| cb.take_operand(&mut args))
-            .transpose()?
-            .flatten();
-        let handler = (rejected.is_some() || finalizer.is_some()).then(|| self.catch_handler(ctx));
-        let settled = self.with_handler(ctx, handler.or(self.handler), None, |b, ctx| {
-            let op = AwaitOp::new(ctx, promise).to_diag(ctx)?;
-            Ok(b.emit_value(op, ctx))
-        })?;
-        if let Some(callback) = finalizer {
-            self.finalizer(ctx, reaction, callback, f)?;
-            self.return_callback(ctx, Some(settled), discard)?;
-        } else if let Some(callback) = fulfilled {
-            let skip = self.if_callable(ctx, callback, f)?;
-            let result = self.invoke_reaction(ctx, reaction, callback, f, &[settled])?;
-            self.return_callback(ctx, result, discard)?;
-            if let Some(skip) = skip {
-                self.switch_to(skip);
-                self.return_callback(ctx, Some(settled), discard)?;
-            }
-        } else if matches!(reaction.inner_ty, Ty::BOTTOM | Ty::NEVER)
-            && rejected.is_some()
-            && !discard
-        {
-            self.raise_error(ctx, ErrorKind::Any, "unreachable");
-        } else {
-            self.return_callback(ctx, Some(settled), discard)?;
-        }
-        if let Some(handler) = handler {
-            let reason = self.catch_exception(ctx, handler);
-            if let Some(callback) = finalizer {
-                self.finalizer(ctx, reaction, callback, f)?;
-            } else if let Some(callback) = rejected {
-                let skip = self.if_callable(ctx, callback, g)?;
-                let result = self.invoke_reaction(ctx, reaction, callback, g, &[reason])?;
-                self.return_callback(ctx, result, discard)?;
-                let Some(skip) = skip else { return Ok(()) };
-                self.switch_to(skip);
-            }
-            let status = self.emit_value(RaiseOp::new(ctx, reason), ctx);
-            self.propagate(ctx, status);
-        }
-        Ok(())
     }
 }

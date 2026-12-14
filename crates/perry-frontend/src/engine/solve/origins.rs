@@ -180,6 +180,7 @@ enum Operation {
     Expression(ExprIdx),
     Pair(ExprIdx),
     Results(ExprIdx),
+    Settler(BoxedId),
     Bound(ExprIdx),
     Binding(LocalIdx),
     Generated(Option<ExprIdx>, Runtime),

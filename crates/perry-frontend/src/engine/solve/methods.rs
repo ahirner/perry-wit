@@ -282,13 +282,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         self.check_timer_member(stripped, byte_offset)?;
 
-        if let Some(args) = call.args.plain()
-            && matches!(name, "then" | "catch" | "finally")
-            && self.types.kind(stripped).is_promise()
-        {
-            return self.eval_promise_reaction(s, expr, stripped, name, args, byte_offset);
-        }
-
         if let Some(template) = self.member_function(stripped, BuiltinKey::Name(name))? {
             if self.native_error(stripped) {
                 return self.eval_dynamic_method(s, call, object, stripped, name);

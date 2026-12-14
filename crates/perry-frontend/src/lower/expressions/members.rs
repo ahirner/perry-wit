@@ -286,7 +286,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.expression(ctx, object)
                 .map_err(|e| self.shapes.annotate_member(e, key.offset()))?
         };
-        if self.never_values.contains(&receiver) {
+        if receiver.get_type(ctx).deref(ctx).is::<NeverType>() {
             return Ok(Some(receiver));
         }
         let mut ty = present_type(ctx, receiver.get_type(ctx));

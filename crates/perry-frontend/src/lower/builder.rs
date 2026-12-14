@@ -10,16 +10,14 @@ pub(super) const EXIT_STATUS: u64 = 5;
 pub(super) struct LocalBinding<S = Value> {
     pub(super) slot: S,
     pub(super) writes: BindingType,
-    pub(super) is_never: bool,
     pub(super) cell: bool,
 }
 
 impl<S> LocalBinding<S> {
-    pub(super) fn slot(slot: S, writes: BindingType, is_never: bool) -> Self {
+    pub(super) fn slot(slot: S, writes: BindingType) -> Self {
         Self {
             slot,
             writes,
-            is_never,
             cell: false,
         }
     }
@@ -27,7 +25,6 @@ impl<S> LocalBinding<S> {
         LocalBinding {
             slot,
             writes: self.writes,
-            is_never: self.is_never,
             cell: self.cell,
         }
     }
@@ -49,7 +46,6 @@ pub(super) struct FunctionBuilder<'s, 'm> {
     pub(super) frame: frame::Frame<'s>,
     pub(super) handler: Option<Handler>,
     unbound: bindings::Scope,
-    pub(super) never_values: HashSet<Value>,
     pub(super) inline_functions: Vec<FuncId>,
     pub(super) signatures: &'s Functions<'s>,
     pub(super) shapes: &'m mut Shapes<'s>,
@@ -183,14 +179,10 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                     NativeBody::Dispatcher(dispatch) => {
                         self.dispatch_body(ctx, *dispatch, signature.parameters(), &args)?
                     }
-                    NativeBody::Reaction(reaction) => self.reaction_body(ctx, *reaction, &args)?,
                     NativeBody::Timer(schedule, cb_call) => {
                         self.timer_body(ctx, *schedule, *cb_call, &args)?
                     }
-                    NativeBody::Settle {
-                        kind,
-                        reject_payload,
-                    } => self.settle_body(ctx, *kind, *reject_payload, &args)?,
+                    NativeBody::Settle(plan) => self.settle_body(ctx, *plan, &args)?,
                 }
                 return Ok(());
             }
@@ -241,7 +233,6 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             frame: frame::Frame::new(BodyOwner::Initializer, This::Unbound),
             handler: None,
             unbound,
-            never_values: HashSet::new(),
             inline_functions: Vec::new(),
             signatures,
             shapes,
@@ -450,7 +441,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let ty = value.get_type(ctx);
         let slot = self.entry_slot(ctx, ty);
         self.store(ctx, slot, value);
-        LocalBinding::slot(slot, BindingType::plain(ty), false)
+        LocalBinding::slot(slot, BindingType::plain(ty))
     }
 
     pub(super) fn assign_local(
@@ -486,9 +477,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             loaded
         };
-        if binding.is_never {
-            self.never_values.insert(result);
-        }
         Ok(result)
     }
 

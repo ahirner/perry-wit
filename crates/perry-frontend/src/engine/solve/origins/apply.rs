@@ -206,7 +206,7 @@ impl Solver<'_, '_> {
                 self.inst_sites[site.owner]
                     .get(expr)
                     .and_then(|entry| entry.resolution),
-                Some(SiteResolution::TimerStart { .. } | SiteResolution::PromiseReaction { .. })
+                Some(SiteResolution::TimerStart { .. })
             )
         {
             let write = match key {
@@ -297,6 +297,57 @@ impl Solver<'_, '_> {
         }
     }
 
+    fn propagate_rejection(
+        &mut self,
+        owner: InstanceId,
+        target: Option<Provenance>,
+        reason: Value,
+    ) {
+        if let Some(target) = target {
+            self.store(owner, target, Selector::Rejected, reason);
+        } else {
+            self.raised.origin = self.facts.origins.join(self.raised.origin, reason.origin);
+        }
+    }
+
+    fn resume_value(
+        &mut self,
+        site: Site,
+        promise: Provenance,
+        target: Option<Provenance>,
+    ) -> Provenance {
+        let reason = self.load(site, promise, Selector::Rejected);
+        self.propagate_rejection(site.owner, target, Value::dynamic(reason));
+        self.load(site, promise, Selector::Fulfilled)
+    }
+
+    fn adopted(
+        &mut self,
+        site: Site,
+        source: Provenance,
+        dest: Provenance,
+        plan: crate::source::Settlement,
+    ) -> Provenance {
+        use crate::source::Settlement;
+        let promise = match plan {
+            Settlement::Native(_) => source,
+            Settlement::Direct(_) => return source,
+            Settlement::Thenable(target) => self.apply_instance(
+                Actuals {
+                    site,
+                    receiver: Provenance::EMPTY,
+                    function: Provenance::EMPTY,
+                    reject: Some(dest),
+                    args: &[Value::dynamic(source)],
+                    spread: None,
+                },
+                0,
+                target,
+            ),
+        };
+        self.resume_value(site, promise, Some(dest))
+    }
+
     fn resume_step(
         &mut self,
         site: Site,
@@ -308,7 +359,7 @@ impl Solver<'_, '_> {
         self.store(site.owner, frame, Selector::Sent, sent);
         if kind == builtins::GeneratorKind::Sync {
             let reason = self.load(site, frame, Selector::Rejected);
-            self.raised.origin = self.facts.origins.join(self.raised.origin, reason);
+            self.propagate_rejection(site.owner, None, Value::dynamic(reason));
         }
         self.load(site, frame, Selector::Step)
     }
@@ -425,26 +476,43 @@ impl Solver<'_, '_> {
             self.store(caller, promise, Selector::Rejected, thrown);
             promise
         } else {
-            if let Some(promise) = actuals.reject {
-                self.store(caller, promise, Selector::Rejected, thrown);
-            } else {
-                self.raised.origin = self.facts.origins.join(self.raised.origin, thrown.origin);
-            }
-            if let TemplateKind::Settler { kind, .. } = view.kind {
-                let key = match kind {
-                    perry_mir::SettleKind::Fulfill => Selector::Fulfilled,
-                    perry_mir::SettleKind::Reject => Selector::Rejected,
+            self.propagate_rejection(caller, actuals.reject, thrown);
+            if let TemplateKind::Settler {
+                site: constructor, ..
+            } = view.kind
+                && let Some(body) = self.inst_sites[target]
+                    .get(constructor)
+                    .and_then(SiteEntry::settler)
+            {
+                let dest = if self.instances[target].invocation.boxed() {
+                    self.load(
+                        site,
+                        actuals.function,
+                        Selector::Environment(self.instances[target].template),
+                    )
+                } else {
+                    actuals.function
                 };
-                self.store(
-                    caller,
-                    actuals.function,
-                    key,
-                    actuals
-                        .args
-                        .first()
-                        .copied()
-                        .unwrap_or(Value::scalar(Ty::VOID)),
-                );
+                let value = actuals
+                    .args
+                    .first()
+                    .copied()
+                    .unwrap_or(Value::scalar(Ty::VOID));
+                match body {
+                    Settler::Resolve(plan) => {
+                        let origin = self.adopted(site, value.origin, dest, plan);
+                        self.store(
+                            caller,
+                            dest,
+                            Selector::Fulfilled,
+                            Value {
+                                ty: plan.value(),
+                                origin,
+                            },
+                        );
+                    }
+                    Settler::Reject(_) => self.store(caller, dest, Selector::Rejected, value),
+                }
             }
             self.constrain_record(caller, result.origin, result.ty);
             result.origin
@@ -504,6 +572,10 @@ impl Solver<'_, '_> {
                     operation: Operation::Bound(_),
                     ..
                 }) => visit(solver, id, Code::Bound),
+                Origin::Alloc(Site {
+                    operation: Operation::Settler(arm),
+                    ..
+                }) => visit(solver, id, Code::Arm(arm)),
                 Origin::Alloc(_) => {
                     if let Some(SiteResolution::Boxed { arm, .. }) = solver.allocation_site(id) {
                         visit(solver, id, Code::Arm(arm));

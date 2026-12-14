@@ -952,12 +952,12 @@ impl<'h> Solver<'h, '_> {
             let source = args
                 .first()
                 .map_or_else(|| Value::scalar(Ty::VOID), |e| self.operand(e));
-            if matches!(method, StaticMethod::Resolve) && self.types.is_promise_ty(source.ty) {
+            if matches!(method, StaticMethod::Resolve(_)) && self.types.is_promise_ty(source.ty) {
                 return source.origin;
             }
             let base = self.facts.allocation(site);
             match method {
-                StaticMethod::Resolve => self.store(reader, base, Selector::Fulfilled, source),
+                StaticMethod::Resolve(_) => self.store(reader, base, Selector::Fulfilled, source),
                 StaticMethod::Reject => self.store(reader, base, Selector::Rejected, source),
                 _ => {}
             }

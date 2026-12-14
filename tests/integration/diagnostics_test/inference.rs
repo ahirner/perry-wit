@@ -130,11 +130,6 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
             "requires the runtime to call a guest function",
         ),
         (
-            "export function run(): number { new Promise((resolve) => resolve(Promise.resolve(1))); return 1; }",
-            "resolve(Promise.resolve(1))",
-            "resolving a Promise with another Promise is not supported yet",
-        ),
-        (
             "export function run(): number { queueMicrotask(() => {}); return 1; }",
             "queueMicrotask(() => {})",
             "queueMicrotask is not supported",
@@ -193,6 +188,14 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
         assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
         assert!(err.primary().message().contains("callback result"), "{err}");
     }
+    let source = "export function run():number { new Promise<number>(resolve => resolve(Promise.resolve('wrong')));return 1; }";
+    let err = perry_wit::compile_core(source, "adoption.ts").unwrap_err();
+    assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
+    assert_eq!(
+        err.primary().span().context("adopted promise")?.start_byte,
+        source.find("Promise.resolve").unwrap(),
+        "{err}"
+    );
     let wrong_alias = r#"
         function keep(x) { return x }
         function read(get: () => number[]) { return get()[0] }

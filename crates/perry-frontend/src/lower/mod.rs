@@ -21,6 +21,7 @@ pub(crate) mod json;
 mod operators;
 pub(super) mod program;
 mod promises;
+use crate::source::Adoption;
 mod resources;
 mod shapes;
 use crate::engine::boundary::ArgumentsUse;
@@ -42,7 +43,7 @@ use perry_mir::{
     BytesType, CallOp, CatchOp, Combinator, CompareKind, CompareOp as MirCompare, ConcatOp,
     CondBrOp, ErrorKind, ErrorNewOp, ExceptionIsOp, ExceptionType, ExitOp, FieldGetOp,
     FieldPresentOp, FieldSetOp, Intrinsic, IsNullOp, IsUndefinedOp, JsonStringifyOp, JsonType,
-    LoadOp, NullOp, NumericCastOp, OmittedOp, OptionalCastOp, PlironResultExt as _,
+    LoadOp, NeverType, NullOp, NumericCastOp, OmittedOp, OptionalCastOp, PlironResultExt as _,
     PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp, PromiseSettleOp,
     PromiseType, RaiseOp, RecordKind, RecordType, RethrowOp, ReturnOp, StoreOp, StringLenOp,
     StringType, TimerOp, ToNumberOp, ToStringOp, UndefOp, UndefinedOp, UnwrapOp, WrapOp, absence,

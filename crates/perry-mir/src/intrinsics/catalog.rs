@@ -144,7 +144,8 @@ macro_rules! intrinsic_catalog {
                 PromiseNext = "perry_promise_next" (I32) -> I32;
                 CombinatorStep = "perry_combinator_step" (I32);
                 SubtaskRegister = "perry_subtask_register" (I32, I32, I64);
-                PromiseNew = "perry_promise_new" () -> I32;
+                PromiseNew = "perry_promise_new_typed" (I32) -> I32;
+                PromiseClaim = "perry_promise_claim" [PromiseClaim = "promise_claim" (AnyPromise) -> (Bool), Effectful, Conservative;];
                 PromiseYield = "perry_promise_yield" [PromiseYield = "promise_yield" () -> (PromiseVoid), Effectful, Conservative;];
                 PromiseResolve = "perry_promise_resolve" (I32, I64);
                 PromiseReject = "perry_promise_reject" (I32, I32);
@@ -279,10 +280,8 @@ macro_rules! intrinsic_catalog {
                 GcTaskLeave = "perry_gc_task_leave" ();
                 GcUnpin = "perry_gc_unpin" (I32);
                 IoCancel = "perry_io_cancel" ();
-                PromiseAll = "perry_promise_all" (I32) -> I32;
-                PromiseCombineCollectible = "perry_promise_combine_collectible" (I32, I32, I32) -> I32;
-                PromiseNewCollectible = "perry_promise_new_collectible" (I32) -> I32;
-                PromiseRace = "perry_promise_race" (I32) -> I32;
+                PromiseAdopt = "perry_promise_adopt" (I32, I32);
+                PromiseCombine = "perry_promise_combine" (I32, I32, I32) -> I32;
                 ResourceDrop = "perry_resource_drop" (I32);
                 ResourceDropNext = "perry_resource_drop_next" () -> I64;
                 ResourceBorrowEnter = "perry_resource_borrow_enter" (I32) -> I32;

@@ -1,6 +1,6 @@
 //! Single-pass boundary indexing over Perry HIR.
 use super::BitSet;
-use super::plans::{ExprIdx, LoopSite};
+use super::plans::ExprIdx;
 use super::solve::SiteResolution;
 pub(crate) use super::types::LocalFlags;
 use super::types::{

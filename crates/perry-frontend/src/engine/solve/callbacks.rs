@@ -8,7 +8,7 @@ impl TemplateView<'_> {
         self.arguments.is_some() || self.source_params().any(|p| p.is_rest)
     }
 
-    pub(super) fn accepted_inputs<'i>(&self, inputs: &'i [Ty]) -> &'i [Ty] {
+    pub(super) fn accepted_inputs<'i, T>(&self, inputs: &'i [T]) -> &'i [T] {
         if self.variadic() {
             inputs
         } else {
@@ -118,21 +118,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         if let Some(site) = view.kind.resolve_site()
             && let Some(&ty) = arg_tys.first()
+            && let Some(value) = args.and_then(|args| args.first())
+            && !self.types.is_promise_ty(ty)
         {
-            if self.types.is_promise_ty(ty) {
-                return Err(self.annotate_expr_error(
-                    s,
-                    Diagnostic::unsupported(
-                        "resolving a Promise with another Promise is not supported yet",
-                    ),
-                    byte_offset,
-                ));
-            }
-            if let Some(value) = args.and_then(|args| args.first()) {
-                let loc = SiteEntry::promise(&self.inst_sites, identity.capture_owner, site)?;
-                let target = self.read_loc(loc, s.inst);
-                self.record_coercion(s.inst, value, ty, target);
-            }
+            let loc = SiteEntry::promise(&self.inst_sites, identity.capture_owner, site)?;
+            let target = self.read_loc(loc, s.inst);
+            self.record_coercion(s.inst, value, ty, target);
         }
         if recv_ty.is_none()
             && args.into_iter().flatten().any(|a| {

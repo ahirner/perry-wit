@@ -280,21 +280,23 @@ impl<'h, 'a> Solver<'h, 'a> {
         left: &'h Expr,
         right: &'h Expr,
     ) -> Result<Ty> {
-        let (l, r) = (self.eval_expr(s, left)?, self.eval_expr(s, right)?);
-        // An ordering converts both operands with ToPrimitive, which can call their methods.
-        let [l, r] = if matches!(
-            op,
-            CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge
-        ) {
-            let (operands, conversions) = self.convert_operands(s.inst, [l, r], "number")?;
-            self.record_operator(s.inst, expr, conversions, Ty::BOOLEAN);
-            operands
-        } else {
-            self.clear_site(s.inst, expr);
-            [l, r]
+        let Some([l, r]) = self.eval_operator_inputs(s, expr, [left, right])? else {
+            return Ok(Ty::NEVER);
         };
         let l = self.literal_type(left).unwrap_or(l);
         let r = self.literal_type(right).unwrap_or(r);
+        if matches!(
+            op,
+            CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge
+        ) {
+            return self.eval_operator(s.inst, expr, [l, r], "number", |solver, [l, r]| {
+                solver
+                    .types
+                    .compare_literals(op, l, r)
+                    .map_or(Ty::BOOLEAN, |value| solver.types.boolean_literal(value))
+            });
+        }
+        self.clear_site(s.inst, expr);
         // A parameter holds its argument converted to its storage type, even if that
         // parameter is a known function with no runtime slot.
         let present =
@@ -304,12 +306,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             (value, Expr::Null | Expr::Undefined) => present(value, l),
             _ => false,
         };
-        if decided
-            && !matches!(
-                op,
-                CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge
-            )
-        {
+        if decided {
             let unequal = matches!(op, CompareOp::Ne | CompareOp::LooseNe);
             self.record_site(s.inst, expr, SiteResolution::FoldBool(unequal));
             return Ok(self.types.boolean_literal(unequal));
@@ -317,12 +314,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(truth) = self.types.compare_literals(op, l, r) {
             return Ok(self.types.boolean_literal(truth));
         }
-        if matches!(
-            op,
-            CompareOp::Eq | CompareOp::Ne | CompareOp::LooseEq | CompareOp::LooseNe
-        ) && l != Ty::BOTTOM
-            && r != Ty::BOTTOM
-            && (self.types.has_func(l) || self.types.has_func(r))
+        if l != Ty::BOTTOM && r != Ty::BOTTOM && (self.types.has_func(l) || self.types.has_func(r))
         {
             if let (TyKind::Func(a), TyKind::Func(b)) = (self.types.kind(l), self.types.kind(r))
                 && (a.template != b.template

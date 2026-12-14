@@ -54,6 +54,7 @@ impl JsonSchema {
             } else {
                 d::UNSIGNED_INT
             }),
+            _ if ty.deref(ctx).is::<crate::NeverType>() => Some(d::JSON_NEVER),
             _ if ty.deref(ctx).is::<crate::NumericType>() => Some(d::JSON_NUMERIC),
             _ if ty.deref(ctx).is::<crate::PromiseType>() => Some(d::JSON_PROMISE),
             _ => crate::types::opaque_descriptor(ctx, ty),
@@ -111,10 +112,9 @@ impl JsonSchema {
                     })
                 }
                 None if usage == Usage::Cursor => false,
-                None if ty.deref(ctx).is::<crate::PromiseType>() => true,
                 None => {
                     use perry_abi::layout::descriptor as d;
-                    match crate::types::opaque_descriptor(ctx, ty) {
+                    match Self::scalar_descriptor(ctx, ty) {
                         Some(d::EXCEPTION | d::JSON_DATE) => usage == Usage::Box,
                         Some(_) => true,
                         None => false,

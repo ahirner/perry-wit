@@ -4,16 +4,36 @@ use crate::hir_compat::{MemberKey, member};
 use perry_hir::ir::Expr;
 use perry_mir::Combinator;
 
-#[derive(Clone, Copy, Debug)]
+pub(crate) enum Adoption<T> {
+    Observe,
+    Resolve,
+    Settle(T),
+}
+
+impl<T> Adoption<T> {
+    pub(crate) fn resolves(&self) -> bool {
+        !matches!(self, Self::Observe)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Settlement {
     Direct(Ty),
+    Native(Ty),
     Thenable(InstanceId),
 }
 
 impl Settlement {
+    pub(crate) fn element(self) -> Ty {
+        match self.value() {
+            Ty::NEVER => Ty::VOID,
+            value => value,
+        }
+    }
+
     pub(crate) fn value(self) -> Ty {
         match self {
-            Self::Direct(t) => t,
+            Self::Direct(t) | Self::Native(t) => t,
             Self::Thenable(_) => Ty::DYNAMIC,
         }
     }
@@ -22,7 +42,7 @@ impl Settlement {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum StaticMethod {
     PerformanceNow,
-    Resolve,
+    Resolve(Settlement),
     Reject,
     Combine(Combinator, Settlement),
     Unsupported(NameId),
@@ -42,7 +62,7 @@ impl StaticMethod {
         if matches!(parent, Expr::GlobalGet(_)) {
             return Some(match (class, method) {
                 ("performance", "now") => Self::PerformanceNow,
-                ("Promise", "resolve") => Self::Resolve,
+                ("Promise", "resolve") => Self::Resolve(Settlement::Direct(Ty::BOTTOM)),
                 ("Promise", "reject") => Self::Reject,
                 ("Promise", "all") => {
                     Self::Combine(Combinator::All, Settlement::Direct(Ty::BOTTOM))

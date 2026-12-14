@@ -31,6 +31,12 @@ impl Shapes<'_, Preparing<'_>> {
             absence = perry_mir::Absence::join_optional(absence, Some(state));
             false
         });
+        let classes = &self.specialization.bodies.classes;
+        let family = Resolver::new(ctx, self.decls, self.types.source)
+            .union_family(&members, |id| classes[id].mode.reflective());
+        if family == UnionFamily::Boxed {
+            return Ok(perry_mir::JsonType::get(ctx).into());
+        }
         let inner = match (members.as_slice(), absence) {
             ([], Some(_)) => FP64Type::get(ctx).into(),
             ([one], Some(_)) => self.project_type(ctx, *one, visiting)?.carrier,
@@ -41,7 +47,7 @@ impl Shapes<'_, Preparing<'_>> {
             {
                 StringType::get(ctx).into()
             }
-            (members, _) => self.union_layout(ctx, members, visiting)?,
+            (members, _) => self.union_layout(ctx, members, family, visiting)?,
         };
         Ok(if inner.deref(ctx).is::<perry_mir::JsonType>() {
             inner
@@ -56,14 +62,9 @@ impl Shapes<'_, Preparing<'_>> {
         &mut self,
         ctx: &Context,
         members: &[Ty],
+        family: UnionFamily,
         visiting: &mut Vec<LocId>,
     ) -> Result<TypeHandle> {
-        let classes = &self.specialization.bodies.classes;
-        let family = Resolver::new(ctx, self.decls, self.types.source)
-            .union_family(members, |id| classes[id].mode.reflective());
-        if family == UnionFamily::Boxed {
-            return Ok(perry_mir::JsonType::get(ctx).into());
-        }
         let types = &self.types.source;
         if family == UnionFamily::Scalar {
             let mut cases = Vec::with_capacity(members.len());
@@ -88,7 +89,6 @@ impl Shapes<'_, Preparing<'_>> {
             let variants = perry_mir::VariantType::get(ctx, cases).into();
             return Ok(perry_mir::ValueUnionType::get(ctx, variants).into());
         }
-        let has_catch = members.iter().any(|&ty| types.caught_reason(ty).is_some());
         if members.iter().all(|&member| {
             matches!(
                 self.types.source.kind(member),
@@ -96,9 +96,7 @@ impl Shapes<'_, Preparing<'_>> {
                     | TyKind::Array(_)
                     | TyKind::Promise(..)
                     | TyKind::Generic { .. }
-                    | TyKind::Caught(_)
-            ) || matches!(types.kind(member), TyKind::Named(name) if has_catch
-                || self.decls.unshadowed(name) && perry_mir::ValueKind::builtin(name.get(ctx)).is_some())
+            ) || matches!(types.kind(member), TyKind::Named(name) if self.decls.unshadowed(name) && perry_mir::ValueKind::builtin(name.get(ctx)).is_some())
         }) && !members.is_empty()
         {
             let carriers = members

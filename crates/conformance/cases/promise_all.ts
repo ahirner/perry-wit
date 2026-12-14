@@ -50,3 +50,23 @@ try {
   console.log("all", reason);
 }
 console.log("race", (await Promise.race(inputs)) === payload, inputs[0] === accepted, inputs[1] === rejected);
+
+const row = [9];
+let finish!: (value: number[]) => void;
+const inner = new Promise<number[]>(resolve => { finish = resolve; });
+const outer = new Promise<number[]>((resolve, reject) => {
+  resolve(inner);
+  reject("too late");
+});
+finish(row);
+const alias: (number | undefined)[] = await outer;
+alias[0] = undefined;
+console.log("adopted", outer !== inner, alias === row, row[0]);
+
+async function rethrow() { return Promise.reject(row); }
+try {
+  await rethrow();
+} catch (reason) {
+  if (Array.isArray(reason)) reason[0] = 42;
+}
+console.log("rejected", row[0]);

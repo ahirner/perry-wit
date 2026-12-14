@@ -148,6 +148,8 @@ value_types! {
         Regex "RegExp" => RegexType("perry.regex", ["RegExp"]) => JSON_REGEX;
     }
     internal {
+        /// The uninhabited payload of a call that cannot return or a promise that cannot fulfill.
+        NeverType => "perry.never";
         /// A numeric value retaining an exact signed/unsigned 64-bit integer or IEEE double.
         /// Converting a narrower integer into this type explicitly widens its domain.
         NumericType => "perry.numeric";

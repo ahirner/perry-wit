@@ -49,6 +49,9 @@ export async function run() {
  try{throw 9007199254740993n;}catch(e){first=e;if(e!==9007199254740993n || 1n===e)return 15;}
  try{throw 9007199254740993n;}catch(e){if(e!==first)return 16;}
  try { throw 0; } catch (reason) {
+   const entries = [{reason}, {}];
+   const stored = entries[0].reason;
+   if (reason || stored !== 0 || entries[1].reason !== undefined) return 38;
    if (reason.message !== undefined) return 34;
    try { return reason.message.length > 0 ? 35 : 36; }
    catch (error) { if (!(error instanceof TypeError)) return 37; }

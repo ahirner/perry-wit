@@ -137,11 +137,11 @@ mod tests {
         crate::RuntimeInstance::default().enter(|| {
             let outer = perry_task_enter();
             let mark = perry_future_write_mark();
-            let first = perry_future_write_new(0, 1, 2, promise::perry_promise_new());
+            let first = perry_future_write_new(0, 1, 2, promise::perry_promise_new_typed(0));
             perry_task_mark_returned(1);
             perry_task_suspend();
             let inner = perry_task_enter();
-            let second = perry_future_write_new(0, 3, 4, promise::perry_promise_new());
+            let second = perry_future_write_new(0, 3, 4, promise::perry_promise_new_typed(0));
             assert_eq!(perry_task_returned(), 0);
             perry_task_suspend();
 
@@ -166,7 +166,7 @@ mod tests {
             use promise::*;
             use region::*;
             let a = perry_task_enter();
-            let p = perry_promise_new();
+            let p = perry_promise_new_typed(0);
             let (f1, f2) = (perry_alloc(80), perry_alloc(80));
             perry_promise_wait(p, f1, unsafe { f1.add(16) });
             perry_promise_wait(p, f2, unsafe { f2.add(16) });
@@ -192,7 +192,7 @@ mod tests {
             assert_eq!(perry_promise_next(completion), f2);
             assert!(perry_promise_next(completion).is_null());
             // Settling twice is a no-op; rejection records the status.
-            let q = perry_promise_new();
+            let q = perry_promise_new_typed(0);
             perry_promise_reject(q, 2);
             perry_promise_resolve(q, 1);
             assert_eq!(

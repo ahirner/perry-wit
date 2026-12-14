@@ -144,7 +144,6 @@ id_type!(
     LocalIdx,
     BoxedId,
     DispatcherId,
-    ReactionId,
     TimerId,
     ArmsId,
 );

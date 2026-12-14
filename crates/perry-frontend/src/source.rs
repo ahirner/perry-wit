@@ -17,7 +17,7 @@ pub(crate) use program::{
     Arguments, Bodies, Callee, CallerKind, InstanceBodies, InstanceClass, InstanceFunction,
     ModuleDeclarations, SourceCall, SourceModule, authored_body,
 };
-pub(crate) use statics::{Settlement, StaticMethod};
+pub(crate) use statics::{Adoption, Settlement, StaticMethod};
 use std::collections::{HashMap, HashSet};
 pub(crate) use strings::ConstantStrings;
 use swc_common::Span;

@@ -110,12 +110,6 @@ impl<'h> Solver<'h, '_> {
         self.facts.origins.join(own, method)
     }
 
-    fn resume_value(&mut self, site: Site, promise: Provenance) -> Provenance {
-        let reason = self.load(site, promise, Selector::Rejected);
-        self.raised.origin = self.facts.origins.join(self.raised.origin, reason);
-        self.load(site, promise, Selector::Fulfilled)
-    }
-
     pub(in crate::engine::solve::origins) fn apply_site(
         &mut self,
         site: Site,
@@ -156,23 +150,30 @@ impl<'h> Solver<'h, '_> {
             return Some(actuals.receiver);
         }
         if let Expr::Await(inner, _) = expr
-            && matches!(
-                resolution,
-                None | Some(Promise {
-                    plan: PromisePlan::AwaitValue,
-                    ..
-                })
-            )
+            && resolution.is_none()
         {
             let from = self.operand(inner);
             return Some(if self.types.is_promise_ty(from.ty) {
-                self.resume_value(site, from.origin)
+                self.resume_value(site, from.origin, None)
             } else {
                 from.origin
             });
         }
         let resolution = resolution?;
         match resolution {
+            Static(crate::source::StaticMethod::Resolve(crate::source::Settlement::Thenable(
+                target,
+            ))) => {
+                let arg = self.operand(hir_compat::call_arguments(expr)?.first()?);
+                Some(self.apply_instance(
+                    Actuals {
+                        args: &[arg],
+                        ..actuals
+                    },
+                    0,
+                    target,
+                ))
+            }
             Static(crate::source::StaticMethod::Combine(kind, plan)) => {
                 let Operation::Expression(index) = site.operation else {
                     return None;
@@ -180,34 +181,28 @@ impl<'h> Solver<'h, '_> {
                 let source = hir_compat::call_arguments(expr)?.first()?;
                 let item = self.spread_element(site, source);
                 let result = self.facts.allocation(site);
-                let promise = match plan {
-                    crate::source::Settlement::Thenable(target) => self.apply_instance(
-                        Actuals {
-                            args: &[item],
-                            ..actuals
-                        },
-                        0,
-                        target,
-                    ),
-                    crate::source::Settlement::Direct(_) => item.origin,
-                };
-                let reason = self.load(site, promise, Selector::Rejected);
-                self.store(owner, result, Selector::Rejected, Value::dynamic(reason));
-                let mut value = self.load(site, promise, Selector::Fulfilled);
-                if matches!(plan, crate::source::Settlement::Direct(_))
-                    && !self.types.kind(item.ty).is_promise()
-                {
-                    value = self.facts.origins.join(item.origin, value);
-                }
+                let mut value = self.adopted(site, item.origin, result, plan);
+                let output = Site::new(owner, Operation::Results(index));
                 if kind == perry_mir::Combinator::All {
-                    let array = self
-                        .facts
-                        .allocation(Site::new(owner, Operation::Results(index)));
+                    let array = self.facts.allocation(output);
                     self.store(owner, array, Selector::Element, Value::dynamic(value));
                     value = array;
                 }
                 self.store(owner, result, Selector::Fulfilled, Value::dynamic(value));
-                Some(result)
+                match (kind, plan) {
+                    (perry_mir::Combinator::Race, crate::source::Settlement::Thenable(target)) => {
+                        Some(self.apply_instance(
+                            Actuals {
+                                site: output,
+                                args: &[Value::dynamic(result)],
+                                ..actuals
+                            },
+                            0,
+                            target,
+                        ))
+                    }
+                    _ => Some(result),
+                }
             }
             CollectionNew(_, init) => {
                 let dest = self.facts.allocation(site);
@@ -302,10 +297,7 @@ impl<'h> Solver<'h, '_> {
                 }
                 Some(frame)
             }
-            Promise {
-                plan: PromisePlan::DynamicAwait(target),
-                ..
-            } => {
+            DynamicAwait(target) => {
                 let Expr::Await(inner, _) = expr else {
                     return None;
                 };
@@ -318,24 +310,30 @@ impl<'h> Solver<'h, '_> {
                     0,
                     target,
                 );
-                Some(self.resume_value(site, promise))
+                Some(self.resume_value(site, promise, None))
             }
-            Promise {
-                plan: PromisePlan::Invoke(executor),
-                ..
-            } => {
+            Promise { executor, .. } => {
                 let dest = self.facts.allocation(site);
-                if let Expr::Await(thenable, _) = expr {
-                    actuals.receiver = self.operand(thenable).origin;
-                    let key = Selector::Field(self.types.intern_name("then"));
-                    actuals.function = self.load(site, actuals.receiver, key);
-                } else {
-                    let args = hir_compat::call_arguments(expr)?;
-                    actuals.function = self.operand(args.first()?).origin;
-                }
-                let handles = executor
-                    .handles
-                    .map(|h| Value::dynamic(h.map_or(Provenance::EMPTY, |_| dest)));
+                let args = hir_compat::call_arguments(expr)?;
+                actuals.function = self.operand(args.first()?).origin;
+                let handles = executor.handles.map(|h| {
+                    Value::dynamic(match h {
+                        None => Provenance::EMPTY,
+                        Some(FunctionValue::Typed(_)) => dest,
+                        Some(FunctionValue::Boxed(arm)) => {
+                            let handle = self
+                                .facts
+                                .allocation(Site::new(owner, Operation::Settler(arm)));
+                            self.store(
+                                owner,
+                                handle,
+                                Selector::Environment(self.boxed[arm].identity.template),
+                                Value::dynamic(dest),
+                            );
+                            handle
+                        }
+                    })
+                });
                 self.apply_target(
                     Actuals {
                         args: &handles,
@@ -345,92 +343,6 @@ impl<'h> Solver<'h, '_> {
                     0,
                     executor.call,
                 );
-                Some(if matches!(expr, Expr::Await(..)) {
-                    self.resume_value(site, dest)
-                } else {
-                    dest
-                })
-            }
-            PromiseReaction { helper, .. } => {
-                let reaction = self.helpers.reactions[helper];
-                let SourceCall {
-                    callee: Callee::Value(callee),
-                    mut args,
-                    ..
-                } = SourceCall::of(expr)?
-                else {
-                    return None;
-                };
-                let (from, _) = hir_compat::member(callee)?;
-                let promise = self.operand(from).origin;
-                let dest = self.facts.allocation(site);
-                for (i, (key, handler)) in [
-                    (Selector::Fulfilled, reaction.on_fulfilled),
-                    (Selector::Rejected, reaction.on_rejected),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let origin = self.load(site, promise, key);
-                    let ty = if i == 0 {
-                        reaction.inner_ty
-                    } else {
-                        self.promise_reason(owner, reaction.promise_ty)
-                    };
-                    let input = Value { ty, origin };
-                    let arg = if i == 0 && reaction.kind == ReactionKind::Catch {
-                        None
-                    } else {
-                        args.next().map(|(e, _)| self.operand(e))
-                    };
-                    if handler.is_none()
-                        || reaction.kind == ReactionKind::Finally
-                        || arg.is_some_and(|v| self.types.strip_nullish(v.ty).1.is_some())
-                    {
-                        self.store(owner, dest, key, input);
-                    }
-                    if let Some((target, ret)) = handler {
-                        actuals.function = arg.map_or(Provenance::EMPTY, |v| v.origin);
-                        let args = if reaction.kind == ReactionKind::Finally {
-                            &[][..]
-                        } else {
-                            std::slice::from_ref(&input)
-                        };
-                        let mut origin = self.apply_target(
-                            Actuals {
-                                args,
-                                reject: Some(dest),
-                                ..actuals
-                            },
-                            i,
-                            target,
-                        );
-                        if self.types.is_promise_ty(ret) {
-                            let rejected = self.load(site, origin, Selector::Rejected);
-                            self.store(
-                                owner,
-                                dest,
-                                Selector::Rejected,
-                                Value {
-                                    ty: Ty::BOXED_REASON,
-                                    origin: rejected,
-                                },
-                            );
-                            origin = self.load(site, origin, Selector::Fulfilled);
-                        }
-                        if reaction.kind != ReactionKind::Finally {
-                            self.store(
-                                owner,
-                                dest,
-                                Selector::Fulfilled,
-                                Value {
-                                    ty: reaction.ret_ty,
-                                    origin,
-                                },
-                            );
-                        }
-                    }
-                }
                 Some(dest)
             }
             NullishReceiver => Some(Provenance::EMPTY),

@@ -229,6 +229,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .substitute(self.types, ty, &self.type_bindings[owner]),
             )
         });
+        let settle = if settle.is_some()
+            && let (Some(&input), Some(reader)) = (args.first(), caller)
+            && self.may_have_then(reader, input, call_byte_offset)?
+        {
+            None
+        } else {
+            settle
+        };
         let args = if matches!(view.kind, TemplateKind::Settler { .. }) {
             &args[..args.len().min(view.input_arity())]
         } else {
@@ -299,7 +307,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let Some(reader) = caller
                 {
                     let actual = self.types.widened(value);
-                    return self.fulfillment_layout(reader, declared, actual);
+                    if self.types.is_promise_ty(actual) {
+                        return self.promise_layout(reader, declared, actual);
+                    }
+                    return self.result_layout(reader, declared, actual);
                 }
                 let local = view
                     .params
@@ -662,7 +673,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             capture_owner,
             args: param_inputs,
             return_loc,
-            reject_payload: None,
             throw_loc: self.facts.alloc(Ty::BOTTOM),
             partial_record_result: None,
             declared_result: explicit_return,

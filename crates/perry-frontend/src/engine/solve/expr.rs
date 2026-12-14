@@ -105,6 +105,20 @@ impl<'h, 'a> Solver<'h, 'a> {
         })
     }
 
+    pub(super) fn function_value(
+        &mut self,
+        inst: InstanceId,
+        identity: FuncIdentity,
+    ) -> Result<FunctionValue> {
+        if self.is_dynamic(identity.template, inst) {
+            let ty = self.types.func(identity);
+            self.mark_escaping_env(ty);
+            Ok(FunctionValue::Boxed(self.boxed_arm(identity, inst)?))
+        } else {
+            Ok(FunctionValue::Typed(identity))
+        }
+    }
+
     /// A function value: static until its template becomes dynamic, then a boxed `FUNCTION`
     /// created here, so each evaluation of a function expression has its own identity.
     fn boxed_value(
@@ -113,12 +127,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         expr: &Expr,
         identity: FuncIdentity,
     ) -> Result<Ty> {
-        let ty = self.types.func(identity);
-        if !self.is_dynamic(identity.template, s.inst) {
-            return Ok(ty);
-        }
-        self.mark_escaping_env(ty);
-        let arm = self.boxed_arm(identity, s.inst)?;
+        let FunctionValue::Boxed(arm) = self.function_value(s.inst, identity)? else {
+            return Ok(self.types.func(identity));
+        };
         self.record_site(s.inst, expr, SiteResolution::Boxed { arm, env: None });
         Ok(Ty::DYNAMIC)
     }
@@ -248,6 +259,24 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_coercion(s.inst, value, val_ty, cur);
         }
         Ok(val_ty)
+    }
+
+    /// Strict operators evaluate left to right before invoking either conversion.
+    pub(super) fn eval_operator_inputs(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        inputs: [&'h Expr; 2],
+    ) -> Result<Option<[Ty; 2]>> {
+        let mut types = [Ty::BOTTOM; 2];
+        for (arm, (ty, input)) in types.iter_mut().zip(inputs).enumerate() {
+            *ty = self.eval_expr(s, input)?;
+            if *ty == Ty::NEVER {
+                self.record_site(s.inst, expr, SiteResolution::Selected(arm));
+                return Ok(None);
+            }
+        }
+        Ok(Some(types))
     }
 
     fn eval_value(
@@ -547,12 +576,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::Binary {
                 op, left, right, ..
             } => {
-                let operands = [self.eval_expr(s, left)?, self.eval_expr(s, right)?];
+                let Some(operands) = self.eval_operator_inputs(s, expr, [left, right])? else {
+                    return Ok(Ty::NEVER);
+                };
                 let op = builtins::Binary::from(*op);
-                let (operands, conversions) = self.convert_operands(s.inst, operands, op.hint())?;
-                let result = op.result(self.types, operands);
-                self.record_operator(s.inst, expr, conversions, result);
-                Ok(result)
+                self.eval_operator(s.inst, expr, operands, op.hint(), |solver, operands| {
+                    op.result(solver.types, operands)
+                })
             }
             Expr::Unary { op, operand } => {
                 let ty = self.eval_expr(s, operand)?;
@@ -566,14 +596,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(Ty::BOOLEAN);
                 }
                 // A numeric operator converts its operand with ToPrimitive.
-                let ([ty], conversions) = self.convert_operands(s.inst, [ty], "number")?;
-                let result = if *op == perry_hir::ir::UnaryOp::Pos {
-                    Ty::NUMBER
-                } else {
-                    self.numeric_result(ty)
-                };
-                self.record_operator(s.inst, expr, conversions, result);
-                Ok(result)
+                self.eval_operator(s.inst, expr, [ty], "number", |solver, [ty]| {
+                    if *op == perry_hir::ir::UnaryOp::Pos {
+                        Ty::NUMBER
+                    } else {
+                        solver.numeric_result(ty)
+                    }
+                })
             }
             // The message converts with ToString, and the cause and options are stored where
             // dynamic code reads them.

@@ -768,7 +768,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             let signature = self.signatures.solved.instance(arm.target)?;
             let values = self.bind_arguments(ctx, signature, 0, inputs, [], Some(forwarded))?;
             let value = self.emit_signature_call(ctx, signature, values, None)?;
-            self.return_callback(ctx, value, false)?;
+            let result = value.map(|value| self.adopt(ctx, value)).transpose()?;
+            let values = match (self.result, result) {
+                (Some(binding), Some(value)) => vec![self.fit_binding(ctx, value, binding)?],
+                _ => self.implicit_results(ctx),
+            };
+            self.emit(ReturnOp::new(ctx, values), ctx);
             if let Some(next) = next {
                 self.switch_to(next);
             }
@@ -782,10 +787,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn never_value(&mut self, ctx: &mut Context) -> Value {
-        let ty = void_type(ctx);
-        let never = self.emit_value(UndefinedOp::with_type(ctx, ty), ctx);
-        self.never_values.insert(never);
-        never
+        self.emit_value(UndefOp::new(ctx, NeverType::get(ctx).into()), ctx)
     }
 
     pub(super) fn callable_typeof(

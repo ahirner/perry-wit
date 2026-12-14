@@ -108,8 +108,12 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             }
             let view = self.index.view(inst.template);
             match view.kind {
-                TemplateKind::Settler { kind, .. } => {
-                    self.promise_handle_function(inst, kind)?;
+                TemplateKind::Settler { site, .. } => {
+                    let body = self.solved.inst_sites[inst_id]
+                        .get(site)
+                        .and_then(SiteEntry::settler)
+                        .ok_or_else(|| Diagnostic::internal("missing settlement plan"))?;
+                    self.promise_handle_function(inst, body)?;
                     self.plans.targets.instances[inst_id] = Some(inst.emitted_func_id);
                 }
                 TemplateKind::Function

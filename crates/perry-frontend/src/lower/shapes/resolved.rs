@@ -26,17 +26,14 @@ impl Shapes<'_> {
     pub(in crate::lower) fn function_result(
         &self,
         function: &crate::source::InstanceFunction<'_>,
-    ) -> Result<(Option<BindingType>, bool)> {
+    ) -> Result<Option<BindingType>> {
         let declaration = &self.specialization.templates[function.template];
         let ty = match function.result {
             crate::engine::InstanceResult::Value(ty) => ty,
             crate::engine::InstanceResult::ErasedFunction => Ty::VOID,
             crate::engine::InstanceResult::Source => declaration.result,
         };
-        Ok((
-            self.solved_result(ty, declaration.is_async)?,
-            ty == Ty::NEVER,
-        ))
+        self.solved_result(ty, declaration.is_async)
     }
 
     pub(in crate::lower) fn solved_result(
@@ -103,7 +100,8 @@ impl Shapes<'_, Preparing<'_>> {
         let kind = self.types.source.kind(ty);
         let carrier = match kind {
             TyKind::Open | TyKind::Bottom => return Err(missing_type_annotation()),
-            TyKind::Void | TyKind::Never => crate::lower::coerce::void_type(ctx),
+            TyKind::Never => perry_mir::NeverType::get(ctx).into(),
+            TyKind::Void => crate::lower::coerce::void_type(ctx),
             TyKind::Null => {
                 OptionalType::get_with(ctx, FP64Type::get(ctx).into(), perry_mir::Absence::Null)
                     .into()

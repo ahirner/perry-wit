@@ -460,11 +460,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .ok_or_else(|| Diagnostic::internal("missing storage site for expression"))?;
         let entry = self.inst_sites[inst].entry(index, SiteEntry::default);
         let loc = match entry.resolution {
-            Some(
-                SiteResolution::Cell(loc)
-                | SiteResolution::PromiseReaction { result: loc, .. }
-                | SiteResolution::Promise { value_loc: loc, .. },
-            ) => loc,
+            Some(SiteResolution::Cell(loc) | SiteResolution::Promise { value_loc: loc, .. }) => loc,
             Some(SiteResolution::TypedArray(ty))
                 if let Some(loc) = self.types.array_storage_loc(ty) =>
             {
@@ -579,19 +575,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                     instance(self.boxed[arm].target);
                 }
             }
-            SiteResolution::Promise {
-                plan: PromisePlan::Invoke(executor),
-                ..
-            } => callback(executor.call),
-            SiteResolution::PromiseReaction { helper: id, .. } => {
-                let reaction = self.helpers.reactions[id];
-                for (call, _) in reaction.arguments().into_iter().flatten() {
-                    callback(call);
+            SiteResolution::Promise { executor, .. } => {
+                callback(executor.call);
+                for handle in executor.handles.into_iter().flatten() {
+                    if let FunctionValue::Boxed(arm) = handle {
+                        instance(self.boxed[arm].target)
+                    }
                 }
-                if let Some(target) = reaction.assimilate {
-                    instance(target);
-                }
-                helper(HelperId::Reaction(id));
             }
             SiteResolution::TimerStart { helper: id } => {
                 callback(self.helpers.timers[id].cb_call);

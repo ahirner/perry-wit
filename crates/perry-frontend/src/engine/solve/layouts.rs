@@ -156,7 +156,10 @@ impl Solver<'_, '_> {
     }
 
     pub(super) fn result_layout(&mut self, reader: InstanceId, declared: Ty, value: Ty) -> Ty {
-        if self.identity_view(declared, value) {
+        if self.types.is_open(declared)
+            || self.types.accepts(declared, value)
+            || self.identity_view(declared, value)
+        {
             value
         } else {
             self.declared_storage(Some(reader), declared, value)
@@ -208,14 +211,16 @@ impl Solver<'_, '_> {
             let (root, stored) = self.subscriptions.read_storage(&self.facts, reader, loc);
             match annotation {
                 Annotation::View(_) => {
-                    if matches!(self.types.kind(value), TyKind::Cell { .. }) {
+                    let TyKind::Array(source) = self.types.kind(value) else {
                         return value;
-                    }
+                    };
+                    let admits = self.types.strip_nullish(element).1;
                     if self.types.has_func(stored)
                         || stored == Ty::DYNAMIC && element != Ty::DYNAMIC
-                        || self.types.may_be_undefined(stored)
-                            && !self.types.may_be_undefined(element)
-                            && !self.facts.declared_arrays.contains(root.index())
+                        || perry_mir::Absence::join_optional(
+                            admits,
+                            self.types.strip_nullish(source).1,
+                        ) != admits
                         || !self.facts.can_share_elements(self.types, element, stored)
                     {
                         return declared;

@@ -191,7 +191,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     continue;
                 }
                 let hint = param.map_or(rest_element, |p| {
-                    (p.input != program::Input::Never).then_some(p.binding.carrier)
+                    (!p.binding.carrier.deref(ctx).is::<NeverType>()).then_some(p.binding.carrier)
                 });
                 let value = match operand {
                     Operand::Tuple(source, _) => {
@@ -283,9 +283,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         if value.get_type(ctx) == carrier {
             return Ok(value);
         }
-        match param.input {
-            program::Input::Never => Ok(self.emit_value(UndefinedOp::with_type(ctx, carrier), ctx)),
-            program::Input::Absent(states) => self.convert_absence(ctx, value, states, carrier),
+        match param.absent {
+            Some(states) => self.convert_absence(ctx, value, states, carrier),
             _ => self.fit(ctx, value, carrier),
         }
     }

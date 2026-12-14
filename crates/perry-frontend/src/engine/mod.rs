@@ -76,13 +76,9 @@ pub(crate) struct TimerSchedule {
 pub(crate) enum NativeBody {
     /// An export adapter: converts resource handles and the WIT result around a call.
     Export(crate::hir_compat::Target<types::InstanceId>),
-    Settle {
-        kind: perry_mir::SettleKind,
-        reject_payload: Option<types::Ty>,
-    },
+    Settle(solve::Settler),
     BoxedDispatcher,
     Dispatcher(solve::Dispatcher),
-    Reaction(solve::PromiseReaction),
     Timer(TimerSchedule, solve::CallTarget),
 }
 

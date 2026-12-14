@@ -43,7 +43,7 @@ pub(crate) fn nonzero_i32_constant(ctx: &Context, value: Value) -> Option<i32> {
 
 pub(crate) fn repr(ctx: &Context, ty: TypeHandle) -> Result<Repr> {
     let deref = ty.deref(ctx);
-    if deref.is::<FP64Type>() {
+    if deref.is::<FP64Type>() || deref.is::<perry_mir::NeverType>() {
         return Ok(Repr::F64);
     }
     if deref.is::<perry_mir::NumericType>() {

@@ -569,8 +569,7 @@ fn async_export(
             let joined = b.new_block(ctx, vec![i32]);
             b.cond_br(ctx, status, (failed, vec![]), (active, vec![]));
             b.block = failed;
-            let promise = b.runtime(ctx, Runtime::PromiseNew, vec![]);
-            b.runtime_void(ctx, Runtime::PromiseReject, vec![promise, status]);
+            let promise = b.rejected_promise(ctx, status);
             b.br(ctx, joined, vec![promise]);
             b.block = active;
             joined
@@ -745,8 +744,7 @@ impl FunctionLowering<'_, '_> {
         let tag = self.i32_const(ctx, 3);
         let exception = self.runtime(ctx, Runtime::ExceptionNew, vec![kind, tag, message]);
         let status = self.runtime(ctx, Runtime::ExceptionRaise, vec![exception]);
-        let failure = self.runtime(ctx, Runtime::PromiseNew, vec![]);
-        self.runtime_void(ctx, Runtime::PromiseReject, vec![failure, status]);
+        let failure = self.rejected_promise(ctx, status);
         self.runtime_void(ctx, Runtime::TaskSetResult, vec![failure]);
         failure
     }

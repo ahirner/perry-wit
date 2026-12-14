@@ -221,8 +221,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         signature: &program::ParamSig<'s>,
     ) -> Result<()> {
-        let value = match signature.input {
-            program::Input::Absent(state) if state != perry_mir::Absence::Both => {
+        let value = match signature.absent {
+            Some(state) if state != perry_mir::Absence::Both => {
                 self.convert_absence(ctx, value, state, value.get_type(ctx))?
             }
             _ => value,
@@ -275,10 +275,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some(done) = join {
             self.switch_to(done);
         }
-        self.shapes.bindings.insert(
-            param.id,
-            LocalBinding::slot(slot, binding, signature.input == program::Input::Never),
-        )?;
+        self.shapes
+            .bindings
+            .insert(param.id, LocalBinding::slot(slot, binding))?;
         if let Some(crate::engine::Storage::Boxed { ty, .. }) = self.local_storage(param.id) {
             let (record, payload) = self.shapes.box_layout(ctx, ty, false)?;
             let value = self.load(ctx, slot)?;
@@ -729,9 +728,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some(int_ty) = result_ty.integer {
             value = self.wrap_integer(ctx, value, int_ty, result_ty.carrier);
         }
-        if signature.returns_never {
-            self.never_values.insert(value);
-        }
         Ok(Some(value))
     }
 
@@ -822,20 +818,27 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 Ok(self.intrinsic(ctx, Intrinsic::PerformanceNow, vec![]))
             }
-            Resolve if args.is_empty() => {
+            Resolve(crate::source::Settlement::Thenable(target)) if args.len() == 1 => {
+                let [value] = args else {
+                    bail_internal!("expected a resolve input")
+                };
+                let value = self.expression(ctx, value)?;
+                self.assimilate(ctx, target, value, Adoption::Observe)
+            }
+            Resolve(_) if args.is_empty() => {
                 let undef = self.absent_literal(ctx, false, expected_settled)?;
                 Ok(self.emit_value(PromiseResolvedOp::new(ctx, undef), ctx))
             }
-            Resolve | Reject => {
+            Resolve(_) | Reject => {
                 let [value] = args else {
-                    let name = if matches!(method, Resolve) {
+                    let name = if matches!(method, Resolve(_)) {
                         "resolve"
                     } else {
                         "reject"
                     };
                     bail_unsupported!("Promise.{name} is not supported yet")
                 };
-                if matches!(method, Resolve) {
+                if matches!(method, Resolve(_)) {
                     let narrowed = match expected_settled {
                         Some(target) => self.narrow_result_expected(ctx, value, target)?,
                         None => None,
@@ -859,7 +862,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.as_promise_value(ctx, value)
                 } else {
                     let reason = self.throw_operand(ctx, value)?;
-                    let settled = expected_settled.unwrap_or_else(|| void_type(ctx));
+                    let settled = expected_settled.unwrap_or_else(|| NeverType::get(ctx).into());
                     Ok(self.emit_value(PromiseRejectedOp::new(ctx, reason, settled), ctx))
                 }
             }
@@ -875,7 +878,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let op = PromiseCombinatorOp::new(ctx, combinator, inputs).ok_or_else(|| {
                     unsupported!("Promise combinators take an array of promises of one type")
                 })?;
-                Ok(self.emit_value(op, ctx))
+                let result = self.emit_value(op, ctx);
+                match (combinator, value) {
+                    (Combinator::Race, crate::source::Settlement::Thenable(target)) => {
+                        self.assimilate(ctx, target, result, Adoption::Resolve)
+                    }
+                    _ => Ok(result),
+                }
             }
             Unsupported(id) => Err(Diagnostic::unsupported(
                 self.shapes.types.source.name_str(id).to_owned(),
@@ -890,7 +899,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         plan: crate::source::Settlement,
     ) -> Result<Value> {
         use crate::lower::control_flow::{ArrayOutput, Holes, Input};
-        let settled = self.shapes.resolved_binding(plan.value())?.carrier;
+        let settled = self.shapes.resolved_binding(plan.element())?.carrier;
         let promise = PromiseType::get(ctx, settled).into();
         if matches!(inputs, Expr::Array(items, _) if items.is_empty()) {
             return Ok(self.emit_value(ArrayNewOp::new(ctx, promise, Vec::new()), ctx));
@@ -908,8 +917,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         self.collect_items(ctx, input, |b, ctx, item, _, _| {
             let value = if let crate::source::Settlement::Thenable(target) = plan {
-                b.call_instance(ctx, target, &[item])?
-                    .ok_or_else(|| internal!("missing assimilation promise"))?
+                b.assimilate(ctx, target, item, Adoption::Observe)?
             } else if present_type(ctx, item.get_type(ctx))
                 .deref(ctx)
                 .is::<PromiseType>()

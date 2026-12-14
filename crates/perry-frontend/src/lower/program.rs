@@ -15,18 +15,11 @@ pub(super) enum Parameter<'s> {
     NativeRest,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Input {
-    Value,
-    Never,
-    Absent(perry_mir::Absence),
-}
-
 pub(super) struct ParamSig<'s> {
     /// Position before erasing function-valued arguments, including the implicit prefix.
     pub(super) position: usize,
     pub(super) origin: Parameter<'s>,
-    pub(super) input: Input,
+    pub(super) absent: Option<perry_mir::Absence>,
     pub(super) binding: BindingType,
     pub(super) local: TypeHandle,
 }
@@ -61,11 +54,7 @@ impl<'s> ParamSig<'s> {
                 origin,
                 binding,
                 local: binding.carrier,
-                input: if ty == Ty::NEVER {
-                    Input::Never
-                } else {
-                    Input::Value
-                },
+                absent: None,
             })
         };
         match param {
@@ -79,7 +68,7 @@ impl<'s> ParamSig<'s> {
                     origin,
                     binding: BindingType::plain(local),
                     local,
-                    input: Input::Value,
+                    absent: None,
                 })
             }
         }
@@ -108,7 +97,6 @@ pub(super) struct Signature<'s> {
     pub(super) is_async: bool,
     pub(super) await_initialization: bool,
     pub(super) params: Vec<ParamSig<'s>>,
-    pub(super) returns_never: bool,
     pub(super) result: Option<BindingType>,
 }
 
@@ -133,7 +121,6 @@ impl<'s> Signature<'s> {
             name: identifier(&function.name)?,
             body: Body::Native(&function.body),
             await_initialization: false,
-            returns_never: false,
             is_async: function.is_async,
             params: function
                 .params
@@ -337,16 +324,10 @@ pub(crate) fn build_module<'r>(
                 } else {
                     Parameter::Source(param)
                 },
-                input: if ty == Ty::NEVER {
-                    Input::Never
-                } else if !param.is_rest
-                    && param.arguments_object.is_none()
-                    && let Some(states) =
-                        incoming.and_then(|ty| shapes.types.source.only_absences(ty))
-                {
-                    Input::Absent(states)
+                absent: if !param.is_rest && param.arguments_object.is_none() {
+                    incoming.and_then(|ty| shapes.types.source.only_absences(ty))
                 } else {
-                    Input::Value
+                    None
                 },
                 binding: BindingType { carrier, ..base },
                 local: base.carrier,
@@ -360,7 +341,7 @@ pub(crate) fn build_module<'r>(
                 params.len(),
             )?);
         }
-        let (result, returns_never) = shapes.function_result(function).map_err(|error| {
+        let result = shapes.function_result(function).map_err(|error| {
             let origin = locations.function_span(&function.name);
             let declaration = locations.declaration_span(&function.name);
             let note = format!("in return type of '{display_name}'");
@@ -389,7 +370,6 @@ pub(crate) fn build_module<'r>(
                 && declarations.has_top_level_await,
             name: identifier(&function.name)?,
             params,
-            returns_never,
             result,
         });
     }
@@ -441,7 +421,6 @@ pub(crate) fn build_module<'r>(
             is_async: !exported || async_init,
             await_initialization: false,
             params: vec![],
-            returns_never: false,
             result: (!exported || async_init).then_some(settled),
         }];
         if exported {
@@ -451,7 +430,6 @@ pub(crate) fn build_module<'r>(
                 is_async: true,
                 await_initialization: async_init,
                 params: vec![],
-                returns_never: false,
                 result: Some(settled),
             });
         }

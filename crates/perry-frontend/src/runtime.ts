@@ -37,34 +37,53 @@ declare function promise_yield(): Promise<void>;
 declare function json_promise_origin(value: unknown): Promise<void> | undefined;
 declare function json_promise_value(value: unknown): unknown;
 
-function promiseReceiver(receiver: any) {
-  if (json_promise_origin(receiver) === undefined) throw new TypeError("Incompatible Promise receiver");
-  return assimilateThenable(receiver);
+export function promiseResolve(value: any): any {
+  return json_promise_origin(value) === undefined ? assimilateThenable(value, false) : value;
 }
 
-export function promiseThen(this: any, fulfilled: any, rejected: any) {
-  return promiseReceiver(this).then(fulfilled, rejected);
+export function promiseThen(this: any, fulfilled, rejected) {
+  if (json_promise_origin(this) === undefined) throw new TypeError("Expected a Promise");
+  return react(this, fulfilled, rejected);
 }
 
-export function promiseCatch(this: any, rejected: any) {
-  return promiseReceiver(this).catch(rejected);
+async function react(input, fulfilled, rejected) {
+  let value;
+  try {
+    value = await input;
+  } catch (reason) {
+    if (typeof rejected === "function") return rejected(reason);
+    throw reason;
+  }
+  if (typeof fulfilled === "function") return fulfilled(value);
+  return value;
 }
 
-export function promiseFinally(this: any, cleanup: any) {
-  return promiseReceiver(this).finally(cleanup);
+export function promiseCatch(this: any, rejected) {
+  return this.then(undefined, rejected);
 }
 
-export async function assimilateThenable(value: any): Promise<unknown> {
+export function promiseFinally(this: any, cleanup) {
+  if (typeof cleanup !== "function") return this.then(cleanup, cleanup);
+  return this.then(
+    async value => { await cleanup(); return value; },
+    async reason => { await cleanup(); throw reason; },
+  );
+}
+
+export async function assimilateThenable(value: any, resolving: boolean, target: any = undefined): Promise<unknown> {
   while (isObject(value)) {
+    if (value === target) throw new TypeError("Promise cannot resolve to itself");
     const native = json_promise_origin(value);
     if (native !== undefined) {
       await native;
       value = json_promise_value(value);
+      if (!resolving) return value;
       continue;
     }
     const receiver = value;
     const then = receiver.then;
     if (typeof then !== "function") break;
+    resolving = true;
     await promise_yield();
     value = await new Promise<unknown>((resolve, reject) => {
       Reflect.apply(then, receiver, [

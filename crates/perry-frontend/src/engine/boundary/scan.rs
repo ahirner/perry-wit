@@ -139,7 +139,7 @@ impl<'h> ModuleIndex<'h> {
                     }
                 }
                 Stmt::While { condition, body } | Stmt::DoWhile { condition, body } => {
-                    self.scan_loop(scan, owner, body, Some(condition), None);
+                    self.scan_loop(scan, owner, stmt, body, [condition]);
                 }
                 Stmt::For {
                     init,
@@ -150,7 +150,7 @@ impl<'h> ModuleIndex<'h> {
                     if let Some(init) = init {
                         self.scan_stmts(scan, std::slice::from_ref(init), owner);
                     }
-                    self.scan_loop(scan, owner, body, condition.as_ref(), update.as_ref());
+                    self.scan_loop(scan, owner, stmt, body, condition.iter().chain(update));
                 }
                 Stmt::Try {
                     body,
@@ -158,7 +158,9 @@ impl<'h> ModuleIndex<'h> {
                     finally,
                     ..
                 } => {
+                    let start = self.expressions.end();
                     self.scan_stmts(scan, body, owner);
+                    let end = self.expressions.end();
                     if let Some(catch) = catch {
                         if let Some((id, _)) = &catch.param {
                             let err_ty = scan.types.named(scan.ctx, "Error");
@@ -172,7 +174,11 @@ impl<'h> ModuleIndex<'h> {
                         self.scan_stmts(scan, &catch.body, owner);
                     }
                     if let Some(finally) = finally {
+                        self.expressions
+                            .write_range(stmt, start, self.expressions.end());
                         self.scan_stmts(scan, finally, owner);
+                    } else {
+                        self.expressions.write_range(stmt, start, end);
                     }
                 }
                 Stmt::Switch {
@@ -221,20 +227,17 @@ impl<'h> ModuleIndex<'h> {
         &mut self,
         scan: &mut ScanCtx<'h, '_>,
         owner: TemplateId,
+        stmt: &'h Stmt,
         body: &'h [Stmt],
-        condition: Option<&'h Expr>,
-        update: Option<&'h Expr>,
+        header: impl IntoIterator<Item = &'h Expr>,
     ) {
         let start = self.expressions.end();
-        for expr in condition.into_iter().chain(update) {
+        for expr in header {
             self.scan_expr(scan, expr, owner);
         }
         self.scan_stmts(scan, body, owner);
-        if let Some(head) = LoopSite::of(body, condition.or(update)) {
-            self.expressions
-                .loops
-                .insert(head, start..self.expressions.end());
-        }
+        self.expressions
+            .write_range(stmt, start, self.expressions.end());
     }
 
     pub(super) fn scan_expr(
@@ -396,26 +399,21 @@ impl<'h> ModuleIndex<'h> {
             }
             _ => {}
         }
-        let settlement = match expr {
-            Expr::New {
-                class_name,
-                byte_offset,
-                type_args,
-                ..
-            } if class_name == "Promise" => {
-                if let Some(ty) = type_args.first() {
-                    self.expressions
-                        .annotations
-                        .set(site, scan.types.intern_hir(scan.ctx, ty, true));
-                }
-                Some(*byte_offset)
-            }
-            Expr::Await(_, offset) => Some(*offset),
-            _ => None,
-        };
-        if let Some(offset) = settlement
+        if let Expr::New {
+            class_name,
+            byte_offset,
+            type_args,
+            ..
+        } = expr
+            && class_name == "Promise"
             && self.settlers.get(site).is_none()
         {
+            if let Some(ty) = type_args.first() {
+                self.expressions
+                    .annotations
+                    .set(site, scan.types.intern_hir(scan.ctx, ty, true));
+            }
+            let offset = *byte_offset;
             use perry_mir::SettleKind;
             let pair = [
                 (SettleKind::Fulfill, "resolve"),

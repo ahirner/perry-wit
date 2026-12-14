@@ -53,24 +53,9 @@ enum SourcePlan {
     Resolved(DeclaredId),
 }
 
-/// A loop with no test or update is identified by its first statement.
-/// The empty loop has no writes.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum LoopSite {
-    Test(*const Expr),
-    Body(*const Stmt),
-}
-
-impl LoopSite {
-    pub(super) fn of(body: &[Stmt], test: Option<&Expr>) -> Option<Self> {
-        test.map(|expr| Self::Test(expr))
-            .or_else(|| body.first().map(|stmt| Self::Body(stmt)))
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct Expressions<'h> {
-    pub(super) loops: HashMap<LoopSite, std::ops::Range<ExprIdx>>,
+    pub(super) write_ranges: HashMap<*const Stmt, std::ops::Range<ExprIdx>>,
     pub(super) dispose_aliases: &'h [perry_hir::types::LocalId],
     sites: HashMap<*const Expr, ExprIdx>,
     declared: IdxVec<DeclaredId, SiteResolution>,
@@ -83,6 +68,12 @@ pub(crate) struct Expressions<'h> {
 }
 
 impl<'h> Expressions<'h> {
+    pub(super) fn write_range(&mut self, stmt: &Stmt, start: ExprIdx, end: ExprIdx) {
+        if start != end {
+            self.write_ranges.insert(stmt, start..end);
+        }
+    }
+
     pub(crate) fn is_dispose_key(&self, index: &Expr) -> bool {
         crate::hir_compat::is_dispose_symbol(index)
             || matches!(index, Expr::LocalGet(id) if self.dispose_aliases.binary_search(id).is_ok())

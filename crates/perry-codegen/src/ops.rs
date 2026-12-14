@@ -8,7 +8,7 @@ use crate::{
 };
 use perry_abi::layout::cell;
 use perry_mir::{
-    ArrayType, AsyncCallOp, AwaitOp, BinaryOp as MirBinaryOp, BrOp as MirBrOp, CallOp as MirCallOp,
+    AsyncCallOp, AwaitOp, BinaryOp as MirBinaryOp, BrOp as MirBrOp, CallOp as MirCallOp,
     Combinator, CompareKind, CompareOp as MirCompareOp, ConcatOp, CondBrOp as MirCondBrOp,
     ErrorKind, IntrinsicOp, JsonStringifyOp, NumericCastOp, PlironResultExt as _,
     PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp, PromiseSettleOp,
@@ -33,6 +33,13 @@ use pliron_wasm::{
 };
 
 impl FunctionLowering<'_, '_> {
+    fn use_combinators(&mut self) {
+        self.state.runtime_frames.insert(
+            perry_abi::layout::promise::COMBINATOR_KIND,
+            Runtime::CombinatorStep,
+        );
+    }
+
     pub(super) fn op(&mut self, ctx: &mut Context, op: Ptr<Operation>) -> Result<()> {
         if self.aggregate_op(ctx, op)?
             || self.optional_op(ctx, op)?
@@ -422,42 +429,17 @@ impl FunctionLowering<'_, '_> {
             return self.lower_await(ctx, op);
         }
         if let Some(combinator) = Operation::get_op::<PromiseCombinatorOp>(op, ctx) {
-            self.state.runtime_frames.insert(
-                perry_abi::layout::promise::COMBINATOR_KIND,
-                Runtime::CombinatorStep,
-            );
-            let function = match combinator.combinator(ctx) {
-                Combinator::All => Runtime::PromiseAll,
-                Combinator::Race => Runtime::PromiseRace,
-            };
+            self.use_combinators();
+            let array = op.deref(ctx).get_operand(0);
+            let payload = PromiseCombinatorOp::input_payload(ctx, array)
+                .ok_or_else(|| Diagnostic::internal("expected an array of promises"))?;
             let inputs = self.operand(ctx, op, 0)?;
-            let promise = if self.state.collectible {
-                let array = TypedHandle::<ArrayType>::from_handle(
-                    op.deref(ctx).get_operand(0).get_type(ctx),
-                    ctx,
-                )
-                .to_diag(ctx)?;
-                let element = array.deref(ctx).element();
-                let payload = TypedHandle::<PromiseType>::from_handle(element, ctx)
-                    .to_diag(ctx)?
-                    .deref(ctx)
-                    .value();
-                let references = self.i32_const(ctx, i32::from(repr(ctx, payload)? == Repr::Ref));
-                let mode = self.i32_const(
-                    ctx,
-                    match combinator.combinator(ctx) {
-                        Combinator::All => 0,
-                        Combinator::Race => 1,
-                    },
-                );
-                self.runtime(
-                    ctx,
-                    Runtime::PromiseCombineCollectible,
-                    vec![mode, inputs, references],
-                )
-            } else {
-                self.runtime(ctx, function, vec![inputs])
-            };
+            let all = self.i32_const(
+                ctx,
+                i32::from(combinator.combinator(ctx) == Combinator::All),
+            );
+            let elements = self.i32_const(ctx, Self::array_element_kind(ctx, payload)? as i32);
+            let promise = self.runtime(ctx, Runtime::PromiseCombine, vec![inputs, all, elements]);
             self.define(ctx, op, promise);
             return Ok(());
         }
@@ -468,18 +450,15 @@ impl FunctionLowering<'_, '_> {
             self.define_value(ctx, op, value);
             return Ok(());
         }
-        if Operation::get_op::<PromiseResolvedOp>(op, ctx).is_some() {
-            let value = op.deref(ctx).get_operand(0);
-            let bits = self.promise_value_bits(ctx, value)?;
-            let payload = TypedHandle::<PromiseType>::from_handle(
-                op.deref(ctx).get_result(0).get_type(ctx),
-                ctx,
-            )
-            .to_diag(ctx)?
-            .deref(ctx)
-            .value();
+        if perry_mir::is_any::<(PromiseResolvedOp, PromisePendingOp)>(ctx, op) {
+            let payload = PromiseType::payload(ctx, op.deref(ctx).get_result(0).get_type(ctx))
+                .to_diag(ctx)?;
             let promise = self.new_promise(ctx, payload)?;
-            self.runtime_void(ctx, Runtime::PromiseResolve, vec![promise, bits]);
+            if Operation::is_op::<PromiseResolvedOp>(op, ctx) {
+                let value = op.deref(ctx).get_operand(0);
+                let bits = self.promise_value_bits(ctx, value)?;
+                self.runtime_void(ctx, Runtime::PromiseResolve, vec![promise, bits]);
+            }
             self.define(ctx, op, promise);
             return Ok(());
         }
@@ -500,35 +479,21 @@ impl FunctionLowering<'_, '_> {
         if Operation::get_op::<PromiseRejectedOp>(op, ctx).is_some() {
             let exception = self.thrown(ctx, op)?;
             let status = self.runtime(ctx, Runtime::ExceptionRaise, vec![exception]);
-            let payload = TypedHandle::<PromiseType>::from_handle(
-                op.deref(ctx).get_result(0).get_type(ctx),
-                ctx,
-            )
-            .to_diag(ctx)?
-            .deref(ctx)
-            .value();
-            let promise = self.new_promise(ctx, payload)?;
-            self.runtime_void(ctx, Runtime::PromiseReject, vec![promise, status]);
-            self.define(ctx, op, promise);
-            return Ok(());
-        }
-        if Operation::get_op::<PromisePendingOp>(op, ctx).is_some() {
-            let payload = TypedHandle::<PromiseType>::from_handle(
-                op.deref(ctx).get_result(0).get_type(ctx),
-                ctx,
-            )
-            .to_diag(ctx)?
-            .deref(ctx)
-            .value();
-            let promise = self.new_promise(ctx, payload)?;
+            let promise = self.rejected_promise(ctx, status);
             self.define(ctx, op, promise);
             return Ok(());
         }
         if let Some(settle) = Operation::get_op::<PromiseSettleOp>(op, ctx) {
             let promise = self.operand(ctx, op, 0)?;
+            let destination = op.deref(ctx).get_operand(0);
+            let value = op.deref(ctx).get_operand(1);
             match settle.kind(ctx) {
+                SettleKind::Fulfill if destination.get_type(ctx) == value.get_type(ctx) => {
+                    self.use_combinators();
+                    let input = self.operand(ctx, op, 1)?;
+                    self.runtime_void(ctx, Runtime::PromiseAdopt, vec![promise, input]);
+                }
                 SettleKind::Fulfill => {
-                    let value = op.deref(ctx).get_operand(1);
                     let bits = self.promise_value_bits(ctx, value)?;
                     self.runtime_void(ctx, Runtime::PromiseResolve, vec![promise, bits]);
                 }

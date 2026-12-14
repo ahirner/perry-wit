@@ -66,7 +66,8 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 
 ## Async
 
-- An `async` function runs eagerly until its first suspension. Awaiting an already settled promise continues inline. Resolving a `Promise` with another `Promise` is a compile error.
+- An `async` function runs eagerly until its first suspension. Awaiting an already settled promise continues inline.
+- The first call to `resolve` or `reject` wins. Resolving with another promise adopts its outcome, even if it is still pending. Resolving a promise with itself rejects it with a `TypeError`.
 - Waiting tasks resume from WASI 0.3 callbacks, so continuation order across distinct host events follows the host scheduler. Observers of the same promise resume in registration order.
 - Commands (`wasi:cli/run`) drain pending timers and external async operations before exiting. Async library exports cancel lingering detached tasks at return. An existing rejection takes precedence, and cancellation otherwise fails the export through a compatible WIT error channel or traps.
 - `ReadableStream` supports default readers (`getReader()`), `for await` loops, BYOB readers (`getReader({ mode: "byob" })` with `read(view, { min })` into a caller-provided `Uint8Array`), and explicit cancellation. `for await` over a byte stream releases the reader lock and cancels the stream on early exit, and releasing a reader lock rejects pending reads while keeping buffered chunks (plus in-flight bytes for BYOB readers) for the next reader. `Writable.toWeb` wraps `process.stdout` and `process.stderr` as Web `WritableStream`s with acknowledged writes.

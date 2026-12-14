@@ -64,7 +64,7 @@ pub mod array {
     }
 
     impl Elements {
-        /// Decode the ABI flag, trapping if `references` is outside `{0, 1}`.
+        /// Decode the element kind supplied by generated code.
         pub fn decode(references: u32) -> Self {
             match references {
                 SCALAR_ELEMENTS => Self::Scalar,
@@ -388,6 +388,7 @@ pub mod descriptor {
     pub const JSON_INT32_ARRAY: u32 = 35;
     pub const JSON_PROMISE: u32 = 36;
     pub const JSON_READ_RESULT: u32 = 37;
+    pub const JSON_NEVER: u32 = 38;
 
     pub const BRAND_MISMATCH: i32 = -5;
     pub const UNDEFINED_ALLOWED: u32 = 1;
@@ -438,7 +439,7 @@ pub mod descriptor {
 
         pub const fn bits(self, kind: u32) -> u64 {
             match kind {
-                NUMBER => self.float_bits(),
+                NUMBER | JSON_NEVER => self.float_bits(),
                 BOOLEAN => self.boolean() as u64,
                 _ => self as u64,
             }

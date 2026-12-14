@@ -435,7 +435,7 @@ payload_type!(
     PromiseType("perry.promise", value)
 );
 impl PromiseType {
-    pub(super) fn payload(ctx: &Context, ty: TypeHandle) -> Result<TypeHandle> {
+    pub fn payload(ctx: &Context, ty: TypeHandle) -> Result<TypeHandle> {
         Ok(TypedHandle::<Self>::from_handle(ty, ctx)?
             .deref(ctx)
             .value())

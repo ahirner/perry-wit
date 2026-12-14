@@ -469,30 +469,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             (
                 Promise {
                     value_loc,
-                    plan: crate::engine::solve::PromisePlan::Invoke(executor),
-                    ..
+                    executor,
                 },
                 Expr::New { args, .. },
             ) => self.new_promise(ctx, value_loc, executor, args)?,
-            (
-                Promise {
-                    value_loc,
-                    plan: crate::engine::solve::PromisePlan::Invoke(executor),
-                    ..
-                },
-                Expr::Await(operand, byte_offset),
-            ) => self.await_thenable(ctx, value_loc, executor, operand, *byte_offset)?,
-            (
-                Promise {
-                    plan: crate::engine::solve::PromisePlan::DynamicAwait(target),
-                    ..
-                },
-                Expr::Await(operand, _),
-            ) => {
+            (DynamicAwait(target), Expr::Await(operand, _)) => {
                 let value = self.expression(ctx, operand)?;
-                let promise = self
-                    .call_instance(ctx, target, &[value])?
-                    .ok_or_else(|| internal!("missing assimilation promise"))?;
+                let promise = self.assimilate(ctx, target, value, Adoption::Observe)?;
                 self.emit_value(AwaitOp::new(ctx, promise).to_diag(ctx)?, ctx)
             }
             (ReadFile { text }, Expr::Call { args, .. }) => self.read_file(ctx, args, text)?,
@@ -521,18 +504,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     )?;
                 }
                 out
-            }
-            (PromiseReaction { helper, .. }, Expr::Call { callee, args, .. })
-                if let Some((receiver, _)) = hir_compat::member(callee) =>
-            {
-                let arguments = std::iter::once((receiver, false)).chain(Arguments::Plain(args));
-                return self.invoke_arguments(
-                    ctx,
-                    self.signatures.solved.helper(HelperId::Reaction(helper))?,
-                    std::iter::empty(),
-                    arguments,
-                    None,
-                );
             }
             (TimerStart { helper }, Expr::Call { args, .. }) => self.start_timer(
                 ctx,

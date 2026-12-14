@@ -148,7 +148,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             inst.args,
         );
         let view = self.index.view(template);
-        if let TemplateKind::Settler { kind, site, .. } = view.kind {
+        if let TemplateKind::Settler { kind, site, offset } = view.kind {
             let arg = self
                 .types
                 .tuple_slice(args_ty)
@@ -156,19 +156,34 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .copied()
                 .unwrap_or(Ty::VOID);
             let loc = SiteEntry::promise(&self.inst_sites, inst.capture_owner, site)?;
-            match kind {
+            let body = match kind {
                 perry_mir::SettleKind::Reject => {
-                    self.instances[inst_id].reject_payload = self.exception_payload(inst_id, arg);
+                    let payload = self.exception_payload(inst_id, arg);
                     let reason = self.caught_reason(arg).unwrap_or(arg);
                     self.reject_cell(loc, reason);
+                    Settler::Reject(payload)
                 }
                 perry_mir::SettleKind::Fulfill => {
-                    let value = self.escaping_type(inst_id, arg);
+                    let (plan, reason) = self.adoption(
+                        inst_id,
+                        arg,
+                        offset,
+                        crate::source::Adoption::Settle(inst.capture_owner),
+                    )?;
+                    self.reject_cell(loc, reason);
+                    let payload = plan.value();
+                    let value = self.escaping_type(inst_id, payload);
                     let value = self
                         .types
                         .normalize_for_storage(self.ctx, self.decls, value);
                     self.write_loc(loc, value);
+                    Settler::Resolve(plan)
                 }
+            };
+            let entry = self.inst_sites[inst_id].entry(site, SiteEntry::default);
+            if entry.settler() != Some(body) {
+                entry.resolution = Some(SiteResolution::Settle(body));
+                self.facts.mark(Fact::Effects(inst_id));
             }
             return Ok(());
         }
@@ -326,7 +341,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && matches!(self.types.kind(result_ty), TyKind::Object { .. }))
             .then_some(result_ty);
             if view.is_async {
-                result_ty = self.awaited_type(inst_id, result_ty);
                 if let TyKind::Cell {
                     loc: inner_loc,
                     kind: CellKind::Promise,
@@ -515,9 +529,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 kind: CellKind::Promise,
             } => {
                 let elem = self.read_loc(loc, inst_id);
-                if elem == Ty::BOTTOM {
-                    return Ty::BOTTOM;
-                }
                 let reason = self.promise_reason(inst_id, stripped);
                 let promise = self.types.promise_rejecting(elem, reason);
                 self.types.with_absences(promise, abs)
@@ -766,8 +777,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(())
     }
 
-    pub(super) fn eval_stmts(&mut self, s: &mut EvalState<'h>, stmts: &'h [Stmt]) -> Result<u8> {
-        let depth = s.guards.depth();
+    fn eval_stmts(&mut self, s: &mut EvalState<'h>, stmts: &'h [Stmt]) -> Result<u8> {
         use crate::completion::*;
         let mut exits = FALLTHROUGH;
         let mut remaining = stmts;
@@ -803,7 +813,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 remaining = rest;
             }
         }
-        s.guards.truncate(depth);
         Ok(exits)
     }
 
@@ -813,7 +822,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         ty == Ty::BOTTOM && self.index.in_runtime(self.instances[inst].template)
     }
 
-    pub(super) fn eval_stmt(&mut self, s: &mut EvalState<'h>, stmt: &'h Stmt) -> Result<u8> {
+    fn eval_stmt(&mut self, s: &mut EvalState<'h>, stmt: &'h Stmt) -> Result<u8> {
         use crate::completion::*;
         if let Some(body) = self.index.locals.normalized_statements(stmt) {
             return self.eval_stmts(s, body);
@@ -882,13 +891,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Some(e) => self.eval_operand(s, e, declared)?,
                     None => Value::scalar(Ty::VOID),
                 };
-                let origin = if self.index.view(self.instances[s.inst].template).is_async
-                    && self.types.is_promise_ty(returned.ty)
+                let (mut ty, origin) = if self.index.view(self.instances[s.inst].template).is_async
                     && let Some(expr) = value
                 {
-                    self.project(s.inst, expr, returned.origin, Selector::Fulfilled)
+                    self.async_result(s.inst, expr, returned, *offset)?
                 } else {
-                    returned.origin
+                    (returned.ty, returned.origin)
                 };
                 self.facts
                     .write_origin(self.instances[s.inst].return_loc, origin);
@@ -905,7 +913,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     return Ok(RETURN);
                 }
-                let mut ty = returned.ty;
                 if self.pending_runtime_value(s.inst, ty) {
                     s.deferred = true;
                     return Ok(RETURN);
@@ -917,12 +924,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 if self.instances[s.inst].is_witness {
                     self.observe_promise_rejections(s.inst, std::slice::from_ref(&ty));
-                }
-                if self.index.view(self.instances[s.inst].template).is_async {
-                    // A returned Promise settles the outer Promise after the return leaves its try block.
-                    let reason = self.promise_reason(s.inst, ty);
-                    self.write_reason(self.instances[s.inst].throw_loc, reason);
-                    ty = self.awaited_type(s.inst, ty);
                 }
                 if let Some(inferred) = s.contract_result {
                     let returned = value.as_ref().map_or(ty, |e| self.fresh_result_type(e, ty));
@@ -961,7 +962,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                             .contextual_promise(s.inst, declared, norm)
                             .unwrap_or(declared),
                         _ => {
+                            let async_result = self.index.view(inst.template).is_async;
                             let previous = self.read_loc(inst.return_loc, s.inst);
+                            let previous = if async_result {
+                                self.awaited_type(s.inst, previous)
+                            } else {
+                                previous
+                            };
                             self.join_values(previous, s.returned)
                         }
                     };
@@ -1000,7 +1007,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(then_flow | else_flow);
             }
             Stmt::While { condition, body } => {
-                self.invalidate_writes(s, body, Some(condition));
+                self.invalidate_writes(s, stmt);
                 let depth = s.guards.depth();
                 self.eval_expr(s, condition)?;
                 s.guards.condition(condition, true);
@@ -1009,9 +1016,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(loop_exits(flow, matches!(condition, Expr::Bool(true))));
             }
             Stmt::DoWhile { condition, body } => {
-                self.invalidate_writes(s, body, Some(condition));
+                self.invalidate_writes(s, stmt);
+                let depth = s.guards.depth();
                 let flow = self.eval_stmts(s, body)?;
+                s.guards.truncate(depth);
                 self.eval_expr(s, condition)?;
+                s.guards.truncate(depth);
                 return Ok(loop_exits(flow, matches!(condition, Expr::Bool(true))));
             }
             Stmt::For {
@@ -1023,7 +1033,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Some(init) = init {
                     self.eval_stmt(s, init)?;
                 }
-                self.invalidate_writes(s, body, condition.as_ref().or(update.as_ref()));
+                self.invalidate_writes(s, stmt);
                 let depth = s.guards.depth();
                 if let Some(cond) = condition {
                     self.eval_expr(s, cond)?;
@@ -1033,6 +1043,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 s.guards.truncate(depth);
                 if let Some(upd) = update {
                     self.eval_expr(s, upd)?;
+                    s.guards.truncate(depth);
                 }
                 let infinite = self.index.locals.for_of(init.as_deref()).is_none()
                     && condition
@@ -1047,13 +1058,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 byte_offset,
                 ..
             } => {
-                // An exception can leave the body or the handler anywhere, so the guards they
-                // establish end with them.
+                let branch = s.guards.branch();
                 let depth = s.guards.depth();
                 let before = std::mem::replace(&mut self.raised, Value::pending(Ty::BOTTOM));
                 let mut exits = self.eval_stmts(s, body)?;
-                s.guards.truncate(depth);
                 if let Some(catch) = catch {
+                    let normal = s.guards.other_arm(branch);
+                    self.invalidate_writes(s, stmt);
                     let thrown = std::mem::replace(&mut self.raised, Value::pending(Ty::BOTTOM));
                     // Native operations can throw without an explicit HIR call.
                     let native = self.types.named(self.ctx, "Error");
@@ -1080,7 +1091,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                     }
                     let caught = self.eval_stmts(s, &catch.body)?;
-                    s.guards.truncate(depth);
+                    s.guards.join(
+                        branch,
+                        normal,
+                        exits & FALLTHROUGH != 0,
+                        caught & FALLTHROUGH != 0,
+                    );
                     // Perry's using finalizer rethrows the completion saved by this catch.
                     if finally.is_none() || !self.hir.declarations.using_sites.contains(byte_offset)
                     {
@@ -1089,14 +1105,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 let protected = std::mem::replace(&mut self.raised, Value::pending(Ty::BOTTOM));
                 let cleanup = match finally {
-                    Some(finally) => self.eval_stmts(s, finally)?,
+                    Some(finally) => {
+                        s.guards.truncate(depth);
+                        self.invalidate_writes(s, stmt);
+                        self.eval_stmts(s, finally)?
+                    }
                     None => FALLTHROUGH,
                 };
                 self.raise_value(before);
                 if cleanup & FALLTHROUGH != 0 {
                     self.raise_value(protected);
                 }
-                s.guards.truncate(depth);
                 return Ok(sequence(cleanup, exits));
             }
             Stmt::Switch {

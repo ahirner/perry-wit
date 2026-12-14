@@ -526,8 +526,21 @@ function check(o: { v: number | string }) {
 check({v: 1})
 function read(flag) { let x; if (flag) x = 1; return x }
 console.log(read(false), read(true))
+function recover(fail) {
+    const cell: { v?: string } = { v: "ok" }
+    if (cell.v === undefined) return
+    try {
+        if (fail) { cell.v = undefined; throw 1 }
+    } catch {
+        return String(cell.v)
+    } finally {
+        console.log(cell.v === undefined)
+    }
+    return cell.v
+}
+console.log(recover(true), recover(false))
 "#,
-            "9 bigint 10 4 number 5\nstring ok number 3\nstring x\nundefined 1\n",
+            "9 bigint 10 4 number 5\nstring ok number 3\nstring x\nundefined 1\ntrue\nfalse\nundefined ok\n",
         ),
         (
             "static_accessor_without_construction",
@@ -664,8 +677,15 @@ interface Work { pending: Promise<number> }
 const work: Work = {pending: Promise.resolve(0)};
 work.pending = Promise.reject([3,5]);
 try { await work.pending; } catch (reason) { console.log(String(reason)); }
+async function recoverDirectly() {
+  try { return await Promise.reject(1); } catch { return "recovered"; }
+}
+console.log(await recoverDirectly());
+function stop(n) { throw n; }
+try { [1].find(() => stop(1)); } catch (e) { console.log(e); }
+try { console.log(stop(2) < stop(3)); } catch (e) { console.log(e); }
 "#,
-            "true\nn1\ngo\nnull 7\n1\n2\ncaught 1\n3\ncaught:x\n3,5\n",
+            "true\nn1\ngo\nnull 7\n1\n2\ncaught 1\n3\ncaught:x\n3,5\nrecovered\n1\n2\n",
         ),
         (
             "capture_owners_and_mutual_recursion",
@@ -1423,8 +1443,24 @@ result.list[0] = undefined;
 console.log(row === result, row.list[0], row.tag);
 const callback = new Promise<() => number>(resolve => resolve(() => 7));
 console.log((await callback)());
+let rejectAgain;
+const thenable = { get then() { rejectAgain("late"); return resolve => resolve(9); } };
+const adopted = new Promise((resolve, reject) => {
+  rejectAgain = reject;
+  resolve(thenable);
+  throw new Error("late");
+});
+console.log(await adopted);
+let reads = 0;
+const value = { get then() { ++reads; return undefined; } };
+const input = Promise.resolve(value);
+console.log(await input === value, await Promise.race([input]) === value, reads);
+let send: any;
+const cycle = new Promise(resolve => { send = resolve; });
+send(cycle);
+try { await cycle; } catch (e) { console.log(e.name); }
 "#,
-            "42 ok\ntrue 42\ntrue undefined stored\n7\n",
+            "42 ok\ntrue 42\ntrue undefined stored\n7\n9\ntrue true 2\nTypeError\n",
         ),
         (
             "guest_settled_promises_and_global_timers",

@@ -39,7 +39,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Some((element, rest)) => {
                     let element_ty = self
                         .declared_local(ctx, self.local_storage(element.id), element.id)?
-                        .0
                         .carrier;
                     let element_ty = crate::lower::coerce::admitting(
                         ctx,
@@ -133,7 +132,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         let slot = self.declare_slot(
                             ctx,
                             *id,
-                            LocalBinding::slot(ty, BindingType::plain(ty), false),
+                            LocalBinding::slot(ty, BindingType::plain(ty)),
                         )?;
                         self.store(ctx, slot, initialized);
                     }
@@ -176,10 +175,22 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let (mut values, adopted) = match value {
                     Some(expr) => match self.result {
                         Some(result) => {
+                            let plans = &self.shapes.specialization.instances;
+                            let target = plans.runtime_target(
+                                self.frame.owner,
+                                None,
+                                plans.expressions().index(expr),
+                                crate::engine::solve::Runtime::AssimilateThenable,
+                            );
                             let value =
                                 self.expression_with(ctx, expr, Some(result.expected_type(ctx)))?;
-                            if self.is_async && value.get_type(ctx).deref(ctx).is::<PromiseType>() {
-                                (Vec::with_capacity(1), Some((value, result.carrier)))
+                            if self.is_async
+                                && (target.is_some()
+                                    || present_type(ctx, value.get_type(ctx))
+                                        .deref(ctx)
+                                        .is::<PromiseType>())
+                            {
+                                (Vec::with_capacity(1), Some((value, result.carrier, target)))
                             } else {
                                 (vec![self.fit_binding(ctx, value, result)?], None)
                             }
@@ -204,12 +215,17 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.after_terminator(ctx);
                     return Ok(());
                 }
-                if let Some((promise, expected)) = adopted {
+                if let Some((promise, expected, target)) = adopted {
                     // Returning a promise runs finalizers before adoption; its later rejection
                     // does not enter a catch surrounding the return expression.
                     let value = self.with_handler(ctx, None, None, |b, ctx| {
-                        let await_ = AwaitOp::new(ctx, promise).to_diag(ctx)?;
-                        let value = b.emit_value(await_, ctx);
+                        let promise = match target {
+                            Some(call) => {
+                                b.assimilate(ctx, call.target, promise, Adoption::Resolve)?
+                            }
+                            None => promise,
+                        };
+                        let value = b.adopt(ctx, promise)?;
                         b.fit(ctx, value, expected)
                     })?;
                     values.push(value);
@@ -442,16 +458,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &Context,
         storage: Option<crate::engine::Storage>,
         id: LocalId,
-    ) -> Result<(BindingType, bool)> {
-        use crate::engine::{Storage, types::Ty};
-        if let Some(storage) = storage {
-            return Ok((
-                self.shapes.storage_binding(ctx, storage)?,
-                matches!(storage, Storage::Value(Ty::NEVER)),
-            ));
+    ) -> Result<BindingType> {
+        match storage {
+            Some(storage) => self.shapes.storage_binding(ctx, storage),
+            None => self
+                .shapes
+                .resolved_binding(self.shapes.specialization.instances.local(id)?.annotation),
         }
-        let ty = self.shapes.specialization.instances.local(id)?.annotation;
-        Ok((self.shapes.resolved_binding(ty)?, ty == Ty::NEVER))
     }
 
     pub(super) fn binding(
@@ -495,7 +508,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let value = self.fit(ctx, value, payload)?;
             let value = self.emit_value(AllocOp::new(ctx, record, vec![value]), ctx);
             let ty = record.into();
-            let layout = LocalBinding::slot(ty, BindingType::plain(ty), false).captured(payload);
+            let layout = LocalBinding::slot(ty, BindingType::plain(ty)).captured(payload);
             let slot = self.declare_slot(ctx, id, layout)?;
             self.store(ctx, slot, value);
             return Ok(());
@@ -522,7 +535,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let flags = self.shapes.specialization.instances.local(id)?.flags;
         let explicit = flags.is_explicit();
 
-        let (mut binding, is_never) = match self.declared_local(ctx, storage, id) {
+        let mut binding = match self.declared_local(ctx, storage, id) {
             Err(error)
                 if error.code() == codes::MISSING_TYPE_ANNOTATION
                     && let Some(name) = self.shapes.local_name(id) =>
@@ -549,10 +562,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .source
                     .is_json_encodable_union(ty, &facts.locations)
                 {
-                    (
-                        BindingType::plain(perry_mir::JsonType::get(ctx).into()),
-                        false,
-                    )
+                    BindingType::plain(perry_mir::JsonType::get(ctx).into())
                 } else {
                     let name = self.shapes.local_name(id).unwrap_or("binding");
                     return Err(diag!(
@@ -565,6 +575,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             result => result?,
         };
         let declared = binding.carrier;
+        let is_never = declared.deref(ctx).is::<NeverType>();
         binding.integer = binding
             .integer
             .filter(|ty| explicit || ty.deref(ctx).width() == 64);
@@ -591,13 +602,16 @@ impl<'s> FunctionBuilder<'s, '_> {
             binding.carrier = crate::lower::coerce::result_carrier(ctx, declared, &[value]);
         }
         let storage = deferred.unwrap_or(binding.carrier);
-        let slot = self.declare_slot(ctx, id, LocalBinding::slot(storage, binding, is_never))?;
+        let slot = self.declare_slot(ctx, id, LocalBinding::slot(storage, binding))?;
         if let Some(value) = init {
             let value = self.fit_binding(ctx, value, binding)?;
             self.store(ctx, slot, value);
-        } else if is_never || flags.contains(LocalFlags::DEFERRED) {
+        } else if flags.contains(LocalFlags::DEFERRED) {
             let undef = self.absent_literal(ctx, false, Some(storage))?;
             self.store(ctx, slot, undef);
+        } else if is_never {
+            let value = self.never_value(ctx);
+            self.store(ctx, slot, value);
         }
         Ok(())
     }
@@ -609,7 +623,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         expected: Option<TypeHandle>,
     ) -> Result<Option<Value>> {
         let result = self.instance_operand(ctx, expr, expected, false)?;
-        Ok(result.filter(|value| !self.never_values.contains(value)))
+        Ok(result.filter(|value| !value.get_type(ctx).deref(ctx).is::<NeverType>()))
     }
 
     pub(super) fn discard_function_operand(

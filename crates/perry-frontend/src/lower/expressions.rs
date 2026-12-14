@@ -102,7 +102,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 hir_compat::RecordExpr::Length(source) => {
                     let source = self.expression(ctx, source)?;
                     // A value that never exists has no length to read.
-                    if self.never_values.contains(&source) {
+                    if source.get_type(ctx).deref(ctx).is::<NeverType>() {
                         return Ok(Some(source));
                     }
                     let source = self.defined(ctx, source)?;
@@ -237,6 +237,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             } => self.object_rest(ctx, object, exclude_keys, computed_keys, expected)?,
             Expr::BigInt(text) => self.bigint_literal(ctx, text)?,
             Expr::BigIntCoerce(expr) => self.bigint_coerce(ctx, expr)?,
+            Expr::BooleanCoerce(expr) => self.condition(ctx, expr)?,
             Expr::NumberCoerce(expr) => self.number_coerce(ctx, expr, Intrinsic::JsonNumberCall)?,
             Expr::StringCoerce(expr) => {
                 let value = self.expression(ctx, expr)?;
@@ -928,11 +929,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             !present.deref(ctx).is::<JsonType>(),
             "await does not support dynamic values yet"
         );
-        if !present.deref(ctx).is::<PromiseType>() {
-            return Ok(promise);
-        }
-        let promise = self.as_promise_value(ctx, promise)?;
-        let op = AwaitOp::new(ctx, promise).to_diag(ctx)?;
-        Ok(self.emit_value(op, ctx))
+        self.adopt(ctx, promise)
     }
 }

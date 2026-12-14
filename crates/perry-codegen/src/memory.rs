@@ -586,14 +586,15 @@ impl FunctionLowering<'_, '_> {
     }
 
     pub(super) fn new_promise(&mut self, ctx: &mut Context, payload: TypeHandle) -> Result<Value> {
-        if self.state.collectible {
-            let references =
-                crate::values::is_numeric_type(ctx, payload) || repr(ctx, payload)? == Repr::Ref;
-            let references = self.i32_const(ctx, i32::from(references));
-            Ok(self.runtime(ctx, Runtime::PromiseNewCollectible, vec![references]))
-        } else {
-            Ok(self.runtime(ctx, Runtime::PromiseNew, vec![]))
-        }
+        let payload = self.i32_const(ctx, Self::array_element_kind(ctx, payload)? as i32);
+        Ok(self.runtime(ctx, Runtime::PromiseNew, vec![payload]))
+    }
+
+    pub(super) fn rejected_promise(&mut self, ctx: &mut Context, status: Value) -> Value {
+        let scalar = self.i32_const(ctx, 0);
+        let promise = self.runtime(ctx, Runtime::PromiseNew, vec![scalar]);
+        self.runtime_void(ctx, Runtime::PromiseReject, vec![promise, status]);
+        promise
     }
 
     pub(super) fn record_storage(

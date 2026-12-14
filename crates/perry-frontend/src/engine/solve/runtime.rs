@@ -13,7 +13,7 @@ macro_rules! runtime_functions {
         }
 
         impl Runtime {
-            fn name(self) -> &'static str {
+            pub(super) fn name(self) -> &'static str {
                 match self {
                     $(Self::$function => $name,)*
                 }
@@ -29,6 +29,7 @@ runtime_functions! {
     /// `toPrimitive(value, hint)`, ToPrimitive with hint `"default"`, `"number"` or `"string"`.
     ToPrimitive = "toPrimitive",
     AssimilateThenable = "assimilateThenable",
+    PromiseResolve = "promiseResolve",
     AsyncGenerator = "asyncGenerator",
     /// `join(array, separator)`, Array.prototype.join.
     Join = "join",
@@ -448,12 +449,14 @@ impl<'h> Solver<'h, '_> {
         self.reflective_call(reader, Runtime::ToPrimitive, None)
     }
 
-    pub(super) fn convert_operands<const N: usize>(
+    pub(super) fn eval_operator<const N: usize>(
         &mut self,
         reader: InstanceId,
+        expr: &Expr,
         mut operands: [Ty; N],
         hint: &str,
-    ) -> Result<([Ty; N], [Option<InstanceId>; 2])> {
+        apply: impl FnOnce(&mut Self, [Ty; N]) -> Ty,
+    ) -> Result<Ty> {
         let mut conversions = [None; 2];
         for (operand, conversion) in operands.iter_mut().zip(&mut conversions) {
             if let Some(domain) = self.types.integer_domain(self.ctx, self.decls, *operand) {
@@ -464,17 +467,15 @@ impl<'h> Solver<'h, '_> {
             } else {
                 self.convert_to_primitive(reader, *operand)?;
             }
+            if *operand == Ty::NEVER {
+                break;
+            }
         }
-        Ok((operands, conversions))
-    }
-
-    pub(super) fn record_operator(
-        &mut self,
-        reader: InstanceId,
-        expr: &Expr,
-        conversions: [Option<InstanceId>; 2],
-        result: Ty,
-    ) {
+        let result = if operands.contains(&Ty::NEVER) {
+            Ty::NEVER
+        } else {
+            apply(self, operands)
+        };
         if conversions.iter().any(Option::is_some)
             || matches!(expr, Expr::Binary { .. }) && !matches!(result, Ty::NUMBER | Ty::BOTTOM)
         {
@@ -489,6 +490,7 @@ impl<'h> Solver<'h, '_> {
         } else {
             self.clear_site(reader, expr);
         }
+        Ok(result)
     }
 
     /// The instance that converts a built-in object of type `ty` with ToPrimitive and `hint`:
