@@ -185,9 +185,14 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
     let source = format!(
         "{array_callback} export function run() {{return first(n => n > 0 ? [[n]] : [n].map(x => [String(x)]));}}"
     );
-    let err = perry_wit::compile_core(&source, "wrong-result.ts").unwrap_err();
-    assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
-    assert!(err.primary().message().contains("callback result"), "{err}");
+    for case in [
+        source.as_str(),
+        "export function run():number { new Promise<()=>number>(resolve => resolve(() => 'wrong'));return 1; }",
+    ] {
+        let err = perry_wit::compile_core(case, "wrong-result.ts").unwrap_err();
+        assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
+        assert!(err.primary().message().contains("callback result"), "{err}");
+    }
     let wrong_alias = r#"
         function keep(x) { return x }
         function read(get: () => number[]) { return get()[0] }

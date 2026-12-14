@@ -116,66 +116,62 @@ impl Solver<'_, '_> {
             return self.subscribed_value(reader, image).origin;
         }
         let origin = match self.facts.origins.objects[id].name {
-            Origin::Input(instance, port) => {
-                let edge = self.facts.origins.edges[app.edge];
-                debug_assert_eq!(instance, edge.target);
-                match port {
-                    Port::Pack(pack) => {
-                        let i = match pack {
-                            ArgumentPack::All => 0,
-                            ArgumentPack::Rest(i) => i,
-                        };
-                        let site = Site::new(instance, Operation::Pack(pack)).import(app.edge);
-                        let base = self.facts.allocation(site);
-                        let start = actuals.spread.map_or(i as usize, |s| s.min(i as usize));
-                        for &arg in actuals.args.iter().skip(start) {
-                            self.store(reader, base, Selector::Element, arg);
-                        }
-                        base
+            Origin::Input(instance, port) => match port {
+                Port::Pack(pack) => {
+                    let i = match pack {
+                        ArgumentPack::All => 0,
+                        ArgumentPack::Rest(i) => i,
+                    };
+                    let site = Site::new(instance, Operation::Pack(pack)).import(app.edge);
+                    let base = self.facts.allocation(site);
+                    let start = actuals.spread.map_or(i as usize, |s| s.min(i as usize));
+                    for &arg in actuals.args.iter().skip(start) {
+                        self.store(reader, base, Selector::Element, arg);
                     }
-                    Port::Parameter(i) => match actuals.spread {
-                        Some(start) if start <= i as usize => actuals
-                            .args
-                            .iter()
-                            .skip(start)
-                            .fold(Provenance::EMPTY, |r, v| {
-                                self.facts.origins.join(r, v.origin)
-                            }),
-                        _ => match actuals.args.get(i as usize) {
-                            Some(value) => value.origin,
-                            None if matches!(actuals.site.operation, Operation::Generated(..)) => {
-                                Provenance::UNKNOWN
-                            }
-                            None => Provenance::EMPTY,
-                        },
+                    base
+                }
+                Port::Parameter(i) => match actuals.spread {
+                    Some(start) if start <= i as usize => actuals
+                        .args
+                        .iter()
+                        .skip(start)
+                        .fold(Provenance::EMPTY, |r, v| {
+                            self.facts.origins.join(r, v.origin)
+                        }),
+                    _ => match actuals.args.get(i as usize) {
+                        Some(value) => value.origin,
+                        None if matches!(actuals.site.operation, Operation::Generated(..)) => {
+                            Provenance::UNKNOWN
+                        }
+                        None => Provenance::EMPTY,
                     },
-                    Port::Receiver => {
-                        if self
-                            .index
-                            .view(self.instances[instance].template)
-                            .captures_this
-                        {
-                            self.load(actuals.site, actuals.function, Selector::This)
-                        } else {
-                            actuals.receiver
-                        }
-                    }
-                    Port::Global | Port::Function(_) => self.facts.input(reader, port),
-                    Port::Environment(template) => {
-                        if template == TemplateId::INIT
-                            || matches!(actuals.function, Provenance::Pending | Provenance::EMPTY)
-                        {
-                            self.environment(reader, template)
-                        } else {
-                            self.load(
-                                actuals.site,
-                                actuals.function,
-                                Selector::Environment(template),
-                            )
-                        }
+                },
+                Port::Receiver => {
+                    if self
+                        .index
+                        .view(self.instances[instance].template)
+                        .captures_this
+                    {
+                        self.load(actuals.site, actuals.function, Selector::This)
+                    } else {
+                        actuals.receiver
                     }
                 }
-            }
+                Port::Global | Port::Function(_) => self.facts.input(reader, port),
+                Port::Environment(template) => {
+                    if template == TemplateId::INIT
+                        || matches!(actuals.function, Provenance::Pending | Provenance::EMPTY)
+                    {
+                        self.environment(reader, template)
+                    } else {
+                        self.load(
+                            actuals.site,
+                            actuals.function,
+                            Selector::Environment(template),
+                        )
+                    }
+                }
+            },
             Origin::Alloc(site) => {
                 let base = self.facts.allocation(site.import(app.edge));
                 app.mapped.insert(id, Some(base));
@@ -186,13 +182,11 @@ impl Solver<'_, '_> {
                 app.mapped.insert(id, None);
                 self.subscriptions.read(reader, Fact::Origin(id));
                 let bases = self.import_origin(app, bases);
-                let loaded = self.facts.load(
-                    &mut self.subscriptions,
-                    reader,
-                    site.import(app.read_edge),
-                    bases,
-                    key,
-                );
+                let site = Site {
+                    owner: reader,
+                    ..site.import(app.read_edge)
+                };
+                let loaded = self.load(site, bases, key);
                 if let Some(&image) = self.facts.origins.images.get(&(app.read_edge, id)) {
                     self.facts.write_origin(image, loaded);
                     self.facts.values[image].origin
@@ -228,12 +222,18 @@ impl Solver<'_, '_> {
     fn transfer_slots(&mut self, app: &mut Application<'_>, id: OriginId, base: Provenance) {
         let caller = app.actuals.site.owner;
         self.subscriptions.read(caller, Fact::Origin(id));
+        if self.facts.origins.objects[id].visibility.exposed() {
+            self.expose(base);
+        }
         let mut rows = self.facts.origins.objects[id].slots;
         while let Some(row) = rows {
             let Projection { key, slot, next } = self.facts.origins.slots[row];
             rows = next;
             if key == Selector::Methods {
-                let target = self.facts.origins.edges[app.edge].target;
+                let target = self
+                    .facts
+                    .origins
+                    .owner(self.facts.origins.objects[id].name);
                 // A caller supplies code. Its closure environment stays on
                 // the substituted receiver, never in the callee's scope.
                 self.method_candidates(caller, base, |solver, _, code| {
@@ -364,7 +364,6 @@ impl Solver<'_, '_> {
             caller,
             operation: site.operation,
             role,
-            target,
         };
         let edge = edges.insert(key);
         // Recursive projections join their growing bases. Keep the actual
@@ -410,15 +409,9 @@ impl Solver<'_, '_> {
         }
         let mut output = scope.outputs;
         while let Some(id) = output {
-            let visibility = self.facts.origins.objects[id].visibility;
-            output = visibility.next();
+            output = self.facts.origins.objects[id].visibility.next();
             let base = self.import_object(&mut app, id);
-            if visibility.exposed() {
-                self.expose(base);
-            }
-            if self.facts.origins.outward(id).is_some() {
-                self.transfer_slots(&mut app, id, base);
-            }
+            self.transfer_slots(&mut app, id, base);
         }
         let result = self.import_value(&mut app, self.instances[target].return_loc);
         let thrown = self.import_value(&mut app, self.instances[target].throw_loc);

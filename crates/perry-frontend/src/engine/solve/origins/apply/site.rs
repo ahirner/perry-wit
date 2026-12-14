@@ -13,7 +13,6 @@ impl<'h> Solver<'h, '_> {
                 for (i, &ty) in self.types.ty_slice(items).iter().enumerate() {
                     let origin = self.facts.load(
                         &mut self.subscriptions,
-                        site.owner,
                         site,
                         value.origin,
                         Selector::Item(i),

@@ -67,7 +67,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .symbol(self.decls, expr)
             .and_then(|s| s.class_id());
         if class_name == "Promise" && class.is_none() {
-            return self.eval_new_promise(s, expr, args, type_args, byte_offset);
+            return self.eval_new_promise(s, expr, args, byte_offset);
         }
         let arg_tys = self.eval_args(s, args)?;
         if let Some(cid) = class {

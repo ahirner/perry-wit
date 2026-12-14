@@ -400,8 +400,16 @@ impl<'h> ModuleIndex<'h> {
             Expr::New {
                 class_name,
                 byte_offset,
+                type_args,
                 ..
-            } if class_name == "Promise" => Some(*byte_offset),
+            } if class_name == "Promise" => {
+                if let Some(ty) = type_args.first() {
+                    self.expressions
+                        .annotations
+                        .set(site, scan.types.intern_hir(scan.ctx, ty, true));
+                }
+                Some(*byte_offset)
+            }
             Expr::Await(_, offset) => Some(*offset),
             _ => None,
         };

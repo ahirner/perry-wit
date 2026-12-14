@@ -149,15 +149,26 @@ impl<'h, 'a> Solver<'h, 'a> {
         );
         let view = self.index.view(template);
         if let TemplateKind::Settler { kind, site, .. } = view.kind {
-            if kind == perry_mir::SettleKind::Reject {
-                let reason = self
-                    .types
-                    .tuple_slice(args_ty)
-                    .first()
-                    .copied()
-                    .unwrap_or(Ty::VOID);
-                self.instances[inst_id].reject_payload =
-                    self.reject_handle(inst_id, inst.identity(), site, reason)?;
+            let arg = self
+                .types
+                .tuple_slice(args_ty)
+                .first()
+                .copied()
+                .unwrap_or(Ty::VOID);
+            let loc = SiteEntry::promise(&self.inst_sites, inst.capture_owner, site)?;
+            match kind {
+                perry_mir::SettleKind::Reject => {
+                    self.instances[inst_id].reject_payload = self.exception_payload(inst_id, arg);
+                    let reason = self.caught_reason(arg).unwrap_or(arg);
+                    self.reject_cell(loc, reason);
+                }
+                perry_mir::SettleKind::Fulfill => {
+                    let value = self.escaping_type(inst_id, arg);
+                    let value = self
+                        .types
+                        .normalize_for_storage(self.ctx, self.decls, value);
+                    self.write_loc(loc, value);
+                }
             }
             return Ok(());
         }
@@ -287,31 +298,24 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         if let Some(declared) = declared_result.filter(|&ty| !self.types.annotates_function(ty)) {
             let preserve = !is_witness && !self.instances[inst_id].invocation.boxed();
-            let result = if let TyKind::Promise(value, _) = self.types.kind(declared)
-                && (view.is_async || s.has_return_value)
+            let result = if view.is_async
+                && let TyKind::Promise(value, _) = self.types.kind(declared)
             {
-                let reason = if view.is_async {
-                    self.callee_throws(inst_id, inst_id)
-                } else {
-                    self.promise_reason(inst_id, returned)
-                };
-                let value = if preserve {
-                    let fulfilled = if view.is_async {
-                        returned
-                    } else {
-                        self.awaited_type(inst_id, returned)
-                    };
-                    self.declared_storage(Some(inst_id), value, fulfilled)
+                let reason = self.callee_throws(inst_id, inst_id);
+                let payload = if preserve {
+                    self.result_layout(inst_id, value, returned)
                 } else {
                     value
                 };
-                self.types.promise_rejecting(value, reason)
+                self.types.promise_rejecting(payload, reason)
             } else if !s.has_return_value && !falls_through {
                 Ty::NEVER
-            } else if preserve && self.identity_view(declared, returned) {
-                returned
             } else if preserve {
-                self.declared_storage(Some(inst_id), declared, returned)
+                self.contextual_promise(inst_id, declared, returned)
+                    .unwrap_or_else(|| self.result_layout(inst_id, declared, returned))
+            } else if let TyKind::Promise(value, _) = self.types.kind(declared) {
+                let reason = self.promise_reason(inst_id, returned);
+                self.types.promise_rejecting(value, reason)
             } else {
                 declared
             };
@@ -696,15 +700,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else {
                 init_ty
             };
-            if !is_inferred
-                && let TyKind::Promise(expected_inner, _) = self.types.kind(declared)
-                && let TyKind::Cell {
-                    loc,
-                    kind: CellKind::Promise,
-                } = self.types.kind(init_ty)
-            {
-                self.constrain_promise_loc(loc, expected_inner);
-            }
             if matches!(self.types.kind(init_ty), TyKind::Func(_))
                 || self.is_tagged_func_union_in(init_ty, s.inst)
             {
@@ -919,15 +914,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let Some(list) = self.instances[s.inst].list_result
                 {
                     ty = list;
-                }
-                if let Some(declared) = annotation
-                    && let TyKind::Promise(expected_inner, _) = self.types.kind(declared)
-                    && let TyKind::Cell {
-                        loc,
-                        kind: CellKind::Promise,
-                    } = self.types.kind(ty)
-                {
-                    self.constrain_promise_loc(loc, expected_inner);
                 }
                 if self.instances[s.inst].is_witness {
                     self.observe_promise_rejections(s.inst, std::slice::from_ref(&ty));

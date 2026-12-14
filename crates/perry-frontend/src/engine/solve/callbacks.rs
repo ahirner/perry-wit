@@ -17,6 +17,9 @@ impl TemplateView<'_> {
     }
 
     pub(super) fn fixed_params(&self) -> usize {
+        if matches!(self.kind, TemplateKind::Settler { .. }) {
+            return self.input_arity();
+        }
         self.source_params()
             .take_while(|param| !param.is_rest)
             .count()
@@ -113,8 +116,24 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             _ => arg_tys,
         };
-        let is_promise_handle =
-            self.apply_promise_handle_call(s, identity, arg_tys, args, byte_offset)?;
+        if let Some(site) = view.kind.resolve_site()
+            && let Some(&ty) = arg_tys.first()
+        {
+            if self.types.is_promise_ty(ty) {
+                return Err(self.annotate_expr_error(
+                    s,
+                    Diagnostic::unsupported(
+                        "resolving a Promise with another Promise is not supported yet",
+                    ),
+                    byte_offset,
+                ));
+            }
+            if let Some(value) = args.and_then(|args| args.first()) {
+                let loc = SiteEntry::promise(&self.inst_sites, identity.capture_owner, site)?;
+                let target = self.read_loc(loc, s.inst);
+                self.record_coercion(s.inst, value, ty, target);
+            }
+        }
         if recv_ty.is_none()
             && args.into_iter().flatten().any(|a| {
                 matches!(
@@ -136,7 +155,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let recv = recv_ty
             .filter(|_| view.takes_receiver())
             .map(Receiver::Object);
-        let call_args = if is_promise_handle || source.is_some() && !view.kind.is_class_member() {
+        let call_args = if source.is_some() && !view.kind.is_class_member() {
             arg_tys
         } else {
             view.accepted_inputs(arg_tys)

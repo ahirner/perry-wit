@@ -73,8 +73,6 @@ type InstanceKey = (
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct ResultContract<'h> {
     byte_offset: u32,
-    caller: InstanceId,
-    parameter: LocalId,
     inst: InstanceId,
     expected: Ty,
     param_name: &'h str,
@@ -750,7 +748,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn settle_empty_storage(&mut self) -> bool {
         let empty: Vec<LocId> = (self.types.ids())
             .filter_map(|ty| match self.types.kind(ty) {
-                TyKind::Cell { loc, kind } if kind.is_array() => Some(loc),
+                TyKind::Cell { loc, .. } => Some(loc),
                 _ => None,
             })
             .filter(|&loc| self.facts.resolve(loc).1 == Ty::BOTTOM)

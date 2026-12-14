@@ -181,7 +181,7 @@ enum Operation {
     Pair(ExprIdx),
     Results(ExprIdx),
     Bound(ExprIdx),
-    External(LocalIdx),
+    Binding(LocalIdx),
     Generated(Option<ExprIdx>, Runtime),
     Recursive,
     Frame,
@@ -195,7 +195,6 @@ struct Edge {
     caller: InstanceId,
     operation: Operation,
     role: usize,
-    target: InstanceId,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -301,16 +300,11 @@ impl Origins {
 
     fn owner(&self, name: Origin) -> InstanceId {
         match name {
-            Origin::Input(owner, _) => owner,
-            Origin::Alloc(site) | Origin::Load(site, ..) => site
+            Origin::Input(owner, _) | Origin::Load(Site { owner, .. }, ..) => owner,
+            Origin::Alloc(site) => site
                 .context
                 .map_or(site.owner, |(edge, _)| self.edges[edge].caller),
         }
-    }
-
-    fn outward(&self, id: OriginId) -> Option<InstanceId> {
-        let name = self.objects[id].name;
-        (!matches!(name, Origin::Alloc(_))).then(|| self.owner(name))
     }
 
     fn entries(&self, mut head: Option<ProjectionId>) -> impl Iterator<Item = Projection> + '_ {
@@ -492,10 +486,8 @@ impl Facts {
             Target::Named(id) => {
                 self.origins.objects[id].slots = head;
                 self.mark(Fact::Origin(id));
-                if next.is_none()
-                    && let Some(owner) = self.origins.outward(id)
-                {
-                    self.publish(owner, id);
+                if next.is_none() {
+                    self.publish(id);
                 }
             }
             Target::Residual(owner) => {
@@ -506,10 +498,15 @@ impl Facts {
         slot
     }
 
-    fn publish(&mut self, owner: InstanceId, id: OriginId) {
-        let object = &mut self.origins.objects[id];
-        if matches!(object.visibility, Visibility::Private) {
-            object.visibility = Visibility::Output(self.origins.scopes[owner].outputs.replace(id));
+    fn publish(&mut self, id: OriginId) {
+        let object = &self.origins.objects[id];
+        // Allocations travel with the return, throw or store that reaches them.
+        if !matches!(object.name, Origin::Alloc(_))
+            && matches!(object.visibility, Visibility::Private)
+        {
+            let owner = self.origins.owner(object.name);
+            let next = self.origins.scopes[owner].outputs.replace(id);
+            self.origins.objects[id].visibility = Visibility::Output(next);
             self.mark(Fact::Effects(owner));
         }
     }
@@ -551,11 +548,11 @@ impl Facts {
     fn load(
         &mut self,
         subscriptions: &mut Subscriptions,
-        reader: InstanceId,
         site: Site,
         bases: Provenance,
         key: Selector,
     ) -> Provenance {
+        let reader = site.owner;
         let mut sources = Vec::new();
         let mut pending = Vec::new();
         let mut exposed = bases.is_open();
@@ -586,6 +583,20 @@ impl Facts {
         }
         if !pending.is_empty() {
             let bases = self.origins.union(&pending);
+            // The lexical slot identifies a capture even when several expressions
+            // read it. Once a closure supplies the frame, keep its call context.
+            let site = if let Members::One(id) = bases.members() {
+                let frame = Site::new(reader, Operation::Frame);
+                match (self.origins.objects[id].name, key) {
+                    (Origin::Input(_, Port::Environment(_)), Selector::Capture(_)) => frame,
+                    (Origin::Load(source, Selector::Capture(local), _), _) if source == frame => {
+                        Site::new(reader, Operation::Binding(local))
+                    }
+                    _ => site,
+                }
+            } else {
+                site
+            };
             let load = self.intern(Origin::Load(site, key, bases));
             sources.push(Provenance::one(load));
         }

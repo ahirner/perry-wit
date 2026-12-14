@@ -594,7 +594,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.record_coercion(inst_id, value, from.ty, to.ty);
                 }
             }
-        } else if src_ty != dst_ty {
+        }
+        if src_ty != dst_ty {
             self.constrain_record(inst_id, self.operand(expr).origin, dst_ty);
         }
         // `Promise.resolve(value)` written where another settled type is wanted settles with the

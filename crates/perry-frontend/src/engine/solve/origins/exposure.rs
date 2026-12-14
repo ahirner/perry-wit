@@ -10,12 +10,10 @@ impl Solver<'_, '_> {
             if object.visibility.exposed() {
                 continue;
             }
-            let owner = self.facts.origins.owner(object.name);
-            self.facts.publish(owner, id);
+            self.facts.publish(id);
             let object = &mut self.facts.origins.objects[id];
             object.visibility = Visibility::Exposed(object.visibility.next());
             self.facts.mark(Fact::Origin(id));
-            self.facts.mark(Fact::Effects(owner));
             if let Some(array) = self.allocation_layout(id) {
                 self.facts
                     .observe_dynamic_source(DynamicSource::DynamicArray);

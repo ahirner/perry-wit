@@ -221,6 +221,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         } = req;
         let view = self.index.view(template);
         let runtime = self.index.in_runtime(template);
+        let settle = view.kind.resolve_site().and_then(|site| {
+            let ty = *self.index.expressions.annotations.get(site)?;
+            let owner = capture_owner.instance()?;
+            Some(
+                self.index
+                    .substitute(self.types, ty, &self.type_bindings[owner]),
+            )
+        });
         let args = if matches!(view.kind, TemplateKind::Settler { .. }) {
             &args[..args.len().min(view.input_arity())]
         } else {
@@ -287,6 +295,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     ty
                 };
                 let value = self.shared_array_argument(ty);
+                if let Some(declared) = settle
+                    && let Some(reader) = caller
+                {
+                    let actual = self.types.widened(value);
+                    return self.fulfillment_layout(reader, declared, actual);
+                }
                 let local = view
                     .params
                     .get(i)

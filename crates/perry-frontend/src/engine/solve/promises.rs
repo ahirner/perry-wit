@@ -34,13 +34,32 @@ impl<'h, 'a> Solver<'h, 'a> {
         let TyKind::Promise(fulfilled, _) = self.types.kind(declared) else {
             return None;
         };
+        if value == Ty::DYNAMIC {
+            return Some(value);
+        }
         if self.types.is_open(fulfilled) || !self.types.is_promise_ty(value) {
             return None;
         }
         let reason = self.promise_reason(reader, value);
         let actual = self.awaited_type(reader, value);
-        let fulfilled = self.declared_storage(Some(reader), fulfilled, actual);
+        let fulfilled = self.fulfillment_layout(reader, fulfilled, actual);
         Some(self.types.promise_rejecting(fulfilled, reason))
+    }
+
+    pub(super) fn fulfillment_layout(
+        &mut self,
+        reader: InstanceId,
+        declared: Ty,
+        actual: Ty,
+    ) -> Ty {
+        if self.types.is_open(declared)
+            || !matches!(self.types.kind(declared), TyKind::Array(..))
+                && self.types.accepts(declared, actual)
+        {
+            actual
+        } else {
+            self.result_layout(reader, declared, actual)
+        }
     }
 
     pub(super) fn promise_reason(&mut self, reader: InstanceId, ty: Ty) -> Ty {
@@ -202,72 +221,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(self.types.promise_rejecting(settled, reason))
     }
 
-    pub(super) fn apply_promise_handle_call(
-        &mut self,
-        s: &mut EvalState<'h>,
-        ident: FuncIdentity,
-        arg_tys: &[Ty],
-        args: Option<&'h [Expr]>,
-        byte_offset: u32,
-    ) -> Result<bool> {
-        let view = self.index.view(ident.template);
-        match view.kind {
-            TemplateKind::Settler {
-                kind: perry_mir::SettleKind::Fulfill,
-                site,
-                ..
-            } => {
-                if let Some(&arg0) = arg_tys.first()
-                    && self.types.is_promise_ty(arg0)
-                {
-                    return Err(self.annotate_expr_error(
-                        s,
-                        Diagnostic::unsupported(
-                            "resolving a Promise with another Promise is not supported yet",
-                        ),
-                        byte_offset,
-                    ));
-                }
-                let value_loc = SiteEntry::promise(&self.inst_sites, ident.capture_owner, site)?;
-                let val = arg_tys.first().copied().unwrap_or(Ty::VOID);
-                if val != Ty::BOTTOM {
-                    let val = self.escaping_type(s.inst, val);
-                    let norm = self.types.normalize_for_storage(self.ctx, self.decls, val);
-                    self.write_loc(value_loc, norm);
-                    if let Some(arg0_expr) = args.and_then(|a| a.first()) {
-                        let cur = self.read_loc(value_loc, s.inst);
-                        self.record_coercion(s.inst, arg0_expr, val, cur);
-                    }
-                }
-                Ok(true)
-            }
-            TemplateKind::Settler {
-                kind: perry_mir::SettleKind::Reject,
-                site,
-                ..
-            } => {
-                let reason = arg_tys.first().copied().unwrap_or(Ty::VOID);
-                self.reject_handle(s.inst, ident, site, reason)?;
-                Ok(true)
-            }
-            _ => Ok(false),
-        }
-    }
-
-    pub(super) fn reject_handle(
-        &mut self,
-        reader: InstanceId,
-        handle: FuncIdentity,
-        site: crate::engine::types::ExprIdx,
-        reason: Ty,
-    ) -> Result<Option<Ty>> {
-        let payload = self.exception_payload(reader, reason);
-        let reason = self.caught_reason(reason).unwrap_or(reason);
-        let value = SiteEntry::promise(&self.inst_sites, handle.capture_owner, site)?;
-        self.reject_cell(value, reason);
-        Ok(payload)
-    }
-
     fn resolve_callback_call(
         &mut self,
         s: &mut EvalState<'h>,
@@ -291,16 +244,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         s: &mut EvalState<'h>,
         expr: &'h Expr,
         args: &'h [Expr],
-        type_args: &'h [HirType],
         byte_offset: u32,
     ) -> Result<Ty> {
         let (value_loc, settlers) = self.settlement(s.inst, expr)?;
-        if !type_args.is_empty() {
-            let targs = self.eval_type_args(s.inst, type_args);
-            if let Some(&ta) = targs.first() {
-                self.constrain_promise_loc(value_loc, ta);
-            }
-        }
         let handles = self.settlement_arguments(settlers);
         let Some((exec_expr, tail)) = args.split_first() else {
             return Err(self.annotate_expr_error(
@@ -790,12 +736,5 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .unwrap_or(Ty::BOTTOM),
             _ => ty,
         }
-    }
-
-    pub(super) fn constrain_promise_loc(&mut self, loc: LocId, expected: Ty) {
-        if self.types.is_open(expected) {
-            return;
-        }
-        self.facts.declare(loc, expected);
     }
 }

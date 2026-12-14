@@ -104,7 +104,7 @@ impl Solver<'_, '_> {
                 .structure(record)
                 .unwrap_or(record);
             let element = match self.types.kind(structure) {
-                TyKind::Object { index: Some(_), .. } => return true,
+                TyKind::Object { index: Some(_), .. } | TyKind::Promise(..) => return true,
                 TyKind::Array(element) => element,
                 _ => structure,
             };
@@ -153,6 +153,14 @@ impl Solver<'_, '_> {
             }
         }
         true
+    }
+
+    pub(super) fn result_layout(&mut self, reader: InstanceId, declared: Ty, value: Ty) -> Ty {
+        if self.identity_view(declared, value) {
+            value
+        } else {
+            self.declared_storage(Some(reader), declared, value)
+        }
     }
 
     pub(super) fn declared_storage(

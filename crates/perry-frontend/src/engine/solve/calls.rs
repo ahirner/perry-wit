@@ -1118,8 +1118,22 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<()> {
         let target_view = self.index.view(self.instances[target].template);
         let fn_display = hir_compat::display_name(&target_view.name);
-        for (param, &actual) in target_view.source_params().zip(arg_tys) {
-            let declared = self.index.locals.rows[self.index.param_local(param)?].declared;
+        let index = self.index;
+        let resolve = target_view.kind.resolve_site().and_then(|_| {
+            self.types
+                .tuple_slice(self.instances[target].args)
+                .first()
+                .copied()
+        });
+        let params = target_view
+            .source_params()
+            .map(|param| {
+                let local = index.param_local(param)?;
+                Ok((param.name.as_str(), index.locals.rows[local].declared))
+            })
+            .chain(resolve.map(|ty| Ok(("value", ty))));
+        for (param, &actual) in params.zip(arg_tys) {
+            let (name, declared) = param?;
             let expected = self
                 .index
                 .substitute(self.types, declared, &self.type_bindings[target]);
@@ -1144,7 +1158,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         diag!(
                             codes::TYPE_MISMATCH,
                             "parameter '{}' of {fn_display} requires a statically known function",
-                            param.name
+                            name
                         ),
                         byte_offset,
                     ));
@@ -1164,7 +1178,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         diag!(
                             codes::TYPE_MISMATCH,
                             "callback does not match parameter '{}' of {fn_display}",
-                            param.name
+                            name
                         ),
                         byte_offset,
                     )
@@ -1215,11 +1229,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.enqueue(bound_cb);
                     }
                     self.result_contracts.insert(ResultContract {
-                        caller,
-                        parameter: param.id,
                         inst: bound_cb,
                         expected: exp_ret,
-                        param_name: &param.name,
+                        param_name: name,
                         byte_offset,
                     });
                 }

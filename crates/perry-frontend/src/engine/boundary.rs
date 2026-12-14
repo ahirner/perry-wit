@@ -39,6 +39,17 @@ pub(crate) enum TemplateKind {
 }
 
 impl TemplateKind {
+    pub(super) fn resolve_site(self) -> Option<ExprIdx> {
+        match self {
+            Self::Settler {
+                kind: perry_mir::SettleKind::Fulfill,
+                site,
+                ..
+            } => Some(site),
+            _ => None,
+        }
+    }
+
     pub(crate) fn shared_function(self) -> bool {
         matches!(self, Self::Function | Self::Builtin(_))
     }

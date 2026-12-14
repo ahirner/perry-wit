@@ -45,8 +45,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn load(&mut self, site: Site, bases: Provenance, key: Selector) -> Provenance {
-        self.facts
-            .load(&mut self.subscriptions, site.owner, site, bases, key)
+        self.facts.load(&mut self.subscriptions, site, bases, key)
     }
 
     fn symbol_selector(&mut self, name: &'static str) -> Selector {
@@ -327,7 +326,7 @@ impl<'h> Solver<'h, '_> {
         if value.origin.is_open() {
             let external = self
                 .facts
-                .allocation(Site::new(inst, Operation::External(local)));
+                .allocation(Site::new(inst, Operation::Binding(local)));
             value.origin = self.facts.origins.join(value.origin, external);
         }
         let info = self.index.locals.rows[local];
@@ -535,7 +534,7 @@ impl<'h> Solver<'h, '_> {
                     solver.constrain_fields(reader, children, target, seen);
                 } else if matches!(key, Selector::Field(_))
                     && matches!(solver.types.kind(target), TyKind::Union(_))
-                    && !solver.types.may_reference(target)
+                    && (solver.types.is_nullish_only(actual) || !solver.types.may_reference(target))
                     && solver.types.accepts(target, actual)
                 {
                     solver.write_loc(slot, target);

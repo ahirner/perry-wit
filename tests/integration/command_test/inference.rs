@@ -1411,8 +1411,20 @@ const second = job("ok");
 second.send();
 first.send();
 console.log(await first.promise, await second.promise);
+function ready<T>(value: T) { return new Promise<T>(resolve => resolve(value)); }
+const count = ready(42);
+const wide: Promise<number | undefined> = count;
+console.log(count === wide, await wide);
+const row = {list:[1], tag:"stored"};
+const saved = new Promise<{list:number[]}>(resolve => resolve(row));
+async function read(): Promise<{list:(number | undefined)[]}> { return saved; }
+const result = await read();
+result.list[0] = undefined;
+console.log(row === result, row.list[0], row.tag);
+const callback = new Promise<() => number>(resolve => resolve(() => 7));
+console.log((await callback)());
 "#,
-            "42 ok\n",
+            "42 ok\ntrue 42\ntrue undefined stored\n7\n",
         ),
         (
             "guest_settled_promises_and_global_timers",

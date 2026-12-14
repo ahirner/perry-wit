@@ -179,9 +179,11 @@ let shared = a;
 function publish(v: number[]) { shared = v; }
 function makePair(v: number[]) {
   let saved = v;
+  const box = {list:v};
+  const original = () => box.list;
   const read = () => saved;
   const write = (value: number[]) => { saved = value };
-  return {read, write};
+  return {read, write, original};
 }
 function pass(x: number[], n: number): number[] {
   return n > 0 ? pass(x, n-1) : x;
@@ -194,6 +196,7 @@ const x = pass(a, 2), y = pass(b, 1);
 const l = make(3).list, r = make(2).list;
 pair.write(b); publish(b);
 const left = pair.read(), right = other.read(), global = shared;
+const first = pair.original(), second = other.original();
 console.log(x, y, l, r, left, right, global);
 "#,
         |s, owner| {
@@ -206,6 +209,8 @@ console.log(x, y, l, r, left, right, global);
             assert_eq!(graph.ids(l).count(), 2);
             assert_eq!(graph.ids(r).count(), 2);
             assert!(graph.ids(l).all(|id| graph.ids(r).all(|other| other != id)));
+            assert_eq!(origin("first"), a);
+            assert_eq!(origin("second"), b);
             assert_eq!(origin("right"), b);
             let (global, left) = (origin("global"), origin("left"));
             let both = s.facts.origins.join(a, b);
@@ -364,10 +369,12 @@ external.retained = holder;
 holder.box = child;
 function send(value: any) {
   const sink: any = JSON.parse("{}");
-  sink.process(value);
+  const result = {value};
+  sink.process(result);
+  return result;
 }
 const saved = [5], passed = {list:saved};
-send(passed);
+const returned = send(passed);
 const earlier = known.list, later = child.list, untouched = privateBox.list;
 console.log(earlier.length, later.length, untouched.length);
 "#,
@@ -385,11 +392,19 @@ console.log(earlier.length, later.length, untouched.length);
                     origin(name)
                 );
             }
-            for name in ["child", "passed", "saved"] {
+            for name in ["child", "returned", "passed", "saved"] {
                 assert!(graph.objects[object(name)].visibility.exposed(), "{name}");
             }
             assert!(!graph.objects[object("privateBox")].visibility.exposed());
             assert_eq!(origin("untouched"), origin("c"));
+            for scope in graph.scopes.iter() {
+                let mut output = scope.outputs;
+                while let Some(id) = output {
+                    let object = &graph.objects[id];
+                    assert!(!matches!(object.name, Origin::Alloc(_)));
+                    output = object.visibility.next();
+                }
+            }
         },
     );
 }
