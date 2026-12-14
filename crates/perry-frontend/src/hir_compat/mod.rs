@@ -20,7 +20,7 @@ mod dispose;
 pub(crate) use calls::{
     Access, GlobalLookup, LiteralOp, MemberKey, Reference, RuntimeCall, THIS_BEFORE_SUPER,
     call_arguments, checked_local, class_receiver, collection_slot, global_name, global_receiver,
-    instance_class, member, runtime_call,
+    instance_class, member, runtime_call, stringify_replacer,
 };
 pub(crate) use classes::{
     ClassOp, FieldKey, FreshStatics, PrivateName, StaticInit, SuperAccess, class_op,

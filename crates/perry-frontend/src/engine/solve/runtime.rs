@@ -23,6 +23,7 @@ macro_rules! runtime_functions {
 }
 
 runtime_functions! {
+    Stringify = "stringify",
     GlobalBinding = "globalBinding",
     AssignGlobal = "assignGlobal",
     ReassignGlobal = "reassignGlobal",

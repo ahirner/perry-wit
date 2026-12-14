@@ -369,7 +369,7 @@ fn unresolved_parameter_patterns_keep_the_source_location() -> anyhow::Result<()
 
 #[test]
 fn nested_layout_widening_preserves_the_declared_element_contract() {
-    let error = perry_wit::compile_core(
+    for source in [
         r#"
         export function run(): number {
             const xs: number[] = [1]
@@ -380,11 +380,20 @@ fn nested_layout_widening_preserves_the_declared_element_contract() {
             xs.push("wrong")
             return xs.length
         }"#,
-        "element.ts",
-    )
-    .unwrap_err();
-    assert_eq!(error.primary().code(), codes::TYPE_MISMATCH, "{error}");
-    assert!(error.primary().message().contains("string"), "{error}");
+        r#"
+        export function run(): number {
+            const box: {value:unknown} = {value:{xs:[1]}}
+            const typed = box.value as {xs:number[]}
+            const saved:any = box.value
+            saved.xs[0] = undefined
+            typed.xs.push("wrong")
+            return typed.xs.length
+        }"#,
+    ] {
+        let error = perry_wit::compile_core(source, "element.ts").unwrap_err();
+        assert_eq!(error.primary().code(), codes::TYPE_MISMATCH, "{error}");
+        assert!(error.primary().message().contains("string"), "{error}");
+    }
 }
 
 #[test]

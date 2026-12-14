@@ -7,7 +7,7 @@ use std::borrow::Cow;
 
 /// Fails for a value of `ty` that holds a Temporal value, which has no dynamic form: no
 /// prototype reaches its methods, and `JSON.stringify` cannot call its `toJSON`.
-pub(super) fn dynamic_form(ctx: &Context, ty: TypeHandle) -> Result<()> {
+fn dynamic_form(ctx: &Context, ty: TypeHandle) -> Result<()> {
     use perry_mir::ValueKind as Kind;
     let temporal = perry_mir::nested_types(ctx, [ty]).any(|ty| {
         matches!(
@@ -27,9 +27,22 @@ pub(super) fn dynamic_form(ctx: &Context, ty: TypeHandle) -> Result<()> {
 pub(super) const JSON_CALLBACKS: &str = "JSON revivers and indentation are not supported (accepted profile): parse into a typed shape and transform it in code";
 
 impl<'s> FunctionBuilder<'s, '_> {
-    /// `JSON.stringify(value)`.
-    pub(super) fn stringify(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+    pub(super) fn stringify(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        replacer: Option<Value>,
+    ) -> Result<Value> {
         dynamic_form(ctx, value.get_type(ctx))?;
+        if let Some(target) = self.runtime_target(Runtime::Stringify) {
+            let replacer = match replacer {
+                Some(value) => value,
+                None => self.absent_literal(ctx, false, None)?,
+            };
+            return self
+                .invoke_runtime(ctx, target, (&[value, replacer]).into())?
+                .ok_or_else(|| internal!("missing serialization result"));
+        }
         Ok(self.emit_value(JsonStringifyOp::new(ctx, value), ctx))
     }
 

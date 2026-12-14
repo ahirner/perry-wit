@@ -182,6 +182,20 @@ impl Solver<'_, '_> {
         value: Ty,
         current: Option<Ty>,
     ) -> Ty {
+        if value == Ty::DYNAMIC
+            && let Some(props) = self.structural_record(declared)
+        {
+            if let Some(view) = current.filter(|&ty| self.types.has_layout(ty)) {
+                return view;
+            }
+            let record = self.types.record_type(props);
+            let projected = self.declaration_layout(record);
+            return if record == projected {
+                declared
+            } else {
+                projected
+            };
+        }
         self.annotated_layout(Annotation::Local(inst), declared, value, current)
     }
 

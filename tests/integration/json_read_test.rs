@@ -871,6 +871,14 @@ export function identity() {
  const wider = error.cause as (number|undefined)[];
  numbers.push(4);
  if(wider.length!==3) return 4;
+ const names = ["a"];
+ const raw = {names};
+ const held: Box = {value:raw};
+ const typed = held.value as {names:string[]};
+ const alias:any = held.value;
+ alias.names[0] = undefined;
+ typed.names.push("b");
+ if(typed!==raw || typed.names!==names || names[0]!==undefined || names[1]!=="b") return 5;
  return 0;
 }
 "#,

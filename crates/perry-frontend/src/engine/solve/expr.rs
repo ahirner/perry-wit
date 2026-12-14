@@ -407,10 +407,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => {}
             }
         }
-        if let Some(text) = self.eval_stringify(s, expr)? {
-            return Ok(text);
-        }
-
         if let Some(lookup) = hir_compat::GlobalLookup::of(expr) {
             self.global_binding(s.inst, lookup.name);
             self.demand_runtime(s.inst, Runtime::GlobalBinding)?;
@@ -801,6 +797,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             Expr::StringCoerce(object) | Expr::TemplateStringCoerce(object) => {
                 self.eval_string_coerce(s, expr, object)
+            }
+            Expr::JsonStringify(value) | Expr::JsonStringifyFull(value, ..) => {
+                self.eval_stringify(s, expr, value)
             }
             Expr::JsonParse(text)
             | Expr::JsonParseTyped { text, .. }

@@ -434,18 +434,18 @@ impl<'s> FunctionBuilder<'s, '_> {
                     decoded
                 }
             }
-            Expr::JsonStringify(value) => {
+            Expr::JsonStringify(value) | Expr::JsonStringifyFull(value, ..) => {
                 let value = self.stringify_operand(ctx, value)?;
-                self.stringify(ctx, value)?
-            }
-            Expr::JsonStringifyFull(value, replacer, space) => {
-                ensure_unsupported!(
-                    matches!(&**space, Expr::Null | Expr::Undefined),
-                    "{JSON_CALLBACKS}"
-                );
-                let value = self.stringify_operand(ctx, value)?;
-                self.effect(ctx, replacer)?;
-                self.stringify(ctx, value)?
+                if let Expr::JsonStringifyFull(_, _, space) = expr {
+                    ensure_unsupported!(
+                        matches!(**space, Expr::Null | Expr::Undefined),
+                        "{JSON_CALLBACKS}"
+                    );
+                }
+                let replacer = hir_compat::stringify_replacer(expr)
+                    .map(|arg| self.expression(ctx, arg))
+                    .transpose()?;
+                self.stringify(ctx, value, replacer)?
             }
             Expr::JsonParseWithReviver(text, reviver) => {
                 ensure_unsupported!(

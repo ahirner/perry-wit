@@ -422,6 +422,19 @@ impl<'h> Solver<'h, '_> {
                 }
                 let children = solver.facts.values[slot].origin;
                 if children.members() != Members::Empty {
+                    // A checked view can follow a widened carrier without making
+                    // the backing allocation subject to the view's annotation.
+                    if let Some(view) = solver.types.tracked_array(target)
+                        && let Some(base) = solver.types.tracked_array(actual)
+                        && solver.types.kind(target) == solver.types.kind(actual)
+                    {
+                        let observed = solver.read_loc(base, reader);
+                        if observed != solver.read_loc(view, reader)
+                            && solver.facts.can_share_locations(solver.types, view, base)
+                        {
+                            solver.write_loc(view, observed);
+                        }
+                    }
                     solver.constrain_fields(reader, children, target, seen);
                 } else if matches!(key, Selector::Field(_))
                     && matches!(solver.types.kind(target), TyKind::Union(_))

@@ -2,6 +2,17 @@
 use super::*;
 use crate::engine::solve::Runtime;
 
+pub(crate) fn stringify_replacer(expr: &Expr) -> Option<&Expr> {
+    match expr {
+        Expr::JsonStringifyFull(_, replacer, _)
+            if !matches!(**replacer, Expr::Null | Expr::Undefined) =>
+        {
+            Some(replacer)
+        }
+        _ => None,
+    }
+}
+
 /// The operand of `util.types.isUint8Array(value)`.
 pub(crate) fn is_uint8_array(expr: &Expr) -> Option<&Expr> {
     match expr {

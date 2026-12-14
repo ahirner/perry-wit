@@ -454,7 +454,7 @@ impl<'h> Solver<'h, '_> {
                 }
                 Some(arg.origin)
             }
-            Call(_) | Forward { .. } | RuntimeCall { .. } | DynamicMember(MemberPlan::Dispatch) => {
+            Call(_) | Forward { .. } | DynamicMember(MemberPlan::Dispatch) => {
                 let target = resolution.immediate_calls().next()?;
                 let args = if let Some(call) = resolution.source_call(expr) {
                     if let Callee::Value(callee) = call.callee {

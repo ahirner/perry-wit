@@ -444,8 +444,8 @@
     "helper_functions": 245,
     "optimization": {
       "cleanup_rounds": 6,
-      "constraint_visits": 390,
-      "numeric_contexts": 5,
+      "constraint_visits": 378,
+      "numeric_contexts": 4,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
       "range_widenings": 0,

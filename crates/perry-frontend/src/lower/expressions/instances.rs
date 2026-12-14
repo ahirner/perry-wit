@@ -243,28 +243,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 };
                 self.generator_object(ctx, resume, kind)?
             }
-            (
-                RuntimeCall { target, hooks },
-                Expr::JsonStringify(value) | Expr::JsonStringifyFull(value, ..),
-            ) => {
-                let value = self.stringify_operand(ctx, value)?;
-                crate::lower::json::dynamic_form(ctx, value.get_type(ctx))?;
-                let replacer = if let Expr::JsonStringifyFull(_, replacer, space) = expr {
-                    ensure_unsupported!(
-                        matches!(**space, Expr::Null | Expr::Undefined),
-                        "{JSON_CALLBACKS}"
-                    );
-                    if matches!(**replacer, Expr::Null | Expr::Undefined) {
-                        self.absent_literal(ctx, false, None)?
-                    } else {
-                        self.expression(ctx, replacer)?
-                    }
-                } else {
-                    self.absent_literal(ctx, false, None)?
-                };
-                let hooks = self.boolean(ctx, hooks);
-                return self.call_instance(ctx, target, &[value, replacer, hooks]);
-            }
             (Literal(value), _) => return self.source_operand(ctx, value, expected, required),
             (Regex(literal), _) => {
                 let args = constructors::regexp(expr);

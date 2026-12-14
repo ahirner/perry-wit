@@ -31,60 +31,52 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         s: &mut EvalState<'h>,
         expr: &'h Expr,
-    ) -> Result<Option<Ty>> {
-        if let Expr::JsonStringify(value) | Expr::JsonStringifyFull(value, ..) = expr {
-            // The serializer reads the value as a dynamic one: a function in it can be a getter
-            // or a `toJSON` method, which the runtime module calls. A replacer function is given
-            // the value's objects themselves and may write into them.
-            let value_ty = self.eval_expr(s, value)?;
-            self.read_dynamic(s.inst, value, value_ty);
-            // The text is undefined for undefined, a function or a symbol, which a dynamic or
-            // absent value, a `toJSON` method or a replacer can give.
-            let mut silent = self.types.has_func(value_ty)
-                || self
-                    .types
-                    .alternatives(&value_ty)
-                    .iter()
-                    .any(|&alternative| matches!(alternative, Ty::DYNAMIC | Ty::VOID | Ty::SYMBOL));
-            let mut list = Ty::VOID;
-            if let Expr::JsonStringifyFull(_, replacer, space) = expr {
-                self.eval_expr(s, space)?;
-                if !matches!(replacer.as_ref(), Expr::Null | Expr::Undefined) {
-                    list = self.eval_coerced(s, replacer, Ty::DYNAMIC)?;
-                    let callable =
-                        matches!(replacer.as_ref(), Expr::Closure { .. } | Expr::FuncRef(_))
-                            || self.types.has_func(list);
-                    if callable || list == Ty::DYNAMIC {
-                        self.constrain_array_element(value_ty, Ty::DYNAMIC);
-                    }
-                    if !callable {
-                        let names =
-                            builtins::iterated_element(self.ctx, self.decls, self.types, list)
-                                .unwrap_or(Ty::DYNAMIC);
-                        self.read_listed_keys(s.inst, names);
-                    }
-                    silent = true;
-                }
+        input: &'h Expr,
+    ) -> Result<Ty> {
+        let value = self.eval_operand(s, input, None)?;
+        self.read_dynamic(s.inst, input, value.ty);
+        let replacer = hir_compat::stringify_replacer(expr);
+        let list = if let Some(arg) = replacer {
+            let item = self.eval_operand(s, arg, None)?;
+            self.record_coercion(s.inst, arg, item.ty, Ty::DYNAMIC);
+            if !self.types.has_func(item.ty)
+                && !matches!(arg, Expr::Closure { .. } | Expr::FuncRef(_))
+            {
+                let names = builtins::iterated_element(self.ctx, self.decls, self.types, item.ty)
+                    .unwrap_or(Ty::DYNAMIC);
+                self.read_listed_keys(s.inst, names);
             }
-            if !self.runs_natively(s.inst) && value_ty != Ty::BOTTOM && list != Ty::BOTTOM {
-                let hooks =
-                    list != Ty::VOID || self.operand_may_call(s.inst, value, value_ty, true);
-                let boxed = self.reflective_argument(value_ty, hooks);
-                let args = [boxed, list, self.types.boolean_literal(hooks)];
-                let template = self.index.runtime_template("stringify")?;
-                let target =
-                    self.request_instance(InstanceReq::new(template, &args, Some(s.inst)))?;
-                self.record_site(s.inst, expr, SiteResolution::RuntimeCall { target, hooks });
-            }
-            let text = builtins::leaf_expr_type(self.ctx, self.types, expr);
-            return Ok(Some(if silent {
-                self.types.with_absences(text, Absence::Undefined)
-            } else {
-                text
-            }));
+            item
+        } else {
+            Value::scalar(Ty::VOID)
+        };
+        if let Expr::JsonStringifyFull(_, _, space) = expr {
+            self.eval_expr(s, space)?;
         }
-
-        Ok(None)
+        if !self.runs_natively(s.inst)
+            && value.ty != Ty::BOTTOM
+            && list.ty != Ty::BOTTOM
+            && (list.ty != Ty::VOID || self.operand_may_call(s.inst, input, value.ty, true))
+        {
+            self.record_runtime_call(
+                s.inst,
+                Runtime::Stringify,
+                &[Value::dynamic(value.origin), list],
+                None,
+            )?;
+        }
+        let silent = replacer.is_some()
+            || self.types.has_func(value.ty)
+            || self
+                .types
+                .alternatives(&value.ty)
+                .iter()
+                .any(|&ty| matches!(ty, Ty::DYNAMIC | Ty::VOID | Ty::SYMBOL));
+        Ok(if silent {
+            self.types.with_absences(Ty::STRING, Absence::Undefined)
+        } else {
+            Ty::STRING
+        })
     }
 
     pub(super) fn select_call_arm(
