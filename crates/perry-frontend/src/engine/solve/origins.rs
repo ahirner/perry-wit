@@ -1,10 +1,12 @@
 //! A value carries aliases or a scalar dependency. Layout representatives never identify objects.
 use super::*;
 use crate::engine::types::{
-    EdgeId, ExprIdx, Interned, NameId, OriginId, OriginSetId, OriginUnion, OriginWord, ProjectionId,
+    EdgeId, ExprIdx, Interned, InvocationId, NameId, OriginId, OriginSetId, OriginUnion,
+    OriginWord, ProjectionId,
 };
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
+type PropertySet = indexmap::IndexSet<(Part, Property), FxBuildHasher>;
 type OriginSets = Interned<OriginSetId, Box<[OriginWord]>, FxBuildHasher>;
 
 mod apply;
@@ -50,13 +52,13 @@ pub(super) enum Provenance {
     Pending,
     Known(Members),
     Open(Members),
-    /// A direct constructor stores this unmodified input.
+    /// An unmodified scalar argument can specialize a property key or stored value.
     Parameter(u32),
     /// A scalar depends on a field without aliasing the receiver.
     Field(Members, NameId),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Members {
     Empty,
     One(OriginId),
@@ -104,24 +106,80 @@ impl Provenance {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Probe {
+    Callable,
     Field(NameId),
     Iterator,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub(super) enum Inventory {
+    Own,
+    Accessors,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub(super) enum Part {
+    Data,
+    Getter,
+    Setter,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Selector {
+pub(super) enum Property {
     Field(NameId),
-    Prototype,
-    Own(Option<NameId>),
-    /// A deletion needs absence storage on fixed fields. Arrays track holes separately.
-    Absent(Option<NameId>),
+    Argument(u32),
     Symbol(Option<NameId>),
-    /// Only the caller can establish whether a symbolic input has this property.
-    Lookup(Probe),
-    Methods,
     Item(usize),
     Element,
     Index,
+    Any,
+}
+
+impl Property {
+    fn overlaps(self, other: Self, types: &TypeTable) -> bool {
+        use Property::*;
+        match (self, other) {
+            (Any, _)
+            | (_, Any)
+            | (Argument(_), _)
+            | (_, Argument(_))
+            | (Symbol(None), Symbol(_))
+            | (Symbol(_), Symbol(None))
+            | (Item(_), Element)
+            | (Element, Item(_))
+            | (Field(_) | Item(_) | Element, Index)
+            | (Index, Field(_) | Item(_) | Element) => true,
+            (Field(name), Item(position)) | (Item(position), Field(name)) => {
+                perry_mir::array_index(types.name_str(name).as_bytes())
+                    .is_some_and(|i| i as usize == position)
+            }
+            (Field(name), Element) | (Element, Field(name)) => {
+                activation::numeric_name(types.name_str(name))
+            }
+            _ => self == other,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PropertyOp {
+    Get,
+    Copy { getter: bool },
+    Set(Value),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub(super) enum Selector {
+    Member(Part, Property),
+    Own(Part, Property),
+    Enumerated(Part, Property),
+    Prototype,
+    /// A deletion needs absence storage on fixed fields. Arrays track holes separately.
+    Absent(Property),
+    /// Only the caller can establish whether a symbolic input has this property.
+    Lookup(Probe),
+    Accessor,
+    Inspect(Inventory),
     Iterated,
     Sent,
     Step,
@@ -134,21 +192,28 @@ pub(super) enum Selector {
     This,
     BoundTarget,
     Prefix,
-    Any,
 }
+
+use Part::{Data, Getter, Setter};
+use Selector::Member;
 
 impl Selector {
     pub(super) const COLLECTION: [Self; 2] = [Self::CollectionKey, Self::CollectionValue];
 
-    fn is_property(self) -> bool {
-        use Selector::*;
-        matches!(self, Field(_) | Symbol(_) | Item(_) | Element | Index | Any)
+    fn property(self) -> Option<Property> {
+        match self {
+            Self::Member(_, k) | Self::Own(_, k) | Self::Enumerated(_, k) => Some(k),
+            _ => None,
+        }
     }
 
     // When both receiver and key are unknown, exposure covers the payload.
     // Its type still constrains storage, but it cannot identify a callback.
     fn residual(self, mut value: Value) -> Value {
-        if matches!(self, Self::Any | Self::Index | Self::Symbol(None)) {
+        if matches!(
+            self.property(),
+            Some(Property::Any | Property::Argument(_) | Property::Index | Property::Symbol(None))
+        ) {
             value.origin = Provenance::UNKNOWN;
         }
         value
@@ -157,22 +222,15 @@ impl Selector {
     fn overlaps(self, other: Self, types: &TypeTable) -> bool {
         use Selector::*;
         match (self, other) {
-            (Any, key) | (key, Any) => key.is_property(),
-            (Symbol(None), Symbol(_))
-            | (Symbol(_), Symbol(None))
-            | (Item(_), Element)
-            | (Element, Item(_))
-            | (Field(_) | Item(_) | Element, Index)
-            | (Index, Field(_) | Item(_) | Element) => true,
-            (Absent(key), Field(name)) | (Field(name), Absent(key)) => {
-                key.is_none_or(|k| k == name)
+            (Member(x, a) | Own(x, a), Member(y, b)) => x == y && a.overlaps(b, types),
+            // Each enumerated key contributes once. A caller's parameter has no
+            // name in this body, so its slot travels with the unknown keys.
+            (Enumerated(x, a), Member(y, b)) => {
+                x == y && (a == b || matches!((a, b), (Property::Any, Property::Argument(_))))
             }
-            (Field(name), Item(position)) | (Item(position), Field(name)) => {
-                perry_mir::array_index(types.name_str(name).as_bytes())
-                    .is_some_and(|i| i as usize == position)
-            }
-            (Field(name), Element) | (Element, Field(name)) => {
-                activation::numeric_name(types.name_str(name))
+            (Absent(key), Member(Data, Property::Field(name)))
+            | (Member(Data, Property::Field(name)), Absent(key)) => {
+                key.overlaps(Property::Field(name), types)
             }
             _ => self == other,
         }
@@ -192,15 +250,8 @@ enum Port {
     Receiver,
     Environment(TemplateId),
     Global,
-    Class(ClassId),
-    Function(Code),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Code {
-    Arm(BoxedId),
-    Step,
-    Bound,
+    Class(ClassId, ClassHome),
+    Function(BoxedId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -208,6 +259,8 @@ enum Operation {
     Expression(ExprIdx),
     Pair(ExprIdx),
     Results(ExprIdx),
+    Descriptor(ExprIdx, Property),
+    Invocation(InvocationId),
     Settler(BoxedId),
     Bound(ExprIdx),
     Binding(LocalIdx),
@@ -220,10 +273,26 @@ enum Operation {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Role {
+    Call(usize),
+    Construct(usize),
+    BoundCall,
+    BoundConstruct,
+    Get(Property),
+    Set(Property),
+}
+
+impl From<usize> for Role {
+    fn from(index: usize) -> Self {
+        Self::Call(index)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct Edge {
     caller: InstanceId,
     operation: Operation,
-    role: usize,
+    role: Role,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -251,10 +320,29 @@ impl Site {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+struct InvocationKey {
+    site: Site,
+    role: Role,
+    arity: usize,
+    spread: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+struct InvocationInputs {
+    outcome: OriginId,
+    key: InvocationKey,
+    known: LocId,
+    deferred: LocId,
+    receiver: LocId,
+    args: LocationSpan,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Origin<B = Provenance> {
     Input(InstanceId, Port),
     Alloc(Site),
     Load(Site, Selector, B),
+    Invoke(InvocationId),
 }
 
 #[derive(Clone, Copy)]
@@ -309,7 +397,23 @@ impl Visibility {
 struct Object {
     name: Origin,
     visibility: Visibility,
+    callback_input: bool,
     slots: Option<ProjectionId>,
+}
+
+impl Object {
+    fn local_properties(&self) -> bool {
+        matches!(self.name, Origin::Alloc(_)) && !self.callback_input
+    }
+
+    fn new(name: Origin) -> Self {
+        Self {
+            name,
+            visibility: Visibility::Private,
+            callback_input: false,
+            slots: None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -325,6 +429,10 @@ pub(super) struct Origins {
     scratch: OriginUnion,
     edges: Interned<EdgeId, Edge, FxBuildHasher>,
     images: FxHashMap<(EdgeId, OriginId), LocId>,
+    candidates: FxHashMap<LocId, PropertySet>,
+    calls: IdxVec<InvocationId, InvocationInputs>,
+    requests: FxHashMap<InvocationKey, InvocationId>,
+    invoked: indexmap::IndexSet<InvocationId, FxBuildHasher>,
 }
 
 impl Origins {
@@ -341,6 +449,7 @@ impl Origins {
     fn owner(&self, name: Origin) -> InstanceId {
         match name {
             Origin::Input(owner, _) | Origin::Load(Site { owner, .. }, ..) => owner,
+            Origin::Invoke(id) => self.calls[id].key.site.owner,
             Origin::Alloc(site) => site
                 .context
                 .map_or(site.owner, |(edge, _)| self.edges[edge].caller),
@@ -443,11 +552,33 @@ impl Origins {
 }
 
 impl Facts {
+    fn invocation(&mut self, key: InvocationKey) -> InvocationId {
+        if let Some(&call) = self.origins.requests.get(&key) {
+            return call;
+        }
+        let outcome = self
+            .origins
+            .objects
+            .push(Object::new(Origin::Invoke(self.origins.calls.next_id())));
+        let inputs = InvocationInputs {
+            outcome,
+            key,
+            known: self.alloc(Ty::BOTTOM),
+            deferred: self.alloc(Ty::BOTTOM),
+            receiver: self.alloc(Ty::BOTTOM),
+            args: self.alloc_locations(std::iter::repeat_n(Ty::BOTTOM, key.arity)),
+        };
+        let call = self.origins.calls.push(inputs);
+        self.origins.requests.insert(key, call);
+        call
+    }
+
     fn intern(&mut self, name: Origin) -> OriginId {
         let key = match name {
             Origin::Input(owner, port) => Origin::Input(owner, port),
             Origin::Alloc(site) => Origin::Alloc(site),
             Origin::Load(site, selector, _) => Origin::Load(site, selector, ()),
+            Origin::Invoke(call) => return self.origins.calls[call].outcome,
         };
         if let Some(&id) = self.origins.index.get(&key) {
             if let (Origin::Load(site, selector, old), Origin::Load(_, _, added)) =
@@ -461,11 +592,7 @@ impl Facts {
             }
             return id;
         }
-        let id = self.origins.objects.push(Object {
-            name,
-            visibility: Visibility::Private,
-            slots: None,
-        });
+        let id = self.origins.objects.push(Object::new(name));
         self.origins.index.insert(key, id);
         id
     }
@@ -508,7 +635,7 @@ impl Facts {
                         .get(&Origin::Alloc(Site::new(origins.module?, Operation::Frame)))?;
                     self.values[origins.lookup(*frame, key)?].origin
                 }
-                Origin::Input(..) => return None,
+                Origin::Input(..) | Origin::Invoke(_) => return None,
             };
             if objects.is_open() || objects.members() == Members::Empty {
                 return None;
@@ -522,7 +649,7 @@ impl Facts {
                     .targets(owner, Provenance::one(object))
                     .flat_map(|target| origins.entries(origins.head(target)))
                 {
-                    if key.overlaps(Selector::Element, types) {
+                    if key.overlaps(Member(Data, Property::Element), types) {
                         element = types.join(element, self.values[slot].ty);
                     }
                 }
@@ -542,7 +669,7 @@ impl Facts {
         match target {
             Target::Named(id) => {
                 self.origins.objects[id].slots = head;
-                if next.is_none() {
+                if next.is_none() && !matches!(self.origins.objects[id].name, Origin::Invoke(_)) {
                     self.publish(id);
                 }
             }

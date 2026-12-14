@@ -273,7 +273,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
 
         if matches!(obj_ty, Ty::NULL | Ty::VOID | Ty::NEVER) {
-            self.record_member(s.inst, callee, MemberPlan::Property);
+            self.record_site(s.inst, callee, SiteResolution::DynamicMember(None));
             return self.eval_callable(s, call, Ty::NEVER, Some(obj_ty), &[], None);
         }
 
@@ -312,7 +312,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 for arg in args {
                     let item = self.operand(arg);
                     if !matches!(item.ty, Ty::BOTTOM | Ty::DYNAMIC | Ty::OPEN) {
-                        self.store(s.inst, base.origin, Selector::Any, item);
+                        self.store(
+                            s.inst,
+                            base.origin,
+                            Selector::Member(origins::Part::Data, origins::Property::Any),
+                            item,
+                        );
                     }
                 }
             }
@@ -341,7 +346,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             || matches!(self.types.kind(stripped), TyKind::Union(_))
         {
             let ty = member.unwrap_or_else(|| {
-                self.record_member(s.inst, callee, MemberPlan::Property);
+                self.record_site(s.inst, callee, SiteResolution::DynamicMember(None));
                 Ty::DYNAMIC
             });
             return self.eval_callable(s, call, ty, Some(stripped), &arg_tys, spread);

@@ -673,8 +673,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                         {
                             self.write_local_value(s, local, Ty::DYNAMIC)?;
                         }
+                        if op == Spread {
+                            self.plan_copy(s.inst, false)?;
+                        }
                         if op == Accessor {
-                            self.record_member(s.inst, expr, MemberPlan::Dispatch);
+                            self.boxed_dispatcher();
+                            self.raise_type(Ty::BOXED_REASON);
                         }
                         return Ok(Ty::VOID);
                     }

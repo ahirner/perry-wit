@@ -426,11 +426,11 @@ enum Keys {
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_enumerable_keys(value: *mut u8) -> *mut u8 {
+pub(crate) extern "C" fn std_json_copy_keys(value: *mut u8) -> *mut u8 {
     if value.is_null() || std_json_is_null(value) != 0 {
         crate::runtime::ReferenceArray::with_capacity(0).finish()
     } else {
-        own_keys(value, Keys::EnumerableProperties).finish()
+        own_keys(value, Keys::All).finish()
     }
 }
 
@@ -851,7 +851,7 @@ pub(crate) extern "C" fn std_json_spread_properties(object: *mut u8, source: *mu
 /// `key: value` in an object literal with spreads.
 ///
 /// # Safety
-/// `key` must be a `STRING` node.
+/// `key` must be a `STRING` or `SYMBOL` node.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_set(object: *mut u8, key: *mut u8, value: *mut u8) {
     append(object, value, key);

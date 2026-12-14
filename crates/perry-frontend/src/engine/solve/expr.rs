@@ -764,6 +764,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Ok(ty)
             }
             Expr::ObjectSpread { parts } => {
+                if parts
+                    .iter()
+                    .any(|part| matches!(part, perry_hir::ir::ObjectPart::Spread(_)))
+                {
+                    self.plan_copy(s.inst, false)?;
+                }
                 let ty = self.eval_object_spread(s, parts)?;
                 self.record_site(s.inst, expr, SiteResolution::ResultType(ty));
                 Ok(ty)
@@ -773,6 +779,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 exclude_keys,
                 computed_keys,
             } => {
+                self.clear_site(s.inst, expr);
+                self.plan_copy(
+                    s.inst,
+                    !exclude_keys.is_empty() || !computed_keys.is_empty(),
+                )?;
                 let src = self.eval_expr(s, object)?;
                 for key in computed_keys {
                     self.eval_expr(s, key)?;
@@ -784,7 +795,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if stripped == Ty::DYNAMIC || !computed_keys.is_empty() {
                     return Ok(Ty::DYNAMIC);
                 }
-                if let Some(src_props) = self.object_props_of(stripped) {
+                if let Some(src_props) = self.copy_shape(s.inst, object, stripped) {
                     let kept: Vec<_> = src_props
                         .into_iter()
                         .filter(|p| {
@@ -793,9 +804,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 .any(|k| k == self.types.name_str(p.name))
                         })
                         .collect();
-                    return Ok(self.types.object(&kept, None));
+                    let ty = self.closed_object(kept);
+                    self.record_site(s.inst, expr, SiteResolution::ResultType(ty));
+                    return Ok(ty);
                 }
-                Ok(Ty::OPEN)
+                Ok(if self.types.is_open(stripped) {
+                    Ty::OPEN
+                } else {
+                    Ty::DYNAMIC
+                })
             }
             Expr::StringCoerce(object) | Expr::TemplateStringCoerce(object) => {
                 self.eval_string_coerce(s, expr, object)
@@ -830,13 +847,22 @@ impl<'h, 'a> Solver<'h, 'a> {
             } => self.eval_new(s, expr, class_name, type_args, *byte_offset),
             _ if let Some(member) = hir_compat::super_member(expr) => {
                 use hir_compat::{MemberKey, SuperAccess};
-                if let Some((home, receiver)) = member.home {
+                let home = if let Some((home, receiver)) = member.home {
                     self.eval_coerced(s, receiver, Ty::DYNAMIC)?;
                     self.eval_coerced(s, home, Ty::DYNAMIC)?;
+                    SuperPlan::Captured
                 } else if let Some(class) = self.referenced_class(expr) {
                     self.facts.escape_constructor(self.index, class);
-                    self.materialize_class(s.inst, class)?;
-                }
+                    SuperPlan::Static(self.materialize_class(s.inst, class)?)
+                } else {
+                    let template = self.instances[s.inst].template;
+                    let class = self
+                        .index
+                        .view(template)
+                        .class_environment()
+                        .or_else(|| self.index.captured_class(template));
+                    SuperPlan::Instance(class)
+                };
                 match member.key {
                     MemberKey::Named(name, _) => {
                         self.member_type(s.inst, expr, Ty::DYNAMIC, name, None)?;
@@ -854,7 +880,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 for arg in member.access.arguments() {
                     self.eval_coerced(s, arg, Ty::DYNAMIC)?;
                 }
-                self.record_member(s.inst, expr, MemberPlan::Dispatch);
+                self.boxed_dispatcher();
+                self.record_site(s.inst, expr, SiteResolution::Super(home));
                 Ok(Ty::DYNAMIC)
             }
             _ if let Some(args) = hir_compat::super_arguments(expr) => {
@@ -878,7 +905,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.eval_coerced(s, argument, Ty::DYNAMIC)?;
                     }
                 }
-                self.record_member(s.inst, expr, MemberPlan::Dispatch);
+                self.boxed_dispatcher();
+                self.record_site(s.inst, expr, SiteResolution::Super(SuperPlan::Construct));
                 Ok(Ty::DYNAMIC)
             }
             Expr::NativeMethodCall {
@@ -891,7 +919,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return self.eval_brand_test(s, expr, value, "Uint8Array");
                 }
                 if let Some((op, inputs)) = builtins::hir_intrinsic(expr, false) {
-                    self.eval_intrinsic(s, expr, op, inputs)?;
+                    self.eval_intrinsic(s, op, inputs)?;
                     return Ok(builtins::leaf_expr_type(self.ctx, self.types, expr));
                 }
                 let arg_tys = self.eval_args(s, args)?;
@@ -966,8 +994,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.note_assigned_keys(receiver, expr, ty);
                     }
                 }
-                let target = Value::dynamic(self.operand(target).origin);
-                self.record_runtime_call(s.inst, Runtime::Assign, &[target])?;
+                self.plan_runtime_call(s.inst, Runtime::Assign)?;
                 Ok(Ty::DYNAMIC)
             }
             Expr::Compare {
@@ -1025,7 +1052,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(Ty::NUMBER);
                 }
                 if let Some((op, inputs)) = builtins::hir_intrinsic(expr, false) {
-                    self.eval_intrinsic(s, expr, op, inputs)?;
+                    self.eval_intrinsic(s, op, inputs)?;
                 } else {
                     self.eval_children(s, expr, &[])?;
                 }

@@ -178,11 +178,6 @@ export async function assimilateThenable(value: any, resolving: boolean, target:
   return value;
 }
 
-/** Whether `object` has an own enumerable property `key`, as [[GetOwnProperty]] reports it now. */
-function enumerable(object: unknown, key: unknown): boolean {
-  return Object.prototype.propertyIsEnumerable.call(object, key);
-}
-
 export function toPrimitive(value, hint: string): any {
   return primitive(value, hint, []);
 }
@@ -737,7 +732,7 @@ export function defineProperties(target, properties): any {
   const fields: unknown = {};
   for (let i = 0; i < keys.length; i++) {
     const key: any = keys[i];
-    if (enumerable(properties, key)) {
+    if (json_enumerable_property(properties, key)) {
       const read: any = descriptor(properties[key]);
       Object.defineProperty({}, key, read);
       Object.defineProperty(fields, key, { value: read, enumerable: true });
@@ -824,29 +819,31 @@ export function create(prototype, properties): any {
   return properties === undefined ? object : defineProperties(object, properties);
 }
 
-/**
- * Object.assign of `sources`, an array: each own property that is enumerable when it is
- * reached, symbols after strings, read through its getter and written through the target's
- * setter. A string's own enumerable properties are its indices; other primitives have none.
- */
+declare function json_copy_keys(source: unknown): unknown[];
+declare function json_set(object: unknown, key: unknown, value: unknown): void;
+
+/** Snapshot keys, then check each property after the preceding getter and setter have run. */
+export function copyProperties(target: unknown, source: unknown, excluded: any): void {
+  const keys = json_copy_keys(source);
+  for (let i = 0; i < keys.length; i++) {
+    const key: any = keys[i];
+    if (excluded !== undefined) {
+      let j = 0;
+      while (j < excluded.length && key !== excluded[j]) j++;
+      if (j < excluded.length) continue;
+    }
+    if (!json_enumerable_property(source, key)) continue;
+    const value = source[key];
+    if (excluded === undefined) target[key] = value;
+    else json_set(target, key, value);
+  }
+}
+
 export function assign(target: unknown, sources: unknown): any {
   const {} = target;
   const receiver = Object(target);
   for (let i = 0; i < sources.length; i++) {
-    const source: any = sources[i];
-    if (typeof source === "string") {
-      for (let k = 0; k < source.length; k++) {
-        receiver["" + k] = source[k];
-      }
-    } else if (isObject(source)) {
-      const keys: any = Reflect.ownKeys(source);
-      for (let k = 0; k < keys.length; k++) {
-        const key: any = keys[k];
-        if (enumerable(source, key)) {
-          receiver[key] = source[key];
-        }
-      }
-    }
+    copyProperties(receiver, sources[i], undefined);
   }
   return receiver;
 }

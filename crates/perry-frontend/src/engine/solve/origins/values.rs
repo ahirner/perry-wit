@@ -1,6 +1,24 @@
 //! Transfer evaluated operands in source order.
 use super::*;
 
+#[derive(Clone, Copy)]
+enum CopyMode<'a> {
+    Assign,
+    Spread(&'a [String]),
+    Define,
+    Describe,
+}
+
+// ToPropertyDescriptor reads flags too. Only these three fields carry origins.
+const DESCRIPTOR_FIELDS: [(&str, Option<Part>); 6] = [
+    ("enumerable", None),
+    ("configurable", None),
+    ("value", Some(Data)),
+    ("writable", None),
+    ("get", Some(Getter)),
+    ("set", Some(Setter)),
+];
+
 impl<'h> Solver<'h, '_> {
     /// Operands are the evaluated values of this invocation of evaluate_body.
     /// No lookup re-evaluates an expression or infers identity from its type.
@@ -26,7 +44,7 @@ impl<'h> Solver<'h, '_> {
 
     pub(super) fn iteration_result(&mut self, site: Site, value: Value) -> Provenance {
         let result = self.facts.allocation(site);
-        let field = Selector::Field(self.types.intern_name("value"));
+        let field = Member(Data, Property::Field(self.types.intern_name("value")));
         self.store(site.owner, result, field, value);
         result
     }
@@ -62,10 +80,10 @@ impl<'h> Solver<'h, '_> {
             }
             Some(IteratorView::Array(method)) => method.project([
                 Provenance::EMPTY,
-                self.load(site, source.origin, Selector::Element),
+                self.load(site, source.origin, Member(Data, Property::Element)),
             ]),
             None => {
-                let item = self.load(site, source.origin, Selector::Element);
+                let item = self.load(site, source.origin, Member(Data, Property::Element));
                 if source.ty == Ty::DYNAMIC
                     || builtins::generator(self.ctx, self.decls, self.types, source.ty).is_some()
                 {
@@ -83,7 +101,12 @@ impl<'h> Solver<'h, '_> {
                 .facts
                 .allocation(Site::new(site.owner, Operation::Pair(index)));
             for (i, origin) in parts.into_iter().enumerate() {
-                self.store(site.owner, pair, Selector::Item(i), Value::dynamic(origin));
+                self.store(
+                    site.owner,
+                    pair,
+                    Member(Data, Property::Item(i)),
+                    Value::dynamic(origin),
+                );
             }
             pair
         })
@@ -114,7 +137,7 @@ impl<'h> Solver<'h, '_> {
             Some(SiteResolution::Boxed { arm, .. }) => {
                 let identity = self.boxed[arm].identity;
                 if self.index.view(identity.template).kind.shared_function() {
-                    return self.facts.input(site.owner, Port::Function(Code::Arm(arm)));
+                    return self.facts.input(site.owner, Port::Function(arm));
                 }
                 Some(identity)
             }
@@ -227,8 +250,8 @@ impl<'h> Solver<'h, '_> {
                     Port::Parameter(i)
                 };
                 self.facts.input(inst, port)
-            } else if let TemplateKind::ClassConstructor(class) = view.kind
-                && self.index.class(class).direct_constructor
+            } else if ty == Ty::STRING
+                || matches!(view.kind,TemplateKind::ClassConstructor(class) if self.index.class(class).direct_constructor)
             {
                 Provenance::Parameter(i)
             } else if slot.is_some() {
@@ -251,7 +274,7 @@ impl<'h> Solver<'h, '_> {
         name: &str,
         value: Value,
     ) {
-        let key = Selector::Field(self.types.intern_name(name));
+        let key = Member(Data, Property::Field(self.types.intern_name(name)));
         let base = self.facts.input(owner, Port::Receiver);
         self.store(owner, base, key, value);
     }
@@ -326,35 +349,77 @@ impl<'h> Solver<'h, '_> {
     fn stored_items(&mut self, owner: InstanceId, base: Provenance, items: &[Expr], tuple: bool) {
         for (i, item) in items.iter().enumerate() {
             let key = if tuple {
-                Selector::Item(i)
+                Member(Data, Property::Item(i))
             } else {
-                Selector::Element
+                Member(Data, Property::Element)
             };
             self.store(owner, base, key, self.operand(item));
         }
     }
 
-    fn copy_fields(&mut self, site: Site, to: Provenance, from: Value, exclude: &[String]) {
-        let Some(props) = self.object_props_of(from.ty) else {
-            let origin = self.load(site, from.origin, Selector::Own(None));
-            self.store(site.owner, to, Selector::Any, Value::dynamic(origin));
-            return;
-        };
-        for prop in props {
-            if exclude.iter().any(|k| k == self.types.name_str(prop.name)) {
+    fn copy_fields(
+        &mut self,
+        reader: InstanceId,
+        index: ExprIdx,
+        to: Provenance,
+        from: Value,
+        mode: CopyMode<'_>,
+    ) {
+        let mut fields = indexmap::IndexMap::<_, _, FxBuildHasher>::default();
+        if let Some(props) = self.object_props_of(from.ty) {
+            fields.extend(
+                props
+                    .into_iter()
+                    .map(|p| (Property::Field(p.name), (p.ty, false))),
+            );
+        }
+        self.inspect_properties(reader, from.origin, Inventory::Own, |_, part, key| {
+            let (ty, getter) = fields.entry(key).or_insert((Ty::DYNAMIC, false));
+            if part != Data {
+                *ty = Ty::DYNAMIC;
+                *getter |= part == Getter;
+            }
+        });
+        for (k, (ty, getter)) in fields {
+            if let CopyMode::Spread(excluded) = mode
+                && let Property::Field(name) = k
+                && excluded.iter().any(|key| key == self.types.name_str(name))
+            {
                 continue;
             }
-            let key = Selector::Field(prop.name);
-            let origin = self.load(site, from.origin, Selector::Own(Some(prop.name)));
-            self.store(
-                site.owner,
-                to,
-                key,
-                Value {
-                    ty: prop.ty,
-                    origin,
+            let site = Site::new(
+                reader,
+                match mode {
+                    CopyMode::Describe | CopyMode::Define => Operation::Descriptor(index, k),
+                    _ => Operation::Expression(index),
                 },
             );
+            let value = match mode {
+                CopyMode::Describe => {
+                    Value::dynamic(self.literal_descriptor(site, from.origin, |part| {
+                        Selector::Enumerated(part, k)
+                    }))
+                }
+                _ => Value {
+                    ty,
+                    origin: self.property_access(
+                        site,
+                        from.origin,
+                        from,
+                        k,
+                        PropertyOp::Copy { getter },
+                    ),
+                },
+            };
+            match mode {
+                CopyMode::Assign => {
+                    self.property_access(site, to, Value::dynamic(to), k, PropertyOp::Set(value));
+                }
+                CopyMode::Define => self.define(site, Value::dynamic(to), k, value),
+                CopyMode::Spread(_) | CopyMode::Describe => {
+                    self.store(reader, to, Member(Data, k), value)
+                }
+            }
         }
     }
 
@@ -405,7 +470,7 @@ impl<'h> Solver<'h, '_> {
                 let Projection { key, slot, next } = solver.facts.origins.slots[row];
                 rows = next;
                 let target = match (key, layout) {
-                    (Selector::Field(name), TyKind::Object { props, .. }) => {
+                    (Member(Data, Property::Field(name)), TyKind::Object { props, .. }) => {
                         let Some(field) = solver
                             .types
                             .object_slice(props)
@@ -416,7 +481,10 @@ impl<'h> Solver<'h, '_> {
                         };
                         field.ty
                     }
-                    (Selector::Element | Selector::Item(_), TyKind::Array(element)) => element,
+                    (
+                        Member(Data, Property::Element) | Member(Data, Property::Item(_)),
+                        TyKind::Array(element),
+                    ) => element,
                     _ => continue,
                 };
                 let actual = solver.read_loc(slot, reader);
@@ -439,7 +507,7 @@ impl<'h> Solver<'h, '_> {
                         }
                     }
                     solver.constrain_fields(reader, children, target, seen);
-                } else if matches!(key, Selector::Field(_))
+                } else if matches!(key, Member(Data, Property::Field(_)))
                     && matches!(solver.types.kind(target), TyKind::Union(_))
                     && (solver.types.is_nullish_only(actual) || !solver.types.may_reference(target))
                     && solver.types.accepts(target, actual)
@@ -493,7 +561,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn read_scalar(&mut self, reader: InstanceId, bases: Members, name: NameId) -> Option<Ty> {
-        let key = Selector::Field(name);
+        let key = Member(Data, Property::Field(name));
         let mut scalar = None;
         for base in self.facts.origins.ids(Provenance::Known(bases)) {
             let object = &self.facts.origins.objects[base];
@@ -570,13 +638,51 @@ impl<'h> Solver<'h, '_> {
         self.facts.origins.join(source, fresh)
     }
 
-    fn intrinsic_origin<'e>(
+    fn define(&mut self, site: Site, target: Value, k: Property, descriptor: Value) {
+        for (field, part) in DESCRIPTOR_FIELDS {
+            if let Some(ty) =
+                builtins::property_type(self.ctx, self.decls, self.types, descriptor.ty, field)
+            {
+                let name = Property::Field(self.types.intern_name(field));
+                let origin = self.property_access(
+                    site,
+                    descriptor.origin,
+                    descriptor,
+                    name,
+                    PropertyOp::Get,
+                );
+                if let Some(part) = part {
+                    self.store_member(site.owner, target, Member(part, k), Value { ty, origin });
+                }
+            }
+        }
+    }
+
+    fn literal_descriptor(
         &mut self,
         site: Site,
+        base: Provenance,
+        slot: impl Fn(Part) -> Selector,
+    ) -> Provenance {
+        let descriptor = self.facts.allocation(site);
+        for (field, part) in DESCRIPTOR_FIELDS {
+            let Some(part) = part else { continue };
+            let origin = self.load(site, base, slot(part));
+            let dest = Member(Data, Property::Field(self.types.intern_name(field)));
+            self.store(site.owner, descriptor, dest, Value::dynamic(origin));
+        }
+        descriptor
+    }
+
+    fn intrinsic_origin<'e>(
+        &mut self,
+        reader: InstanceId,
+        index: ExprIdx,
         op: perry_mir::Intrinsic,
         mut args: impl Iterator<Item = &'e Expr>,
     ) -> Option<Provenance> {
         use perry_mir::Intrinsic::*;
+        let site = Site::new(reader, Operation::Expression(index));
         let base = args.next()?;
         let source = self.operand(base);
         let object = source.origin;
@@ -585,6 +691,15 @@ impl<'h> Solver<'h, '_> {
             JsonCreate | JsonCreateWith => {
                 let fresh = self.facts.allocation(site);
                 self.store(site.owner, fresh, Selector::Prototype, source);
+                if op == JsonCreateWith {
+                    self.copy_fields(
+                        reader,
+                        index,
+                        fresh,
+                        self.operand(args.next()?),
+                        CopyMode::Define,
+                    );
+                }
                 fresh
             }
             JsonSetPrototype | JsonReflectSetPrototype => {
@@ -601,37 +716,53 @@ impl<'h> Solver<'h, '_> {
                 }
             }
             JsonGetPrototype => self.load(site, object, Selector::Prototype),
-            JsonPropertyRead
+            JsonAccessor => self.load(site, object, Selector::Accessor),
+            JsonDescriptor
+            | JsonPropertyWrite
+            | JsonPropertyRead
             | JsonReflectDelete
             | JsonDefineProperty
             | JsonReflectDefineProperty => {
-                let key =
-                    self.selector(source.ty, hir_compat::MemberKey::computed(args.next()?, 0));
-                if op == JsonPropertyRead {
-                    return Some(self.load(site, object, key));
+                let k =
+                    self.property_key(source.ty, hir_compat::MemberKey::computed(args.next()?, 0));
+                if op == JsonDescriptor {
+                    return Some(
+                        self.literal_descriptor(site, object, |part| Selector::Own(part, k)),
+                    );
                 }
+                if matches!(op, JsonPropertyRead | JsonPropertyWrite) {
+                    let slot = self.facts.allocation(site);
+                    let read = op == JsonPropertyRead;
+                    let method = if read {
+                        Member(Getter, k)
+                    } else {
+                        Member(Setter, k)
+                    };
+                    let function = self.load(site, object, method);
+                    self.store(
+                        site.owner,
+                        slot,
+                        Selector::Accessor,
+                        Value::dynamic(function),
+                    );
+                    if read {
+                        let value = self.load(site, object, Member(Data, k));
+                        return Some(self.facts.origins.join(slot, value));
+                    }
+                    self.store_member(
+                        site.owner,
+                        source,
+                        Member(Data, k),
+                        self.operand(args.next()?),
+                    );
+                    return Some(slot);
+                }
+
                 if op == JsonReflectDelete {
-                    self.remove_member(site.owner, source, key);
+                    self.remove_member(site.owner, source, k);
                     return Some(Provenance::EMPTY);
                 }
-                let descriptor = self.operand(args.next()?);
-                if let Some(ty) = builtins::property_type(
-                    self.ctx,
-                    self.decls,
-                    self.types,
-                    descriptor.ty,
-                    "value",
-                ) {
-                    let field = Selector::Field(self.types.intern_name("value"));
-                    let origin = self.load(site, descriptor.origin, field);
-                    // DefineOwnProperty never dispatches to a setter.
-                    let key = if key == Selector::Any {
-                        Selector::Index
-                    } else {
-                        key
-                    };
-                    self.store_member(site.owner, source, key, Value { ty, origin });
-                }
+                self.define(site, source, k, self.operand(args.next()?));
                 if op == JsonDefineProperty {
                     object
                 } else {
@@ -639,14 +770,35 @@ impl<'h> Solver<'h, '_> {
                 }
             }
             JsonSpreadProperties => {
-                self.copy_fields(site, object, self.operand(args.next()?), &[]);
+                self.copy_fields(
+                    reader,
+                    index,
+                    object,
+                    self.operand(args.next()?),
+                    CopyMode::Spread(&[]),
+                );
                 Provenance::EMPTY
             }
-            JsonDefineProperties | JsonPromiseOrigin => object,
+            JsonDefineProperties => {
+                self.copy_fields(
+                    reader,
+                    index,
+                    object,
+                    self.operand(args.next()?),
+                    CopyMode::Define,
+                );
+                object
+            }
+            JsonDescriptors => {
+                let fresh = self.facts.allocation(site);
+                self.copy_fields(reader, index, fresh, source, CopyMode::Describe);
+                fresh
+            }
+            JsonPromiseOrigin => object,
             JsonPromiseValue => self.load(site, object, Selector::Fulfilled),
             JsonIterBegin => self.load(site, object, Selector::Iterated),
             JsonCollectionIterNext => {
-                let value = self.load(site, object, Selector::Element);
+                let value = self.load(site, object, Member(Data, Property::Element));
                 self.iteration_result(site, Value::dynamic(value))
             }
             NewCollectionEntry | CollectionSlot => Provenance::EMPTY,
@@ -669,7 +821,7 @@ impl<'h> Solver<'h, '_> {
             && self.index.expressions.static_field(object).is_some()
             && let Some(class) = self.referenced_class(object)
         {
-            let base = Value::dynamic(self.constructor_origin(reader, class));
+            let base = Value::dynamic(self.class_origin(reader, class, ClassHome::Constructor));
             let key = self.static_key(class, hir_compat::FieldKey::named(field));
             return self.member_effect(site, base, key, access, ty);
         }
@@ -677,7 +829,7 @@ impl<'h> Solver<'h, '_> {
             && reference.writes()
         {
             let base = self.operand(reference.object);
-            let key = self.selector(base.ty, reference.key);
+            let key = self.property_key(base.ty, reference.key);
             return self.member_effect(site, base, key, reference.access, ty);
         }
         match expr {
@@ -685,12 +837,17 @@ impl<'h> Solver<'h, '_> {
                 array_id, value, ..
             } => {
                 let base = self.local_origin(site, *array_id);
-                self.store(reader, base, Selector::Element, self.operand(value));
+                self.store(
+                    reader,
+                    base,
+                    Member(Data, Property::Element),
+                    self.operand(value),
+                );
             }
             Expr::ArrayPushSpread { array_id, source } => {
                 let base = self.local_origin(site, *array_id);
                 let value = self.spread_element(site, source);
-                self.store(reader, base, Selector::Element, value);
+                self.store(reader, base, Member(Data, Property::Element), value);
             }
             _ => {}
         }
@@ -700,10 +857,21 @@ impl<'h> Solver<'h, '_> {
             use hir_compat::RuntimeCall::*;
             use perry_mir::Intrinsic as Op;
             match call {
+                Literal(hir_compat::LiteralOp::Accessor, [object, key, get, set]) => {
+                    let base = self.operand(object);
+                    let k = self.property_key(Ty::DYNAMIC, hir_compat::MemberKey::computed(key, 0));
+                    for (slot, expr) in [(Member(Getter, k), get), (Member(Setter, k), set)] {
+                        if !matches!(expr, Expr::Undefined) {
+                            self.store(reader, base.origin, slot, self.operand(expr));
+                        }
+                    }
+                    return Provenance::EMPTY;
+                }
                 Literal(hir_compat::LiteralOp::Data, [object, key, value]) => {
                     let base = self.operand(object);
-                    let key = self.selector(Ty::DYNAMIC, hir_compat::MemberKey::computed(key, 0));
-                    self.store(reader, base.origin, key, self.operand(value));
+                    let key =
+                        self.property_key(Ty::DYNAMIC, hir_compat::MemberKey::computed(key, 0));
+                    self.store(reader, base.origin, Member(Data, key), self.operand(value));
                     return Provenance::EMPTY;
                 }
                 Literal(
@@ -715,14 +883,14 @@ impl<'h> Solver<'h, '_> {
                     } else {
                         Op::JsonSetPrototype
                     };
-                    self.intrinsic_origin(site, op, operands.iter());
+                    self.intrinsic_origin(reader, index, op, operands.iter());
                     return Provenance::EMPTY;
                 }
                 CopyArraySlots(first, rest) => {
                     let dest = self.facts.allocation(site);
                     for item in std::iter::once(first).chain(rest) {
                         let value = self.spread_element(site, item);
-                        self.store(reader, dest, Selector::Element, value);
+                        self.store(reader, dest, Member(Data, Property::Element), value);
                     }
                     return dest;
                 }
@@ -738,14 +906,23 @@ impl<'h> Solver<'h, '_> {
                         );
                     }
                     let item = self.iterator_item(site, source, Some(view));
-                    self.store(reader, iterator, Selector::Element, Value::dynamic(item));
+                    self.store(
+                        reader,
+                        iterator,
+                        Member(Data, Property::Element),
+                        Value::dynamic(item),
+                    );
                     return iterator;
                 }
                 MapStorage(rows) => {
                     let dest = self.facts.allocation(site);
-                    let row = self.load(site, self.operand(rows).origin, Selector::Element);
+                    let row = self.load(
+                        site,
+                        self.operand(rows).origin,
+                        Member(Data, Property::Element),
+                    );
                     for (i, key) in Selector::COLLECTION.into_iter().enumerate() {
-                        let origin = self.load(site, row, Selector::Item(i));
+                        let origin = self.load(site, row, Member(Data, Property::Item(i)));
                         self.store(reader, dest, key, Value::dynamic(origin));
                     }
                     return dest;
@@ -756,8 +933,8 @@ impl<'h> Solver<'h, '_> {
                         .allocation(Site::new(reader, Operation::Bound(index)));
                     let function = self.operand(function).origin;
                     let args = self.operand(args).origin;
-                    let receiver = self.load(site, args, Selector::Item(0));
-                    let prefix = self.load(site, args, Selector::Element);
+                    let receiver = self.load(site, args, Member(Data, Property::Item(0)));
+                    let prefix = self.load(site, args, Member(Data, Property::Element));
                     for (key, source) in [
                         (Selector::BoundTarget, function),
                         (Selector::This, receiver),
@@ -770,7 +947,8 @@ impl<'h> Solver<'h, '_> {
                     return bound;
                 }
                 Intrinsic(op, operands) => {
-                    if let Some(result) = self.intrinsic_origin(site, op, operands.iter()) {
+                    if let Some(result) = self.intrinsic_origin(reader, index, op, operands.iter())
+                    {
                         return result;
                     }
                 }
@@ -781,7 +959,7 @@ impl<'h> Solver<'h, '_> {
                 builtins::IntrinsicInput::Dynamic(operand) => operand,
                 _ => None,
             });
-            if let Some(result) = self.intrinsic_origin(site, op, args) {
+            if let Some(result) = self.intrinsic_origin(reader, index, op, args) {
                 return result;
             }
         }
@@ -832,13 +1010,13 @@ impl<'h> Solver<'h, '_> {
             if key.iterated() && !self.type_may_be_array(base.ty) {
                 return self.iterator_item(site, base, None);
             }
-            let key = self.selector(base.ty, key);
-            return self.load(site, base.origin, key);
+            let key = self.property_key(base.ty, key);
+            return self.property_access(site, base.origin, base, key, PropertyOp::Get);
         }
         if let Some(fields) = self.index.expressions.object_fields(expr) {
             let origin = self.facts.allocation(site);
             for (name, value) in fields {
-                let key = Selector::Field(self.types.intern_name(name));
+                let key = Member(Data, Property::Field(self.types.intern_name(name)));
                 self.store(reader, origin, key, self.operand(value));
             }
             return origin;
@@ -847,7 +1025,13 @@ impl<'h> Solver<'h, '_> {
             Expr::ObjectAssign { target, sources } => {
                 let target = self.object_coercion(site, self.operand(target).origin);
                 for source in sources {
-                    self.copy_fields(site, target, self.operand(source), &[]);
+                    self.copy_fields(
+                        reader,
+                        index,
+                        target,
+                        self.operand(source),
+                        CopyMode::Assign,
+                    );
                 }
                 target
             }
@@ -905,7 +1089,7 @@ impl<'h> Solver<'h, '_> {
                         ArrayElement::Hole => Value::scalar(Ty::VOID),
                         ArrayElement::Spread(e) => self.spread_element(site, e),
                     };
-                    self.store(reader, base, Selector::Element, value);
+                    self.store(reader, base, Member(Data, Property::Element), value);
                 }
                 base
             }
@@ -914,13 +1098,13 @@ impl<'h> Solver<'h, '_> {
                 for part in parts {
                     let value = self.operand(part.value());
                     if let Some(name) = hir_compat::static_property(part) {
-                        let key = Selector::Field(self.types.intern_name(name));
+                        let key = Member(Data, Property::Field(self.types.intern_name(name)));
                         self.store(reader, base, key, value);
                     } else if let perry_hir::ir::ObjectPart::Computed { key, .. } = part {
-                        let key = self.selector(ty, hir_compat::MemberKey::computed(key, 0));
-                        self.store(reader, base, key, value);
+                        let key = self.property_key(ty, hir_compat::MemberKey::computed(key, 0));
+                        self.store(reader, base, Member(Data, key), value);
                     } else {
-                        self.copy_fields(site, base, value, &[]);
+                        self.copy_fields(reader, index, base, value, CopyMode::Spread(&[]));
                     }
                 }
                 base
@@ -931,7 +1115,13 @@ impl<'h> Solver<'h, '_> {
                 ..
             } => {
                 let base = self.facts.allocation(site);
-                self.copy_fields(site, base, self.operand(object), exclude_keys);
+                self.copy_fields(
+                    reader,
+                    index,
+                    base,
+                    self.operand(object),
+                    CopyMode::Spread(exclude_keys),
+                );
                 base
             }
             Expr::New { args, .. } if self.types.array_storage_loc(ty).is_some() => {

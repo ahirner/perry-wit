@@ -312,28 +312,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         source: Value,
         excluded: &[Value],
     ) -> Result<()> {
-        use crate::lower::control_flow::{Holes, Input};
-        if excluded.is_empty() && !self.signatures.solved.has_boxed_dispatcher() {
+        if let Some(target) = self.runtime_target(Runtime::CopyProperties) {
+            let keys = self.packed_values(ctx, excluded)?;
+            self.call_instance(ctx, target, &[object, source, keys])?;
+        } else {
+            if !excluded.is_empty() {
+                return Err(internal!("missing filtered property copy"));
+            }
             self.intrinsic_void(ctx, Intrinsic::JsonSpreadProperties, vec![object, source]);
-            return Ok(());
         }
-        let keys = self.intrinsic(ctx, Intrinsic::JsonEnumerableKeys, vec![source]);
-        self.iterate(
-            ctx,
-            Input::Array(keys, Holes::Dense),
-            |b, ctx, key, _, next, _| {
-                let key = b.yield_value(ctx, key)?;
-                for &name in excluded {
-                    let equal = b.intrinsic(ctx, Intrinsic::JsonStrictEqual, vec![name, key]);
-                    let copy = b.new_block(ctx, "copy_property");
-                    b.branch(ctx, equal, next, copy);
-                    b.switch_to(copy);
-                }
-                let value = b.dynamic_property(ctx, source, key, None)?;
-                b.define_member(ctx, object, key, value, None, ENUMERABLE);
-                Ok(())
-            },
-        )
+        Ok(())
     }
 
     pub(super) fn json_operand(&mut self, ctx: &mut Context, value: Value) -> Option<Value> {

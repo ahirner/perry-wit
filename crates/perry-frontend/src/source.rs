@@ -25,7 +25,7 @@ pub(crate) struct ClassId(pub(crate) perry_hir::ir::ClassId);
 
 pub(crate) use perry_hir::ir::ClassComputedMemberKind as MemberKind;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(crate) enum ClassHome {
     Prototype,
     Constructor,

@@ -117,6 +117,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         debug_assert_eq!(self.raised, Value::pending(Ty::BOTTOM));
         self.active_site = Some((inst_id, None));
         self.evaluate_body(inst_id)?;
+        self.invoke_pending();
         let reason = std::mem::replace(&mut self.raised, Value::pending(Ty::BOTTOM));
         let throw = self.instances[inst_id].throw_loc;
         self.write_reason(throw, reason.ty);
@@ -452,7 +453,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         let base = self.operand(array);
         let value = self.operand(item);
         self.push_values(inst, base.ty, std::slice::from_ref(item), &[value.ty]);
-        self.store_member(inst, base, Selector::Element, value);
+        self.store_member(
+            inst,
+            base,
+            Selector::Member(origins::Part::Data, origins::Property::Element),
+            value,
+        );
     }
 
     pub(super) fn push_argument(

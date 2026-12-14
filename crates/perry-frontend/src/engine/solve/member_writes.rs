@@ -61,17 +61,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         // A write to an error goes to the own properties of its dynamic view.
         let error = self.error_write(receiver, key.name());
-        if constructor || error {
+        let reflective = constructor
+            || error
+            || key.name().is_none() && matches!(self.types.kind(receiver), TyKind::ClassInst(_));
+        if reflective {
             self.make_dynamic(receiver);
         }
         if property == Some(Ty::DYNAMIC)
             || receiver == Ty::DYNAMIC
-            || constructor
             || self.empty_record(receiver)
-            || key.name().is_none() && matches!(self.types.kind(receiver), TyKind::ClassInst(_))
-            || error
+            || reflective
         {
-            self.record_member(s.inst, expr, MemberPlan::Property);
+            self.record_site(s.inst, expr, SiteResolution::DynamicMember(None));
             self.record_coercion(s.inst, value, ty, Ty::DYNAMIC);
             return Ok(ty);
         }
@@ -123,7 +124,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let declared =
                     builtins::property_type(self.ctx, self.decls, self.types, obj_def, property);
                 let Some(declared) = declared else {
-                    self.record_member(s.inst, site, MemberPlan::Property);
+                    self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
                     self.record_coercion(s.inst, value, val_ty, Ty::DYNAMIC);
                     return Ok(());
                 };
@@ -160,7 +161,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     );
                     return Ok(());
                 } else {
-                    self.record_member(s.inst, site, MemberPlan::Property);
+                    self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
                     self.record_coercion(s.inst, value, val_ty, Ty::DYNAMIC);
                     return Ok(());
                 }

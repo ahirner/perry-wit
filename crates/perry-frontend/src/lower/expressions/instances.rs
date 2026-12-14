@@ -1,7 +1,7 @@
 //! Lower a solved operation at its lexical expression.
 use super::*;
 use crate::engine::solve::{
-    CallTarget, FunctionTarget, HelperId, MemberCall, Runtime, SiteEntry, SiteResolution,
+    CallTarget, FunctionTarget, HelperId, MemberCall, Runtime, SiteEntry, SiteResolution, SuperPlan,
 };
 use crate::engine::types::Ty;
 use crate::lower::classes::Heritage;
@@ -226,6 +226,78 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         use SiteResolution::*;
         let result = match (site, expr) {
+            (Super(SuperPlan::Construct), _)
+                if let Some(args) = hir_compat::super_arguments(expr) =>
+            {
+                let BodyOwner::Function(id) = self.frame.owner else {
+                    bail_internal!("super outside constructor")
+                };
+                let Body::Constructor(class, _) = self.signature(id)?.body else {
+                    bail_internal!("super outside constructor")
+                };
+                let This::Derived { allocation, slot } = self.frame.this else {
+                    bail_internal!("super outside derived constructor")
+                };
+                let env = self.frame.class_env()?;
+                let constructor = self.json_get(ctx, env, "class");
+                let base = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![constructor]);
+                let packed = self.pack_arguments(ctx, args)?;
+                let instance =
+                    self.dispatch_packed(ctx, base, packed, Invocation::Super(allocation))?;
+                let current = self.load(ctx, slot)?;
+                let missing = self.is_undefined(ctx, current)?;
+                let duplicate = self.not(ctx, missing);
+                let next = self.enter_case(ctx, duplicate);
+                self.raise_error(
+                    ctx,
+                    ErrorKind::ReferenceError,
+                    "Super constructor may only be called once",
+                );
+                self.switch_to(next);
+                self.store(ctx, slot, instance);
+                self.initialize_class_fields(ctx, instance, class)?;
+                instance
+            }
+            (Super(home), _) if let Some(member) = hir_compat::super_member(expr) => {
+                use hir_compat::SuperAccess;
+                let (home, receiver) = if let Some((home, receiver)) = member.home {
+                    let receiver = self.dynamic_operand(ctx, receiver)?;
+                    (self.dynamic_operand(ctx, home)?, receiver)
+                } else if let SuperPlan::Static(id) = home {
+                    let class = &self.shapes.specialization.bodies.classes[id];
+                    let constructor = if class.per_evaluation {
+                        let env = self.frame.class_env()?;
+                        self.json_get(ctx, env, "class")
+                    } else {
+                        self.class_object(ctx, class)?
+                    };
+                    (constructor, constructor)
+                } else {
+                    let env = self.frame.class_env()?;
+                    let class = self.json_get(ctx, env, "class");
+                    let this = self.class_this(ctx)?;
+                    (
+                        self.json_get(ctx, class, "prototype"),
+                        self.box_json(ctx, this)?,
+                    )
+                };
+                let key = self.member_key(ctx, member.key)?;
+                let base = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![home]);
+                let value = if let SuperAccess::Set(rhs) = member.access {
+                    let value = self.dynamic_operand(ctx, rhs)?;
+                    self.runtime_call(ctx, Runtime::SetSuper, &[base, key, value, receiver])?
+                } else {
+                    let key = self.primitive_operand(ctx, key, "string")?;
+                    self.runtime_call(ctx, Runtime::OrdinaryGet, &[base, key, receiver])?
+                }
+                .ok_or_else(|| internal!("missing super member operation"))?;
+                if let SuperAccess::Call(args) = member.access {
+                    let packed = self.pack_arguments(ctx, Arguments::Plain(args))?;
+                    self.dispatch_packed(ctx, value, packed, Invocation::Call(Some(receiver)))?
+                } else {
+                    value
+                }
+            }
             (ResolvedIntrinsic(op), Expr::Call { args, .. }) => {
                 return self.bridged_intrinsic(ctx, op, args);
             }

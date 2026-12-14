@@ -325,25 +325,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
         let source = self.defined_operand(ctx, object)?;
-        let native = perry_mir::typed::<RecordType>(ctx, source.get_type(ctx));
-        let target = match (
-            expected.and_then(|ty| perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty))),
-            native,
-        ) {
-            (Some(target), _) => Some(target),
-            (None, Some(record)) if computed.is_empty() => {
-                let fields = record
-                    .deref(ctx)
-                    .fields()
-                    .to_diag(ctx)?
-                    .iter()
-                    .filter(|(name, _)| !excluded.contains(name))
-                    .cloned()
-                    .collect();
-                Some(self.shapes.mir_record(ctx, fields)?)
-            }
-            _ => None,
-        };
+        let target =
+            expected.and_then(|ty| perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty)));
         let json = JsonType::get(ctx).into();
         let source = self.fit(ctx, source, json)?;
         let result = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);

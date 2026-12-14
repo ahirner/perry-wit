@@ -23,9 +23,6 @@ impl Solver<'_, '_> {
             while let Some(row) = rows {
                 let Projection { key, slot, next } = self.facts.origins.slots[row];
                 rows = next;
-                if key == Selector::Methods {
-                    continue;
-                }
                 let value = self.facts.values[slot];
                 pending.extend(self.facts.origins.ids(value.origin));
                 self.observe_exposed_slot(key, value.ty);
@@ -57,8 +54,8 @@ impl Solver<'_, '_> {
                 return;
             }
             // An erased key and payload invalidate a proof without supplying a layout.
-            if key.overlaps(Selector::Element, solver.types)
-                && (key != Selector::Any || value.ty != Ty::DYNAMIC)
+            if key.overlaps(Member(Data, Property::Element), solver.types)
+                && (key != Member(Data, Property::Any) || value.ty != Ty::DYNAMIC)
                 && let Some(array) = solver.allocation_layout(base)
                 && let Some(loc) = solver.types.array_storage_loc(array)
             {
@@ -68,8 +65,8 @@ impl Solver<'_, '_> {
                 solver.write_cell(loc, if recursive { array } else { value.ty });
             }
             let aliases_field = match key {
-                Selector::Index | Selector::Element | Selector::Item(_) | Selector::Absent(_) => true,
-                Selector::Field(_) => value.ty == Ty::VOID,
+                Member(Data, Property::Index) | Member(Data, Property::Element) | Member(Data, Property::Item(_)) | Selector::Absent(_) => true,
+                Member(Data, Property::Field(_)) => value.ty == Ty::VOID,
                 _ => false,
             };
             if aliases_field
@@ -80,7 +77,7 @@ impl Solver<'_, '_> {
                 for (&(field, _), loc) in fields.iter().zip(instance.field_locs.locations()) {
                     let name = solver.types.intern_name(&field.name);
                     if hir_compat::hidden_field(field)
-                        || !key.overlaps(Selector::Field(name), solver.types)
+                        || !key.overlaps(Member(Data, Property::Field(name)), solver.types)
                     {
                         continue;
                     }

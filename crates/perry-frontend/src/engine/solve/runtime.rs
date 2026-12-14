@@ -43,6 +43,7 @@ runtime_functions! {
     Create = "create",
     /// `assign(target, sources)`, Object.assign with its sources in an array.
     Assign = "assign",
+    CopyProperties = "copyProperties",
     /// `argumentList(target, list)`, the callable check and CreateListFromArrayLike of
     /// `Function.prototype.apply`.
     ArgumentObject = "argumentObject",
@@ -149,7 +150,7 @@ impl<'h> Solver<'h, '_> {
             .and_then(|(_, site)| site)
     }
 
-    fn plan_runtime_call(
+    pub(super) fn plan_runtime_call(
         &mut self,
         caller: InstanceId,
         function: Runtime,
@@ -185,6 +186,13 @@ impl<'h> Solver<'h, '_> {
         self.request_instance(InstanceReq::new(template, &args, caller))
     }
 
+    pub(super) fn plan_copy(&mut self, caller: InstanceId, excludes: bool) -> Result<()> {
+        if excludes || self.dynamic_source(caller, DynamicSource::BoxedCall) {
+            self.plan_runtime_call(caller, Runtime::CopyProperties)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn reflective_call(
         &mut self,
         caller: InstanceId,
@@ -204,22 +212,28 @@ impl<'h> Solver<'h, '_> {
         if !hooks {
             return Ok(());
         }
-        let operands = match (function, operands.unwrap_or_default()) {
+        let operands = operands.unwrap_or_default();
+        if matches!(
+            function,
+            Runtime::DefineProperty | Runtime::DefineProperties | Runtime::Create
+        ) {
+            self.plan_runtime_call(caller, function)?;
+            if let (Runtime::DefineProperty, [_, key, ..]) = (function, operands) {
+                self.reflective_call(
+                    caller,
+                    Runtime::ToPrimitive,
+                    Some(std::slice::from_ref(key)),
+                )?;
+            }
+            return Ok(());
+        }
+        let operands = match (function, operands) {
             (Runtime::ToPrimitive, [value, ..]) => std::slice::from_ref(value),
             (_, args) => args,
         };
         let args = operands
             .iter()
-            .enumerate()
-            .map(|(index, &(expr, _))| Value {
-                ty: Ty::DYNAMIC,
-                // The intrinsic stores through the original key. The helper
-                // only runs guest hooks on the key and descriptor.
-                origin: match (function, index) {
-                    (Runtime::DefineProperty, 0) => Provenance::EMPTY,
-                    _ => self.operand(expr).origin,
-                },
-            })
+            .map(|(expr, _)| Value::dynamic(self.operand(expr).origin))
             .collect::<Vec<_>>();
         self.record_runtime_call(caller, function, &args)
     }

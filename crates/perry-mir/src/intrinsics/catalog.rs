@@ -224,7 +224,7 @@ macro_rules! intrinsic_catalog {
                 JsonHasProperty = "std_json_has_property" [JsonHasProperty = "json_has_property" (Json, Json, Bool) -> (Bool), Throws, Conservative;];
                 JsonPropertyWrite = "std_json_property_write" [JsonPropertyWrite = "json_property_write" (Json, Json, Json, Bool) -> (Json), Throws, Conservative;];
                 JsonPropertyRead = "std_json_property_read" [JsonPropertyRead = "json_property_read" (Json, Json, Bool) -> (Json), Throws, Conservative;];
-                JsonEnumerableKeys = "std_json_enumerable_keys" [JsonEnumerableKeys = "json_enumerable_keys" (Json) -> (JsonArray), Throws, Conservative;];
+                JsonCopyKeys = "std_json_copy_keys" [JsonCopyKeys = "json_copy_keys" (Json) -> (JsonArray), Throws, Conservative;];
                 JsonRequireCoercible = "std_json_require_coercible" [JsonRequireCoercible = "json_require_coercible" (Json) -> (), Throws, None;];
                 JsonCheckObject = "std_json_check_object" [JsonCheckObject = "json_check_object" (Json) -> (), Throws, None;];
                 JsonOwnKeys = "std_json_own_keys" [JsonOwnKeys = "json_own_keys" (Json) -> (JsonArray), Throws, Conservative;];

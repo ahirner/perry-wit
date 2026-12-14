@@ -325,10 +325,11 @@ pub(crate) enum CollectionInit {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum MemberPlan {
-    Property,
-    Builtin(super::BoxedId),
-    Dispatch,
+pub(crate) enum SuperPlan {
+    Construct,
+    Captured,
+    Static(ClassInstId),
+    Instance(Option<ClassId>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -396,7 +397,9 @@ pub(crate) enum SiteResolution {
         env: Option<super::super::ClosureValue>,
     },
     ResultType(Ty),
-    DynamicMember(MemberPlan),
+    /// A property lookup may fall through to a known built-in.
+    DynamicMember(Option<super::BoxedId>),
+    Super(SuperPlan),
     TypedArray(Ty),
     NullishReceiver,
     MissingProperty,
@@ -465,9 +468,7 @@ impl SiteResolution {
             ],
             Self::Accessor(call) => [call.getter().map(direct), call.setter().map(direct)],
             Self::Primitive { conversions, .. } => conversions.map(|id| id.map(direct)),
-            Self::DynamicMember(MemberPlan::Dispatch) => {
-                [Some(CallTarget::Method(FunctionTarget::Boxed)), None]
-            }
+            Self::Super(_) => [Some(CallTarget::Method(FunctionTarget::Boxed)), None],
             _ => [None, None],
         };
         calls.into_iter().flatten()

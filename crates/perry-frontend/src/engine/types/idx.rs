@@ -136,6 +136,7 @@ id_type!(
     OriginId,
     ProjectionId,
     EdgeId,
+    InvocationId,
     OriginSetId,
     NameId,
     PropertiesId,

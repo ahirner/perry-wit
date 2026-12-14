@@ -23,7 +23,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         // A typeof probe can ask for a property absent from the known prototype.
         if op_ty == Ty::OPEN && matches!(operand, Expr::PropertyGet { .. }) {
-            self.record_member(s.inst, operand, MemberPlan::Property);
+            self.record_site(s.inst, operand, SiteResolution::DynamicMember(None));
             return Ok(Ty::STRING);
         }
         if op_ty != Ty::BOTTOM && self.types.has_func(op_ty) {

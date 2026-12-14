@@ -344,6 +344,70 @@ console.log("byte-subclass", pair instanceof Uint8Array, pair instanceof Bytes, 
   console.log("define-properties-keys", symbolTarget[tag], lateTarget.a, typeof lateTarget.b, calls);
 }
 
+{
+  const first = [1], later = [2];
+  let saved: any, trace = "";
+  const proto = { set item(value: any) { trace += "s"; saved = value; } };
+  const source: any = {
+    get item() {
+      trace += "g";
+      delete this.gone;
+      Object.defineProperty(this, "later", { enumerable: true });
+      this.added = 4;
+      return first;
+    },
+    gone: 1,
+  };
+  Object.defineProperty(source, "later", { value: later, configurable: true });
+  const receiver = Object.create(proto);
+  Object.assign(receiver, source);
+  saved[0] = undefined;
+  receiver.later[0] = undefined;
+  const copy: any = { __proto__: proto, ...source };
+  console.log("copy-accessors", trace, first[0], later[0], Object.keys(receiver).join(),
+    Object.keys(copy).join(), copy.item === first);
+}
+
+{
+  const direct = [1], described = [2], thrown = [3];
+  let calls = 0;
+  const source: any = { get item() { calls++; return direct; } };
+  const target: any = {};
+  const descriptor = Object.getOwnPropertyDescriptor(source, "item");
+  console.log("has-accessor", Reflect.has(source, "item"), typeof descriptor?.get, calls);
+  source.item[0] = undefined;
+  Object.defineProperty(target, "x", { get value() { return described; } });
+  target.x[0] = undefined;
+  function copy(o: any): any {
+    try { return { ...o }; } catch (reason) { return { reason }; }
+  }
+  copy({ get x() { throw thrown; } }).reason[0] = undefined;
+  function extend(key: string, value: any) {
+    const record = { a: 1 };
+    Object.defineProperty(record, key, { get() { return value; }, enumerable: true });
+    return copy(record);
+  }
+  const extra = [4];
+  extend("later", extra).later[0] = undefined;
+  console.log("accessor-aliases", calls, direct[0], described[0], thrown[0], extra[0]);
+}
+
+{
+  class Holder {
+    get row(): any { return (this as any).saved; }
+    set row(value: any) { (this as any).saved = value; }
+  }
+  class Child extends Holder {
+    replace(key: "row", value: any) {
+      super[key] = value;
+      return super[key];
+    }
+  }
+  const row = [1];
+  new Child().replace("row", row)[0] = undefined;
+  console.log("super-accessor", row[0]);
+}
+
 // Conversions call Symbol.toPrimitive first, String converts a symbol, join reads the length
 // before it converts the separator, and builtin methods reached through a dynamic value are
 // Node's.

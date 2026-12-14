@@ -216,6 +216,12 @@ function pass(x: number[], n: number): number[] {
 function make(n: number): {list:number[]} {
   return n > 0 ? make(n - 1) : {list:[n]};
 }
+type Holder = {list: number[]};
+function read(v: Holder) { return v.list; }
+function together(u: Holder, v: Holder) { return {l:read(u), r:read(v)}; }
+function forward(u: Holder, v: Holder) { return together(u, v); }
+const inputs = forward({list:a}, {list:b});
+const nestedLeft = inputs.l, nestedRight = inputs.r;
 const pair = makePair(a), other = makePair(b);
 const x = pass(a, 2), y = pass(b, 1);
 const l = make(3).list, r = make(2).list;
@@ -237,6 +243,8 @@ console.log(x, y, l, r, left, right, global);
             assert_eq!(origin("first"), a);
             assert_eq!(origin("second"), b);
             assert_eq!(origin("right"), b);
+            assert_eq!(origin("nestedLeft"), a);
+            assert_eq!(origin("nestedRight"), b);
             let (global, left) = (origin("global"), origin("left"));
             let both = s.facts.origins.join(a, b);
             assert_eq!(left, both);
@@ -303,6 +311,85 @@ install(target, Date.now() > 0 ? "spec" : "schema");
     assert!(
         large.saturating_sub(medium) <= 3 * medium.saturating_sub(small),
         "origin imports at 4, 8 and 16 calls: {small}, {medium}, {large}"
+    );
+}
+
+#[test]
+fn shared_callbacks_do_not_expand_the_call_tree() {
+    let [small, medium, large] = [4, 8, 12].map(|depth| {
+        let mut source = String::from(
+            r#"
+const row = [1], bag = JSON.parse("{}");
+function call(fn: any, x: any) { return fn(x); }
+function pair(fn: any, x: any) { call(fn, x); return call(fn, x); }
+bag.c0 = (x: any) => x;
+"#,
+        );
+        for i in 1..=depth {
+            source.push_str(&format!(
+                "bag.c{i} = (x: any) => pair(bag.c{}, x);\n",
+                i - 1
+            ));
+        }
+        source.push_str(&format!(
+            "const result = call(bag.c{depth}, row); console.log(result === row);"
+        ));
+        inspect(&source, |s, owner| {
+            let row = single(binding(s, owner, "row").origin);
+            let result = binding(s, owner, "result").origin;
+            assert!(s.facts.origins.ids(result).any(|id| id == row));
+            s.facts.origins.import_requests
+        })
+    });
+    // Four more levels give sixteen times as many runtime paths.
+    assert!(
+        large.saturating_sub(medium) <= 3 * medium.saturating_sub(small),
+        "origin imports at depths 4, 8 and 12: {small}, {medium}, {large}"
+    );
+}
+
+#[test]
+fn copies_keep_getter_results_separate_by_key() {
+    inspect(
+        r#"
+const a = [1], b = [2], obj = JSON.parse("{}");
+function lazy(t: any, k: string, f: any) {
+  Object.defineProperty(t, k, {get:f, enumerable:true});
+}
+function copy(t: any) { return {...t}; }
+function install(t: any) { return Object.create(null, t); }
+lazy(obj, "x", () => a);
+lazy(obj, "y", () => b);
+const src = copy(obj), dst = install(Object.getOwnPropertyDescriptors(obj));
+const first = src.x, second = src.y, left = dst.x, right = dst.y, missing = obj.unrelated;
+function observe(set: any, row: any) {
+  const local: any = {};
+  Object.defineProperty(local, "item", {set});
+  local.item = row;
+  return {...local};
+}
+const saved = observe(function(value: any) { this.saved = value; }, a).saved;
+console.log(first, second, left, right, missing, saved);
+"#,
+        |s, owner| {
+            let origin = |name| binding(s, owner, name).origin;
+            let aliases = |to, from| {
+                let id = single(origin(from));
+                s.facts.origins.ids(origin(to)).any(|other| other == id)
+            };
+            for name in ["first", "second", "left", "right", "missing", "saved"] {
+                assert_eq!(
+                    aliases(name, "a"),
+                    matches!(name, "first" | "left" | "saved"),
+                    "{name}"
+                );
+                assert_eq!(
+                    aliases(name, "b"),
+                    matches!(name, "second" | "right"),
+                    "{name}"
+                );
+            }
+        },
     );
 }
 
@@ -375,7 +462,11 @@ console.log(x,y,b);
             assert_eq!(root(a), root(b));
             let payload = |v: Value| {
                 let id = single(v.origin);
-                let loc = s.facts.origins.lookup(id, Selector::Element).unwrap();
+                let loc = s
+                    .facts
+                    .origins
+                    .lookup(id, Member(Data, Property::Element))
+                    .unwrap();
                 s.facts.values[loc].ty
             };
             assert!(s.types.may_be_undefined(payload(a)));

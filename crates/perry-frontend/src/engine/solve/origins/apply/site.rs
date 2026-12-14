@@ -19,7 +19,7 @@ impl<'h> Solver<'h, '_> {
                         .map(Value::scalar),
                 );
                 for (i, item) in values.iter_mut().skip(start).enumerate() {
-                    item.origin = self.load(site, value.origin, Selector::Item(i));
+                    item.origin = self.load(site, value.origin, Member(Data, Property::Item(i)));
                 }
             } else {
                 spread.get_or_insert(values.len());
@@ -27,9 +27,9 @@ impl<'h> Solver<'h, '_> {
                 let origin = match args {
                     Arguments::Spread(_) => self.iterator_item(site, value, None),
                     Arguments::OneSpread(_) if element.is_none() => {
-                        self.load(site, value.origin, Selector::Any)
+                        self.load(site, value.origin, Member(Data, Property::Any))
                     }
-                    _ => self.load(site, value.origin, Selector::Element),
+                    _ => self.load(site, value.origin, Member(Data, Property::Element)),
                 };
                 let ty = element.unwrap_or(Ty::DYNAMIC);
                 values.push(Value { ty, origin });
@@ -74,8 +74,8 @@ impl<'h> Solver<'h, '_> {
             return;
         }
         let input = Value::dynamic(self.load(site, frame, Selector::Sent));
-        self.method_candidates(site.owner, handler, |solver, id, code| {
-            let Code::Arm(arm) = code else {
+        self.for_origins(handler, |solver, id| {
+            let Some(arm) = solver.origin_arm(id) else {
                 return;
             };
             let request = Actuals {
@@ -92,26 +92,23 @@ impl<'h> Solver<'h, '_> {
     fn member_origin(
         &mut self,
         site: Site,
-        bases: Provenance,
-        key: Selector,
+        receiver: Value,
+        key: Property,
         inherited: Option<BoxedId>,
     ) -> Provenance {
-        let own = self.load(site, bases, key);
+        let bases = receiver.origin;
+        let own = self.property_access(site, bases, receiver, key, PropertyOp::Get);
         let Some(arm) = inherited else {
             return own;
         };
-        let code = Code::Arm(arm);
         if self
-            .builtin_row(code)
+            .builtin_row(arm)
             .is_some_and(|row| row.home == Home::FunctionPrototype)
+            && !self.has_property(site.owner, bases, Probe::Callable)
         {
-            let mut possible = false;
-            self.method_candidates(site.owner, bases, |_, _, _| possible = true);
-            if !possible {
-                return own;
-            }
+            return own;
         }
-        let method = self.facts.input(site.owner, Port::Function(code));
+        let method = self.facts.input(site.owner, Port::Function(arm));
         self.facts.origins.join(own, method)
     }
 
@@ -170,8 +167,13 @@ impl<'h> Solver<'h, '_> {
             ClassValue(class, _) => {
                 let (_, op) = hir_compat::class_op(expr)?;
                 match op {
-                    hir_compat::ClassOp::Reference | hir_compat::ClassOp::Home(true) => {
-                        Some(self.constructor_origin(owner, self.class_insts[class].class))
+                    hir_compat::ClassOp::Reference | hir_compat::ClassOp::Home(_) => {
+                        let home = if matches!(op, hir_compat::ClassOp::Home(false)) {
+                            ClassHome::Prototype
+                        } else {
+                            ClassHome::Constructor
+                        };
+                        Some(self.class_origin(owner, self.class_insts[class].class, home))
                     }
                     hir_compat::ClassOp::Fresh {
                         statics, parent, ..
@@ -183,7 +185,7 @@ impl<'h> Solver<'h, '_> {
                         for init in statics.initializers().flatten() {
                             if let hir_compat::StaticInit::Field(key, value) = init {
                                 let field = self.static_key(self.class_insts[class].class, key);
-                                self.store(owner, base, field, self.operand(value));
+                                self.store(owner, base, Member(Data, field), self.operand(value));
                             }
                         }
                         Some(base)
@@ -222,7 +224,12 @@ impl<'h> Solver<'h, '_> {
                 let output = Site::new(owner, Operation::Results(index));
                 if kind == perry_mir::Combinator::All {
                     let array = self.facts.allocation(output);
-                    self.store(owner, array, Selector::Element, Value::dynamic(value));
+                    self.store(
+                        owner,
+                        array,
+                        Member(Data, Property::Element),
+                        Value::dynamic(value),
+                    );
                     value = array;
                 }
                 self.store(owner, result, Selector::Fulfilled, Value::dynamic(value));
@@ -386,56 +393,14 @@ impl<'h> Solver<'h, '_> {
                 Some(dest)
             }
             NullishReceiver => Some(Provenance::EMPTY),
-            DynamicMember(MemberPlan::Builtin(arm)) => {
-                let (base, key) = hir_compat::member(expr)?;
-                let receiver = self.operand(base);
-                let key = self.selector(receiver.ty, key);
-                Some(self.member_origin(site, receiver.origin, key, Some(arm)))
-            }
-            DynamicMember(MemberPlan::Property) => {
+            DynamicMember(inherited) => {
                 let reference = hir_compat::Reference::of(expr)?;
-                let name = self.types.intern_name(reference.key.name()?);
                 let receiver = self.operand(reference.object);
-                let (kind, value) = match reference.access {
-                    hir_compat::Access::Read => (MemberKind::Getter, None),
-                    hir_compat::Access::Assign(value) => {
-                        (MemberKind::Setter, Some(self.operand(value)))
-                    }
-                    _ => return None,
-                };
-                let mut origin = Provenance::Pending;
-                let mut matched = false;
-                self.for_origins(receiver.origin, |solver, id| {
-                    let Some(arm) = solver.class_member_arm(owner, id, name, kind) else {
-                        return;
-                    };
-                    let result = solver.apply_instance(
-                        Actuals {
-                            receiver: Provenance::one(id),
-                            args: value.as_slice(),
-                            ..actuals
-                        },
-                        0,
-                        solver.boxed[arm].target,
-                    );
-                    origin = solver.facts.origins.join(origin, result);
-                    matched = true;
-                });
-                if !matched {
-                    return None;
+                let key = self.property_key(receiver.ty, reference.key);
+                if matches!(reference.access, hir_compat::Access::Read) {
+                    return Some(self.member_origin(site, receiver, key, inherited));
                 }
-                if receiver.origin.is_open()
-                    || matches!(receiver.origin, Provenance::Known(Members::Set(_)))
-                {
-                    let key = self.selector(receiver.ty, reference.key);
-                    if let Some(v) = value {
-                        self.store(site.owner, receiver.origin, key, v);
-                    } else {
-                        let data = self.load(site, receiver.origin, key);
-                        origin = self.facts.origins.join(origin, data);
-                    }
-                }
-                Some(value.map_or(origin, |v| v.origin))
+                Some(self.member_effect(site, receiver, key, reference.access, result))
             }
             Accessor(call) => {
                 let (base, access) = match expr {
@@ -468,8 +433,60 @@ impl<'h> Solver<'h, '_> {
                 }
                 Some(arg.origin)
             }
-            Call(_) | Forward { .. } | DynamicMember(MemberPlan::Dispatch) => {
-                let target = resolution.immediate_calls().next()?;
+            Super(home) => {
+                use hir_compat::SuperAccess;
+                let member = hir_compat::super_member(expr)?;
+                let (lookup, receiver) = match home {
+                    SuperPlan::Construct => return None,
+                    SuperPlan::Captured => {
+                        let (home, receiver) = member.home?;
+                        (self.operand(home).origin, self.operand(receiver))
+                    }
+                    SuperPlan::Static(id) => {
+                        let constructor = self.class_origin(
+                            owner,
+                            self.class_insts[id].class,
+                            ClassHome::Constructor,
+                        );
+                        (constructor, Value::dynamic(constructor))
+                    }
+                    SuperPlan::Instance(class) => {
+                        let home = class.map_or(Provenance::UNKNOWN, |class| {
+                            self.class_origin(owner, class, ClassHome::Prototype)
+                        });
+                        (home, Value::dynamic(self.receiver_origin(owner)))
+                    }
+                };
+                let base = self.load(site, lookup, Selector::Prototype);
+                let key = self.property_key(Ty::DYNAMIC, member.key);
+                if let SuperAccess::Set(rhs) = member.access {
+                    let value = self.operand(rhs);
+                    return Some(self.property_access(
+                        site,
+                        base,
+                        receiver,
+                        key,
+                        PropertyOp::Set(value),
+                    ));
+                }
+                actuals.receiver = receiver.origin;
+                actuals.function = self.property_access(site, base, receiver, key, PropertyOp::Get);
+                if let SuperAccess::Get = member.access {
+                    return Some(actuals.function);
+                }
+                let (args, spread) =
+                    self.operands_for(site, Arguments::Plain(member.access.arguments()));
+                Some(self.apply_boxed(
+                    Actuals {
+                        args: &args,
+                        spread,
+                        ..actuals
+                    },
+                    0,
+                    false,
+                ))
+            }
+            Call(target) | Forward { target, .. } => {
                 let args = if let Some(call) = resolution.source_call(expr) {
                     if let Callee::Value(callee) = call.callee {
                         actuals.function = self.operand(callee).origin;
@@ -477,7 +494,7 @@ impl<'h> Solver<'h, '_> {
                             let receiver = self.operand(base);
                             actuals.receiver = receiver.origin;
                             if actuals.function == Provenance::Pending && target.needs_value() {
-                                let key = self.selector(receiver.ty, key);
+                                let key = self.property_key(receiver.ty, key);
                                 let plan = self
                                     .index
                                     .expressions
@@ -485,11 +502,11 @@ impl<'h> Solver<'h, '_> {
                                     .and_then(|id| self.inst_sites[owner].get(id))
                                     .and_then(|s| s.resolution);
                                 let inherited = match plan {
-                                    Some(DynamicMember(MemberPlan::Builtin(arm))) => Some(arm),
+                                    Some(DynamicMember(arm)) => arm,
                                     _ => None,
                                 };
                                 actuals.function =
-                                    self.member_origin(site, receiver.origin, key, inherited);
+                                    self.member_origin(site, receiver, key, inherited);
                             }
                         }
                     }
@@ -497,8 +514,8 @@ impl<'h> Solver<'h, '_> {
                         && target.needs_value()
                         && let Some(class) = self.referenced_class(expr)
                     {
-                        let base = self.constructor_origin(owner, class);
-                        let key = Selector::Field(self.types.intern_name(method));
+                        let base = self.class_origin(owner, class, ClassHome::Constructor);
+                        let key = Member(Data, Property::Field(self.types.intern_name(method)));
                         actuals.receiver = base;
                         actuals.function = self.load(site, base, key);
                     }
@@ -511,16 +528,7 @@ impl<'h> Solver<'h, '_> {
                         actuals.receiver = self.facts.allocation(site);
                     }
                     call.args
-                } else if let Some(member) = hir_compat::super_member(expr) {
-                    actuals.receiver = match member.home {
-                        Some((_, receiver)) => self.operand(receiver).origin,
-                        None => self.receiver_origin(owner),
-                    };
-                    Arguments::Plain(member.access.arguments())
                 } else {
-                    if matches!(resolution, DynamicMember(_)) {
-                        return None;
-                    }
                     if let Some((base, _)) = hir_compat::member(expr) {
                         actuals.receiver = self.operand(base).origin;
                     }
