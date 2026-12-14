@@ -280,7 +280,6 @@ macro_rules! intrinsic_catalog {
                 GcUnpin = "perry_gc_unpin" (I32);
                 IoCancel = "perry_io_cancel" ();
                 PromiseAll = "perry_promise_all" (I32) -> I32;
-                PromiseAllSettled = "perry_promise_all_settled" (I32) -> I32;
                 PromiseCombineCollectible = "perry_promise_combine_collectible" (I32, I32, I32) -> I32;
                 PromiseNewCollectible = "perry_promise_new_collectible" (I32) -> I32;
                 PromiseRace = "perry_promise_race" (I32) -> I32;

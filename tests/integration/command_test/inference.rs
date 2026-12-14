@@ -45,6 +45,12 @@ function twins(n: number) {
     const z = [n]
     return {x:z, y:z, w:[n]}
 }
+let buffer = []
+const retained = buffer
+buffer = 2
+retained.push(9)
+console.log(buffer, retained[0])
+
 const first = twins(1), second = twins(2)
 const saved: (number | undefined)[] = first.x
 first.x = second.x
@@ -176,7 +182,7 @@ console.log(numbers[0], current.first === object)
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "undefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\nundefined undefined changed true\nundefined undefined\nundefined true true undefined\n1 1\nk 2\n0\n1,2\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n"
+        "2 9\nundefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\nundefined undefined changed true\nundefined undefined\nundefined true true undefined\n1 1\nk 2\n0\n1,2\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n"
     );
     Ok(())
 }

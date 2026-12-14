@@ -236,9 +236,21 @@ impl Solver<'_, '_> {
                 let target = self.facts.origins.edges[app.edge].target;
                 // A caller supplies code. Its closure environment stays on
                 // the substituted receiver, never in the callee's scope.
+                let template = self.instances[target].template;
                 let guest = !self.runs_natively(target);
+                let asynchronous = self.index.view(template).is_async
+                    || self
+                        .index
+                        .closure_owner(template)
+                        .is_some_and(|parent| self.index.view(parent).is_async);
                 self.method_candidates(caller, base, |solver, _, code| {
-                    if guest || solver.builtin_home(code).is_some() {
+                    let external = match code {
+                        Code::Bound => true,
+                        Code::Arm(arm) => {
+                            !solver.index.in_runtime(solver.boxed[arm].identity.template)
+                        }
+                    };
+                    if guest || solver.builtin_home(code).is_some() || asynchronous && external {
                         let local = solver.facts.input(target, Port::Function(code));
                         solver.facts.write_origin(slot, local);
                     }
@@ -364,11 +376,10 @@ impl Solver<'_, '_> {
             } else {
                 self.raised.origin = self.facts.origins.join(self.raised.origin, thrown.origin);
             }
-            if let TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_) = view.kind {
-                let key = if matches!(view.kind, TemplateKind::PromiseResolve(_)) {
-                    Selector::Fulfilled
-                } else {
-                    Selector::Rejected
+            if let TemplateKind::Settler { kind, .. } = view.kind {
+                let key = match kind {
+                    perry_mir::SettleKind::Fulfill => Selector::Fulfilled,
+                    perry_mir::SettleKind::Reject => Selector::Rejected,
                 };
                 self.store(
                     caller,

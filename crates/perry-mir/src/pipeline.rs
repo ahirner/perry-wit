@@ -179,10 +179,7 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     let mut rounds = run_to_fixpoint(&mut cleanup, root, ctx, &mut analyses)?;
 
     let mut bounds = Passes::default();
-    bounds.add_pass(FnPass(
-        "specialize-future-inputs",
-        crate::foreign::specialize_future_inputs,
-    ));
+    bounds.add_pass(FnPass("project-fulfilled", crate::facts::project_fulfilled));
     bounds.add_pass(FnPass(
         "normalize-json-copy",
         crate::json_copy::normalize_json_copy,

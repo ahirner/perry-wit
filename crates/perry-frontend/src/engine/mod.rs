@@ -406,7 +406,7 @@ impl<'s> InstancePlans<'s> {
             .map(|local| local.id)
     }
 
-    pub(crate) fn local(&self, id: perry_hir::types::LocalId) -> Result<&types::LocalInfo<'s>> {
+    pub(crate) fn local(&self, id: perry_hir::types::LocalId) -> Result<&types::LocalInfo> {
         self.locals
             .row(id)
             .ok_or_else(|| perry_wit_diagnostics::internal!("unindexed local {id}"))

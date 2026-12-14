@@ -4,6 +4,7 @@ use perry_mir::iteration::Yield;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Holes {
+    Present,
     Dense,
     Skip,
     Preserve(Ptr<BasicBlock>),
@@ -99,6 +100,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let current = b.load(ctx, index)?;
                 let item = match input {
                     Input::Array(value, holes) | Input::Slice(value, _, holes) => match holes {
+                        Holes::Present => b.element_at(ctx, value, current)?,
                         Holes::Dense => b.array_value(ctx, value, current)?,
                         Holes::Skip | Holes::Preserve(_) => {
                             let present = if b.shapes.specialization.flags.sparse_arrays() {

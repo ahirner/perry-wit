@@ -233,6 +233,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         } = req;
         let view = self.index.view(template);
         let runtime = self.index.in_runtime(template);
+        let args = if matches!(view.kind, TemplateKind::Settler { .. }) {
+            &args[..args.len().min(view.input_arity())]
+        } else {
+            args
+        };
         let receiver = if view.captures_this {
             capture_owner.receiver(&self.instances)
         } else if let Some(Receiver::Object(ty)) = receiver
@@ -347,14 +352,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             canonical_buf.as_slice()
         } else {
             args
-        };
-        let is_promise_handle = matches!(
-            view.kind,
-            TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_)
-        );
-        let args = match args {
-            [first, ..] if is_promise_handle => std::slice::from_ref(first),
-            _ => args,
         };
         let inputs = self.types.tuple(args);
         let args_key = self.argument_key(inputs, caller);
@@ -544,7 +541,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let incoming = supplied.unwrap_or(Ty::VOID);
                 let incoming = if self.index.locals.rows[local]
                     .flags
-                    .intersects(LocalFlags::WRITTEN)
+                    .contains(LocalFlags::REASSIGNED)
                 {
                     self.types.widened(incoming)
                 } else {
@@ -675,25 +672,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         });
         self.type_bindings.push(type_bindings.into_boxed_slice());
         self.instance_index.insert(key, inst_id);
-        let mut sites = InstanceSites::default();
-        for &(site, kind, resolve_tid, reject_tid) in self.index.promises(template) {
-            let resolution = SiteResolution::Promise {
-                value_loc: self.facts.alloc(Ty::BOTTOM),
-                settlers: [resolve_tid, reject_tid],
-                plan: match kind {
-                    crate::engine::boundary::PromiseSiteKind::New => PromisePlan::PendingExecutor,
-                    crate::engine::boundary::PromiseSiteKind::Await => PromisePlan::AwaitValue,
-                },
-            };
-            sites.0.push((
-                site,
-                SiteEntry {
-                    resolution: Some(resolution),
-                    ..SiteEntry::default()
-                },
-            ));
-        }
-        self.inst_sites.push(sites);
+        self.inst_sites.push(InstanceSites::default());
         self.generated_calls.push(GeneratedCalls::default());
         self.subscriptions.inputs.push(Vec::new());
         self.facts.origins.scopes.push(Default::default());

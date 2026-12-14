@@ -24,8 +24,8 @@
   },
   {
     "workload": "io (64 KiB)",
-    "bytes": 47087,
-    "core_bytes": 40556,
+    "bytes": 47084,
+    "core_bytes": 40553,
     "defined_functions": 119,
     "helper_functions": 108,
     "optimization": {
@@ -47,8 +47,8 @@
   },
   {
     "workload": "incoming-stream (4 MiB)",
-    "bytes": 37568,
-    "core_bytes": 35724,
+    "bytes": 37565,
+    "core_bytes": 35721,
     "defined_functions": 119,
     "helper_functions": 108,
     "optimization": {
@@ -70,8 +70,8 @@
   },
   {
     "workload": "bounded-http-exact (4 MiB)",
-    "bytes": 63197,
-    "core_bytes": 56833,
+    "bytes": 63194,
+    "core_bytes": 56830,
     "defined_functions": 142,
     "helper_functions": 134,
     "optimization": {
@@ -93,8 +93,8 @@
   },
   {
     "workload": "bounded-http-overflow",
-    "bytes": 63197,
-    "core_bytes": 56833,
+    "bytes": 63194,
+    "core_bytes": 56830,
     "defined_functions": 142,
     "helper_functions": 134,
     "optimization": {
@@ -116,8 +116,8 @@
   },
   {
     "workload": "unbounded-http-bytes (4 MiB)",
-    "bytes": 63541,
-    "core_bytes": 56453,
+    "bytes": 63538,
+    "core_bytes": 56450,
     "defined_functions": 150,
     "helper_functions": 139,
     "optimization": {
@@ -402,8 +402,8 @@
   },
   {
     "workload": "example: HTTP handler",
-    "bytes": 61505,
-    "core_bytes": 53475,
+    "bytes": 61502,
+    "core_bytes": 53472,
     "defined_functions": 171,
     "helper_functions": 142,
     "optimization": {
@@ -420,8 +420,8 @@
   },
   {
     "workload": "HTTP handler with error paths",
-    "bytes": 76527,
-    "core_bytes": 68497,
+    "bytes": 76524,
+    "core_bytes": 68494,
     "defined_functions": 190,
     "helper_functions": 160,
     "optimization": {
@@ -438,8 +438,8 @@
   },
   {
     "workload": "example: merge_docs",
-    "bytes": 138570,
-    "core_bytes": 132101,
+    "bytes": 138477,
+    "core_bytes": 132008,
     "defined_functions": 253,
     "helper_functions": 246,
     "optimization": {
@@ -456,13 +456,13 @@
   },
   {
     "workload": "example: merge_task",
-    "bytes": 19537,
-    "core_bytes": 19145,
+    "bytes": 19562,
+    "core_bytes": 19170,
     "defined_functions": 53,
     "helper_functions": 47,
     "optimization": {
-      "cleanup_rounds": 6,
-      "constraint_visits": 285,
+      "cleanup_rounds": 5,
+      "constraint_visits": 286,
       "numeric_contexts": 5,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
@@ -778,8 +778,8 @@
   },
   {
     "workload": "async frame liveness",
-    "bytes": 20951,
-    "core_bytes": 19996,
+    "bytes": 20948,
+    "core_bytes": 19993,
     "defined_functions": 66,
     "helper_functions": 58,
     "optimization": {

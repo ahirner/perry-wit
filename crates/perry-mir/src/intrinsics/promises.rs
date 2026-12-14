@@ -1,8 +1,8 @@
-//! Promise construction, combination and settled-value projections.
+//! Promise construction and combination.
 use super::*;
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract};
-use crate::types::{PromiseType, SettledType};
+use crate::types::PromiseType;
 use pliron::r#type::TypeHandle;
 
 /// How a [PromiseCombinatorOp] settles.
@@ -13,12 +13,10 @@ pub enum Combinator {
     All,
     /// `Promise.race`: the first settled input, in time and then input order.
     Race,
-    /// `Promise.allSettled`: every input once all have settled, as `perry.settled` views.
-    AllSettled,
 }
 
 op_schema! {
-    /// `Promise.all`, `Promise.race` and `Promise.allSettled` of `perry.array<perry.promise<T>>`.
+    /// `Promise.all` and `Promise.race` of `perry.array<perry.promise<T>>`.
     pub PromiseCombinatorOp(promises) -> optional;
     name = "perry.promise_combinator";
     format = "attr($perry_combinator, $Combinator) ` ` $0 ` : ` type($0)";
@@ -39,10 +37,6 @@ op_schema! {
         let settled = match combinator {
             Combinator::All => ArrayType::get(ctx, value).into(),
             Combinator::Race => value,
-            Combinator::AllSettled => {
-                let settled = SettledType::get(ctx, value).into();
-                ArrayType::get(ctx, settled).into()
-            }
         };
         Some(PromiseType::get(ctx, settled).into())
     };
@@ -63,13 +57,13 @@ op_schema! {
 
 op_schema! {
     /// Project the immutable payload of a promise proven fulfilled at this program point.
-    pub PromiseValueOp(promise) -> optional;
+    pub PromiseValueOp(promise) -> fallible;
     name = "perry.promise_value";
     format = "$0 ` : ` type($0)";
     constructors { pub new(promise: Value) => infer(promise); }
-    result(ctx, promise: Value): TypeHandle =
-        Some(crate::typed::<PromiseType>(ctx, promise.get_type(ctx))?.deref(ctx).value());
+    result(ctx, promise: Value): TypeHandle = PromiseType::payload(ctx, promise.get_type(ctx));
     error = IntrinsicErr::PromiseResult("perry.promise_value");
+    invalid_source = IntrinsicErr::PromiseResult("perry.promise_value");
 }
 
 op_schema! {
@@ -134,44 +128,4 @@ op_schema! {
     result(ctx): () = ();
     error = IntrinsicErr::Settle;
     check matches_payload => IntrinsicErr::Settle;
-}
-
-/// A property of a `Promise.allSettled` result element.
-#[pliron::derive::pliron_attr(name = "perry.settled_field", format, verifier = "succ")]
-#[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
-pub enum SettledField {
-    /// `"fulfilled"` or `"rejected"`.
-    Status,
-    /// The fulfillment value, or `undefined`.
-    Value,
-    /// The rejection (an exception), or `undefined`.
-    Reason,
-}
-
-op_schema! {
-    /// `settled.status`, `settled.value` or `settled.reason`.
-    pub SettledFieldOp(settled) -> optional;
-    name = "perry.settled_field";
-    format = "attr($perry_settled_field, $SettledField) ` ` $0 ` : ` type($0)";
-    attributes = (perry_settled_field: SettledField);
-    constructors {
-        /// `None` unless `settled` is a `perry.settled` value.
-        pub new(field: SettledField, settled: Value) => infer(settled, field);
-    }
-    attribute(field: SettledField, get_attr_perry_settled_field, set_attr_perry_settled_field) = field => IntrinsicErr::Settled;
-    prepare(_this) { let field = *field; }
-    result(ctx, settled: Value, field: SettledField): TypeHandle = {
-        let value = crate::typed::<SettledType>(ctx, settled.get_type(ctx))?
-            .deref(ctx)
-            .value();
-        Some(match field {
-            SettledField::Status => StringType::get(ctx).into(),
-            SettledField::Value => OptionalType::get(ctx, value).into(),
-            SettledField::Reason => {
-                let exception = ExceptionType::get(ctx).into();
-                OptionalType::get(ctx, exception).into()
-            }
-        })
-    };
-    error = IntrinsicErr::Settled;
 }

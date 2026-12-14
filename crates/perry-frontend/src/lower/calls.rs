@@ -922,16 +922,15 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Ok(self.emit_value(PromiseRejectedOp::new(ctx, reason, settled), ctx))
                 }
             }
-            Combine(combinator) => {
+            Combine(combinator, value) => {
                 let [inputs] = args else {
                     let name = match combinator {
                         Combinator::All => "all",
-                        Combinator::AllSettled => "allSettled",
                         Combinator::Race => "race",
                     };
                     bail_diag!(codes::TYPE_MISMATCH, "Promise.{name} takes one array");
                 };
-                let inputs = self.combinator_inputs(ctx, inputs)?;
+                let inputs = self.combinator_inputs(ctx, inputs, value)?;
                 let op = PromiseCombinatorOp::new(ctx, combinator, inputs).ok_or_else(|| {
                     unsupported!("Promise combinators take an array of promises of one type")
                 })?;
@@ -943,108 +942,43 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
-    fn combinator_inputs(&mut self, ctx: &mut Context, inputs: &'s Expr) -> Result<Value> {
+    fn combinator_inputs(
+        &mut self,
+        ctx: &mut Context,
+        inputs: &'s Expr,
+        plan: crate::source::Settlement,
+    ) -> Result<Value> {
         use crate::lower::control_flow::{ArrayOutput, Holes, Input};
-        let Expr::Array(items, _) = inputs else {
-            let array = self.expression(ctx, inputs)?;
-            let element = perry_mir::typed::<ArrayType>(ctx, array.get_type(ctx))
-                .map(|a| a.deref(ctx).element());
-            if !self.shapes.specialization.flags.sparse_arrays()
-                && element.is_some_and(|e| e.deref(ctx).is::<PromiseType>())
+        let settled = self.shapes.resolved_binding(plan.value())?.carrier;
+        let promise = PromiseType::get(ctx, settled).into();
+        if matches!(inputs, Expr::Array(items, _) if items.is_empty()) {
+            return Ok(self.emit_value(ArrayNewOp::new(ctx, promise, Vec::new()), ctx));
+        }
+        let array = self.expression(ctx, inputs)?;
+        let input = match perry_mir::typed::<ArrayType>(ctx, array.get_type(ctx)) {
+            Some(ty)
+                if !self.shapes.specialization.flags.sparse_arrays()
+                    && ty.deref(ctx).element() == promise =>
             {
                 return Ok(array);
             }
-            let (input, target) = if let Some(elem) = element {
-                (Input::Array(array, Holes::Dense), Some(elem))
-            } else {
-                (self.iterable_input(ctx, array)?, None)
-            };
-            return self.collect_items(ctx, input, |b, ctx, item, _, _| {
-                let item = match target {
-                    Some(ty) => b.fit(ctx, item, ty)?,
-                    None => item,
-                };
-                Ok(ArrayOutput::Item(b.as_promise_value(ctx, item)?))
-            });
+            Some(_) => Input::Array(array, Holes::Dense),
+            None => self.iterable_input(ctx, array)?,
         };
-        let mut inputs = Vec::with_capacity(items.len());
-        let mut item_settled = Vec::with_capacity(items.len());
-        for item in items {
-            if matches!(
-                self.site(item)?.resolution,
-                Some(crate::engine::solve::SiteResolution::Static(
-                    crate::source::StaticMethod::Reject
-                ))
-            ) && let Some([reason]) = hir_compat::call_arguments(item)
-            {
-                inputs.push(CombinatorInput::Reject(self.throw_operand(ctx, reason)?));
-            } else {
-                let value = self.expression(ctx, item)?;
-                let ty = value.get_type(ctx);
-                let elem_ty = if let Some(promise) =
-                    perry_mir::typed::<PromiseType>(ctx, present_type(ctx, ty))
-                {
-                    let inner = promise.deref(ctx).value();
-                    match absence(ctx, ty) {
-                        Some(states) => crate::lower::coerce::admitting(ctx, inner, states),
-                        None => inner,
-                    }
-                } else {
-                    ty
-                };
-                item_settled.push(elem_ty);
-                inputs.push(CombinatorInput::Lowered(value));
-            }
-        }
-        let settled = if let Some((&first, rest)) = item_settled.split_first() {
-            let inner = present_type(ctx, first);
-            let mut states = absence(ctx, first);
-            let mut uniform = true;
-            for &ty in rest {
-                let ty_inner = present_type(ctx, ty);
-                if ty_inner != inner {
-                    uniform = false;
-                    break;
-                }
-                states = perry_mir::Absence::join_optional(states, absence(ctx, ty));
-            }
-            if uniform {
-                states.map_or(inner, |states| {
-                    perry_mir::OptionalType::get_with(ctx, inner, states).into()
-                })
-            } else {
-                JsonType::get(ctx).into()
-            }
-        } else {
-            void_type(ctx)
-        };
-        let promise: TypeHandle = PromiseType::get(ctx, settled).into();
-        let mut values = Vec::with_capacity(items.len());
-        for input in inputs {
-            let value = match input {
-                CombinatorInput::Lowered(value) => value,
-                CombinatorInput::Reject(reason) => {
-                    self.emit_value(PromiseRejectedOp::new(ctx, reason, settled), ctx)
-                }
-            };
-            let value = if value.get_type(ctx) == promise {
-                value
-            } else if present_type(ctx, value.get_type(ctx))
+        self.collect_items(ctx, input, |b, ctx, item, _, _| {
+            let value = if let crate::source::Settlement::Thenable(target) = plan {
+                b.call_instance(ctx, target, &[item])?
+                    .ok_or_else(|| internal!("missing assimilation promise"))?
+            } else if present_type(ctx, item.get_type(ctx))
                 .deref(ctx)
                 .is::<PromiseType>()
             {
-                self.coerce_promise(ctx, value, settled)?
+                b.coerce_promise(ctx, item, settled)?
             } else {
-                let value = self.fit(ctx, value, settled)?;
-                self.emit_value(PromiseResolvedOp::new(ctx, value), ctx)
+                let item = b.fit(ctx, item, settled)?;
+                b.emit_value(PromiseResolvedOp::new(ctx, item), ctx)
             };
-            values.push(value);
-        }
-        Ok(self.emit_value(ArrayNewOp::new(ctx, promise, values), ctx))
+            Ok(ArrayOutput::Item(value))
+        })
     }
-}
-
-enum CombinatorInput {
-    Lowered(Value),
-    Reject(Value),
 }

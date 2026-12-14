@@ -349,7 +349,9 @@ impl<'h> Solver<'h, '_> {
         };
         if let Some(i) = position {
             return match kind {
-                TyKind::Tuple(_) | TyKind::Dynamic | TyKind::Open => Selector::Item(i),
+                TyKind::Tuple(_) | TyKind::Dynamic | TyKind::Open | TyKind::Caught(_) => {
+                    Selector::Item(i)
+                }
                 TyKind::Union(_) if self.type_may_be_array(ty) => Selector::Item(i),
                 TyKind::Array(_) | TyKind::Cell { .. } => Selector::Element,
                 _ => Selector::Field(self.types.intern_name(&i.to_string())),
@@ -375,7 +377,7 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    fn spread_element(&mut self, site: Site, source: &Expr) -> Value {
+    pub(super) fn spread_element(&mut self, site: Site, source: &Expr) -> Value {
         let from = self.operand(source);
         let origin = self.iterator_item(site, from, None);
         let ty = self.types.listed(from.ty).unwrap_or(Ty::BOTTOM);
@@ -559,7 +561,7 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         fields: impl IntoIterator<Item = (Selector, &'a mut Ty)>,
     ) {
-        if let Some((reader, expr)) = self.active_site {
+        if let Some((reader, Some(expr))) = self.active_site {
             let site = Site::new(reader, Operation::Expression(expr));
             let base = self.facts.intern(Origin::Alloc(site));
             for (key, ty) in fields {
@@ -829,6 +831,10 @@ impl<'h> Solver<'h, '_> {
                     }
                     return bound;
                 }
+                Intrinsic(Op::JsonPromiseOrigin, [promise]) => return self.operand(promise).origin,
+                Intrinsic(Op::JsonPromiseValue, [promise]) => {
+                    return self.load(site, self.operand(promise).origin, Selector::Fulfilled);
+                }
                 Intrinsic(Op::JsonIterBegin, [iterator]) => {
                     return self.load(site, self.operand(iterator).origin, Selector::Iterated);
                 }
@@ -843,13 +849,6 @@ impl<'h> Solver<'h, '_> {
                     return Provenance::EMPTY;
                 }
                 _ => {}
-            }
-        }
-        if let Expr::Await(inner, _) = expr {
-            let from = self.operand(inner);
-            if self.types.is_promise_ty(from.ty) {
-                let reason = self.load(site, from.origin, Selector::Rejected);
-                self.raised.origin = self.facts.origins.join(self.raised.origin, reason);
             }
         }
         if ty == Ty::BOTTOM {
@@ -888,13 +887,8 @@ impl<'h> Solver<'h, '_> {
         if let Some(record) = self.index.locals.expression(expr) {
             use hir_compat::RecordExpr::*;
             return match record {
-                Value(value) | Payload(_, value) | RequireObject(value) => {
+                Value(value) | Payload(_, value) | RequireObject(value) | RestAppend(value, _) => {
                     self.operand(value).origin
-                }
-                RestAppend(array, item) => {
-                    let base = self.operand(array).origin;
-                    self.store(reader, base, Selector::Element, self.operand(item));
-                    base
                 }
                 _ => Provenance::EMPTY,
             };
@@ -1012,14 +1006,6 @@ impl<'h> Solver<'h, '_> {
                 let base = self.facts.allocation(site);
                 self.copy_fields(site, base, self.operand(object), exclude_keys);
                 base
-            }
-            Expr::Await(inner, _) => {
-                let promise = self.operand(inner);
-                if self.types.is_promise_ty(promise.ty) {
-                    self.load(site, promise.origin, Selector::Fulfilled)
-                } else {
-                    promise.origin
-                }
             }
             Expr::New { args, .. } if self.types.array_storage_loc(ty).is_some() => {
                 let base = self.facts.allocation(site);

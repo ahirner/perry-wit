@@ -96,12 +96,9 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
             return Ok(*layout);
         }
         let fields = match self.index.view(ident.template).kind {
-            TemplateKind::PromiseResolve(site) | TemplateKind::PromiseReject(site) => {
-                let loc = super::SiteEntry::promise(
-                    &self.solved.inst_sites,
-                    ident.capture_owner,
-                    site.index,
-                )?;
+            TemplateKind::Settler { site, .. } => {
+                let loc =
+                    super::SiteEntry::promise(&self.solved.inst_sites, ident.capture_owner, site)?;
                 let elem = self.solved.locations[loc];
 
                 vec![EnvironmentField::Settler(elem)]

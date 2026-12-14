@@ -82,6 +82,12 @@ impl<'h> Solver<'h, '_> {
         self.facts.origins.join(own, method)
     }
 
+    fn resume_value(&mut self, site: Site, promise: Provenance) -> Provenance {
+        let reason = self.load(site, promise, Selector::Rejected);
+        self.raised.origin = self.facts.origins.join(self.raised.origin, reason);
+        self.load(site, promise, Selector::Fulfilled)
+    }
+
     pub(in crate::engine::solve::origins) fn apply_site(
         &mut self,
         site: Site,
@@ -121,8 +127,60 @@ impl<'h> Solver<'h, '_> {
             }
             return Some(actuals.receiver);
         }
+        if let Expr::Await(inner, _) = expr
+            && matches!(
+                resolution,
+                None | Some(Promise {
+                    plan: PromisePlan::AwaitValue,
+                    ..
+                })
+            )
+        {
+            let from = self.operand(inner);
+            return Some(if self.types.is_promise_ty(from.ty) {
+                self.resume_value(site, from.origin)
+            } else {
+                from.origin
+            });
+        }
         let resolution = resolution?;
         match resolution {
+            Static(crate::source::StaticMethod::Combine(kind, plan)) => {
+                let Operation::Expression(index) = site.operation else {
+                    return None;
+                };
+                let source = hir_compat::call_arguments(expr)?.first()?;
+                let item = self.spread_element(site, source);
+                let result = self.facts.allocation(site);
+                let promise = match plan {
+                    crate::source::Settlement::Thenable(target) => self.apply_instance(
+                        Actuals {
+                            args: &[item],
+                            ..actuals
+                        },
+                        0,
+                        target,
+                    ),
+                    crate::source::Settlement::Direct(_) => item.origin,
+                };
+                let reason = self.load(site, promise, Selector::Rejected);
+                self.store(owner, result, Selector::Rejected, Value::dynamic(reason));
+                let mut value = self.load(site, promise, Selector::Fulfilled);
+                if matches!(plan, crate::source::Settlement::Direct(_))
+                    && !self.types.kind(item.ty).is_promise()
+                {
+                    value = self.facts.origins.join(item.origin, value);
+                }
+                if kind == perry_mir::Combinator::All {
+                    let array = self
+                        .facts
+                        .allocation(Site::new(owner, Operation::Results(index)));
+                    self.store(owner, array, Selector::Element, Value::dynamic(value));
+                    value = array;
+                }
+                self.store(owner, result, Selector::Fulfilled, Value::dynamic(value));
+                Some(result)
+            }
             CollectionNew(_, init) => {
                 let dest = self.facts.allocation(site);
                 if let CollectionInit::Populate(target) = init {
@@ -194,13 +252,54 @@ impl<'h> Solver<'h, '_> {
                 );
                 Some(Provenance::EMPTY)
             }
+            Generator {
+                driver: Some(target),
+            } => {
+                let Expr::LinkGeneratorPrototype { obj, .. } = expr else {
+                    return None;
+                };
+                let step = self.operand(obj);
+                self.apply_instance(
+                    Actuals {
+                        args: &[step],
+                        ..actuals
+                    },
+                    0,
+                    target,
+                );
+                Some(self.facts.allocation(site))
+            }
+            Promise {
+                plan: PromisePlan::DynamicAwait(target),
+                ..
+            } => {
+                let Expr::Await(inner, _) = expr else {
+                    return None;
+                };
+                let value = self.operand(inner);
+                let promise = self.apply_instance(
+                    Actuals {
+                        args: &[value],
+                        ..actuals
+                    },
+                    0,
+                    target,
+                );
+                Some(self.resume_value(site, promise))
+            }
             Promise {
                 plan: PromisePlan::Invoke(executor),
                 ..
             } => {
                 let dest = self.facts.allocation(site);
-                let args = hir_compat::call_arguments(expr)?;
-                actuals.function = self.operand(args.first()?).origin;
+                if let Expr::Await(thenable, _) = expr {
+                    actuals.receiver = self.operand(thenable).origin;
+                    let key = Selector::Field(self.types.intern_name("then"));
+                    actuals.function = self.load(site, actuals.receiver, key);
+                } else {
+                    let args = hir_compat::call_arguments(expr)?;
+                    actuals.function = self.operand(args.first()?).origin;
+                }
                 let handles = executor
                     .handles
                     .map(|h| Value::dynamic(h.map_or(Provenance::EMPTY, |_| dest)));
@@ -213,7 +312,11 @@ impl<'h> Solver<'h, '_> {
                     0,
                     executor.call,
                 );
-                Some(dest)
+                Some(if matches!(expr, Expr::Await(..)) {
+                    self.resume_value(site, dest)
+                } else {
+                    dest
+                })
             }
             PromiseReaction { helper, .. } => {
                 let reaction = self.helpers.reactions[helper];

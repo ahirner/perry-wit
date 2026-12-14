@@ -240,6 +240,20 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return self.bridged_intrinsic(ctx, op, args);
             }
             (Unsupported(message), _) => bail_unsupported!("{message}"),
+            (Generator { driver }, Expr::LinkGeneratorPrototype { obj, .. }) => {
+                use crate::engine::builtins::GeneratorKind;
+                let step = self.dynamic_operand(ctx, obj)?;
+                let (resume, kind) = match driver {
+                    Some(target) => {
+                        let resume = self
+                            .call_instance(ctx, target, &[step])?
+                            .ok_or_else(|| internal!("missing generator resume function"))?;
+                        (resume, GeneratorKind::Async)
+                    }
+                    None => (step, GeneratorKind::Sync),
+                };
+                self.generator_object(ctx, resume, kind)?
+            }
             (
                 RuntimeCall { target, hooks },
                 Expr::JsonStringify(value) | Expr::JsonStringifyFull(value, ..),
@@ -471,15 +485,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             ) => self.await_thenable(ctx, value_loc, executor, operand, *byte_offset)?,
             (
                 Promise {
-                    plan: crate::engine::solve::PromisePlan::DynamicAwait,
+                    plan: crate::engine::solve::PromisePlan::DynamicAwait(target),
                     ..
                 },
                 Expr::Await(operand, _),
             ) => {
                 let value = self.expression(ctx, operand)?;
                 let promise = self
-                    .runtime_call(ctx, Runtime::AssimilateThenable, &[value])?
-                    .ok_or_else(|| internal!("missing thenable assimilation function"))?;
+                    .call_instance(ctx, target, &[value])?
+                    .ok_or_else(|| internal!("missing assimilation promise"))?;
                 self.emit_value(AwaitOp::new(ctx, promise).to_diag(ctx)?, ctx)
             }
             (ReadFile { text }, Expr::Call { args, .. }) => self.read_file(ctx, args, text)?,

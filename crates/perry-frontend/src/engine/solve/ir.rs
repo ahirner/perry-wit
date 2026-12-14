@@ -16,7 +16,7 @@ impl CaptureOwner {
     pub(in crate::engine) fn location(
         mut self,
         instances: &IdxVec<InstanceId, Instance>,
-        local: LocalInfo<'_>,
+        local: LocalInfo,
         collapsed: Option<LocId>,
     ) -> Option<LocId> {
         let slot = match local.storage {
@@ -349,7 +349,7 @@ pub(crate) enum PromisePlan {
     PendingExecutor,
     AwaitValue,
     Invoke(PromiseExecutor),
-    DynamicAwait,
+    DynamicAwait(InstanceId),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -451,13 +451,15 @@ pub(crate) enum SiteResolution {
         text: bool,
     },
     Cell(LocId),
+    Generator {
+        driver: Option<InstanceId>,
+    },
     FoldBool(bool),
     ResolvedIntrinsic(perry_mir::Intrinsic),
     /// The receiver's native element or private field slot answers the presence check.
     NativeSlot,
     Promise {
         value_loc: LocId,
-        settlers: [TemplateId; 2],
         plan: PromisePlan,
     },
     PromiseReaction {
@@ -489,7 +491,18 @@ impl SiteResolution {
         let direct = |id| CallTarget::Function(FunctionTarget::Direct(id));
         let calls = match self {
             Self::Call(call) | Self::Forward { target: call, .. } => [Some(call), None],
-            Self::RuntimeCall { target, .. } => [Some(direct(target)), None],
+            Self::Generator {
+                driver: Some(target),
+            }
+            | Self::Promise {
+                plan: PromisePlan::DynamicAwait(target),
+                ..
+            }
+            | Self::Static(crate::source::StaticMethod::Combine(
+                _,
+                crate::source::Settlement::Thenable(target),
+            ))
+            | Self::RuntimeCall { target, .. } => [Some(direct(target)), None],
             Self::CollectionNew(_, CollectionInit::Populate(target)) => [
                 Some(CallTarget::Method(FunctionTarget::Direct(target))),
                 None,

@@ -1,6 +1,5 @@
 //! Signatures for promise handles and specialized runtime helpers.
 use super::InstancePlanner;
-use crate::engine::boundary::TemplateKind;
 use crate::engine::solve::{HelperId, Instance, ReactionKind};
 use crate::engine::types::Ty;
 use crate::engine::{NativeBody, NativeFunction, NativeParam};
@@ -10,7 +9,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
     pub(super) fn promise_handle_function(
         &mut self,
         inst: &Instance,
-        kind: TemplateKind,
+        kind: perry_mir::SettleKind,
     ) -> Result<()> {
         let identity = inst.identity();
         self.environment(identity)?;
@@ -18,11 +17,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         if let [ty] = self.types.tuple_slice(inst.args) {
             params.push(NativeParam::Value(*ty));
         }
-        let settle = if matches!(kind, TemplateKind::PromiseResolve(_)) {
-            perry_mir::SettleKind::Fulfill
-        } else {
-            perry_mir::SettleKind::Reject
-        };
         self.native.push((
             inst.emitted_func_id,
             NativeFunction {
@@ -31,7 +25,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 result: Ty::VOID,
                 is_async: false,
                 body: NativeBody::Settle {
-                    kind: settle,
+                    kind,
                     reject_payload: inst.reject_payload,
                 },
             },

@@ -58,10 +58,8 @@ impl<'h> ModuleIndex<'h> {
             ctx,
             declarations,
             types,
-            promise_sites: Vec::new(),
             bindings: IdxVec::default(),
             defined_locals: BitSet::default(),
-            pending_captures: Vec::new(),
             external_uses: Vec::new(),
             checked_globals: Vec::new(),
         };
@@ -187,6 +185,32 @@ impl<'h> ModuleIndex<'h> {
             }
         }
 
+        let mut references = idx.views.filled(BTreeSet::new());
+        for (template, id, usage, forward) in scan.external_uses {
+            let Some(local) = idx.local_idx(id) else {
+                continue;
+            };
+            let row = &mut idx.locals.rows[local];
+            row.flags.insert(usage);
+            if row.owner == template {
+                continue;
+            }
+            row.flags.insert(LocalFlags::CAPTURED);
+            if usage.contains(LocalFlags::REASSIGNED)
+                && matches!(idx.views[template].kind, TemplateKind::Closure(_))
+            {
+                row.flags.insert(LocalFlags::WRITTEN_FROM_CLOSURE);
+            }
+            if forward && !row.flags.intersects(LocalFlags::MODULE_OR_PARAM) {
+                row.flags.insert(LocalFlags::FORWARD_CAPTURED);
+            }
+            let arguments = &mut idx.views[row.owner].arguments;
+            if matches!(*arguments, Some(ArgumentsUse::Count(param)) if param == id) {
+                *arguments = Some(ArgumentsUse::Object(id));
+            }
+            references[template].insert(local);
+        }
+
         let class_named = |name: &str| {
             decls
                 .symbol(crate::shapes::TypeName::new(ctx, name.into()))?
@@ -205,7 +229,9 @@ impl<'h> ModuleIndex<'h> {
                 ..
             } = stmt
                 && let Some(local) = idx.local_idx(*id)
-                && !idx.locals.rows[local].flags.intersects(LocalFlags::WRITTEN)
+                && !idx.locals.rows[local]
+                    .flags
+                    .contains(LocalFlags::REASSIGNED)
             {
                 aliases[local] = class_value(value, &aliases);
             }
@@ -294,47 +320,9 @@ impl<'h> ModuleIndex<'h> {
                     .insert(LocalFlags::CHECKED_GLOBAL);
             }
         }
-        scan.promise_sites.sort_unstable();
-        scan.promise_sites.dedup();
-        let mut promises = Pool::default();
-        for group in scan.promise_sites.chunk_by(|a, b| a.0 == b.0) {
-            let span = promises.extend(group.iter().map(|&(_, site)| {
-                let mut settle = |kind, name| idx.add_template(TemplateView::synthetic(kind, name));
-                (
-                    site.index,
-                    site.kind,
-                    settle(TemplateKind::PromiseResolve(site), "resolve"),
-                    settle(TemplateKind::PromiseReject(site), "reject"),
-                )
-            }));
-            if let Some(&(owner, _)) = group.first() {
-                idx.layouts[owner].promises = span;
-            }
-        }
-
-        idx.promises = promises;
-        for (cap_id, written, forward) in scan.pending_captures {
-            if let Some(lidx) = idx.local_idx(cap_id) {
-                let flags = &mut idx.locals.rows[lidx].flags;
-                flags.insert(LocalFlags::CAPTURED);
-                if written {
-                    flags.insert(LocalFlags::WRITTEN_FROM_CLOSURE);
-                }
-                if forward && !flags.intersects(LocalFlags::MODULE_OR_PARAM) {
-                    flags.insert(LocalFlags::FORWARD_CAPTURED);
-                }
-            }
-        }
-        let mut references = idx.views.filled(BTreeSet::new());
-        for (template, id) in scan.external_uses {
-            if let Some(local) = idx.local_idx(id) {
-                references[template].insert(local);
-            }
-        }
         for tid in idx.views.ids().rev() {
             let view = &idx.views[tid];
             let mut free = std::mem::take(&mut references[tid]);
-            free.extend(view.captures.iter().filter_map(|&id| idx.local_idx(id)));
             free.retain(|&local| idx.locals.rows[local].owner != tid);
             let is_module =
                 |local: &LocalIdx| idx.locals.rows[*local].flags.contains(LocalFlags::MODULE);
@@ -346,10 +334,7 @@ impl<'h> ModuleIndex<'h> {
                 && !view.captures_this
                 && view.generator_environment().is_none()
                 && idx.captured_class(tid).is_none()
-                && !matches!(
-                    view.kind,
-                    TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_)
-                )
+                && !matches!(view.kind, TemplateKind::Settler { .. })
             {
                 idx.capture_free_templates.insert(tid.index());
             }

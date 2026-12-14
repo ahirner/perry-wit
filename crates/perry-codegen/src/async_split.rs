@@ -318,23 +318,19 @@ impl FunctionLowering<'_, '_> {
         let state = step.resumes.len() as i32;
 
         let awaited = op.deref(ctx).get_operand(0);
-        if self.state.program_facts.is_fulfilled(&mir, awaited) {
-            self.br(ctx, take, vec![promise]);
-        } else {
-            let suspend = self.new_block(ctx, vec![]);
-            let settled = self.load(ctx, MemKind::I32, promise, promises::STATE);
-            self.cond_br(ctx, settled, (take, vec![promise]), (suspend, vec![]));
+        let suspend = self.new_block(ctx, vec![]);
+        let settled = self.load(ctx, MemKind::I32, promise, promises::STATE);
+        self.cond_br(ctx, settled, (take, vec![promise]), (suspend, vec![]));
 
-            self.block = suspend;
-            let state = self.i32_const(ctx, state);
-            self.store(ctx, MemKind::I32, frame, STATE, state);
-            self.store(ctx, MemKind::I32, frame, AWAITED, promise);
-            let offset = self.i32_const(ctx, OBSERVER as i32);
-            let observer = self.num(ctx, NumOpcode::I32Add, vec![frame, offset]);
-            self.runtime_void(ctx, Runtime::PromiseWait, vec![promise, frame, observer]);
-            self.leave_roots(ctx);
-            self.ret(ctx, vec![]);
-        }
+        self.block = suspend;
+        let state = self.i32_const(ctx, state);
+        self.store(ctx, MemKind::I32, frame, STATE, state);
+        self.store(ctx, MemKind::I32, frame, AWAITED, promise);
+        let offset = self.i32_const(ctx, OBSERVER as i32);
+        let observer = self.num(ctx, NumOpcode::I32Add, vec![frame, offset]);
+        self.runtime_void(ctx, Runtime::PromiseWait, vec![promise, frame, observer]);
+        self.leave_roots(ctx);
+        self.ret(ctx, vec![]);
 
         self.block = take;
         let promise = take.deref(ctx).get_argument(0);

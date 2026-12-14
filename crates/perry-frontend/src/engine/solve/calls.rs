@@ -461,10 +461,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 use hir_compat::RuntimeCall::*;
                 match runtime_call {
                     AppendArraySlot(array, value) => {
-                        let base = self.operand(array);
-                        let item = self.operand(value);
-                        self.push_argument(s.inst, base.ty, value, item.ty, false)?;
-                        self.store_member(s.inst, base, Selector::Element, item);
+                        self.append_slot(s.inst, array, value);
                         return Ok(Ty::VOID);
                     }
                     NativeTypedArray { .. }
@@ -842,15 +839,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let function = self.index.view(template);
         let receiver = function.takes_receiver();
-        let arity = if matches!(
-            function.kind,
-            TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_)
-        ) {
-            1
-        } else {
-            function.params.len()
-        };
-        let args = vec![Ty::DYNAMIC; arity];
+        let args = vec![Ty::DYNAMIC; function.input_arity()];
         let target = self.request_instance(InstanceReq {
             invocation,
             ..InstanceReq::new(template, &args, Some(caller))

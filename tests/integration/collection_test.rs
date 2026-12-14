@@ -30,10 +30,24 @@ function sum(input: number, make: (n: number) => Generator<number, void, undefin
     for (const n of make(input)) total += n;
     return total;
 }
+export function parameters(n: number) {
+    let calls = 0;
+    function* take([head = ++calls, ...rest]) { calls += 10; yield head; yield rest[0]; }
+    const iter = take([undefined, n]);
+    if (calls !== 1) return -1;
+    if (iter.next().value !== 1 || iter.next().value !== n) return -2;
+    try { take(null); return -3; }
+    catch (e) { if (!(e instanceof TypeError)) return -4; }
+    return calls;
+}
 export function run(n: number) { return sum(n, x => unpack(x)); }
 export function recursive(n: number) { return sum(n, x => countdown(x)); }
 "#,
-        &[("run", &[7.0], 60.0), ("recursive", &[7.0], 30.0)],
+        &[
+            ("run", &[7.0], 60.0),
+            ("recursive", &[7.0], 30.0),
+            ("parameters", &[7.0], 11.0),
+        ],
     )
 }
 
@@ -679,6 +693,37 @@ export function tupleJoinAliases() {
         "{err}"
     );
     Ok(())
+}
+
+#[test]
+fn iteration_binds_each_value_after_reading_the_live_source() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+export function run() {
+    const values = [1, 2];
+    const alias = values;
+    const shared = [], distinct = [];
+    for (var item of values) {
+        if (item === 1) alias.push(3);
+        shared.push(() => item);
+    }
+    for (let item of alias) distinct.push(() => item);
+    let last = 0;
+    for ([last] of [[item], [item + 1]]) {}
+    return shared[0]() * 100 + distinct[0]() * 10 + last;
+}
+
+export function saved() {
+    var source = {};
+    source[Symbol.iterator] = function* () { yield 7; };
+    const previous = source;
+    source = {};
+    const [item] = previous;
+    return item === 7 ? 7 : 0;
+}
+"#,
+        &[("run", &[], 314.0), ("saved", &[], 7.0)],
+    )
 }
 
 #[test]

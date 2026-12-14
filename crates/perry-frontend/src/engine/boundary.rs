@@ -20,19 +20,6 @@ use std::collections::{BTreeSet, HashMap};
 mod table;
 pub(crate) use table::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum PromiseSiteKind {
-    New,
-    Await,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct PromiseSite {
-    pub(crate) index: ExprIdx,
-    pub(crate) offset: u32,
-    pub(crate) kind: PromiseSiteKind,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TemplateKind {
     ModuleInit,
@@ -44,8 +31,11 @@ pub(crate) enum TemplateKind {
     ClassConstructor(ClassId),
     ClassMember(ClassId, MemberKind),
     Closure(ExprIdx),
-    PromiseResolve(PromiseSite),
-    PromiseReject(PromiseSite),
+    Settler {
+        site: ExprIdx,
+        kind: perry_mir::SettleKind,
+        offset: u32,
+    },
 }
 
 impl TemplateKind {
@@ -84,7 +74,6 @@ pub(crate) struct TemplateView<'h> {
     capture_start: usize,
     pub(crate) result: Ty,
     pub(crate) body: &'h [Stmt],
-    pub(crate) captures: &'h [LocalId],
     pub(crate) type_params: &'h [perry_hir::types::TypeParam],
     pub(crate) is_async: bool,
     pub(crate) is_generator: bool,
@@ -123,6 +112,13 @@ impl<'h> TemplateView<'h> {
 
     fn call_params(&self) -> impl DoubleEndedIterator<Item = &'h Param> + use<'h> {
         self.params.iter().take(self.capture_start)
+    }
+
+    pub(super) fn input_arity(&self) -> usize {
+        match self.kind {
+            TemplateKind::Settler { .. } => 1,
+            _ => self.params.len(),
+        }
     }
 
     pub(crate) fn source_params(&self) -> impl DoubleEndedIterator<Item = &'h Param> {
@@ -178,7 +174,6 @@ impl<'h> TemplateView<'h> {
             capture_start: 0,
             result: Ty::VOID,
             body: &[],
-            captures: &[],
             type_params: &[],
             is_async: false,
             is_generator: false,
@@ -206,7 +201,6 @@ impl<'h> TemplateView<'h> {
             params: &f.params,
             result: scan.types.intern_hir(scan.ctx, signature.result, true),
             body,
-            captures: &f.captures,
             type_params: signature.type_params,
             generator: signature.generator,
             is_async: f.is_async,
@@ -247,7 +241,6 @@ pub(super) enum Binding<'h> {
 #[derive(Clone, Copy, Default)]
 struct TemplateLayout {
     bindings: BindingSpan,
-    promises: super::types::PromiseSpan,
     captures: CaptureSpan,
     module_references: CaptureSpan,
     activation_slots: u32,
@@ -270,7 +263,7 @@ pub(crate) struct ModuleIndex<'h> {
     pub(super) functions: Vec<Option<TemplateId>>,
     layouts: IdxVec<TemplateId, TemplateLayout>,
     pub(super) call_offsets: super::plans::SiteRows<u32>,
-    promises: Pool<super::types::PromiseSpan, (ExprIdx, PromiseSiteKind, TemplateId, TemplateId)>,
+    pub(super) settlers: super::plans::SiteRows<[TemplateId; 2]>,
     bindings: Pool<BindingSpan, (LocalIdx, Binding<'h>)>,
     capture_pool: Pool<CaptureSpan, LocalIdx>,
     pub(crate) classes: indexmap::IndexMap<ClassId, ClassInfo<'h>>,
@@ -404,7 +397,7 @@ impl<'h> ModuleIndex<'h> {
             let flags = self.locals.rows[local].flags;
             if flags.implicit_parameter(param)
                 && !flags.contains(LocalFlags::TYPED_USE)
-                && !flags.intersects(LocalFlags::WRITTEN)
+                && !flags.contains(LocalFlags::REASSIGNED)
                 && !flags.contains(LocalFlags::CAPTURED)
             {
                 return if flags.contains(LocalFlags::DYNAMIC_USE) {
@@ -417,12 +410,6 @@ impl<'h> ModuleIndex<'h> {
         ParameterUse::Typed
     }
 
-    pub(super) fn promises(
-        &self,
-        template: TemplateId,
-    ) -> &[(ExprIdx, PromiseSiteKind, TemplateId, TemplateId)] {
-        &self.promises[self.layouts[template].promises]
-    }
     pub(super) fn bindings(&self, template: TemplateId) -> &[(LocalIdx, Binding<'h>)] {
         &self.bindings[self.layouts[template].bindings]
     }
@@ -638,10 +625,8 @@ struct ScanCtx<'h, 'a> {
     ctx: &'a Context,
     declarations: &'h crate::source::ModuleDeclarations,
     types: &'a mut TypeTable,
-    promise_sites: Vec<(TemplateId, PromiseSite)>,
     bindings: IdxVec<TemplateId, Vec<(LocalIdx, Binding<'h>)>>,
     defined_locals: BitSet,
-    pending_captures: Vec<(LocalId, bool, bool)>,
-    external_uses: Vec<(TemplateId, LocalId)>,
+    external_uses: Vec<(TemplateId, LocalId, LocalFlags, bool)>,
     checked_globals: Vec<LocalId>,
 }

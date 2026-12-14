@@ -410,7 +410,16 @@ impl TypeTable {
     fn finish_union(&mut self, mut flat: Vec<Ty>) -> Ty {
         let result = if flat.contains(&Ty::OPEN) {
             Ty::OPEN
-        } else if flat.contains(&Ty::DYNAMIC) {
+        } else if flat.contains(&Ty::DYNAMIC)
+            || flat.iter().any(|&item| self.kind(item).is_promise())
+                && (flat.iter().any(|&item| {
+                    item != Ty::VOID && item != Ty::NULL && !self.kind(item).is_promise()
+                }) || flat
+                    .iter()
+                    .filter(|&&item| matches!(self.kind(item), TyKind::Promise(..)))
+                    .nth(1)
+                    .is_some())
+        {
             Ty::DYNAMIC
         } else {
             for wide in [Ty::NUMBER, Ty::BOOLEAN] {

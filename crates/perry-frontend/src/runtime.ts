@@ -242,7 +242,7 @@ async function fromSyncResult(state: any, result: any, closeOnRejection: boolean
   const done = !!step.done;
   const value = step.value;
   try {
-    return { done, value: await assimilateThenable(value) };
+    return { done, value: await value };
   } catch (error) {
     if (!done && closeOnRejection) closeIterator(state, true);
     throw error;
@@ -293,7 +293,7 @@ async function protocolStep(state: any, op: number, value: any, supplied: boolea
   }
   const result = supplied ? Reflect.apply(method, state.i, [value]) : Reflect.apply(method, state.i, []);
   if (state.sync) return await fromSyncResult(state, result, op !== 1);
-  return iteratorResult(await assimilateThenable(result));
+  return iteratorResult(await result);
 }
 
 export function generatorSuspension(kind: string, value: any): any {
@@ -312,21 +312,23 @@ export function asyncGenerator(step: any): any {
     try {
       await previous;
       if (op === 1) {
-        try { value = await assimilateThenable(value); }
+        try { value = await value; }
         catch (error) { op = 2; value = error; }
       }
       for (;;) {
         if (delegate !== undefined) {
           try {
             const result = await protocolStep(delegate, op, value, true);
-            if (!result.done) return { done: false, value: result.value };
+            if (!result.done) return { value: result.value, done: false };
             value = result.value;
             if (op === 2) op = 0;
           } catch (error) { op = 2; value = error; }
           delegate = undefined;
         }
         const result = step(op, value);
-        if (result.done) return { done: true, value: await assimilateThenable(result.value) };
+        // Explicit returns were awaited before entering the frame. An async
+        // delegate's return result carries its value unchanged through finally.
+        if (result.done) return { value: result.value, done: true };
         const action = result.value;
         try {
           op = 0;
@@ -334,8 +336,8 @@ export function asyncGenerator(step: any): any {
             delegate = protocolIterator(action.value);
             value = undefined;
           } else {
-            value = await assimilateThenable(action.value);
-            if (action.kind === "yield") return { done: false, value };
+            value = await action.value;
+            if (action.kind === "yield") return { value, done: false };
             if (action.kind === "return") op = 1;
           }
         } catch (error) { op = 2; value = error; }

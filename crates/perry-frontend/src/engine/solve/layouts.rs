@@ -555,9 +555,8 @@ impl Solver<'_, '_> {
             self.types.array_storage_loc(left),
             self.types.array_storage_loc(right),
         ) {
-            let reader = self.active_site.map(|(instance, _)| instance);
-            let (a, x) = self.subscriptions.read_storage(&self.facts, reader, a);
-            let (b, y) = self.subscriptions.read_storage(&self.facts, reader, b);
+            let (a, x) = self.read_storage(a);
+            let (b, y) = self.read_storage(b);
             // Equal inferred elements agree for now. If a projected write
             // changes one side, both reads above will be reconsidered before
             // fixing a common layout. Either call may need a new signature.

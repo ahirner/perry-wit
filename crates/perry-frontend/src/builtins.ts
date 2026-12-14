@@ -121,6 +121,20 @@ declare function number_to_fixed(value: number, digits: number): string;
 declare function bigint_to_string(value: bigint, radix: number): string;
 declare function bigint_display(value: bigint): string;
 
+async function settlement(value: unknown): Promise<unknown> {
+  try {
+    return { status: "fulfilled", value: await value };
+  } catch (reason) {
+    return { status: "rejected", reason };
+  }
+}
+
+export async function promiseAllSettled(values: unknown) {
+  const pending = [];
+  for (const value of values) pending.push(settlement(value));
+  return Promise.all(pending);
+}
+
 export function numberCall(...values: unknown[]): number { return values.length === 0 ? 0 : json_number_call(values[0]); }
 export function stringCall(...values: unknown[]): string { return values.length === 0 ? "" : String(values[0]); }
 export function errorCall(message: unknown, options: unknown): unknown { return json_new_error(message, options, "Error"); }

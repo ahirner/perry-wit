@@ -62,8 +62,6 @@ pub struct Effects {
     pub may_reenter: bool,
     /// A host operation can remain pending when the source function returns.
     pub host_work: bool,
-    /// An unhandled await or synchronous callee exposes the async boundary's error channel.
-    pub unhandled_await: bool,
     pub writes_record: bool,
     pub writes_state: bool,
     pub(crate) shrinks_arrays: bool,
@@ -164,8 +162,6 @@ impl LocalEffects {
         current.may_suspend |= callee.may_suspend;
         current.may_reenter |= callee.may_reenter;
         current.host_work |= callee.host_work;
-        current.unhandled_await |=
-            synchronous && callee.unhandled_await && !self.handled.contains(&call);
         current.writes_record |= callee.writes_record;
         current.writes_state |= callee.writes_state;
         current.shrinks_arrays |= callee.shrinks_arrays;
@@ -380,7 +376,6 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
                     effects.failure = local[index].fail(effects.failure, op, throws);
                 }
             }
-            effects.unhandled_await |= wait && !local[index].handled.contains(&op);
             let allocates = allocation != Allocation::None || async_call;
             effects.allocates |= allocates;
             if cyclic_blocks.contains(&block) {
@@ -392,15 +387,22 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
             effects.may_collect |= !atomic && allocation != Allocation::None;
             effects.may_suspend |= wait || async_call;
             effects.may_reenter |= foreign;
-            effects.host_work |= kind == OperationKind::Foreign(crate::foreign::Phase::Start)
-                || kind == OperationKind::Timer
-                || intrinsic.is_some()
-                    && operation.results().any(|value| {
-                        value
-                            .get_type(ctx)
-                            .deref(ctx)
-                            .is::<crate::types::PromiseType>()
-                    });
+            // A wait in the same block observes the job on every normal exit.
+            effects.host_work |= (matches!(
+                kind,
+                OperationKind::Foreign(crate::foreign::Phase::Start) | OperationKind::Timer
+            ) || intrinsic.is_some())
+                && operation.results().any(|value| {
+                    value
+                        .get_type(ctx)
+                        .deref(ctx)
+                        .is::<crate::types::PromiseType>()
+                        && !value.uses(ctx).iter().any(|usage| {
+                            let user = usage.user_op();
+                            Operation::is_op::<crate::AwaitOp>(user, ctx)
+                                && user.deref(ctx).get_parent_block() == Some(block)
+                        })
+                });
             effects.unknown_helper_bound |= foreign
                 || intrinsic.is_some_and(|i| i.policy().allocation == Allocation::Conservative)
                 || matches!(kind, OperationKind::Stringify | OperationKind::JsonDecode);

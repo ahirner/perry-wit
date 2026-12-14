@@ -18,8 +18,6 @@ pub(crate) const URL_STRING_FIELDS: &[&str] = &[
     "port", "origin",
 ];
 
-pub(crate) const SETTLED: &str = "PromiseSettledResult";
-
 pub(super) fn native_kind(ctx: &Context, decls: &Declarations<'_>, kind: TyKind) -> Option<Kind> {
     let TyKind::Named(name) = kind else {
         return None;
@@ -543,30 +541,12 @@ pub(crate) fn property_type(
         TyKind::Object { .. } => field(types),
         kind if let Some((id, gargs)) = kind.nominal() => {
             let base_name = id.get(ctx);
-            if let Some(args) = gargs
-                && (base_name == "WitInput" || decls.declaration(id).is_none())
+            if base_name == "WitInput"
+                && let Some(args) = gargs
+                && let &[inner] = types.ty_slice(args)
             {
-                if base_name == "WitInput"
-                    && let &[inner] = types.ty_slice(args)
-                {
-                    let field = property_type(ctx, decls, types, inner, property)?;
-                    return Some(types.wit_input(ctx, field));
-                }
-                if base_name == SETTLED {
-                    let arg0 = match types.ty_slice(args) {
-                        &[v] => Some(v),
-                        _ => None,
-                    };
-                    return match (property, arg0) {
-                        ("status", _) => Some(Ty::STRING),
-                        ("value", Some(v)) => Some(types.with_absences(v, Absence::Undefined)),
-                        ("reason", _) => {
-                            let e = types.named(ctx, "Error");
-                            Some(types.with_absences(e, Absence::Undefined))
-                        }
-                        _ => None,
-                    };
-                }
+                let field = property_type(ctx, decls, types, inner, property)?;
+                return Some(types.wit_input(ctx, field));
             }
             if let Some(ty) = field(types) {
                 return Some(ty);

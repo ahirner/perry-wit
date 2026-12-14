@@ -110,8 +110,8 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             }
             let view = self.index.view(inst.template);
             match view.kind {
-                TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_) => {
-                    self.promise_handle_function(inst, view.kind)?;
+                TemplateKind::Settler { kind, .. } => {
+                    self.promise_handle_function(inst, kind)?;
                     self.plans.targets.instances[inst_id] = Some(inst.emitted_func_id);
                 }
                 TemplateKind::Function
@@ -362,9 +362,14 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             );
         }
 
-        let captures_frame = inst.capture_owner.is_some() || self.types.tuple_slice(inst.args).iter().any(|&arg| {
-            matches!(self.types.kind(arg), TyKind::Func(id) if !self.is_env_template(id.template) && !self.index.template_captures(id.template).is_empty())
-        });
+        let needs_frame = |template| {
+            !self.is_env_template(template) && !self.index.template_captures(template).is_empty()
+        };
+        let captures_frame = inst.capture_owner.is_some()
+            || needs_frame(inst.template)
+            || self.types.tuple_slice(inst.args).iter().any(
+                |&arg| matches!(self.types.kind(arg), TyKind::Func(id) if needs_frame(id.template)),
+            );
         let inline = constructed.is_none() && !is_env_fn && captures_frame;
         self.plans.targets.instances[inst_id] = Some(inst.emitted_func_id);
         Ok(InstanceFunction {

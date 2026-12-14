@@ -331,7 +331,6 @@ macro_rules! span_type {
 span_type!(
     ExportParams,
     BindingSpan,
-    PromiseSpan,
     PlanSpan,
     ExceptionSpan,
     LocalPlanSpan,
@@ -609,9 +608,8 @@ impl LocalFlags {
     pub(crate) const INFERRED_DEFERRED: Self = Self(Self::INFERRED.0 | Self::DEFERRED.0);
     pub(crate) const MODULE_OR_PARAM: Self = Self(Self::MODULE.0 | Self::PARAM.0);
     pub(in crate::engine) const SHARED: Self = Self(Self::MODULE_OR_PARAM.0 | Self::CAPTURED.0);
-    pub(crate) const WRITTEN: Self = Self(Self::REASSIGNED.0 | Self::WRITTEN_FROM_CLOSURE.0);
     pub(crate) const BOXED_TRIGGER: Self =
-        Self(Self::WRITTEN.0 | Self::DEFERRED.0 | Self::FOR_HEAD.0 | Self::FORWARD_CAPTURED.0);
+        Self(Self::REASSIGNED.0 | Self::DEFERRED.0 | Self::FOR_HEAD.0 | Self::FORWARD_CAPTURED.0);
 
     pub(crate) fn insert(&mut self, other: Self) {
         self.0 |= other.0;
@@ -631,8 +629,8 @@ pub(crate) enum LocalStorage {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct LocalInfo<'h> {
-    pub(crate) iteration: Option<crate::hir_compat::Binding<'h>>,
+pub(crate) struct LocalInfo {
+    pub(crate) iteration: Option<crate::hir_compat::Binding>,
     pub(crate) element: Option<usize>,
     pub(crate) span: Option<swc_common::Span>,
     pub(crate) id: LocalId,

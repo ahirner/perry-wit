@@ -34,7 +34,7 @@ pub(crate) use locations::{display_name, function_label, has_source_offset, stri
 mod iteration;
 pub(crate) use iteration::selected_operand;
 mod methods;
-pub(crate) use iteration::{Availability, Binding, Locals, RecordExpr, tuple_position};
+pub(crate) use iteration::{Availability, Binding, Iteration, Locals, RecordExpr, tuple_position};
 mod streams;
 mod timers;
 mod witnesses;
@@ -720,36 +720,6 @@ function builtin() { return new Set<string>(); }
                 ));
             }
         }
-    }
-
-    #[test]
-    fn typed_array_bindings_reach_perry_for_of() {
-        let source = r#"
-function walk<T>(items: T[]) {
-    const local: T[] = items, alias = local, literal = [1, 2];
-    for (const x of items) {}
-    for (const x of local) {}
-    for (const x of alias) {}
-    for (const x of literal) {}
-    { const items = "text"; for (const scalar of items) {} }
-}"#;
-        let modules = std::collections::BTreeMap::new();
-        let loaded = modules::load(source, "loops.ts", &modules, &HashMap::new()).unwrap();
-        let (lowered, _) = lower(loaded, "loops.ts", None).unwrap();
-        let adapted: Vec<_> = lowered
-            .declarations
-            .locals
-            .iter()
-            .flatten()
-            .filter(|local| {
-                local
-                    .flags
-                    .contains(crate::engine::types::LocalFlags::FOR_OF)
-                    && lowered.locations.is_entry_span(local.span)
-            })
-            .map(|local| lowered.locations.source_text(local.span).unwrap())
-            .collect();
-        assert_eq!(adapted, ["for (const scalar of items) {}"]);
     }
 }
 

@@ -170,6 +170,7 @@ enum Code {
 enum Operation {
     Expression(ExprIdx),
     Pair(ExprIdx),
+    Results(ExprIdx),
     Bound(ExprIdx),
     External(LocalIdx),
     Generated(Option<ExprIdx>, Runtime),

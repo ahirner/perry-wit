@@ -336,7 +336,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         label: Option<&'s str>,
     ) -> Result<()> {
         let source = match self.shapes.specialization.instances.locals.for_of(init) {
-            Some((id, expr)) => Some((id, self.iteration_input(ctx, expr)?)),
+            Some(iteration) => Some((iteration.binding, self.iteration_input(ctx, iteration)?)),
             None => {
                 if let Some(init) = init {
                     self.statements(ctx, std::slice::from_ref(init))?;
@@ -365,13 +365,21 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
-    fn iteration_input(&mut self, ctx: &mut Context, source: &'s Expr) -> Result<Input> {
+    fn iteration_input(
+        &mut self,
+        ctx: &mut Context,
+        iteration: hir_compat::Iteration<'s>,
+    ) -> Result<Input> {
+        let source = iteration.source;
         if matches!(source, Expr::UrlSearchParamsNew(_)) {
             bail_unsupported!(
                 "synchronous for...of requires a dense typed array or string; URLSearchParams iteration is unsupported"
             );
         }
         let value = self.defined_operand(ctx, source)?;
+        if iteration.dense && matches!(kind(ctx, value)?, Kind::Array) {
+            return Ok(Input::Array(value, Holes::Present));
+        }
         self.iterable_input(ctx, value)
     }
 

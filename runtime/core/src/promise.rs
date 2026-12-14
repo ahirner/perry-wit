@@ -646,9 +646,8 @@ pub(crate) fn cancel_observers() {
 
 const ALL: u32 = 0;
 const RACE: u32 = 1;
-const ALL_SETTLED: u32 = 2;
 
-/// In-progress `Promise.all`, `Promise.race`, or `Promise.allSettled` combinator frame (kind
+/// In-progress `Promise.all` or `Promise.race` combinator frame (kind
 /// first) that awaits all pending inputs simultaneously. Settlements update counters, and a
 /// single native event publishes the combined result.
 #[repr(C)]
@@ -749,13 +748,6 @@ pub(crate) extern "C" fn perry_promise_race(inputs: *mut u8) -> *mut u8 {
     combine(RACE, inputs, false, false)
 }
 
-/// `Promise.allSettled(inputs)`: fulfils with the settled inputs themselves, which compiled
-/// code reads as `{ status, value, reason }` (the promise layout above).
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_promise_all_settled(inputs: *mut u8) -> *mut u8 {
-    combine(ALL_SETTLED, inputs, false, false)
-}
-
 /// Typed combinator entry point, where `references` describes fulfilled input payloads.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn perry_promise_combine_collectible(
@@ -799,14 +791,14 @@ unsafe fn accept_completion(combinator: &mut Combinator, promise: *mut Promise) 
 unsafe fn note_completion(combinator: &mut Combinator, promise: *mut Promise) {
     unsafe {
         if combinator.completed.is_null()
-            && (combinator.mode == RACE || (combinator.mode == ALL && (*promise).state == REJECTED))
+            && (combinator.mode == RACE || (*promise).state == REJECTED)
         {
             combinator.completed = promise;
         }
     }
 }
 
-/// The result is decided: an input completed it, or every input of `all`/`allSettled` settled.
+/// The result is decided: an input completed it, or every input of `all` settled.
 fn combinator_ready(combinator: &Combinator) -> bool {
     !combinator.completed.is_null() || (combinator.mode != RACE && combinator.remaining == 0)
 }
@@ -859,21 +851,14 @@ pub(crate) extern "C" fn perry_combinator_step(frame: *mut u8) {
             }
         } else {
             let values = if combinator.pin != 0 {
-                crate::array::perry_array_new_collectible(
-                    count,
-                    u32::from(combinator.mode == ALL_SETTLED || combinator.references),
-                )
+                crate::array::perry_array_new_collectible(count, u32::from(combinator.references))
             } else {
                 crate::array::perry_array_new(count)
             };
             let data = *values.add(crate::array::DATA as usize).cast::<*mut u64>();
             for index in 0..count {
                 let promise = input(combinator.inputs, index);
-                *data.add(index as usize) = if combinator.mode == ALL_SETTLED {
-                    promise as usize as u64
-                } else {
-                    (*promise).value
-                };
+                *data.add(index as usize) = (*promise).value;
             }
             *values.cast::<u32>() = count;
             perry_promise_resolve(combinator.result, values as usize as u64);

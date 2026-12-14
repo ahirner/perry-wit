@@ -579,6 +579,15 @@ builtin.module @outcomes { ^module():
                     .failure;
                 assert_eq!(failure, expected, "{mutation}");
             }
+            drop(cached);
+            crate::facts::project_fulfilled(root, ctx, &mut analyses)?;
+            verify_operation(root, ctx)?;
+            assert_eq!(
+                crate::block_operations(ctx, &run)
+                    .any(|(_, op)| Operation::is_op::<AwaitOp>(op, ctx)),
+                rejects,
+                "{mutation}"
+            );
         }
     }
     Ok(())
@@ -635,10 +644,11 @@ fn a_fulfillment_only_async_call_can_still_be_pending() -> Result<()> {
         r#"builtin.module @waiting { ^module():
       builtin.func @wait: builtin.function <(perry.promise <builtin.fp64>) -> (builtin.fp64)> {
         ^entry(input: perry.promise <builtin.fp64>):
-          jobs = perry.array_new Unassigned (input) : perry.array <perry.promise <builtin.fp64>>;
-          all = perry.promise_combinator AllSettled jobs : perry.promise <perry.array <perry.settled <builtin.fp64>>>;
-          values = perry.await all : perry.array <perry.settled <builtin.fp64>>;
           one = builtin.constant <builtin.double 1.0> : builtin.fp64;
+          job = perry.promise_resolved one : perry.promise <builtin.fp64>;
+          jobs = perry.array_new Unassigned (job) : perry.array <perry.promise <builtin.fp64>>;
+          all = perry.promise_combinator All jobs : perry.promise <perry.array <builtin.fp64>>;
+          values = perry.await all : perry.array <builtin.fp64>;
           perry.return one
       };
       builtin.func @run: builtin.function <(perry.promise <builtin.fp64>, builtin.integer i1) -> (perry.promise <builtin.fp64>)> {
@@ -673,7 +683,7 @@ fn a_fulfillment_only_async_call_can_still_be_pending() -> Result<()> {
 
 #[test]
 fn combinator_outcomes_join_inputs_without_mutating_them() -> Result<()> {
-    for kind in [Combinator::All, Combinator::Race, Combinator::AllSettled] {
+    for kind in [Combinator::All, Combinator::Race] {
         for rejected in [false, true] {
             let ctx = &mut Context::new();
             let text = format!(
@@ -700,10 +710,7 @@ fn combinator_outcomes_join_inputs_without_mutating_them() -> Result<()> {
             wait.get_operation().insert_before(ctx, end);
             verify_operation(root, ctx)?;
             let facts = facts(ctx, root)?;
-            assert_eq!(
-                facts.may_reject(&run, pending),
-                rejected && kind != Combinator::AllSettled
-            );
+            assert_eq!(facts.may_reject(&run, pending), rejected);
             assert_eq!(facts.array_length(&run, array), Some((1, 1)));
         }
     }

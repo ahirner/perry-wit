@@ -158,7 +158,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             && !self.facts.pending_assignments.contains(loc.index())
         {
             if local.flags.contains(LocalFlags::INFERRED_DEFERRED)
-                && !local.flags.intersects(LocalFlags::WRITTEN)
+                && !local.flags.contains(LocalFlags::REASSIGNED)
             {
                 self.write_local_value(s, lidx, Ty::VOID)?;
             }

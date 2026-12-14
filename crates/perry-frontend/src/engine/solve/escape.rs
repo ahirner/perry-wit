@@ -176,7 +176,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// exposure and later writes are tracked at their projected slots.
     pub(super) fn make_dynamic(&mut self, ty: Ty) {
         let mut pending = vec![ty];
-        let reader = self.active_site.map(|(owner, _)| owner);
         let mut visited = Vec::new();
         let mut dated = false;
         while let Some(ty) = pending.pop() {
@@ -225,13 +224,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     TyKind::Cell { loc, kind } => {
                         if !visited.contains(&loc) {
                             visited.push(loc);
-                            let (_, stored) =
-                                self.subscriptions.read_storage(&self.facts, reader, loc);
+                            let (_, stored) = self.read_storage(loc);
                             if kind.is_promise() {
                                 let rejected = self.rejection_location(loc);
-                                let (_, reason) =
-                                    self.subscriptions
-                                        .read_storage(&self.facts, reader, rejected);
+                                let (_, reason) = self.read_storage(rejected);
                                 self.observe_exception(reason);
                             }
                             if kind.is_array() {
@@ -249,15 +245,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                     TyKind::ClassInst(id) => {
                         let instance = &self.class_insts[id];
                         let class = instance.class;
+                        let parent = instance.parent;
                         for field in instance.field_locs.locations() {
                             if !visited.contains(&field) {
                                 visited.push(field);
-                                let (_, stored) =
-                                    self.subscriptions.read_storage(&self.facts, reader, field);
+                                let (_, stored) = self.read_storage(field);
                                 pending.push(stored);
                             }
                         }
-                        if let Some(parent) = instance.parent {
+                        if let Some(parent) = parent {
                             pending.push(self.types.class_inst(parent));
                         }
                         if self.facts.reads_constructor && self.facts.flags.mutates_dynamic {
@@ -491,7 +487,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let TyKind::Array(dest_elem) = self.types.kind(destination)
                     && !self.types.is_open(dest_elem)
                 {
-                    let (root, existing) = self.facts.resolve(loc);
+                    let (root, existing) = self.read_storage(loc);
                     if self
                         .facts
                         .can_share_elements(self.types, existing, dest_elem)
@@ -705,6 +701,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .count()
                 > 1;
         if mixed_class
+            || (matches!(self.types.kind(ty), TyKind::Union(_))
+                && self.types.is_promise_ty(ty)
+                && self.resolve_cell_read(reader, ty) == Ty::DYNAMIC)
             || (matches!(self.types.kind(ty), TyKind::Union(_))
                 && self.types.has_func(ty)
                 && !self.is_tagged_func_union_in(ty, reader))

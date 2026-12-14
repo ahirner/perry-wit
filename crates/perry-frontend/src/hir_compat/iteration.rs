@@ -5,7 +5,7 @@ use crate::engine::types::{IdxVec, LocalFlags, LocalIdx, LocalInfo, TemplateId};
 
 #[derive(Default)]
 pub(crate) struct Locals<'h> {
-    pub(crate) rows: IdxVec<LocalIdx, LocalInfo<'h>>,
+    pub(crate) rows: IdxVec<LocalIdx, LocalInfo>,
     ids: Vec<LocalSlot>,
     elements: Vec<Element<'h>>,
 }
@@ -19,8 +19,9 @@ enum LocalSlot {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Binding<'h> {
-    Guard(Option<&'h Expr>),
+pub(crate) enum Binding {
+    Guard,
+    Expanded,
     Temporary,
     YieldedValue,
 }
@@ -121,8 +122,26 @@ fn compared_bool(expr: &Expr) -> Option<(&Expr, bool)> {
     }
 }
 
+fn definition(stmt: &Stmt) -> Option<(LocalId, &Expr)> {
+    match stmt {
+        Stmt::Let {
+            id,
+            init: Some(value),
+            ..
+        } => Some((*id, value)),
+        Stmt::Expr(Expr::LocalSet(id, value)) => Some((*id, value)),
+        _ => None,
+    }
+}
+
+pub(crate) struct Iteration<'a> {
+    pub(crate) binding: LocalId,
+    pub(crate) source: &'a Expr,
+    pub(crate) dense: bool,
+}
+
 impl<'h> Locals<'h> {
-    pub(crate) fn for_of<'a>(&self, init: Option<&'a Stmt>) -> Option<(LocalId, &'a Expr)> {
+    pub(crate) fn for_of<'a>(&self, init: Option<&'a Stmt>) -> Option<Iteration<'a>> {
         let Stmt::Let {
             id,
             init: Some(source),
@@ -134,7 +153,12 @@ impl<'h> Locals<'h> {
         self.row(*id)?
             .flags
             .contains(LocalFlags::FOR_OF)
-            .then_some((*id, source))
+            .then_some(Iteration {
+                binding: *id,
+                source,
+                // A fresh literal has no earlier aliases. Holes lower to ArraySpread.
+                dense: matches!(source, Expr::Array(..)),
+            })
     }
 
     pub(crate) fn index(&self, id: LocalId) -> Option<LocalIdx> {
@@ -169,10 +193,10 @@ impl<'h> Locals<'h> {
             _ => current,
         }
     }
-    pub(crate) fn row(&self, id: LocalId) -> Option<&LocalInfo<'h>> {
+    pub(crate) fn row(&self, id: LocalId) -> Option<&LocalInfo> {
         Some(&self.rows[self.index(id)?])
     }
-    pub(crate) fn insert(&mut self, row: LocalInfo<'h>) -> LocalIdx {
+    pub(crate) fn insert(&mut self, row: LocalInfo) -> LocalIdx {
         let id = row.id as usize;
         let index = self.rows.push(row);
         self.reserve_ids(id + 1);
@@ -180,36 +204,50 @@ impl<'h> Locals<'h> {
         index
     }
 
-    pub(crate) fn bind(&mut self, local: LocalIdx, name: &str, init: Option<&'h Expr>) {
-        let call = init.and_then(runtime);
-        self.rows[local].iteration = match call {
-            Some(("arrayRecordNeedsIterator", [])) => Some(Binding::Guard(None)),
+    pub(crate) fn index_definition(&mut self, stmt: &Stmt) {
+        let Some((id, init)) = definition(stmt) else {
+            return;
+        };
+        let Some(local) = self.index(id) else { return };
+        let binding = match runtime(init) {
+            Some(("arrayRecordNeedsIterator", [])) => Binding::Guard,
             Some(("arrayRecordNeedsIterator", [Expr::LocalSet(local, source), ..])) if matches!(&**source, Expr::LocalGet(other) if other == local) => {
-                Some(Binding::Guard(Some(source)))
+                Binding::Guard
+            }
+            Some(("arrayRecordPayload", _)) => Binding::Temporary,
+            _ if let Expr::Conditional { then_expr, .. } = init
+                && let Some(("arrayRecordLiteral", values)) = runtime(then_expr) =>
+            {
+                for value in values {
+                    if let Expr::LocalGet(id) = value
+                        && let Some(value) = self.index(*id)
+                    {
+                        self.rows[value].iteration = Some(Binding::Temporary);
+                    }
+                }
+                Binding::Expanded
             }
             _ if self.rows[local].flags.contains(LocalFlags::GENERATED)
-                && (name.starts_with("__iterator_record_")
-                    || name.starts_with("__iterator_literal_")
-                    || matches!(call, Some(("arrayRecordPayload", _)))
-                    || init.and_then(|expr| self.dense_branch(expr)).is_some()) =>
+                && self.dense_branch(init).is_some() =>
             {
-                Some(Binding::Temporary)
+                Binding::Temporary
             }
-            _ => None,
+            _ => return,
         };
+        self.rows[local].iteration = Some(binding);
     }
 
-    pub(crate) fn guard(&self, id: LocalId) -> Option<Option<&'h Expr>> {
-        match self.row(id)?.iteration? {
-            Binding::Guard(source) => Some(source),
-            _ => None,
-        }
+    fn guard(&self, id: LocalId) -> bool {
+        matches!(
+            self.row(id).and_then(|row| row.iteration),
+            Some(Binding::Guard)
+        )
     }
 
     fn dense_test(&self, expr: &Expr) -> Option<bool> {
         match expr {
             Expr::ArrayIterationPatched => Some(false),
-            Expr::LocalGet(id) => self.guard(*id).map(|_| false),
+            Expr::LocalGet(id) => self.guard(*id).then_some(false),
             Expr::Unary {
                 op: perry_hir::UnaryOp::Not,
                 operand,
@@ -230,6 +268,9 @@ impl<'h> Locals<'h> {
 
     pub(crate) fn dense_statements<'a>(&self, stmt: &'a Stmt) -> Option<&'a [Stmt]> {
         match stmt {
+            Stmt::Let { id, .. } | Stmt::Expr(Expr::LocalSet(id, _)) if self.guard(*id) => {
+                Some(&[])
+            }
             // The builtin array iterator has no observable close operation.
             Stmt::Try {
                 forof_completion: Some(_),
@@ -286,8 +327,12 @@ impl<'h> Locals<'h> {
             ("requireObjectCoercible", [value, ..]) => RecordExpr::RequireObject(value),
             ("arrayRecordLength", [source]) => RecordExpr::Length(source),
             ("iteratorRestAppend", [array, value]) => RecordExpr::RestAppend(array, value),
-            ("arrayRecordPayload", [_, Expr::LocalSet(id, value), _]) => {
-                RecordExpr::Payload(*id, value)
+            ("arrayRecordPayload", [Expr::LocalGet(source), Expr::LocalSet(id, value), _]) => {
+                if matches!(self.row(*source)?.iteration, Some(Binding::Expanded)) {
+                    RecordExpr::Value(value)
+                } else {
+                    RecordExpr::Payload(*id, value)
+                }
             }
             ("arrayRecordClose", [source, _, done, _, Expr::Bool(abrupt)]) => RecordExpr::Close {
                 source,
@@ -326,7 +371,7 @@ impl<'h> Locals<'h> {
     pub(crate) fn index_elements(&mut self, statements: &'h [Stmt]) {
         for [previous, statement] in statements.array_windows() {
             if let Some(element) = self.recognize_element(statement)
-                && matches!(previous, Stmt::Let {id, init: Some(Expr::Undefined), ..} if *id == element.id)
+                && matches!(definition(previous), Some((id, Expr::Undefined)) if id == element.id)
                 && let Some(local) = self.index(element.id)
             {
                 self.rows[local].element = Some(self.elements.len());
@@ -336,10 +381,10 @@ impl<'h> Locals<'h> {
     }
 
     pub(crate) fn element<'a>(&self, statements: &'a [Stmt]) -> Option<(Element<'h>, &'a [Stmt])> {
-        let [Stmt::Let { id, .. }, Stmt::If { condition, .. }, rest @ ..] = statements else {
+        let [previous, Stmt::If { condition, .. }, rest @ ..] = statements else {
             return None;
         };
-        let element = self.bound_element(*id)?;
+        let element = self.bound_element(definition(previous)?.0)?;
         std::ptr::eq(condition, element.condition).then_some((*element, rest))
     }
 
@@ -365,12 +410,9 @@ impl<'h> Locals<'h> {
         if !matches!(&**missing, Expr::Undefined) {
             return None;
         }
-        let indexed = pull.iter().find_map(|stmt| match stmt {
-            Stmt::Let {
-                init: Some(init), ..
-            } => self.dense_branch(init),
-            _ => None,
-        })?;
+        let indexed = pull
+            .iter()
+            .find_map(|stmt| self.dense_branch(definition(stmt)?.1))?;
         let (success, test) = match indexed {
             Expr::Conditional {
                 condition,

@@ -67,12 +67,8 @@ impl<'h> ModuleIndex<'h> {
                 } => {
                     let local = if let Some(local) = self.local_idx(*id) {
                         // HIR emits a placeholder and an initializer for a hoisted `var`.
-                        let existing = self.locals.rows[local];
-                        if init.is_some()
-                            && (existing.owner != owner
-                                || existing.flags.contains(LocalFlags::PARAM))
-                        {
-                            self.record_local_use(*id, owner, true);
+                        if init.is_some() {
+                            self.record_local_use(scan, *id, owner, LocalFlags::REASSIGNED);
                         }
                         local
                     } else {
@@ -96,9 +92,8 @@ impl<'h> ModuleIndex<'h> {
                         }
                         let local = self.ensure_local(*id, activation, declared, flags);
                         if activation != owner && init.is_some() {
-                            self.record_local_use(*id, owner, true);
+                            self.record_local_use(scan, *id, owner, LocalFlags::REASSIGNED);
                         }
-                        self.locals.bind(local, name, init.as_ref());
                         self.locals.rows[local].annotation = if flags.is_explicit() {
                             declared
                         } else {
@@ -206,7 +201,9 @@ impl<'h> ModuleIndex<'h> {
                     self.scan_stmts(scan, std::slice::from_ref(body), owner)
                 }
                 Stmt::ReleaseBoxes(ids) => {
-                    scan.external_uses.extend(ids.iter().map(|&id| (owner, id)));
+                    for &id in ids {
+                        self.record_local_use(scan, id, owner, LocalFlags::default());
+                    }
                 }
                 other => {
                     stmt_any_expr(other, &mut |e| {
@@ -215,10 +212,9 @@ impl<'h> ModuleIndex<'h> {
                     });
                 }
             }
+            self.locals.index_definition(stmt);
         }
-        if !stmts.is_empty() {
-            self.locals.index_elements(stmts);
-        }
+        self.locals.index_elements(stmts);
     }
 
     fn scan_loop(
@@ -286,17 +282,7 @@ impl<'h> ModuleIndex<'h> {
                 if property == "length" && matches!(**object, Expr::LocalGet(id) if id == arguments))
         });
         if let Some(ArgumentsUse::Count(arguments)) = view.arguments
-            && match expr {
-                Expr::LocalGet(id) | Expr::LocalSet(id, _) | Expr::Update { id, .. } => {
-                    *id == arguments
-                }
-                Expr::Closure {
-                    captures,
-                    mutable_captures,
-                    ..
-                } => captures.contains(&arguments) || mutable_captures.contains(&arguments),
-                _ => false,
-            }
+            && matches!(expr,Expr::LocalGet(id) | Expr::LocalSet(id, _) | Expr::Update{id,..} if *id==arguments)
         {
             view.arguments = Some(ArgumentsUse::Object(arguments));
         }
@@ -312,15 +298,11 @@ impl<'h> ModuleIndex<'h> {
         | Expr::ArrayShift(id)
         | Expr::SetAdd { set_id: id, .. } = expr
         {
-            match self.local_idx(*id) {
-                Some(local) if self.locals.rows[local].owner == owner => {
-                    self.locals.rows[local].flags.insert(use_kind);
-                }
-                _ if owner != TemplateId::INIT => {
-                    scan.external_uses.push((owner, *id));
-                }
-                _ => {}
+            let mut usage = use_kind;
+            if matches!(expr, Expr::LocalSet(..) | Expr::Update { .. }) {
+                usage.insert(LocalFlags::REASSIGNED);
             }
+            self.record_local_use(scan, *id, owner, usage);
         }
         let site = self.expressions.register(expr);
         let name = match expr {
@@ -412,38 +394,35 @@ impl<'h> ModuleIndex<'h> {
                     self.call_offsets.set(site, *byte_offset);
                 }
             }
+            _ => {}
+        }
+        let settlement = match expr {
             Expr::New {
                 class_name,
                 byte_offset,
                 ..
-            } if class_name == "Promise" => {
-                scan.promise_sites.push((
-                    owner,
-                    PromiseSite {
-                        index: site,
-                        offset: *byte_offset,
-                        kind: PromiseSiteKind::New,
-                    },
-                ));
-            }
-            Expr::Await(_, byte_offset) => {
-                scan.promise_sites.push((
-                    owner,
-                    PromiseSite {
-                        index: site,
-                        offset: *byte_offset,
-                        kind: PromiseSiteKind::Await,
-                    },
-                ));
-            }
-            _ => {}
+            } if class_name == "Promise" => Some(*byte_offset),
+            Expr::Await(_, offset) => Some(*offset),
+            _ => None,
+        };
+        if let Some(offset) = settlement
+            && self.settlers.get(site).is_none()
+        {
+            use perry_mir::SettleKind;
+            let pair = [
+                (SettleKind::Fulfill, "resolve"),
+                (SettleKind::Reject, "reject"),
+            ]
+            .map(|(kind, name)| {
+                self.add_template(TemplateView::synthetic(
+                    TemplateKind::Settler { kind, site, offset },
+                    name,
+                ))
+            });
+            self.settlers.set(site, pair);
         }
         match expr {
             Expr::This | Expr::SuperMethodCall { .. } => self.views[owner].uses_this = true,
-            Expr::LocalGet(id) => self.record_local_use(*id, owner, false),
-            Expr::LocalSet(id, _) | Expr::Update { id, .. } => {
-                self.record_local_use(*id, owner, true);
-            }
             Expr::ScopedTemp { id, .. } => {
                 self.ensure_local(
                     *id,
@@ -456,8 +435,6 @@ impl<'h> ModuleIndex<'h> {
                 func_id,
                 params,
                 body,
-                captures,
-                mutable_captures,
                 is_async,
                 is_generator,
                 is_arrow,
@@ -475,7 +452,6 @@ impl<'h> ModuleIndex<'h> {
                     params,
                     result: scan.types.intern_hir(scan.ctx, signature.result, true),
                     body,
-                    captures,
                     type_params: signature.type_params,
                     generator: signature.generator,
                     is_async: *is_async,
@@ -493,12 +469,6 @@ impl<'h> ModuleIndex<'h> {
                 });
                 self.layouts[tid].closure_owner = Some(owner);
                 self.set_func_template(*func_id, tid);
-                for (captures, mutable) in [(captures, false), (mutable_captures, true)] {
-                    for &cap in captures {
-                        let forward = !scan.defined_locals.contains(cap as usize);
-                        scan.pending_captures.push((cap, mutable, forward));
-                    }
-                }
                 self.scan_params(scan, params, tid);
                 self.scan_stmts(scan, body, tid);
                 self.views[owner].uses_class_environment |= self.views[tid].uses_class_environment;
@@ -586,8 +556,9 @@ impl<'h> ModuleIndex<'h> {
             && let Some(controls) = captures.get(..5).and_then(|c| c.try_into().ok())
         {
             self.views[tid].generator_controls = Some(controls);
-            scan.pending_captures
-                .extend(controls.map(|id| (id, true, false)));
+            for id in controls {
+                self.record_local_use(scan, id, tid, LocalFlags::REASSIGNED);
+            }
         }
         if let Expr::ClassExprFresh { template, .. } = expr {
             scan.per_evaluation.push(template);
@@ -629,20 +600,20 @@ impl<'h> ModuleIndex<'h> {
         }
     }
 
-    fn record_local_use(&mut self, id: LocalId, user_template: TemplateId, is_write: bool) {
-        if let Some(lidx) = self.local_idx(id) {
-            let user_is_closure =
-                is_write && matches!(self.view(user_template).kind, TemplateKind::Closure(_));
-            let local = &mut self.locals.rows[lidx];
-            if is_write {
-                local.flags.insert(LocalFlags::REASSIGNED);
-            }
-            if local.owner != user_template {
-                local.flags.insert(LocalFlags::CAPTURED);
-                if user_is_closure {
-                    local.flags.insert(LocalFlags::WRITTEN_FROM_CLOSURE);
-                }
-            }
+    fn record_local_use(
+        &mut self,
+        scan: &mut ScanCtx<'h, '_>,
+        id: LocalId,
+        owner: TemplateId,
+        usage: LocalFlags,
+    ) {
+        if let Some(local) = self.local_idx(id)
+            && self.locals.rows[local].owner == owner
+        {
+            self.locals.rows[local].flags.insert(usage);
+        } else if owner != TemplateId::INIT {
+            scan.external_uses
+                .push((owner, id, usage, !scan.defined_locals.contains(id as usize)));
         }
     }
 }

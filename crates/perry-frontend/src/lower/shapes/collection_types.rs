@@ -101,10 +101,7 @@ impl Shapes<'_, Preparing<'_>> {
                 perry_mir::ReadableType::get(ctx).into()
             }
             ("WitInput", &[arg]) => self.project_view(ctx, arg, visiting, true)?,
-            ("PromiseSettledResult", &[arg]) => {
-                perry_mir::SettledType::get(ctx, self.project_view(ctx, arg, visiting, false)?)
-                    .into()
-            }
+            ("PromiseSettledResult", &[_]) => perry_mir::JsonType::get(ctx).into(),
             ("ReadonlyArray" | "Array", &[arg]) => ArrayType::get(ctx, carrier(self, arg)?).into(),
             ("Readonly", &[arg]) => carrier(self, arg)?,
             ("Record", &[key, _]) if self.types.source.widened(key) != Ty::STRING => {

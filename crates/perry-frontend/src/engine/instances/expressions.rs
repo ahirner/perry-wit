@@ -88,7 +88,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                                 self.environment(handle)?;
                             }
                         }
-                        PromisePlan::DynamicAwait => {}
+                        PromisePlan::DynamicAwait(_) => {}
                         PromisePlan::AwaitValue => site.resolution = None,
                     },
                     _ => {}

@@ -115,6 +115,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn evaluate_instance(&mut self, inst_id: InstanceId) -> Result<()> {
         debug_assert_eq!(self.raised, Value::pending(Ty::BOTTOM));
+        self.active_site = Some((inst_id, None));
         self.evaluate_body(inst_id)?;
         let reason = std::mem::replace(&mut self.raised, Value::pending(Ty::BOTTOM));
         let throw = self.instances[inst_id].throw_loc;
@@ -130,6 +131,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let escaping = self.facts[self.instances[inst_id].throw_loc];
             self.observe_exception(escaping);
         }
+        self.active_site = None;
         Ok(())
     }
 
@@ -146,18 +148,17 @@ impl<'h, 'a> Solver<'h, 'a> {
             inst.args,
         );
         let view = self.index.view(template);
-        if let TemplateKind::PromiseReject(site) = view.kind {
-            let reason = self
-                .types
-                .tuple_slice(args_ty)
-                .first()
-                .copied()
-                .unwrap_or(Ty::VOID);
-            let payload = self.reject_handle(inst_id, inst.identity(), site.index, reason)?;
-            self.instances[inst_id].reject_payload = payload;
-            return Ok(());
-        }
-        if matches!(view.kind, TemplateKind::PromiseResolve(_)) {
+        if let TemplateKind::Settler { kind, site, .. } = view.kind {
+            if kind == perry_mir::SettleKind::Reject {
+                let reason = self
+                    .types
+                    .tuple_slice(args_ty)
+                    .first()
+                    .copied()
+                    .unwrap_or(Ty::VOID);
+                self.instances[inst_id].reject_payload =
+                    self.reject_handle(inst_id, inst.identity(), site, reason)?;
+            }
             return Ok(());
         }
         // A generator resumes at its yield with the argument to Generator.throw.
@@ -411,10 +412,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if val_ty == Ty::BOTTOM {
             return;
         }
-        let reader = self.active_site.map(|(owner, _)| owner);
-        let (root, stored) = self
-            .subscriptions
-            .read_storage(&self.facts, reader, elem_loc);
+        let (root, stored) = self.read_storage(elem_loc);
         if self.facts.declared_arrays.contains(root.index()) {
             self.require_layout(self.facts[root], val_ty);
             return;
@@ -490,6 +488,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         constrained
+    }
+
+    pub(super) fn append_slot(&mut self, inst: InstanceId, array: &Expr, item: &Expr) {
+        let base = self.operand(array);
+        let value = self.operand(item);
+        self.push_values(inst, base.ty, std::slice::from_ref(item), &[value.ty]);
+        self.store_member(inst, base, Selector::Element, value);
     }
 
     pub(super) fn push_argument(
@@ -703,10 +708,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } else {
                     None
                 }
-            } else if needs_context
-                && !local.flags.contains(LocalFlags::REASSIGNED)
-                && self.index.is_empty_object_expr(init_expr)
-            {
+            } else if needs_context && self.index.is_empty_object_expr(init_expr) {
                 // Functions written into it decide its values, which no dictionary holds.
                 if is_inferred || infer_functions {
                     let value = self.complete_value(s.inst, init_expr, Ty::DYNAMIC);
@@ -728,7 +730,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let initial = self.eval_operand(s, init_expr, (!is_inferred).then_some(declared))?;
             self.bind_value(s.inst, lidx, initial);
             let init_ty = initial.ty;
-            let init_ty = if is_inferred && !local.flags.intersects(LocalFlags::WRITTEN) {
+            let init_ty = if is_inferred && !local.flags.contains(LocalFlags::REASSIGNED) {
                 self.literal_type(init_expr).unwrap_or(init_ty)
             } else {
                 init_ty
@@ -790,7 +792,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let stored = if keep_declared {
                     declared
                 } else if self.types.widened(init_ty) != init_ty
-                    && !local.flags.intersects(LocalFlags::WRITTEN)
+                    && !local.flags.contains(LocalFlags::REASSIGNED)
                 {
                     init_ty
                 } else if matches!(init_expr, Expr::Undefined) && is_deferred {
@@ -858,11 +860,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     return Ok(FALLTHROUGH);
                 };
-                let local = self.index.locals.rows[lidx];
                 let init = self.index.locals.initializer(*id, init.as_ref());
-                if local.flags.contains(LocalFlags::FOR_OF)
-                    && let Some(source) = init
-                {
+                if let Some(iteration) = self.index.locals.for_of(Some(stmt)) {
+                    let source = iteration.source;
                     let value = self.eval_expr(s, source)?;
                     let value = self.tuple_elements(s.inst, source, value);
                     let ty = self.resolve_cell_read(s.inst, value);
@@ -872,7 +872,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let elem = self
                             .iterated_element_of(s.inst, ty, source)?
                             .unwrap_or(Ty::OPEN);
-                        self.element_read(s.inst, ty, elem)
+                        if iteration.dense {
+                            elem
+                        } else {
+                            self.element_read(s.inst, ty, elem)
+                        }
                     };
                     let origin = self.iterated_origin(s.inst, source);
                     self.bind_value(s.inst, lidx, Value { ty: item, origin });

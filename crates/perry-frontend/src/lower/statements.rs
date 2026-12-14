@@ -56,8 +56,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let binding = self.initialized_local(ctx, value);
                     self.shapes.bindings.insert(element.id, binding)?;
                     let done = self.not(ctx, available);
-                    let slot = self.local(ctx, element.done)?;
-                    self.store(ctx, slot, done);
+                    let local = self.local_binding(ctx, element.done)?;
+                    self.assign_local(ctx, local, done)?;
                     rest
                 }
                 None => {
@@ -501,25 +501,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             if erased && site.conversion.is_none() {
                 return Ok(());
             }
-        }
-        if let Some(source) = self.shapes.specialization.instances.locals.guard(id) {
-            if let Some(source) = source {
-                let source = self.expression(ctx, source)?;
-                // The elements of a value that never exists are never read.
-                if self.never_values.contains(&source) {
-                    return Ok(());
-                }
-                let source = self.defined(ctx, source)?;
-                let tuple = perry_mir::typed::<RecordType>(ctx, source.get_type(ctx))
-                    .is_some_and(|record| record.deref(ctx).kind() == RecordKind::Tuple);
-                ensure_unsupported!(
-                    matches!(kind(ctx, source)?, Kind::Array | Kind::Json | Kind::String)
-                        || tuple
-                        || collections::iterable_record(ctx, source.get_type(ctx)).is_some(),
-                    "array destructuring is supported for arrays so far"
-                );
-            }
-            return Ok(());
         }
         let flags = self.shapes.specialization.instances.local(id)?.flags;
         let explicit = flags.is_explicit();

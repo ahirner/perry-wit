@@ -359,11 +359,9 @@ impl Shapes<'_> {
                                     (crate::engine::EnvironmentField::Capture { local, .. }, _) => {
                                         self.annotate_local(error, *local)
                                     }
-                                    (
-                                        _,
-                                        TemplateKind::PromiseResolve(site)
-                                        | TemplateKind::PromiseReject(site),
-                                    ) => self.locations.annotate_call(error, site.offset),
+                                    (_, TemplateKind::Settler { offset, .. }) => {
+                                        self.locations.annotate_call(error, offset)
+                                    }
                                     _ => error,
                                 }
                             })?

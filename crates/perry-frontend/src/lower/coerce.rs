@@ -129,7 +129,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         use crate::engine::types::LocalFlags;
         let saved_assertion = if let Some((Expr::LocalGet(id), _)) = hir_compat::member(site) {
             let flags = self.shapes.specialization.instances.local(*id)?.flags;
-            flags.contains(LocalFlags::NON_NULL_ASSERTION) && !flags.intersects(LocalFlags::WRITTEN)
+            flags.contains(LocalFlags::NON_NULL_ASSERTION)
+                && !flags.contains(LocalFlags::REASSIGNED)
         } else {
             false
         };

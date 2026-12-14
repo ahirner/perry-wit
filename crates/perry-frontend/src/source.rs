@@ -17,7 +17,7 @@ pub(crate) use program::{
     Arguments, Bodies, Callee, CallerKind, InstanceBodies, InstanceClass, InstanceFunction,
     ModuleDeclarations, SourceCall, SourceModule, authored_body,
 };
-pub(crate) use statics::StaticMethod;
+pub(crate) use statics::{Settlement, StaticMethod};
 use std::collections::{HashMap, HashSet};
 pub(crate) use strings::ConstantStrings;
 use swc_common::Span;
@@ -126,7 +126,6 @@ pub(crate) struct Analysis {
     pub(crate) using_sites: HashSet<u32>,
     bindings: HashMap<u32, SourceBinding>,
     pub(crate) classes: HashSet<ast::Id>,
-    arrays: HashSet<ast::Id>,
     pub(crate) sparse_arrays: bool,
     /// The `name` of each anonymous function, arrow and class expression, by start offset.
     function_names: HashMap<u32, FunctionName>,
@@ -140,15 +139,6 @@ pub(crate) struct Analysis {
 impl Analysis {
     fn binding(&mut self, span: Span) -> &mut SourceBinding {
         self.bindings.entry(span.lo.0).or_default()
-    }
-
-    pub(crate) fn array_source(&self, source: &ast::Expr) -> bool {
-        match source {
-            ast::Expr::Array(array) => !array.elems.is_empty(),
-            ast::Expr::Ident(id) => self.arrays.contains(&id.to_id()),
-            ast::Expr::Paren(paren) => self.array_source(&paren.expr),
-            _ => false,
-        }
     }
 
     pub(crate) fn record_iteration(&mut self, span: Span) {
@@ -301,13 +291,6 @@ pub(crate) fn analyze(
                     }
                     BindingSite::Pattern(span) => (span, None),
                 };
-                if let Some(name) = name
-                    && !name.optional
-                    && let Some(ann) = &name.type_ann
-                    && ann.type_ann.is_ts_array_type()
-                {
-                    self.analysis.arrays.insert(name.to_id());
-                }
                 if kind == Declaration::Parameter {
                     if annotated {
                         self.analysis
@@ -468,11 +451,6 @@ pub(crate) fn analyze(
                                 .binding(name.span)
                                 .flags
                                 .insert(LocalFlags::ASSERTED);
-                        } else if declaration.kind == ast::VarDeclKind::Const
-                            && name.type_ann.is_none()
-                            && self.analysis.array_source(init)
-                        {
-                            self.analysis.arrays.insert(name.to_id());
                         }
                     } else {
                         self.analysis

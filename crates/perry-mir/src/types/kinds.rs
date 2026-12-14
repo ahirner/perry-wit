@@ -1,5 +1,5 @@
 //! MIR value families, builtin names, and reference representations.
-use super::{ArrayType, RecordType, ResourceType, SettledType, ValueUnionType, VariantType};
+use super::{ArrayType, PromiseType, RecordType, ResourceType, ValueUnionType, VariantType};
 use pliron::{
     builtin::types::{FP64Type, IntegerType},
     context::Context,
@@ -162,6 +162,6 @@ value_types! {
         Variant "variant" => VariantType;
         ValueUnion "finite value union" => ValueUnionType;
         Resource "WIT resource" => ResourceType;
-        Settled "PromiseSettlementResult" => SettledType;
+        Promise "Promise" => PromiseType;
     }
 }

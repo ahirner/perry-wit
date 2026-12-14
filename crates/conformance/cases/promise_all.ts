@@ -30,3 +30,23 @@ const source = {
 const pending = Reflect.apply(source[read], source, []);
 const step = await pending;
 console.log("boxed fulfillment", step.value, step.done, (await pending) === step);
+
+const payload = [2];
+const accepted = Promise.resolve(payload);
+const rejected = Promise.reject("saved");
+rejected.catch(() => {});
+const inputs = [accepted, rejected, accepted];
+const results = await Promise.allSettled(inputs);
+if (results[0].status !== "fulfilled" || results[1].status !== "rejected" || results[2].status !== "fulfilled") {
+  throw new Error("unexpected settlement");
+}
+const saved: (number | undefined)[] = results[0].value;
+saved[0] = undefined;
+console.log("settled", payload[0], results[2].value === payload, results[1].reason);
+console.log("entries", results[0] !== results[2], Object.keys(results[0]).join(), Object.keys(results[1]).join());
+try {
+  await Promise.all(inputs);
+} catch (reason) {
+  console.log("all", reason);
+}
+console.log("race", (await Promise.race(inputs)) === payload, inputs[0] === accepted, inputs[1] === rejected);

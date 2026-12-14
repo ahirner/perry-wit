@@ -27,15 +27,23 @@ async function promisedValue(reject: boolean) {
   if (reject) throw "rejected";
   return 7;
 }
+const returnValue = Promise.resolve(42);
 async function* promisedValues(reject: boolean) {
-  yield* {
-    [Symbol.asyncIterator]() { return this; },
-    async next() { return { done: false, value: promisedValue(reject) }; },
-  };
+  try {
+    yield* {
+      [Symbol.asyncIterator]() { return this; },
+      async next() { return { done: false, value: promisedValue(reject) }; },
+      async return() { return { done: true, value: returnValue }; },
+    };
+  } finally { yield 11; }
 }
 for (const reject of [false, true]) {
-  const step: any = await promisedValues(reject).next();
+  const values: AsyncGenerator<unknown, unknown> = promisedValues(reject);
+  const step: any = await values.next();
   console.log("delegated promise", step.value instanceof Promise, await step.value.catch((reason: string) => reason));
+  const pending = await values.return(3);
+  const final = await values.next();
+  console.log("delegated return", pending.value, final.done, final.value === returnValue, Object.keys(final).join(","));
 }
 
 function* values() {

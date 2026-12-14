@@ -377,20 +377,17 @@ impl Solver {
                     readers.insert(reader);
                     let (element, length) = (*element, *length);
                     let element_facts = self.slot_facts(element, reader);
-                    if kind != Combinator::AllSettled {
-                        facts.outcome = facts.outcome.join(element_facts.outcome);
-                        if let Some(object) = output {
-                            let slot = self.analysis.heap.objects[object].contents.slots()[0];
-                            let mut facts = element_facts;
-                            facts.outcome =
-                                Outcomes::unknown(ctx, self.analysis.heap.cells[slot].ty);
-                            self.update_slot(ctx, slot, facts);
-                            self.copy_aliases(ctx, element, slot, reader)?;
-                        } else {
-                            facts.join(element_facts, Representation::Storage(None));
-                            if let Some(result) = self.heap_value(ctx, id, result) {
-                                self.copy_aliases(ctx, element, result, reader)?;
-                            }
+                    facts.outcome = facts.outcome.join(element_facts.outcome);
+                    if let Some(object) = output {
+                        let slot = self.analysis.heap.objects[object].contents.slots()[0];
+                        let mut facts = element_facts;
+                        facts.outcome = Outcomes::unknown(ctx, self.analysis.heap.cells[slot].ty);
+                        self.update_slot(ctx, slot, facts);
+                        self.copy_aliases(ctx, element, slot, reader)?;
+                    } else {
+                        facts.join(element_facts, Representation::Storage(None));
+                        if let Some(result) = self.heap_value(ctx, id, result) {
+                            self.copy_aliases(ctx, element, result, reader)?;
                         }
                     }
                     if let Some(object) = output {

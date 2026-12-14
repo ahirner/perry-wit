@@ -21,7 +21,7 @@ use crate::{
     intrinsics::{
         Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp, JsonStringifyOp,
         PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp,
-        PromiseSettleOp, PromiseValueOp, SettledFieldOp,
+        PromiseSettleOp, PromiseValueOp,
     },
     locals::{LoadOp, StoreOp, UndefOp},
     optional::{
@@ -190,7 +190,7 @@ primitive_semantics! { _ctx, _this;
         ArrayLenOp, StringLenOp => OperationKind::Length;
         UndefinedOp, OmittedOp, NullOp, FieldPresentOp, ArrayPresentOp, ArrayIsDenseOp, IsNullOp, IsUndefinedOp => OperationKind::None;
         BigIntConstOp, CompareOp, ExceptionIsOp, ExceptionReceiverOp, GlobalInitializedOp, GlobalOp,
-        LoadOp, RegexConstOp, SettledFieldOp, StringConstOp, ToStringOp, UndefOp,
+        LoadOp, RegexConstOp, StringConstOp, ToStringOp, UndefOp,
         VariantTagOp => OperationKind::Unknown;
     }
     (Allocation::None, Some(ErrorKind::TypeError), true) {

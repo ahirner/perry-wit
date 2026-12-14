@@ -136,9 +136,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let recv = recv_ty
             .filter(|_| view.takes_receiver())
             .map(Receiver::Object);
-        let call_args = if is_promise_handle {
-            arg_tys.get(..1).unwrap_or(&[])
-        } else if source.is_some() && !view.kind.is_class_member() {
+        let call_args = if is_promise_handle || source.is_some() && !view.kind.is_class_member() {
             arg_tys
         } else {
             view.accepted_inputs(arg_tys)
@@ -147,7 +145,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let variable = spread.is_some();
         // An argument a source call omits is undefined.
         let mut padded = call_args.to_vec();
-        if source.is_some() && !variable && !is_promise_handle {
+        if source.is_some() && !variable {
             padded.resize(padded.len().max(view.fixed_params()), Ty::VOID);
         }
         let (target, ret) = self.request_call(

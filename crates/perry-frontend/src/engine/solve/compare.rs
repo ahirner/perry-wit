@@ -385,7 +385,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .local_idx(*id)
             .and_then(|lidx| self.index.locals.rows.get(lidx)))
         .is_some_and(|local| {
-            local.flags.contains(LocalFlags::PARAM) && !local.flags.intersects(LocalFlags::WRITTEN)
+            local.flags.contains(LocalFlags::PARAM) && !local.flags.contains(LocalFlags::REASSIGNED)
         })
     }
 

@@ -44,6 +44,7 @@ pub(crate) use value::RegexOrigin;
 use value::{Demand, Presence, Representation, ValueFacts, ValueState};
 mod outcomes;
 use outcomes::Outcomes;
+pub(crate) use outcomes::project_fulfilled;
 
 pliron::dict_key!(WIT_SIGNATURE, "perry_wit_signature");
 pliron::dict_key!(SPECIALIZATION, "perry_specialization");

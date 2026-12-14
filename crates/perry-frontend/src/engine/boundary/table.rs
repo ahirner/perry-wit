@@ -560,6 +560,7 @@ pub(in crate::engine) fn script_member(homes: &[Home], key: BuiltinKey) -> Optio
 /// call keeps its native lowering.
 pub(crate) fn static_function(class: &str, name: &str) -> Option<&'static str> {
     match (class, name) {
+        ("Promise", "allSettled") => return Some("promiseAllSettled"),
         ("Array", "from") => return Some("arrayFromItems"),
         ("Uint8Array", "from") => return Some("bytesFrom"),
         ("Uint8Array", "of") => return Some("bytesOfItems"),

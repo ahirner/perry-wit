@@ -12,8 +12,8 @@ use perry_mir::{
     Combinator, CompareKind, CompareOp as MirCompareOp, ConcatOp, CondBrOp as MirCondBrOp,
     ErrorKind, IntrinsicOp, JsonStringifyOp, NumericCastOp, PlironResultExt as _,
     PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp, PromiseSettleOp,
-    PromiseType, PromiseValueOp, ReturnOp as MirReturnOp, SettleKind, SettledField, SettledFieldOp,
-    SettledType, StringConstOp, StringLenOp, StringType, TimerOp, UndefOp,
+    PromiseType, PromiseValueOp, ReturnOp as MirReturnOp, SettleKind, StringConstOp, StringLenOp,
+    StringType, TimerOp, UndefOp,
 };
 use perry_wit_diagnostics::{Diagnostic, Result, bail_internal, bail_unsupported, ensure_internal};
 use pliron::{
@@ -429,7 +429,6 @@ impl FunctionLowering<'_, '_> {
             let function = match combinator.combinator(ctx) {
                 Combinator::All => Runtime::PromiseAll,
                 Combinator::Race => Runtime::PromiseRace,
-                Combinator::AllSettled => Runtime::PromiseAllSettled,
             };
             let inputs = self.operand(ctx, op, 0)?;
             let promise = if self.state.collectible {
@@ -449,7 +448,6 @@ impl FunctionLowering<'_, '_> {
                     match combinator.combinator(ctx) {
                         Combinator::All => 0,
                         Combinator::Race => 1,
-                        Combinator::AllSettled => 2,
                     },
                 );
                 self.runtime(
@@ -483,48 +481,6 @@ impl FunctionLowering<'_, '_> {
             let promise = self.new_promise(ctx, payload)?;
             self.runtime_void(ctx, Runtime::PromiseResolve, vec![promise, bits]);
             self.define(ctx, op, promise);
-            return Ok(());
-        }
-        if let Some(read) = Operation::get_op::<SettledFieldOp>(op, ctx) {
-            // A settled view is the input promise itself (`perry_promise_all_settled`).
-            use perry_abi::layout::promise::{FULFILLED, STATE, VALUE};
-            let promise = self.operand(ctx, op, 0)?;
-            let state = self.load(ctx, MemKind::I32, promise, STATE);
-            let fulfilled_state = self.i32_const(ctx, FULFILLED as i32);
-            let fulfilled = self.num(ctx, NumOpcode::I32Eq, vec![state, fulfilled_state]);
-            let value = match read.field(ctx) {
-                SettledField::Status => {
-                    let yes = self.state.data.string("fulfilled");
-                    let no = self.state.data.string("rejected");
-                    let yes = self.i32_const(ctx, yes as i32);
-                    let no = self.i32_const(ctx, no as i32);
-                    self.select(ctx, fulfilled, yes, no)
-                }
-                field => {
-                    let ty = op.deref(ctx).get_result(0).get_type(ctx);
-                    let inner = optional_inner(ctx, ty).ok_or_else(|| {
-                        Diagnostic::internal("settled field needs an optional result")
-                    })?;
-                    let loaded = self.load(ctx, slot_kind(ctx, inner)?, promise, VALUE);
-                    let undefined = self.undefined(ctx, ty)?;
-                    if field == SettledField::Value {
-                        let source = TypedHandle::<SettledType>::from_handle(
-                            op.deref(ctx).get_operand(0).get_type(ctx),
-                            ctx,
-                        )
-                        .to_diag(ctx)?
-                        .deref(ctx)
-                        .value();
-                        if optional_inner(ctx, source).is_some() {
-                            self.check_optional_cast(ctx, loaded.into(), source, ty)?;
-                        }
-                        self.select(ctx, fulfilled, loaded, undefined)
-                    } else {
-                        self.select(ctx, fulfilled, undefined, loaded)
-                    }
-                }
-            };
-            self.define(ctx, op, value);
             return Ok(());
         }
         if Operation::get_op::<perry_mir::JsonDecodeOp>(op, ctx).is_some()

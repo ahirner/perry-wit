@@ -376,13 +376,7 @@ pub(crate) fn build_module<'r>(
         })?;
         let body = if let Some(class) = class {
             Body::Constructor(class, function)
-        } else if function.inline
-            || (function.environment.is_none()
-                && declaration
-                    .captures
-                    .iter()
-                    .any(|&id| !shapes.bindings.is_global(id)))
-        {
+        } else if function.inline {
             Body::Inline(function)
         } else {
             Body::Source(function)
@@ -476,19 +470,7 @@ pub(crate) fn build_module<'r>(
     for (&id, signature) in &signatures {
         let name = signature.name.as_ref();
         let exported = match signature.body {
-            Body::Source(f) | Body::Constructor(_, f) => {
-                ensure_unsupported!(
-                    f.environment.is_some()
-                        || specialization.templates[f.template].captures.iter().all(
-                            |&id| matches!(
-                                shapes.bindings.get(id),
-                                Some(super::bindings::Binding::Module(_))
-                            )
-                        ),
-                    "closures capturing activation-local values are unsupported: {name}"
-                );
-                f.is_exported
-            }
+            Body::Source(f) | Body::Constructor(_, f) => f.is_exported,
             Body::Native(body) => matches!(body, crate::engine::NativeBody::Export(_)),
             Body::Inline(_) | Body::Initializer(_) | Body::Command => continue,
         };

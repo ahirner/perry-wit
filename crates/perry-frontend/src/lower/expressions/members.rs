@@ -489,20 +489,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.kv_get(ctx, value, key, k_ty, v_ty)?
             }
             (Kind::Array, "length") => self.array_length(ctx, value),
-            (Kind::Settled, field) => {
-                let field = match field {
-                    "status" => SettledField::Status,
-                    "value" => SettledField::Value,
-                    "reason" => SettledField::Reason,
-                    other => bail_diag!(
-                        codes::TYPE_MISMATCH,
-                        "settled results have no property {other}"
-                    ),
-                };
-                let op = SettledFieldOp::new(ctx, field, value)
-                    .ok_or_else(|| Diagnostic::internal("expected a settled result"))?;
-                self.emit_value(op, ctx)
-            }
             (Kind::Variant, field) => self.variant_member(ctx, site, value, field)?,
             (Kind::Record, "length")
                 if let Some(record) = perry_mir::typed::<RecordType>(ctx, ty)

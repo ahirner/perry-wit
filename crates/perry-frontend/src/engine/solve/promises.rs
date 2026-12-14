@@ -124,10 +124,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_static_call(
         &mut self,
         s: &mut EvalState<'h>,
+        expr: &'h Expr,
         method: crate::source::StaticMethod,
         args: &'h [Expr],
     ) -> Result<Ty> {
-        use crate::source::StaticMethod::*;
+        use crate::source::{Settlement, StaticMethod::*};
         let args_ty = self.eval_args(s, args)?;
         let first = args_ty.first().copied().unwrap_or(Ty::VOID);
         let (settled, reason) = match method {
@@ -141,7 +142,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 (Ty::NEVER, self.caught_reason(first).unwrap_or(first))
             }
-            Combine(combinator) => {
+            Combine(combinator, _) => {
                 let source = self.resolve_cell_read(s.inst, first);
                 let element = match args {
                     [Expr::Array(items, _)] if items.is_empty() => Ty::VOID,
@@ -151,29 +152,47 @@ impl<'h, 'a> Solver<'h, 'a> {
                         .unwrap_or(Ty::OPEN),
                     _ => Ty::OPEN,
                 };
-                let value = self.awaited_type(s.inst, element);
-                if value == Ty::BOTTOM {
-                    return Ok(value);
-                }
-                let value = if value == Ty::NEVER { Ty::VOID } else { value };
-                let reason = self.promise_reason(s.inst, element);
+                // Collection cursors deliver boxed promises. Their payload is available only after adoption.
+                let element = if !self.types.is_promise_ty(element) {
+                    element
+                } else if self.collection_kind(source).is_some() {
+                    Ty::DYNAMIC
+                } else {
+                    self.resolve_cell_read(s.inst, element)
+                };
+                let present = self.types.strip_nullish(element).0;
+                let (settlement, reason) = match self.lookup_then(s, present, 0)? {
+                    ThenLookup::None => {
+                        let value = self.awaited_type(s.inst, element);
+                        let value = match value {
+                            Ty::BOTTOM => return Ok(Ty::BOTTOM),
+                            Ty::NEVER => Ty::VOID,
+                            other => other,
+                        };
+                        (
+                            Settlement::Direct(value),
+                            self.promise_reason(s.inst, element),
+                        )
+                    }
+                    _ => {
+                        self.make_dynamic(element);
+                        let target = self.runtime_instance(
+                            Runtime::AssimilateThenable,
+                            Some(s.inst),
+                            [],
+                            None,
+                        )?;
+                        (Settlement::Thenable(target), Ty::BOXED_REASON)
+                    }
+                };
+                self.record_site(
+                    s.inst,
+                    expr,
+                    SiteResolution::Static(Combine(combinator, settlement)),
+                );
+                let value = settlement.value();
                 match combinator {
                     perry_mir::Combinator::All => (self.types.array(value), reason),
-                    perry_mir::Combinator::AllSettled => {
-                        let settled = self.types.generic(
-                            crate::shapes::TypeName::new(self.ctx, builtins::SETTLED.to_owned()),
-                            &[value],
-                        );
-                        self.observe_exception(reason);
-                        let rejects = if source == Ty::DYNAMIC {
-                            Ty::BOXED_REASON
-                        } else if self.types.is_open(source) {
-                            Ty::OPEN
-                        } else {
-                            Ty::BOTTOM
-                        };
-                        (self.types.array(settled), rejects)
-                    }
                     perry_mir::Combinator::Race => (value, reason),
                 }
             }
@@ -193,8 +212,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<bool> {
         let view = self.index.view(ident.template);
         match view.kind {
-            TemplateKind::PromiseResolve(site) => {
-                let site = site.index;
+            TemplateKind::Settler {
+                kind: perry_mir::SettleKind::Fulfill,
+                site,
+                ..
+            } => {
                 if let Some(&arg0) = arg_tys.first()
                     && self.types.is_promise_ty(arg0)
                 {
@@ -219,9 +241,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 Ok(true)
             }
-            TemplateKind::PromiseReject(site) => {
+            TemplateKind::Settler {
+                kind: perry_mir::SettleKind::Reject,
+                site,
+                ..
+            } => {
                 let reason = arg_tys.first().copied().unwrap_or(Ty::VOID);
-                self.reject_handle(s.inst, ident, site.index, reason)?;
+                self.reject_handle(s.inst, ident, site, reason)?;
                 Ok(true)
             }
             _ => Ok(false),
@@ -303,14 +329,17 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn settlement(&mut self, inst: InstanceId, expr: &Expr) -> Result<(LocId, [FuncIdentity; 2])> {
-        let Some(SiteResolution::Promise {
+        let settlers = self
+            .index
+            .expressions
+            .index(expr)
+            .and_then(|i| self.index.settlers.get(i))
+            .ok_or_else(|| Diagnostic::internal("missing promise settlement site"))?;
+        let (entry, value_loc, _) = self.storage_site(inst, expr, CellKind::Promise)?;
+        entry.resolution.get_or_insert(SiteResolution::Promise {
             value_loc,
-            settlers,
-            ..
-        }) = self.site_mut(inst, expr)?.resolution
-        else {
-            return Err(Diagnostic::internal("missing promise settlement site"));
-        };
+            plan: PromisePlan::PendingExecutor,
+        });
         Ok((
             value_loc,
             settlers.map(|template| FuncIdentity {
@@ -362,11 +391,15 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn set_promise_plan(&mut self, inst: InstanceId, expr: &Expr, next: PromisePlan) -> Result<()> {
-        let Some(SiteResolution::Promise { plan, .. }) = &mut self.site_mut(inst, expr)?.resolution
-        else {
-            return Err(Diagnostic::internal("missing promise settlement plan"));
-        };
-        *plan = next;
+        let (_, value_loc, _) = self.storage_site(inst, expr, CellKind::Promise)?;
+        self.record_site(
+            inst,
+            expr,
+            SiteResolution::Promise {
+                value_loc,
+                plan: next,
+            },
+        );
         Ok(())
     }
 
@@ -489,8 +522,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.raise_type(Ty::BOXED_REASON);
         self.make_dynamic(ty);
         self.record_coercion(s.inst, operand, raw, Ty::DYNAMIC);
-        self.demand_runtime(s.inst, Runtime::AssimilateThenable)?;
-        self.set_promise_plan(s.inst, expr, PromisePlan::DynamicAwait)?;
+        let target = self.runtime_instance(Runtime::AssimilateThenable, Some(s.inst), [], None)?;
+        self.set_promise_plan(s.inst, expr, PromisePlan::DynamicAwait(target))?;
         Ok(Ty::DYNAMIC)
     }
 
@@ -621,14 +654,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             f_present
                 .filter(|ty| {
-                    self.types.func_members(ty).all(|id| {
-                        let view = self.index.view(id.template);
-                        view.params.is_empty()
-                            && !matches!(
-                                view.kind,
-                                TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_)
-                            )
-                    })
+                    self.types
+                        .func_members(ty)
+                        .all(|id| self.index.view(id.template).input_arity() == 0)
                 })
                 .map(|_| &[][..])
         };

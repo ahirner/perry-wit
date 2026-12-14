@@ -326,7 +326,7 @@ struct Solver<'h, 'a> {
     last_func_id: perry_hir::types::FuncId,
     generated_calls: IdxVec<InstanceId, GeneratedCalls>,
     shared_calls: std::collections::BTreeMap<Runtime, InstanceId>,
-    active_site: Option<(InstanceId, super::types::ExprIdx)>,
+    active_site: Option<(InstanceId, Option<super::types::ExprIdx>)>,
     operands: rustc_hash::FxHashMap<super::types::ExprIdx, Value>,
     /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
     places_dynamic: bool,
@@ -465,7 +465,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let entry = self.inst_sites[inst].entry(index, SiteEntry::default);
         let loc = match entry.resolution {
             Some(
-                SiteResolution::Cell(loc) | SiteResolution::PromiseReaction { result: loc, .. },
+                SiteResolution::Cell(loc)
+                | SiteResolution::PromiseReaction { result: loc, .. }
+                | SiteResolution::Promise { value_loc: loc, .. },
             ) => loc,
             Some(SiteResolution::TypedArray(ty))
                 if let Some(loc) = self.types.array_storage_loc(ty) =>
@@ -485,6 +487,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             SiteResolution::Cell(loc)
         });
         Ok(cell)
+    }
+
+    fn read_storage(&mut self, loc: LocId) -> (LocId, Ty) {
+        self.subscriptions.read_storage(
+            &self.facts,
+            self.active_site.map(|(instance, _)| instance),
+            loc,
+        )
     }
 
     fn read_loc(&mut self, loc: LocId, reader: InstanceId) -> Ty {

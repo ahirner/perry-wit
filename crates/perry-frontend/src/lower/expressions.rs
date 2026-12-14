@@ -69,14 +69,15 @@ impl<'s> FunctionBuilder<'s, '_> {
                             cursor,
                             output: self.entry_slot(ctx, json),
                         })
-                    } else if matches!(
-                        Kind::of(ctx, present_type(ctx, ty)),
-                        Some(Kind::Json | Kind::String)
-                    ) {
+                    } else if matches!(Kind::of(ctx, present_type(ctx, ty)), Some(Kind::Array))
+                        || perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty))
+                            .is_some_and(|r| r.deref(ctx).kind() == RecordKind::Tuple)
+                    {
+                        self.defined(ctx, value)?;
+                        None
+                    } else {
                         let source = self.fit(ctx, value, json)?;
                         Some(self.dynamic_input(ctx, source, false)?)
-                    } else {
-                        None
                     };
                     if let Some(input) = input {
                         let zero = self.number(ctx, 0.0);
@@ -135,7 +136,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.absent_literal(ctx, false, expected)
                 }
                 hir_compat::RecordExpr::RestAppend(array, item) => {
-                    let array = self.expression(ctx, array)?;
+                    let array = self.defined_operand(ctx, array)?;
                     self.append_slot(ctx, array, item)?;
                     Ok(array)
                 }
@@ -216,22 +217,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Some(value) => value,
                 None => return Ok(None),
             },
-            Expr::LinkGeneratorPrototype {
-                obj,
-                fixed_state: true,
-                ..
-            } => {
-                use crate::engine::builtins::GeneratorKind;
-                let step = self.dynamic_operand(ctx, obj)?;
-                match self.runtime_call(
-                    ctx,
-                    crate::engine::solve::Runtime::AsyncGenerator,
-                    &[step],
-                )? {
-                    Some(resume) => self.generator_object(ctx, resume, GeneratorKind::Async)?,
-                    None => self.generator_object(ctx, step, GeneratorKind::Sync)?,
-                }
-            }
             Expr::ObjectFreeze(value)
             | Expr::ObjectSeal(value)
             | Expr::ObjectPreventExtensions(value) => {
