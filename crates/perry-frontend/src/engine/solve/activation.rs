@@ -200,9 +200,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let reads_to_string = read(BuiltinKey::Name("toString"));
         for (template, builtin) in self.index.builtins() {
-            if builtin.homes().intersects(homes)
-                && (builtin.matches(&read)
-                    || (reads_to_string && builtin.key.symbol_named("toStringTag")))
+            if builtin
+                .keys_at(homes)
+                .any(|key| read(key) || reads_to_string && key.symbol_named("toStringTag"))
             {
                 self.template_uses[template].observe(reader, observed);
             }
@@ -606,7 +606,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         MemberRead::Presence => true,
                         _ => builtin.data().is_some(),
                     };
-                    if !observable || !builtin.homes().intersects(flags.homes) {
+                    if !observable || builtin.keys_at(flags.homes).next().is_none() {
                         return None;
                     }
                 }
@@ -649,7 +649,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let mut rows: Vec<_> = self
                 .index
                 .builtins()
-                .filter(|(_, row)| row.homes().intersects(homes) && row.data().is_none())
+                .filter(|(_, row)| row.data().is_none() && row.keys_at(homes).next().is_some())
                 .filter_map(|(template, _)| {
                     let (reader, observed) = self.template_uses[template].reader?;
                     // A wildcard reaches a method body through a boxed call. Evaluating it

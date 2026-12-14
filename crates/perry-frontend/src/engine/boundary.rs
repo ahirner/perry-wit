@@ -24,8 +24,6 @@ pub(crate) use table::*;
 pub(crate) enum TemplateKind {
     ModuleInit,
     Builtin(&'static Builtin),
-    /// A call without `new` of the global constructor of a row with a `call`.
-    BuiltinCall(&'static Builtin),
     Function,
     FieldInitializers(ClassId),
     ClassConstructor(ClassId),
@@ -181,7 +179,7 @@ impl<'h> TemplateView<'h> {
             uses_class_environment: false,
             name: name.into(),
             js_name: match kind {
-                TemplateKind::Builtin(b) | TemplateKind::BuiltinCall(b) => b.key.js_name(),
+                TemplateKind::Builtin(b) => b.key.js_name(),
                 _ => "".into(),
             },
             func_id: 0,
@@ -337,9 +335,8 @@ impl<'h> ModuleIndex<'h> {
     }
 
     pub(super) fn builtin_at(&self, homes: Homes, name: &str) -> Option<TemplateId> {
-        self.builtins().find_map(|(id, row)| {
-            (row.homes().intersects(homes) && row.matches(&|key| key.named(name))).then_some(id)
-        })
+        self.builtins()
+            .find_map(|(id, row)| row.keys_at(homes).any(|key| key.named(name)).then_some(id))
     }
 
     pub(super) fn method_template(&self, homes: &[Home], key: BuiltinKey) -> Option<TemplateId> {
@@ -357,15 +354,6 @@ impl<'h> ModuleIndex<'h> {
             Home::prototype(builtin_prototype(base)?),
             BuiltinKey::Name(key),
         )
-    }
-
-    /// The template of the call without `new` of the global constructor `row`, which
-    /// [Self::build] adds after the rows.
-    pub(super) fn call_template(&self, row: &Builtin) -> Option<TemplateId> {
-        row.call?;
-        self.views.ids().find(|&id| {
-            matches!(self.views[id].kind, TemplateKind::BuiltinCall(call) if call.key == row.key)
-        })
     }
 
     /// The row of the global function `name`.

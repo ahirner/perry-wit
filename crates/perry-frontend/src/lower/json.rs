@@ -41,9 +41,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 hooks: None,
             });
         }
-        if self.runtime {
-            return None;
-        }
         plans.runtime_target(
             self.frame.owner,
             self.runtime_arm,
@@ -93,13 +90,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let primitive = self.primitive_operand(ctx, value, "number")?;
                 return Ok(self.intrinsic(ctx, op, vec![primitive]));
             }
-            (Intrinsic::JsonHasProperty, _)
-                if let Some(target) = self.runtime_target(Runtime::HasProperty) =>
-            {
-                return self
-                    .invoke_runtime(ctx, target, values.into())?
-                    .ok_or_else(|| internal!("missing HasProperty value"));
-            }
+            (Intrinsic::JsonHasProperty, _) => Runtime::HasProperty,
             // ToPropertyKey of an object key calls its methods.
             (Intrinsic::JsonDescriptor, &[target, key]) => {
                 let key = self.property_key(ctx, key)?;
@@ -108,10 +99,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             _ if let Some(function) = Runtime::implementation(op) => function,
             _ => return Ok(self.intrinsic(ctx, op, values)),
         };
-        if self.runtime {
+        let Some(target) = self.runtime_target(function) else {
             return Ok(self.intrinsic(ctx, op, values));
-        }
-        self.runtime_call(ctx, function, values)?
+        };
+        self.invoke_runtime(ctx, target, values.into())?
             .ok_or_else(|| internal!("missing runtime target for {op:?}"))
     }
 

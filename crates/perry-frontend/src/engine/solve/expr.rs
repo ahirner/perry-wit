@@ -519,7 +519,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                 }
                 self.eval_coerced(s, obj, Ty::DYNAMIC)?;
-                let (home, driver) = if self.index.view(self.instances[s.inst].template).generator
+                let driver = if self.index.view(self.instances[s.inst].template).generator
                     == Some(builtins::GeneratorKind::Async)
                 {
                     let target =
@@ -527,12 +527,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     // The prototype methods dispatch through the returned closure.
                     let resume = self.read_loc(self.instances[target].return_loc, s.inst);
                     self.make_dynamic(resume);
-                    (Home::AsyncGeneratorPrototype, Some(target))
+                    Some(target)
                 } else {
-                    (Home::GeneratorPrototype, None)
+                    None
                 };
-                self.read_home(s.inst, home);
-                self.iterator_methods(s.inst, expr, home);
                 self.record_site(s.inst, expr, SiteResolution::Generator { driver });
                 Ok(Ty::DYNAMIC)
             }

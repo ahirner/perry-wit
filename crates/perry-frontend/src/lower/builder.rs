@@ -52,9 +52,6 @@ pub(super) struct FunctionBuilder<'s, 'm> {
     pub(super) result: Option<BindingType>,
     pub(super) is_async: bool,
     pub(super) labels: usize,
-    /// Whether the function belongs to the runtime module, whose dynamic operations are the
-    /// native ones ([crate::engine::solve::Runtime]).
-    pub(super) runtime: bool,
     /// Whether the function is a built-in boxed for dynamic dispatch, whose service calls are
     /// dispatched ones ([perry_mir::IntrinsicOp]).
     pub(super) dispatched: bool,
@@ -96,16 +93,11 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
     }
 
     fn lower(&mut self, ctx: &mut Context, signature: &Signature<'s>) -> Result<()> {
-        (self.runtime, self.dispatched) = match signature.body {
-            super::program::Body::Source(function) | super::program::Body::Inline(function) => {
-                (function.in_runtime, function.dispatched)
-            }
-            _ => (false, false),
-        };
         let statements = match signature.body {
             Body::Initializer(statements) => statements,
             Body::Command => &[][..],
             Body::Source(function) | Body::Inline(function) => {
+                self.dispatched = function.dispatched;
                 self.frame.owner = BodyOwner::Function(function.id);
                 self.shapes.specialization.templates[function.template].body
             }
@@ -238,7 +230,6 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             result,
             is_async,
             labels: 0,
-            runtime: false,
             dispatched: false,
             runtime_arm: None,
             runtime_site: None,

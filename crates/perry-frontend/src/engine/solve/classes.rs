@@ -294,7 +294,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .or(ci.initializer)
             .ok_or_else(|| perry_wit_diagnostics::internal!("missing class factory"))?;
         let arm = self.add_boxed_arm(DispatchArm {
-            next: None,
+            link: ArmLink::End,
             target,
             identity: self.instances[target].identity(),
             receiver: false,

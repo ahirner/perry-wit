@@ -729,89 +729,68 @@ impl<'s> FunctionBuilder<'s, '_> {
         args: &'s [Expr],
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
-        use crate::source::StaticMethod::*;
+        use crate::source::{Settlement, StaticMethod::*};
         let expected_settled = expected.and_then(|ty| {
             perry_mir::typed::<PromiseType>(ctx, present_type(ctx, ty))
                 .map(|p| p.deref(ctx).value())
         });
-        match method {
-            PerformanceNow => {
+        match (method, args) {
+            (PerformanceNow, _) => {
                 for arg in args {
                     self.expression(ctx, arg)?;
                 }
                 Ok(self.intrinsic(ctx, Intrinsic::PerformanceNow, vec![]))
             }
-            Resolve(crate::source::Settlement::Thenable(target)) if args.len() == 1 => {
-                let [value] = args else {
-                    bail_internal!("expected a resolve input")
-                };
+            (Resolve(Settlement::Thenable(target)), [value]) => {
                 let value = self.expression(ctx, value)?;
                 self.assimilate(ctx, target, value, Adoption::Observe)
             }
-            Resolve(_) if args.is_empty() => {
+            (Resolve(_), []) => {
                 let undef = self.absent_literal(ctx, false, expected_settled)?;
                 Ok(self.emit_value(PromiseResolvedOp::new(ctx, undef), ctx))
             }
-            Resolve(_) | Reject => {
-                let [value] = args else {
-                    let name = if matches!(method, Resolve(_)) {
-                        "resolve"
-                    } else {
-                        "reject"
-                    };
-                    bail_unsupported!("Promise.{name} is not supported yet")
-                };
-                if matches!(method, Resolve(_)) {
-                    let narrowed = match expected_settled {
-                        Some(target) => self.narrow_result_expected(ctx, value, target)?,
-                        None => None,
-                    };
-                    let value = self.expression_with(ctx, value, narrowed.or(expected_settled))?;
-                    let value = match expected_settled {
-                        Some(target)
-                            if !present_type(ctx, value.get_type(ctx))
-                                .deref(ctx)
-                                .is::<PromiseType>()
-                                && !perry_mir::accepts_import_input(
-                                    ctx,
-                                    value.get_type(ctx),
-                                    target,
-                                ) =>
-                        {
-                            self.fit(ctx, value, target)?
-                        }
-                        _ => value,
-                    };
-                    self.as_promise_value(ctx, value)
-                } else {
-                    let reason = self.throw_operand(ctx, value)?;
-                    let settled = expected_settled.unwrap_or_else(|| NeverType::get(ctx).into());
-                    Ok(self.emit_value(PromiseRejectedOp::new(ctx, reason, settled), ctx))
-                }
+            (Resolve(Settlement::Native(_)), [value]) => {
+                let value = self.expression(ctx, value)?;
+                self.as_promise_value(ctx, value)
             }
-            Combine(combinator, value) => {
-                let [inputs] = args else {
-                    let name = match combinator {
-                        Combinator::All => "all",
-                        Combinator::Race => "race",
-                    };
-                    bail_diag!(codes::TYPE_MISMATCH, "Promise.{name} takes one array");
+            (Resolve(Settlement::Direct(_)), [value]) => {
+                let narrowed = match expected_settled {
+                    Some(target) => self.narrow_result_expected(ctx, value, target)?,
+                    None => None,
                 };
+                let value = self.expression_with(ctx, value, narrowed.or(expected_settled))?;
+                let value = match expected_settled {
+                    Some(target)
+                        if !perry_mir::accepts_import_input(ctx, value.get_type(ctx), target) =>
+                    {
+                        self.fit(ctx, value, target)?
+                    }
+                    _ => value,
+                };
+                Ok(self.emit_value(PromiseResolvedOp::new(ctx, value), ctx))
+            }
+            (Reject, [value]) => {
+                let reason = self.throw_operand(ctx, value)?;
+                let settled = expected_settled.unwrap_or_else(|| NeverType::get(ctx).into());
+                Ok(self.emit_value(PromiseRejectedOp::new(ctx, reason, settled), ctx))
+            }
+            (Combine(combinator, value), [inputs]) => {
                 let inputs = self.combinator_inputs(ctx, inputs, value)?;
                 let op = PromiseCombinatorOp::new(ctx, combinator, inputs).ok_or_else(|| {
                     unsupported!("Promise combinators take an array of promises of one type")
                 })?;
                 let result = self.emit_value(op, ctx);
                 match (combinator, value) {
-                    (Combinator::Race, crate::source::Settlement::Thenable(target)) => {
+                    (Combinator::Race, Settlement::Thenable(target)) => {
                         self.assimilate(ctx, target, result, Adoption::Resolve)
                     }
                     _ => Ok(result),
                 }
             }
-            Unsupported(id) => Err(Diagnostic::unsupported(
+            (Unsupported(id), _) => Err(Diagnostic::unsupported(
                 self.shapes.types.source.name_str(id).to_owned(),
             )),
+            _ => bail_internal!("unresolved arguments in a specialized promise call"),
         }
     }
 
@@ -822,6 +801,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         plan: crate::source::Settlement,
     ) -> Result<Value> {
         use crate::lower::control_flow::{ArrayOutput, Holes, Input};
+        use crate::source::Settlement;
         let settled = self.shapes.resolved_binding(plan.element())?.carrier;
         let promise = PromiseType::get(ctx, settled).into();
         if matches!(inputs, Expr::Array(items, _) if items.is_empty()) {
@@ -839,16 +819,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             None => self.iterable_input(ctx, array)?,
         };
         self.collect_items(ctx, input, |b, ctx, item, _, _| {
-            let value = if let crate::source::Settlement::Thenable(target) = plan {
-                b.assimilate(ctx, target, item, Adoption::Observe)?
-            } else if present_type(ctx, item.get_type(ctx))
-                .deref(ctx)
-                .is::<PromiseType>()
-            {
-                b.coerce_promise(ctx, item, settled)?
-            } else {
-                let item = b.fit(ctx, item, settled)?;
-                b.emit_value(PromiseResolvedOp::new(ctx, item), ctx)
+            let value = match plan {
+                Settlement::Thenable(target) => {
+                    b.assimilate(ctx, target, item, Adoption::Observe)?
+                }
+                Settlement::Native(_) => b.coerce_promise(ctx, item, settled)?,
+                Settlement::Direct(_) => {
+                    let item = b.fit(ctx, item, settled)?;
+                    b.emit_value(PromiseResolvedOp::new(ctx, item), ctx)
+                }
             };
             Ok(ArrayOutput::Item(value))
         })

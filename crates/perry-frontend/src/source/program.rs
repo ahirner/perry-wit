@@ -13,11 +13,18 @@ pub(crate) enum Arguments<'s> {
     Triple(&'s Expr, &'s Expr, &'s Expr),
     Spread(&'s [perry_hir::CallArg]),
     OneSpread(&'s Expr),
-    /// The intrinsic namespace has already performed CreateListFromArrayLike.
+    /// The guest implementation already performed CreateListFromArrayLike.
     Packed(&'s Expr),
 }
 
 impl<'s> Arguments<'s> {
+    fn list(args: &'s Expr) -> Self {
+        match args {
+            Expr::Array(items, _) => Self::Plain(items),
+            _ => Self::Packed(args),
+        }
+    }
+
     /// A literal spread contributes individual arguments, including on an abrupt path.
     pub(crate) fn expand(
         args: impl IntoIterator<Item = (&'s Expr, bool)>,
@@ -180,10 +187,7 @@ impl<'s> SourceCall<'s> {
                     function: func,
                     receiver: Some(this_arg),
                 },
-                match args.as_ref() {
-                    Expr::Array(items, _) => Arguments::Plain(items),
-                    _ => Arguments::Packed(args),
-                },
+                Arguments::list(args),
                 &[][..],
                 0,
             ),
@@ -196,7 +200,7 @@ impl<'s> SourceCall<'s> {
                     constructor: target,
                     new_target: Some(new_target),
                 },
-                Arguments::Packed(args),
+                Arguments::list(args),
                 &[][..],
                 0,
             ),
@@ -508,8 +512,6 @@ pub(crate) struct InstanceFunction<'s> {
     pub(crate) receiver: Option<crate::engine::types::Ty>,
     pub(crate) result: crate::engine::InstanceResult,
     pub(crate) is_exported: bool,
-    /// Whether the function is one of `runtime.ts` or a closure inside one.
-    pub(crate) in_runtime: bool,
     /// Whether the function is a built-in boxed for dynamic dispatch, which passes it any
     /// argument shape ([perry_mir::IntrinsicOp] of a dispatched call).
     pub(crate) dispatched: bool,

@@ -41,6 +41,88 @@ declare function promise_yield(): Promise<void>;
 declare function json_promise_origin(value: unknown): Promise<void> | undefined;
 declare function json_promise_value(value: unknown): unknown;
 
+export function promiseCall() {
+  throw new TypeError("Promise constructor requires 'new'");
+}
+
+export function promiseNew(executor: any) {
+  return new Promise<unknown>(executor);
+}
+
+function promiseCapability(ctor: any) {
+  let resolve: any;
+  let reject: any;
+  const promise = Reflect.construct(ctor, [(ok: any, fail: any) => {
+    if (resolve !== undefined || reject !== undefined) throw new TypeError("Promise capability already initialized");
+    resolve = ok;
+    reject = fail;
+  }], ctor);
+  if (typeof resolve !== "function" || typeof reject !== "function") throw new TypeError("Invalid promise capability");
+  return { promise, resolve, reject };
+}
+
+export function promiseResolveCall(this: any, value: any) {
+  if (!isObject(this)) throw new TypeError("Promise.resolve requires an object receiver");
+  if (json_promise_origin(value) !== undefined && value.constructor === this) return value;
+  const { promise, resolve } = promiseCapability(this);
+  resolve(value);
+  return promise;
+}
+
+export function promiseRejectCall(this: any, reason: any) {
+  const { promise, reject } = promiseCapability(this);
+  reject(reason);
+  return promise;
+}
+
+export function promiseAllCall(this: any, values: any) {
+  return combine(this, values, "all");
+}
+
+export function promiseRaceCall(this: any, values: any) {
+  return combine(this, values, "race");
+}
+
+export function promiseAllSettledCall(this: any, values: any) {
+  return combine(this, values, "allSettled");
+}
+
+function combine(ctor: any, values: any, kind: string) {
+  const { promise, resolve, reject } = promiseCapability(ctor);
+  try {
+    const adopt = ctor.resolve;
+    if (typeof adopt !== "function") throw new TypeError("Promise resolve is not callable");
+    let remaining = 1;
+    const output: any = [];
+    for (const value of values) {
+      const next = Reflect.apply(adopt, ctor, [value]);
+      if (kind === "race") {
+        next.then(resolve, reject);
+        continue;
+      }
+      const index = output.length;
+      output.push(undefined);
+      remaining++;
+      let called = false;
+      const complete = (item: any) => {
+        if (called) return;
+        called = true;
+        output[index] = item;
+        if (--remaining === 0) resolve(output);
+      };
+      if (kind === "all") next.then(complete, reject);
+      else next.then(
+        (value: any) => complete({ status: "fulfilled", value }),
+        (reason: any) => complete({ status: "rejected", reason }),
+      );
+    }
+    if (kind !== "race" && --remaining === 0) resolve(output);
+  } catch (error) {
+    reject(error);
+  }
+  return promise;
+}
+
 export function promiseResolve(value: any): any {
   return json_promise_origin(value) === undefined ? assimilateThenable(value, false) : value;
 }

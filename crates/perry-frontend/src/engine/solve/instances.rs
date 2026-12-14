@@ -125,8 +125,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 true
             }
-            TyKind::ClassConstructor(_) | TyKind::Func(_) => true,
-            TyKind::Promise(_, reason) if reason != Ty::BOXED_REASON => true,
+            TyKind::ClassConstructor(_) | TyKind::Func(_) | TyKind::Promise(..) => true,
             TyKind::Array(seed) => {
                 let actual = self
                     .types

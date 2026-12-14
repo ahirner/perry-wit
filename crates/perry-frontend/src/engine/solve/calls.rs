@@ -297,7 +297,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if ty == Ty::BOTTOM || inputs.contains(&Ty::BOTTOM) {
                         return Ok(Ty::BOTTOM);
                     }
-                    if let TyKind::ClassConstructor(class) = self.types.kind(ty) {
+                    if new_target.is_none()
+                        && let TyKind::ClassConstructor(class) = self.types.kind(ty)
+                    {
                         let id = self.construct_class(
                             class,
                             &inputs,
@@ -575,7 +577,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Iterator(_, view) => {
                         let source = self.resolve_cell_read(s.inst, arg_tys[0]);
                         let home = view.home();
-                        self.iterator_methods(s.inst, expr, home);
                         if let Some(view) =
                             builtins::iterator_view(self.ctx, self.types, source, view)
                         {
@@ -818,31 +819,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.boxed.push(arm)
     }
 
-    /// The boxed dispatcher arm calling `identity` with dynamic arguments. Each identity has
-    /// its own arm: closures of one template capture differently typed environments.
-    pub(super) fn boxed_arm(
+    fn dispatch_arm(
         &mut self,
         identity: FuncIdentity,
         caller: InstanceId,
+        script: Option<&str>,
+        link: ArmLink,
     ) -> Result<BoxedId> {
-        let mut link = self.template_uses[identity.template].arm;
-        while let Some(index) = link {
-            if self.boxed[index].identity == identity {
-                return Ok(index);
-            }
-            link = self.boxed[index].next;
-        }
-        let kind = self.index.view(identity.template).kind;
-        // A built-in member that `runtime.ts` implements calls its function there.
-        let (template, invocation) = match kind {
-            TemplateKind::Builtin(Builtin {
-                action: BoxedBuiltin::Script(name),
-                ..
-            })
-            | TemplateKind::BuiltinCall(Builtin {
-                call: Some(name), ..
-            }) => (self.index.runtime_template(name)?, Invocation::Builtin),
-            _ => (identity.template, Invocation::Boxed),
+        let (template, invocation) = match script {
+            Some(name) => (self.index.runtime_template(name)?, Invocation::Builtin),
+            None => (identity.template, Invocation::Boxed),
         };
         let function = self.index.view(template);
         let receiver = function.takes_receiver();
@@ -853,12 +839,47 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .owner(identity.capture_owner)
                 .receiver(receiver.then_some(Receiver::Object(Ty::DYNAMIC)))
         })?;
-        let index = self.add_boxed_arm(DispatchArm {
-            next: self.template_uses[identity.template].arm,
+        Ok(self.add_boxed_arm(DispatchArm {
+            link,
             identity,
             target,
             receiver,
-        });
+        }))
+    }
+
+    /// The boxed dispatcher arm calling `identity` with dynamic arguments. Each identity has
+    /// its own arm: closures of one template capture differently typed environments.
+    pub(super) fn boxed_arm(
+        &mut self,
+        identity: FuncIdentity,
+        caller: InstanceId,
+    ) -> Result<BoxedId> {
+        let head = self.template_uses[identity.template].arm;
+        let mut link = head;
+        while let Some(index) = link {
+            let arm = self.boxed[index];
+            if arm.identity == identity {
+                return Ok(index);
+            }
+            let ArmLink::Capture(next) = arm.link else {
+                break;
+            };
+            link = Some(next);
+        }
+        let kind = self.index.view(identity.template).kind;
+        let script = match kind {
+            TemplateKind::Builtin(Builtin {
+                action: BoxedBuiltin::Script(name),
+                ..
+            }) => Some(*name),
+            _ => None,
+        };
+        let index = self.dispatch_arm(
+            identity,
+            caller,
+            script,
+            head.map_or(ArmLink::End, ArmLink::Capture),
+        )?;
         self.template_uses[identity.template].arm = Some(index);
         // A constructor's prototype is its parent constructor, which holds inherited statics,
         // and a call without `new` may run another function than `new` does.
@@ -870,18 +891,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                 })?;
                 self.boxed_arm(parent.uncaptured(), caller)?;
             }
-            if let Some(call) = self.index.call_template(builtin) {
-                self.boxed_arm(call.uncaptured(), caller)?;
+            if let Some(call) = builtin.call {
+                let body = self.dispatch_arm(identity, caller, Some(call), ArmLink::End)?;
+                self.boxed[index].link = ArmLink::Call(body);
             }
         }
         // A boxed guest function can reach dynamic values as a getter or a method. A built-in
         // one, or a getter or setter `runtime.ts` makes for a built-in prototype, which only a
         // descriptor shows, does so once the program stores dynamic values where conversions
         // look (see [Self::place]).
-        let guest = !matches!(
-            kind,
-            TemplateKind::Builtin(_) | TemplateKind::BuiltinCall(_)
-        ) && !self.index.in_runtime(identity.template);
+        let guest =
+            !matches!(kind, TemplateKind::Builtin(_)) && !self.index.in_runtime(identity.template);
         if guest || self.places_dynamic {
             self.facts
                 .observe_dynamic_source(DynamicSource::CallableProperty);

@@ -45,7 +45,60 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn load(&mut self, site: Site, bases: Provenance, key: Selector) -> Provenance {
-        self.facts.load(&mut self.subscriptions, site, bases, key)
+        let mut result = self.facts.load(&mut self.subscriptions, site, bases, key);
+        if matches!(
+            key,
+            Selector::Field(_) | Selector::Index | Selector::Symbol(_) | Selector::Any
+        ) {
+            self.for_origins(bases, |solver, base| {
+                let methods = solver.inherited_methods(site.owner, base, key);
+                result = solver.facts.origins.join(result, methods);
+            });
+        }
+        result
+    }
+
+    fn inherited_methods(
+        &mut self,
+        reader: InstanceId,
+        base: OriginId,
+        key: Selector,
+    ) -> Provenance {
+        let homes = match self.facts.origins.objects[base].name {
+            Origin::Input(_, Port::Function(code)) => self
+                .builtin_row(code)
+                .filter(|row| row.home == Home::Global)
+                .map_or(&[][..], |row| Home::statics(row.key.name())),
+            Origin::Alloc(Site {
+                operation: Operation::Builtin(home, _),
+                ..
+            }) => home.chain(),
+            _ => return Provenance::Pending,
+        };
+        let mut methods = Provenance::Pending;
+        if !homes.is_empty() {
+            let homes = Homes::of(homes);
+            for (template, row) in self.index.builtins() {
+                if row.data().is_some()
+                    || !row.keys_at(homes).any(|member| match member {
+                        BuiltinKey::Name(name) => {
+                            key.overlaps(Selector::Field(self.types.intern_name(name)))
+                        }
+                        BuiltinKey::Symbol(name) => key.overlaps(self.symbol_selector(name)),
+                        _ => false,
+                    })
+                {
+                    continue;
+                }
+                self.facts.flags.homes.insert(homes);
+                self.subscriptions.read(reader, Fact::Dynamic(template));
+                if let Some(arm) = self.template_uses[template].arm {
+                    let method = self.facts.input(reader, Port::Function(Code::Arm(arm)));
+                    methods = self.facts.origins.join(methods, method);
+                }
+            }
+        }
+        methods
     }
 
     fn symbol_selector(&mut self, name: &'static str) -> Selector {
@@ -53,35 +106,6 @@ impl<'h> Solver<'h, '_> {
             Ty::DYNAMIC,
             hir_compat::MemberKey::Computed(&Expr::WellKnownSymbol(name), 0),
         )
-    }
-
-    pub(in crate::engine::solve) fn iterator_methods(
-        &mut self,
-        reader: InstanceId,
-        expr: &Expr,
-        home: Home,
-    ) {
-        let Some(index) = self.index.expressions.index(expr) else {
-            return;
-        };
-        let iterator = self
-            .facts
-            .allocation(Site::new(reader, Operation::Expression(index)));
-        for (template, builtin) in self.index.builtins() {
-            if home.chain().contains(&builtin.home) {
-                self.subscriptions.read(reader, Fact::Dynamic(template));
-                let Some(arm) = self.template_uses[template].arm else {
-                    continue;
-                };
-                let method = self.facts.input(reader, Port::Function(Code::Arm(arm)));
-                let key = match builtin.key {
-                    BuiltinKey::Name(name) => Selector::Field(self.types.intern_name(name)),
-                    BuiltinKey::Symbol(name) => self.symbol_selector(name),
-                    _ => continue,
-                };
-                self.store(reader, iterator, key, Value::dynamic(method));
-            }
-        }
     }
 
     pub(in crate::engine::solve) fn iterated_origin(
@@ -554,6 +578,10 @@ impl<'h> Solver<'h, '_> {
             if present {
                 return;
             }
+            if solver.inherited_methods(reader, base, key) != Provenance::Pending {
+                present = true;
+                return;
+            }
             let object = &solver.facts.origins.objects[base];
             solver.subscriptions.read(reader, Fact::Origin(base));
             present = opaque && object.visibility.exposed()
@@ -631,7 +659,7 @@ impl<'h> Solver<'h, '_> {
         let resolution = self.inst_sites[owner]
             .get(index)
             .and_then(|entry| entry.resolution);
-        let origin = match self.apply_site(site, resolution, expr, ty) {
+        let origin = match self.apply_site(owner, index, resolution, expr, ty) {
             Some(read @ Provenance::Field(..)) => read,
             Some(_) if ty != Ty::BOTTOM && !self.types.may_reference(ty) => Provenance::EMPTY,
             Some(origin) => origin,
@@ -641,7 +669,7 @@ impl<'h> Solver<'h, '_> {
             {
                 self.closure_origin(site, resolution)
             }
-            None => self.expression_origin(site, expr, ty),
+            None => self.expression_origin(owner, index, expr, ty),
         };
         if let Provenance::Field(base, name) = origin
             && let TyKind::Union(arms) = self.types.kind(ty)
@@ -767,8 +795,14 @@ impl<'h> Solver<'h, '_> {
         self.store_member(owner, base, key, value);
     }
 
-    fn expression_origin(&mut self, site: Site, expr: &'h Expr, ty: Ty) -> Provenance {
-        let reader = site.owner;
+    fn expression_origin(
+        &mut self,
+        reader: InstanceId,
+        index: ExprIdx,
+        expr: &'h Expr,
+        ty: Ty,
+    ) -> Provenance {
+        let site = Site::new(reader, Operation::Expression(index));
         if hir_compat::global_receiver(expr) {
             return self.facts.input(reader, Port::Global);
         }
@@ -835,7 +869,7 @@ impl<'h> Solver<'h, '_> {
                     return dest;
                 }
                 Iterator(source, view) => {
-                    let iterator = self.facts.allocation(site);
+                    let iterator = self.facts.builtin(reader, index, view.home());
                     let source = self.operand(source);
                     if matches!(view, perry_mir::iteration::IteratorView::Array(_)) {
                         self.store(
@@ -859,9 +893,6 @@ impl<'h> Solver<'h, '_> {
                     return dest;
                 }
                 Intrinsic(Op::JsonBind, [function, args, ..]) => {
-                    let Operation::Expression(index) = site.operation else {
-                        return Provenance::UNKNOWN;
-                    };
                     let bound = self
                         .facts
                         .allocation(Site::new(reader, Operation::Bound(index)));
@@ -938,24 +969,6 @@ impl<'h> Solver<'h, '_> {
                 }
                 _ => Provenance::EMPTY,
             };
-        }
-        if let Some(SiteResolution::Static(method)) = self.index.expressions.declared(expr)
-            && let Some(args) = hir_compat::call_arguments(expr)
-        {
-            use crate::source::StaticMethod;
-            let source = args
-                .first()
-                .map_or_else(|| Value::scalar(Ty::VOID), |e| self.operand(e));
-            if matches!(method, StaticMethod::Resolve(_)) && self.types.is_promise_ty(source.ty) {
-                return source.origin;
-            }
-            let base = self.facts.allocation(site);
-            match method {
-                StaticMethod::Resolve(_) => self.store(reader, base, Selector::Fulfilled, source),
-                StaticMethod::Reject => self.store(reader, base, Selector::Rejected, source),
-                _ => {}
-            }
-            return base;
         }
         if let Some((object, key)) = hir_compat::member(expr) {
             let base = self.operand(object);

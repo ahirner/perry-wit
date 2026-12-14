@@ -188,7 +188,7 @@ enum Operation {
     Frame,
     Step(ExprIdx),
     Pack(ArgumentPack),
-    Promise,
+    Builtin(Home, Option<ExprIdx>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -415,6 +415,10 @@ impl Facts {
 
     fn allocation(&mut self, site: Site) -> Provenance {
         Provenance::one(self.intern(Origin::Alloc(site)))
+    }
+
+    fn builtin(&mut self, owner: InstanceId, index: ExprIdx, home: Home) -> Provenance {
+        self.allocation(Site::new(owner, Operation::Builtin(home, Some(index))))
     }
 
     fn input(&mut self, owner: InstanceId, port: Port) -> Provenance {

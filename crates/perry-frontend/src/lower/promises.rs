@@ -1,7 +1,7 @@
 //! Guest promise creation and settlement.
 use super::*;
 use crate::engine::{
-    solve::{CallTarget, FunctionValue, Settler},
+    solve::{CallTarget, FunctionTarget, FunctionValue, Settler},
     types::Ty,
 };
 use crate::lower::calls::CallArguments::Values;
@@ -98,10 +98,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         if matches!(executor, CallTarget::ThrowTypeError) {
             return Ok(self.raise_non_callable(ctx));
         }
+        let boxed = matches!(executor.callee(), Some(FunctionTarget::Boxed));
         if let Some(value) = value
-            && absence(ctx, value.get_type(ctx)).is_some()
+            && (absence(ctx, value.get_type(ctx)).is_some() || boxed)
         {
-            let callable = self.truthy(ctx, value)?;
+            let callable = if boxed {
+                let tag = self.type_of(ctx, value)?;
+                let function = self.string(ctx, "function");
+                self.compare(ctx, CompareKind::Eq, tag, function)
+            } else {
+                self.truthy(ctx, value)?
+            };
             let valid = self.new_block(ctx, "executor_callable");
             let invalid = self.new_block(ctx, "executor_absent");
             self.branch(ctx, callable, valid, invalid);

@@ -15,7 +15,7 @@ macro_rules! objects {
         $(, $statics:ident $(: $base:ident)?)? $([$tag:ident])? $(= $descriptor:ident)?;
     )*) => {
         /// The object that owns a built-in member.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Home {
             Global,
             TemporalNow,
@@ -143,7 +143,7 @@ objects! {
     Global "BigInt" => BigIntPrototype;
     Global "Date" => DatePrototype, DateConstructor = JSON_DATE;
     Global "RegExp" => RegExpPrototype = JSON_REGEX;
-    Global "Promise" => PromisePrototype [tag] = JSON_PROMISE;
+    Global "Promise" => PromisePrototype, PromiseConstructor [tag] = JSON_PROMISE;
     Global "Error" | "TypeError" | "RangeError" | "ReferenceError" | "SyntaxError" => ErrorPrototype, ErrorConstructor;
     Global "Map" | "ReadonlyMap" => MapPrototype, MapConstructor [tag] = JSON_MAP;
     Global "Set" | "ReadonlySet" => SetPrototype [tag] = JSON_SET;

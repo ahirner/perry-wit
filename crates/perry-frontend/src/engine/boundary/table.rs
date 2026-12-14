@@ -191,11 +191,8 @@ impl Homes {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Builtin {
     pub(crate) home: Home,
-    /// Other prototypes that hold the same function object.
-    pub(crate) also: &'static [Home],
     pub(crate) key: BuiltinKey<'static>,
-    /// Additional property keys (e.g. `Symbol.iterator` aliasing `values`) bound to the same function object.
-    pub(crate) alias: &'static [BuiltinKey<'static>],
+    aliases: &'static [(Home, BuiltinKey<'static>)],
     pub(crate) length: usize,
     pub(crate) constructible: bool,
     /// What `new` runs, and for a function that is no constructor what a call runs.
@@ -214,22 +211,23 @@ impl Builtin {
     }
 
     pub(super) fn member(&self, home: Home, key: BuiltinKey) -> bool {
-        (self.home == home || self.also.contains(&home))
-            && self.matches(&|k| k == key || matches!((k, key), (BuiltinKey::Field(field), BuiltinKey::Getter(name)) if field == name))
+        self.keys_at(Homes::of(&[home])).any(|k| k == key || matches!((k, key), (BuiltinKey::Field(field), BuiltinKey::Getter(name)) if field == name))
     }
 
-    /// The objects that hold this function; a constructor's prototype holds it as its
-    /// `constructor`.
-    pub(crate) fn homes(&self) -> Homes {
-        let mut homes = Homes::of(self.also);
-        if let Some(proto) = self.prototype() {
-            homes.insert(Homes::of(&[proto]));
-            if !proto.global() {
-                return homes;
-            }
-        }
-        homes.insert(Homes::of(&[self.home]));
-        homes
+    pub(crate) fn properties(&self) -> impl Iterator<Item = (Home, BuiltinKey<'static>)> {
+        self.prototype()
+            .is_none_or(Home::global)
+            .then_some((self.home, self.key))
+            .into_iter()
+            .chain(self.aliases.iter().copied())
+    }
+
+    pub(in crate::engine) fn keys_at(
+        &self,
+        homes: Homes,
+    ) -> impl Iterator<Item = BuiltinKey<'static>> {
+        self.properties()
+            .filter_map(move |(home, key)| homes.intersects(Homes::of(&[home])).then_some(key))
     }
 
     /// Whether a call writes the receiver, which may be a built-in object.
@@ -237,19 +235,11 @@ impl Builtin {
         self.action == BoxedBuiltin::Script("arrayPush")
     }
 
-    /// Whether `read` matches this built-in's primary key or alias, or a constructor's
-    /// `constructor` key.
-    pub(crate) fn matches(&self, read: &impl Fn(BuiltinKey) -> bool) -> bool {
-        read(self.key)
-            || self.alias.iter().copied().any(&read)
-            || self.prototype().is_some() && read(BuiltinKey::Name("constructor"))
-    }
-
-    pub(crate) fn prototype(&self) -> Option<Home> {
-        if self.home != Home::Global {
-            return None;
+    fn prototype(&self) -> Option<Home> {
+        match (self.home, self.aliases) {
+            (Global, [(home, Name("constructor"))]) => Some(*home),
+            _ => None,
         }
-        Home::prototype(self.key.name()).first().copied()
     }
 
     /// The global constructor whose statics this one inherits as its prototype: `Error` for the
@@ -308,11 +298,11 @@ pub(crate) fn global_property(name: &str) -> bool {
     let global = Homes::of(&[Home::Global]);
     BUILTINS
         .iter()
-        .any(|row| row.homes().intersects(global) && row.key.named(name))
+        .any(|row| row.keys_at(global).any(|key| key.named(name)))
 }
 
 /// The `builtins.ts` function of the member `key` of the first of `homes` that holds one.
-pub(in crate::engine) fn script_member(homes: &[Home], key: BuiltinKey) -> Option<&'static str> {
+pub(crate) fn script_member(homes: &[Home], key: BuiltinKey) -> Option<&'static str> {
     homes
         .iter()
         .find_map(|&home| BUILTINS.iter().find_map(|row| row.script(home, key)))
@@ -352,7 +342,7 @@ pub(crate) fn prototype_method(name: &str) -> bool {
         matches!(row.action, Script(_))
             && row.home != Home::Global
             && !row.home.is_static()
-            && row.matches(&|key| key == BuiltinKey::Name(name))
+            && row.member(row.home, Name(name))
     })
 }
 
@@ -391,8 +381,18 @@ macro_rules! builtins {
     (@args) => { Arguments::Plain(&[]) };
     (@args $x:ident) => { Arguments::Plain(std::slice::from_ref($x)) };
     (@args $x:ident, $y:ident) => { Arguments::Pair($x, $y) };
-    ($( $home:expr, $key:expr, $length:expr, $constructible:literal, $action:expr $(, also $also:expr)? $(, alias $alias:expr)* $(, call $call:literal)?; )*) => {
-        &[$(Builtin {home: $home, also: &[$($also)?], key: $key, alias: &[$($alias),*], length: $length, constructible: $constructible, action: $action, call: [$(Some($call),)? None][0]}),*]
+    (@call) => { None };
+    (@call $name:literal) => { Some($name) };
+    (@bindings Global, Class($proto:ident)) => { builtins!(@bindings Global, Class($proto, $proto.name())) };
+    (@bindings Global, Class($proto:ident, $name:expr)) => { (Global, Name($name), &[($proto, Name("constructor"))]) };
+    (@bindings $home:ident, $key:expr $(, also $also:expr)? $(, alias $alias:expr)*) => {
+        ($home, $key, &[$(($also,$key),)? $(($home,$alias),)*])
+    };
+    ($( $home:ident, $key:ident $args:tt, $length:expr, $constructible:literal, $action:expr $(, also $also:expr)? $(, alias $alias:expr)* $(, call $call:literal)?; )*) => {
+        &[$({
+            let (home, key, aliases) = builtins!(@bindings $home, $key $args $(, also $also)? $(, alias $alias)*);
+            Builtin { home, key, aliases, length: $length, constructible: $constructible, action: $action, call: builtins!(@call $($call)?) }
+        }),*]
     };
 }
 builtins! {
@@ -494,23 +494,23 @@ builtins! {
     ReadableStreamDefaultReaderPrototype, Name("releaseLock"), 0, false, Script("readerReleaseLock"), also ReadableStreamBYOBReaderPrototype;
     ReadableStreamReadResultPrototype, Field("done"), 0, false, Script("readDone");
     ReadableStreamReadResultPrototype, Field("value"), 0, false, Script("readValue");
-    Global, Name("Function"), 1, true, Script("functionNew");
-    Global, Name("%AsyncFunction%"), 1, true, Script("asyncFunctionNew");
-    Global, Name("%GeneratorFunction%"), 1, true, Script("generatorFunctionNew");
-    Global, Name("%AsyncGeneratorFunction%"), 1, true, Script("asyncGeneratorFunctionNew");
-    Global, Name("Number"), 1, false, Script("numberCall");
-    Global, Name("String"), 1, false, Script("stringCall");
-    Global, Name("Error"), 1, true, Script("errorCall");
-    Global, Name("TypeError"), 1, true, Script("typeErrorCall");
-    Global, Name("RangeError"), 1, true, Script("rangeErrorCall");
-    Global, Name("ReferenceError"), 1, true, Script("referenceErrorCall");
-    Global, Name("SyntaxError"), 1, true, Script("syntaxErrorCall");
+    Global, Class(FunctionPrototype), 1, true, Script("functionNew");
+    Global, Class(AsyncFunctionPrototype), 1, true, Script("asyncFunctionNew");
+    Global, Class(GeneratorFunctionPrototype), 1, true, Script("generatorFunctionNew");
+    Global, Class(AsyncGeneratorFunctionPrototype), 1, true, Script("asyncGeneratorFunctionNew");
+    Global, Class(NumberPrototype), 1, false, Script("numberCall");
+    Global, Class(StringPrototype), 1, false, Script("stringCall");
+    Global, Class(ErrorPrototype), 1, true, Script("errorCall");
+    Global, Class(ErrorPrototype, "TypeError"), 1, true, Script("typeErrorCall");
+    Global, Class(ErrorPrototype, "RangeError"), 1, true, Script("rangeErrorCall");
+    Global, Class(ErrorPrototype, "ReferenceError"), 1, true, Script("referenceErrorCall");
+    Global, Class(ErrorPrototype, "SyntaxError"), 1, true, Script("syntaxErrorCall");
     ErrorPrototype, Name("toString"), 0, false, Script("errorPrototypeToString");
-    Global, Name("Object"), 1, true, Script("objectCall");
+    Global, Class(ObjectPrototype), 1, true, Script("objectCall");
     // Not a global binding: the constructor of `%TypedArray%.prototype`.
-    Global, Name(TypedArrayPrototype.name()), 0, true, Throws("Abstract class TypedArray not directly constructable");
-    Global, Name("Uint8Array"), 3, true, Script("uint8ArrayNew"), call "uint8ArrayCall";
-    Global, Name("Date"), 7, true, Script("dateNew"), call "dateCall";
+    Global, Class(TypedArrayPrototype), 0, true, Throws("Abstract class TypedArray not directly constructable");
+    Global, Class(Uint8ArrayPrototype), 3, true, Script("uint8ArrayNew"), call "uint8ArrayCall";
+    Global, Class(DatePrototype), 7, true, Script("dateNew"), call "dateCall";
     // The statics of each constructor, in Node's order.
     NumberConstructor, Name("isFinite"), 1, false, Script("numberIsFinite");
     NumberConstructor, Name("isInteger"), 1, false, Script("numberIsInteger");
@@ -651,7 +651,8 @@ builtins! {
     DatePrototype, Name("setUTCMilliseconds"), 1, false, Script("dateSetMilliseconds");
     DatePrototype, Name("setMilliseconds"), 1, false, Script("dateSetMilliseconds");
     DatePrototype, Name("setTime"), 1, false, Script("dateSetTime");
-    Global, Name("Array"), 1, true, Script("arrayCall");
+    Global, Class(PromisePrototype), 1, true, Script("promiseNew"), call "promiseCall";
+    Global, Class(ArrayPrototype), 1, true, Script("arrayCall");
     ArrayConstructor, Name("isArray"), 1, false, Script("arrayIsArray");
     ArrayConstructor, Name("from"), 1, false, Script("arrayFromCall");
     ArrayConstructor, Name("fromAsync"), 1, false, Throws("Array.fromAsync is not supported");
@@ -813,6 +814,12 @@ builtins! {
     Reflect, Name("isExtensible"), 1, false, Script("reflectIsExtensible");
     Reflect, Name("preventExtensions"), 1, false, Script("reflectPreventExtensions");
     Reflect, Name("ownKeys"), 1, false, Script("reflectOwnKeys");
+    PromiseConstructor, Name("resolve"), 1, false, Script("promiseResolveCall");
+    PromiseConstructor, Name("reject"), 1, false, Script("promiseRejectCall");
+    PromiseConstructor, Name("all"), 1, false, Script("promiseAllCall");
+    PromiseConstructor, Name("race"), 1, false, Script("promiseRaceCall");
+    PromiseConstructor, Name("allSettled"), 1, false, Script("promiseAllSettledCall");
+    PromiseConstructor, SymbolGetter("species"), 0, false, Script("receiverOf");
     PromisePrototype, Name("then"), 2, false, Script("promiseThen");
     PromisePrototype, Name("catch"), 1, false, Script("promiseCatch");
     PromisePrototype, Name("finally"), 1, false, Script("promiseFinally");

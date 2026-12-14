@@ -468,7 +468,8 @@ impl Solver<'_, '_> {
         let thrown = self.import_value(&mut app, self.instances[target].throw_loc);
         let view = self.index.view(self.instances[target].template);
         if view.is_async {
-            let site = Site::new(target, Operation::Promise).import(edge);
+            let site =
+                Site::new(target, Operation::Builtin(Home::PromisePrototype, None)).import(edge);
             let promise = self.facts.allocation(site);
             let ty = self.awaited_type(caller, result.ty);
             self.constrain_record(caller, result.origin, ty);
@@ -551,10 +552,13 @@ impl Solver<'_, '_> {
         result
     }
 
-    fn builtin_home(&self, code: Code) -> Option<Home> {
+    pub(super) fn builtin_row(
+        &self,
+        code: Code,
+    ) -> Option<&'static crate::engine::boundary::Builtin> {
         let Code::Arm(arm) = code else { return None };
         match self.index.view(self.boxed[arm].identity.template).kind {
-            TemplateKind::Builtin(builtin) => Some(builtin.home),
+            TemplateKind::Builtin(builtin) => Some(builtin),
             _ => None,
         }
     }
@@ -654,6 +658,10 @@ impl Solver<'_, '_> {
         };
         for ((arm, bound), functions) in arms {
             let function = self.facts.origins.union(&functions);
+            let arm = match self.boxed[arm].link {
+                ArmLink::Call(call) if !construct => call,
+                _ => arm,
+            };
             results.push(self.apply_instance(
                 Actuals {
                     function,

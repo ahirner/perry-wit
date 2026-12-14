@@ -205,8 +205,16 @@ impl CallTarget {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ArmLink {
+    End,
+    Capture(super::BoxedId),
+    /// A constructor such as Date has one identity but a separate body for calls without `new`.
+    Call(super::BoxedId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct DispatchArm {
-    pub(crate) next: Option<super::BoxedId>,
+    pub(crate) link: ArmLink,
     pub(crate) identity: FuncIdentity,
     pub(crate) target: InstanceId,
     pub(crate) receiver: bool,

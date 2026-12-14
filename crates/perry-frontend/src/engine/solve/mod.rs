@@ -528,7 +528,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.boxed.iter().filter_map(|arm| {
             matches!(
                 self.index.view(arm.identity.template).kind,
-                TemplateKind::Builtin(..) | TemplateKind::BuiltinCall(..)
+                TemplateKind::Builtin(..)
             )
             .then_some(arm.target)
         })

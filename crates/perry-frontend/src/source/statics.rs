@@ -50,7 +50,7 @@ pub(crate) enum StaticMethod {
 
 impl StaticMethod {
     pub(crate) fn select(expr: &Expr, types: &mut TypeTable) -> Option<Self> {
-        let Expr::Call { callee, .. } = expr else {
+        let Expr::Call { callee, args, .. } = expr else {
             return None;
         };
         let (object, MemberKey::Named(method, _)) = member(callee)? else {
@@ -60,18 +60,21 @@ impl StaticMethod {
             return None;
         };
         if matches!(parent, Expr::GlobalGet(_)) {
+            use crate::engine::boundary::{BuiltinKey, Home, script_member};
             return Some(match (class, method) {
                 ("performance", "now") => Self::PerformanceNow,
-                ("Promise", "resolve") => Self::Resolve(Settlement::Direct(Ty::BOTTOM)),
-                ("Promise", "reject") => Self::Reject,
-                ("Promise", "all") => {
+                ("Promise", "resolve") if args.len() <= 1 => {
+                    Self::Resolve(Settlement::Direct(Ty::BOTTOM))
+                }
+                ("Promise", "reject") if args.len() == 1 => Self::Reject,
+                ("Promise", "all") if args.len() == 1 => {
                     Self::Combine(Combinator::All, Settlement::Direct(Ty::BOTTOM))
                 }
-                ("Promise", "race") => {
+                ("Promise", "race") if args.len() == 1 => {
                     Self::Combine(Combinator::Race, Settlement::Direct(Ty::BOTTOM))
                 }
                 ("performance" | "Promise", _)
-                    if crate::engine::boundary::static_function(class, method).is_none() =>
+                    if script_member(Home::statics(class), BuiltinKey::Name(method)).is_none() =>
                 {
                     Self::Unsupported(
                         types.intern_name(&format!("{class}.{method} is not supported yet")),

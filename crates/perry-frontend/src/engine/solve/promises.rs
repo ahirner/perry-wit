@@ -39,6 +39,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         if actual == Ty::BOTTOM {
             return actual;
         }
+        if actual == Ty::DYNAMIC {
+            return promise;
+        }
         let fulfilled = self.result_layout(reader, declared, actual);
         let reason = self.promise_reason(reader, promise);
         self.types.promise_rejecting(fulfilled, reason)
@@ -149,6 +152,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 (plan.value(), reason)
             }
             Reject => {
+                self.record_site(s.inst, expr, SiteResolution::Static(Reject));
                 if let Some(value) = args.first() {
                     self.record_throw(s, value, first)?;
                 }
@@ -157,12 +161,24 @@ impl<'h, 'a> Solver<'h, 'a> {
             Combine(combinator, _) => {
                 let source = self.resolve_cell_read(s.inst, first);
                 let element = match args {
-                    [Expr::Array(items, _)] if items.is_empty() => Ty::VOID,
+                    [Expr::Array(items, _)] if items.is_empty() => Some(Ty::VOID),
                     [_] if source == Ty::BOTTOM => return Ok(Ty::BOTTOM),
-                    [operand] => self
-                        .iterated_element_of(s.inst, source, operand)?
-                        .unwrap_or(Ty::OPEN),
-                    _ => Ty::OPEN,
+                    [operand] => self.iterated_element_of(s.inst, source, operand)?,
+                    _ => None,
+                };
+                let Some(element) = element else {
+                    // The guest implementation rejects its promise if opening the iterator throws.
+                    let Some(
+                        call @ SourceCall {
+                            callee: crate::source::Callee::Value(callee),
+                            ..
+                        },
+                    ) = SourceCall::of(expr)
+                    else {
+                        return Err(Diagnostic::internal("missing promise combinator"));
+                    };
+                    let ty = self.eval_expr(s, callee)?;
+                    return self.eval_callable(s, call, ty, Some(Ty::DYNAMIC), &args_ty, None);
                 };
                 // Collection cursors deliver boxed promises. Their payload is available only after adoption.
                 let element = if !self.types.is_promise_ty(element) {
@@ -228,20 +244,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Ty> {
         let (value_loc, settlers) = self.settlement(s.inst, expr)?;
         let handles = self.settlement_arguments(settlers);
-        let Some((exec_expr, tail)) = args.split_first() else {
-            return Err(self.annotate_expr_error(
-                s,
-                diag!(
-                    codes::TYPE_MISMATCH,
-                    "new Promise requires an executor function"
-                ),
-                byte_offset,
-            ));
-        };
-        let exec_ty = self.eval_expr(s, exec_expr)?;
-        for extra in tail {
-            self.eval_expr(s, extra)?;
-        }
+        let exec_ty = self
+            .eval_args(s, args)?
+            .first()
+            .copied()
+            .unwrap_or(Ty::VOID);
         let promise_cell = self.types.cell(value_loc, CellKind::Promise);
         if exec_ty == Ty::BOTTOM {
             return Ok(promise_cell);

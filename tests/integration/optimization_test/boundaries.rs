@@ -101,6 +101,13 @@ export function run(key: string) { return typeof missing + String(abs(table[key]
 "#;
     let signature = "func(key: string) -> string";
     compile(borrowed, signature)?;
+    let frozen = r#"
+const abs = Math.abs;
+export function run(n: number): number {
+  return Object.isFrozen(abs) && !Reflect.deleteProperty(abs, "name") ? Number(abs(n)) : -1;
+}
+"#;
+    assert_eq!(Program::new(frozen).number("run", -7.0), 7.0);
     let unknown = "export function run(key: string) { return typeof globalThis[key]; }";
     let Err(error) = compile(unknown, signature) else {
         anyhow::bail!("an arbitrary global can expose Math.random");

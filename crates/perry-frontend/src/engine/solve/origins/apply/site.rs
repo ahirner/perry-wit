@@ -99,7 +99,10 @@ impl<'h> Solver<'h, '_> {
             return own;
         };
         let code = Code::Arm(arm);
-        if self.builtin_home(code) == Some(Home::FunctionPrototype) {
+        if self
+            .builtin_row(code)
+            .is_some_and(|row| row.home == Home::FunctionPrototype)
+        {
             let mut possible = false;
             self.method_candidates(site.owner, bases, |_, _, _| possible = true);
             if !possible {
@@ -112,14 +115,15 @@ impl<'h> Solver<'h, '_> {
 
     pub(in crate::engine::solve::origins) fn apply_site(
         &mut self,
-        site: Site,
+        owner: InstanceId,
+        index: ExprIdx,
         resolution: Option<SiteResolution>,
         expr: &'h Expr,
         result: Ty,
     ) -> Option<Provenance> {
-        use crate::source::Callee;
+        use crate::source::{Callee, Settlement, StaticMethod};
         use SiteResolution::*;
-        let owner = site.owner;
+        let site = Site::new(owner, Operation::Expression(index));
         let mut actuals = Actuals {
             site,
             receiver: Provenance::EMPTY,
@@ -161,26 +165,33 @@ impl<'h> Solver<'h, '_> {
         }
         let resolution = resolution?;
         match resolution {
-            Static(crate::source::StaticMethod::Resolve(crate::source::Settlement::Thenable(
-                target,
-            ))) => {
-                let arg = self.operand(hir_compat::call_arguments(expr)?.first()?);
-                Some(self.apply_instance(
-                    Actuals {
-                        args: &[arg],
-                        ..actuals
-                    },
-                    0,
-                    target,
-                ))
-            }
-            Static(crate::source::StaticMethod::Combine(kind, plan)) => {
-                let Operation::Expression(index) = site.operation else {
-                    return None;
+            Static(method @ (StaticMethod::Resolve(_) | StaticMethod::Reject)) => {
+                let value = hir_compat::call_arguments(expr)?
+                    .first()
+                    .map_or_else(|| Value::scalar(Ty::VOID), |e| self.operand(e));
+                let key = match method {
+                    StaticMethod::Resolve(Settlement::Native(_)) => return Some(value.origin),
+                    StaticMethod::Resolve(Settlement::Thenable(target)) => {
+                        return Some(self.apply_instance(
+                            Actuals {
+                                args: &[value],
+                                ..actuals
+                            },
+                            0,
+                            target,
+                        ));
+                    }
+                    StaticMethod::Reject => Selector::Rejected,
+                    _ => Selector::Fulfilled,
                 };
+                let promise = self.facts.builtin(owner, index, Home::PromisePrototype);
+                self.store(owner, promise, key, value);
+                Some(promise)
+            }
+            Static(StaticMethod::Combine(kind, plan)) => {
                 let source = hir_compat::call_arguments(expr)?.first()?;
                 let item = self.spread_element(site, source);
-                let result = self.facts.allocation(site);
+                let result = self.facts.builtin(owner, index, Home::PromisePrototype);
                 let mut value = self.adopted(site, item.origin, result, plan);
                 let output = Site::new(owner, Operation::Results(index));
                 if kind == perry_mir::Combinator::All {
@@ -190,7 +201,7 @@ impl<'h> Solver<'h, '_> {
                 }
                 self.store(owner, result, Selector::Fulfilled, Value::dynamic(value));
                 match (kind, plan) {
-                    (perry_mir::Combinator::Race, crate::source::Settlement::Thenable(target)) => {
+                    (perry_mir::Combinator::Race, Settlement::Thenable(target)) => {
                         Some(self.apply_instance(
                             Actuals {
                                 site: output,
@@ -280,7 +291,13 @@ impl<'h> Solver<'h, '_> {
                     return None;
                 };
                 let step = self.operand(obj);
-                let frame = self.facts.allocation(site);
+                let home = if driver.is_some() {
+                    Home::AsyncGeneratorPrototype
+                } else {
+                    Home::GeneratorPrototype
+                };
+                self.read_home(owner, home);
+                let frame = self.facts.builtin(owner, index, home);
                 if let Some(target) = driver {
                     let requests = self.apply_instance(
                         Actuals {
@@ -313,7 +330,7 @@ impl<'h> Solver<'h, '_> {
                 Some(self.resume_value(site, promise, None))
             }
             Promise { executor, .. } => {
-                let dest = self.facts.allocation(site);
+                let dest = self.facts.builtin(owner, index, Home::PromisePrototype);
                 let args = hir_compat::call_arguments(expr)?;
                 actuals.function = self.operand(args.first()?).origin;
                 let handles = executor.handles.map(|h| {

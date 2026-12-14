@@ -170,7 +170,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.check_callback_params(s.inst, target, arg_tys, byte_offset)?;
         Ok((
             DispatchArm {
-                next: None,
+                link: ArmLink::End,
                 identity,
                 target,
                 receiver: recv.is_some(),

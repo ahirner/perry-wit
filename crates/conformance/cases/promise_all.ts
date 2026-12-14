@@ -70,3 +70,60 @@ try {
   if (Array.isArray(reason)) reason[0] = 42;
 }
 console.log("rejected", row[0]);
+
+function keepPromise(value: Promise<number[]>): Promise<number[]> { return value; }
+const fromThenable = Promise.resolve({ then(resolve: (x: number[]) => void) { resolve(row); } });
+const view: Promise<number[]> = keepPromise(fromThenable);
+console.log("promise view", view === fromThenable, (await view) === row);
+
+const P: any = Promise;
+const target = [4];
+const viaConstructor = new P((resolve: (x: number[]) => void) => resolve(target));
+console.log("constructor", P[Symbol.species] === P, P.resolve(viaConstructor) === viaConstructor);
+const borrowed = viaConstructor.constructor.all;
+const forwarded = await borrowed.call(P, [viaConstructor, viaConstructor]);
+forwarded[0][0] = undefined;
+console.log("borrowed", forwarded[1] === target, target[0]);
+for (const invoke of [() => P(() => {}), () => new P(1)]) {
+  try { invoke(); } catch (error) { console.log("invalid", error instanceof TypeError); }
+}
+
+let order = "";
+function Capability(executor: any) {
+  order += "C";
+  executor((results: any) => {
+    order += "D";
+    console.log("protocol", results[0].value, results[1].reason);
+  }, (reason: any) => { order += reason; });
+}
+Object.defineProperty(Capability, "resolve", {
+  get() {
+    order += "R";
+    return function (this: unknown, value: number) {
+      order += this === Capability ? "T" : "X";
+      return {
+        then(accept: any, reject: any) {
+          if (value) accept(value);
+          reject(42);
+          accept(0);
+        },
+      };
+    };
+  },
+});
+function* items() {
+  order += "S";
+  yield 7;
+  yield 0;
+}
+const aggregate = P.allSettled.call(Capability, items());
+console.log("capability", aggregate instanceof Capability, order);
+
+let before = "";
+try {
+  const invalid = Promise.all(1 as any);
+  before = "returned";
+  await invalid;
+} catch (error) {
+  console.log("invalid input", before, error instanceof TypeError);
+}

@@ -4,7 +4,7 @@ use crate::engine::ClosureValue;
 use crate::engine::boundary::{
     BoxedBuiltin, Builtin, BuiltinKey, Constant, Home, Homes, TemplateKind,
 };
-use crate::engine::solve::{CallTarget, Runtime, ValueCoercion};
+use crate::engine::solve::{ArmLink, CallTarget, Runtime, ValueCoercion};
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, Ty, func_tag};
 
 impl ValueCoercion {
@@ -119,10 +119,10 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let spec = self.shapes.specialization;
         let kind = if builtin.constructible {
-            let call = spec.instances.boxed.iter().position(|(_, arm)| {
-                matches!(spec.templates[arm.identity.template].kind,
-                    TemplateKind::BuiltinCall(call) if call.key == builtin.key)
-            });
+            let call = match spec.instances.boxed_arm(id)?.1.link {
+                ArmLink::Call(body) => spec.instances.boxed.get_index_of(&body),
+                _ => None,
+            };
             call.map_or(
                 u64::from(perry_mir::function::BUILTIN_CONSTRUCTOR),
                 |index| {
@@ -156,7 +156,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let arms = spec.instances.boxed.values().map(|arm| {
             let view = &spec.templates[arm.identity.template];
             let length = match view.kind {
-                TemplateKind::Builtin(b) | TemplateKind::BuiltinCall(b) => b.length,
+                TemplateKind::Builtin(b) => b.length,
                 _ => view
                     .source_params()
                     .take_while(|p| !p.is_rest && p.default.is_none())
@@ -257,8 +257,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mut install_to_string_tags = spec.flags.reads_to_string_tag;
         let mut typed_array_tag_getter = None;
         let mut statics = std::collections::HashMap::from([(Home::Global.name(), global)]);
+        let freeze = spec.freezes_intrinsics();
         for &home in Home::NAMESPACES {
-            if !spec.flags.homes.intersects(Homes::of(&[home])) {
+            // Frozen members must be reachable from the registry even if only
+            // the function value escapes and its namespace is never read.
+            if !spec.flags.homes.intersects(Homes::of(&[home]))
+                && !(freeze && spec.builtins.iter().any(|entry| entry.builtin.home == home))
+            {
                 continue;
             }
             let key = self.string(ctx, home.name());
@@ -295,44 +300,40 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 _ => {}
             }
-            if let Some(proto) = builtin.prototype() {
-                let name = self.string(ctx, builtin.key.name());
-                let prototype = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
-                if arm.is_some() {
-                    let key = self.string(ctx, "prototype");
-                    self.define_member(
-                        ctx,
-                        value,
-                        key,
-                        prototype,
-                        None,
-                        perry_mir::property_flags::PERMANENT,
-                    );
-                }
-                let key = self.string(ctx, "constructor");
-                self.define_member(ctx, prototype, key, value, None, 0);
-                if !proto.global() {
-                    continue;
-                }
-            }
-            for home in std::iter::once(builtin.home).chain(builtin.also.iter().copied()) {
-                let Some(object) = self.builtin_object(ctx, home, &statics) else {
+            for (home, key) in builtin.properties() {
+                let object = if key == BuiltinKey::Name("constructor") {
+                    let name = self.string(ctx, builtin.key.name());
+                    let prototype =
+                        self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
+                    if arm.is_some() {
+                        let key = self.string(ctx, "prototype");
+                        self.define_member(
+                            ctx,
+                            value,
+                            key,
+                            prototype,
+                            None,
+                            perry_mir::property_flags::PERMANENT,
+                        );
+                    }
+                    prototype
+                } else if let Some(object) = self.builtin_object(ctx, home, &statics) {
+                    object
+                } else {
                     continue;
                 };
-                for key in std::iter::once(builtin.key).chain(builtin.alias.iter().copied()) {
-                    let name = match key {
-                        BuiltinKey::Symbol(symbol) | BuiltinKey::SymbolGetter(symbol) => {
-                            self.well_known_symbol(ctx, symbol)?
-                        }
-                        key => self.string(ctx, key.name()),
-                    };
-                    let flags = match builtin.data() {
-                        _ if key.is_getter() => perry_mir::property_flags::ACCESSOR,
-                        Some(constant) => constant.flags(),
-                        None => 0,
-                    };
-                    self.define_member(ctx, object, name, value, None, flags);
-                }
+                let name = match key {
+                    BuiltinKey::Symbol(symbol) | BuiltinKey::SymbolGetter(symbol) => {
+                        self.well_known_symbol(ctx, symbol)?
+                    }
+                    key => self.string(ctx, key.name()),
+                };
+                let flags = match builtin.data() {
+                    _ if key.is_getter() => perry_mir::property_flags::ACCESSOR,
+                    Some(constant) => constant.flags(),
+                    None => 0,
+                };
+                self.define_member(ctx, object, name, value, None, flags);
             }
         }
         if install_to_string_tags {
@@ -369,7 +370,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         // built-in member is the original; only a program that can tell needs the freeze. One
         // that can show a built-in prototype's descriptor first makes the getters and setters
         // Node shows for its data properties.
-        if !spec.freezes_intrinsics() {
+        if !freeze {
             return Ok(());
         }
         let overrides = match self.runtime_target(Runtime::Overrides) {

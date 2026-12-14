@@ -277,9 +277,6 @@ impl<'h> Solver<'h, '_> {
         operand: &Expr,
     ) -> Result<Option<Ty>> {
         let element = builtins::iterated_element(self.ctx, self.decls, self.types, source);
-        if self.runs_natively(caller) {
-            return Ok(element);
-        }
         let mut overridden = self.iterator_overridden(caller, source);
         if let TyKind::Union(arms) = self.types.kind(source) {
             for id in self.types.items(arms) {
