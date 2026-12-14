@@ -5,7 +5,7 @@ pub(super) fn numeric_name(name: &str) -> bool {
     name.parse::<f64>().is_ok()
 }
 
-enum Key {
+pub(super) enum Key {
     Number,
     IndexName,
     Name(shapes::TypeName),
@@ -15,7 +15,7 @@ enum Key {
 }
 
 impl<'h, 'a> Solver<'h, 'a> {
-    fn key(&self, ty: Ty) -> Key {
+    pub(super) fn key(&self, ty: Ty) -> Key {
         match self.types.kind(ty) {
             TyKind::Literal(name)
                 if perry_mir::array_index(name.get(self.ctx).as_bytes()).is_none() =>
@@ -63,15 +63,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         let inherited = matches!(site, Expr::In { .. });
         let member = hir_compat::MemberKey::computed(key, 0);
         let (receiver, name) = if inherited {
-            let name = self.eval_expr(s, key)?;
+            let name = self.eval_exact(s, key)?;
             (self.eval_object(s, object, member)?, name)
         } else {
             (
                 self.eval_object(s, object, member)?,
-                self.eval_expr(s, key)?,
+                self.eval_exact(s, key)?,
             )
         };
-        let name = self.literal_type(key).unwrap_or(name);
         if self.types.kind(receiver).is_array() && matches!(self.key(name), Key::Number) {
             self.record_site(s.inst, site, SiteResolution::NativeSlot);
             return Ok(Ty::BOOLEAN);
@@ -118,9 +117,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// Effects of copying all enumerable own keys from a source to the target of Object.assign.
     pub(super) fn note_assigned_keys(&mut self, target: Ty, expr: &'h Expr, source: Ty) {
-        if let Some(mut fields) =
-            hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
-        {
+        if let Some(mut fields) = self.index.expressions.object_fields(expr) {
             if fields.any(|(name, _)| name == "then") {
                 self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
             }
@@ -561,7 +558,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.make_dynamic(key);
             if self.operand_may_call(reader, index, key, true) {
                 let args = [target, index].map(|expr| Value::dynamic(self.operand(expr).origin));
-                self.record_runtime_call(reader, Runtime::HasProperty, &args, None)?;
+                self.record_runtime_call(reader, Runtime::HasProperty, &args)?;
             }
         }
         if let Some(function) = Runtime::for_intrinsic(op) {

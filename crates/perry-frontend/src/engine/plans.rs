@@ -100,6 +100,15 @@ impl<'h> Expressions<'h> {
         let definition = matches!(expr, Expr::StaticFieldSet { byte_offset, .. } if *byte_offset == field.byte_offset);
         Some((local, definition.then_some(field)))
     }
+    pub(crate) fn object_fields<'s>(
+        &self,
+        expr: &'s Expr,
+    ) -> Option<impl Iterator<Item = (&'s str, &'s Expr)> + use<'s>>
+    where
+        'h: 's,
+    {
+        crate::hir_compat::object_literal_pairs(expr, self.literal(expr))
+    }
     pub(crate) fn literal(&self, expr: &Expr) -> Option<&'h [ClassField]> {
         self.literals.get(self.index(expr)?).copied()
     }

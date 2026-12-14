@@ -369,12 +369,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if arg_tys.contains(&Ty::BOTTOM) {
                     return Ok(Ty::BOTTOM);
                 }
-                if let Some(cid) = self
-                    .index
-                    .expressions
-                    .symbol(self.decls, expr)
-                    .and_then(|s| s.class_id())
-                {
+                if let Some(cid) = self.referenced_class(expr) {
                     let member = self.index.static_member(cid, method);
                     let dynamic = match member {
                         Some((MemberKind::Method, tid)) => self.index.view(tid).uses_this,
@@ -696,7 +691,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         ) =>
                     {
                         self.global_binding(s.inst, name);
-                        let target = self.runtime_instance(function, Some(s.inst), [], None)?;
+                        let target = self.runtime_instance(function, Some(s.inst))?;
                         if function == Runtime::AssignGlobal {
                             self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
                         }
@@ -888,8 +883,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.template_uses[identity.template].arm = Some(index);
         // A constructor's prototype is its parent constructor, which holds inherited statics,
         // and a call without `new` may run another function than `new` does.
-        if let TemplateKind::Builtin(builtin) = kind {
+        if matches!(
+            kind,
+            TemplateKind::Builtin(_) | TemplateKind::ClassMember(..)
+        ) {
             self.facts.mark(Fact::Dynamic(identity.template));
+        }
+        if let TemplateKind::Builtin(builtin) = kind {
             if let Some(name) = builtin.parent() {
                 let parent = (self.index.global_builtin(name)).ok_or_else(|| {
                     perry_wit_diagnostics::internal!("no built-in row for `{name}`")

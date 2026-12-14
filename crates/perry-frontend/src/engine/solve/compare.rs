@@ -283,8 +283,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some([l, r]) = self.eval_operator_inputs(s, expr, [left, right])? else {
             return Ok(Ty::NEVER);
         };
-        let l = self.literal_type(left).unwrap_or(l);
-        let r = self.literal_type(right).unwrap_or(r);
         if matches!(
             op,
             CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge

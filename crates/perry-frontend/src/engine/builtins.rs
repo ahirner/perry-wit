@@ -207,12 +207,20 @@ impl Binary {
         }
     }
 
-    pub(crate) fn result(self, types: &mut TypeTable, operands: [Ty; 2]) -> Ty {
+    pub(crate) fn result(self, ctx: &Context, types: &mut TypeTable, operands: [Ty; 2]) -> Ty {
         if self.concatenates()
             && operands
                 .iter()
                 .any(|&t| types.kind(t).scalar() == Some(Kind::String))
         {
+            if let [TyKind::Literal(a), TyKind::Literal(b)] = operands.map(|ty| types.kind(ty)) {
+                let (a, b) = (a.get(ctx), b.get(ctx));
+                // Bound derived text before allocating it. A chain of x + x can double at every binding.
+                const MAX_INFERRED_BYTES: usize = 4096;
+                if a.len() + b.len() <= MAX_INFERRED_BYTES {
+                    return types.literal(ctx, format!("{a}{b}"));
+                }
+            }
             return Ty::STRING;
         }
         if operands.contains(&Ty::BOTTOM) {

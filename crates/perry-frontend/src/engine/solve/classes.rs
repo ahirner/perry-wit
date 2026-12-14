@@ -34,6 +34,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ret)
     }
 
+    pub(super) fn referenced_class(&self, expr: &Expr) -> Option<ClassId> {
+        self.index.expressions.symbol(self.decls, expr)?.class_id()
+    }
+
     pub(super) fn resolve_class_inst(
         &mut self,
         inst_id: InstanceId,
@@ -61,11 +65,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         byte_offset: u32,
     ) -> Result<Ty> {
         let (args, captures) = crate::source::constructors::arguments(expr)?;
-        let class = self
-            .index
-            .expressions
-            .symbol(self.decls, expr)
-            .and_then(|s| s.class_id());
+        let class = self.referenced_class(expr);
         if class_name == "Promise" && class.is_none() {
             return self.eval_new_promise(s, expr, args, byte_offset);
         }

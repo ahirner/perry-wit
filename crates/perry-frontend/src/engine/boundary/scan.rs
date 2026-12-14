@@ -47,19 +47,13 @@ impl<'h> ModuleIndex<'h> {
                     }
                 }
                 Stmt::Let {
-                    id,
-                    ty,
-                    init,
-                    mutable,
-                    name,
-                    ..
+                    id, ty, init, name, ..
                 } => {
-                    let local = if let Some(local) = self.local_idx(*id) {
+                    if self.local_idx(*id).is_some() {
                         // HIR emits a placeholder and an initializer for a hoisted `var`.
                         if init.is_some() {
                             self.record_local_use(scan, *id, owner, LocalFlags::REASSIGNED);
                         }
-                        local
                     } else {
                         let mut flags = hir_compat::declaration_flags(scan.declarations, *id);
                         if init.is_none() {
@@ -93,12 +87,8 @@ impl<'h> ModuleIndex<'h> {
                                 .slot(activation)
                                 .push((local, Binding::Local(name)));
                         }
-                        local
-                    };
+                    }
                     if let Some(init) = init {
-                        if !mutable {
-                            scan.strings.bind(local, init);
-                        }
                         self.scan_expr(scan, init, owner);
                     }
                     scan.defined_locals.insert(*id as usize);
@@ -372,8 +362,8 @@ impl<'h> ModuleIndex<'h> {
             let literal = perry_mir::RegexLiteral::intern(scan.ctx, pattern.clone(), flags.clone());
             self.expressions
                 .declare(site, SiteResolution::Regex(Some(literal)));
-        } else if let Some(args) = constructors::regexp(expr) {
-            scan.regex_constructors.push((site, args));
+        } else if constructors::regexp(expr).is_some() {
+            self.expressions.declare(site, SiteResolution::Regex(None));
         }
         match expr {
             Expr::Call { byte_offset, .. }
@@ -562,36 +552,18 @@ impl<'h> ModuleIndex<'h> {
         if let Expr::ClassExprFresh { template, .. } = expr {
             scan.per_evaluation.push(template);
         }
-        match expr {
-            Expr::StaticFieldGet {
-                class_name,
-                field_name,
-            }
-            | Expr::StaticFieldSet {
-                class_name,
-                field_name,
-                ..
-            } => {
-                scan.static_uses.push((site, class_name, field_name));
-            }
-            _ if let Some(reference) = hir_compat::Reference::of(expr) => {
-                match (reference.object, reference.key) {
-                    (object @ Expr::ClassRef(class), hir_compat::MemberKey::Named(field, _)) => {
-                        scan.static_uses
-                            .push((self.expressions.register(object), class, field));
-                    }
-                    (Expr::LocalGet(id), hir_compat::MemberKey::Computed(..))
-                        if reference.writes()
-                            && let Some(local) = self.local_idx(*id) =>
-                    {
-                        self.locals.rows[local]
-                            .flags
-                            .insert(LocalFlags::ELEMENT_WRITTEN);
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
+        if let Some((object, class, field, _)) = hir_compat::static_slot(expr) {
+            scan.static_uses
+                .push((self.expressions.register(object), class, field));
+        } else if let Some(reference) = hir_compat::Reference::of(expr)
+            && reference.writes()
+            && matches!(reference.key, hir_compat::MemberKey::Computed(..))
+            && let Expr::LocalGet(id) = reference.object
+            && let Some(local) = self.local_idx(*id)
+        {
+            self.locals.rows[local]
+                .flags
+                .insert(LocalFlags::ELEMENT_WRITTEN);
         }
         if let Some((id, kind)) = crate::wit::MemberId::direct(scan.ctx, expr, scan.decls) {
             self.expressions

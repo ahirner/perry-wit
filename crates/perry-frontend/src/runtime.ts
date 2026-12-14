@@ -1,12 +1,9 @@
-// ECMAScript operations that invoke guest methods, accessors or callbacks. Generated calls
-// specialize on their operands and on whether those values can reach guest code.
+// ECMAScript operations that invoke guest methods, accessors or callbacks.
 //
 // Ambient intrinsics and built-in operations inside this module supply the native operations.
 // Reflect.apply calls a guest function without reading its "call" property.
 
 import { isUint8Array } from "node:util/types";
-
-declare function json_assign(target: unknown, source: unknown): void;
 
 function requireGlobal(name: string): void {
   if (!(name in globalThis)) throw new ReferenceError(name + " is not defined");
@@ -186,14 +183,7 @@ function enumerable(object: unknown, key: unknown): boolean {
   return Object.prototype.propertyIsEnumerable.call(object, key);
 }
 
-/**
- * ToPrimitive of `value` with `hint`: "default", "number" or "string". A string hint, as the
- * module's own calls pass, shares their instance of `primitive`.
- */
-export function toPrimitive(value, hint: string, hooks): any {
-  switch (hooks) {
-    case false: return value;
-  }
+export function toPrimitive(value, hint: string): any {
   return primitive(value, hint, []);
 }
 
@@ -248,10 +238,7 @@ function arrayString(value: unknown, joining: unknown[]): any {
 }
 
 /** Array.prototype.join of `array` with `separator`. */
-export function join(array, separator, hooks): string {
-  switch (hooks) {
-    case false: return json_array_join(array, separator);
-  }
+export function join(array, separator): string {
   return joined(array, separator, []);
 }
 
@@ -730,10 +717,7 @@ export function descriptor(attributes: unknown): any {
 }
 
 /** Object.defineProperty. */
-export function defineProperty(target, key, attributes, hooks): any {
-  switch (hooks) {
-    case false: return json_define_property(target, key, attributes);
-  }
+export function defineProperty(target, key, attributes): any {
   if (!isObject(target)) {
     return Object.defineProperty(target, key, attributes);
   }
@@ -745,10 +729,7 @@ export function defineProperty(target, key, attributes, hooks): any {
  * Object.defineProperties. Each own property of `properties` that is enumerable when it is
  * reached is read and checked, on a new dynamic object, before the first definition.
  */
-export function defineProperties(target, properties, hooks): any {
-  switch (hooks) {
-    case false: return json_define_properties(target, properties);
-  }
+export function defineProperties(target, properties): any {
   if (!isObject(target) || !isObject(properties)) {
     return Object.defineProperties(target, properties);
   }
@@ -800,10 +781,7 @@ function override(holder: any, key: any, value: unknown, result: unknown[]): voi
 }
 
 /** Error.prototype.toString, whose reads of `name` and `message` call getters. */
-export function errorToString(error, hooks): string {
-  switch (hooks) {
-    case false: return json_error_to_string(error);
-  }
+export function errorToString(error): string {
   if (!isObject(error)) {
     throw new TypeError("Error.prototype.toString requires that 'this' be an Object");
   }
@@ -841,10 +819,7 @@ export function stackAccessors(): unknown[] {
 }
 
 /** Object.create. */
-export function create(prototype, properties, hooks): any {
-  switch (hooks) {
-    case false: return json_create_with(prototype, properties);
-  }
+export function create(prototype, properties): any {
   const object: any = Object.create(prototype);
   return properties === undefined ? object : defineProperties(object, properties);
 }
@@ -854,32 +829,26 @@ export function create(prototype, properties, hooks): any {
  * reached, symbols after strings, read through its getter and written through the target's
  * setter. A string's own enumerable properties are its indices; other primitives have none.
  */
-export function assign(target: unknown, sources: unknown, hooks): any {
-  switch (hooks) {
-    case false: {
-      if (sources.length === 0) { json_assign(target, undefined); }
-      for (let i = 0; i < sources.length; i++) { json_assign(target, sources[i]); }
-      return target;
-    }
-  }
+export function assign(target: unknown, sources: unknown): any {
   const {} = target;
+  const receiver = Object(target);
   for (let i = 0; i < sources.length; i++) {
     const source: any = sources[i];
     if (typeof source === "string") {
       for (let k = 0; k < source.length; k++) {
-        target["" + k] = source[k];
+        receiver["" + k] = source[k];
       }
     } else if (isObject(source)) {
       const keys: any = Reflect.ownKeys(source);
       for (let k = 0; k < keys.length; k++) {
         const key: any = keys[k];
         if (enumerable(source, key)) {
-          target[key] = source[key];
+          receiver[key] = source[key];
         }
       }
     }
   }
-  return target;
+  return receiver;
 }
 
 /**

@@ -224,7 +224,17 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.set_integrity(ctx, value, level);
                 value
             }
-            Expr::ObjectSpread { parts } => self.object_spread(ctx, parts, expected, None)?,
+            Expr::Object(_) | Expr::ObjectSpread { .. } | Expr::New { .. }
+                if let Some(fields) = self.object_literal_pairs(expr) =>
+            {
+                self.record_literal(
+                    ctx,
+                    &fields.collect::<Vec<_>>(),
+                    expected,
+                    RecordKind::Object,
+                )?
+            }
+            Expr::ObjectSpread { parts } => self.object_spread(ctx, parts, expected)?,
             Expr::ObjectRest {
                 object,
                 exclude_keys,
@@ -657,11 +667,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.array_constructor(ctx, args, expected)?
             }
             Expr::New { class_name, .. } => {
-                let fields = self
-                    .object_literal_pairs(expr)
-                    .ok_or_else(|| unsupported!("class {class_name} is not supported yet"))?
-                    .collect::<Vec<_>>();
-                self.record_literal(ctx, &fields, expected, RecordKind::Object)?
+                bail_unsupported!("class {class_name} is not supported yet")
             }
             // `[a, b]` where a tuple is expected: its record `{ _0: a, _1: b }`.
             Expr::Array(items, _)
@@ -677,11 +683,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Expr::Array(items, _) => self.array_literal(ctx, items, expected)?,
             Expr::ArraySpread(items) => self.array_spread(ctx, items, expected)?,
-            Expr::Object(fields) => {
-                let pairs: Vec<(&str, &'s Expr)> =
-                    fields.iter().map(|(k, v)| (k.as_str(), v)).collect();
-                self.record_literal(ctx, &pairs, expected, RecordKind::Object)?
-            }
             _ => return Err(unsupported_expression(expr)),
         };
         Ok(Some(value))

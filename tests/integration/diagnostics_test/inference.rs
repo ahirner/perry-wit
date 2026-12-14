@@ -371,6 +371,12 @@ fn unresolved_parameter_patterns_keep_the_source_location() -> anyhow::Result<()
 fn nested_layout_widening_preserves_the_declared_element_contract() {
     for source in [
         r#"
+        class Holder {
+            #row: number[] = [1]
+            append() { this.#row.push("wrong") }
+        }
+        export function run(): number { new Holder().append(); return 0 }"#,
+        r#"
         export function run(): number {
             const xs: number[] = [1]
             const rows: Array<[number[], string]> = []

@@ -1,5 +1,6 @@
 //! Source declarations and executable bodies have separate lifetimes during specialization.
 use crate::engine::{BodyOwner, Storage, types::LocalFlags};
+use crate::hir_compat::FieldKey;
 use perry_hir::{
     ir::{Class, Expr, Function, Import, Interface, Module, Stmt, TypeAlias},
     types::{FuncId, LocalId},
@@ -446,6 +447,23 @@ impl<'s> SourceModule<'s> {
         resources: crate::hir_compat::ResourceClasses<super::ClassId>,
     ) -> Self {
         let dispose_aliases = crate::hir_compat::take_dispose_aliases(&mut module);
+        for class in &mut module.classes {
+            // Only an annotation fixes the field's storage. The solver already evaluates initializers.
+            for field in class.fields.iter_mut().chain(&mut class.static_fields) {
+                if analysis
+                    .bindings
+                    .get(&field.byte_offset)
+                    .is_some_and(|b| b.inferred_end.is_some())
+                {
+                    field.ty = perry_hir::types::Type::Any;
+                }
+            }
+            for field in &mut class.fields {
+                if let FieldKey::Private(name) = FieldKey::of(field) {
+                    field.name = perry_hir::private_names::private_value_key(class.id, name);
+                }
+            }
+        }
         let locals = dense(module.local_source_spans.into_iter().map(|(id, span)| {
             let span = swc_common::Span::new(
                 swc_common::BytePos(span.start),

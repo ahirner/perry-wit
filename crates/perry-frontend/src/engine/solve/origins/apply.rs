@@ -96,6 +96,10 @@ impl Solver<'_, '_> {
     }
 
     fn import_object(&mut self, app: &mut Application<'_>, id: OriginId) -> Provenance {
+        #[cfg(test)]
+        {
+            self.facts.origins.import_requests += 1;
+        }
         let actuals = app.actuals;
         let reader = actuals.site.owner;
         if let Some(&mapped) = app.mapped.get(&id) {
@@ -157,7 +161,7 @@ impl Solver<'_, '_> {
                         actuals.receiver
                     }
                 }
-                Port::Global | Port::Function(_) => self.facts.input(reader, port),
+                Port::Global | Port::Class(_) | Port::Function(_) => self.facts.input(reader, port),
                 Port::Environment(template) => {
                     if template == TemplateId::INIT
                         || matches!(actuals.function, Provenance::Pending | Provenance::EMPTY)
@@ -379,7 +383,7 @@ impl Solver<'_, '_> {
             let Some(call) = function.generated(&self.generated_calls[owner], index) else {
                 return Provenance::EMPTY;
             };
-            self.apply_generated(owner, index, function, call.target, args)
+            self.apply_generated(owner, index, function, call, args)
         };
         let state = Value::dynamic(call(
             OpenIterator,

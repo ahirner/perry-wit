@@ -1,6 +1,7 @@
 //! Record headers carry compact field order or a graph retaining interleaved extra keys.
 use super::{
-    address, members, new_node, node, pointer, set_word, std_json_assign, string_bytes, word,
+    address, members, new_node, node, pointer, set_word, std_json_spread_properties, string_bytes,
+    word,
 };
 use perry_rt_sys::json::{
     PACKED_FIELDS, PROTOTYPE_OFFSET, append_field, field_index, field_name, key_cmp,
@@ -155,7 +156,7 @@ pub(crate) unsafe extern "C" fn std_json_record_spread(
         let base = order_graph(target, table, count);
         let source = order_graph(source, source_table, source_count);
         let graph = object::copy(base);
-        std_json_assign(graph, source);
+        std_json_spread_properties(graph, source);
         adopt(target, graph, table, count, false);
     }
 }

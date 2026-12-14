@@ -650,7 +650,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } else {
                     None
                 }
-            } else if needs_context && self.index.is_empty_object_expr(init_expr) {
+            } else if needs_context
+                && self
+                    .index
+                    .expressions
+                    .object_fields(init_expr)
+                    .is_some_and(|mut fields| fields.next().is_none())
+            {
                 let value = self.complete_value(s.inst, init_expr, Ty::DYNAMIC);
                 self.bind_value(s.inst, lidx, value);
                 self.write_local_value(s, lidx, Ty::DYNAMIC)?;
@@ -695,11 +701,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else if (defer_storage || local.flags.contains(LocalFlags::ASSERTED))
                 && !local.flags.contains(LocalFlags::REASSIGNED)
                 && !matches!(init_expr, Expr::JsonParse(_))
-                && hir_compat::object_literal_pairs(
-                    init_expr,
-                    self.index.expressions.literal(init_expr),
-                )
-                .is_none()
+                && self.index.expressions.object_fields(init_expr).is_none()
                 && self.identity_view(declared, init_ty)
             {
                 self.write_local_value(s, lidx, init_ty)?;

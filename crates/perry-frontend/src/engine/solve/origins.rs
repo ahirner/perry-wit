@@ -145,6 +145,15 @@ impl Selector {
         matches!(self, Field(_) | Symbol(_) | Item(_) | Element | Index | Any)
     }
 
+    // When both receiver and key are unknown, exposure covers the payload.
+    // Its type still constrains storage, but it cannot identify a callback.
+    fn residual(self, mut value: Value) -> Value {
+        if matches!(self, Self::Any | Self::Index | Self::Symbol(None)) {
+            value.origin = Provenance::UNKNOWN;
+        }
+        value
+    }
+
     fn overlaps(self, other: Self, types: &TypeTable) -> bool {
         use Selector::*;
         match (self, other) {
@@ -183,6 +192,7 @@ enum Port {
     Receiver,
     Environment(TemplateId),
     Global,
+    Class(ClassId),
     Function(Code),
 }
 
@@ -304,6 +314,8 @@ struct Object {
 
 #[derive(Default)]
 pub(super) struct Origins {
+    #[cfg(test)]
+    import_requests: usize,
     pub(super) module: Option<InstanceId>,
     index: FxHashMap<Origin<()>, OriginId>,
     objects: IdxVec<OriginId, Object>,
@@ -583,7 +595,11 @@ impl Facts {
             .filter(move |row| key.overlaps(row.key, types))
             .map(move |row| {
                 subscriptions.read(reader, Fact::Storage(row.slot));
-                (row.key, self.values[row.slot])
+                let value = match target {
+                    Target::Named(_) => self.values[row.slot],
+                    Target::Residual(_) => key.residual(self.values[row.slot]),
+                };
+                (row.key, value)
             })
     }
 }

@@ -221,9 +221,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     // does not enter a catch surrounding the return expression.
                     let value = self.with_handler(ctx, None, None, |b, ctx| {
                         let promise = match target {
-                            Some(call) => {
-                                b.assimilate(ctx, call.target, promise, Adoption::Resolve)?
-                            }
+                            Some(call) => b.assimilate(ctx, call, promise, Adoption::Resolve)?,
                             None => promise,
                         };
                         let value = b.adopt(ctx, promise)?;

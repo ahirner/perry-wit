@@ -88,14 +88,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         hint: &str,
     ) -> Result<Option<Value>> {
-        let Some(target) = self
-            .runtime_target(crate::engine::solve::Runtime::ToPrimitive)
-            .filter(|target| target.hooks == Some(true))
-        else {
+        let Some(target) = self.runtime_target(crate::engine::solve::Runtime::ToPrimitive) else {
             return Ok(None);
         };
         let hint = self.string(ctx, hint);
-        self.invoke_runtime(ctx, target, (&[value, hint]).into())
+        self.call_instance(ctx, target, &[value, hint])
     }
 
     /// ToPropertyKey of a dynamic `key`: ToPrimitive with the string hint, then a symbol or

@@ -59,7 +59,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let constructor = self.intrinsic(ctx, Intrinsic::JsonIsConstructor, vec![parent]);
         let prototype = self
-            .invoke_runtime(ctx, target, (&[parent, constructor]).into())?
+            .call_instance(ctx, target, &[parent, constructor])?
             .ok_or_else(|| internal!("heritage returned no prototype"))?;
         Ok(Heritage::Value { parent, prototype })
     }

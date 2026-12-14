@@ -167,6 +167,30 @@ impl<'h> Solver<'h, '_> {
         }
         let resolution = resolution?;
         match resolution {
+            ClassValue(class, _) => {
+                let (_, op) = hir_compat::class_op(expr)?;
+                match op {
+                    hir_compat::ClassOp::Reference | hir_compat::ClassOp::Home(true) => {
+                        Some(self.constructor_origin(owner, self.class_insts[class].class))
+                    }
+                    hir_compat::ClassOp::Fresh {
+                        statics, parent, ..
+                    } => {
+                        let base = self.facts.allocation(site);
+                        if let Some(parent) = parent {
+                            self.store(owner, base, Selector::Prototype, self.operand(parent));
+                        }
+                        for init in statics.initializers().flatten() {
+                            if let hir_compat::StaticInit::Field(key, value) = init {
+                                let field = self.static_key(self.class_insts[class].class, key);
+                                self.store(owner, base, field, self.operand(value));
+                            }
+                        }
+                        Some(base)
+                    }
+                    _ => None,
+                }
+            }
             Static(method @ (StaticMethod::Resolve(_) | StaticMethod::Reject)) => {
                 let value = hir_compat::call_arguments(expr)?
                     .first()
@@ -370,7 +394,7 @@ impl<'h> Solver<'h, '_> {
             }
             DynamicMember(MemberPlan::Property) => {
                 let reference = hir_compat::Reference::of(expr)?;
-                let name = reference.key.name()?;
+                let name = self.types.intern_name(reference.key.name()?);
                 let receiver = self.operand(reference.object);
                 let (kind, value) = match reference.access {
                     hir_compat::Access::Read => (MemberKind::Getter, None),
@@ -382,14 +406,7 @@ impl<'h> Solver<'h, '_> {
                 let mut origin = Provenance::Pending;
                 let mut matched = false;
                 self.for_origins(receiver.origin, |solver, id| {
-                    let Some(ClassNew(class)) = solver.allocation_site(id) else {
-                        return;
-                    };
-                    let Some(arm) = solver
-                        .index
-                        .prototype_member(solver.class_insts[class].class, name, kind)
-                        .and_then(|template| solver.template_uses[template].arm)
-                    else {
+                    let Some(arm) = solver.class_member_arm(owner, id, name, kind) else {
                         return;
                     };
                     let result = solver.apply_instance(
@@ -475,6 +492,15 @@ impl<'h> Solver<'h, '_> {
                                     self.member_origin(site, receiver.origin, key, inherited);
                             }
                         }
+                    }
+                    if let Callee::Static { method, .. } = call.callee
+                        && target.needs_value()
+                        && let Some(class) = self.referenced_class(expr)
+                    {
+                        let base = self.constructor_origin(owner, class);
+                        let key = Selector::Field(self.types.intern_name(method));
+                        actuals.receiver = base;
+                        actuals.function = self.load(site, base, key);
                     }
                     if let Callee::Apply { function, receiver } = call.callee {
                         actuals.function = self.operand(function).origin;

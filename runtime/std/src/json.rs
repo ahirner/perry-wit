@@ -834,39 +834,8 @@ pub(crate) extern "C" fn std_json_object() -> *mut u8 {
     new_node(OBJECT)
 }
 
-/// `Object.assign(object, source)`: defines each enumerable own property of `source` on
-/// `object`, which a frozen or non-extensible `object` refuses with Node's TypeError.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_assign(object: *mut u8, source: *mut u8) {
-    if !checked(object, Access::Object) {
-        return;
-    }
-    copy_enumerable(source, |key, value| {
-        properties::define_key(
-            object,
-            key,
-            value,
-            core::ptr::null_mut(),
-            member::ENUMERABLE,
-        );
-    });
-}
-
-/// `{ ...source }`: defines each enumerable own property of `source` on `object`, an object
-/// literal under construction. Such a literal is extensible and its members are configurable, so
-/// each definition succeeds without the checks of [std_json_assign].
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_spread_properties(object: *mut u8, source: *mut u8) {
-    copy_enumerable(source, |key, value| {
-        properties::put_member(object, key, value, member::ENUMERABLE)
-    });
-}
-
-/// Passes each enumerable own property of `source` to `define` with its key, in ECMAScript key
-/// order; nothing for `undefined` and `null`. An accessor passes undefined, since the runtime
-/// cannot call its getter.
-#[inline(always)]
-fn copy_enumerable(source: *mut u8, mut define: impl FnMut(Json, Json)) {
     if source.is_null() || std_json_is_null(source) != 0 {
         return;
     }
@@ -875,7 +844,7 @@ fn copy_enumerable(source: *mut u8, mut define: impl FnMut(Json, Json)) {
         let value = properties::own_entry(source, unsafe { properties::Name::of(key) })
             .filter(|entry| entry.attributes & member::ACCESSOR == 0)
             .map_or(core::ptr::null_mut(), Entry::value);
-        define(key, value);
+        properties::put_member(object, key, value, member::ENUMERABLE);
     }
 }
 

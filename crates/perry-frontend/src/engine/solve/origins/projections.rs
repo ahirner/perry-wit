@@ -110,6 +110,55 @@ impl Solver<'_, '_> {
         self.facts.origins.union(&sources)
     }
 
+    pub(super) fn constructor_origin(&mut self, reader: InstanceId, class: ClassId) -> Provenance {
+        let base = self.facts.input(reader, Port::Class(class));
+        let mut current = base;
+        for parent in self.index.ancestry(class).skip(1) {
+            let next = self.facts.input(reader, Port::Class(parent));
+            self.store(reader, current, Selector::Prototype, Value::dynamic(next));
+            current = next;
+        }
+        base
+    }
+
+    pub(super) fn static_key(&mut self, class: ClassId, key: hir_compat::FieldKey<'_>) -> Selector {
+        use hir_compat::FieldKey::*;
+        match key {
+            Public(name) | Capture(name) => Selector::Field(self.types.intern_name(name)),
+            Private(name) => Selector::Field(
+                self.types
+                    .intern_name(&perry_hir::private_names::private_value_key(class.0, name)),
+            ),
+            Computed(_) => Selector::Index,
+        }
+    }
+
+    pub(super) fn class_member_arm(
+        &mut self,
+        reader: InstanceId,
+        base: OriginId,
+        name: NameId,
+        kind: MemberKind,
+    ) -> Option<BoxedId> {
+        let (class, home) = match self.facts.origins.objects[base].name {
+            Origin::Input(_, Port::Class(id)) => (id, ClassHome::Constructor),
+            Origin::Alloc(_) => match self.allocation_site(base)? {
+                SiteResolution::ClassValue(id, _) => {
+                    (self.class_insts[id].class, ClassHome::Constructor)
+                }
+                SiteResolution::ClassNew(id) => (self.class_insts[id].class, ClassHome::Prototype),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let template = self
+            .index
+            .class_members(class, home, self.types.name_str(name))
+            .find_map(|(k, t)| (k == kind).then_some(t))?;
+        self.subscriptions.read(reader, Fact::Dynamic(template));
+        self.template_uses[template].arm
+    }
+
     fn inherited_methods(
         &mut self,
         reader: InstanceId,
@@ -118,9 +167,14 @@ impl Solver<'_, '_> {
         mut visit: impl FnMut(&mut Self, Code),
     ) {
         let mut homes = Homes::default();
-        for base in self.facts.origins.ids(objects) {
-            let chain = match self.facts.origins.objects[base].name {
-                Origin::Input(_, Port::Function(code)) => self
+        self.for_origins(objects, |solver, base| {
+            if let Selector::Field(name) = key
+                && let Some(arm) = solver.class_member_arm(reader, base, name, MemberKind::Method)
+            {
+                visit(solver, Code::Arm(arm));
+            }
+            let chain = match solver.facts.origins.objects[base].name {
+                Origin::Input(_, Port::Function(code)) => solver
                     .builtin_row(code)
                     .filter(|row| row.home == Home::Global)
                     .map_or(&[][..], |row| Home::statics(row.key.name())),
@@ -128,10 +182,10 @@ impl Solver<'_, '_> {
                     operation: Operation::Builtin(home, _),
                     ..
                 }) => home.chain(),
-                _ => continue,
+                _ => return,
             };
             homes.insert(Homes::of(chain));
-        }
+        });
         if homes == Homes::default() {
             return;
         }
@@ -172,8 +226,12 @@ impl Solver<'_, '_> {
             if let Some(name) = expr.known_symbol() {
                 return Selector::Symbol(Some(self.types.intern_name(&name)));
             }
-            if self.operand(expr).ty == Ty::SYMBOL {
+            let ty = self.operand(expr).ty;
+            if ty == Ty::SYMBOL {
                 return Selector::Symbol(None);
+            }
+            if let activation::Key::Name(name) = self.key(ty) {
+                return Selector::Field(self.types.intern_name(name.get(self.ctx)));
             }
         }
         let ty = self.types.strip_nullish(receiver).0;
@@ -295,6 +353,27 @@ impl Solver<'_, '_> {
                 .map(|field| (Selector::Field(field.name), &mut field.ty)),
         );
         self.types.object(&props, None)
+    }
+
+    pub(super) fn member_effect(
+        &mut self,
+        site: Site,
+        base: Value,
+        key: Selector,
+        access: hir_compat::Access,
+        ty: Ty,
+    ) -> Provenance {
+        let value = match access {
+            hir_compat::Access::Read => return self.load(site, base.origin, key),
+            hir_compat::Access::Assign(expr) => self.operand(expr),
+            hir_compat::Access::Update { .. } => Value::scalar(ty),
+            hir_compat::Access::Delete => {
+                self.remove_member(site.owner, base, key);
+                return Provenance::EMPTY;
+            }
+        };
+        self.store_member(site.owner, base, key, value);
+        value.origin
     }
 
     /// The effect carries the element after conversion to a fixed array view.

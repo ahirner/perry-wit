@@ -31,7 +31,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         expr: &'h Expr,
         object: &'h Expr,
     ) -> Result<Ty> {
-        let ty = self.eval_expr(s, object)?;
+        let ty = self.eval_exact(s, object)?;
+        if matches!(self.types.kind(ty), TyKind::Literal(_) | TyKind::Never) {
+            return Ok(ty);
+        }
         if let Some(reason) = self.caught_reason(ty) {
             self.plan_exception_display(s, expr, reason)?;
             // The reflective fallback consumes the exception's boxed view. A typed
@@ -328,9 +331,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         match key {
             hir_compat::MemberKey::Named(name, _) => Ok(self.types.literal(self.ctx, name)),
             hir_compat::MemberKey::Computed(index, _) => {
-                let ty = self.eval_expr(s, index)?;
+                let ty = self.eval_exact(s, index)?;
                 self.convert_to_primitive(s.inst, ty)?;
-                Ok(self.literal_type(index).unwrap_or(ty))
+                Ok(ty)
             }
         }
     }

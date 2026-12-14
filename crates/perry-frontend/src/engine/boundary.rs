@@ -418,16 +418,6 @@ impl<'h> ModuleIndex<'h> {
     pub(crate) fn class(&self, id: ClassId) -> &ClassInfo<'h> {
         &self.classes[&id]
     }
-    pub(crate) fn is_empty_object_expr(&self, expr: &Expr) -> bool {
-        match expr {
-            Expr::Object(fields) => fields.is_empty(),
-            Expr::New { args, .. } if args.is_empty() => self
-                .expressions
-                .literal(expr)
-                .is_some_and(|fields| fields.is_empty()),
-            _ => false,
-        }
-    }
     pub(crate) fn template_captures(&self, t: TemplateId) -> &[LocalIdx] {
         &self.capture_pool[self.layouts[t].captures]
     }
@@ -459,7 +449,7 @@ impl<'h> ModuleIndex<'h> {
         std::iter::successors(Some(class), |id| self.class(*id).parent).take(self.classes.len())
     }
     /// The nearest descriptor shadows both halves of any inherited accessor.
-    fn class_members<'a>(
+    pub(super) fn class_members<'a>(
         &'a self,
         class: ClassId,
         home: ClassHome,
@@ -618,8 +608,6 @@ struct ScanCtx<'h, 'a> {
     /// classes have no [`ClassId`]; each `new` site records its fields by site.
     literals: HashMap<&'h str, &'h [perry_hir::ir::ClassField]>,
     decls: &'a crate::shapes::Declarations<'h>,
-    strings: crate::source::ConstantStrings<'h>,
-    regex_constructors: Vec<(ExprIdx, crate::source::RegExpArguments<'h>)>,
     ctx: &'a Context,
     declarations: &'h crate::source::ModuleDeclarations,
     types: &'a mut TypeTable,

@@ -376,7 +376,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let overrides = match self.runtime_target(Runtime::Overrides) {
             Some(target) => {
                 let members = self.intrinsic(ctx, Intrinsic::JsonOverrideMembers, vec![]);
-                self.invoke_runtime(ctx, target, (&[members]).into())?
+                self.call_instance(ctx, target, &[members])?
             }
             None => None,
         };

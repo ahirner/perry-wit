@@ -50,7 +50,6 @@ declare function json_typed_array_checked_length(view: unknown): number;
 declare function json_is_typed_array(view: unknown): boolean;
 declare function json_typed_array_length(value: unknown): number;
 declare function json_bytes_to_string_tag(value: unknown): unknown;
-declare function json_array_join(array: unknown, separator: unknown): string;
 declare function string_array_join(values: string[], separator: string): string;
 /** Whether the types prove `value` an instance of the built-in class `name`, false for a dynamic value: a constant. */
 declare function instanceOf<T>(value: T, name: string): boolean;

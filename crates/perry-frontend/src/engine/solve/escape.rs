@@ -587,8 +587,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         });
         if let (Some(source), Some(destination)) =
             (self.types.closed_record(src_ty), destination_record)
-            && let Some(fields) =
-                hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
+            && let Some(fields) = self.index.expressions.object_fields(expr)
         {
             // Refresh field conversions even when the shapes now agree. An earlier pass
             // may have seen only the nullish branch of a field initializer.

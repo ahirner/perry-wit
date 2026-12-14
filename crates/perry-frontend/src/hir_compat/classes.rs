@@ -2,6 +2,7 @@
 use super::{Access, Expr, MemberKey, Reference, Stmt};
 use perry_hir::ir::{Class, ClassField};
 use perry_parser::swc_ecma_ast as ast;
+use swc_common::util::take::Take;
 
 pub(crate) fn super_arguments(expr: &Expr) -> Option<crate::source::Arguments<'_>> {
     use crate::source::Arguments;
@@ -78,6 +79,33 @@ fn static_block(index: u32) -> String {
 pub(crate) fn is_static_block(name: &str) -> bool {
     name.strip_prefix("__perry_static_init_")
         .is_some_and(|index| index.parse::<u32>().is_ok())
+}
+
+/// A named static slot can appear as its own HIR operation or as a member of a class reference.
+pub(crate) fn static_slot(expr: &Expr) -> Option<(&Expr, &str, &str, Access<'_>)> {
+    match expr {
+        Expr::StaticFieldGet {
+            class_name,
+            field_name,
+        } => Some((expr, class_name, field_name, Access::Read)),
+        Expr::StaticFieldSet {
+            class_name,
+            field_name,
+            value,
+            ..
+        } => Some((expr, class_name, field_name, Access::Assign(value))),
+        _ => {
+            let Reference {
+                object: object @ Expr::ClassRef(class),
+                key: MemberKey::Named(field, _),
+                access,
+            } = Reference::of(expr)?
+            else {
+                return None;
+            };
+            Some((object, class, field, access))
+        }
+    }
 }
 
 pub(crate) fn class_op(expr: &Expr) -> Option<(&str, ClassOp<'_>)> {
@@ -222,37 +250,38 @@ pub(crate) fn super_member(expr: &Expr) -> Option<SuperMember<'_>> {
 
 /// Perry merges named class members of the same spelling. A public "#x" must
 /// reach computed-key lowering before it could replace the private `#x`.
-pub(super) fn preserve_public_keys(class: &mut ast::Class) {
-    for item in &mut class.body {
-        let key = match item {
-            ast::ClassMember::ClassProp(field) => &mut field.key,
-            ast::ClassMember::Method(method) => &mut method.key,
-            _ => continue,
-        };
-        let text = match &*key {
-            ast::PropName::Str(text) => text,
-            ast::PropName::Computed(computed)
-                if let ast::Expr::Lit(ast::Lit::Str(text)) = computed.expr.unwrap_parens() =>
-            {
-                text
-            }
-            _ => continue,
-        };
-        if text.value.as_str().is_some_and(|s| s.starts_with('#')) {
-            let span = text.span;
-            let expr = ast::Expr::Lit(ast::Lit::Str(text.clone()));
-            *key = ast::PropName::Computed(ast::ComputedPropName {
-                span,
-                expr: Box::new(ast::Expr::Seq(ast::SeqExpr {
-                    span,
-                    exprs: vec![Box::new(expr)],
-                })),
-            });
+pub(super) fn preserve_member(member: &mut ast::ClassMember) {
+    let key = match member {
+        ast::ClassMember::ClassProp(field) => {
+            preserve_field(field);
+            &mut field.key
         }
+        ast::ClassMember::Method(method) => &mut method.key,
+        _ => return,
+    };
+    let text = match key {
+        ast::PropName::Str(text) => text,
+        ast::PropName::Computed(computed) => {
+            let ast::Expr::Lit(ast::Lit::Str(text)) = computed.expr.unwrap_parens_mut() else {
+                return;
+            };
+            text
+        }
+        _ => return,
+    };
+    if text.value.as_str().is_some_and(|s| s.starts_with('#')) {
+        let span = text.span;
+        *key = ast::PropName::Computed(ast::ComputedPropName {
+            span,
+            expr: Box::new(super::keep_expression(
+                ast::Lit::Str(text.take()).into(),
+                span,
+            )),
+        });
     }
 }
 
-pub(super) fn preserve_field(property: &mut ast::ClassProp) {
+fn preserve_field(property: &mut ast::ClassProp) {
     // HIR omits uninitialized public statics. Their own properties still appear in order.
     if property.is_static && !property.declare && !property.is_abstract && property.value.is_none()
     {
@@ -342,7 +371,7 @@ pub(crate) enum FieldKey<'a> {
 }
 
 impl<'a> FieldKey<'a> {
-    fn named(name: &'a str) -> Self {
+    pub(crate) fn named(name: &'a str) -> Self {
         if name.starts_with('#') {
             Self::Private(name)
         } else {

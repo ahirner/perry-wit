@@ -1,6 +1,6 @@
 use super::*;
 
-fn inspect(source: &str, check: impl FnOnce(&mut Solver<'_, '_>, InstanceId)) {
+fn inspect<R>(source: &str, check: impl FnOnce(&mut Solver<'_, '_>, InstanceId) -> R) -> R {
     let ctx = Context::new();
     let world = crate::wit::WorldTypes::default();
     let files = Default::default();
@@ -35,7 +35,7 @@ fn inspect(source: &str, check: impl FnOnce(&mut Solver<'_, '_>, InstanceId)) {
         solver.run_worklist().unwrap();
     }
     solver.verify_fixed_point().unwrap();
-    check(&mut solver, init);
+    check(&mut solver, init)
 }
 
 fn binding(solver: &Solver<'_, '_>, owner: InstanceId, name: &str) -> Value {
@@ -275,6 +275,38 @@ console.log(selected);
 }
 
 #[test]
+fn copying_unknown_properties_does_not_make_every_method_recursive() {
+    let [small, medium, large] = [4, 8, 16].map(|width| {
+        let calls: String = (0..width)
+            .map(|i| format!("  ctx.op{i}?.(ctx.next{i});\n"))
+            .collect();
+        let mut source = format!("function visit(ctx) {{\n{calls}}}\n");
+        source.push_str(
+            r#"
+function install(ctx, key) {
+  const codec = JSON.parse("{}");
+  Object.defineProperty(codec, "schema", {value: {input: node => visit(node)}});
+  const other = JSON.parse('{"spec":{},"schema":{}}');
+  const methods = other[key];
+  ctx[key] = methods[key];
+  visit(ctx);
+}
+const target = JSON.parse("{}");
+install(target, Date.now() > 0 ? "spec" : "schema");
+"#,
+        );
+        inspect(&source, |solver, _| solver.facts.origins.import_requests)
+    });
+    // Subtract the fixed cost of loading the runtime. Doubling the number
+    // of unrelated reads should double only the additional work.
+    assert!(small > 0);
+    assert!(
+        large.saturating_sub(medium) <= 3 * medium.saturating_sub(small),
+        "origin imports at 4, 8 and 16 calls: {small}, {medium}, {large}"
+    );
+}
+
+#[test]
 fn completion_channels_and_argument_packing_preserve_nested_refs() {
     inspect(
         r#"
@@ -471,16 +503,44 @@ const left = [1], right = [2];
 const pick = Date.now() > 0 ? read(left) : read(right);
 const f = Date.now()>0 ? (() => [42]) : JSON.parse("null");
 const result = f(), captured = pick();
+function invoke(p: any) { return p.actions.pick() }
+function relay(p: any) { return invoke(p) }
+function forward(p: any) { return relay(p) }
+const holder: any = JSON.parse("{}");
+holder.actions = {pick};
+const forwarded = forward(holder);
+const object = JSON.parse("{}");
+Object.defineProperty(object, "callback", {value: pick});
+const selected = object.callback;
+const prefix = "call";
+const unrelated = object[prefix + "out"];
+const table = JSON.parse("{}");
+const key = `${prefix}back`;
+table[key] = pick;
+const matched = table.callback;
+const other = table.callout;
 console.log(result);
 "#,
         |s, owner| {
-            let captured = binding(s, owner, "captured").origin;
-            for name in ["left", "right"] {
-                let input = single(binding(s, owner, name).origin);
-                assert!(
-                    s.facts.origins.ids(captured).any(|id| id == input),
-                    "{name}"
-                );
+            let graph = &s.facts.origins;
+            let origin = |name| binding(s, owner, name).origin;
+            for id in graph.ids(origin("pick")) {
+                for member in ["selected", "matched"] {
+                    assert!(graph.ids(origin(member)).any(|x| x == id), "{member}");
+                }
+                for member in ["unrelated", "other"] {
+                    assert!(!graph.ids(origin(member)).any(|x| x == id), "{member}");
+                }
+            }
+            for result in ["captured", "forwarded"] {
+                let captured = binding(s, owner, result).origin;
+                for name in ["left", "right"] {
+                    let input = single(binding(s, owner, name).origin);
+                    assert!(
+                        s.facts.origins.ids(captured).any(|id| id == input),
+                        "{result} should include {name}"
+                    );
+                }
             }
             let origin = binding(s, owner, "result").origin;
             assert!(origin.is_open());

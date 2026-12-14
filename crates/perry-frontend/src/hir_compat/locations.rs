@@ -631,27 +631,22 @@ impl<'s> Locations<'s> {
                 ctor.visit_children_with(self);
             }
             fn visit_class_method(&mut self, method: &ast::ClassMethod) {
-                if let Some(class_name) = &self.class_name {
-                    let name = match &method.key {
-                        ast::PropName::Ident(name) => Some(name.sym.to_string()),
-                        ast::PropName::Str(name) => name.value.as_str().map(str::to_owned),
-                        _ => None,
+                if let Some(class_name) = &self.class_name
+                    && let Some(name) = crate::source::declared_key(&method.key)
+                {
+                    let prefix = match method.kind {
+                        ast::MethodKind::Method => "",
+                        ast::MethodKind::Getter => "get_",
+                        ast::MethodKind::Setter => "set_",
                     };
-                    if let Some(name) = name {
-                        let prefix = match method.kind {
-                            ast::MethodKind::Method => "",
-                            ast::MethodKind::Getter => "get_",
-                            ast::MethodKind::Setter => "set_",
-                        };
-                        self.locations.functions.insert(
-                            format!("{class_name}::{prefix}{name}"),
-                            FunctionInfo {
-                                label: None,
-                                span: method.function.span,
-                                explicit_return: method.function.return_type.is_some(),
-                            },
-                        );
-                    }
+                    self.locations.functions.insert(
+                        format!("{class_name}::{prefix}{name}"),
+                        FunctionInfo {
+                            label: None,
+                            span: method.function.span,
+                            explicit_return: method.function.return_type.is_some(),
+                        },
+                    );
                 }
                 method.visit_children_with(self);
             }

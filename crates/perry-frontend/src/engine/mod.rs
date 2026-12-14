@@ -175,7 +175,7 @@ impl<T: Copy> CallTargets<T> {
 #[derive(Default)]
 pub(crate) struct InstancePlans<'s> {
     pub(crate) generated_calls: types::IdxVec<types::InstanceId, solve::GeneratedCalls>,
-    pub(crate) shared_calls: std::collections::BTreeMap<solve::Runtime, types::InstanceId>,
+    shared_calls: std::collections::BTreeMap<solve::Runtime, types::InstanceId>,
     pub(crate) boxed: indexmap::IndexMap<types::BoxedId, solve::DispatchArm>,
     pub(crate) builtin_value_reads: BitSet,
     pub(crate) dispatch_arms: solve::DispatchArms,
@@ -415,7 +415,10 @@ impl<'s> InstancePlans<'s> {
         arm: Option<types::InstanceId>,
         site: Option<types::ExprIdx>,
         function: solve::Runtime,
-    ) -> Option<solve::GeneratedCall> {
+    ) -> Option<types::InstanceId> {
+        if let Some(&target) = self.shared_calls.get(&function) {
+            return Some(target);
+        }
         let id = arm.or_else(|| self.decisions.instance(owner))?;
         function.generated(&self.generated_calls[id], site)
     }

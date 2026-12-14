@@ -384,7 +384,6 @@ macro_rules! intrinsic_catalog {
                 StdSuppressedPriorPlain = "std_suppressed_prior_plain" [SuppressedPriorPlain = "suppressed_prior_plain" (Exception) -> (Json), Pure, Conservative;];
                 StdJsonErrorToString = "std_json_error_to_string" [JsonErrorToString = "json_error_to_string" (Json) -> (String), Throws, Conservative;];
                 StdJsonInstallStackAccessors = "std_json_install_stack_accessors" [JsonInstallStackAccessors = "json_install_stack_accessors" (Json) -> (), Effectful, Conservative;];
-                StdJsonAssign = "std_json_assign" [JsonAssign = "json_assign" (Json, Json) -> (), Throws, Conservative;];
                 StdJsonSpreadProperties = "std_json_spread_properties" [JsonSpreadProperties = "json_spread_properties" (Json, Json) -> (), Effectful, Conservative;];
                 StdJsonRecordSpread = "std_json_record_spread" (I32, I32, I32, I32, I32, I32);
                 StdJsonRecordField = "std_json_record_field" (I32, I32, I32, I32, I32);

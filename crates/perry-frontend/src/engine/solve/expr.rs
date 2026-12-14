@@ -15,8 +15,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 !self.types.is_open(target) && !self.types.contains_func(inferred)
             }
             (_, TyKind::Object { index: None, .. })
-                if hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
-                    .is_some() =>
+                if self.index.expressions.object_fields(expr).is_some() =>
             {
                 let fresh = self.fresh_result_type(expr, inferred);
                 self.types
@@ -93,8 +92,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// The literal type of a literal expression. Only tests, switch cases and arguments of
-    /// switch-tested parameters carry literal types; values elsewhere stay widened.
+    /// Keep a literal when its value matters to a test, key or operator.
+    pub(super) fn eval_exact(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
+        let ty = self.eval_expr(s, expr)?;
+        Ok(self.literal_type(expr).unwrap_or(ty))
+    }
+
     pub(super) fn literal_type(&mut self, expr: &Expr) -> Option<Ty> {
         Some(match expr {
             Expr::String(text) => self.types.literal(self.ctx, text),
@@ -270,7 +273,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Option<[Ty; 2]>> {
         let mut types = [Ty::BOTTOM; 2];
         for (arm, (ty, input)) in types.iter_mut().zip(inputs).enumerate() {
-            *ty = self.eval_expr(s, input)?;
+            *ty = self.eval_exact(s, input)?;
             if *ty == Ty::NEVER {
                 self.record_site(s.inst, expr, SiteResolution::Selected(arm));
                 return Ok(None);
@@ -352,21 +355,32 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(SiteResolution::Literal(value)) = declared {
             return self.eval_value(s, value, expected);
         }
-        if let Some(SiteResolution::Regex(literal)) = declared {
+        if let Some(SiteResolution::Regex(mut literal)) = declared {
             if let Some(args) = constructors::regexp(expr) {
-                let mut operands = args.operands();
-                let pattern = operands
-                    .next()
-                    .map(|arg| self.eval_expr(s, arg))
-                    .transpose()?;
-                for arg in operands {
+                let mut operands = [Ty::VOID; 2];
+                for (ty, expr) in operands.iter_mut().zip([args.pattern, args.flags]) {
+                    if let Some(expr) = expr {
+                        *ty = self.eval_exact(s, expr)?;
+                    }
+                }
+                for arg in args.extra {
                     self.eval_expr(s, arg)?;
                 }
-                if args.flags.is_none()
-                    && let Some(ty) = pattern
-                    && matches!(self.types.kind(ty), TyKind::Regex(_))
-                {
-                    return Ok(ty);
+                if operands.contains(&Ty::BOTTOM) {
+                    return Ok(Ty::BOTTOM);
+                }
+                let [pattern, flags] = operands;
+                let text = |ty| match self.types.kind(ty) {
+                    TyKind::Void => Some(String::new()),
+                    TyKind::Literal(name) => Some(name.get(self.ctx).clone()),
+                    _ => None,
+                };
+                literal = text(pattern).zip(text(flags)).map(|(pattern, flags)| {
+                    perry_mir::RegexLiteral::intern(self.ctx, pattern, flags)
+                });
+                self.record_site(s.inst, expr, SiteResolution::Regex(literal));
+                if args.flags.is_none() && matches!(self.types.kind(pattern), TyKind::Regex(_)) {
+                    return Ok(pattern);
                 }
             }
             let shape = literal
@@ -413,13 +427,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::DYNAMIC);
         }
         if let Some(call) = SourceCall::of(expr)
-            && !(matches!(expr, Expr::New { .. })
-                && self
-                    .index
-                    .expressions
-                    .symbol(self.decls, expr)
-                    .and_then(|symbol| symbol.class_id())
-                    .is_some())
+            && !(matches!(expr, Expr::New { .. }) && self.referenced_class(expr).is_some())
         {
             return self.eval_call(s, call);
         }
@@ -464,11 +472,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_private(s, expr, name, object)
             }
             expr if let Some((_, op)) = hir_compat::class_op(expr)
-                && let Some(id) = self
-                    .index
-                    .expressions
-                    .symbol(self.decls, expr)
-                    .and_then(|s| s.class_id()) =>
+                && let Some(id) = self.referenced_class(expr) =>
             {
                 self.eval_class_op(s, expr, id, op)
             }
@@ -518,8 +522,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let driver = if self.index.view(self.instances[s.inst].template).generator
                     == Some(builtins::GeneratorKind::Async)
                 {
-                    let target =
-                        self.runtime_instance(Runtime::AsyncGenerator, Some(s.inst), [], None)?;
+                    let target = self.runtime_instance(Runtime::AsyncGenerator, Some(s.inst))?;
                     // The prototype methods dispatch through the returned closure.
                     let resume = self.read_loc(self.instances[target].return_loc, s.inst);
                     self.make_dynamic(resume);
@@ -574,7 +577,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 let op = builtins::Binary::from(*op);
                 self.eval_operator(s.inst, expr, operands, op.hint(), |solver, operands| {
-                    op.result(solver.types, operands)
+                    op.result(solver.ctx, solver.types, operands)
                 })
             }
             Expr::Unary { op, operand } => {
@@ -661,7 +664,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 let res = builtins::logical_result(self.types, *op, l, r);
                 let res = self.escaping_type(s.inst, res);
-                self.record_site(s.inst, expr, SiteResolution::BranchResult(res));
+                self.record_site(s.inst, expr, SiteResolution::ResultType(res));
                 self.record_coercion(s.inst, left, l, res);
                 self.record_coercion(s.inst, right, r, res);
                 Ok(res)
@@ -688,7 +691,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 else_ty = self.contextual_branch(else_expr, else_ty, then_ty);
                 let joined = self.join_values(then_ty, else_ty);
                 let joined = self.escaping_type(s.inst, joined);
-                self.record_site(s.inst, expr, SiteResolution::BranchResult(joined));
+                self.record_site(s.inst, expr, SiteResolution::ResultType(joined));
                 self.record_coercion(s.inst, then_expr, then_ty, joined);
                 self.record_coercion(s.inst, else_expr, else_ty, joined);
                 Ok(joined)
@@ -710,13 +713,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.mark_escaping_env(slot);
                 }
                 let tuple = self.types.tuple(&slots);
-                self.record_site(s.inst, expr, SiteResolution::BranchResult(tuple));
+                self.record_site(s.inst, expr, SiteResolution::ResultType(tuple));
                 Ok(tuple)
             }
             Expr::Sequence(parts) => {
                 let mut last = Ty::VOID;
                 for part in parts {
-                    last = self.eval_expr(s, part)?;
+                    last = self.eval_exact(s, part)?;
                     if last == Ty::NEVER {
                         break;
                     }
@@ -750,20 +753,19 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::Array(elements, _) => self.array_literal(s, expr, elements, expected),
             Expr::ArraySpread(items) => self.eval_array_spread(s, expr, items),
             Expr::Object(_) | Expr::ObjectSpread { .. } | Expr::New { .. }
-                if let Some(pairs) = hir_compat::object_literal_pairs(
-                    expr,
-                    self.index.expressions.literal(expr),
-                ) =>
+                if let Some(pairs) = self.index.expressions.object_fields(expr) =>
             {
                 let ty = self.eval_object_fields(s, pairs, expected)?;
-                if matches!(expr, Expr::ObjectSpread { .. }) {
-                    self.record_site(s.inst, expr, SiteResolution::ObjectSpread(ty));
+                if self.types.is_open(ty) || self.empty_record(ty) {
+                    self.clear_site(s.inst, expr);
+                } else {
+                    self.record_site(s.inst, expr, SiteResolution::ResultType(ty));
                 }
                 Ok(ty)
             }
             Expr::ObjectSpread { parts } => {
                 let ty = self.eval_object_spread(s, parts)?;
-                self.record_site(s.inst, expr, SiteResolution::ObjectSpread(ty));
+                self.record_site(s.inst, expr, SiteResolution::ResultType(ty));
                 Ok(ty)
             }
             Expr::ObjectRest {
@@ -831,12 +833,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Some((home, receiver)) = member.home {
                     self.eval_coerced(s, receiver, Ty::DYNAMIC)?;
                     self.eval_coerced(s, home, Ty::DYNAMIC)?;
-                } else if let Some(class) = self
-                    .index
-                    .expressions
-                    .symbol(self.decls, expr)
-                    .and_then(|s| s.class_id())
-                {
+                } else if let Some(class) = self.referenced_class(expr) {
                     self.facts.escape_constructor(self.index, class);
                     self.materialize_class(s.inst, class)?;
                 }
@@ -962,17 +959,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.note_dynamic_mutation(s.inst);
                 // The target is dynamic where the sources' keys are written.
                 self.note_element_write(Ty::DYNAMIC);
-                let mut arguments = Vec::with_capacity(sources.len() + 1);
                 let receiver = self.eval_coerced(s, target, Ty::DYNAMIC)?;
-                arguments.push((target.as_ref(), receiver));
                 for expr in sources {
                     let ty = self.eval_coerced(s, expr, Ty::DYNAMIC)?;
                     if !self.runs_natively(s.inst) {
                         self.note_assigned_keys(receiver, expr, ty);
                     }
-                    arguments.push((expr, ty));
                 }
-                self.reflective_call(s.inst, Runtime::Assign, Some(&arguments))?;
+                let target = Value::dynamic(self.operand(target).origin);
+                self.record_runtime_call(s.inst, Runtime::Assign, &[target])?;
                 Ok(Ty::DYNAMIC)
             }
             Expr::Compare {

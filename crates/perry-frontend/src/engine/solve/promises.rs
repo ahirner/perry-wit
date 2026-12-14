@@ -137,8 +137,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let first = args_ty.first().copied().unwrap_or(Ty::VOID);
         let (settled, reason) = match method {
             Resolve(_) if first == Ty::DYNAMIC => {
-                let target =
-                    self.runtime_instance(Runtime::PromiseResolve, Some(s.inst), [], None)?;
+                let target = self.runtime_instance(Runtime::PromiseResolve, Some(s.inst))?;
                 self.record_site(
                     s.inst,
                     expr,
@@ -422,7 +421,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         self.make_dynamic(input);
-        let target = self.runtime_instance(Runtime::AssimilateThenable, Some(reader), [], None)?;
+        let target = self.runtime_instance(Runtime::AssimilateThenable, Some(reader))?;
         Ok((Settlement::Thenable(target), Ty::BOXED_REASON))
     }
 
@@ -438,13 +437,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let key = (site, Runtime::AssimilateThenable);
         let promise = match plan {
             Settlement::Thenable(target) => {
-                self.generated_calls[reader].insert(
-                    key,
-                    GeneratedCall {
-                        target,
-                        hooks: None,
-                    },
-                );
+                self.generated_calls[reader].insert(key, target);
                 self.apply_generated(reader, site, Runtime::AssimilateThenable, target, &[input])
             }
             _ => {

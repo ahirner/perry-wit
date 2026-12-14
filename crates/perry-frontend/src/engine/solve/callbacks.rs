@@ -62,7 +62,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 s.inst,
                 Runtime::Stringify,
                 &[Value::dynamic(value.origin), list],
-                None,
             )?;
         }
         let silent = replacer.is_some()
@@ -260,9 +259,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let TyKind::Object { props, index } = self.types.kind(stored) else {
             return stored;
         };
-        let Some(pairs) =
-            hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
-        else {
+        let Some(pairs) = self.index.expressions.object_fields(expr) else {
             return stored;
         };
         let mut refined: Option<Vec<_>> = None;

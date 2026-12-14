@@ -35,7 +35,6 @@ impl<'h> ModuleIndex<'h> {
         let mut scan = ScanCtx {
             locations,
             decls,
-            strings: Default::default(),
             static_uses: Vec::new(),
             static_home: None,
             per_evaluation: Vec::new(),
@@ -45,7 +44,6 @@ impl<'h> ModuleIndex<'h> {
                 .filter(|c| hir_compat::is_object_literal(&c.name))
                 .map(|c| (c.name.as_str(), c.fields.as_slice()))
                 .collect(),
-            regex_constructors: Vec::new(),
             ctx,
             declarations,
             types,
@@ -294,12 +292,6 @@ impl<'h> ModuleIndex<'h> {
             if let Some(&binding) = static_fields.get(&(class, field)) {
                 idx.expressions.static_fields.set(site, binding);
             }
-        }
-        for (site, args) in scan.regex_constructors {
-            idx.expressions.declare(
-                site,
-                SiteResolution::Regex(scan.strings.regexp(ctx, &idx.locals, args)),
-            );
         }
         for (owner, bindings) in scan.bindings.iter_enumerated() {
             idx.layouts[owner].bindings = idx.bindings.extend(bindings.iter().copied());

@@ -832,6 +832,13 @@ class Scale {
   const number = new Scalar(5);
   const flag = new Boolean(false);
   const boxed = Object("abc");
+  const list = [1], values = [2];
+  const assign = Object.assign;
+  const direct: any = Object.assign(5, { list });
+  const borrowed: any = assign(false, { values });
+  direct.list[0] = undefined;
+  borrowed.values[0] = undefined;
+  console.log("assign-wrapper", typeof direct, direct.valueOf(), list[0], typeof borrowed, borrowed.valueOf(), values[0]);
   let inherited = false;
   try { Object.create(boxed).valueOf(); } catch (e) { inherited = e instanceof TypeError; }
   console.log("wrapper-slots", number.constructor === Scalar, number.valueOf(), flag.valueOf(), !!flag,
@@ -1066,6 +1073,30 @@ class Inherits extends Ordered {}
     Sealed.has(Object.create(sealed)), Object.getOwnPropertyNames(sealed).length, Reflect.ownKeys(new Sealed()).length,
     JSON.stringify(sealed), ordered.before, ordered.after, Ordered.owns(Ordered), Ordered.owns(Inherits),
     Ordered.owns(ordered), failures.join("|"));
+}
+class PrivateRecord {
+  clear() {
+    const saved = this.#box;
+    return [Reflect.deleteProperty(saved, "a"), this.#box.a];
+  }
+  #box = { a: 1 };
+  static #boxOnClass = { a: 2 };
+  static clear() {
+    const saved = this.#boxOnClass;
+    return [Reflect.deleteProperty(saved, "a"), PrivateRecord.#boxOnClass.a];
+  }
+}
+class RootRecord {
+  static box = { a: 3 };
+  static clear() { return Reflect.deleteProperty(this.box, "a"); }
+}
+class ChildRecord extends RootRecord {
+  static box = { a: 4 };
+}
+{
+  const clear = RootRecord.clear;
+  console.log("private-records", JSON.stringify(new PrivateRecord().clear()), JSON.stringify(PrivateRecord.clear()),
+    clear.call(ChildRecord), RootRecord.box.a, ChildRecord.box.a);
 }
 class Reuse {
   constructor(target: any) { return target; }

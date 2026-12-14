@@ -262,6 +262,10 @@ impl<'h> Solver<'h, '_> {
         local: LocalIdx,
         mut value: Value,
     ) {
+        let info = self.index.locals.rows[local];
+        if info.flags.contains(LocalFlags::STATIC_FIELD) {
+            return;
+        }
         // A saved opaque value has a stable name even when its source
         // is unknown. Further aliases keep this name along with the open bit.
         if value.origin.is_open() {
@@ -270,7 +274,6 @@ impl<'h> Solver<'h, '_> {
                 .allocation(Site::new(inst, Operation::Binding(local)));
             value.origin = self.facts.origins.join(value.origin, external);
         }
-        let info = self.index.locals.rows[local];
         if info.flags.contains(LocalFlags::CAPTURED) || info.owner != self.instances[inst].template
         {
             let base = self.environment(inst, info.owner);
@@ -562,6 +565,11 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
+    fn object_coercion(&mut self, site: Site, source: Provenance) -> Provenance {
+        let fresh = self.facts.allocation(site);
+        self.facts.origins.join(source, fresh)
+    }
+
     fn intrinsic_origin<'e>(
         &mut self,
         site: Site,
@@ -573,10 +581,7 @@ impl<'h> Solver<'h, '_> {
         let source = self.operand(base);
         let object = source.origin;
         Some(match op {
-            JsonToObject => {
-                let fresh = self.facts.allocation(site);
-                self.facts.origins.join(object, fresh)
-            }
+            JsonToObject => self.object_coercion(site, object),
             JsonCreate | JsonCreateWith => {
                 let fresh = self.facts.allocation(site);
                 self.store(site.owner, fresh, Selector::Prototype, source);
@@ -633,7 +638,7 @@ impl<'h> Solver<'h, '_> {
                     Provenance::EMPTY
                 }
             }
-            JsonAssign => {
+            JsonSpreadProperties => {
                 self.copy_fields(site, object, self.operand(args.next()?), &[]);
                 Provenance::EMPTY
             }
@@ -660,35 +665,20 @@ impl<'h> Solver<'h, '_> {
         if hir_compat::global_receiver(expr) {
             return self.facts.input(reader, Port::Global);
         }
-        if let Expr::StaticFieldSet { value, .. } = expr {
-            return self.operand(value).origin;
+        if let Some((object, _, field, access)) = hir_compat::static_slot(expr)
+            && self.index.expressions.static_field(object).is_some()
+            && let Some(class) = self.referenced_class(object)
+        {
+            let base = Value::dynamic(self.constructor_origin(reader, class));
+            let key = self.static_key(class, hir_compat::FieldKey::named(field));
+            return self.member_effect(site, base, key, access, ty);
         }
-        if let Some((local, _)) = self.index.expressions.static_field(expr) {
-            return self.binding_origin(site, local);
-        }
-        if let Some(reference) = hir_compat::Reference::of(expr) {
-            if matches!(reference.access, hir_compat::Access::Read)
-                && let Some((local, _)) = self.index.expressions.static_field(reference.object)
-            {
-                return self.binding_origin(site, local);
-            }
-            let stored = match reference.access {
-                hir_compat::Access::Assign(rhs) => Some(self.operand(rhs)),
-                hir_compat::Access::Update { .. } => Some(Value::scalar(ty)),
-                hir_compat::Access::Delete => {
-                    let base = self.operand(reference.object);
-                    let key = self.selector(base.ty, reference.key);
-                    self.remove_member(reader, base, key);
-                    return Provenance::EMPTY;
-                }
-                hir_compat::Access::Read => None,
-            };
-            if let Some(value) = stored {
-                let base = self.operand(reference.object);
-                let key = self.selector(base.ty, reference.key);
-                self.store_member(reader, base, key, value);
-                return value.origin;
-            }
+        if let Some(reference) = hir_compat::Reference::of(expr)
+            && reference.writes()
+        {
+            let base = self.operand(reference.object);
+            let key = self.selector(base.ty, reference.key);
+            return self.member_effect(site, base, key, reference.access, ty);
         }
         match expr {
             Expr::ArrayPush {
@@ -721,7 +711,7 @@ impl<'h> Solver<'h, '_> {
                     operands,
                 ) => {
                     let op = if op == hir_compat::LiteralOp::Spread {
-                        Op::JsonAssign
+                        Op::JsonSpreadProperties
                     } else {
                         Op::JsonSetPrototype
                     };
@@ -845,9 +835,7 @@ impl<'h> Solver<'h, '_> {
             let key = self.selector(base.ty, key);
             return self.load(site, base.origin, key);
         }
-        if let Some(fields) =
-            hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
-        {
+        if let Some(fields) = self.index.expressions.object_fields(expr) {
             let origin = self.facts.allocation(site);
             for (name, value) in fields {
                 let key = Selector::Field(self.types.intern_name(name));
@@ -857,7 +845,7 @@ impl<'h> Solver<'h, '_> {
         }
         match expr {
             Expr::ObjectAssign { target, sources } => {
-                let target = self.operand(target).origin;
+                let target = self.object_coercion(site, self.operand(target).origin);
                 for source in sources {
                     self.copy_fields(site, target, self.operand(source), &[]);
                 }
@@ -878,6 +866,12 @@ impl<'h> Solver<'h, '_> {
                 .join(self.operand(a).origin, self.operand(b).origin),
             Expr::LocalSet(_, body)
             | Expr::ScopedTemp { body, .. }
+            | Expr::PrivateGuard { object: body, .. }
+            | Expr::ClassCaptureValue {
+                fallback: Some(body),
+                ..
+            }
+            | Expr::ClassEnvSet { value: body, .. }
             | Expr::ObjectSeal(body)
             | Expr::ObjectFreeze(body)
             | Expr::ObjectPreventExtensions(body) => self.operand(body).origin,

@@ -169,7 +169,7 @@ impl TypeTable {
         })
     }
 
-    pub(crate) fn literal(&mut self, ctx: &Context, value: &str) -> Ty {
+    pub(crate) fn literal(&mut self, ctx: &Context, value: impl Into<String>) -> Ty {
         self.intern_kind(TyKind::Literal(shapes::TypeName::new(ctx, value.into())))
     }
 }

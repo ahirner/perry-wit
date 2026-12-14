@@ -24,7 +24,7 @@ pub(crate) use calls::{
 };
 pub(crate) use classes::{
     ClassOp, FieldKey, FreshStatics, PrivateName, StaticInit, SuperAccess, class_op,
-    direct_constructor, hidden_field, is_static_block, super_arguments, super_member,
+    direct_constructor, hidden_field, is_static_block, static_slot, super_arguments, super_member,
 };
 pub(crate) use dispose::{dispose_method, is_dispose_symbol, take_dispose_aliases};
 mod locations;
@@ -166,7 +166,6 @@ impl VisitMut for Prepare<'_> {
     }
 
     fn visit_mut_class(&mut self, class: &mut ast::Class) {
-        classes::preserve_public_keys(class);
         let scope = self.enter_types(class.type_params.as_deref());
         class.visit_mut_children_with(self);
         self.type_scope.truncate(scope);
@@ -241,10 +240,7 @@ impl VisitMut for Prepare<'_> {
             _ => None,
         };
         if let Some((value, span)) = preserve {
-            *value = ast::Expr::Seq(ast::SeqExpr {
-                span,
-                exprs: vec![Box::new(value.take())],
-            });
+            *value = keep_expression(value.take(), span);
         }
         if self.generator == Some(GeneratorKind::Async) {
             streams::suspension(expr);
@@ -360,10 +356,18 @@ impl VisitMut for Prepare<'_> {
         methods::preserve_optional_arguments(call);
     }
 
-    fn visit_mut_class_prop(&mut self, prop: &mut ast::ClassProp) {
-        prop.visit_mut_children_with(self);
-        classes::preserve_field(prop);
+    fn visit_mut_class_member(&mut self, member: &mut ast::ClassMember) {
+        member.visit_mut_children_with(self);
+        classes::preserve_member(member);
     }
+}
+
+fn keep_expression(expr: ast::Expr, span: swc_common::Span) -> ast::Expr {
+    ast::SeqExpr {
+        span,
+        exprs: vec![Box::new(expr)],
+    }
+    .into()
 }
 
 pub(crate) fn lower<'s, 'r>(
@@ -441,13 +445,6 @@ pub(crate) fn lower<'s, 'r>(
     }
     if generators {
         perry_transform::transform_generators_without_private_frames(&mut module);
-    }
-    for class in &mut module.classes {
-        for field in &mut class.fields {
-            if let FieldKey::Private(name) = FieldKey::of(field) {
-                field.name = perry_hir::private_names::private_value_key(class.id, name);
-            }
-        }
     }
     let witnesses = witnesses.in_hir(&mut module, &mut locations)?;
     for (&id, text) in &module.closure_source_text {
@@ -760,15 +757,6 @@ pub(crate) fn static_property(part: &perry_hir::ir::ObjectPart) -> Option<&str> 
         },
         ObjectPart::Spread(_) => None,
     }
-}
-
-pub(crate) fn literal_properties(
-    parts: &[perry_hir::ir::ObjectPart],
-) -> Option<Vec<(&str, &Expr)>> {
-    parts
-        .iter()
-        .map(|part| Some((static_property(part)?, part.value())))
-        .collect()
 }
 
 pub(crate) fn error_class(code: u32) -> Result<perry_mir::ErrorKind> {

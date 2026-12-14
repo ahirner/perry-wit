@@ -101,23 +101,15 @@ impl Runtime {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct GeneratedCall {
-    pub(crate) target: InstanceId,
-    /// The last argument of helpers that specialize their guest method lookups.
-    pub(crate) hooks: Option<bool>,
-}
-
 /// Calls generated for a source expression or directly in a synthesized body.
-pub(crate) type GeneratedCalls =
-    std::collections::BTreeMap<(Option<ExprIdx>, Runtime), GeneratedCall>;
+pub(crate) type GeneratedCalls = std::collections::BTreeMap<(Option<ExprIdx>, Runtime), InstanceId>;
 
 impl Runtime {
     pub(in crate::engine) fn generated(
         self,
         calls: &GeneratedCalls,
         site: Option<ExprIdx>,
-    ) -> Option<GeneratedCall> {
+    ) -> Option<InstanceId> {
         calls
             .get(&(site, self))
             .or_else(|| calls.get(&(None, self)))
@@ -134,7 +126,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn demand_runtime(&mut self, caller: InstanceId, function: Runtime) -> Result<()> {
-        self.record_runtime_call(caller, function, &[], None)
+        self.record_runtime_call(caller, function, &[])
     }
 
     pub(super) fn record_runtime_call(
@@ -142,12 +134,11 @@ impl<'h> Solver<'h, '_> {
         caller: InstanceId,
         function: Runtime,
         operands: &[Value],
-        hooks: Option<bool>,
     ) -> Result<()> {
         if self.runs_natively(caller) {
             return Ok(());
         }
-        let (site, target) = self.plan_runtime_call(caller, function, operands, hooks)?;
+        let (site, target) = self.plan_runtime_call(caller, function)?;
         self.apply_generated(caller, site, function, target, operands);
         Ok(())
     }
@@ -162,25 +153,18 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         caller: InstanceId,
         function: Runtime,
-        operands: &[Value],
-        hooks: Option<bool>,
     ) -> Result<(Option<ExprIdx>, InstanceId)> {
         let site = self.generated_site(caller);
-        let target = self.runtime_instance(
-            function,
-            Some(caller),
-            operands.iter().map(|arg| arg.ty),
-            hooks,
-        )?;
+        let target = self.runtime_instance(function, Some(caller))?;
         let reason = self.callee_throws(caller, target);
         self.raise_type(reason);
-        self.generated_calls[caller].insert((site, function), GeneratedCall { target, hooks });
+        self.generated_calls[caller].insert((site, function), target);
         Ok((site, target))
     }
 
     pub(super) fn require_shared(&mut self, function: Runtime) -> Result<()> {
         if !self.shared_calls.contains_key(&function) {
-            let target = self.runtime_instance(function, None, [], None)?;
+            let target = self.runtime_instance(function, None)?;
             self.shared_calls.insert(function, target);
         }
         Ok(())
@@ -190,8 +174,6 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         function: Runtime,
         caller: Option<InstanceId>,
-        operands: impl IntoIterator<Item = Ty>,
-        hooks: Option<bool>,
     ) -> Result<InstanceId> {
         let template = self.index.runtime_template(function.name())?;
         let mut args = self.declared_arguments(template)?;
@@ -199,15 +181,6 @@ impl<'h> Solver<'h, '_> {
             if *ty == Ty::OPEN {
                 *ty = Ty::DYNAMIC;
             }
-        }
-        for (parameter, operand) in args.iter_mut().zip(operands) {
-            *parameter = self.reflective_argument(operand, hooks.unwrap_or(false));
-        }
-        if let Some(hooks) = hooks {
-            let flag = args
-                .last_mut()
-                .ok_or_else(|| Diagnostic::internal("guest operation without a hook parameter"))?;
-            *flag = self.types.boolean_literal(hooks);
         }
         self.request_instance(InstanceReq::new(template, &args, caller))
     }
@@ -228,22 +201,27 @@ impl<'h> Solver<'h, '_> {
                 .any(|&(expr, ty)| self.operand_may_call(caller, expr, ty, date)),
             None => self.reflective_sources(caller, date),
         };
-        let operands = operands.unwrap_or_default();
-        // Conversion supplies its hint and assignment packs its sources.
-        let count = if matches!(function, Runtime::ToPrimitive | Runtime::Assign) {
-            1
-        } else {
-            operands.len()
+        if !hooks {
+            return Ok(());
+        }
+        let operands = match (function, operands.unwrap_or_default()) {
+            (Runtime::ToPrimitive, [value, ..]) => std::slice::from_ref(value),
+            (_, args) => args,
         };
         let args = operands
             .iter()
-            .take(count)
-            .map(|&(expr, ty)| Value {
-                ty,
-                origin: self.operand(expr).origin,
+            .enumerate()
+            .map(|(index, &(expr, _))| Value {
+                ty: Ty::DYNAMIC,
+                // The intrinsic stores through the original key. The helper
+                // only runs guest hooks on the key and descriptor.
+                origin: match (function, index) {
+                    (Runtime::DefineProperty, 0) => Provenance::EMPTY,
+                    _ => self.operand(expr).origin,
+                },
             })
             .collect::<Vec<_>>();
-        self.record_runtime_call(caller, function, &args, Some(hooks))
+        self.record_runtime_call(caller, function, &args)
     }
 
     pub(super) fn iterator_overridden(&mut self, caller: InstanceId, source: Ty) -> bool {
@@ -304,7 +282,7 @@ impl<'h> Solver<'h, '_> {
                 Runtime::CloseIterator,
             ] {
                 // The next operation receives the state returned by the opener.
-                self.plan_runtime_call(caller, function, &[], None)?;
+                self.plan_runtime_call(caller, function)?;
             }
         }
         if overridden {
@@ -366,16 +344,6 @@ impl<'h> Solver<'h, '_> {
         ty != Ty::BOTTOM && self.types.may_reference(ty)
     }
 
-    /// Guest accessors observe the dynamic view. A union also uses that view to preserve
-    /// its active alternative when the intrinsic consumes it.
-    pub(super) fn reflective_argument(&self, ty: Ty, hooks: bool) -> Ty {
-        if hooks || matches!(self.types.kind(ty), TyKind::Union(_)) {
-            Ty::DYNAMIC
-        } else {
-            ty
-        }
-    }
-
     /// Whether a reflective read of `expr` or one of its members can reach guest code.
     /// An object literal has only the property values evaluated here. Other references can
     /// already have accessors installed through an alias.
@@ -390,8 +358,7 @@ impl<'h> Solver<'h, '_> {
             return false;
         }
         if let TyKind::Object { props, index: None } = self.types.kind(ty)
-            && let Some(mut fields) =
-                hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
+            && let Some(mut fields) = self.index.expressions.object_fields(expr)
         {
             return fields.any(|(name, value)| {
                 self.types
@@ -481,7 +448,7 @@ impl<'h> Solver<'h, '_> {
                 expr,
                 SiteResolution::Primitive {
                     conversions,
-                    result,
+                    result: self.types.widened(result),
                 },
             );
         } else {

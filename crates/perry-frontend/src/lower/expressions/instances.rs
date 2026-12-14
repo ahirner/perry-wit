@@ -146,7 +146,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         {
             let name = self.string(ctx, lookup.name);
             let required = self.boolean(ctx, lookup.required);
-            return self.call_instance(ctx, target.target, &[name, required]);
+            return self.call_instance(ctx, target, &[name, required]);
         }
         if hir_compat::global_receiver(expr) {
             let global =
@@ -372,18 +372,25 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             (Environment(value), _) => self.closure_value(ctx, value, expected)?,
             (Boxed { arm, env }, _) => self.boxed_function(ctx, arm, env)?,
-            (ObjectSpread(ty), Expr::ObjectSpread { parts }) => {
-                self.object_spread(ctx, parts, expected, Some(ty))?
-            }
-            (BranchResult(ty) | TypedArray(ty), _) => {
+            (ResultType(ty) | TypedArray(ty), _) => {
+                let spread = matches!(expr, Expr::ObjectSpread { .. });
                 let ty = match expected {
-                    Some(ty)
-                        if matches!(
-                            Kind::of(ctx, present_type(ctx, ty)),
-                            Some(Kind::Record | Kind::Variant | Kind::ValueUnion | Kind::Array)
-                        ) =>
+                    Some(context)
+                        if spread && collections::iterable_record(ctx, context).is_some() =>
                     {
-                        ty
+                        bail_diag!(
+                            codes::TYPE_MISMATCH,
+                            "a plain object cannot initialize a Map or Set"
+                        )
+                    }
+                    Some(context)
+                        if !(spread && ty == crate::engine::types::Ty::DYNAMIC)
+                            && matches!(
+                                Kind::of(ctx, present_type(ctx, context)),
+                                Some(Kind::Record | Kind::Variant | Kind::ValueUnion | Kind::Array)
+                            ) =>
+                    {
+                        context
                     }
                     _ => self.shapes.resolved_binding(ty)?.carrier,
                 };

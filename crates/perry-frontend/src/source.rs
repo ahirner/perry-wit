@@ -7,8 +7,6 @@ mod names;
 mod parser;
 mod program;
 mod statics;
-mod strings;
-pub(crate) use constructors::RegExpArguments;
 pub(crate) use names::{FreshNames, MODULE_PREFIX, is_reserved_binding, module_binding_name};
 pub(crate) use parser::parse;
 use perry_parser::swc_ecma_ast as ast;
@@ -19,8 +17,7 @@ pub(crate) use program::{
 };
 pub(crate) use statics::{Adoption, Settlement, StaticMethod};
 use std::collections::{HashMap, HashSet};
-pub(crate) use strings::ConstantStrings;
-use swc_common::Span;
+use swc_common::{Span, Spanned};
 use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -159,9 +156,9 @@ impl Analysis {
 
     /// Records that `value`, if an anonymous function, arrow or class expression, takes `name`
     /// (NamedEvaluation); it has none elsewhere.
-    fn name_function(&mut self, value: &ast::Expr, name: FunctionName) {
+    fn name_function(&mut self, value: &ast::Expr, name: impl Into<FunctionName>) {
         if let Some(lo) = anonymous_function(value) {
-            self.function_names.insert(lo, name);
+            self.function_names.insert(lo, name.into());
         }
     }
 }
@@ -177,18 +174,28 @@ pub(crate) enum FunctionName {
     Computed,
 }
 
-impl FunctionName {
-    fn of_key(key: &ast::PropName) -> Self {
+/// A noncomputed identifier or string. In particular, `["__proto__"]` defines an ordinary property.
+pub(crate) fn declared_key(key: &ast::PropName) -> Option<&str> {
+    match key {
+        ast::PropName::Ident(id) => Some(&id.sym),
+        ast::PropName::Str(s) => s.value.as_str(),
+        _ => None,
+    }
+}
+
+impl From<&str> for FunctionName {
+    fn from(name: &str) -> Self {
+        Self::Named(name.to_owned())
+    }
+}
+
+impl From<&ast::PropName> for FunctionName {
+    fn from(key: &ast::PropName) -> Self {
         match key {
-            ast::PropName::Ident(key) => Self::Named(key.sym.to_string()),
-            ast::PropName::Str(key) => key
-                .value
-                .as_str()
-                .map_or(Self::Computed, |key| Self::Named(key.to_owned())),
             ast::PropName::Num(key) if key.value.fract() == 0.0 && key.value.abs() < 1e21 => {
                 Self::Named(format!("{}", key.value as i128))
             }
-            _ => Self::Computed,
+            _ => declared_key(key).map_or(Self::Computed, Self::from),
         }
     }
 }
@@ -250,12 +257,20 @@ pub(crate) fn analyze(
         }
     }
 
+    #[derive(Copy, Clone)]
+    enum PrivateSlot {
+        Complete,
+        Getter(bool),
+        Setter(bool),
+    }
+
     struct AstScanner<'a, 's> {
         locations: &'a mut Locations<'s>,
         top_level: swc_common::SyntaxContext,
         analysis: Analysis,
         unresolved: swc_common::SyntaxContext,
         declarations: HashMap<ast::Id, Declaration>,
+        private: Vec<HashMap<swc_atoms::Atom, PrivateSlot>>,
         function_body: bool,
         error: Option<Diagnostic>,
     }
@@ -267,18 +282,21 @@ pub(crate) fn analyze(
             self.function_body = outer;
         }
 
+        fn syntax_error(&mut self, span: Span, message: String) {
+            self.error.get_or_insert_with(|| {
+                self.locations
+                    .annotate(Diagnostic::new(codes::PARSE_ERROR, message), span)
+            });
+        }
+
         fn declare(&mut self, ident: &ast::Ident, kind: Declaration) {
             if let Some(previous) = self.declarations.insert(ident.to_id(), kind)
                 && (previous == Declaration::Lexical || kind == Declaration::Lexical)
-                && self.error.is_none()
             {
-                self.error = Some(self.locations.annotate(
-                    Diagnostic::new(
-                        codes::PARSE_ERROR,
-                        format!("Identifier '{}' has already been declared", ident.sym),
-                    ),
+                self.syntax_error(
                     ident.span,
-                ));
+                    format!("Identifier '{}' has already been declared", ident.sym),
+                );
             }
         }
 
@@ -358,6 +376,76 @@ pub(crate) fn analyze(
             decl.visit_mut_children_with(self);
         }
 
+        fn visit_mut_class_members(&mut self, body: &mut Vec<ast::ClassMember>) {
+            use PrivateSlot::*;
+            use ast::{
+                ClassMember::{AutoAccessor, PrivateMethod, PrivateProp},
+                MethodKind,
+            };
+            // The body sees every declaration. Only outer names are visible in `extends`.
+            let mut names = HashMap::new();
+            for member in body.iter() {
+                let (key, slot) = match member {
+                    PrivateProp(f) => (&f.key, Complete),
+                    PrivateMethod(m) => (
+                        &m.key,
+                        match m.kind {
+                            MethodKind::Getter => Getter(m.is_static),
+                            MethodKind::Setter => Setter(m.is_static),
+                            MethodKind::Method => Complete,
+                        },
+                    ),
+                    AutoAccessor(a) if let ast::Key::Private(key) = &a.key => (key, Complete),
+                    _ => continue,
+                };
+                if let Some(previous) = names.insert(key.name.clone(), slot) {
+                    match (previous, slot) {
+                        (Getter(a), Setter(b)) | (Setter(a), Getter(b)) if a == b => {
+                            names.insert(key.name.clone(), Complete);
+                        }
+                        _ => self.syntax_error(
+                            key.span,
+                            format!("Private name '#{}' has already been declared", key.name),
+                        ),
+                    }
+                }
+            }
+            self.private.push(names);
+            body.visit_mut_children_with(self);
+            self.private.pop();
+        }
+
+        fn visit_mut_private_name(&mut self, key: &mut ast::PrivateName) {
+            if !self
+                .private
+                .iter()
+                .rev()
+                .any(|scope| scope.contains_key(&key.name))
+            {
+                self.syntax_error(
+                    key.span,
+                    format!("Private name '#{}' is not declared", key.name),
+                );
+            }
+        }
+
+        fn visit_mut_unary_expr(&mut self, expr: &mut ast::UnaryExpr) {
+            if expr.op == ast::UnaryOp::Delete {
+                let member = match operand(&expr.arg).expr {
+                    ast::Expr::Member(m) => Some(m),
+                    ast::Expr::OptChain(chain) => chain.base.as_member(),
+                    _ => None,
+                };
+                if let Some(ast::MemberProp::PrivateName(key)) = member.map(|m| &m.prop) {
+                    self.syntax_error(
+                        key.span,
+                        format!("Cannot delete private name '#{}'", key.name),
+                    );
+                }
+            }
+            expr.visit_mut_children_with(self);
+        }
+
         fn visit_mut_class_decl(&mut self, decl: &mut ast::ClassDecl) {
             if !decl.declare {
                 self.declare(&decl.ident, Declaration::Lexical);
@@ -435,8 +523,7 @@ pub(crate) fn analyze(
                 }
                 if let ast::Pat::Ident(name) = &decl.name {
                     if let Some(init) = &decl.init {
-                        let named = FunctionName::Named(name.sym.to_string());
-                        self.analysis.name_function(init, named);
+                        self.analysis.name_function(init, name.sym.as_str());
                         if operand(init).asserted_non_null {
                             self.analysis
                                 .binding(name.span)
@@ -480,21 +567,14 @@ pub(crate) fn analyze(
                 && let ast::AssignTarget::Simple(ast::SimpleAssignTarget::Ident(name)) =
                     &assign.left
             {
-                let named = FunctionName::Named(name.sym.to_string());
-                self.analysis.name_function(&assign.right, named);
+                self.analysis
+                    .name_function(&assign.right, name.sym.as_str());
             }
             assign.visit_mut_children_with(self);
         }
         fn visit_mut_key_value_prop(&mut self, prop: &mut ast::KeyValueProp) {
-            // `__proto__: value` sets the prototype instead of defining a property.
-            let proto = match &prop.key {
-                ast::PropName::Ident(key) => key.sym == "__proto__",
-                ast::PropName::Str(key) => key.value.as_str() == Some("__proto__"),
-                _ => false,
-            };
-            if !proto {
-                self.analysis
-                    .name_function(&prop.value, FunctionName::of_key(&prop.key));
+            if declared_key(&prop.key) != Some("__proto__") {
+                self.analysis.name_function(&prop.value, &prop.key);
             }
             prop.visit_mut_children_with(self);
         }
@@ -510,37 +590,39 @@ pub(crate) fn analyze(
             self.analysis.methods.insert(prop.span.lo.0);
             prop.visit_mut_children_with(self);
         }
-        fn visit_mut_class_prop(&mut self, prop: &mut ast::ClassProp) {
-            if let Some(value) = &prop.value {
-                self.analysis
-                    .name_function(value, FunctionName::of_key(&prop.key));
+        fn visit_mut_class_member(&mut self, member: &mut ast::ClassMember) {
+            let inferred = match member {
+                ast::ClassMember::ClassProp(prop) if let Some(value) = &prop.value => {
+                    self.analysis.name_function(value, &prop.key);
+                    prop.type_ann.is_none()
+                }
+                ast::ClassMember::PrivateProp(prop) if let Some(value) = &prop.value => {
+                    self.analysis
+                        .name_function(value, FunctionName::Named(format!("#{}", prop.key.name)));
+                    prop.type_ann.is_none()
+                }
+                _ => false,
+            };
+            if inferred {
+                self.analysis.record_inferred(member.span());
             }
-            prop.visit_mut_children_with(self);
-        }
-        fn visit_mut_private_prop(&mut self, prop: &mut ast::PrivateProp) {
-            if let Some(value) = &prop.value {
-                let named = FunctionName::Named(format!("#{}", prop.key.name));
-                self.analysis.name_function(value, named);
-            }
-            prop.visit_mut_children_with(self);
+            member.visit_mut_children_with(self);
         }
         fn visit_mut_assign_pat(&mut self, pattern: &mut ast::AssignPat) {
             if let ast::Pat::Ident(name) = pattern.left.as_ref() {
-                let named = FunctionName::Named(name.sym.to_string());
-                self.analysis.name_function(&pattern.right, named);
+                self.analysis
+                    .name_function(&pattern.right, name.sym.as_str());
             }
             pattern.visit_mut_children_with(self);
         }
         fn visit_mut_assign_pat_prop(&mut self, prop: &mut ast::AssignPatProp) {
             if let Some(value) = &prop.value {
-                let named = FunctionName::Named(prop.key.sym.to_string());
-                self.analysis.name_function(value, named);
+                self.analysis.name_function(value, prop.key.sym.as_str());
             }
             prop.visit_mut_children_with(self);
         }
         fn visit_mut_export_default_expr(&mut self, export: &mut ast::ExportDefaultExpr) {
-            let named = FunctionName::Named("default".to_owned());
-            self.analysis.name_function(&export.expr, named);
+            self.analysis.name_function(&export.expr, "default");
             export.visit_mut_children_with(self);
         }
         fn visit_mut_expr(&mut self, expr: &mut ast::Expr) {
@@ -582,6 +664,7 @@ pub(crate) fn analyze(
         analysis: Analysis::default(),
         unresolved,
         declarations: HashMap::new(),
+        private: Vec::new(),
         function_body: false,
         error: None,
     };
