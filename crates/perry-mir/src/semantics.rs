@@ -46,6 +46,16 @@ use pliron::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Slot(usize);
+
+impl Slot {
+    pub(crate) const ELEMENT: Self = Self(0);
+    pub(crate) fn index(self) -> usize {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OperationKind {
     Intrinsic(Intrinsic),
     Call { asynchronous: bool },
@@ -55,7 +65,7 @@ pub(crate) enum OperationKind {
     Foreign(Phase),
     Mutate(Mutation),
     Allocate { array: bool },
-    Read { slot: usize },
+    Read { slot: Slot },
     Length,
     Combine(Combinator),
     Concat { depth: u8 },
@@ -63,7 +73,7 @@ pub(crate) enum OperationKind {
     Resolved,
     Rejected,
     PromisePending,
-    PromiseSettle,
+    PromiseSettle(crate::SettleKind),
     Return,
     Raise,
     Stringify,
@@ -175,7 +185,7 @@ primitive_semantics! { _ctx, _this;
         PromiseResolvedOp => OperationKind::Resolved;
         PromiseRejectedOp => OperationKind::Rejected;
         PromisePendingOp => OperationKind::PromisePending;
-        PromiseSettleOp => OperationKind::PromiseSettle;
+        PromiseSettleOp => OperationKind::PromiseSettle(_this.kind(_ctx));
         PromiseCombinatorOp => OperationKind::Combine(_this.combinator(_ctx));
         RaiseOp => OperationKind::Raise;
         CatchOp => OperationKind::Unknown;
@@ -186,7 +196,7 @@ primitive_semantics! { _ctx, _this;
         ToNumberOp => OperationKind::ToNumber;
         FieldGetOp => field_slot(_ctx, _this.get_operation().deref(_ctx).get_operand(0), _this.get_attr_perry_get_field(_ctx).as_deref())
             .map_or(OperationKind::Unknown, |slot| OperationKind::Read { slot });
-        ArrayGetOp, ArrayAtOp => OperationKind::Read { slot: 0 };
+        ArrayGetOp, ArrayAtOp => OperationKind::Read { slot: Slot::ELEMENT };
         ArrayLenOp, StringLenOp => OperationKind::Length;
         UndefinedOp, OmittedOp, NullOp, FieldPresentOp, ArrayPresentOp, ArrayIsDenseOp, IsNullOp, IsUndefinedOp => OperationKind::None;
         BigIntConstOp, CompareOp, ExceptionIsOp, ExceptionReceiverOp, GlobalInitializedOp, GlobalOp,
@@ -214,8 +224,8 @@ primitive_semantics! { _ctx, _this;
         JsonBoxOp => OperationKind::Unknown;
     }
     (if _this.updates_order(_ctx) { Allocation::Atomic } else { Allocation::None }, None, true) {
-        FieldSetOp => OperationKind::Mutate(Mutation::Field { slot:
-            field_slot(_ctx, _this.get_operation().deref(_ctx).get_operand(0), _this.get_attr_perry_set_field(_ctx).as_deref()) });
+        FieldSetOp => field_slot(_ctx, _this.get_operation().deref(_ctx).get_operand(0), _this.get_attr_perry_set_field(_ctx).as_deref())
+            .map_or(OperationKind::Unknown, |slot| OperationKind::Mutate(Mutation::Field { slot }));
     }
     (Allocation::Atomic, Some(ErrorKind::RangeError), true) {
         ArraySetOp => OperationKind::Mutate(Mutation::Element { index: Some(1) });
@@ -253,13 +263,13 @@ fn bigint_result(ctx: &Context, op: &impl Op) -> bool {
         .is::<BigIntType>()
 }
 
-fn field_slot(ctx: &Context, record: Value, field: Option<&StringAttr>) -> Option<usize> {
+fn field_slot(ctx: &Context, record: Value, field: Option<&StringAttr>) -> Option<Slot> {
     record
         .get_type(ctx)
         .deref(ctx)
         .downcast_ref::<RecordType>()?
         .field(field?.as_str())
-        .map(|(slot, _)| slot)
+        .map(|(slot, _)| Slot(slot))
 }
 
 impl OperationKind {

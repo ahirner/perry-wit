@@ -10,7 +10,7 @@ fn reachable_heap(
     heap: &HeapFacts,
     state: &State,
     mut value: Value,
-) -> (BTreeSet<usize>, bool) {
+) -> (BTreeSet<ObjectId>, bool) {
     let mut visited = HashSet::new();
     let root = loop {
         if let Some(&cell) = state.heap_values.get(&value) {
@@ -30,17 +30,17 @@ fn reachable_heap(
         };
         value = operand;
     };
-    let mut open = heap.cells[root].objects.is_empty();
+    let mut open = heap[root].objects.is_empty();
     let mut objects = BTreeSet::new();
     let mut pending = vec![root];
     while let Some(cell) = pending.pop() {
-        let cell = &heap.cells[cell];
+        let cell = &heap[cell];
         open |= cell.summarized;
         for &object in &cell.objects {
             if objects.insert(object) {
-                let object = &heap.objects[object];
+                let object = &heap[object];
                 open |= object.open;
-                pending.extend(object.contents.slots());
+                pending.extend(object.contents.slots().iter());
             }
         }
     }
@@ -50,7 +50,7 @@ fn reachable_heap(
 struct Aliases<'a> {
     ctx: &'a Context,
     heap: &'a HeapFacts,
-    objects: BTreeSet<usize>,
+    objects: BTreeSet<ObjectId>,
     open: bool,
 }
 

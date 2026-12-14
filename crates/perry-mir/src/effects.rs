@@ -181,7 +181,7 @@ impl LocalEffects {
 /// Explicit storage mutations. Operand zero is the destination.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mutation {
-    Field { slot: Option<usize> },
+    Field { slot: crate::semantics::Slot },
     Element { index: Option<usize> },
     InBoundsElement,
     Hole,

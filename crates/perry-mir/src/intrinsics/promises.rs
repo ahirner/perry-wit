@@ -114,7 +114,7 @@ op_schema! {
     /// Settle a pending promise created by [PromisePendingOp]. Second settlements are ignored.
     pub PromiseSettleOp(promise, value) -> infallible;
     name = "perry.promise_settle";
-    format = "attr($perry_settle_kind, $SettleKind) ` ` $0 `, ` $1 ` : ` type($0) `, ` type($1)";
+    format = "attr($perry_settle_kind, $SettleKind) ` ` $0 `, ` $1";
     attributes = (perry_settle_kind: SettleKind);
     constructors {
         pub new(kind: SettleKind, promise: Value, value: Value) => empty();
