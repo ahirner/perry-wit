@@ -71,6 +71,8 @@ Lowering chooses a local, a module slot or a shared cell. A [binding](docs/src/s
 
 An origin names an allocation, an input, a deferred read or a call outcome. An open set retains its known members. Empty sets and singletons fit in the value. Larger sets share interned slices of occupied bitmap words. Each object has slots for fields, tuple positions, array elements and other projections. Stores join the evaluated value into every possible destination. Replacing a field preserves references previously read from it. An unknown key overlaps future keys. A read subscribes to the object even before the first matching store.
 
+An array can share its element layout with another array and still have different holes. Deletions, elisions and writes that can extend the length contribute possible absences to the array's origin. Iteration queries those absences through the same call substitutions as a field read.
+
 A local that saves an unknown object gives it a stable name without proving freshness. Reads project known members and keep an open result for unknown ones. Exposure follows stored references, including later additions. Every exposed object sees the same residual writes in its scope. Looking up one method on an unknown receiver therefore needs no scan of unrelated exposed objects.
 
 A closure refers to the bindings it captures, including module bindings. An unknown call can retain the callee, receiver and arguments. Following their references exposes the captured values and any later replacements. A sibling closure can still keep other bindings private.
@@ -100,6 +102,8 @@ Calls project writes at the earliest job in which they can occur. A queued write
 At an opaque call or suspension, the solver checks which bindings other code can reassign and which properties it can reach and write. A saved scalar retains its own type. Lowering uses the surviving guards to select a tagged payload or unwrap a present value before adapting it to the caller’s expected layout.
 
 ### Structural inference
+
+The frontend retains intersection operands through alias expansion and type argument substitution. The resolver recovers the underlying scalar for branded primitives and combines [record fields](docs/src/semantics.md#objects) by name. A shared record layout must preserve the slots visible through each alias. A WIT result can project away extra fields and supply omitted optional fields.
 
 `ChildPairs` matches fields by name, tuple slots and parameters by position, arrays by element and promises by fulfillment. Rebuilding the left type preserves its unmatched positions. A record index or callable result has its own slot. Record joins preserve field flags and JavaScript enumeration order.
 

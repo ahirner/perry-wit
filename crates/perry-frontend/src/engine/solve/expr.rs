@@ -63,7 +63,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         matches!(self.types.kind(inferred), TyKind::Object { .. })
             && self.types.kind(target).nominal().is_some()
             && crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-                .structure(target)
+                .plain_record(target)
                 == Some(inferred)
     }
 
@@ -156,6 +156,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         expr: &'h Expr,
         expected: Option<Ty>,
     ) -> Result<Value> {
+        self.eval_with(s, expr, expected, |_, value| Ok(value))
+    }
+
+    pub(super) fn eval_with<R>(
+        &mut self,
+        s: &mut EvalState,
+        expr: &'h Expr,
+        expected: Option<Ty>,
+        consume: impl FnOnce(&mut Self, Value) -> Result<R>,
+    ) -> Result<R> {
         let site = self.index.expressions.index(expr);
         let previous_site = self
             .facts
@@ -174,9 +184,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let previous = s.current_span;
         s.current_span = self.hir.locations.expression_span(expr).or(previous);
-        let result = self
-            .eval_value(s, expr, expected)
-            .map(|ty| self.complete_value(s.inst, expr, ty));
+        let result = self.eval_value(s, expr, expected).and_then(|mut ty| {
+            if matches!(self.types.kind(ty), TyKind::Generic { .. })
+                && let Some(scalar) =
+                    shapes::generics::Resolver::new(self.ctx, self.decls, self.types).plain(ty)
+                && (self.types.kind(scalar).scalar().is_some() || scalar == Ty::SYMBOL)
+            {
+                ty = scalar;
+            }
+            let value = self.complete_value(s.inst, expr, ty);
+            consume(self, value)
+        });
         s.current_span = previous;
         self.facts.subscriptions.active_site = previous_site;
         if let Some(site) = site {

@@ -319,6 +319,58 @@ struct Instance {
 }
 
 #[test]
+fn map_writes_preserve_the_original_reader_and_saved_entries() -> Result<()> {
+    let mut guest = Instance::compile(
+        "package test:maps; world boundary { export run: func() -> string; }",
+        r#"
+        interface Entry { key: string }
+        interface Lookup { index: Map<string, Entry> }
+        function index(rows: Entry[]) { return new Map(rows.map(row => [row.key, row] as const)); }
+        function make(rows: Entry[]): Lookup { return { index: index(rows) }; }
+        function read(value: Lookup) { return value.index.get("x")?.key ?? "none"; }
+        export function run() {
+            const rows: Entry[] = [{key: "x"}];
+            const lookup = make(rows);
+            const other: Entry[] = [{key: "changed"}];
+            index(other).set("x", other[0]);
+            const before = read(lookup);
+            const saved = lookup.index.get("x");
+            lookup.index.set("x", other[0]);
+            if (saved !== rows[0] || lookup.index.get("x") !== other[0]) return "wrong identity";
+            return before + ":" + read(lookup) + ":" + saved?.key;
+        }
+        "#,
+    )?;
+    guest.check("run", (), &"x:changed:x".to_owned())
+}
+
+#[test]
+fn mapped_records_fit_a_nullable_list_field() -> Result<()> {
+    boundary!(
+        "package test:rows; world boundary {
+            record entry { name: option<string> }
+            export run: func() -> list<entry>;
+        }"
+    );
+    let mut guest = Instance::compile(
+        WIT,
+        r#"
+        interface Entry { name: string | null }
+        interface Present { name: string }
+        function make(name: string): Present { return { name }; }
+        export function run(): Entry[] { return ["x"].map(make); }
+        "#,
+    )?;
+    guest.check(
+        "run",
+        (),
+        &vec![Entry {
+            name: Some("x".into()),
+        }],
+    )
+}
+
+#[test]
 fn sparse_lists_lower_holes_to_options_and_reject_required_elements() -> Result<()> {
     let mut component = Instance::compile(
         "package test:sparse; world boundary { export optional:func()->list<option<f64>>; export required:func()->list<f64>; export strings:func()->list<option<string>>; }",
@@ -364,13 +416,15 @@ fn persistent_aliases_share_one_layout_across_specialized_exports() -> Result<()
 }
 
 #[test]
-fn interface_inherits_generated_record_fields() -> Result<()> {
+fn record_fields_survive_inheritance_and_intersections() -> Result<()> {
     boundary!(
         r#"package test:geometry;
         world boundary {
             record point { x: f64 }
             type position = point;
             export describe: func(p: position) -> string;
+            export squared-lengths: func() -> list<f64>;
+            export label: func() -> string;
         }"#
     );
     let mut component = Instance::compile(
@@ -382,8 +436,35 @@ fn interface_inherits_generated_record_fields() -> Result<()> {
             const named: NamedPoint = { x: p.x, name: 'origin' };
             return named.name + ':' + named.x;
         }
+
+        type Id = string;
+        type User = Id & { __brand: "user" };
+        type Brand<T, B> = { readonly kind: B } & T;
+        function format(user: User, cents: Brand<number, "cents">) {
+            return user.toUpperCase() + (cents + 1);
+        }
+        export function label() { return format("x" as User, 41 as Brand<number, "cents">); }
+
+        interface Vector { x: number; y: number }
+        type X = Pick<Vector, "x">;
+        function squared<T extends Vector>(v: Readonly<Partial<T> & X>) {
+            const y = v.y ?? 0;
+            return v.x * v.x + y * y;
+        }
+        function move(v: X & Partial<Vector>) {
+            v.x += 2;
+            v.y = 4;
+        }
+        export function squaredLengths() {
+            const point = { x: 3 };
+            const before = squared<Vector>(point);
+            move(point);
+            return [before, squared<Vector>({ x: 3, y: 4 }), point.x, squared<Vector>(point)];
+        }
         "#,
     )?;
+    component.check("label", (), &String::from("X42"))?;
+    component.check("squared-lengths", (), &vec![9.0f64, 25.0, 5.0, 41.0])?;
     component.check("describe", (&Point { x: 2.5 },), &"origin:2.5".to_owned())
 }
 
@@ -391,14 +472,42 @@ fn interface_inherits_generated_record_fields() -> Result<()> {
 fn named_list_callbacks_preserve_wit_record_fields() -> Result<()> {
     boundary!(
         r#"package test:tracks;
-world boundary {
+interface types {
   record track { title: string, artist: string }
+  record entry { name: option<string>, tracks: list<track> }
+}
+world boundary {
+  use types.{track, entry};
   type playlist = list<track>;
+  export entries: func() -> list<entry>;
+  export replace: func() -> string;
   export describe: func(tracks: playlist, rename: bool) -> string;
 }"#
     );
     let source = r#"
 import type { Playlist } from './types/world';
+import type { Entry } from 'test:tracks/types';
+interface Row { key: string }
+interface Lookup { index: Map<string, Row> }
+function index(rows: Row[]) { return new Map(rows.map(row => [row.key, row] as const)); }
+function lookupFor(rows: Row[]): Lookup { return { index: index(rows) }; }
+function read(value: Lookup) { return value.index.get("x")?.key ?? "none"; }
+export function replace() {
+    const rows: Row[] = [{key: "x"}];
+    const lookup = lookupFor(rows);
+    const other: Row[] = [{key: "changed"}];
+    index(other).set("x", other[0]);
+    const before = read(lookup);
+    const saved = lookup.index.get("x");
+    lookup.index.set("x", other[0]);
+    if (saved !== rows[0] || lookup.index.get("x") !== other[0]) return "wrong identity";
+    return before + ":" + read(lookup) + ":" + saved?.key;
+}
+
+interface Song { title: string; artist: string }
+interface Present { name: string; tracks: Song[] }
+function make(name: string): Present { return { name, tracks: [{title: name, artist: 'quartet'}] }; }
+export function entries(): Entry[] { return ['dawn'].map(make); }
 export function describe(tracks: Playlist, rename: boolean): string {
   const first = tracks.find(track => track.title.length > 0);
   if (first === undefined) return "";
@@ -410,6 +519,15 @@ export function describe(tracks: Playlist, rename: boolean): string {
         title: "dawn".into(),
         artist: "quartet".into(),
     }];
+    component.check("replace", (), &"x:changed:x".to_owned())?;
+    component.check(
+        "entries",
+        (),
+        &vec![Entry {
+            name: Some("dawn".into()),
+            tracks: tracks.clone(),
+        }],
+    )?;
     for (rename, expected) in [(false, "dawn/quartet"), (true, "remix/quartet")] {
         component.check("describe", (&tracks, rename), &expected.to_owned())?;
     }

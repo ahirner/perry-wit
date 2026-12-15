@@ -69,7 +69,7 @@ impl Solver<'_, '_> {
             matches!(
                 self.decls.declaration(name),
                 Some(Declaration::Alias(_) | Declaration::Interface(_))
-            ) || name.get(self.ctx) == "Record" && self.decls.unshadowed(name)
+            ) || self.decls.unshadowed(name) && shapes::generics::record_utility(name.get(self.ctx))
         })
     }
 
@@ -142,6 +142,9 @@ impl Solver<'_, '_> {
         let mut fields = ChildPairs::fields(view, props);
         while let Some((wanted, found)) = fields.next_left(self.types) {
             let Some(found) = found else {
+                if wanted.optional {
+                    continue;
+                }
                 return false;
             };
             let (ty, _) = self.types.strip_nullish(found.ty);
@@ -196,6 +199,12 @@ impl Solver<'_, '_> {
                 projected
             };
         }
+        if let Some(record) = self
+            .types
+            .shared_record(self.ctx, self.decls, declared, value)
+        {
+            return record;
+        }
         self.annotated_layout(Annotation::Local(inst), declared, value, current)
     }
 
@@ -246,7 +255,12 @@ impl Solver<'_, '_> {
                     }
                     let (present, absence) = self.types.strip_nullish(stored);
                     let (expected, _) = self.types.strip_nullish(element);
-                    if self.types.kind(expected).nominal().is_some()
+                    if let Some(record) = self
+                        .types
+                        .shared_record(self.ctx, self.decls, stored, element)
+                    {
+                        self.facts.set(root, record);
+                    } else if self.types.kind(expected).nominal().is_some()
                         && (stored == Ty::BOTTOM || self.types.closed_record(present).is_some())
                     {
                         let target =

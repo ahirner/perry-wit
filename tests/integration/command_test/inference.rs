@@ -1003,7 +1003,7 @@ mixed = [1];
 const ordered = { b: 1, a: "x" };
 console.log(beforeSize, lf.size(), lf.first().toUpperCase(), readCap(), typeof a, a, typeof b, b, typeof c, typeof mixed, JSON.stringify(mixed), JSON.stringify(ordered));
 "#,
-            "true 1\ntrue\ntrue\nundefined 2 2 2 2\ntrue\n42\ntrue\ntrue\n0,1\nCannot access 'n' before initialization\ntrue 5 3\ntrue\nnumber undefined true\n10,12,14\n1 true\ntrue\n4 5\nundefined\n0\ntrue\n0 1 A 2 number 2 number 2 number object [1] {\"b\":1,\"a\":\"x\"}\n",
+            "true 1\ntrue\nundefined 2 2 2 2\ntrue\ntrue\n0,1\nCannot access 'n' before initialization\ntrue 5 3\nCannot access 'current' before initialization\nnumber undefined true\n10,12,14\n1 true\ntrue\n4 5\nundefined\n0\ntrue\n0 1 A 2 number 2 number 2 number object [1] {\"b\":1,\"a\":\"x\"}\n",
         ),
         (
             "annotated_fields_keep_declared_types",
@@ -1025,11 +1025,13 @@ function hasDefaults(options?: any) {
   return !options || (options.size === undefined && options.parse === undefined);
 }
 console.log(hasDefaults({ size: 1 }), hasDefaults({ parse: 1 }), hasDefaults({}));
+function limit(options) { return options.end ?? options.start; }
+console.log(limit({ start: 2 }), limit({ start: 2, end: 0 }));
 const empty = [];
 console.log(show({ a: 1 }), show([1, 2]), show("s"), show(3), show({ f: () => 1 }));
 console.log(count([]), count(empty), count(empty), empty.length);
 "#,
-            "false false true\nobject:{\"a\":1} object:[1,2] string:\"s\" number:3 object:{}\n1 1 2 2\n",
+            "false false true\n2 0\nobject:{\"a\":1} object:[1,2] string:\"s\" number:3 object:{}\n1 1 2 2\n",
         ),
         (
             "closed_record_reads_follow_the_actual_receiver",

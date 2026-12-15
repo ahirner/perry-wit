@@ -54,7 +54,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         }
         let name = match binding {
             Binding::Parameter(param) => {
-                if !inst.is_witness && local.flags.implicit_parameter(param) {
+                if !inst.is_witness && local.implicit_parameter() {
                     let view = self.index.view(inst.template);
                     let err=diag!(codes::MISSING_TYPE_ANNOTATION, "cannot infer the type of parameter '{}' of '{}'", param.name, view.display_name(self.locations))
                     .with_help("Add a concrete type annotation to this binding, parameter, or function return.");

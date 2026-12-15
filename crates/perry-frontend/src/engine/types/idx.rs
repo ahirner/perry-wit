@@ -592,13 +592,6 @@ impl LocalFlags {
     pub(in crate::engine) const DYNAMIC_USE: Self = Self(1 << 12);
     pub(in crate::engine) const INSPECT_TYPED: Self = Self(Self::INSPECT.0 | Self::TYPED_USE.0);
     pub(in crate::engine) const SWITCH_PARAMETER: Self = Self(1 << 13);
-    pub(crate) fn implicit_parameter(self, param: &perry_hir::ir::Param) -> bool {
-        !self.contains(Self::PARAM_ANNOTATED)
-            && matches!(
-                param.ty,
-                perry_hir::types::Type::Any | perry_hir::types::Type::Unknown
-            )
-    }
     pub(crate) fn is_explicit(self) -> bool {
         !self.intersects(Self(Self::GENERATED.0 | Self::INFERRED.0))
     }
@@ -718,6 +711,12 @@ impl LocalInfo {
 
     pub(in crate::engine) fn can_change_during_reentry(&self, reader: TemplateId) -> bool {
         self.rebinding == Rebinding::External || self.owner != reader && self.reassigned()
+    }
+
+    pub(in crate::engine) fn implicit_parameter(&self) -> bool {
+        self.flags.contains(LocalFlags::PARAM)
+            && !self.flags.contains(LocalFlags::PARAM_ANNOTATED)
+            && self.declared == Ty::OPEN
     }
 
     pub(in crate::engine) fn declared_dynamic(&self) -> bool {

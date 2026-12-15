@@ -183,6 +183,13 @@ fn typed_record_fields_constrain_empty_arrays_through_aliases() -> anyhow::Resul
         r#"
 interface Field { value: number; }
 interface Row { data: { base: number; fields: Field[] }; }
+export function nullable() {
+    const saved: Field = { value: 7 };
+    const source: Field[] = [saved];
+    const view: { value: number | null }[] = source;
+    view[0].value = null;
+    return saved === view[0] && saved.value === null && source[0].value === null ? 1 : 0;
+}
 function set(row: Row, value: number) { row.data.fields.push({value}); }
 function put(rows: {list: number[]}[], list: number[]) { rows.push({list}); }
 function write(target: any[][], data: any) { target[0] = data; }
@@ -216,6 +223,7 @@ export function run(value: number) {
         &[
             ("run", &[19.0], 20.0),
             ("stored", &[], 1.0),
+            ("nullable", &[], 1.0),
             ("indexed", &[2.0], 2.0),
         ],
     )

@@ -617,9 +617,25 @@ impl<'h, 'a> Solver<'h, 'a> {
                 origins::Probe::Field(name),
             ) {
                 self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
-            } else if self.hir.locations.permits_missing_property(byte_offset)
-                || matches!(object, Expr::LocalGet(id) if self.index.locals.row(*id).is_some_and(|info| info.declared_dynamic()))
-            {
+                return Ok(Ty::DYNAMIC);
+            }
+            let permits_absence = match object {
+                Expr::LocalGet(id) => self.index.locals.row(*id).is_some_and(|info| {
+                    if info.declared_dynamic() || info.implicit_parameter() {
+                        return true;
+                    }
+                    let declared = self.index.substitute(
+                        self.types,
+                        info.declared,
+                        &self.type_bindings[s.inst],
+                    );
+                    shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                        .property(declared, property)
+                        .is_some_and(|(_, optional)| optional)
+                }),
+                _ => false,
+            };
+            if permits_absence || self.hir.locations.permits_missing_property(byte_offset) {
                 self.record_site(s.inst, site, SiteResolution::MissingProperty);
                 return Ok(Ty::VOID);
             }

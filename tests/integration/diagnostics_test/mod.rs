@@ -313,6 +313,10 @@ fn type_errors_preserve_source_spans_and_field_names() {
             codes::TYPE_MISMATCH,
         ),
         (
+            "function limit(options: {start:number}) {return options.end ?? options.start;} export function run():number {return limit({start:2});}",
+            codes::TYPE_MISMATCH,
+        ),
+        (
             "interface Item { value:number|null } export function run():number { const item:Item={};return 0; }",
             codes::MISSING_REQUIRED_FIELD,
         ),
@@ -374,6 +378,31 @@ fn type_errors_preserve_source_spans_and_field_names() {
         record_err.to_string().contains("record field 'b'"),
         "{record_err}"
     );
+
+    for annotation in [
+        "Pick<Vector, 'x'> & Partial<Vector>",
+        "Partial<Vector> & Pick<Vector, 'x'>",
+        "(Partial<Vector>) & (Pick<Vector, 'x'>)",
+        "X & Partial<Vector>",
+        "Readonly<Partial<Vector> & X>",
+        "Readonly<X> & Partial<Vector>",
+        "Partial<Vector> & { x: number }",
+        "X & { x?: number | undefined, y?: number }",
+    ] {
+        let source = format!(
+            "interface Vector {{ x: number, y: number }}
+             type X = Pick<Vector, 'x'>;
+             type V = {annotation};
+             export function run(): number {{ const v: V = {{ y: 4 }}; return v.x; }}"
+        );
+        let err = perry_wit::compile_core(&source, "record.ts").unwrap_err();
+        assert_eq!(
+            err.primary().code(),
+            codes::MISSING_REQUIRED_FIELD,
+            "{annotation}: {err}"
+        );
+        assert!(err.to_string().contains("fields: x"), "{annotation}: {err}");
+    }
 
     let shape_err = perry_wit::compile_core(
         "interface Bad { count: WeakRef<object> }\nexport function run(x: Bad): number { return 0; }",

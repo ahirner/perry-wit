@@ -1,5 +1,6 @@
 //! MIR representation of instantiated frontend declarations.
 use super::*;
+use crate::hir_compat::INTERSECTION;
 use crate::shapes::generics::{Declaration, Query, Resolver};
 
 impl<'h> Shapes<'h, Preparing<'_>> {
@@ -32,7 +33,7 @@ impl<'h> Shapes<'h, Preparing<'_>> {
             let arguments = resolver.types.ty_slice(args).to_vec();
             let value = match base {
                 "Exclude" | "Extract" | "NonNullable" => resolver.utility_type(base, &arguments, 0),
-                "Partial" | "Required" | "Pick" | "Omit" => resolver
+                _ if crate::shapes::generics::record_utility(base) => resolver
                     .utility(base, &arguments, Query::Record, 0)
                     .map(|(ty, _)| ty),
                 _ => bail_diag!(
@@ -41,6 +42,12 @@ impl<'h> Shapes<'h, Preparing<'_>> {
                 ),
             }
             .ok_or_else(|| {
+                if base == INTERSECTION {
+                    return diag!(
+                        codes::UNSUPPORTED_TYPE,
+                        "intersections require a branded primitive or closed records with compatible shared fields"
+                    );
+                }
                 diag!(
                     codes::UNSUPPORTED_TYPE,
                     "could not resolve utility type {base}"

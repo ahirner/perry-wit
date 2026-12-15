@@ -395,7 +395,7 @@ impl<'h> ModuleIndex<'h> {
         {
             let info = self.locals.rows[local];
             let flags = info.flags;
-            if flags.implicit_parameter(param)
+            if info.implicit_parameter()
                 && !flags.contains(LocalFlags::TYPED_USE)
                 && !info.reassigned()
                 && !info.captured()

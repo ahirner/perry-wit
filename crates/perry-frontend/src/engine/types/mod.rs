@@ -670,8 +670,10 @@ impl TypeTable {
                 });
             }
             (TyKind::Promise(l, _), TyKind::Promise(r, _)) => {
-                let records = self.closed_record(l).is_some() && self.closed_record(r).is_some();
-                return self.same_shape(l, r, records);
+                let can_widen = self.is_nullish_only(l)
+                    || self.is_nullish_only(r)
+                    || self.closed_record(l).is_some() && self.closed_record(r).is_some();
+                return self.same_shape(l, r, can_widen);
             }
             (TyKind::Array(l), TyKind::Array(r)) => {
                 if self.tracked_array(a).is_some() || self.tracked_array(b).is_some() {
@@ -709,12 +711,19 @@ impl TypeTable {
             if self.same_shape(l.ty, r.ty, widen_fields) {
                 continue;
             }
-            if !widen_fields
-                || self.may_reference(l.ty)
-                || self.may_reference(r.ty)
-                || !(self.alternatives(&l.ty).contains(&r.ty)
-                    || self.alternatives(&r.ty).contains(&l.ty))
-            {
+            // A projection can grow from one instantiation to a set of them.
+            // Pair the enclosing records when one field already covers both.
+            let covers = |wide, narrow| {
+                self.covers_alternatives(wide, narrow)
+                    && (!self.may_reference(wide)
+                        || self
+                            .common(wide, |kind| match kind {
+                                TyKind::Generic { base, .. } => Some(base),
+                                _ => None,
+                            })
+                            .is_some())
+            };
+            if !widen_fields || !(covers(l.ty, r.ty) || covers(r.ty, l.ty)) {
                 return None;
             }
         }

@@ -142,6 +142,37 @@ impl Prepare<'_> {
 }
 
 impl VisitMut for Prepare<'_> {
+    fn visit_mut_ts_type(&mut self, ty: &mut ast::TsType) {
+        ty.visit_mut_children_with(self);
+        let ast::TsType::TsUnionOrIntersectionType(
+            ast::TsUnionOrIntersectionType::TsIntersectionType(intersection),
+        ) = ty
+        else {
+            return;
+        };
+        // A type reference can stand for a branded primitive or for a record.
+        // Preserve the operands until aliases and type arguments are known.
+        if !intersection.types.iter().all(|member| {
+            let mut ty = member.as_ref();
+            while let ast::TsType::TsParenthesizedType(group) = ty {
+                ty = &group.type_ann;
+            }
+            matches!(ty, ast::TsType::TsTypeRef(_) | ast::TsType::TsTypeLit(_))
+        }) {
+            return;
+        }
+        let span = intersection.span;
+        *ty = ast::TsTypeRef {
+            span,
+            type_name: ast::TsEntityName::Ident(ast::Ident::new_no_ctxt(INTERSECTION.into(), span)),
+            type_params: Some(Box::new(ast::TsTypeParamInstantiation {
+                span,
+                params: std::mem::take(&mut intersection.types),
+            })),
+        }
+        .into();
+    }
+
     fn visit_mut_ts_type_element(&mut self, member: &mut ast::TsTypeElement) {
         member.visit_mut_children_with(self);
         if let ast::TsTypeElement::TsMethodSignature(method) = member {
@@ -693,6 +724,7 @@ impl VisitMut for LocalTypeNames {
 
 const ASYNC_GENERATOR: &str = "perry:async-generator";
 const SOURCE_ANNOTATION: &str = "perry:annotation";
+pub(crate) const INTERSECTION: &str = "perry:intersection";
 
 /// Carry annotations erased by Perry on their declaration's surviving type-parameter list.
 fn preserve_annotation(
