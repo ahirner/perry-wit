@@ -208,7 +208,9 @@ export function arrayOfCall(this: unknown, ...items: unknown[]): unknown { retur
 export function typedArrayFromCall(this: unknown, source: unknown, map: unknown, self: unknown): unknown { return typedArrayFrom(this, json_is_constructor(this), source, map, self); }
 export function typedArrayOfCall(this: unknown, ...items: unknown[]): unknown { return typedArrayOf(this, json_is_constructor(this), items); }
 export function objectAssign(target: unknown, ...sources: unknown[]): unknown { return assign(target, sources); }
-export function objectGetOwnPropertyDescriptor(object: unknown, key: unknown): unknown { return json_descriptor(object, key); }
+export function objectGetOwnPropertyDescriptor(object: unknown, key: unknown): unknown {
+  return json_descriptor(object, object === null || object === undefined ? key : propertyKey(key));
+}
 export function objectGetOwnPropertyDescriptors(object: unknown): unknown { return json_descriptors(object); }
 export function objectGetOwnPropertyNames(object: unknown): unknown { return json_names(object); }
 export function objectGetOwnPropertySymbols(object: unknown): unknown { return json_symbols(object); }

@@ -70,6 +70,7 @@ runtime_functions! {
     /// `parent` inherits, after ClassDefinitionEvaluation's checks.
     Heritage = "heritage",
     HasProperty = "hasProperty",
+    GetOwnPropertyDescriptor = "objectGetOwnPropertyDescriptor",
     OrdinaryGet = "ordinaryGet",
     OrdinaryInstanceOf = "ordinaryInstanceOf",
     AssignProperty = "assignProperty",
@@ -87,6 +88,8 @@ impl Runtime {
     pub(crate) const fn implementation(op: perry_mir::Intrinsic) -> Option<Self> {
         use perry_mir::Intrinsic::*;
         match op {
+            JsonHasProperty => Some(Self::HasProperty),
+            JsonDescriptor => Some(Self::GetOwnPropertyDescriptor),
             JsonDefineProperty => Some(Self::DefineProperty),
             JsonDefineProperties => Some(Self::DefineProperties),
             JsonCreateWith => Some(Self::Create),
@@ -211,11 +214,20 @@ impl<'h> Solver<'h, '_> {
             return Ok(());
         }
         let date = function.needs_date_conversion();
-        let hooks = match operands {
-            Some(operands) => operands
+        let hooks = match (function, operands) {
+            (
+                Runtime::HasProperty | Runtime::GetOwnPropertyDescriptor,
+                Some([_, (index, key), ..]),
+            ) => {
+                if self.may_be_object(*key) {
+                    self.make_dynamic(*key);
+                }
+                self.operand_may_call(caller, index, *key, true)
+            }
+            (_, Some(operands)) => operands
                 .iter()
                 .any(|&(expr, ty)| self.operand_may_call(caller, expr, ty, date)),
-            None => self.reflective_sources(caller, date),
+            (_, None) => self.reflective_sources(caller, date),
         };
         if !hooks {
             return Ok(());

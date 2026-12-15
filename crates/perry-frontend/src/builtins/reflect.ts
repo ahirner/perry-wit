@@ -41,7 +41,7 @@ export function reflectDefineProperty(target: unknown, key: unknown, attributes:
 
 export function reflectGetOwnPropertyDescriptor(target: unknown, key: unknown): any {
   checkReflectTarget(target, "getOwnPropertyDescriptor");
-  return Object.getOwnPropertyDescriptor(target, propertyKey(key));
+  return Object.getOwnPropertyDescriptor(target, key);
 }
 
 export function reflectGetPrototypeOf(target: unknown): any {

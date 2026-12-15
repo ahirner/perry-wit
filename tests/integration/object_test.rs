@@ -170,6 +170,13 @@ export function run() {
     };
     const rebuilt = Object.fromEntries([entry]);
     if (rebuilt.id !== 5 || order !== "kvs") return 25;
+    let calls = 0;
+    const key = { toString() { return calls++ === 0 ? "id" : "alias"; } };
+    try { Object.getOwnPropertyDescriptor(null, key); return 26; } catch {}
+    const descriptors = Object.getOwnPropertyDescriptors(rebuilt);
+    const field = Object.getOwnPropertyDescriptor(rebuilt, key);
+    descriptors[key] = field;
+    if (calls !== 2 || Object.create(null, descriptors).alias !== 5) return 27;
     return 0;
 }
 "#;

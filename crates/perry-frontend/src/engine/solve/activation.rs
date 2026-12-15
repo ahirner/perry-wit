@@ -553,17 +553,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             self.place(Ty::DYNAMIC)?;
         }
-        if op == JsonHasProperty
-            && let Some(&[(target, _), (index, key)]) = operands
-            && !self.runs_natively(reader)
-            && self.may_be_object(key)
-        {
-            self.make_dynamic(key);
-            if self.operand_may_call(reader, index, key, true) {
-                let args = [target, index].map(|expr| Value::dynamic(self.operand(expr).origin));
-                self.record_runtime_call(reader, Runtime::HasProperty, &args)?;
-            }
-        }
         if let Some(function) = Runtime::for_intrinsic(op) {
             self.reflective_call(reader, function, operands)?;
         }

@@ -85,12 +85,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let primitive = self.primitive_operand(ctx, value, "number")?;
                 return Ok(self.intrinsic(ctx, op, vec![primitive]));
             }
-            (Intrinsic::JsonHasProperty, _) => Runtime::HasProperty,
-            // ToPropertyKey of an object key calls its methods.
-            (Intrinsic::JsonDescriptor, &[target, key]) => {
-                let key = self.property_key(ctx, key)?;
-                return Ok(self.intrinsic(ctx, op, vec![target, key]));
-            }
             _ if let Some(function) = Runtime::implementation(op) => function,
             _ => return Ok(self.intrinsic(ctx, op, values)),
         };
