@@ -325,14 +325,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ty)
     }
 
-    pub(super) fn global_binding(&mut self, reader: InstanceId, name: &str) {
+    pub(super) fn global_binding(&mut self, reader: InstanceId, name: &str) -> Result<()> {
         self.facts.flags.uses_global_this = true;
         self.facts.flags.homes.insert(Homes::binding(name));
-        if crate::engine::boundary::global_property(name) {
-            let global = Homes::of(&[Home::Global]);
-            self.facts.flags.homes.insert(global);
-            self.read_builtins_at(reader, global, name);
+        if let Some(template) = self.index.builtin_at(Homes::of(&[Home::Global]), name) {
+            self.boxed_arm(template.uncaptured(), reader)?;
         }
+        Ok(())
     }
 
     /// The object of a member access under `key`. The global object there does not escape: it
@@ -373,7 +372,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         for alternative in self.types.alternatives(&key).to_vec() {
             match self.types.kind(alternative) {
-                TyKind::Literal(name) => self.global_binding(s.inst, name.get(self.ctx)),
+                TyKind::Literal(name) => self.global_binding(s.inst, name.get(self.ctx))?,
                 _ if self.is_index(alternative) => {}
                 _ => self.facts.flags.homes.insert(Homes::GLOBAL),
             }

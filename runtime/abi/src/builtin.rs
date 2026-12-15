@@ -174,7 +174,7 @@ objects! {
     Host "Temporal.PlainDateTime" => PlainDateTimePrototype, PlainDateTimeConstructor;
     Host "TextEncoder" => TextEncoderPrototype [tag];
     Host "TextDecoder" => TextDecoderPrototype [tag];
-    Host "URL" => URLPrototype [tag];
+    Global "URL" => URLPrototype [tag];
     Host "URLSearchParams" => URLSearchParamsPrototype [tag];
     Host "AbortController" => AbortControllerPrototype [tag];
     Host "AbortSignal" => AbortSignalPrototype [tag];

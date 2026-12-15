@@ -657,9 +657,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.switch_to(next);
                 Ok(value)
             }
-            This::Unbound => bail_unsupported!(
-                "'this' is only supported inside class constructors, methods, and accessors"
-            ),
+            This::Unbound => self.absent_literal(ctx, false, None),
         }
     }
 

@@ -66,7 +66,8 @@ impl<'a> GlobalLookup<'a> {
             Expr::PropertyGet {
                 object, property, ..
             } if matches!(object.as_ref(), Expr::GlobalGet(0))
-                && !perry_hir::analysis::is_global_intrinsic_value_name(property) =>
+                && property != "globalThis"
+                && crate::engine::boundary::Home::namespace(property).is_none() =>
             {
                 Some(Self {
                     name: property,
@@ -186,6 +187,7 @@ impl<'h> Reference<'h> {
         use Access::*;
         use MemberKey::*;
         let (object, key, access): (&Expr, _, _) = match expr {
+            Expr::UrlSetPathname { url, value } => (url, Named("pathname", 0), Assign(value)),
             Expr::PropertySet {
                 object,
                 property,

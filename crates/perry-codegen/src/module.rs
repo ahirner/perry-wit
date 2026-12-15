@@ -140,7 +140,7 @@ pub(crate) struct ModuleState<'e> {
     pub(crate) runtime: BTreeSet<Runtime>,
     pub(crate) host: BTreeSet<Host>,
     /// Interfaces imported by the WIT world, or `None` when compiling a standalone core module.
-    imports: Option<HashSet<&'e str>>,
+    imports: Option<&'e HashSet<String>>,
     /// Statically bound WIT imports by binding name.
     pub(crate) bindings: HashMap<&'e str, &'e boundary::Import>,
     /// The WIT resources the reachable functions use, by key.
@@ -271,7 +271,6 @@ impl ModuleState<'_> {
     /// Whether the WIT world imports `interface` (always, without a world).
     pub(crate) fn can_import(&self, interface: &str) -> bool {
         self.imports
-            .as_ref()
             .is_none_or(|imports| imports.contains(interface))
     }
 }
@@ -335,9 +334,7 @@ pub(crate) fn lower(
         host: BTreeSet::new(),
         imports: match exports {
             Exports::Raw | Exports::RawChecked => None,
-            Exports::Canonical { imports, .. } => {
-                Some(imports.iter().map(String::as_str).collect())
-            }
+            Exports::Canonical { imports, .. } => Some(imports),
         },
         bindings: match exports {
             Exports::Canonical { bindings, .. } => bindings

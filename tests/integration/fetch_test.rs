@@ -34,20 +34,27 @@ world fetch {
 const SOURCE: &str = r#"
 import { pair } from "test:fetch/streams";
 async function* missingPage(url: string) {
-  const response = await fetch(url + '/missing', { headers: {} });
+  const response = await fetch(url + '/missing', { headers: { 'X-Token': ' no ' } });
   yield response.status + '|' + response.ok;
   yield await response.text();
 }
+function endpoint(base: string, path: string): URL {
+  const url = new URL(base + '?x=1');
+  url.pathname = path;
+  return url;
+}
 export async function run(url: string) {
-  const posted = await fetch(url + '/echo?x=1', {
+  const { fetch: send } = globalThis;
+  const init = {
     method: 'post',
-    headers: { 'X-Token': ' abc ' },
+    headers: new Headers({ 'X-Token': ' abc ' }),
     body: 'héllo',
-  });
+  };
+  const posted = await fetch(endpoint(url, '/echo'), init);
   const text = await posted.text();
   let used = false;
   try { await posted.bytes(); } catch (e) { if (e instanceof TypeError) used = true; }
-  const got = await fetch(url + '/bytes', { headers: {} });
+  const got = await send(url + '/bytes');
   const bytes = await got.bytes();
   const streamed = await fetch(url + '/bytes', { headers: {} });
   const body = streamed.body;

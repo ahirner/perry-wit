@@ -698,7 +698,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             &self.index.view(self.instances[s.inst].template).name,
                         ) =>
                     {
-                        self.global_binding(s.inst, name);
+                        self.global_binding(s.inst, name)?;
                         let target = self.runtime_instance(function, Some(s.inst))?;
                         if function == Runtime::AssignGlobal {
                             self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);

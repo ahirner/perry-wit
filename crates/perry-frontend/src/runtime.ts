@@ -824,7 +824,7 @@ export function defineProperties(target, properties): any {
  * list of prototype, key, getter and setter. Called on another object, a setter assigns its own
  * property or defines one, so an assignment of an inherited built-in member succeeds.
  */
-export function overrides(members: any): unknown[] {
+export function overrides(members: unknown[]): unknown[] {
   const result: unknown[] = [];
   for (let i = 0; i + 2 < members.length; i += 3) {
     override(members[i], members[i + 1], members[i + 2], result);

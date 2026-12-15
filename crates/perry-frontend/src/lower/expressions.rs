@@ -147,9 +147,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             .map(Some);
         }
-        if let Some(value) = self.url_expression(ctx, expr)? {
-            return Ok(Some(value));
-        }
         let value = match expr {
             Expr::ObjectKeys(obj) if matches!(**obj, Expr::ProcessEnv) => {
                 self.intrinsic(ctx, Intrinsic::EnvKeys, vec![])
@@ -500,14 +497,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.instance_of(ctx, value, class, binding)?
             }
             Expr::Await(promise, _) => self.await_(ctx, promise)?,
-            Expr::New {
-                class_name,
-                args,
-                byte_offset,
-                ..
-            } if class_name == "DataView" && self.shapes.is_builtin(expr) => self
-                .data_view(ctx, args)
-                .map_err(|error| self.shapes.annotate_call(error, *byte_offset))?,
             Expr::New {
                 class_name, args, ..
             } if class_name == "AbortController" && self.shapes.is_builtin(expr) => {

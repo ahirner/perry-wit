@@ -1260,29 +1260,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             .iter()
             .any(|&member| self.types.instance_test(self.ctx, member, "Array") == Some(true))
     }
-
-    /// The rejection of the global binding `property`, which HIR reads at `byte_offset`, as
-    /// `role`.
-    pub(super) fn unsupported_global(
-        &self,
-        s: &EvalState,
-        property: &str,
-        byte_offset: u32,
-        role: &str,
-    ) -> Diagnostic {
-        let (name, span) = match self.hir.locations.member_text(byte_offset) {
-            Some(text) => (text, self.hir.locations.member_span(byte_offset)),
-            None => (
-                property,
-                self.hir
-                    .locations
-                    .offset_span(byte_offset, property.len() as u32),
-            ),
-        };
-        let error = Diagnostic::unsupported(format!("global '{name}' is unsupported as {role}"))
-            .with_fallback_span(span);
-        self.annotate_expr_error(s, error, byte_offset)
-    }
 }
 
 pub(super) fn first_type_var_name(ty: &HirType) -> Option<&str> {

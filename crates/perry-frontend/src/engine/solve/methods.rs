@@ -155,21 +155,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         } = call;
 
         if let Some(args) = call.args.plain() {
-            if matches!(object, Expr::GlobalGet(_)) {
-                match name {
-                    "log" | "info" | "debug" | "error" | "warn"
-                        if matches!(object, Expr::GlobalGet(0)) =>
-                    {
-                        self.eval_args(s, args)?;
-                        return Ok(Ty::VOID);
-                    }
-                    "fetch" => {
-                        self.eval_args(s, args)?;
-                        let resp = self.types.named(self.ctx, "Response");
-                        return Ok(self.types.promise(resp));
-                    }
-                    _ => {}
-                }
+            if matches!(object, Expr::GlobalGet(0))
+                && matches!(name, "log" | "info" | "debug" | "error" | "warn")
+            {
+                self.eval_args(s, args)?;
+                return Ok(Ty::VOID);
             }
             if name == "toWeb"
                 && matches!(

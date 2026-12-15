@@ -191,24 +191,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
-    pub(super) fn data_view(&mut self, ctx: &mut Context, args: &'s [Expr]) -> Result<Value> {
-        let Some((buffer, rest)) = args.split_first() else {
-            bail_diag!(codes::TYPE_MISMATCH, "DataView requires an ArrayBuffer");
-        };
-        let buffer = self.typed_operand(ctx, buffer, Kind::ByteBuffer, "an ArrayBuffer")?;
-        let offset = self.number_or(ctx, rest.first(), 0.0)?;
-        let number = FP64Type::get(ctx).into();
-        let optional = perry_mir::OptionalType::get(ctx, number).into();
-        let length = match rest.get(1) {
-            Some(expr) => self.coerced_operand(ctx, expr, optional)?,
-            None => self.emit_value(UndefinedOp::with_type(ctx, optional), ctx),
-        };
-        for extra in rest.iter().skip(2) {
-            self.effect(ctx, extra)?;
-        }
-        Ok(self.intrinsic(ctx, Intrinsic::DataViewNew, vec![buffer, offset, length]))
-    }
-
     pub(super) fn raise_error(&mut self, ctx: &mut Context, kind: ErrorKind, msg: &str) -> Value {
         let message = self.string(ctx, msg);
         let error = self.emit_value(ErrorNewOp::new(ctx, kind, message), ctx);

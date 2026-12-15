@@ -30,7 +30,6 @@ use crate::source::Arguments;
 mod spread;
 mod statements;
 mod timers;
-mod url;
 mod value_unions;
 mod variants;
 use perry_hir::{

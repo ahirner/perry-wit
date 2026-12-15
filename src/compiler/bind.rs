@@ -12,7 +12,7 @@ use pliron::{
     op::Op,
 };
 use std::collections::HashMap;
-use wit_parser::{Resolve, Type, WorldId};
+use wit_parser::Type;
 
 /// Validate source number/bigint distinctions before exposing integer domains to MIR.
 fn constrain_numbers(ctx: &mut Context, function: &FuncOp, exports: &[&Export]) -> Result<()> {
@@ -257,20 +257,13 @@ pub(super) fn finalize_exports(
     Ok(())
 }
 
-/// Names of the interfaces `world` imports.
-pub(super) fn imports(resolve: &Resolve, world_id: WorldId) -> Vec<String> {
-    perry_contract::world_interfaces(&resolve.worlds[world_id].imports)
-        .map(|(key, _)| resolve.name_world_key(key))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn exported_declarations_survive_reordering() -> anyhow::Result<()> {
-        let mut resolve = Resolve::default();
+        let mut resolve = wit_parser::Resolve::default();
         let package = resolve.push_source("api.wit",
             "package test:order; world api { record point { n: u32, label: string } export left: func(x: point, y: point) -> point; export right: func() -> string; }")?;
         let world = resolve.select_world(&[package], Some("api"))?;
@@ -280,8 +273,13 @@ mod tests {
             "export function left(x: {n:number,label:string}, y: {n:number,label:string}) { return x; } export function right() { return 'r'; }",
             "order.ts",
             &Default::default(),
-            &perry_frontend::wit::WorldTypes::with_imports(&resolve, world, |_, _, _| None::<()>)?
-                .0,
+            &perry_frontend::wit::WorldTypes::with_imports(
+                &resolve,
+                world,
+                &Default::default(),
+                |_, _, _| None::<()>,
+            )?
+            .0,
             Some((&resolve, world)),
         )?;
         let mut targets = program.exports;

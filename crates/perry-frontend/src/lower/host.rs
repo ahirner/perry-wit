@@ -1,4 +1,4 @@
-//! Host capabilities: timers, `fetch` and the web stream/HTTP classes, and `node:fs/promises`.
+//! Host timers, web streams, HTTP classes and `node:fs/promises`.
 use super::*;
 
 enum ResponseBody {
@@ -202,35 +202,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Some(_) => bail_unsupported!("init objects must be object literals yet"),
         }
-    }
-
-    pub(super) fn fetch(&mut self, ctx: &mut Context, args: &'s [Expr]) -> Result<Value> {
-        ensure_diag!(
-            (1..=2).contains(&args.len()),
-            codes::TYPE_MISMATCH,
-            "fetch takes a URL and optional init"
-        );
-        let url = self.url_string(ctx, &args[0])?;
-        let fields = self.init_fields(args.get(1))?;
-        for (name, _) in &fields {
-            ensure_unsupported!(
-                matches!(*name, "method" | "headers" | "body"),
-                "fetch init field {name} is not supported yet"
-            );
-        }
-        let field = |name: &str| fields.iter().find(|(n, _)| *n == name).map(|(_, e)| *e);
-        let method = match field("method") {
-            Some(method) => self.typed_operand(ctx, method, Kind::String, "a method string")?,
-            None => self.string(ctx, "GET"),
-        };
-        let headers = self.headers_init(ctx, field("headers"))?;
-        let (body, text) = self.body_init(ctx, field("body"))?;
-        let text = self.boolean(ctx, text);
-        Ok(self.intrinsic(
-            ctx,
-            Intrinsic::Fetch,
-            vec![url, method, headers, body, text],
-        ))
     }
 
     /// A header list from an init: absent, an object literal of string values, or `Headers`.

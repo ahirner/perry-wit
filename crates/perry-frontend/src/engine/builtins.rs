@@ -451,7 +451,6 @@ pub(crate) fn leaf_expr_type(ctx: &Context, types: &mut TypeTable, expr: &Expr) 
         expr if let Some((op, _)) = hir_intrinsic(expr, false) => {
             signature_result(ctx, types, op.result_kinds())
         }
-        Expr::UrlSetPathname { .. } => Ty::STRING,
         _ => {
             use perry_hir::types::Type;
             let ty = perry_hir::analysis::infer_expr_type(expr, &());

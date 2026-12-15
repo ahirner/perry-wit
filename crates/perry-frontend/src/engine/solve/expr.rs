@@ -433,7 +433,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         if let Some(lookup) = hir_compat::GlobalLookup::of(expr) {
-            self.global_binding(s.inst, lookup.name);
+            self.global_binding(s.inst, lookup.name)?;
             self.demand_runtime(s.inst, Runtime::GlobalBinding)?;
             return Ok(Ty::DYNAMIC);
         }
@@ -441,17 +441,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             && !(matches!(expr, Expr::New { .. }) && self.referenced_class(expr).is_some())
         {
             return self.eval_call(s, call);
-        }
-        if let Expr::PropertyGet {
-            object,
-            property,
-            byte_offset,
-            ..
-        } = expr
-            && matches!(object.as_ref(), Expr::GlobalGet(0))
-            && Home::namespace(property).is_none()
-        {
-            return Err(self.unsupported_global(s, property, *byte_offset, "a value"));
         }
         if let Some(reference) = hir_compat::Reference::of(expr) {
             return self.eval_member(s, expr, reference);
@@ -550,7 +539,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::This => Ok(match s.receiver {
                 Some(Receiver::Class(c)) => self.instance_type(s.inst, c),
                 Some(Receiver::Object(ty)) => ty,
-                None => Ty::OPEN,
+                None => Ty::VOID,
             }),
             Expr::FuncRef(fid) => {
                 let Some(template) = self.index.template_of_func(*fid) else {

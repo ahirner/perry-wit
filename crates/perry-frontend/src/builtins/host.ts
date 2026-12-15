@@ -8,6 +8,9 @@ declare function exception_cause(error: unknown): any;
 declare function exception_message(error: unknown): string;
 declare function exception_name(error: unknown): string;
 declare function exception_stack(error: unknown): any;
+declare function fetch(url: string, method: string, headers: Headers, body: Uint8Array | undefined, text: boolean): Promise<Response>;
+declare function headers_new(): Headers;
+declare function headers_copy(headers: Headers): Headers;
 declare function headers_append(headers: Headers, name: string, value: string): void;
 declare function headers_delete(headers: Headers, name: string): void;
 declare function headers_get(headers: Headers, name: string): string | null;
@@ -50,6 +53,7 @@ declare function suppressed_prior(error: unknown): any;
 declare function text_decode(decoder: TextDecoder, bytes: Uint8Array, stream: boolean): string;
 declare function text_encode(text: string): Uint8Array;
 declare function url_append(params: URLSearchParams, name: string, value: string): void;
+declare function url_new(input: string, base: string | undefined): URL;
 declare function url_get(url: URL, part: number): string;
 declare function writable_get_writer(stream: WritableStream): WritableStreamDefaultWriter;
 declare function writable_locked(stream: WritableStream): boolean;
@@ -66,6 +70,40 @@ export function encoderEncode<V>(this: unknown, value: V) { return text_encode(t
 export function decoderFatal(this: unknown) { return decoder_fatal(this); }
 export function decoderIgnoreBom(this: unknown) { return decoder_ignore_bom(this); }
 export function decoderDecode<I, O>(this: unknown, input: I, options: O) { return text_decode(this, input === undefined ? new Uint8Array(0) : input, !!options?.stream); }
+
+export function urlNew<I, B>(input: I, base: B): URL {
+  if (arguments.length === 0) throw new TypeError("URL requires an input");
+  return url_new(text(input, []), base === undefined ? undefined : text(base, []));
+}
+export function urlCall(): never { throw new TypeError("Class constructor URL cannot be invoked without 'new'"); }
+export function fetchRequest<I, O>(input: I, init: O) {
+  const url = text(input, []);
+  const method = textOr(init?.method, "GET");
+  const source = init?.headers;
+  let headers: Headers;
+  if (source instanceof Headers) {
+    headers = headers_copy(source);
+  } else {
+    headers = headers_new();
+    if (source != null) {
+      for (const [key, value] of entries(source)) headers_append(headers, key, text(value, []));
+    }
+  }
+  const body = init?.body;
+  if (body == null) return fetch(url, method, headers, undefined, false);
+  if (isUint8Array(body)) return fetch(url, method, headers, body, false);
+  return fetch(url, method, headers, text_encode(text(body, [])), true);
+}
+
+export function encodeUriComponent<V>(value: V): string { return encodeURIComponent(text(value, [])); }
+export function encodeBase64<V>(value: V): string {
+  if (arguments.length === 0) throw new TypeError("btoa requires an argument");
+  return btoa(text(value, []));
+}
+export function decodeBase64<V>(value: V): string {
+  if (arguments.length === 0) throw new TypeError("atob requires an argument");
+  return atob(text(value, []));
+}
 
 export function urlString(this: unknown) { return url_get(this, 0); }
 export function searchParamsGet(this: unknown, name: string) { return params_get(this, textOr(name, "undefined")); }

@@ -508,16 +508,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         } = callee
             && matches!(**object, Expr::GlobalGet(0))
         {
-            if property == "fetch" {
-                return self.fetch(ctx, args).map(Some);
-            }
             let intrinsic = match property.as_str() {
                 "log" | "info" | "debug" => Intrinsic::PrintOut,
                 "error" | "warn" => Intrinsic::PrintErr,
                 other => bail_unsupported!("console.{other} is not supported yet"),
             };
             let line = self.console_line(ctx, args)?;
-            self.call_intrinsic(ctx, intrinsic, vec![line]);
+            self.intrinsic_void(ctx, intrinsic, vec![line]);
             return Ok(None);
         }
         if let Some((object, property)) = hir_compat::member(callee)

@@ -32,6 +32,7 @@ declare function bytes_to_base64(bytes: Uint8Array, url: boolean, omitPadding: b
 declare function bytes_from_base64(text: string, url: boolean, tail: string): Uint8Array;
 declare function bytes_set_from_base64(bytes: Uint8Array, text: string, url: boolean, tail: string, counts: number[]): void;
 declare function buffer_length(buffer: ArrayBuffer): number;
+declare function data_view_new(buffer: ArrayBuffer, offset: number, length: number | undefined): DataView;
 declare function data_view_buffer(view: DataView): ArrayBuffer;
 declare function data_view_offset(view: DataView): number;
 declare function data_view_length(view: DataView): number;
@@ -463,7 +464,12 @@ function bufferThis<T>(receiver: T): ArrayBuffer {
 
 export function bufferByteLength(this: unknown): number { return buffer_length(bufferThis(this)); }
 
-/** The view a `DataView.prototype` member `name` is called on. */
+export function dataViewNew<B, O, L>(buffer: B, offset: O, length: L): DataView {
+  if (!(buffer instanceof ArrayBuffer)) throw new TypeError("First argument to DataView constructor must be an ArrayBuffer");
+  return data_view_new(buffer, numberOr(offset, 0), length === undefined ? undefined : toNumber(length));
+}
+export function dataViewCall(): never { throw new TypeError("Constructor DataView requires 'new'"); }
+
 function viewThis<T>(receiver: T, name: string): DataView {
   if (!(receiver instanceof DataView)) {
     throw new TypeError("Method " + name + " called on incompatible receiver " + shown(receiver));

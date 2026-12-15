@@ -87,15 +87,18 @@ export function run() {
     // @ts-expect-error surplus argument
     const text = 'abc'.toString(step(3));
     // @ts-expect-error surplus argument
-    const href = new URL('https://a.example/').toString(step(4));
+    const href = new URL('https://a.example/', undefined, step(4)).toString(step(5));
     const bytes = new Uint8Array(2);
     // @ts-expect-error surplus argument
-    bytes.set([7], step(5), step(6));
+    bytes.set([7], step(6), step(7));
+    // @ts-expect-error surplus arguments
+    const decoded = atob(btoa("a", step(8)), step(9));
+    if (decoded !== "a") return -2;
     if (code !== 97 || text !== 'abc' || href !== 'https://a.example/' || bytes[0] !== 7) return -1;
     return trace;
 }
 "#;
-    assert_numbers(source, &[("run", &[], 123456.0)])
+    assert_numbers(source, &[("run", &[], 123456789.0)])
 }
 
 #[test]

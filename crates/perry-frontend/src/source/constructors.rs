@@ -141,11 +141,18 @@ pub(super) fn bind(
         return Ok(());
     };
     let builtin = global(&new.callee, unresolved);
-    if builtin.is_some_and(|name| {
-        perry_mir::BuiltinHome::prototype(name)
-            .first()
-            .is_some_and(|p| p.wraps_primitive())
-    }) || builtin.is_none() && new.args.iter().flatten().any(|arg| arg.spread.is_some())
+    if builtin == Some("DataView")
+        || builtin == Some("URL")
+            && new
+                .args
+                .as_ref()
+                .is_some_and(|args| args.len() > 2 || args.iter().any(|arg| arg.spread.is_some()))
+        || builtin.is_some_and(|name| {
+            perry_mir::BuiltinHome::prototype(name)
+                .first()
+                .is_some_and(|p| p.wraps_primitive())
+        })
+        || builtin.is_none() && new.args.iter().flatten().any(|arg| arg.spread.is_some())
     {
         // Keep every operand and spread position when Perry would drop them.
         *new.callee = new.callee.take().wrap_with_paren();

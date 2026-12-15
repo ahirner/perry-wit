@@ -12,7 +12,7 @@ use perry_contract::{
     types::Input,
 };
 use perry_hir::ir::Expr;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use wit_parser::{FunctionKind, Handle, Resolve, Type, TypeDefKind, TypeId, WorldId};
 
 #[derive(Clone, Copy)]
@@ -148,6 +148,8 @@ pub struct WorldTypes<'r> {
     methods: HashMap<String, MemberGroup>,
     drops: HashMap<u32, MemberId>,
     pub resources: perry_contract::ResourceDefinitions,
+    /// Without a WIT world the embedder supplies the host services.
+    interfaces: Option<&'r HashSet<String>>,
 }
 
 impl<'r> WorldTypes<'r> {
@@ -155,11 +157,13 @@ impl<'r> WorldTypes<'r> {
     pub fn with_imports<I>(
         resolve: &'r Resolve,
         world: WorldId,
+        interfaces: &'r HashSet<String>,
         mut bind: impl FnMut(&str, &str, &wit_parser::Function) -> Option<I>,
     ) -> perry_wit_diagnostics::Result<(Self, Vec<I>)> {
         let mut bindings = Vec::new();
         let mut types = Self {
             foreign: types::foreign(resolve, Some(world)),
+            interfaces: Some(interfaces),
             ..Default::default()
         };
         let imports = &resolve.worlds[world].imports;
@@ -311,6 +315,14 @@ impl<'r> WorldTypes<'r> {
                 .statics
                 .get(key)
                 .is_some_and(|members| members.contains_key(&resource))
+    }
+
+    pub(crate) fn missing_service(
+        &self,
+        op: perry_mir::Intrinsic,
+    ) -> Option<(&'static str, &'static str)> {
+        let (interface, what) = op.import()?;
+        (!self.interfaces?.contains(interface)).then_some((interface, what))
     }
 
     pub(crate) fn foreign(&self) -> &HashMap<String, Foreign<'r>> {

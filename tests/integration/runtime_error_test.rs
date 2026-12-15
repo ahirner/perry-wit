@@ -209,8 +209,19 @@ export async function run() {
 #[test]
 fn javascript_names_observe_the_global_object_when_evaluated() {
     let source = r#"
+const moduleReceiver = this;
+const read = () => this;
+function receiver() { return this; }
+function encode(f) { return f("a/b"); }
 export function run() {
-  if (typeof missing !== "undefined") return 1;
+  const obj = { read, receiver };
+  if (moduleReceiver !== undefined || obj.read() !== undefined) return 13;
+  if (receiver() !== undefined || obj.receiver() !== obj) return 14;
+  if (encode(encodeURIComponent) !== "a%2Fb" || encodeURIComponent !== globalThis.encodeURIComponent) return 15;
+  const host = typeof Buffer === "function" ? Buffer : undefined;
+  if (host !== undefined || typeof missing !== "undefined") return 1;
+  try { Buffer; return 11; }
+  catch (e) { if (!(e instanceof ReferenceError)) return 12; }
   let effects = 0;
   try { missing = ++effects; return 2; }
   catch (e) { if (!(e instanceof ReferenceError) || effects !== 1) return 3; }

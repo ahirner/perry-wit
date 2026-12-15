@@ -52,10 +52,7 @@ pub(super) struct FunctionBuilder<'s, 'm> {
     pub(super) result: Option<BindingType>,
     pub(super) is_async: bool,
     pub(super) labels: usize,
-    /// Whether the function is a built-in boxed for dynamic dispatch, whose service calls are
-    /// dispatched ones ([perry_mir::IntrinsicOp]).
-    pub(super) dispatched: bool,
-    /// Explicit runtime-helper demand override while lowering a boxed dispatcher arm.
+    /// The built-in or guest arm currently selected by dynamic dispatch.
     pub(super) runtime_arm: Option<crate::engine::types::InstanceId>,
     pub(super) runtime_site: Option<crate::engine::types::ExprIdx>,
 }
@@ -97,7 +94,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             Body::Initializer(statements) => statements,
             Body::Command => &[][..],
             Body::Source(function) | Body::Inline(function) => {
-                self.dispatched = function.dispatched;
+                self.runtime_arm = function.builtin_arm;
                 self.frame.owner = BodyOwner::Function(function.id);
                 self.shapes.specialization.templates[function.template].body
             }
@@ -232,7 +229,6 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             result,
             is_async,
             labels: 0,
-            dispatched: false,
             runtime_arm: None,
             runtime_site: None,
         }
@@ -688,20 +684,14 @@ impl FunctionBuilder<'_, '_> {
         intrinsic: Intrinsic,
         args: Vec<Value>,
     ) -> Value {
-        self.located_intrinsic(ctx, intrinsic, args, None)
-    }
-
-    pub(super) fn located_intrinsic(
-        &mut self,
-        ctx: &mut Context,
-        intrinsic: Intrinsic,
-        args: Vec<Value>,
-        span: Option<perry_mir::SourceSpan>,
-    ) -> Value {
-        self.emit_intrinsic(ctx, intrinsic, args, span)
-            .get_operation()
-            .deref(ctx)
-            .get_result(0)
+        if self.runtime_arm.is_some()
+            && let Some((interface, what)) = self.shapes.decls.world.missing_service(intrinsic)
+        {
+            let message = format!("{what} needs the WIT world to import {interface}");
+            return self.raise_error(ctx, ErrorKind::TypeError, &message);
+        }
+        let op = self.emit_intrinsic(ctx, intrinsic, args);
+        op.get_operation().deref(ctx).get_result(0)
     }
 
     pub(super) fn intrinsic_void(
@@ -710,15 +700,14 @@ impl FunctionBuilder<'_, '_> {
         intrinsic: Intrinsic,
         args: Vec<Value>,
     ) {
-        self.emit_intrinsic(ctx, intrinsic, args, None);
+        self.emit_intrinsic(ctx, intrinsic, args);
     }
 
-    pub(super) fn emit_intrinsic(
+    fn emit_intrinsic(
         &mut self,
         ctx: &mut Context,
         intrinsic: Intrinsic,
         mut args: Vec<Value>,
-        span: Option<perry_mir::SourceSpan>,
     ) -> IntrinsicOp {
         let intrinsic = if self.shapes.specialization.flags.error_views() {
             intrinsic
@@ -732,14 +721,7 @@ impl FunctionBuilder<'_, '_> {
                 *value = self.emit_value(perry_mir::JsonBoxOp::new(ctx, *value), ctx);
             }
         }
-        let op = self.emit(IntrinsicOp::new(ctx, intrinsic, args), ctx);
-        if self.dispatched {
-            op.set_attr_perry_dispatched(ctx, pliron::builtin::attributes::UnitAttr::new());
-        }
-        if let Some(span) = span {
-            perry_mir::set_source_span(ctx, &op, &span);
-        }
-        op
+        self.emit(IntrinsicOp::new(ctx, intrinsic, args), ctx)
     }
 
     pub(super) fn choose(
@@ -824,15 +806,6 @@ impl FunctionBuilder<'_, '_> {
         }
         self.switch_to(join);
         Ok(join.deref(ctx).get_argument(0))
-    }
-    pub(super) fn call_intrinsic(
-        &mut self,
-        ctx: &mut Context,
-        intrinsic: Intrinsic,
-        args: Vec<Value>,
-    ) -> Option<Value> {
-        let op = self.emit_intrinsic(ctx, intrinsic, args, None);
-        op.get_operation().deref(ctx).results().next()
     }
 }
 

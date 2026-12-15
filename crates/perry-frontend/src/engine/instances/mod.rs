@@ -421,7 +421,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 inst.emitted_name.clone().into()
             },
             is_exported: inst.is_witness,
-            dispatched: inst.invocation == Invocation::Builtin,
+            builtin_arm: (inst.invocation == Invocation::Builtin).then_some(inst_id),
         })
     }
 }

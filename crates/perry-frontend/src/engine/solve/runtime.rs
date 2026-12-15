@@ -427,6 +427,11 @@ impl<'h> Solver<'h, '_> {
             }
         }
         self.observe_reflectively(s.inst, op, Some(&operands))?;
+        if self.instances[s.inst].invocation == Invocation::Builtin
+            && self.decls.world.missing_service(op).is_some()
+        {
+            return Ok(Ty::NEVER);
+        }
         Ok(builtins::intrinsic_result(self.ctx, self.types, op))
     }
 
