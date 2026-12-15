@@ -10,7 +10,7 @@ An integer `add` export compiles to 100 bytes, and a string `trim` export stays 
 - **Node-compatible**: Standard TypeScript modules run directly under Node.js, and property-based differential contracts (`perry-conformance`) compare their behavior in Node.js and Wasmtime.
 - **WIT-refined numbers**: Specialize `u8`–`s64` parameters and in-range arithmetic to native `i32` and `i64` instructions via forward range and backward bitwidth analysis while preserving IEEE 754 `f64` semantics for unconstrained `number` values.
 - **Tiered memory reclamation**: Persist module-level state across calls while reclaiming temporaries through SROA, bounded activation frames, and per-call task regions or precise safe-point collection.
-- **Callback-driven concurrency**: Lower `async` functions to stackless state machines so `await`, guest-settled promises, timers, streams, and Promise combinators suspend directly on WASI 0.3 callbacks.
+- **[Async execution](docs/src/semantics.md#async)** uses WASI 0.3 callbacks for timers, streams and other host operations.
 - **Toolchain-free embedding**: Compile from in-memory buffers via `perry_wit::api` or the standalone WASI 0.2 compiler component (`perry-wit.wasm`), or from Node.js and browsers via the `perry-wit` npm package, without an external Rust or LLVM toolchain.
 
 [Homepage](https://ahirner.github.io/perry-wit/) · [Handbook](https://ahirner.github.io/perry-wit/docs/) · [Playground](https://ahirner.github.io/perry-wit/play/) · [Rust API](https://ahirner.github.io/perry-wit/rust/perry_wit/api/index.html) · [Architecture](ARCHITECTURE.md)
@@ -86,7 +86,7 @@ nix run .#bench-perry -- --only effect effect-equivalence
 
 ## Contributing
 
-Human and AI contributors are welcome: “Act always so as to increase the number of choices” — [Heinz von Foerster](https://de.wikipedia.org/wiki/Heinz_von_Foerster).
+Human and AI contributors are welcome. As [Heinz von Foerster](https://de.wikipedia.org/wiki/Heinz_von_Foerster) put it, “Act always so as to increase the number of choices”.
 
 Register every new capability contract, input domain and boundary diagnostic in `perry-conformance`.
 
