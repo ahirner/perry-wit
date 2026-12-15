@@ -426,10 +426,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.require_layout(actual, original);
             }
             self.instances[id].is_witness |= witness.is_some();
-            if self.inst_superseded.remove(id.index()) {
-                bump_count(&mut self.template_counts, template);
-                self.enqueue(id);
-            }
             let result = caller.filter(|_| read_result).map_or(Ty::BOTTOM, |reader| {
                 self.read_loc(self.instances[id].return_loc, reader)
             });
@@ -437,7 +433,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
 
         if self.template_counts[template] >= INSTANCE_BUDGET {
-            self.prune_unreachable();
+            self.refresh_reachability();
             if self.template_counts[template] >= INSTANCE_BUDGET {
                 return Err(self.budget_error(template, args_key, caller, call_byte_offset));
             }

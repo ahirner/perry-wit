@@ -293,14 +293,16 @@ impl<'h> Solver<'h, '_> {
                     .map(|arg| self.operand(arg))
                     .collect();
                 actuals.function = self.operand(callback).origin;
-                self.apply_target(
-                    Actuals {
-                        args: &args,
-                        ..actuals
-                    },
-                    0,
-                    cb_call,
-                );
+                self.defer_effects(|solver| {
+                    solver.apply_target(
+                        Actuals {
+                            args: &args,
+                            ..actuals
+                        },
+                        0,
+                        cb_call,
+                    )
+                });
                 Some(Provenance::EMPTY)
             }
             Generator { driver } => {
@@ -358,12 +360,7 @@ impl<'h> Solver<'h, '_> {
                             let handle = self
                                 .facts
                                 .allocation(Site::new(owner, Operation::Settler(arm)));
-                            self.store(
-                                owner,
-                                handle,
-                                Selector::Environment(self.boxed[arm].identity.template),
-                                Value::dynamic(dest),
-                            );
+                            self.store(owner, handle, Selector::BoundTarget, Value::dynamic(dest));
                             handle
                         }
                     })

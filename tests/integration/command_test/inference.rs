@@ -919,11 +919,15 @@ console.log(new Mode("b").mode, late.n);
             r#"
 function show(x: unknown): string { return typeof x + ":" + JSON.stringify(x); }
 function count(items: unknown[]): number { items.push(1); return items.length; }
+function hasDefaults(options?: any) {
+  return !options || (options.size === undefined && options.parse === undefined);
+}
+console.log(hasDefaults({ size: 1 }), hasDefaults({ parse: 1 }), hasDefaults({}));
 const empty = [];
 console.log(show({ a: 1 }), show([1, 2]), show("s"), show(3), show({ f: () => 1 }));
 console.log(count([]), count(empty), count(empty), empty.length);
 "#,
-            "object:{\"a\":1} object:[1,2] string:\"s\" number:3 object:{}\n1 1 2 2\n",
+            "false false true\nobject:{\"a\":1} object:[1,2] string:\"s\" number:3 object:{}\n1 1 2 2\n",
         ),
         (
             "closed_record_reads_follow_the_actual_receiver",

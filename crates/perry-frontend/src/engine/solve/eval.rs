@@ -116,9 +116,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn evaluate_instance(&mut self, inst_id: InstanceId) -> Result<()> {
         debug_assert_eq!(self.raised, Value::pending(Ty::BOTTOM));
         self.active_site = Some((inst_id, None));
+        self.guards.clear();
         self.observations.clear();
         self.evaluate_body(inst_id)?;
-        self.invoking.clear();
+        self.writes.invoking.clear();
         let reason = std::mem::replace(&mut self.raised, Value::pending(Ty::BOTTOM));
         let throw = self.instances[inst_id].throw_loc;
         self.write_reason(throw, reason.ty);
@@ -350,7 +351,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn write_local_value(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         local: LocalIdx,
         value: Ty,
     ) -> Result<()> {
@@ -445,7 +446,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let base = self.operand(array);
         let value = self.operand(item);
         self.push_values(inst, base.ty, std::slice::from_ref(item), &[value.ty]);
-        self.store_member(
+        self.mutate(
             inst,
             base,
             Selector::Member(origins::Part::Data, origins::Property::Element),
@@ -571,7 +572,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn initialize_binding(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         lidx: LocalIdx,
         init: Option<&'h Expr>,
     ) -> Result<()> {
@@ -634,7 +635,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && (callable_array || open_array && !items.is_empty())
             {
                 let array = self.array_literal(s, init_expr, items, Some(declared))?;
-                let value = self.complete_value(s, init_expr, array);
+                let value = self.complete_value(s.inst, init_expr, array);
                 self.bind_value(s.inst, lidx, value);
                 self.write_local_value(s, lidx, array)?;
                 return Ok(());
@@ -654,7 +655,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .object_fields(init_expr)
                     .is_some_and(|mut fields| fields.next().is_none())
             {
-                let value = self.complete_value(s, init_expr, Ty::DYNAMIC);
+                let value = self.complete_value(s.inst, init_expr, Ty::DYNAMIC);
                 self.bind_value(s.inst, lidx, value);
                 self.write_local_value(s, lidx, Ty::DYNAMIC)?;
                 return Ok(());
@@ -663,7 +664,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             };
             if let Some(kind) = cell_kind {
                 let cell = self.alloc_expr_cell(s.inst, init_expr, kind)?;
-                let value = self.complete_value(s, init_expr, cell);
+                let value = self.complete_value(s.inst, init_expr, cell);
                 self.bind_value(s.inst, lidx, value);
                 self.write_local_value(s, lidx, cell)?;
                 return Ok(());
@@ -678,7 +679,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if self.operand(value).origin != Provenance::EMPTY
                         && let Some(index) = self.index.expressions.index(value)
                     {
-                        s.guards.store(local.id, name, index);
+                        self.guards.store(local.id, name, index);
                     }
                 }
             }
@@ -748,7 +749,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(())
     }
 
-    fn eval_stmts(&mut self, s: &mut EvalState<'h>, stmts: &'h [Stmt]) -> Result<u8> {
+    fn eval_stmts(&mut self, s: &mut EvalState, stmts: &'h [Stmt]) -> Result<u8> {
         use crate::completion::*;
         let mut exits = FALLTHROUGH;
         let mut remaining = stmts;
@@ -793,7 +794,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         ty == Ty::BOTTOM && self.index.in_runtime(self.instances[inst].template)
     }
 
-    fn eval_stmt(&mut self, s: &mut EvalState<'h>, stmt: &'h Stmt) -> Result<u8> {
+    fn eval_stmt(&mut self, s: &mut EvalState, stmt: &'h Stmt) -> Result<u8> {
         use crate::completion::*;
         if let Some(body) = self.index.locals.normalized_statements(stmt) {
             return self.eval_stmts(s, body);
@@ -834,7 +835,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let Some(site) = init.and_then(|e| self.index.expressions.index(e))
                 {
                     self.record_write(s.inst, site, writes::Write::Local(*id));
-                    s.guards.invalidate_binding(*id);
+                    self.guards.invalidate_binding(*id);
                 }
             }
             Stmt::Throw(e) => {
@@ -971,33 +972,34 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Some(truth) = known {
                     return self.eval_stmts(s, if truth { then_branch } else { otherwise });
                 }
-                let branch = s.guards.branch();
-                s.guards.condition(condition, true);
+                let branch = self.guards.branch();
+                self.guards.condition(condition, true);
                 let then_flow = self.eval_stmts(s, then_branch)?;
-                let then_arm = s.guards.other_arm(branch);
-                s.guards.condition(condition, false);
+                let then_arm = self.guards.other_arm(branch);
+                self.guards.condition(condition, false);
                 let else_flow = self.eval_stmts(s, otherwise)?;
                 let [then_reaches, else_reaches] =
                     [then_flow, else_flow].map(|flow| flow & FALLTHROUGH != 0);
-                s.guards.join(branch, then_arm, then_reaches, else_reaches);
+                self.guards
+                    .join(branch, then_arm, then_reaches, else_reaches);
                 return Ok(then_flow | else_flow);
             }
             Stmt::While { condition, body } => {
-                self.invalidate_writes(s, stmt);
-                let depth = s.guards.depth();
+                self.invalidate_writes(s.inst, stmt);
                 self.eval_expr(s, condition)?;
-                s.guards.condition(condition, true);
+                let mark = self.guards.branch();
+                self.guards.condition(condition, true);
                 let flow = self.eval_stmts(s, body)?;
-                s.guards.truncate(depth);
+                self.guards.truncate(mark);
                 return Ok(loop_exits(flow, matches!(condition, Expr::Bool(true))));
             }
             Stmt::DoWhile { condition, body } => {
-                self.invalidate_writes(s, stmt);
-                let depth = s.guards.depth();
+                self.invalidate_writes(s.inst, stmt);
+                let mark = self.guards.branch();
                 let flow = self.eval_stmts(s, body)?;
-                s.guards.truncate(depth);
+                self.guards.truncate(mark);
                 self.eval_expr(s, condition)?;
-                s.guards.truncate(depth);
+                self.guards.truncate(mark);
                 return Ok(loop_exits(flow, matches!(condition, Expr::Bool(true))));
             }
             Stmt::For {
@@ -1009,17 +1011,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Some(init) = init {
                     self.eval_stmt(s, init)?;
                 }
-                self.invalidate_writes(s, stmt);
-                let depth = s.guards.depth();
+                self.invalidate_writes(s.inst, stmt);
+                let mark = self.guards.branch();
                 if let Some(cond) = condition {
                     self.eval_expr(s, cond)?;
-                    s.guards.condition(cond, true);
+                    self.guards.condition(cond, true);
                 }
                 let flow = self.eval_stmts(s, body)?;
-                s.guards.truncate(depth);
+                self.guards.truncate(mark);
                 if let Some(upd) = update {
                     self.eval_expr(s, upd)?;
-                    s.guards.truncate(depth);
+                    self.guards.truncate(mark);
                 }
                 let infinite = self.index.locals.for_of(init.as_deref()).is_none()
                     && condition
@@ -1034,19 +1036,38 @@ impl<'h, 'a> Solver<'h, 'a> {
                 byte_offset,
                 ..
             } => {
-                let branch = s.guards.branch();
-                let depth = s.guards.depth();
+                let branch = self.guards.branch();
                 let before = std::mem::replace(&mut self.raised, Value::pending(Ty::BOTTOM));
+                let start = self.guards.execution;
                 let mut exits = self.eval_stmts(s, body)?;
+                // Reading an initialized binding or a literal cannot throw before
+                // the await. Otherwise catch or finally may run in the entry job.
+                let abrupt = match body.first().and_then(awaited_operand) {
+                    Some(Expr::LocalGet(id)) if !self.index.locals.is_checked(*id) => {
+                        Execution::Resumed
+                    }
+                    Some(
+                        Expr::Null
+                        | Expr::Undefined
+                        | Expr::Bool(_)
+                        | Expr::String(_)
+                        | Expr::WtfString(_)
+                        | Expr::Number(_)
+                        | Expr::Integer(_)
+                        | Expr::BigInt(_),
+                    ) => Execution::Resumed,
+                    _ => start,
+                };
                 if let Some(catch) = catch {
-                    let normal = s.guards.other_arm(branch);
-                    self.invalidate_writes(s, stmt);
+                    let normal = self.guards.other_arm(branch);
+                    self.guards.execution = abrupt;
+                    self.invalidate_writes(s.inst, stmt);
                     let thrown = std::mem::replace(&mut self.raised, Value::pending(Ty::BOTTOM));
                     // Native operations can throw without an explicit HIR call.
                     let native = self.types.named(self.ctx, "Error");
                     let reason = self.types.join_reasons(thrown.ty, native);
                     if let Some((id, _)) = &catch.param {
-                        s.guards.invalidate_binding(*id);
+                        self.guards.invalidate_binding(*id);
                         if let Some(lidx) = self.index.local_idx(*id) {
                             if self.index.locals.rows[lidx].observes_exception() {
                                 self.observe_exception(reason);
@@ -1064,7 +1085,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                     }
                     let caught = self.eval_stmts(s, &catch.body)?;
-                    s.guards.join(
+                    self.guards.join(
                         branch,
                         normal,
                         exits & FALLTHROUGH != 0,
@@ -1079,8 +1100,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let protected = std::mem::replace(&mut self.raised, Value::pending(Ty::BOTTOM));
                 let cleanup = match finally {
                     Some(finally) => {
-                        s.guards.truncate(depth);
-                        self.invalidate_writes(s, stmt);
+                        self.guards.truncate(branch);
+                        self.guards.execution = abrupt;
+                        self.invalidate_writes(s.inst, stmt);
                         self.eval_stmts(s, finally)?
                     }
                     None => FALLTHROUGH,
@@ -1097,6 +1119,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ..
             } => {
                 let value = self.eval_expr(s, discriminant)?;
+                let start = self.guards.execution;
                 let mut searching = true;
                 let mut entries = Vec::with_capacity(cases.len());
                 for case in cases {
@@ -1121,11 +1144,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     } else {
                         None
                     };
+                    self.guards.execution = start;
                     entries.push(matched != Some(false));
                 }
                 let mut exits = 0;
                 let mut default = false;
-                let depth = s.guards.depth();
+                let mark = self.guards.branch();
                 for (index, (case, entry)) in cases.iter().zip(entries).enumerate() {
                     let reachable = if case.test.is_none() {
                         default = true;
@@ -1134,14 +1158,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                         entry
                     };
                     if reachable || exits & FALLTHROUGH != 0 {
-                        s.guards.truncate(depth);
+                        self.guards.truncate(mark);
                         if exits & FALLTHROUGH == 0 {
-                            s.guards.switch_case(discriminant, cases, index);
+                            self.guards.switch_case(discriminant, cases, index);
                         }
                         exits = sequence(exits | FALLTHROUGH, self.eval_stmts(s, &case.body)?);
                     }
                 }
-                s.guards.truncate(depth);
+                self.guards.truncate(mark);
                 if searching && !default || exits & BREAK != 0 {
                     exits |= FALLTHROUGH;
                 }
@@ -1149,9 +1173,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             Stmt::Labeled { body, .. } => {
                 // A `break` reaches the end of the label before the guards that follow it.
-                let depth = s.guards.depth();
+                let mark = self.guards.branch();
                 self.eval_stmt(s, body)?;
-                s.guards.truncate(depth);
+                self.guards.truncate(mark);
             }
             _ => {}
         }
@@ -1235,7 +1259,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// `role`.
     pub(super) fn unsupported_global(
         &self,
-        s: &EvalState<'h>,
+        s: &EvalState,
         property: &str,
         byte_offset: u32,
         role: &str,
@@ -1261,6 +1285,21 @@ pub(super) fn first_type_var_name(ty: &HirType) -> Option<&str> {
         HirType::Array(inner) | HirType::Promise(inner) => first_type_var_name(inner),
         HirType::Tuple(items) | HirType::Union(items) => items.iter().find_map(first_type_var_name),
         HirType::Generic { type_args, .. } => type_args.iter().find_map(first_type_var_name),
+        _ => None,
+    }
+}
+
+fn awaited_operand(stmt: &Stmt) -> Option<&Expr> {
+    let value = match stmt {
+        Stmt::Expr(Expr::LocalSet(_, value)) => value.as_ref(),
+        Stmt::Expr(value)
+        | Stmt::Let {
+            init: Some(value), ..
+        } => value,
+        _ => return None,
+    };
+    match value {
+        Expr::Await(operand, _) => Some(operand),
         _ => None,
     }
 }

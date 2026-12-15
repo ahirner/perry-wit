@@ -38,7 +38,7 @@ impl<'h> Solver<'h, '_> {
 
     pub(super) fn record_throw(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         reason: Ty,
     ) -> Result<()> {
@@ -91,7 +91,7 @@ impl<'h> Solver<'h, '_> {
 
     pub(super) fn plan_exception_display(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         reasons: Ty,
     ) -> Result<()> {

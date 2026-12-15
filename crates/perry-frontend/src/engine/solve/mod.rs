@@ -37,7 +37,7 @@ use super::types::{
 };
 use crate::{
     Absence, hir_compat,
-    narrowing::Guards,
+    narrowing::{Execution, Guards},
     shapes::{self, Declarations},
 };
 use eval::first_type_var_name;
@@ -202,19 +202,18 @@ impl<'a> InstanceReq<'a> {
     }
 }
 
-struct EvalState<'h> {
+struct EvalState {
     inst: InstanceId,
     receiver: Option<Receiver>,
     returned: Ty,
     has_return_value: bool,
     contract_result: Option<Ty>,
-    guards: Guards<'h>,
     local_changed: bool,
     deferred: bool,
     current_span: Option<swc_common::Span>,
 }
 
-impl EvalState<'_> {
+impl EvalState {
     fn new(inst: InstanceId, receiver: Option<Receiver>) -> Self {
         Self {
             inst,
@@ -222,7 +221,6 @@ impl EvalState<'_> {
             returned: Ty::BOTTOM,
             has_return_value: false,
             contract_result: None,
-            guards: Guards::default(),
             local_changed: false,
             deferred: false,
             current_span: None,
@@ -305,8 +303,8 @@ struct Solver<'h, 'a> {
     helpers: Helpers,
     collapsed_locals: IdxVec<LocalIdx, Option<LocId>>,
     observations: origins::Observations,
+    guards: Guards<'h>,
     writes: WriteEffects,
-    invoking: indexmap::IndexSet<super::types::InvocationId, rustc_hash::FxBuildHasher>,
     inst_sites: IdxVec<InstanceId, InstanceSites>,
     inst_superseded: BitSet,
     collapsed_closures: BitSet,
@@ -425,9 +423,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             template_uses: index.views.filled(TemplateUse::default()),
             helpers: Helpers::default(),
             collapsed_locals: index.locals.rows.filled(None),
+            guards: Default::default(),
             writes: WriteEffects::default(),
             observations: Default::default(),
-            invoking: Default::default(),
             inst_sites: IdxVec::default(),
             inst_superseded: BitSet::default(),
             collapsed_closures: BitSet::default(),
@@ -624,7 +622,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .chain(additional_roots);
         for id in roots {
             let idx = id.index();
-            if !self.inst_superseded.contains(idx) && live.insert(idx) {
+            if live.insert(idx) {
                 queue.push(id);
             }
         }
@@ -673,13 +671,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         live
     }
 
-    fn prune_unreachable(&mut self) {
+    fn refresh_reachability(&mut self) {
         let live = self.analysis_instances();
         self.template_counts.as_mut_slice().fill(0);
-        for (id, inst) in self.instances.iter_enumerated() {
+        for id in self.instances.ids() {
             let idx = id.index();
             if live.contains(idx) {
-                bump_count(&mut self.template_counts, inst.template);
+                bump_count(&mut self.template_counts, self.instances[id].template);
+                if self.inst_superseded.remove(idx) {
+                    self.enqueue(id);
+                }
             } else if self.inst_superseded.insert(idx) {
                 self.inst_sites[id].0.clear();
                 self.subscriptions.forget(id);
@@ -713,10 +714,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             self.activate_builtins()?;
-            // A call can switch specializations while its inputs grow. Finish discovery
-            // before retiring old readers. A later request reactivates the same instance.
+            // A call can change targets while its inputs grow. An existing dispatcher or
+            // callback can become reachable again without requesting a new specialization.
             if self.worklist.is_empty() {
-                self.prune_unreachable();
+                self.refresh_reachability();
                 self.enqueue_affected();
             }
         }

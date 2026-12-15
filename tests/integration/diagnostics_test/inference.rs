@@ -491,6 +491,8 @@ fn generic_property_reads_require_a_live_argument_guard() -> anyhow::Result<()> 
         "if (message !== null) { message = null; return size(message); } return 0;",
         "if (message === null) { return 0; } else { message = null; } return size(message);",
         "const reset = (): void => { message = null; }; if (message !== null) { reset(); return size(message); } return 0;",
+        "if (message === null) return 0; new Promise(r => { message = null; r(1); }); return size(message);",
+        "if (message === null) return 0; [1].forEach(() => { message = null; }); return size(message);",
         r#"
           const later = async () => {
             if (message === null) return 0;

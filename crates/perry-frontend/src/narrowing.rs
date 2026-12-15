@@ -113,14 +113,26 @@ fn absence_test<'a>(
 /// The `undefined` a destructuring default's test, [Expr::IsUndefinedOrBareNan], compares with.
 static UNDEFINED: Expr = Expr::Undefined;
 
+/// A suspended body sees its own later writes. An importer still needs
+/// their storage constraints even when they cannot execute during a call.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Execution {
+    #[default]
+    Initial,
+    Resumed,
+    Deferred,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Branch {
+    execution: Execution,
     depth: usize,
     kills: usize,
 }
 
 /// What one arm of a branch leaves behind: the facts it still holds and the kills it made.
 pub(crate) struct Arm<'s> {
+    execution: Execution,
     facts: Vec<Guard<'s>>,
     kills: Vec<usize>,
 }
@@ -129,6 +141,7 @@ pub(crate) struct Arm<'s> {
 /// An assignment kills the guards on its local in place, so lengths stay valid scope marks.
 #[derive(Default)]
 pub(crate) struct Guards<'s> {
+    pub(crate) execution: Execution,
     stack: Vec<Guard<'s>>,
     /// Short-circuit tests whose right operand invalidated a fact from the left.
     invalidated: Vec<&'s Expr>,
@@ -137,14 +150,21 @@ pub(crate) struct Guards<'s> {
 }
 
 impl<'s> Guards<'s> {
-    /// The scope mark that [`Self::truncate`] returns to.
-    pub(crate) fn depth(&self) -> usize {
-        self.stack.len()
+    pub(crate) fn is_empty(&self) -> bool {
+        self.stack.is_empty()
     }
 
-    pub(crate) fn truncate(&mut self, len: usize) {
-        self.stack.truncate(len);
-        self.kills.retain(|&index| index < len);
+    pub(crate) fn clear(&mut self) {
+        self.execution = Execution::Initial;
+        self.stack.clear();
+        self.invalidated.clear();
+        self.kills.clear();
+    }
+
+    pub(crate) fn truncate(&mut self, mark: Branch) {
+        self.execution = mark.execution;
+        self.stack.truncate(mark.depth);
+        self.kills.retain(|&index| index < mark.depth);
     }
 
     fn push(&mut self, path: Path<'s>, fact: Fact<'s>) {
@@ -219,15 +239,15 @@ impl<'s> Guards<'s> {
 
     /// A short-circuit expression can be tested again as a whole after its
     /// right operand has changed a value tested by the left.
-    pub(crate) fn finish_logical(&mut self, left: &'s Expr, depth: usize, right: usize) {
+    pub(crate) fn finish_logical(&mut self, left: &'s Expr, start: Branch, right: Branch) {
         if self
             .kills
             .iter()
-            .any(|index| (depth..right).contains(index))
+            .any(|index| (start.depth..right.depth).contains(index))
         {
             self.invalidated.push(left);
         }
-        self.truncate(depth);
+        self.truncate(start);
     }
 
     pub(crate) fn condition(&mut self, condition: &'s Expr, truth: bool) {
@@ -437,7 +457,8 @@ impl<'s> Guards<'s> {
 
     pub(crate) fn branch(&self) -> Branch {
         Branch {
-            depth: self.depth(),
+            depth: self.stack.len(),
+            execution: self.execution,
             kills: self.kills.len(),
         }
     }
@@ -451,6 +472,7 @@ impl<'s> Guards<'s> {
             .collect();
         self.kills.retain(|&index| index < branch.depth);
         Arm {
+            execution: std::mem::replace(&mut self.execution, branch.execution),
             facts,
             kills: self.revive(branch.kills),
         }
@@ -479,13 +501,24 @@ impl<'s> Guards<'s> {
             }
         }
         match (then_reaches, else_reaches) {
-            (true, false) => self.stack.extend(then.facts),
-            (false, true) => self.stack.extend(otherwise.facts),
-            (true, true) => self.stack.extend(
-                then.facts
-                    .into_iter()
-                    .filter(|fact| otherwise.facts.contains(fact)),
-            ),
+            (true, false) => {
+                self.execution = then.execution;
+                self.stack.extend(then.facts);
+            }
+            (false, true) => {
+                self.execution = otherwise.execution;
+                self.stack.extend(otherwise.facts);
+            }
+            (true, true) => {
+                if then.execution == otherwise.execution {
+                    self.execution = then.execution;
+                }
+                self.stack.extend(
+                    then.facts
+                        .into_iter()
+                        .filter(|fact| otherwise.facts.contains(fact)),
+                );
+            }
             (false, false) => {}
         }
     }

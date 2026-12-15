@@ -55,7 +55,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_presence(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         site: &'h Expr,
         object: &'h Expr,
         key: &'h Expr,

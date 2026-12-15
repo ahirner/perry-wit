@@ -4,7 +4,7 @@ use perry_mir::ValueKind;
 use std::ops::Index;
 
 /// Dynamic values and writes that can change the protocol used by reflective reads.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum DynamicSource {
     CallableProperty,
     DateValue,
@@ -37,7 +37,7 @@ impl DynamicSource {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Fact {
     Escape(TemplateId),
     Storage(LocId),

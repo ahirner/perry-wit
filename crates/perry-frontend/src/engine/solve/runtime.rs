@@ -398,7 +398,7 @@ impl<'h> Solver<'h, '_> {
     /// demanded.
     pub(super) fn eval_bridged_intrinsic(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         op: perry_mir::Intrinsic,
         args: &'h [Expr],
         arg_tys: &[Ty],

@@ -127,7 +127,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_static_call(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         method: crate::source::StaticMethod,
         args: &'h [Expr],
@@ -247,7 +247,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn resolve_callback_call(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         cb_ty: Ty,
         recv_ty: Option<Ty>,
         arg_tys: &[Ty],
@@ -265,7 +265,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_new_promise(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         args: &'h [Expr],
         byte_offset: u32,
@@ -485,7 +485,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_await(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         operand: &'h Expr,
         byte_offset: u32,
@@ -504,7 +504,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_timer_start(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         name: &str,
         args: &'h [Expr],
@@ -550,7 +550,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_timer_clear(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         args: &'h [Expr],
     ) -> Result<Ty> {

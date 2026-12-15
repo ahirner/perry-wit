@@ -71,7 +71,9 @@ An origin names an allocation, an input, a deferred read or a call outcome. An o
 
 A local that saves an unknown object gives it a stable name without proving freshness. Reads project known members and keep an open result for unknown ones. Exposure follows stored references, including later additions. Every exposed object sees the same residual writes in its scope. Looking up one method on an unknown receiver therefore needs no scan of unrelated exposed objects.
 
-At each executing call, one substitution binds parameters, receiver and environments, then imports reachable writes, escapes, returns and throws. Requesting a witness alone executes no call. A fresh result keeps its allocation site and the outermost two call edges. Deeper contexts can merge. A deferred read belongs to the caller and uses the substituted references directly. A capture has one lexical identity until the caller supplies the frame. Only inputs and deferred reads can be independent outputs. An allocation travels with the return, throw or store that reaches it. A cycle needs a persistent image, which grows on the same queue. The loop header subscribes to writes on its back edge.
+A closure refers to the bindings it captures, including module bindings. An unknown call can retain the callee, receiver and arguments. Following their references exposes the captured values and any later replacements. A sibling closure can still keep other bindings private.
+
+At each executing call, one substitution binds parameters, receiver and captured bindings, then imports reachable writes, escapes, returns and throws. Requesting a witness alone executes no call. A fresh result keeps its allocation site and the outermost two call edges. Deeper contexts can merge. A deferred read belongs to the caller and uses the substituted references directly. Only inputs and deferred reads can be independent outputs. An allocation travels with the return, throw or store that reaches it. A cycle needs a persistent image, which grows on the same queue. The loop header subscribes to writes on its back edge.
 
 For `rows.push([a, "x"])`, the element slot of `rows` receives the tuple, and its first position holds a reference to `a`. A write through a wider view of `rows[0][0]` requires the allocator, call signatures, stores and reads to agree on the representation of `undefined`. Another list using that representation retains its own contents. Lowering receives the resolved layouts. The origin graph ends at inference.
 
@@ -81,13 +83,15 @@ A structural annotation can describe a view of an existing record. Arguments and
 
 A property read can select a data slot or call a getter. The solver tracks both possibilities and keeps the lookup base separate from the receiver. In `super.x` the getter comes from the prototype and runs with the original `this`. Its result carries the references returned by that call. A setter receives the original argument. Lowering uses the selected access at the source site.
 
+A named read checks its indexed slot and any overlapping computed writes or deletions. When a loop iterates a known set of names, the solver keeps each name paired with the values derived from that iteration. Copying a descriptor under the same name preserves that association. Two properties can still refer to the same function. A reassigned key or an unknown set of names requires the union of possible values.
+
 Checking presence, inspecting a descriptor and deleting a key do not read the property value. Copying takes a snapshot of own keys, checks each key’s current enumerability and then reads it. A getter can delete a later key. `Object.assign` writes through a target setter. Object spread creates an own data property.
 
 ### Narrowing
 
-An assignment invalidates guards on the binding it replaces. A property write invalidates guards on paths it can overwrite, including through aliases. For example, writing `record.count` preserves a guard on the own data property `record.name`. A getter or setter can run code that changes either. For a fresh, unexposed object, a read can reuse the value of a preceding store while the physical slot still accommodates all reachable writes.
+The solver invalidates guards on a binding when an assignment replaces it. A property write invalidates guards on overlapping paths through any alias. Accessors contribute the writes of the functions they invoke. For a fresh, unexposed object, a read can reuse a previous store while the physical slot accommodates all reachable writes.
 
-The solver projects writes through calls at the earliest job in which they can occur. An executor and the lookup of a thenable’s `then` run synchronously. A queued reaction can constrain storage immediately but cannot change a value in the job that queued it. At a control-flow join a guard must hold on every incoming path. A write after a conditional `await` can still be synchronous if a path skipped the suspension.
+Calls project writes at the earliest job in which they can occur. A queued write constrains storage immediately and affects guards after suspension. A guard must hold on every incoming path. A write after a conditional `await` can still be synchronous along a path that skipped the suspension.
 
 At an opaque call or suspension, the solver checks which bindings other code can reassign and which properties it can reach and write. A saved scalar retains its own type. Lowering uses the surviving guards to select a tagged payload or unwrap a present value before adapting it to the caller’s expected layout.
 

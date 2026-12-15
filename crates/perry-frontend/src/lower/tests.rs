@@ -107,6 +107,28 @@ fn nullable_property_guards_follow_control_flow() {
           clear(other);
           return holder.values.length;
         "#,
+        r#"
+          const holder: {values:number[] | null} = {values};
+          const clear = () => { holder.values = null; };
+          async function later() { try { await 0; } finally { clear(); } }
+          if (holder.values === null) return 0;
+          queueMicrotask(clear);
+          Promise.resolve().then(clear);
+          later();
+          return holder.values.length;
+        "#,
+        r#"
+          async function check() {
+            const holder = {values, count:0};
+            const alias = holder;
+            if (holder.values === null) return 0;
+            queueMicrotask(() => { alias.count++; });
+            await 0;
+            return holder.values.length;
+          }
+          check();
+          return 0;
+        "#,
         &format!(
             "if (values === null) return 0; let n = 0; {} return values.length + n;",
             "if (Math.random() > 0.5 && n >= 0) n++; ".repeat(64)
@@ -135,6 +157,38 @@ fn nullable_property_guards_follow_control_flow() {
           return holder.values.length;
         "#,
         "const holder: {values: number[] | null} = JSON.parse('{\"values\":null}'); return holder.values.length;",
+        r#"
+          const holder: {values:number[] | null} = {values};
+          if (holder.values === null) return 0;
+          Promise.resolve({get then() {holder.values = null; return undefined;}});
+          return holder.values.length;
+        "#,
+        r#"
+          const holder: {values:number[] | null} = {values};
+          async function maybe() { if (Math.random() > 0) await 0; holder.values = null; }
+          if (holder.values === null) return 0;
+          maybe();
+          return holder.values.length;
+        "#,
+        r#"
+          async function check() {
+            const holder = {values};
+            const alias = {child:holder};
+            if (holder.values === null) return 0;
+            queueMicrotask(() => { alias.child.values = null; });
+            await 0;
+            return holder.values.length;
+          }
+          check();
+          return 0;
+        "#,
+        r#"
+          function invoke(f:any, arg:any) { f(arg); }
+          const holder = {values};
+          if (holder.values === null) return 0;
+          invoke(JSON.parse("null"), holder);
+          return holder.values.length;
+        "#,
         "const pick = (): number[] | null => values; return pick().length;",
         "const rows: (number[] | null)[] = [values]; const row = rows[0]; if (row === undefined) return 0; return row.length;",
         "for (let i = 0; i < 3; i++) { if (values === null) return 0; } return values.length;",

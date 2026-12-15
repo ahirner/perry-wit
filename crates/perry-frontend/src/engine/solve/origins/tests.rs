@@ -106,6 +106,14 @@ for (let i = 0; i < 2; i++) {
     loop.list = b
 }
 const after = loop.list
+const pending = {list:a}, unrelated = {list:a}
+const wrapped = {item:pending}
+Promise.resolve(0).then(() => { wrapped.item.list = b })
+const beforeJob = pending.list
+await 0
+const afterJob = pending.list
+const stable = unrelated.list
+console.log(beforeJob, afterJob, stable)
 console.log(first, second, old, current, joined, conditional, after)
 "#,
         |s, owner| {
@@ -117,7 +125,9 @@ console.log(first, second, old, current, joined, conditional, after)
             assert_eq!(binding(s, owner, "old").origin, a);
             assert_eq!(binding(s, owner, "current").origin, b);
             let both = s.facts.origins.join(a, b);
-            for name in ["joined", "conditional", "after"] {
+            assert_eq!(binding(s, owner, "beforeJob").origin, a);
+            assert_eq!(binding(s, owner, "stable").origin, a);
+            for name in ["joined", "conditional", "after", "afterJob"] {
                 assert_eq!(binding(s, owner, name).origin, both, "{name}");
             }
             assert_eq!(s.facts.origins.join(b, a), both);
@@ -563,18 +573,25 @@ const holder = {box: known};
 const external: any = JSON.parse("{}");
 external.retained = holder;
 holder.box = child;
-function send(value: any) {
+const globalBox = {list:[7]};
+function retained() { return globalBox.list; }
+function send(value: any, isolated: {list: number[]}, shared: {list: number[]}) {
   const sink: any = JSON.parse("{}");
   const result = {value};
-  sink.process(result);
+  const read = () => isolated.list;
+  const alias = shared;
+  sink.process(result, () => alias.list, retained);
+  console.log(read().length);
   return result;
 }
-const saved = [5], passed = {list:saved};
-const returned = send(passed);
+const saved = [5], passed = {list:saved}, other = [6], captured = {list:other};
+const returned = send(passed, privateBox, captured);
+const indirect = captured.list;
 const earlier = known.list, later = child.list, untouched = privateBox.list;
 console.log(earlier.length, later.length, untouched.length);
 "#,
         |s, owner| {
+            let list = Member(Data, Property::Field(s.types.intern_name("list")));
             let origin = |name| binding(s, owner, name).origin;
             let maybe = origin("maybe");
             assert!(maybe.is_open());
@@ -588,10 +605,23 @@ console.log(earlier.length, later.length, untouched.length);
                     origin(name)
                 );
             }
-            for name in ["child", "returned", "passed", "saved"] {
+            for name in [
+                "child",
+                "returned",
+                "passed",
+                "saved",
+                "captured",
+                "other",
+                "globalBox",
+            ] {
                 assert!(graph.objects[object(name)].visibility.exposed(), "{name}");
             }
-            assert!(!graph.objects[object("privateBox")].visibility.exposed());
+            assert!(origin("indirect").is_open());
+            for name in ["privateBox", "c"] {
+                assert!(!graph.objects[object(name)].visibility.exposed(), "{name}");
+            }
+            let slot = graph.lookup(object("privateBox"), list).unwrap();
+            assert_eq!(s.facts.values[slot].origin, origin("c"));
             assert_eq!(origin("untouched"), origin("c"));
             for scope in graph.scopes.iter() {
                 let mut output = scope.outputs;

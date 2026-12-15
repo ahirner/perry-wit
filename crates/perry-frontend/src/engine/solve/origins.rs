@@ -1,4 +1,5 @@
 //! A value carries aliases or a scalar dependency. Layout representatives never identify objects.
+use super::writes::Write;
 use super::*;
 use crate::engine::types::{
     EdgeId, ExprIdx, Interned, InvocationId, NameId, NamesId, OriginId, OriginSetId, OriginUnion,
@@ -109,6 +110,7 @@ impl Provenance {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Probe {
     Callable,
+    Opaque,
     Field(NameId),
     Iterator,
 }
@@ -196,7 +198,7 @@ pub(super) enum Selector {
     Fulfilled,
     Rejected,
     Capture(LocalIdx),
-    Environment(TemplateId),
+    Binding(LocalIdx),
     This,
     BoundTarget,
     Prefix,
@@ -256,7 +258,7 @@ enum Port {
     Parameter(u32),
     Pack(ArgumentPack),
     Receiver,
-    Environment(TemplateId),
+    Binding(LocalIdx),
     Global,
     Class(ClassId, ClassHome),
     Function(BoxedId),
@@ -272,9 +274,9 @@ enum Operation {
     Settler(BoxedId),
     Bound(ExprIdx),
     Binding(LocalIdx),
+    External(LocalIdx),
     Generated(Option<ExprIdx>, Runtime),
     Recursive,
-    Frame,
     Step(ExprIdx),
     Pack(ArgumentPack),
     Builtin(Home, Option<ExprIdx>),
@@ -379,7 +381,6 @@ struct Projection {
 pub(super) struct Scope {
     outputs: Option<OriginId>,
     residual: Option<ProjectionId>,
-    escapes_inputs: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -405,20 +406,14 @@ impl Visibility {
 struct Object {
     name: Origin,
     visibility: Visibility,
-    callback_input: bool,
     slots: Option<ProjectionId>,
 }
 
 impl Object {
-    fn local_properties(&self) -> bool {
-        matches!(self.name, Origin::Alloc(_)) && !self.callback_input
-    }
-
     fn new(name: Origin) -> Self {
         Self {
             name,
             visibility: Visibility::Private,
-            callback_input: false,
             slots: None,
         }
     }
@@ -650,16 +645,14 @@ impl Facts {
                     let Provenance::Known(Members::One(base)) = bases else {
                         return None;
                     };
-                    if !matches!(
-                        origins.objects[base].name,
-                        Origin::Input(_, Port::Environment(TemplateId::INIT))
-                    ) {
+                    let Origin::Input(_, Port::Binding(local)) = origins.objects[base].name else {
                         return None;
-                    }
-                    let frame = origins
-                        .index
-                        .get(&Origin::Alloc(Site::new(origins.module?, Operation::Frame)))?;
-                    self.values[origins.lookup(*frame, key)?].origin
+                    };
+                    let binding = origins.index.get(&Origin::Alloc(Site::new(
+                        origins.module?,
+                        Operation::Binding(local),
+                    )))?;
+                    self.values[origins.lookup(*binding, key)?].origin
                 }
                 Origin::Input(..) | Origin::Invoke(_) => return None,
             };

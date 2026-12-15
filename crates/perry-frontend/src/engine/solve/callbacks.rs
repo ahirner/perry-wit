@@ -29,7 +29,7 @@ impl TemplateView<'_> {
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_stringify(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         input: &'h Expr,
     ) -> Result<Ty> {
@@ -85,7 +85,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn select_call_arm(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         identity: FuncIdentity,
         recv_ty: Option<Ty>,
         arg_tys: &[Ty],
@@ -177,7 +177,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn callback_dispatcher(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         callee_ty: Ty,
         identities: &[FuncIdentity],
         inputs: &[Ty],

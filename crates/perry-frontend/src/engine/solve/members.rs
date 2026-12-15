@@ -1,11 +1,10 @@
 //! Property access, class fields, object spreads, collections, and function comparisons.
 use super::*;
-use crate::narrowing::Discriminant;
 
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_children(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         boxed: &[&Expr],
     ) -> Result<()> {
@@ -27,7 +26,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// and ToString of any other object reads its methods as a dynamic value's properties.
     pub(super) fn eval_string_coerce(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         object: &'h Expr,
     ) -> Result<Ty> {
@@ -82,16 +81,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(Ty::STRING)
     }
 
-    fn guarded_read(
-        &mut self,
-        s: &EvalState<'h>,
-        path: &crate::narrowing::Path<'h>,
-        mut ty: Ty,
-    ) -> Ty {
-        if let Some(excluded) = s.guards.excluded(path) {
+    fn guarded_read(&mut self, path: &crate::narrowing::Path<'h>, mut ty: Ty) -> Ty {
+        if let Some(excluded) = self.guards.excluded(path) {
             ty = self.types.exclude_absences(ty, excluded);
         }
-        self.narrow_typeof(ty, s.guards.tags(path, Discriminant::TypeOf))
+        self.narrow_typeof(ty, path)
     }
 
     fn narrow_read(&mut self, inst: InstanceId, expr: &Expr, narrowed: Ty) -> Result<()> {
@@ -107,7 +101,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_local_get(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         id: LocalId,
         read: Option<&Expr>,
     ) -> Result<Ty> {
@@ -119,7 +113,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn read_binding(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         lidx: LocalIdx,
         read: Option<&Expr>,
     ) -> Result<Ty> {
@@ -138,7 +132,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(mut ty) = self.read_local_value(s.inst, lidx) else {
             return Ok(local.declared);
         };
-        if local.starts_undefined() && !s.guards.was_assigned(id) {
+        if local.starts_undefined() && !self.guards.was_assigned(id) {
             if ty == Ty::BOTTOM {
                 return Ok(Ty::VOID);
             }
@@ -147,13 +141,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ty = self.types.with_absences(ty, Absence::Undefined);
             }
         }
-        if s.guards.depth() != 0 {
+        if !self.guards.is_empty() {
             let stored = ty;
             let path = crate::narrowing::Path::local(id);
-            ty = self.guarded_read(s, &path, ty);
-            let classes = s.guards.tags(&path, Discriminant::InstanceOf);
-            ty = self.narrow_instance_test(s.inst, ty, classes);
-            if let Some(truth) = s.guards.array(&path) {
+            ty = self.guarded_read(&path, ty);
+            ty = self.narrow_instance_test(s.inst, ty, &path);
+            if let Some(truth) = self.guards.array(&path) {
                 ty = self.narrow_array(ty, truth);
             }
             if let Some(expr) = read
@@ -175,7 +168,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_collection_constructor(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         constructor: crate::source::Constructor<'h>,
         expected: Option<Ty>,
@@ -327,7 +320,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_key(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         key: hir_compat::MemberKey<'h>,
     ) -> Result<Ty> {
         match key {
@@ -384,7 +377,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_index(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         site: &'h Expr,
         obj_ty: Ty,
         index: &'h Expr,
@@ -458,7 +451,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if let TyKind::Array(element) = self.types.kind(receiver)
             && self.is_index(idx_ty)
-            && s.guards.presence(site).is_some()
+            && self.guards.presence(site).is_some()
         {
             return Ok(element);
         }
@@ -478,7 +471,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_member(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         site: &'h Expr,
         reference: hir_compat::Reference<'h>,
     ) -> Result<Ty> {
@@ -556,7 +549,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn read_property(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         site: &'h Expr,
         object: &'h Expr,
         obj_ty: Ty,
@@ -579,7 +572,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .with_fallback_span(self.hir.locations.member_span(byte_offset)));
         }
         if let Some(path) = crate::narrowing::path(object)
-            && let Some(payload) = self.guarded_property(s, &path, stripped, property)
+            && let Some(payload) = self.guarded_property(&path, stripped, property)
         {
             if property == "val" {
                 self.site_mut(s.inst, site)?.narrowed = Some(payload);
@@ -593,11 +586,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if let Some(ty) = self.member_type(s.inst, site, stripped, property, class)? {
             if class.is_none()
-                && s.guards.depth() != 0
+                && !self.guards.is_empty()
                 && !matches!(ty, Ty::DYNAMIC | Ty::BOTTOM | Ty::OPEN)
                 && let Some(path) = crate::narrowing::path(site)
             {
-                let narrowed = self.guarded_read(s, &path, ty);
+                let narrowed = self.guarded_read(&path, ty);
                 if narrowed != ty
                     && !matches!(narrowed, Ty::BOTTOM | Ty::NEVER | Ty::VOID | Ty::NULL)
                 {
@@ -620,7 +613,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 origins::Probe::Field(name),
             ) {
                 self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
-            } else if self.hir.locations.permits_missing_property(byte_offset) {
+            } else if self.hir.locations.permits_missing_property(byte_offset)
+                || matches!(object, Expr::LocalGet(id) if self.index.locals.row(*id).is_some_and(|info| info.declared_dynamic()))
+            {
                 self.record_site(s.inst, site, SiteResolution::MissingProperty);
                 return Ok(Ty::VOID);
             }
@@ -645,12 +640,11 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn guarded_property(
         &mut self,
-        s: &EvalState<'h>,
         path: &crate::narrowing::Path<'h>,
         receiver: Ty,
         property: &str,
     ) -> Option<Ty> {
-        let guards = s.guards.properties(path);
+        let guards = self.guards.properties(path);
         guards.clone().next()?;
         let shape = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
             .structure(receiver)?;
@@ -847,7 +841,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn eval_delete(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         obj_ty: Ty,
         key: hir_compat::MemberKey<'h>,
     ) -> Result<Ty> {
@@ -877,7 +871,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// The operands of the intrinsic `op` that `expr` lowers to, in order, and what it observes.
     pub(super) fn eval_intrinsic(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         op: perry_mir::Intrinsic,
         inputs: impl Iterator<Item = builtins::IntrinsicInput<'h>>,
     ) -> Result<()> {
@@ -961,7 +955,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_object_spread(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         parts: &'h [perry_hir::ir::ObjectPart],
     ) -> Result<Ty> {
         if parts

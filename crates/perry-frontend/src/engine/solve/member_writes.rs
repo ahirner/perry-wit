@@ -4,7 +4,7 @@ use super::*;
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_member_assignment(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         receiver: Ty,
         key: hir_compat::MemberKey<'h>,
@@ -116,7 +116,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn assign_property(
         &mut self,
-        s: &EvalState<'h>,
+        s: &EvalState,
         site: &'h Expr,
         obj_def: Ty,
         property: &str,

@@ -55,7 +55,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    pub(super) fn eval_args(&mut self, s: &mut EvalState<'h>, args: &'h [Expr]) -> Result<Vec<Ty>> {
+    pub(super) fn eval_args(&mut self, s: &mut EvalState, args: &'h [Expr]) -> Result<Vec<Ty>> {
         args.iter().map(|a| self.eval_expr(s, a)).collect()
     }
 
@@ -142,7 +142,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_object_fields<'b>(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         pairs: impl Iterator<Item = (&'b str, &'h Expr)>,
         expected: Option<Ty>,
     ) -> Result<Ty> {
@@ -214,7 +214,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn resource_call(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         call: SourceCall<'h>,
         owner: u32,
         key: hir_compat::MemberKey<'h>,
@@ -254,7 +254,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.import_result(member, kind)
     }
 
-    pub(super) fn eval_call(&mut self, s: &mut EvalState<'h>, call: SourceCall<'h>) -> Result<Ty> {
+    pub(super) fn eval_call(&mut self, s: &mut EvalState, call: SourceCall<'h>) -> Result<Ty> {
         let SourceCall {
             site: expr,
             callee,
@@ -919,7 +919,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_callable(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         call: SourceCall<'h>,
         callee: Ty,
         receiver: Option<Ty>,
@@ -933,7 +933,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn resolve_invocation(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         callee: Ty,
         receiver: Option<Ty>,
         inputs: &[Ty],
@@ -991,7 +991,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn call_argument_types(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         args: Arguments<'h>,
     ) -> Result<Vec<Ty>> {
         Ok(self.call_inputs(s, args)?.0)
@@ -1001,7 +1001,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// element type, with the input of the first array spread.
     pub(super) fn call_inputs(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         args: Arguments<'h>,
     ) -> Result<(Vec<Ty>, Option<usize>)> {
         let mut inputs = (Vec::new(), None);
@@ -1013,7 +1013,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn reachable_call_inputs(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         call: SourceCall<'h>,
         context: Option<(TemplateId, Ty)>,
     ) -> Result<Option<(Vec<Ty>, Option<usize>)>> {
@@ -1030,7 +1030,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Evaluate an argument into `inputs` and return its type.
     pub(super) fn push_input(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         inputs: &mut (Vec<Ty>, Option<usize>),
         expr: &'h Expr,
         spread: bool,
@@ -1052,7 +1052,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         });
         let ty = match self.literal_type(expr) {
             Some(literal) => {
-                self.complete_value(s, expr, literal);
+                self.complete_value(s.inst, expr, literal);
                 literal
             }
             None if !spread && let Some(target) = target => {
@@ -1139,7 +1139,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn check_host_arguments(
         &self,
-        s: &EvalState<'h>,
+        s: &EvalState,
         name: &str,
         inputs: &[Ty],
         offset: u32,

@@ -316,7 +316,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// A property reference needs the function object, even for a write with no later read.
     pub(super) fn eval_object(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         object: &'h Expr,
         key: hir_compat::MemberKey<'h>,
     ) -> Result<Ty> {
@@ -343,7 +343,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// does, and every home only under a key that may name any.
     pub(super) fn eval_receiver(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         object: &'h Expr,
         key: hir_compat::MemberKey<'h>,
     ) -> Result<Ty> {
@@ -360,7 +360,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         // The global binding helpers receive names the source sites already observed.
         if self.runs_natively(s.inst) {
-            return Ok(self.complete_value(s, object, Ty::DYNAMIC).ty);
+            return Ok(self.complete_value(s.inst, object, Ty::DYNAMIC).ty);
         }
         self.facts.flags.uses_global_this = true;
         let key = match key {
@@ -381,7 +381,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => self.facts.flags.homes.insert(Homes::GLOBAL),
             }
         }
-        Ok(self.complete_value(s, object, Ty::DYNAMIC).ty)
+        Ok(self.complete_value(s.inst, object, Ty::DYNAMIC).ty)
     }
 
     pub(super) fn record_conversion(
@@ -641,7 +641,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.clear_value_use(inst, expr);
         if ty != Ty::BOTTOM {
             self.track_function_escapes(ty, inst);
-            self.expose(self.operand(expr).origin);
+            if ty != Ty::DYNAMIC && !self.types.is_function_set(ty) {
+                self.expose(self.operand(expr).origin);
+            }
             self.make_dynamic(ty);
         }
     }
@@ -683,7 +685,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn annotate_expr_error(
         &self,
-        s: &EvalState<'h>,
+        s: &EvalState,
         err: Diagnostic,
         byte_offset: u32,
     ) -> Diagnostic {

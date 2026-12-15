@@ -58,7 +58,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_new(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         class_name: &str,
         type_args: &'h [HirType],
@@ -419,7 +419,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// definition that each evaluation runs, or a reference to its constructor.
     pub(super) fn eval_class_op(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         id: ClassId,
         op: hir_compat::ClassOp<'h>,
@@ -486,7 +486,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(result)
     }
 
-    fn demand_heritage(&mut self, s: &EvalState<'h>, parent: &Expr) -> Result<()> {
+    fn demand_heritage(&mut self, s: &EvalState, parent: &Expr) -> Result<()> {
         if hir_compat::global_name(parent)
             .and_then(|name| self.index.global_builtin(name))
             .is_none()

@@ -124,11 +124,12 @@ impl<'h> Solver<'h, '_> {
         })
     }
 
-    pub(super) fn environment(&mut self, inst: InstanceId, owner: TemplateId) -> Provenance {
-        if self.instances[inst].template == owner {
-            self.facts.allocation(Site::new(inst, Operation::Frame))
+    pub(super) fn binding_origin(&mut self, inst: InstanceId, local: LocalIdx) -> Provenance {
+        if self.instances[inst].template == self.index.locals.rows[local].owner {
+            self.facts
+                .allocation(Site::new(inst, Operation::Binding(local)))
         } else {
-            self.facts.input(inst, Port::Environment(owner))
+            self.facts.input(inst, Port::Binding(local))
         }
     }
 
@@ -145,33 +146,33 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn closure_origin(&mut self, site: Site, resolution: Option<SiteResolution>) -> Provenance {
-        let identity = match resolution {
+        let (base, template) = match resolution {
             Some(SiteResolution::Boxed { arm, .. }) => {
-                let identity = self.boxed[arm].identity;
-                if self.index.view(identity.template).kind.shared_function() {
-                    return self.facts.input(site.owner, Port::Function(arm));
-                }
-                Some(identity)
+                let template = self.boxed[arm].identity.template;
+                let origin = if self.index.view(template).kind.shared_function() {
+                    self.facts.input(site.owner, Port::Function(arm))
+                } else {
+                    self.facts.allocation(site)
+                };
+                (origin, template)
             }
-            Some(SiteResolution::Closure(identity)) => Some(identity),
-            _ => None,
+            Some(SiteResolution::Closure(identity)) => {
+                (self.facts.allocation(site), identity.template)
+            }
+            _ => return self.facts.allocation(site),
         };
-        let base = self.facts.allocation(site);
-        if let Some(identity) = identity {
-            for &local in self.index.template_captures(identity.template) {
-                let owner = self.index.locals.rows[local].owner;
-                let origin = self.environment(site.owner, owner);
-                self.store(
-                    site.owner,
-                    base,
-                    Selector::Environment(owner),
-                    Value::dynamic(origin),
-                );
-            }
-            if self.index.view(identity.template).captures_this {
-                let origin = self.receiver_origin(site.owner);
-                self.store(site.owner, base, Selector::This, Value::dynamic(origin));
-            }
+        for local in self.index.closure_references(template) {
+            let origin = self.binding_origin(site.owner, local);
+            self.store(
+                site.owner,
+                base,
+                Selector::Binding(local),
+                Value::dynamic(origin),
+            );
+        }
+        if self.index.view(template).captures_this {
+            let origin = self.receiver_origin(site.owner);
+            self.store(site.owner, base, Selector::This, Value::dynamic(origin));
         }
         base
     }
@@ -226,7 +227,7 @@ impl<'h> Solver<'h, '_> {
         if script == Some(MAP_GET) {
             let receiver = self.receiver_origin(inst);
             let value = self.load(
-                Site::new(inst, Operation::Frame),
+                Site::new(inst, Operation::Builtin(Home::MapPrototype, None)),
                 receiver,
                 Selector::CollectionValue,
             );
@@ -306,10 +307,10 @@ impl<'h> Solver<'h, '_> {
         if value.origin.is_open() {
             let external = self
                 .facts
-                .allocation(Site::new(inst, Operation::Binding(local)));
+                .allocation(Site::new(inst, Operation::External(local)));
             value.origin = self.facts.origins.join(value.origin, external);
         }
-        if let Some(base) = self.captured_environment(inst, local) {
+        if let Some(base) = self.captured_binding(inst, local) {
             self.store(inst, base, Selector::Capture(local), value);
         }
         if info.owner == self.instances[inst].template
@@ -319,17 +320,17 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    fn captured_environment(&mut self, inst: InstanceId, local: LocalIdx) -> Option<Provenance> {
+    fn captured_binding(&mut self, inst: InstanceId, local: LocalIdx) -> Option<Provenance> {
         let info = self.index.locals.rows[local];
         debug_assert!(info.captured() || info.owner == self.instances[inst].template);
-        info.captured().then(|| self.environment(inst, info.owner))
+        info.captured().then(|| self.binding_origin(inst, local))
     }
 
     fn local_origin(&mut self, site: Site, id: LocalId) -> Provenance {
         let Some(local) = self.index.local_idx(id) else {
             return Provenance::UNKNOWN;
         };
-        if let Some(base) = self.captured_environment(site.owner, local) {
+        if let Some(base) = self.captured_binding(site.owner, local) {
             return self.load(site, base, Selector::Capture(local));
         }
         let Some(loc) = self.local_location(site.owner, local) else {
@@ -523,11 +524,10 @@ impl<'h> Solver<'h, '_> {
 
     pub(in crate::engine::solve) fn complete_value(
         &mut self,
-        s: &EvalState<'h>,
+        owner: InstanceId,
         expr: &'h Expr,
         mut ty: Ty,
     ) -> Value {
-        let owner = s.inst;
         let Some(index) = self.index.expressions.index(expr) else {
             return Value::pending(ty);
         };
@@ -536,7 +536,7 @@ impl<'h> Solver<'h, '_> {
             .get(index)
             .and_then(|entry| entry.resolution);
         let applied = self
-            .reaching_value(s, site, expr)
+            .reaching_value(site, expr)
             .or_else(|| self.apply_site(owner, index, resolution, expr, ty));
         let origin = match applied {
             Some(read @ Provenance::Field(..)) => read,
@@ -659,7 +659,7 @@ impl<'h> Solver<'h, '_> {
                     PropertyOp::Get,
                 );
                 if let Some(part) = part {
-                    self.store_member(site.owner, target, Member(part, k), Value { ty, origin });
+                    self.mutate(site.owner, target, Member(part, k), Value { ty, origin });
                 }
             }
         }
@@ -714,10 +714,9 @@ impl<'h> Solver<'h, '_> {
                 fresh
             }
             JsonSetPrototype | JsonReflectSetPrototype => {
-                self.invalidate_store(site.owner, object, Selector::Prototype);
-                self.store(
+                self.mutate(
                     site.owner,
-                    object,
+                    source,
                     Selector::Prototype,
                     self.operand(args.next()?),
                 );
@@ -761,7 +760,7 @@ impl<'h> Solver<'h, '_> {
                         let value = self.load(site, object, Member(Data, k));
                         return Some(self.facts.origins.join(slot, value));
                     }
-                    self.store_member(
+                    self.mutate(
                         site.owner,
                         source,
                         Member(Data, k),
@@ -844,26 +843,24 @@ impl<'h> Solver<'h, '_> {
             let key = self.property_key(base.ty, reference.key);
             return self.member_effect(site, base, key, reference.access, ty);
         }
-        match expr {
+        let append = match expr {
             Expr::ArrayPush {
                 array_id, value, ..
-            } => {
-                let base = self.local_origin(site, *array_id);
-                self.invalidate_store(reader, base, Member(Data, Property::Element));
-                self.store(
-                    reader,
-                    base,
-                    Member(Data, Property::Element),
-                    self.operand(value),
-                );
-            }
-            Expr::ArrayPushSpread { array_id, source } => {
-                let base = self.local_origin(site, *array_id);
-                self.invalidate_store(reader, base, Member(Data, Property::Element));
-                let value = self.spread_element(site, source);
-                self.store(reader, base, Member(Data, Property::Element), value);
-            }
-            _ => {}
+            } => Some((*array_id, self.operand(value))),
+            Expr::ArrayPushSpread {
+                array_id, source, ..
+            } => Some((*array_id, self.spread_element(site, source))),
+            _ => None,
+        };
+        if let Some((id, value)) = append {
+            let base = self.local_origin(site, id);
+            self.mutate(
+                reader,
+                Value::dynamic(base),
+                Member(Data, Property::Element),
+                value,
+            );
+            return Provenance::EMPTY;
         }
         if let Expr::Call { callee, args, .. } = expr
             && let Some(call) = hir_compat::runtime_call(callee, args)

@@ -5,7 +5,7 @@ use crate::source::constructors;
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn contextual_literal(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         target: Ty,
     ) -> Result<Ty> {
@@ -93,7 +93,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     /// Keep a literal when its value matters to a test, key or operator.
-    pub(super) fn eval_exact(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
+    pub(super) fn eval_exact(&mut self, s: &mut EvalState, expr: &'h Expr) -> Result<Ty> {
         let ty = self.eval_expr(s, expr)?;
         Ok(self.literal_type(expr).unwrap_or(ty))
     }
@@ -126,7 +126,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// created here, so each evaluation of a function expression has its own identity.
     fn boxed_value(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &Expr,
         identity: FuncIdentity,
     ) -> Result<Ty> {
@@ -137,13 +137,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(Ty::DYNAMIC)
     }
 
-    pub(super) fn eval_expr(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
+    pub(super) fn eval_expr(&mut self, s: &mut EvalState, expr: &'h Expr) -> Result<Ty> {
         self.eval_expected(s, expr, None)
     }
 
     pub(super) fn eval_expected(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         expected: Option<Ty>,
     ) -> Result<Ty> {
@@ -152,7 +152,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_operand(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         expected: Option<Ty>,
     ) -> Result<Value> {
@@ -172,18 +172,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         s.current_span = self.hir.locations.expression_span(expr).or(previous);
         let result = self
             .eval_value(s, expr, expected)
-            .map(|ty| self.complete_value(s, expr, ty));
+            .map(|ty| self.complete_value(s.inst, expr, ty));
         s.current_span = previous;
         self.active_site = previous_site;
         if let Some(site) = site {
-            self.finish_writes(s, site, expr);
+            self.finish_writes(s.inst, site, expr);
         }
         result
     }
 
     pub(super) fn eval_coerced(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         destination: Ty,
     ) -> Result<Ty> {
@@ -194,7 +194,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn assign_binding(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         local: Option<LocalIdx>,
         value: &'h Expr,
     ) -> Result<Ty> {
@@ -222,10 +222,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else {
                 self.write_local_value(s, lidx, val_ty)?;
             }
-        } else if flags.is_explicit()
-            && (!flags.contains(LocalFlags::PARAM) || flags.contains(LocalFlags::PARAM_ANNOTATED))
-            && matches!(local.declared, Ty::OPEN | Ty::DYNAMIC)
-        {
+        } else if local.declared_dynamic() {
             // An `any` or `unknown` binding keeps its first value's type until a
             // write of another type makes it hold dynamic values.
             if val_ty != Ty::BOTTOM {
@@ -267,7 +264,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Strict operators evaluate left to right before invoking either conversion.
     pub(super) fn eval_operator_inputs(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         inputs: [&'h Expr; 2],
     ) -> Result<Option<[Ty; 2]>> {
@@ -284,7 +281,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn eval_value(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         expected: Option<Ty>,
     ) -> Result<Ty> {
@@ -661,13 +658,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                         Ok(l)
                     };
                 }
-                let depth = s.guards.depth();
+                let depth = self.guards.branch();
                 if matches!(op, LogicalOp::And | LogicalOp::Or) {
-                    s.guards.condition(left, *op == LogicalOp::And);
+                    self.guards.condition(left, *op == LogicalOp::And);
                 }
-                let start = s.guards.depth();
+                let start = self.guards.branch();
                 let r = self.eval_expr(s, right)?;
-                s.guards.finish_logical(left, depth, start);
+                self.guards.finish_logical(left, depth, start);
                 let r = match op {
                     LogicalOp::Coalesce | LogicalOp::Or => self.contextual_branch(right, r, l),
                     LogicalOp::And => r,
@@ -690,13 +687,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.record_site(s.inst, expr, SiteResolution::Selected(usize::from(truth)));
                     return self.eval_expr(s, if truth { then_expr } else { else_expr });
                 }
-                let branch = s.guards.branch();
-                s.guards.condition(condition, true);
+                let branch = self.guards.branch();
+                self.guards.condition(condition, true);
                 let mut then_ty = self.eval_expr(s, then_expr)?;
-                let then_arm = s.guards.other_arm(branch);
-                s.guards.condition(condition, false);
+                let then_arm = self.guards.other_arm(branch);
+                self.guards.condition(condition, false);
                 let mut else_ty = self.eval_expr(s, else_expr)?;
-                s.guards.join(branch, then_arm, true, true);
+                self.guards.join(branch, then_arm, true, true);
                 then_ty = self.contextual_branch(then_expr, then_ty, else_ty);
                 else_ty = self.contextual_branch(else_expr, else_ty, then_ty);
                 let joined = self.join_values(then_ty, else_ty);

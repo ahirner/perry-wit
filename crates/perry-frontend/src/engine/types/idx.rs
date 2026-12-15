@@ -675,6 +675,13 @@ impl LocalInfo {
         self.rebinding == Rebinding::External || self.owner != reader && self.reassigned()
     }
 
+    pub(in crate::engine) fn declared_dynamic(&self) -> bool {
+        self.flags.is_explicit()
+            && (!self.flags.contains(LocalFlags::PARAM)
+                || self.flags.contains(LocalFlags::PARAM_ANNOTATED))
+            && matches!(self.declared, Ty::OPEN | Ty::DYNAMIC)
+    }
+
     pub(crate) fn starts_undefined(&self) -> bool {
         self.initial == InitialValue::Undefined
     }

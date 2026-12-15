@@ -1,10 +1,11 @@
 //! Comparisons and type tests: `typeof`, `Array.isArray`, `instanceof` and equality.
 use super::*;
+use crate::narrowing::{Discriminant, Path};
 
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_typeof(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         operand: &'h Expr,
     ) -> Result<Ty> {
@@ -47,11 +48,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(result)
     }
 
-    pub(super) fn narrow_typeof(
-        &mut self,
-        ty: Ty,
-        guards: impl Iterator<Item = (&'h str, bool)> + Clone,
-    ) -> Ty {
+    pub(super) fn narrow_typeof(&mut self, ty: Ty, path: &Path<'h>) -> Ty {
+        let guards = self.guards.tags(path, Discriminant::TypeOf);
         if guards.clone().next().is_none() {
             return ty;
         }
@@ -86,7 +84,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// the built-in `class`, folded where the types decide it.
     pub(super) fn eval_brand_test(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         value: &'h Expr,
         class: &str,
@@ -121,20 +119,23 @@ impl<'h, 'a> Solver<'h, 'a> {
         Some((present, info.declaration.name.as_str(), absent))
     }
 
-    pub(super) fn narrow_instance_test(
-        &mut self,
-        inst: InstanceId,
-        ty: Ty,
-        guards: impl Iterator<Item = (&'h str, bool)>,
-    ) -> Ty {
-        let mut guards = guards.peekable();
-        if guards.peek().is_none() {
+    pub(super) fn narrow_instance_test(&mut self, inst: InstanceId, ty: Ty, path: &Path<'h>) -> Ty {
+        if self
+            .guards
+            .tags(path, Discriminant::InstanceOf)
+            .next()
+            .is_none()
+        {
             return ty;
         }
         let Some((present, class, absent)) = self.optional_native_class(inst, ty) else {
             return ty;
         };
-        match guards.find(|&(guard, _)| guard == class) {
+        match self
+            .guards
+            .tags(path, Discriminant::InstanceOf)
+            .find(|&(guard, _)| guard == class)
+        {
             Some((_, true)) => present,
             Some((_, false)) => match absent {
                 Absence::Null => Ty::NULL,
@@ -164,7 +165,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// name and reads the binding `binding` of a source class only.
     pub(super) fn eval_instance_of(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         value: &'h Expr,
         class: &str,
@@ -221,7 +222,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_private(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         name: hir_compat::PrivateName<'h>,
         object: &'h Expr,
@@ -274,7 +275,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_compare(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         op: CompareOp,
         left: &'h Expr,

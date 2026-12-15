@@ -54,7 +54,7 @@ impl<'h> Solver<'h, '_> {
     /// homogeneous array.
     fn eval_tuple_literal(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         elements: &'h [Expr],
         expected: crate::engine::types::TypeListId,
     ) -> Result<Ty> {
@@ -85,7 +85,7 @@ impl<'h> Solver<'h, '_> {
 
     pub(super) fn array_literal(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         elements: &'h [Expr],
         expected: Option<Ty>,
@@ -156,7 +156,7 @@ impl<'h> Solver<'h, '_> {
 
     pub(super) fn eval_array_spread(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         items: &'h [perry_hir::ir::ArrayElement],
     ) -> Result<Ty> {
