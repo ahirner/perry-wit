@@ -137,7 +137,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(mut ty) = self.read_local_value(s.inst, lidx) else {
             return Ok(local.declared);
         };
-        if local.flags.contains(LocalFlags::DEFERRED) && !s.guards.initialized(id) {
+        // A generator frame can reserve a slot before an initialized lexical declaration.
+        if local.flags.contains(LocalFlags::DEFERRED)
+            && !local.flags.contains(LocalFlags::INITIALIZED_LEXICAL)
+            && !s.guards.initialized(id)
+        {
             if ty == Ty::BOTTOM {
                 return Ok(Ty::VOID);
             }

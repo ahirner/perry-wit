@@ -25,6 +25,19 @@ function* countdown(input: number) {
         yield* walk(2);
     }
 }
+function* paths(path: (string | number)[]): Generator<number> {
+    if (path.length > 1) return;
+    for (let i = 0; i < 2; i++) {
+        const next = [...path, i];
+        yield next.length;
+        yield* paths(next);
+    }
+}
+export function depth() {
+    let total = 0;
+    for (const n of paths([])) total += n;
+    return total;
+}
 function sum(input: number, make: (n: number) => Generator<number, void, undefined>) {
     let total = 0;
     for (const n of make(input)) total += n;
@@ -121,6 +134,7 @@ export function recursive(n: number) { return sum(n, x => countdown(x)); }
         &[
             ("run", &[7.0], 60.0),
             ("recursive", &[7.0], 30.0),
+            ("depth", &[], 10.0),
             ("parameters", &[7.0], 11.0),
             ("delegated", &[], 1.0),
             ("checkBrand", &[], 1.0),

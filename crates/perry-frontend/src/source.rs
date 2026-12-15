@@ -318,6 +318,10 @@ pub(crate) fn analyze(
                     }
                 } else if let Some(name) = name {
                     let binding = self.analysis.binding(span);
+                    if kind == Declaration::Lexical && !binding.flags.contains(LocalFlags::DEFERRED)
+                    {
+                        binding.flags.insert(LocalFlags::INITIALIZED_LEXICAL);
+                    }
                     if !annotated {
                         binding.inferred_end = Some(span.hi.0);
                     }
