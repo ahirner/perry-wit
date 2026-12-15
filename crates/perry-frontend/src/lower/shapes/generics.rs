@@ -1,6 +1,7 @@
 //! MIR representation of instantiated frontend declarations.
 use super::*;
-use crate::shapes::generics::{Declaration, Query, Resolver};
+use crate::hir_compat::Utility;
+use crate::shapes::generics::{Declaration, Resolver};
 
 impl<'h> Shapes<'h, Preparing<'_>> {
     /// The MIR type of `base<arguments>`: missing arguments take their declared defaults,
@@ -30,18 +31,14 @@ impl<'h> Shapes<'h, Preparing<'_>> {
             (app.key, app.ty)
         } else {
             let arguments = resolver.types.ty_slice(args).to_vec();
-            let value = match base {
-                "Exclude" | "Extract" | "NonNullable" => resolver.utility_type(base, &arguments, 0),
-                name if crate::hir_compat::is_record_utility(name) => resolver
-                    .utility(base, &arguments, Query::Record, 0)
-                    .map(|(ty, _)| ty),
-                _ => bail_diag!(
+            let utility = Utility::from_name(base).ok_or_else(|| {
+                diag!(
                     codes::UNSUPPORTED_TYPE,
                     "unresolved generic type {base} is not supported yet"
-                ),
-            }
-            .ok_or_else(|| {
-                if base == crate::hir_compat::RECORD_INTERSECTION {
+                )
+            })?;
+            let value = resolver.utility(utility, &arguments, 0).ok_or_else(|| {
+                if utility == Utility::Intersection {
                     diag!(codes::UNSUPPORTED_TYPE, "record intersections require closed records with matching types for shared fields")
                 } else {
                     diag!(codes::UNSUPPORTED_TYPE, "could not resolve utility type {base}")

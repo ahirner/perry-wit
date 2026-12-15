@@ -110,13 +110,55 @@ impl Prepare<'_> {
     }
 }
 
-pub(crate) const RECORD_INTERSECTION: &str = "perry:record-intersection";
+const RECORD_INTERSECTION: &str = "perry:record-intersection";
 
-pub(crate) fn is_record_utility(name: &str) -> bool {
-    matches!(
-        name,
-        "Partial" | "Required" | "Pick" | "Omit" | RECORD_INTERSECTION
-    )
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Utility {
+    Exclude,
+    Extract,
+    NonNullable,
+    Record,
+    Readonly,
+    Partial,
+    Required,
+    Pick,
+    Omit,
+    Intersection,
+}
+
+impl Utility {
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "Exclude" => Self::Exclude,
+            "Extract" => Self::Extract,
+            "NonNullable" => Self::NonNullable,
+            "Record" => Self::Record,
+            "Readonly" => Self::Readonly,
+            "Partial" => Self::Partial,
+            "Required" => Self::Required,
+            "Pick" => Self::Pick,
+            "Omit" => Self::Omit,
+            RECORD_INTERSECTION => Self::Intersection,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn filters_union(self) -> bool {
+        matches!(self, Self::Exclude | Self::Extract | Self::NonNullable)
+    }
+
+    fn record_member(ty: &ast::TsType) -> bool {
+        let ast::TsType::TsTypeRef(reference) = ty else {
+            return false;
+        };
+        let ast::TsEntityName::Ident(name) = &reference.type_name else {
+            return false;
+        };
+        matches!(
+            Self::from_name(&name.sym),
+            Some(Self::Partial | Self::Required | Self::Pick | Self::Omit | Self::Intersection)
+        )
+    }
 }
 
 impl VisitMut for Prepare<'_> {
@@ -129,16 +171,12 @@ impl VisitMut for Prepare<'_> {
             return;
         };
         // Perry erases non-primitive intersections before the record fields are known.
-        for member in &intersection.types {
-            let ast::TsType::TsTypeRef(reference) = &**member else {
-                return;
-            };
-            let ast::TsEntityName::Ident(name) = &reference.type_name else {
-                return;
-            };
-            if !is_record_utility(&name.sym) {
-                return;
-            }
+        if !intersection
+            .types
+            .iter()
+            .all(|member| Utility::record_member(member))
+        {
+            return;
         }
         let span = intersection.span;
         *ty = ast::TsTypeRef {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::hir_compat::Utility;
 
 use crate::engine::types::{ClassInstId, ObjectProp, PropertiesId};
 
@@ -236,7 +237,16 @@ impl<'a, 'h> Resolver<'a, 'h> {
                 return Some((self.types.array(element), depth));
             }
             let arguments = args.map_or_else(Vec::new, |args| self.types.ty_slice(args).to_vec());
-            return self.utility(base.get(self.ctx), &arguments, query, depth);
+            let utility = Utility::from_name(base.get(self.ctx))?;
+            if !utility.filters_union() && query.aliases_only() {
+                return None;
+            }
+            let target = self.utility(utility, &arguments, depth)?;
+            return if utility.filters_union() {
+                self.resolve(target, query, depth + 1)
+            } else {
+                Some((target, depth))
+            };
         };
         if query.aliases_only()
             && !(matches!(declaration, Declaration::Alias(_))
@@ -413,22 +423,17 @@ impl<'a, 'h> Resolver<'a, 'h> {
             })
     }
 
-    pub(crate) fn utility_type(
-        &mut self,
-        base: &str,
-        arguments: &[Ty],
-        depth: usize,
-    ) -> Option<Ty> {
+    pub(crate) fn utility(&mut self, base: Utility, arguments: &[Ty], depth: usize) -> Option<Ty> {
         if depth >= RESOLUTION_DEPTH {
             return None;
         }
         let members: Vec<Ty> = match (base, arguments) {
-            ("NonNullable", [target]) => self
+            (Utility::NonNullable, [target]) => self
                 .flatten(std::slice::from_ref(target), depth + 1)
                 .into_iter()
                 .filter(|m| !matches!(*m, Ty::NULL | Ty::VOID))
                 .collect(),
-            ("Exclude" | "Extract", [target, selected]) => {
+            (Utility::Exclude | Utility::Extract, [target, selected]) => {
                 let selected = self.flatten(std::slice::from_ref(selected), depth + 1);
                 self.flatten(std::slice::from_ref(target), depth + 1)
                     .into_iter()
@@ -436,11 +441,11 @@ impl<'a, 'h> Resolver<'a, 'h> {
                         selected
                             .iter()
                             .any(|&candidate| self.matches(member, candidate, depth + 1))
-                            == (base == "Extract")
+                            == (base == Utility::Extract)
                     })
                     .collect()
             }
-            _ => return None,
+            _ => return self.record_utility(base, arguments, depth),
         };
         Some(if members.is_empty() {
             Ty::NEVER
@@ -449,21 +454,8 @@ impl<'a, 'h> Resolver<'a, 'h> {
         })
     }
 
-    pub(crate) fn utility(
-        &mut self,
-        base: &str,
-        arguments: &[Ty],
-        query: Query,
-        depth: usize,
-    ) -> Option<(Ty, usize)> {
-        if matches!(base, "Exclude" | "Extract" | "NonNullable") {
-            let target = self.utility_type(base, arguments, depth)?;
-            return self.resolve(target, query, depth + 1);
-        }
-        if query.aliases_only() {
-            return None;
-        }
-        if base == crate::hir_compat::RECORD_INTERSECTION {
+    fn record_utility(&mut self, base: Utility, arguments: &[Ty], depth: usize) -> Option<Ty> {
+        if base == Utility::Intersection {
             let mut fields: Vec<ObjectProp> = Vec::new();
             for &member in arguments {
                 let props = self.record(member, depth + 1)?;
@@ -479,24 +471,24 @@ impl<'a, 'h> Resolver<'a, 'h> {
                     }
                 }
             }
-            return Some((self.types.object(&fields, None), depth));
+            return Some(self.types.object(&fields, None));
         }
-        if base == "Record"
+        if base == Utility::Record
             && let &[key, value] = arguments
         {
             let keys = self.flatten(&[key], depth + 1);
             let mut fields = Vec::new();
             for key in keys {
                 let TyKind::Literal(name) = self.types.kind(key) else {
-                    return Some((self.types.object(&[], Some(value)), depth));
+                    return Some(self.types.object(&[], Some(value)));
                 };
                 fields.push(self.types.property(name.get(self.ctx), value, false));
             }
-            return Some((self.types.object(&fields, None), depth));
+            return Some(self.types.object(&fields, None));
         }
         let (&inner, keys) = match (base, arguments) {
-            ("Readonly" | "Partial" | "Required", [inner]) => (inner, None),
-            ("Pick" | "Omit", [inner, keys]) => (inner, Some(keys)),
+            (Utility::Readonly | Utility::Partial | Utility::Required, [inner]) => (inner, None),
+            (Utility::Pick | Utility::Omit, [inner, keys]) => (inner, Some(keys)),
             _ => return None,
         };
         let mut selected = Vec::new();
@@ -509,14 +501,14 @@ impl<'a, 'h> Resolver<'a, 'h> {
             )?;
         }
         let (inner, _) = self.resolve(inner, Query::Record, depth + 1)?;
-        if base == "Readonly" {
-            return Some((inner, depth));
+        if base == Utility::Readonly {
+            return Some(inner);
         }
         let TyKind::Object { props, mut index } = self.types.kind(inner) else {
             return None;
         };
         let mut properties = self.types.object_slice(props).to_vec();
-        if base == "Pick"
+        if base == Utility::Pick
             && let Some(value) = index.take()
         {
             for &key in &selected {
@@ -530,12 +522,12 @@ impl<'a, 'h> Resolver<'a, 'h> {
             }
         }
         match base {
-            "Partial" => {
+            Utility::Partial => {
                 for field in &mut properties {
                     field.optional = true;
                 }
             }
-            "Required" => {
+            Utility::Required => {
                 for field in &mut properties {
                     field.optional = false;
                     if field.ty != Ty::VOID {
@@ -545,15 +537,15 @@ impl<'a, 'h> Resolver<'a, 'h> {
                     }
                 }
             }
-            "Pick" | "Omit" => properties.retain(|field| {
+            Utility::Pick | Utility::Omit => properties.retain(|field| {
                 selected
                     .iter()
                     .any(|key| self.literal(*key) == Some(self.types.name_str(field.name)))
-                    == (base == "Pick")
+                    == (base == Utility::Pick)
             }),
             _ => {}
         }
-        Some((self.types.object(&properties, index), depth))
+        Some(self.types.object(&properties, index))
     }
 
     pub(crate) fn property(&mut self, receiver: Ty, property: &str) -> Option<(Ty, bool)> {
