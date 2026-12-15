@@ -50,6 +50,20 @@ impl Solver<'_, '_> {
         }
         self.for_origins(bases, |solver, base| {
             let slot = solver.facts.slot(Target::Named(base), key);
+            // Escaping closures and exports can write a capture without a call in the
+            // allocating body. Constrain its physical field without importing a foreign port.
+            if let Origin::Load(_, Selector::Capture(local), _) = solver.facts.origins.objects[base].name
+                && matches!(key, Member(Data, Property::Field(_)) | Selector::Absent(_))
+                && let Some(binding) = solver.local_location(owner, local)
+            {
+                let targets = solver.subscribed_value(owner, binding).origin;
+                solver.for_origins(targets, |solver, target| {
+                    if matches!(solver.facts.origins.objects[target].name, Origin::Alloc(_)) {
+                        let storage = solver.facts.slot(Target::Named(target), key);
+                        solver.write_loc(storage, value.ty);
+                    }
+                });
+            }
             if !solver.facts.write_slot(solver.types, slot, value) {
                 return;
             }

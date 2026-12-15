@@ -181,3 +181,24 @@ export function run() {
         .replace("/*VALUES*/", &values.join(","));
     assert_numbers(&source, &[("run", &[], 0.0)])
 }
+
+#[test]
+fn reusing_a_captured_descriptor_keeps_each_installed_value() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+const descriptor = {value: undefined, enumerable: false};
+function install(target, n) {
+    descriptor.value = {n};
+    try { Object.defineProperty(target, "field", descriptor); }
+    finally { descriptor.value = undefined; }
+}
+export function run(n: number): number {
+    const a = {}, b = {};
+    install(a, n);
+    install(b, n + 1);
+    return descriptor.value === undefined ? Number(a.field.n) + Number(b.field.n) : -1;
+}
+"#,
+        &[("run", &[7.0], 15.0)],
+    )
+}
