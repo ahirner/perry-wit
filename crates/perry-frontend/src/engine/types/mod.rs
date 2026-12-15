@@ -30,9 +30,9 @@ struct TypeInfo {
 enum TypeKey {
     Kind(TyKind),
     Layout(TyKind, LocId),
-    // The element of a growable cell is inferred from writes. A typed
-    // input with the same current element checks writes against its seed.
-    InferredArray(Ty),
+    // Mutable inputs retain their storage obligations when the current element equals
+    // that of a fixed array. Only inferred inputs can grow from later writes.
+    ArrayInput { element: Ty, inferred: bool },
     IteratorView(shapes::TypeName, Ty),
 }
 
@@ -104,7 +104,7 @@ impl TypeTable {
             TypeKey::Kind(kind) => (kind, None),
             TypeKey::Layout(kind, loc) => (kind, Some(loc)),
             TypeKey::IteratorView(name, _) => (TyKind::Named(name), None),
-            TypeKey::InferredArray(element) => (TyKind::Array(element), None),
+            TypeKey::ArrayInput { element, .. } => (TyKind::Array(element), None),
         };
         let mut open = matches!(kind, TyKind::Bottom | TyKind::Open | TyKind::TypeVar(_));
         let mut may_store_promise = matches!(
@@ -330,8 +330,8 @@ impl TypeTable {
     pub(crate) fn array(&mut self, element: Ty) -> Ty {
         self.intern_kind(TyKind::Array(element))
     }
-    pub(super) fn inferred_array_key(&mut self, element: Ty) -> Ty {
-        self.intern(TypeKey::InferredArray(element))
+    pub(super) fn array_storage_key(&mut self, element: Ty, inferred: bool) -> Ty {
+        self.intern(TypeKey::ArrayInput { element, inferred })
     }
 
     pub(super) fn iterator_view_key(&mut self, name: shapes::TypeName, properties: Ty) -> Ty {

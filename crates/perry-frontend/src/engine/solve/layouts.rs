@@ -445,11 +445,8 @@ impl Solver<'_, '_> {
             }
             _ => {
                 let item = if item == Ty::BOTTOM { Ty::OPEN } else { item };
-                if self.inferred_array(ty, root) {
-                    self.types.inferred_array_key(item)
-                } else {
-                    self.types.array(item)
-                }
+                self.types
+                    .array_storage_key(item, self.inferred_array(ty, root))
             }
         }
     }
