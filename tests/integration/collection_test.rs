@@ -921,6 +921,10 @@ export function mutation() {
  if(calls!==2 || mapped.length!==3 || 1 in mapped)return 8;
  try { delete a['length']; return 9; } catch(e) { if(!(e instanceof TypeError))return 10; }
  if(false in a || null in a)return 11;
+ if(b.unshift(7,8)!==6 || 2 in b || 4 in b || b[3]!==4 || b[5]!==2)return 12;
+ if(b.unshift()!==6 || b.shift()!==7 || b[0]!==8 || 1 in b)return 13;
+ const obj:any={0:"a",2:"c",length:3};
+ if(Array.prototype.unshift.call(obj,"x","y")!==5 || obj[2]!=="a" || 3 in obj || obj[4]!=="c")return 14;
  return 0;
 }
 export function materialization() {

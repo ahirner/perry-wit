@@ -699,6 +699,7 @@ builtins! {
     ArrayPrototype, Name("with"), 2, Script("arrayWith");
     ArrayPrototype, Name("pop"), 0, Script("arrayPop");
     ArrayPrototype, Name("shift"), 0, Script("arrayShift");
+    ArrayPrototype, Name("unshift"), 1, Script("arrayUnshift");
     ArrayPrototype, Name("splice"), 2, Script("arraySplice");
     ArrayPrototype, Name("map"), 1, Script("arrayMap");
     ArrayPrototype, Name("filter"), 1, Script("arrayFilter");
