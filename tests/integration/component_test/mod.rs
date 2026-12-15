@@ -378,6 +378,29 @@ export function run(input: number[], copy: boolean): Vectors {
 }
 
 #[test]
+fn mapped_records_can_widen_a_nullable_field() -> Result<()> {
+    boundary!(
+        "package test:arrays; world boundary { record entry { name: option<string> } export run: func() -> list<entry>; }"
+    );
+    let mut component = Instance::compile(
+        WIT,
+        r#"
+        interface Entry { name: string | null }
+        interface Present { name: string }
+        function make(name: string): Present { return { name }; }
+        export function run(): Entry[] { return ["x"].map(make); }
+        "#,
+    )?;
+    component.check(
+        "run",
+        (),
+        &vec![Entry {
+            name: Some("x".into()),
+        }],
+    )
+}
+
+#[test]
 fn widening_a_set_input_preserves_other_array_layouts() -> Result<()> {
     let mut component = Instance::compile(
         "package test:sets; world boundary { export run: func(values: list<string>) -> bool; }",
@@ -395,6 +418,24 @@ fn widening_a_set_input_preserves_other_array_layouts() -> Result<()> {
     )?;
     component.check("run", (vec!["x"],), &true)?;
     component.check("run", (vec!["y"],), &false)
+}
+
+#[test]
+fn fresh_set_elements_stay_dense_when_another_array_has_holes() -> Result<()> {
+    let mut component = Instance::compile(
+        "package test:sets; world boundary { export run: func(values: list<string>) -> bool; }",
+        r#"
+        export function run(values: string[]): boolean {
+            const item = values.length ? "x" : null;
+            delete values[0];
+            const sets = new Map<number, Set<string | null>>();
+            sets.set(0, new Set([item]));
+            return sets.get(0)?.has(item) ?? false;
+        }
+        "#,
+    )?;
+    component.check("run", (vec!["x"],), &true)?;
+    component.check("run", (Vec::<String>::new(),), &true)
 }
 
 #[test]

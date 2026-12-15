@@ -184,6 +184,34 @@ impl TypeTable {
         self.accepts_in(expected, actual, None, &mut Vec::new())
     }
 
+    /// A named array element may widen fields of an inferred record,
+    /// but must not add or discard fields from its storage.
+    pub(in crate::engine) fn wider_record(
+        &mut self,
+        ctx: &Context,
+        decls: &shapes::Declarations<'_>,
+        left: Ty,
+        right: Ty,
+    ) -> Option<Ty> {
+        let context = ResultContext {
+            ctx,
+            decls,
+            storage: &|_| None,
+        };
+        let a = context.structure(self, left).unwrap_or(left);
+        let b = context.structure(self, right).unwrap_or(right);
+        if a == left && b == right {
+            return None;
+        }
+        self.paired_records(a, b, true)?;
+        if self.accepts_in(a, b, Some(&context), &mut Vec::new()) {
+            Some(left)
+        } else {
+            self.accepts_in(b, a, Some(&context), &mut Vec::new())
+                .then_some(right)
+        }
+    }
+
     pub(in crate::engine) fn accepts_result(
         &mut self,
         ctx: &Context,

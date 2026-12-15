@@ -481,6 +481,12 @@ mod tests {
         let o2 = table.object(&[a, b], None);
         assert_ne!(o1, o2);
 
+        let pending = table.promise(Ty::NULL);
+        let nullable = table.union(&[Ty::NULL, o1]);
+        let complete = table.promise(nullable);
+        assert_eq!(table.join(pending, complete), complete);
+        assert_eq!(table.join(complete, pending), complete);
+
         let hir_u = HirType::Union(vec![HirType::String, HirType::Number, HirType::Void]);
         let interned = table.intern_hir(&ctx, &hir_u, true);
         assert_eq!(interned, u3);

@@ -416,9 +416,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.types
                 .normalize_for_storage(self.ctx, self.decls, val_ty)
         };
-        if !self.is_shaped_as(next, stored) && !self.is_shaped_as(stored, next) {
-            self.write_loc(elem_loc, next);
+        if self.is_shaped_as(next, stored) || self.is_shaped_as(stored, next) {
+            return;
         }
+        if let Some(record) = self.types.wider_record(self.ctx, self.decls, stored, next) {
+            self.facts.set(root, record);
+            return;
+        }
+        self.write_loc(elem_loc, next);
     }
 
     pub(super) fn push_values(

@@ -143,6 +143,11 @@ pub(crate) struct Iteration<'a> {
     pub(crate) dense: bool,
 }
 
+/// A fresh literal has no earlier aliases. Holes lower to ArraySpread.
+pub(crate) fn dense_literal(source: &Expr) -> bool {
+    matches!(source, Expr::Array(..))
+}
+
 impl<'h> Locals<'h> {
     pub(crate) fn for_of<'a>(&self, init: Option<&'a Stmt>) -> Option<Iteration<'a>> {
         let Stmt::Let {
@@ -159,8 +164,7 @@ impl<'h> Locals<'h> {
             .then_some(Iteration {
                 binding: *id,
                 source,
-                // A fresh literal has no earlier aliases. Holes lower to ArraySpread.
-                dense: matches!(source, Expr::Array(..)),
+                dense: dense_literal(source),
             })
     }
 

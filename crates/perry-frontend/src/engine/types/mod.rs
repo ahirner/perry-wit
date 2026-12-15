@@ -678,8 +678,10 @@ impl TypeTable {
                 });
             }
             (TyKind::Promise(l, _), TyKind::Promise(r, _)) => {
-                let records = self.closed_record(l).is_some() && self.closed_record(r).is_some();
-                return self.same_shape(l, r, records);
+                let can_widen = self.is_nullish_only(l)
+                    || self.is_nullish_only(r)
+                    || self.closed_record(l).is_some() && self.closed_record(r).is_some();
+                return self.same_shape(l, r, can_widen);
             }
             (TyKind::Array(l), TyKind::Array(r)) => {
                 if self.tracked_array(a).is_some() || self.tracked_array(b).is_some() {

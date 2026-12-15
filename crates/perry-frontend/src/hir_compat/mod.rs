@@ -34,7 +34,9 @@ pub(crate) use locations::{display_name, function_label, has_source_offset, stri
 mod iteration;
 pub(crate) use iteration::selected_operand;
 mod methods;
-pub(crate) use iteration::{Availability, Binding, Iteration, Locals, RecordExpr, tuple_position};
+pub(crate) use iteration::{
+    Availability, Binding, Iteration, Locals, RecordExpr, dense_literal, tuple_position,
+};
 mod streams;
 mod timers;
 mod witnesses;

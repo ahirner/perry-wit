@@ -12,6 +12,15 @@ export function initializeMap<I>(this: unknown, entries: I): void {
   }
 }
 
+export function initializeDenseSet<I>(this: unknown, items: I): void {
+  for (let i = 0; i < items.length; i++) {
+    if (i in items) {
+      const item = items[i];
+      this.add(item);
+    }
+  }
+}
+
 export function initializeSet<I>(this: unknown, items: I): void {
   if (items === null || items === undefined) { return; }
   for (const item of items) { this.add(item); }

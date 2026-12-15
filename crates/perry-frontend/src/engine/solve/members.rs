@@ -213,6 +213,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else {
                 None
             };
+            let dense = hir_compat::dense_literal(init);
             let value = self.eval_expected(s, init, context)?;
             for arg in extra {
                 self.eval_expr(s, arg)?;
@@ -226,6 +227,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     builtins::iterated_element(self.ctx, self.decls, self.types, source)
             {
                 match (kind, self.types.kind(elem)) {
+                    (Set, _) if dense => parameters[0] = elem,
                     (Set, _) => parameters[0] = self.element_read(s.inst, source, elem),
                     (Map, TyKind::Array(value)) => {
                         parameters.fill(self.types.with_absences(value, Absence::Undefined))
@@ -236,7 +238,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     _ => {}
                 }
             }
-            input = Some(value);
+            input = Some((value, dense));
         }
         if parameters.contains(&Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
@@ -257,9 +259,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.types
                 .generic(base, &parameters[..if kind == Map { 2 } else { 1 }])
         });
-        let plan = if let Some(input) = input {
+        let plan = if let Some((input, dense)) = input {
             let initializer = self.index.runtime_template(match kind {
                 Map => "initializeMap",
+                Set if dense => "initializeDenseSet",
                 Set => "initializeSet",
             })?;
             let (target, _) =
