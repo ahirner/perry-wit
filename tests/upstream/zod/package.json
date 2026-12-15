@@ -1,0 +1,9 @@
+{
+  "name": "perry-zod-tests",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "rolldown": "1.3.2",
+    "zod": "4.6.7"
+  }
+}
