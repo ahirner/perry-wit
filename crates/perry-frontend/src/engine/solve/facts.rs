@@ -47,6 +47,7 @@ pub(super) enum Fact {
     Dynamic(TemplateId),
     /// The class constructor itself escaped as a dynamic value.
     EscapedConstructor(ClassId),
+    ClassInstances(ClassId),
     /// The closure template's values are compared with each other, so each evaluation allocates
     /// an environment that identifies it, even without captures.
     Identity(TemplateId),
@@ -55,7 +56,7 @@ pub(super) enum Fact {
 }
 
 /// The number of [Fact] kinds.
-const KINDS: usize = 9;
+const KINDS: usize = 10;
 
 impl Fact {
     fn key(self) -> (usize, usize) {
@@ -69,6 +70,7 @@ impl Fact {
             Self::Exception(ty) => (6, ty.index()),
             Self::Origin(id) => (7, id.index()),
             Self::Effects(id) => (8, id.index()),
+            Self::ClassInstances(id) => (9, id.0 as usize),
         }
     }
 }

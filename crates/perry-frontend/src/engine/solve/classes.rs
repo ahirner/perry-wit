@@ -386,6 +386,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             emitted_name,
         });
         self.class_index.insert(key, cinst_id);
+        self.facts.mark(Fact::ClassInstances(class));
 
         let mut activate = |template| {
             self.request_instance(

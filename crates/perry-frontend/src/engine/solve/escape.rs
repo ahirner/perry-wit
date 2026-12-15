@@ -201,6 +201,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     kind if let Some((name, _)) = kind.nominal()
                         && let Some(class) = self.decls.symbol(name).and_then(|s| s.class_id()) =>
                     {
+                        if let Some((reader, _)) = self.active_site {
+                            self.subscriptions.read(reader, Fact::ClassInstances(class));
+                        }
                         for (id, instance) in self.class_insts.iter_enumerated() {
                             if instance.class == class {
                                 pending.push(self.types.class_inst(id));
