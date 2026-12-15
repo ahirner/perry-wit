@@ -474,6 +474,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(runtime_call) = hir_compat::runtime_call(callee, args) {
                 use hir_compat::RuntimeCall::*;
                 match runtime_call {
+                    ToNumeric(_) => return self.coerce_numeric(s.inst, arg_tys[0]),
                     AppendArraySlot(array, value) => {
                         self.append_slot(s.inst, array, value);
                         return Ok(Ty::VOID);

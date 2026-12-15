@@ -27,6 +27,10 @@ impl<'s> Bindings<'s> {
         }
     }
 
+    pub(super) fn is_checked(&self, id: LocalId) -> bool {
+        self.locals.is_checked(id)
+    }
+
     pub(super) fn is_global(&self, id: LocalId) -> bool {
         self.locals
             .row(id)

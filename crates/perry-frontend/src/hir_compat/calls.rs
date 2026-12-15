@@ -323,6 +323,7 @@ impl LiteralOp {
 pub(crate) const THIS_BEFORE_SUPER: &str = "Must call super constructor in derived class before accessing 'this' or returning from derived constructor";
 
 pub(crate) enum RuntimeCall<'a> {
+    ToNumeric(&'a Expr),
     MapStorage(&'a Expr),
     Literal(LiteralOp, &'a [Expr]),
     Unresolved(&'a str, Runtime),
@@ -387,7 +388,11 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
     let Expr::ExternFuncRef { name, .. } = callee else {
         return None;
     };
-    if let Some(member) = crate::modules::runtime_member(name) {
+    let member = crate::modules::runtime_member(name);
+    if let (TDZ_THROW, [Expr::String(name)]) = (member.unwrap_or(name), args) {
+        return Some(Throw(ReferenceError, tdz_message(name).into()));
+    }
+    if let Some(member) = member {
         return Some(match (member, args) {
             ("mapWithStorage", [rows]) => RuntimeCall::MapStorage(rows),
             ("makeIterator", [source, Expr::String(view)]) => {
@@ -408,6 +413,7 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
         return Some(RuntimeCall::Literal(op, args));
     }
     Some(match (name.as_str(), args) {
+        ("js_to_numeric", [value]) => RuntimeCall::ToNumeric(value),
         ("js_global_get_or_throw_unresolved", [Expr::String(name)]) => {
             RuntimeCall::Unresolved(name, Runtime::GlobalBinding)
         }
@@ -424,10 +430,6 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
         ("js_throw_reference_error_this_before_super", []) => {
             Throw(ReferenceError, THIS_BEFORE_SUPER.into())
         }
-        (TDZ_THROW, [Expr::String(name)]) => Throw(
-            ReferenceError,
-            format!("Cannot access '{name}' before initialization").into(),
-        ),
         (
             "js_throw_reference_error_unresolved_get"
             | "js_throw_reference_error_unresolved_assignment",

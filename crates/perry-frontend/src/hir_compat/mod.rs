@@ -8,10 +8,12 @@ use perry_hir::{
 use perry_parser::swc_ecma_ast as ast;
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::{Diagnostic, bail_internal, codes};
+use rustc_hash::FxHashSet;
 use std::collections::HashMap;
 use swc_common::util::take::Take;
-use swc_common::{GLOBALS, Globals, Mark, SyntaxContext};
+use swc_common::{DUMMY_SP, GLOBALS, Globals, Mark, SyntaxContext};
 use swc_ecma_transforms_base::resolver;
+use swc_ecma_utils::ExprFactory;
 use swc_ecma_visit::{VisitMut, VisitMutWith};
 
 mod calls;
@@ -23,7 +25,7 @@ pub(crate) use calls::{
     instance_class, member, runtime_call, stringify_options,
 };
 pub(crate) use classes::{
-    ClassOp, FieldKey, FreshStatics, PrivateName, StaticInit, SuperAccess, class_op,
+    ClassCaptures, ClassOp, FieldKey, FreshStatics, PrivateName, StaticInit, SuperAccess, class_op,
     direct_constructor, hidden_field, is_static_block, static_slot, super_arguments, super_member,
 };
 pub(crate) use dispose::{dispose_method, is_dispose_symbol, take_dispose_aliases};
@@ -44,12 +46,29 @@ pub(crate) use witnesses::{
     ExportDeclaration, ResourceClasses, SourceWitness, Target, Witness, Witnesses, adapter_name,
 };
 
+fn call(name: &str, args: Vec<ast::ExprOrSpread>) -> ast::Expr {
+    ast::Ident::new_no_ctxt(crate::source::module_binding_name(0, name).into(), DUMMY_SP)
+        .as_call(DUMMY_SP, args)
+}
+
+fn before_initialization(id: &ast::Ident) -> ast::Expr {
+    call(
+        perry_hir::tdz_check::TDZ_THROW,
+        vec![ast::Lit::Str(id.sym.clone().into()).as_arg()],
+    )
+}
+
+pub(crate) fn tdz_message(name: &str) -> String {
+    format!("Cannot access '{name}' before initialization")
+}
+
 struct Prepare<'a> {
     locations: &'a Locations<'a>,
     analysis: &'a mut crate::source::Analysis,
     local_types: Vec<ast::ModuleItem>,
     type_names: LocalTypeNames,
     type_scope: Vec<ast::Ident>,
+    uninitialized: FxHashSet<ast::Id>,
     unresolved: SyntaxContext,
     error: Option<Diagnostic>,
     generators: bool,
@@ -60,6 +79,18 @@ struct Prepare<'a> {
 }
 
 impl Prepare<'_> {
+    fn activation<T: VisitMutWith<Self>>(
+        &mut self,
+        node: &mut T,
+        generator: Option<GeneratorKind>,
+    ) {
+        let outer = std::mem::take(&mut self.uninitialized);
+        let previous = std::mem::replace(&mut self.generator, generator);
+        node.visit_mut_children_with(self);
+        self.generator = previous;
+        self.uninitialized = outer;
+    }
+
     fn enter_types(&mut self, params: Option<&ast::TsTypeParamDecl>) -> usize {
         let start = self.type_scope.len();
         if let Some(params) = params {
@@ -173,34 +204,34 @@ impl VisitMut for Prepare<'_> {
 
     fn visit_mut_function(&mut self, function: &mut ast::Function) {
         self.generators |= function.is_generator;
-        let outer = self.generator;
-        self.generator = match (function.is_generator, function.is_async) {
+        let generator = match (function.is_generator, function.is_async) {
             (false, _) => None,
             (true, false) => Some(GeneratorKind::Sync),
             (true, true) => Some(GeneratorKind::Async),
         };
         let scope = self.enter_types(function.type_params.as_deref());
-        function.visit_mut_children_with(self);
+        self.activation(function, generator);
         self.type_scope.truncate(scope);
         // Keep the protocol on the signature for Perry's fixed-state transform.
         // Only source type parameters participate in local type captures.
-        if self.generator == Some(GeneratorKind::Async) {
+        if generator == Some(GeneratorKind::Async) {
             function.is_async = false;
             let marker = ast::Ident::new_no_ctxt(ASYNC_GENERATOR.into(), function.span);
             type_parameters(&mut function.type_params, function.span)
                 .push(type_parameter(marker, None));
         }
-        self.generator = outer;
     }
 
     fn visit_mut_constructor(&mut self, constructor: &mut ast::Constructor) {
-        let outer = self.generator.take();
-        constructor.visit_mut_children_with(self);
-        self.generator = outer;
+        self.activation(constructor, None);
     }
 
     fn visit_mut_var_declarator(&mut self, decl: &mut ast::VarDeclarator) {
-        decl.visit_mut_children_with(self);
+        decl.init.visit_mut_with(self);
+        crate::source::pattern_bindings(&decl.name, &mut |id, _| {
+            self.uninitialized.remove(&id.to_id());
+        });
+        decl.name.visit_mut_with(self);
         if matches!(decl.name, ast::Pat::Array(_))
             && let Some(source) = &mut decl.init
         {
@@ -218,7 +249,47 @@ impl VisitMut for Prepare<'_> {
         }
     }
 
+    fn visit_mut_prop(&mut self, prop: &mut ast::Prop) {
+        if let ast::Prop::Shorthand(id) = prop
+            && self.uninitialized.contains(&id.to_id())
+        {
+            *prop = ast::Prop::KeyValue(ast::KeyValueProp {
+                key: id.clone().into(),
+                value: Box::new(before_initialization(id)),
+            });
+        } else {
+            prop.visit_mut_children_with(self);
+        }
+    }
+
     fn visit_mut_expr(&mut self, expr: &mut ast::Expr) {
+        // HIR looks up a bare name before registering a shadowing declaration.
+        // Only accesses in the same activation are known to be in its TDZ.
+        let reference = match expr {
+            ast::Expr::Ident(id) => Some(&*id),
+            ast::Expr::Assign(assignment) => assignment.left.as_ident().map(|name| &name.id),
+            ast::Expr::Update(update) => update.arg.as_ident(),
+            _ => None,
+        };
+        if let Some(id) = reference
+            && self.uninitialized.contains(&id.to_id())
+        {
+            let span = id.span;
+            let throw = before_initialization(id);
+            *expr = if let ast::Expr::Assign(assign) = expr
+                && assign.op == ast::AssignOp::Assign
+            {
+                assign.right.visit_mut_with(self);
+                ast::SeqExpr {
+                    span,
+                    exprs: vec![assign.right.take(), Box::new(throw)],
+                }
+                .into()
+            } else {
+                throw
+            };
+            return;
+        }
         let async_generator =
             matches!(expr, ast::Expr::Fn(f) if f.function.is_async && f.function.is_generator);
         expr.visit_mut_children_with(self);
@@ -248,18 +319,27 @@ impl VisitMut for Prepare<'_> {
     }
 
     fn visit_mut_arrow_expr(&mut self, arrow: &mut ast::ArrowExpr) {
-        let outer = self.generator.take();
         let scope = self.enter_types(arrow.type_params.as_deref());
-        arrow.visit_mut_children_with(self);
+        self.activation(arrow, None);
         self.type_scope.truncate(scope);
         if let Some(result) = arrow.return_type.take() {
             preserve_annotation(&mut arrow.type_params, result.span, result.type_ann);
         }
-        self.generator = outer;
     }
 
     fn visit_mut_stmts(&mut self, stmts: &mut Vec<ast::Stmt>) {
         let case = std::mem::take(&mut self.case);
+        for stmt in &*stmts {
+            if let ast::Stmt::Decl(ast::Decl::Var(var)) = stmt
+                && var.kind != ast::VarDeclKind::Var
+            {
+                for decl in &var.decls {
+                    crate::source::pattern_bindings(&decl.name, &mut |id, _| {
+                        self.uninitialized.insert(id.to_id());
+                    });
+                }
+            }
+        }
         stmts.visit_mut_children_with(self);
         stmts.retain_mut(|stmt| {
             let (id, params) = match stmt {
@@ -318,7 +398,31 @@ impl VisitMut for Prepare<'_> {
             labels.push((labeled.span, labeled.label.clone()));
             inner = &mut labeled.body;
         }
-        if let ast::Stmt::ForOf(iteration) = inner {
+        // HIR's single For::init slot loses TDZs and mutability, and can
+        // reorder split declarations. Give the head its own lexical block.
+        if let ast::Stmt::For(loop_) = inner
+            && let Some(ast::VarDeclOrExpr::VarDecl(decl)) = &mut loop_.init
+            && !decl.span.is_dummy()
+            && decl.kind != ast::VarDeclKind::Var
+        {
+            if decl.kind == ast::VarDeclKind::Let {
+                for declarator in &decl.decls {
+                    crate::source::pattern_bindings(&declarator.name, &mut |id, _| {
+                        self.analysis
+                            .record_iteration(id.span, Binding::PerIteration);
+                    });
+                }
+            }
+            let span = loop_.span;
+            let decl = ast::Stmt::Decl(ast::Decl::Var(decl.take()));
+            loop_.init = None;
+            *statement = ast::BlockStmt {
+                span,
+                stmts: vec![decl, statement.take()],
+                ..Default::default()
+            }
+            .into();
+        } else if let ast::Stmt::ForOf(iteration) = inner {
             match self.lower_for_of(iteration.take(), labels) {
                 Ok(lowered) => *statement = lowered,
                 Err(error) => {
@@ -357,7 +461,20 @@ impl VisitMut for Prepare<'_> {
     }
 
     fn visit_mut_class_member(&mut self, member: &mut ast::ClassMember) {
-        member.visit_mut_children_with(self);
+        // Instance initializers run at construction. Computed keys and
+        // static initializers execute as part of the class definition.
+        match member {
+            ast::ClassMember::ClassProp(prop) if !prop.is_static => {
+                prop.key.visit_mut_with(self);
+                self.activation(&mut prop.value, None);
+                prop.type_ann.visit_mut_with(self);
+            }
+            ast::ClassMember::PrivateProp(prop) if !prop.is_static => {
+                self.activation(&mut prop.value, None);
+                prop.type_ann.visit_mut_with(self);
+            }
+            _ => member.visit_mut_children_with(self),
+        }
         classes::preserve_member(member);
     }
 }
@@ -398,6 +515,7 @@ pub(crate) fn lower<'s, 'r>(
         local_types: Vec::new(),
         type_names: LocalTypeNames::default(),
         type_scope: Vec::new(),
+        uninitialized: FxHashSet::default(),
         unresolved,
         error: None,
         generators: false,

@@ -727,13 +727,5 @@ impl Facts {
             return;
         }
         self.mark(Fact::Escape(template));
-        for &local in index.template_captures(template) {
-            if index.locals.rows[local]
-                .flags
-                .intersects(LocalFlags::BOXED_TRIGGER)
-            {
-                self.boxed_locals.insert(local.index());
-            }
-        }
     }
 }

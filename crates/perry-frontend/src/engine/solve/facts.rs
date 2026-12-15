@@ -82,7 +82,6 @@ pub(super) struct Facts {
     parents: IdxVec<LocId, LocId>,
     pub(super) dirty: [BitSet; KINDS],
     pub(super) escaping: BitSet,
-    pub(super) boxed_locals: BitSet,
     pub(super) dynamic: BitSet,
     pub(super) escaped_constructors: BitSet,
     pub(super) identified: BitSet,
@@ -97,7 +96,6 @@ pub(super) struct ResolvedFacts {
     pub(super) locations: IdxVec<LocId, Ty>,
     pub(super) self_nested_locs: BitSet,
     pub(super) escaping_env_templates: BitSet,
-    pub(super) boxed_locals: BitSet,
     pub(super) flags: ProgramFlags,
 }
 
@@ -231,6 +229,15 @@ impl Facts {
             loc = self.parents[loc];
         }
         (loc, self.values[loc].ty)
+    }
+
+    pub(super) fn settle(&mut self, loc: LocId, value: Ty) -> bool {
+        let root = self.root(loc);
+        if self.values[root].ty != Ty::BOTTOM || self.declared.contains(root.index()) {
+            return false;
+        }
+        self.set(root, value);
+        true
     }
 
     pub(super) fn write(&mut self, types: &mut TypeTable, loc: LocId, value: Ty) {
@@ -521,7 +528,6 @@ impl Facts {
             locations: self.values.map(|v| v.ty),
             self_nested_locs: self.self_nested,
             escaping_env_templates: self.escaping,
-            boxed_locals: self.boxed_locals,
             flags: self.flags,
         }
     }

@@ -39,6 +39,20 @@ impl<'a> Member<'a> {
         Self::Field(field.name.as_str().into(), visibility, ty)
     }
 
+    fn assigned(
+        &self,
+        b: &mut FunctionBuilder<'a, '_>,
+        ctx: &mut Context,
+        expr: &'a Expr,
+    ) -> Result<Value> {
+        match *self {
+            Self::Field(_, _, ty) | Self::Dictionary(_, _, ty) | Self::Element(_, ty) => {
+                b.expression_with(ctx, expr, Some(ty))
+            }
+            _ => b.expression(ctx, expr),
+        }
+    }
+
     fn check(
         &self,
         b: &mut FunctionBuilder,
@@ -265,6 +279,19 @@ impl<'s> FunctionBuilder<'s, '_> {
             access,
         } = reference;
         let dynamic = matches!(resolution, Some(SiteResolution::DynamicMember(_)));
+        let locals = &self.shapes.specialization.instances.locals;
+        if let Some((id, expr)) = locals.checked_class_write(reference) {
+            let ty = self.local_binding(ctx, id)?.writes.carrier;
+            let ty = if dynamic {
+                JsonType::get(ctx).into()
+            } else {
+                present_type(ctx, ty)
+            };
+            let slot = self.member_slot(ctx, site, ty, key)?;
+            let value = slot.assigned(self, ctx, expr)?;
+            let object = self.defined_operand(ctx, object)?;
+            return slot.write(self, ctx, object, value).map(Some);
+        }
         let receiver = if matches!(object, Expr::ClassRef(_))
             && let Some(field) = self.static_field(object)
         {
@@ -326,12 +353,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     None
                 };
                 let slot = self.member_slot(ctx, site, payload.unwrap_or(ty), key)?;
-                let value = match slot {
-                    Member::Field(_, _, ty)
-                    | Member::Dictionary(_, _, ty)
-                    | Member::Element(_, ty) => self.expression_with(ctx, expr, Some(ty))?,
-                    _ => self.expression(ctx, expr)?,
-                };
+                let value = slot.assigned(self, ctx, expr)?;
                 // PutValue checks the base and private brand after evaluating the RHS.
                 let mut object = self.defined(ctx, receiver)?;
                 if let Some(payload) = payload {

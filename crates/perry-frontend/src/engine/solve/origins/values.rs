@@ -309,9 +309,7 @@ impl<'h> Solver<'h, '_> {
                 .allocation(Site::new(inst, Operation::Binding(local)));
             value.origin = self.facts.origins.join(value.origin, external);
         }
-        if info.flags.contains(LocalFlags::CAPTURED) || info.owner != self.instances[inst].template
-        {
-            let base = self.environment(inst, info.owner);
+        if let Some(base) = self.captured_environment(inst, local) {
             self.store(inst, base, Selector::Capture(local), value);
         }
         if info.owner == self.instances[inst].template
@@ -321,19 +319,17 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
+    fn captured_environment(&mut self, inst: InstanceId, local: LocalIdx) -> Option<Provenance> {
+        let info = self.index.locals.rows[local];
+        debug_assert!(info.captured() || info.owner == self.instances[inst].template);
+        info.captured().then(|| self.environment(inst, info.owner))
+    }
+
     fn local_origin(&mut self, site: Site, id: LocalId) -> Provenance {
         let Some(local) = self.index.local_idx(id) else {
             return Provenance::UNKNOWN;
         };
-        self.binding_origin(site, local)
-    }
-
-    fn binding_origin(&mut self, site: Site, local: LocalIdx) -> Provenance {
-        let info = self.index.locals.rows[local];
-        if info.flags.contains(LocalFlags::CAPTURED)
-            || info.owner != self.instances[site.owner].template
-        {
-            let base = self.environment(site.owner, info.owner);
+        if let Some(base) = self.captured_environment(site.owner, local) {
             return self.load(site, base, Selector::Capture(local));
         }
         let Some(loc) = self.local_location(site.owner, local) else {
@@ -988,9 +984,7 @@ impl<'h> Solver<'h, '_> {
             if let Expr::LocalGet(id) = expr {
                 if let Some(local) = self.index.local_idx(*id)
                     && self.index.locals.rows[local].owner == self.instances[reader].template
-                    && !self.index.locals.rows[local]
-                        .flags
-                        .contains(LocalFlags::WRITTEN_FROM_CLOSURE)
+                    && self.index.locals.rows[local].rebinding != Rebinding::External
                     && let Some(loc) = self.local_location(reader, local)
                     && let origin @ (Provenance::Field(..)
                     | Provenance::Parameter(_)

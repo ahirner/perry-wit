@@ -269,6 +269,9 @@ impl<'h> Solver<'h, '_> {
         source: Ty,
         operand: &Expr,
     ) -> Result<Option<Ty>> {
+        if matches!(source, Ty::BOTTOM | Ty::NEVER) {
+            return Ok(Some(source));
+        }
         let element = builtins::iterated_element(self.ctx, self.decls, self.types, source);
         let mut overridden = self.iterator_overridden(caller, source);
         if let TyKind::Union(arms) = self.types.kind(source) {

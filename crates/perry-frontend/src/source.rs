@@ -1,5 +1,5 @@
 //! Source validation, lexical binding facts and expression locations from SWC.
-use crate::engine::types::LocalFlags;
+use crate::engine::types::{InitialValue, LocalFlags};
 use crate::hir_compat::Locations;
 pub(crate) mod constructors;
 pub(crate) use constructors::{CollectionKind, Constructor};
@@ -59,6 +59,8 @@ impl ClassId {
 /// such as an unannotated parameter, a `catch` binding or a nested function name, has no facts.
 #[derive(Clone, Copy, Default)]
 struct SourceBinding {
+    initial: InitialValue,
+    iteration: Option<crate::hir_compat::Binding>,
     inferred_end: Option<u32>,
     flags: LocalFlags,
 }
@@ -138,9 +140,8 @@ impl Analysis {
         self.bindings.entry(span.lo.0).or_default()
     }
 
-    pub(crate) fn record_iteration(&mut self, span: Span) {
-        self.record_inferred(span);
-        self.binding(span).flags.insert(LocalFlags::FOR_OF);
+    pub(crate) fn record_iteration(&mut self, span: Span, binding: crate::hir_compat::Binding) {
+        self.binding(span).iteration = Some(binding);
     }
 
     /// A binding at `span` that the compiler declares without a type annotation.
@@ -318,10 +319,6 @@ pub(crate) fn analyze(
                     }
                 } else if let Some(name) = name {
                     let binding = self.analysis.binding(span);
-                    if kind == Declaration::Lexical && !binding.flags.contains(LocalFlags::DEFERRED)
-                    {
-                        binding.flags.insert(LocalFlags::INITIALIZED_LEXICAL);
-                    }
                     if !annotated {
                         binding.inferred_end = Some(span.hi.0);
                     }
@@ -483,21 +480,6 @@ pub(crate) fn analyze(
             }
             arrow.visit_mut_children_with(self);
         }
-        fn visit_mut_for_stmt(&mut self, stmt: &mut ast::ForStmt) {
-            if let Some(ast::VarDeclOrExpr::VarDecl(var)) = &stmt.init
-                && var.kind == ast::VarDeclKind::Let
-            {
-                for decl in &var.decls {
-                    pattern_bindings(&decl.name, &mut |id, _| {
-                        self.analysis
-                            .binding(id.span)
-                            .flags
-                            .insert(LocalFlags::FOR_HEAD);
-                    });
-                }
-            }
-            stmt.visit_mut_children_with(self);
-        }
         fn visit_mut_for_head(&mut self, head: &mut ast::ForHead) {
             if let ast::ForHead::VarDecl(var) = head {
                 for decl in &mut var.decls {
@@ -544,10 +526,8 @@ pub(crate) fn analyze(
                                 .insert(LocalFlags::ASSERTED);
                         }
                     } else {
-                        self.analysis
-                            .binding(name.span)
-                            .flags
-                            .insert(LocalFlags::DEFERRED);
+                        // HIR uses the same expression for a missing initializer and an explicit `= undefined`.
+                        self.analysis.binding(name.span).initial = InitialValue::Undefined;
                     }
                 }
                 self.record_pattern(&decl.name, kind);

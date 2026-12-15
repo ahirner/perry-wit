@@ -207,10 +207,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             program::Parameter::Source(source)
             | program::Parameter::Arguments(source, _)
             | program::Parameter::Capture(source, _) => {
-                if let Some(crate::engine::Storage::Boxed { ty, init }) =
+                if let Some(crate::engine::Storage::Boxed { ty, local }) =
                     self.local_storage(source.id)
                 {
-                    let layout = self.shapes.box_layout(ctx, ty, init)?;
+                    let layout = self.shapes.box_layout(ctx, ty, local)?;
                     return self.declare_cell(ctx, source.id, layout, value);
                 }
                 let binding = param.binding;
@@ -252,8 +252,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                         EnvironmentField::Capture { local, ty, cell } => {
                             let captured = self.capture_field(ctx, value, slot)?;
                             let mut binding = self.initialized_local(ctx, captured);
-                            if let Some(init) = cell {
-                                let (_, payload) = self.shapes.box_layout(ctx, ty, init)?;
+                            if cell {
+                                let (_, payload) = self.shapes.box_layout(ctx, ty, local)?;
                                 binding = binding.captured(payload);
                             }
                             self.shapes.bindings.insert(local, binding)?;
@@ -410,6 +410,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         if let Some(call) = hir_compat::runtime_call(callee, args) {
             return match call {
+                RuntimeCall::ToNumeric(expr) => {
+                    let value = self.expression(ctx, expr)?;
+                    let [number] = self.map_numeric(ctx, value, |_, _, value, _| Ok([value]))?;
+                    Ok(Some(number))
+                }
                 RuntimeCall::AppendArraySlot(array, value) => {
                     let array = self.defined_operand(ctx, array)?;
                     self.append_slot(ctx, array, value)?;

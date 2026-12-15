@@ -70,12 +70,12 @@ impl<'h> Solver<'h, '_> {
                         pending.extend(writes.iter().copied());
                     }
                 }
-                Write::Local(id) => s.guards.assign(id),
+                Write::Local(id) => s.guards.invalidate_binding(id),
                 Write::Reentry => s.guards.invalidate_writes(|id, path, tag| {
                     !path.is_empty()
                         || tag.is_some()
                         || self.index.locals.row(id).is_some_and(|info| {
-                            info.flags.contains(LocalFlags::WRITTEN_FROM_CLOSURE)
+                            info.can_change_during_reentry(self.instances[s.inst].template)
                         })
                 }),
                 Write::Property(base, key) => s.guards.invalidate_writes(|id, path, tag| {
@@ -118,7 +118,7 @@ impl<'h> Solver<'h, '_> {
             Expr::LocalSet(id, _) | Expr::Update { id, .. } => Some(Write::Local(*id)),
             Expr::StaticFieldSet { .. } => {
                 if let Some((local, _)) = self.index.expressions.static_field(expr) {
-                    s.guards.initialize(self.index.locals.rows[local].id);
+                    s.guards.mark_assigned(self.index.locals.rows[local].id);
                 }
                 Some(Write::Property(None, Property::Any))
             }
@@ -157,9 +157,9 @@ impl<'h> Solver<'h, '_> {
                 .index
                 .locals
                 .row(*id)
-                .is_some_and(|info| info.flags.contains(LocalFlags::INFERRED_DEFERRED))
+                .is_some_and(|info| info.infers_assignments())
             {
-                s.guards.initialize(*id);
+                s.guards.mark_assigned(*id);
             }
         }
     }

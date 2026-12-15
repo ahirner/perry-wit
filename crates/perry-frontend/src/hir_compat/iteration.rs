@@ -7,6 +7,7 @@ use crate::engine::types::{IdxVec, LocalFlags, LocalIdx, LocalInfo, TemplateId};
 pub(crate) struct Locals<'h> {
     pub(crate) rows: IdxVec<LocalIdx, LocalInfo>,
     ids: Vec<LocalSlot>,
+    pub(crate) checked: crate::engine::BitSet,
     elements: Vec<Element<'h>>,
 }
 
@@ -20,6 +21,9 @@ enum LocalSlot {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Binding {
+    ClassCell(LocalId),
+    PerIteration,
+    Element,
     Step,
     Guard,
     Expanded,
@@ -153,15 +157,16 @@ impl<'h> Locals<'h> {
         else {
             return None;
         };
-        self.row(*id)?
-            .flags
-            .contains(LocalFlags::FOR_OF)
-            .then_some(Iteration {
-                binding: *id,
-                source,
-                // A fresh literal has no earlier aliases. Holes lower to ArraySpread.
-                dense: matches!(source, Expr::Array(..)),
-            })
+        matches!(self.binding(*id), Some(Binding::Element)).then_some(Iteration {
+            binding: *id,
+            source,
+            // A fresh literal has no earlier aliases. Holes lower to ArraySpread.
+            dense: matches!(source, Expr::Array(..)),
+        })
+    }
+
+    pub(crate) fn is_checked(&self, id: LocalId) -> bool {
+        self.checked.contains(id as usize)
     }
 
     pub(crate) fn index(&self, id: LocalId) -> Option<LocalIdx> {
@@ -207,11 +212,16 @@ impl<'h> Locals<'h> {
         index
     }
 
-    pub(crate) fn index_definition(&mut self, stmt: &Stmt) {
+    pub(crate) fn index_definition(
+        &mut self,
+        stmt: &'h Stmt,
+        classes: &mut super::ClassCaptures<'h>,
+    ) {
         let Some((id, init)) = definition(stmt) else {
             return;
         };
         let Some(local) = self.index(id) else { return };
+        classes.alias(id, init);
         let binding = match runtime(init) {
             Some(("arrayRecordNeedsIterator", [])) => Binding::Guard,
             Some(("arrayRecordNeedsIterator", [Expr::LocalSet(local, source), ..])) if matches!(&**source, Expr::LocalGet(other) if other == local) => {
@@ -225,7 +235,7 @@ impl<'h> Locals<'h> {
                     if let Expr::LocalGet(id) = value
                         && let Some(value) = self.index(*id)
                     {
-                        self.rows[value].iteration = Some(Binding::Temporary);
+                        self.rows[value].role = Some(Binding::Temporary);
                     }
                 }
                 Binding::Expanded
@@ -237,11 +247,11 @@ impl<'h> Locals<'h> {
             }
             _ => return,
         };
-        self.rows[local].iteration = Some(binding);
+        self.rows[local].role = Some(binding);
     }
 
-    fn binding(&self, id: LocalId) -> Option<Binding> {
-        self.row(id)?.iteration
+    pub(crate) fn binding(&self, id: LocalId) -> Option<Binding> {
+        self.row(id)?.role
     }
 
     pub(crate) fn iterator_result<'a>(&self, stmts: &'a [Stmt]) -> Option<(&'a Expr, bool)> {
@@ -405,7 +415,7 @@ impl<'h> Locals<'h> {
             && self.rows[local].flags.contains(LocalFlags::GENERATED)
         {
             // Initialization and release write undefined outside the yielded value's lifetime.
-            self.rows[local].iteration = Some(Binding::YieldedValue);
+            self.rows[local].role = Some(Binding::YieldedValue);
         }
     }
 

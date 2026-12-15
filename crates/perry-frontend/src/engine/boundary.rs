@@ -4,8 +4,8 @@ use super::plans::ExprIdx;
 use super::solve::SiteResolution;
 pub(crate) use super::types::LocalFlags;
 use super::types::{
-    BindingSpan, CaptureSpan, ClassId, Idx, IdxVec, LocId, LocalIdx, LocalInfo, LocalStorage, Pool,
-    TemplateId, Ty, TypeTable,
+    BindingSpan, Capture, CaptureSpan, ClassId, Idx, IdxVec, InitialValue, LocId, LocalIdx,
+    LocalInfo, LocalStorage, Pool, Rebinding, TemplateId, Ty, TypeTable,
 };
 use crate::hir_compat;
 use crate::source::{ClassHome, MemberKind, NamedMember};
@@ -393,11 +393,12 @@ impl<'h> ModuleIndex<'h> {
             && view.arguments.is_none()
             && let Some(local) = self.local_idx(param.id)
         {
-            let flags = self.locals.rows[local].flags;
+            let info = self.locals.rows[local];
+            let flags = info.flags;
             if flags.implicit_parameter(param)
                 && !flags.contains(LocalFlags::TYPED_USE)
-                && !flags.contains(LocalFlags::REASSIGNED)
-                && !flags.contains(LocalFlags::CAPTURED)
+                && !info.reassigned()
+                && !info.captured()
             {
                 return if flags.contains(LocalFlags::DYNAMIC_USE) {
                     ParameterUse::Dynamic
@@ -579,7 +580,10 @@ impl<'h> ModuleIndex<'h> {
             LocalStorage::Activation(slot)
         };
         self.locals.insert(LocalInfo {
-            iteration: None,
+            rebinding: Rebinding::Never,
+            capture: Capture::None,
+            initial: InitialValue::Supplied,
+            role: None,
             element: None,
             span: None,
             id,
@@ -598,12 +602,29 @@ impl<'h> ModuleIndex<'h> {
     }
 }
 
+enum Access {
+    Read(LocalFlags),
+    Assign,
+}
+
+impl LocalInfo {
+    fn record_access(&mut self, template: TemplateId, access: Access) {
+        match access {
+            Access::Read(flags) => self.flags.insert(flags),
+            Access::Assign if self.owner != template => self.rebinding = Rebinding::External,
+            Access::Assign if !self.reassigned() => self.rebinding = Rebinding::Owner,
+            Access::Assign => {}
+        }
+    }
+}
+
 struct ScanCtx<'h, 'a> {
     locations: &'a hir_compat::Locations<'a>,
     static_uses: Vec<(ExprIdx, &'h str, &'h str)>,
     static_home: Option<&'h str>,
     /// The classes that a function defines on each call.
     per_evaluation: Vec<&'h str>,
+    class_captures: hir_compat::ClassCaptures<'h>,
     /// Fields of object-literal classes by name, the only identity `new` has for them. These
     /// classes have no [`ClassId`]; each `new` site records its fields by site.
     literals: HashMap<&'h str, &'h [perry_hir::ir::ClassField]>,
@@ -613,6 +634,5 @@ struct ScanCtx<'h, 'a> {
     types: &'a mut TypeTable,
     bindings: IdxVec<TemplateId, Vec<(LocalIdx, Binding<'h>)>>,
     defined_locals: BitSet,
-    external_uses: Vec<(TemplateId, LocalId, LocalFlags, bool)>,
-    checked_globals: Vec<LocalId>,
+    external_uses: Vec<(TemplateId, LocalId, Access, bool)>,
 }

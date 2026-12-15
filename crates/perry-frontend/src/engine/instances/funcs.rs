@@ -1,25 +1,11 @@
 //! Closure environments, callback bindings, and finite function dispatch.
 use super::InstancePlanner;
 use crate::engine::EnvironmentField;
-use crate::engine::boundary::{LocalFlags, TemplateKind};
+use crate::engine::boundary::TemplateKind;
 use crate::engine::types::{CaptureOwner, FuncIdentity, Idx, LocalIdx, TemplateId, Ty};
 use perry_wit_diagnostics::{Result, codes, diag};
 
 impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
-    pub(super) fn cell_init(&self, local: LocalIdx) -> Option<crate::engine::CellInit> {
-        use crate::engine::CellInit;
-        let flags = self.index.locals.rows[local].flags;
-        self.solved.boxed_locals.contains(local.index()).then(|| {
-            if flags.contains(LocalFlags::FORWARD_CAPTURED) {
-                CellInit::Hoisted
-            } else if flags.contains(LocalFlags::DEFERRED) {
-                CellInit::Deferred
-            } else {
-                CellInit::AtDeclaration
-            }
-        })
-    }
-
     pub(super) fn local_value(
         &self,
         owner: CaptureOwner,
@@ -33,7 +19,8 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         )?;
         // A throw can prevent every assignment after a hoisted declaration.
         let ty = match self.solved.locations[loc] {
-            Ty::BOTTOM if binding.flags.contains(LocalFlags::DEFERRED) => Ty::VOID,
+            Ty::BOTTOM if binding.starts_undefined() => Ty::VOID,
+            Ty::BOTTOM | Ty::NEVER if self.index.locals.is_checked(binding.id) => Ty::VOID,
             ty => ty,
         };
         Some((loc, ty))
@@ -60,14 +47,23 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
                     });
                 }
             };
-            if self.is_zero_sized_func(cap_ty) {
+            let ty = if self.index.locals.is_checked(cap_id)
+                && self
+                    .types
+                    .erased_function(cap_ty, &self.solved.escaping_env_templates)
+                    .is_some()
+            {
+                // A direct call still observes whether the binding has been initialized.
+                Ty::VOID
+            } else if self.is_zero_sized_func(cap_ty) {
                 continue;
-            }
-
+            } else {
+                cap_ty
+            };
             fields.push(EnvironmentField::Capture {
                 local: cap_id,
-                ty: cap_ty,
-                cell: self.cell_init(local),
+                ty,
+                cell: self.cells.contains(local.index()),
             });
         }
         if self.index.view(ident.template).captures_this

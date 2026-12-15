@@ -815,6 +815,49 @@ console.log(before, c1[0], c2[0], f1[0] + f2[0], state.items[0], outer[0][0], ba
         (
             "write_order_and_late_dependencies",
             r#"
+function lexical() {
+  let count = 0;
+  const read = () => x;
+  const write = () => x = ++count;
+  try { write(); } catch (e) { console.log(e instanceof ReferenceError, count); }
+  try { read(); } catch (e) { console.log(e instanceof ReferenceError); }
+  const Later = class { defer() { return () => x; } };
+  const later = new Later().defer();
+  try { later(); } catch (e) { console.log(e instanceof ReferenceError); }
+  class Field { value = x; }
+  let x;
+  console.log(read(), write(), read(), later(), new Field().value);
+  const call = () => f();
+  try { call(); } catch (e) { console.log(e instanceof ReferenceError); }
+  const f = () => 42;
+  console.log(call());
+  const captures = [];
+  for (let i = 0; i < 2; i++) {
+    const current = () => value;
+    captures.push(current);
+    try { current(); } catch (e) { console.log(e instanceof ReferenceError); }
+    const value = i;
+  }
+  console.log(captures.map(f => f()).join(","));
+  let n = 5;
+  try { for (let n = n; n < 1; n++) {} } catch (e) { console.log(e.message); }
+  try { n = ++count; const n = 4; } catch (e) { console.log(e instanceof ReferenceError, n, count); }
+}
+lexical();
+const history = [];
+for (let [i, j] = [0, 10], first = () => i; i < 3; ++i, ++j) {
+  history.push(() => first() * 100 + i + j);
+}
+console.log(history.map(f => f()).join(","));
+let conversions = 0;
+try {
+  outer: for (const n = {valueOf(){ conversions++; return 0 }}; ; n++) { continue outer; }
+} catch (e) { console.log(conversions, e instanceof TypeError); }
+function escape() {
+  return () => hidden;
+  let hidden = 1;
+}
+try { escape()(); } catch (e) { console.log(e instanceof ReferenceError); }
 class LateField {
   constructor() { this.items = []; }
   size() { return this.items.length; }
@@ -858,7 +901,7 @@ mixed = [1];
 const ordered = { b: 1, a: "x" };
 console.log(beforeSize, lf.size(), lf.first().toUpperCase(), readCap(), typeof a, a, typeof b, b, typeof c, typeof mixed, JSON.stringify(mixed), JSON.stringify(ordered));
 "#,
-            "4 5\nundefined\n0\ntrue\n0 1 A 2 number 2 number 2 number object [1] {\"b\":1,\"a\":\"x\"}\n",
+            "true 1\ntrue\ntrue\nundefined 2 2 2 2\ntrue\n42\ntrue\ntrue\n0,1\nCannot access 'n' before initialization\ntrue 5 3\n10,12,14\n1 true\ntrue\n4 5\nundefined\n0\ntrue\n0 1 A 2 number 2 number 2 number object [1] {\"b\":1,\"a\":\"x\"}\n",
         ),
         (
             "annotated_fields_keep_declared_types",

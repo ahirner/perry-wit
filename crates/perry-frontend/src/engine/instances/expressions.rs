@@ -123,7 +123,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                         let &EnvironmentField::Capture {
                             local,
                             ty,
-                            cell: None,
+                            cell: false,
                         } = field
                         else {
                             return None;

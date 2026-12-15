@@ -38,6 +38,7 @@ impl<'h> ModuleIndex<'h> {
             static_uses: Vec::new(),
             static_home: None,
             per_evaluation: Vec::new(),
+            class_captures: Default::default(),
             literals: bodies
                 .classes
                 .iter()
@@ -50,7 +51,6 @@ impl<'h> ModuleIndex<'h> {
             bindings: IdxVec::default(),
             defined_locals: BitSet::default(),
             external_uses: Vec::new(),
-            checked_globals: Vec::new(),
         };
         idx.scan_stmts(&mut scan, &bodies.init, init_tid);
 
@@ -175,23 +175,19 @@ impl<'h> ModuleIndex<'h> {
         }
 
         let mut references = idx.views.filled(BTreeSet::new());
-        for (template, id, usage, forward) in scan.external_uses {
+        for (template, id, access, forward) in scan.external_uses {
             let Some(local) = idx.local_idx(id) else {
                 continue;
             };
             let row = &mut idx.locals.rows[local];
-            row.flags.insert(usage);
+            row.record_access(template, access);
             if row.owner == template {
                 continue;
             }
-            row.flags.insert(LocalFlags::CAPTURED);
-            if usage.contains(LocalFlags::REASSIGNED)
-                && matches!(idx.views[template].kind, TemplateKind::Closure(_))
-            {
-                row.flags.insert(LocalFlags::WRITTEN_FROM_CLOSURE);
-            }
             if forward && !row.flags.intersects(LocalFlags::MODULE_OR_PARAM) {
-                row.flags.insert(LocalFlags::FORWARD_CAPTURED);
+                row.capture = Capture::BeforeDeclaration;
+            } else if !row.captured() {
+                row.capture = Capture::AfterDeclaration;
             }
             let arguments = &mut idx.views[row.owner].arguments;
             if matches!(*arguments, Some(ArgumentsUse::Count(param)) if param == id) {
@@ -218,9 +214,7 @@ impl<'h> ModuleIndex<'h> {
                 ..
             } = stmt
                 && let Some(local) = idx.local_idx(*id)
-                && !idx.locals.rows[local]
-                    .flags
-                    .contains(LocalFlags::REASSIGNED)
+                && !idx.locals.rows[local].reassigned()
             {
                 aliases[local] = class_value(value, &aliases);
             }
@@ -256,7 +250,10 @@ impl<'h> ModuleIndex<'h> {
                 let declared = scan.types.intern_hir(scan.ctx, &field.ty, true);
                 let id = idx.locals.next_id();
                 let local = idx.locals.insert(LocalInfo {
-                    iteration: None,
+                    rebinding: Rebinding::External,
+                    capture: Capture::None,
+                    initial: InitialValue::Undefined,
+                    role: None,
                     element: None,
                     span: None,
                     id,
@@ -274,6 +271,7 @@ impl<'h> ModuleIndex<'h> {
                     .or_insert((local, field));
             }
         }
+        scan.class_captures.bind(&mut idx.locals);
         for name in scan.per_evaluation {
             if let Some(class) = class_named(name).and_then(|id| idx.classes.get_mut(&id)) {
                 class.per_evaluation = true;
@@ -295,13 +293,6 @@ impl<'h> ModuleIndex<'h> {
         }
         for (owner, bindings) in scan.bindings.iter_enumerated() {
             idx.layouts[owner].bindings = idx.bindings.extend(bindings.iter().copied());
-        }
-        for id in scan.checked_globals {
-            if let Some(local) = idx.local_idx(id) {
-                idx.locals.rows[local]
-                    .flags
-                    .insert(LocalFlags::CHECKED_GLOBAL);
-            }
         }
         for tid in idx.views.ids().rev() {
             let view = &idx.views[tid];

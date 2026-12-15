@@ -6,6 +6,11 @@ mod instances;
 mod members;
 pub(super) use members::Member;
 
+pub(super) enum Store {
+    Initialize,
+    Assign,
+}
+
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn expression(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
         self.expression_with(ctx, expr, None)
@@ -746,7 +751,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.discard_function_operand(ctx, value)?;
             return Ok(None);
         }
-        self.local_set(ctx, id, value).map(Some)
+        self.local_set(ctx, id, value, Store::Assign).map(Some)
     }
 
     /// `local = value`, fitted to the local's type.
@@ -755,6 +760,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         id: LocalId,
         value: &'s Expr,
+        action: Store,
     ) -> Result<Value> {
         let local = self.local_binding(ctx, id)?;
         let writes = local.writes;
@@ -766,8 +772,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .specialization
                 .instances
                 .local(id)?
-                .flags
-                .contains(crate::engine::types::LocalFlags::INFERRED_DEFERRED)
+                .infers_assignments()
             && !perry_mir::JsonSchema::supports_boxing(ctx, assigned.get_type(ctx))
         {
             let name = self.shapes.local_name(id).unwrap_or("<unknown>");
@@ -777,7 +782,21 @@ impl<'s> FunctionBuilder<'s, '_> {
                 "local '{name}' cannot store {kind} together with its other assigned types"
             );
         }
-        self.assign_local(ctx, local, assigned)
+        if !local.cell || !self.shapes.bindings.is_checked(id) {
+            return self.assign_local(ctx, local, assigned);
+        }
+        match action {
+            Store::Initialize => {
+                let value = self.assign_local(ctx, local, assigned)?;
+                self.initialize_cell(ctx, local)?;
+                Ok(value)
+            }
+            Store::Assign => {
+                let cell = self.load(ctx, local.slot)?;
+                self.check_initialized(ctx, id, cell)?;
+                self.assign_local(ctx, local, assigned)
+            }
+        }
     }
 
     /// `++local`, `local--` and their relatives.

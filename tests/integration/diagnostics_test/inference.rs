@@ -501,6 +501,16 @@ fn generic_property_reads_require_a_live_argument_guard() -> anyhow::Result<()> 
         "if (message !== null) { message = null; return size(message); } return 0;",
         "if (message === null) { return 0; } else { message = null; } return size(message);",
         "const reset = (): void => { message = null; }; if (message !== null) { reset(); return size(message); } return 0;",
+        r#"
+          const later = async () => {
+            if (message === null) return 0;
+            await new Promise(resolve => setTimeout(resolve, 1));
+            return size(message);
+          };
+          later();
+          message = null;
+          return 0;
+        "#,
         "if (message !== undefined) return size(message); return 0;",
         "return [message].map(v => { if (v === null) return 0; v = null; return size(v); })[0];",
         "return ['abc'].map((v, i, group: (string | null)[]) => size(group[0]))[0];",

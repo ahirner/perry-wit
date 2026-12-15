@@ -565,42 +565,26 @@ impl Ty {
 }
 
 #[derive(Clone, Copy, Default, Debug)]
-pub(crate) struct LocalFlags(u32);
+pub(crate) struct LocalFlags(u16);
 
 impl LocalFlags {
-    pub(crate) const INITIALIZED_LEXICAL: Self = Self(1 << 24);
-    pub(in crate::engine) const ELEMENT_WRITTEN: Self = Self(1 << 23);
-    pub(in crate::engine) const INSPECT: Self = Self(1 << 22);
-    pub(in crate::engine) const INSPECT_TYPED: Self = Self(Self::INSPECT.0 | Self::TYPED_USE.0);
-    pub(in crate::engine) const OBSERVES_EXCEPTION: Self =
-        Self(Self::INSPECT.0 | Self::DYNAMIC_USE.0 | Self::CAPTURED.0);
     pub(crate) const INFERRED: Self = Self(1 << 0);
-    pub(crate) const DEFERRED: Self = Self(1 << 1);
-    pub(in crate::engine) const SWITCH_PARAMETER: Self = Self(1 << 17);
-    pub(in crate::engine) const TYPED_USE: Self = Self(1 << 18);
-    pub(in crate::engine) const DYNAMIC_USE: Self = Self(1 << 19);
-    pub(crate) const FOR_HEAD: Self = Self(1 << 2);
-    pub(crate) const REASSIGNED: Self = Self(1 << 4);
-    pub(crate) const PARAM: Self = Self(1 << 5);
-    pub(crate) const PARAM_ANNOTATED: Self = Self(1 << 6);
-    pub(crate) const MODULE: Self = Self(1 << 7);
-    pub(crate) const CAPTURED: Self = Self(1 << 8);
-    pub(crate) const WRITTEN_FROM_CLOSURE: Self = Self(1 << 9);
-    pub(crate) const FORWARD_CAPTURED: Self = Self(1 << 10);
-    pub(crate) const FOR_OF: Self = Self(1 << 11);
-    pub(crate) const GLOBAL_SLOT: Self = Self(1 << 13);
+    pub(crate) const ASSERTED: Self = Self(1 << 1);
+    pub(crate) const NON_NULL_ASSERTION: Self = Self(1 << 2);
+    pub(crate) const GENERATED: Self = Self(1 << 3);
+    pub(crate) const PARAM: Self = Self(1 << 4);
+    pub(crate) const PARAM_ANNOTATED: Self = Self(1 << 5);
+    pub(crate) const MODULE: Self = Self(1 << 6);
+    pub(crate) const GLOBAL_SLOT: Self = Self(1 << 7);
     pub(in crate::engine) const STATIC_FIELD: Self = Self(
-        (1 << 14)
-            | Self::INFERRED_DEFERRED.0
-            | Self::GLOBAL_SLOT.0
-            | Self::GENERATED.0
-            | Self::MODULE.0
-            | Self::CAPTURED.0,
+        (1 << 8) | Self::INFERRED.0 | Self::GLOBAL_SLOT.0 | Self::GENERATED.0 | Self::MODULE.0,
     );
-    pub(crate) const CHECKED_GLOBAL: Self = Self((1 << 16) | Self::GLOBAL_SLOT.0);
-    pub(crate) const NON_NULL_ASSERTION: Self = Self(1 << 3);
-    pub(crate) const ASSERTED: Self = Self(1 << 15);
-    pub(crate) const GENERATED: Self = Self(1 << 12);
+    pub(in crate::engine) const ELEMENT_WRITTEN: Self = Self(1 << 9);
+    pub(in crate::engine) const INSPECT: Self = Self(1 << 10);
+    pub(in crate::engine) const TYPED_USE: Self = Self(1 << 11);
+    pub(in crate::engine) const DYNAMIC_USE: Self = Self(1 << 12);
+    pub(in crate::engine) const INSPECT_TYPED: Self = Self(Self::INSPECT.0 | Self::TYPED_USE.0);
+    pub(in crate::engine) const SWITCH_PARAMETER: Self = Self(1 << 13);
     pub(crate) fn implicit_parameter(self, param: &perry_hir::ir::Param) -> bool {
         !self.contains(Self::PARAM_ANNOTATED)
             && matches!(
@@ -611,12 +595,7 @@ impl LocalFlags {
     pub(crate) fn is_explicit(self) -> bool {
         !self.intersects(Self(Self::GENERATED.0 | Self::INFERRED.0))
     }
-    pub(crate) const INFERRED_DEFERRED: Self = Self(Self::INFERRED.0 | Self::DEFERRED.0);
     pub(crate) const MODULE_OR_PARAM: Self = Self(Self::MODULE.0 | Self::PARAM.0);
-    pub(in crate::engine) const SHARED: Self = Self(Self::MODULE_OR_PARAM.0 | Self::CAPTURED.0);
-    pub(crate) const BOXED_TRIGGER: Self =
-        Self(Self::REASSIGNED.0 | Self::DEFERRED.0 | Self::FOR_HEAD.0 | Self::FORWARD_CAPTURED.0);
-
     pub(crate) fn insert(&mut self, other: Self) {
         self.0 |= other.0;
     }
@@ -634,9 +613,35 @@ pub(crate) enum LocalStorage {
     Activation(u32),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum InitialValue {
+    #[default]
+    Supplied,
+    Undefined,
+}
+
+/// HIR rewrites illegal const assignments to throws. Property writes never
+/// rebind the root, even when the value is shared with another activation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rebinding {
+    Never,
+    Owner,
+    External,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Capture {
+    None,
+    AfterDeclaration,
+    BeforeDeclaration,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LocalInfo {
-    pub(crate) iteration: Option<crate::hir_compat::Binding>,
+    pub(crate) rebinding: Rebinding,
+    pub(crate) capture: Capture,
+    pub(crate) initial: InitialValue,
+    pub(crate) role: Option<crate::hir_compat::Binding>,
     pub(crate) element: Option<usize>,
     pub(crate) span: Option<swc_common::Span>,
     pub(crate) id: LocalId,
@@ -645,4 +650,36 @@ pub(crate) struct LocalInfo {
     pub(crate) annotation: Ty,
     pub(crate) storage: LocalStorage,
     pub(crate) flags: LocalFlags,
+}
+
+impl LocalInfo {
+    pub(crate) fn reassigned(&self) -> bool {
+        self.rebinding != Rebinding::Never
+    }
+
+    pub(crate) fn captured(&self) -> bool {
+        self.capture != Capture::None
+    }
+
+    pub(in crate::engine) fn shared(&self) -> bool {
+        self.captured() || self.flags.intersects(LocalFlags::MODULE_OR_PARAM)
+    }
+
+    pub(in crate::engine) fn observes_exception(&self) -> bool {
+        self.captured()
+            || self.flags.contains(LocalFlags::INSPECT)
+            || self.flags.contains(LocalFlags::DYNAMIC_USE)
+    }
+
+    pub(in crate::engine) fn can_change_during_reentry(&self, reader: TemplateId) -> bool {
+        self.rebinding == Rebinding::External || self.owner != reader && self.reassigned()
+    }
+
+    pub(crate) fn starts_undefined(&self) -> bool {
+        self.initial == InitialValue::Undefined
+    }
+
+    pub(crate) fn infers_assignments(&self) -> bool {
+        self.starts_undefined() && self.flags.contains(LocalFlags::INFERRED)
+    }
 }

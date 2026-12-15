@@ -209,9 +209,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
         for (p_idx, param) in view.params.iter().enumerate() {
             if let Some(local) = self.index.local_idx(param.id)
-                && self.index.locals.rows[local]
-                    .flags
-                    .intersects(LocalFlags::OBSERVES_EXCEPTION)
+                && self.index.locals.rows[local].observes_exception()
                 && let Some(&ty) = self.types.tuple_slice(args_ty).get(p_idx)
                 && let Some(reason) = self.caught_reason(ty)
             {
@@ -337,16 +335,11 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn read_local_value(&mut self, inst: InstanceId, local: LocalIdx) -> Option<Ty> {
         let loc = self.local_location(inst, local)?;
-        Some(
-            if self.index.locals.rows[local]
-                .flags
-                .intersects(LocalFlags::SHARED)
-            {
-                self.read_loc(loc, inst)
-            } else {
-                self.facts[loc]
-            },
-        )
+        Some(if self.index.locals.rows[local].shared() {
+            self.read_loc(loc, inst)
+        } else {
+            self.facts[loc]
+        })
     }
 
     pub(super) fn write_local_value(
@@ -356,21 +349,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         value: Ty,
     ) -> Result<()> {
         let info = self.index.locals.rows[local];
-        let value = if info.flags.contains(LocalFlags::DEFERRED)
-            && info.flags.contains(LocalFlags::WRITTEN_FROM_CLOSURE)
-            && self.types.has_func(value)
-        {
-            self.types.with_absences(value, Absence::Undefined)
-        } else {
-            value
-        };
         if let Some(loc) = self.collapsed_locals[local] {
             self.write_loc(loc, value);
         }
         let loc = self.local_location(s.inst, local).ok_or_else(|| {
             perry_wit_diagnostics::internal!("missing storage for local {}", info.id)
         })?;
-        if info.flags.intersects(LocalFlags::SHARED) {
+        if info.shared() {
             self.write_loc(loc, value);
         } else {
             s.local_changed |= self.facts.join(self.types, loc, value);
@@ -586,7 +571,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<()> {
         let local = self.index.locals.rows[lidx];
         let is_inferred = !local.flags.is_explicit();
-        let is_deferred = local.flags.contains(LocalFlags::DEFERRED);
         let declared = local.declared;
         let declared = if !is_inferred {
             let declared = self
@@ -680,7 +664,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             let initial = self.eval_operand(s, init_expr, (!is_inferred).then_some(declared))?;
             self.bind_value(s.inst, lidx, initial);
-            if !local.flags.contains(LocalFlags::REASSIGNED)
+            if !local.reassigned()
                 && local.owner == self.instances[s.inst].template
                 && let Some(fields) = self.index.expressions.object_fields(init_expr)
             {
@@ -693,7 +677,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             let init_ty = initial.ty;
-            let init_ty = if is_inferred && !local.flags.contains(LocalFlags::REASSIGNED) {
+            let init_ty = if is_inferred && !local.reassigned() {
                 self.literal_type(init_expr).unwrap_or(init_ty)
             } else {
                 init_ty
@@ -718,7 +702,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 self.write_local_value(s, lidx, promise)?;
             } else if (defer_storage || local.flags.contains(LocalFlags::ASSERTED))
-                && !local.flags.contains(LocalFlags::REASSIGNED)
+                && !local.reassigned()
                 && !matches!(init_expr, Expr::JsonParse(_))
                 && self.index.expressions.object_fields(init_expr).is_none()
                 && self.identity_view(declared, init_ty)
@@ -741,11 +725,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 self.write_local_value(s, lidx, stored)?;
             } else if !is_i64_cast && needs_context {
-                let stored = if self.types.widened(init_ty) != init_ty
-                    && !local.flags.contains(LocalFlags::REASSIGNED)
-                {
+                let stored = if self.types.widened(init_ty) != init_ty && !local.reassigned() {
                     init_ty
-                } else if matches!(init_expr, Expr::Undefined) && is_deferred {
+                } else if matches!(init_expr, Expr::Undefined) && local.starts_undefined() {
                     Ty::BOTTOM
                 } else {
                     self.types
@@ -826,17 +808,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let value = self.eval_expr(s, source)?;
                     let value = self.tuple_elements(s.inst, source, value);
                     let ty = self.resolve_cell_read(s.inst, value);
-                    let item = if ty == Ty::BOTTOM {
-                        ty
+                    let elem = self
+                        .iterated_element_of(s.inst, ty, source)?
+                        .unwrap_or(Ty::OPEN);
+                    let item = if iteration.dense {
+                        elem
                     } else {
-                        let elem = self
-                            .iterated_element_of(s.inst, ty, source)?
-                            .unwrap_or(Ty::OPEN);
-                        if iteration.dense {
-                            elem
-                        } else {
-                            self.element_read(s.inst, ty, elem)
-                        }
+                        self.element_read(s.inst, ty, elem)
                     };
                     let origin = self.iterated_origin(s.inst, source);
                     self.bind_value(s.inst, lidx, Value { ty: item, origin });
@@ -846,13 +824,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.initialize_binding(s, lidx, init)?;
                 // Repeated var declarations write the existing binding, including across a loop or catch.
                 if !lexical
-                    && self.index.locals.rows[lidx]
-                        .flags
-                        .contains(LocalFlags::REASSIGNED)
+                    && self.index.locals.rows[lidx].reassigned()
                     && let Some(site) = init.and_then(|e| self.index.expressions.index(e))
                 {
                     self.record_write(s.inst, site, writes::Write::Local(*id));
-                    s.guards.assign(*id);
+                    s.guards.invalidate_binding(*id);
                 }
             }
             Stmt::Throw(e) => {
@@ -1064,12 +1040,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let native = self.types.named(self.ctx, "Error");
                     let reason = self.types.join_reasons(thrown.ty, native);
                     if let Some((id, _)) = &catch.param {
-                        s.guards.assign(*id);
+                        s.guards.invalidate_binding(*id);
                         if let Some(lidx) = self.index.local_idx(*id) {
-                            if self.index.locals.rows[lidx]
-                                .flags
-                                .intersects(LocalFlags::OBSERVES_EXCEPTION)
-                            {
+                            if self.index.locals.rows[lidx].observes_exception() {
                                 self.observe_exception(reason);
                             }
                             let value = self.types.caught_value(reason);
@@ -1212,7 +1185,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             live_instances,
             live_helpers,
             escaping_env_templates: facts.escaping_env_templates,
-            boxed_locals: facts.boxed_locals,
             self_nested_locs: facts.self_nested_locs,
             flags: facts.flags,
             builtins,

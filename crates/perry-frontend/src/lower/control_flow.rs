@@ -436,6 +436,20 @@ impl<'s> FunctionBuilder<'s, '_> {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
+    /// CreatePerIterationEnvironment runs before the first test and before each update.
+    fn next_iteration(&mut self, ctx: &mut Context, cells: &[LocalId]) -> Result<()> {
+        for &id in cells {
+            let slot = self.local(ctx, id)?;
+            let old = self.load(ctx, slot)?;
+            let record = perry_mir::typed::<RecordType>(ctx, old.get_type(ctx))
+                .ok_or_else(|| Diagnostic::internal("loop cell has no record layout"))?;
+            let value = self.record_field(ctx, old, "v")?;
+            let fresh = self.new_cell(ctx, record, value, true);
+            self.store(ctx, slot, fresh);
+        }
+        Ok(())
+    }
+
     fn repeat<T>(
         &mut self,
         ctx: &mut Context,
@@ -454,6 +468,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let exhausted = shared.map_or(done, |_| self.new_block(ctx, "loop_exhausted"));
         let body_first = matches!(condition, LoopCondition::After(_));
+        self.next_iteration(ctx, &update.cells)?;
         self.jump(ctx, if body_first { entered } else { header });
         self.switch_to(header);
         let test = match condition {
@@ -495,15 +510,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let output = body(self, ctx, next, done)?;
         self.jump(ctx, next);
         self.switch_to(next);
-        for id in update.cells {
-            let slot = self.local(ctx, id)?;
-            let old = self.load(ctx, slot)?;
-            let record = perry_mir::typed::<RecordType>(ctx, old.get_type(ctx))
-                .ok_or_else(|| Diagnostic::internal("loop cell has no record layout"))?;
-            let value = self.record_field(ctx, old, "v")?;
-            let fresh = self.emit_value(AllocOp::new(ctx, record, vec![value]), ctx);
-            self.store(ctx, slot, fresh);
-        }
+        self.next_iteration(ctx, &update.cells)?;
         if let Some(update) = update.expression {
             self.effect(ctx, update)?;
         }

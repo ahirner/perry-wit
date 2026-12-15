@@ -553,7 +553,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .ok_or_else(|| internal!("generator is missing its environment"))?;
                 let mut cells = [env; 4];
                 for (slot, id) in cells.iter_mut().zip(controls) {
-                    let position = fields.iter().position(|field| matches!(field, crate::engine::EnvironmentField::Capture { local, cell: Some(_), .. } if *local == id))
+                    let position = fields.iter().position(|field| matches!(field, crate::engine::EnvironmentField::Capture { local, cell: true, .. } if *local == id))
                                 .ok_or_else(|| internal!("missing generator control cell"))?;
                     *slot = self.capture_field(ctx, env, position)?;
                 }

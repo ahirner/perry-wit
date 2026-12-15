@@ -244,7 +244,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } | TyKind::Regex(_)
             )
             || (!flags.is_explicit()
-                && (flags.contains(LocalFlags::DEFERRED)
+                && (local.starts_undefined()
                     || self.types.strip_nullish(existing).1.is_some()
                     || self.collection_kind(existing).is_some()
                     || !self.types.may_reference(existing)
@@ -321,7 +321,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let ty = self.eval_expr(s, inner)?;
                     let resolved = self.resolve_cell_read(s.inst, ty);
                     if self.iterated_element_of(s.inst, resolved, inner)?.is_none()
-                        && !matches!(resolved, Ty::BOTTOM | Ty::NEVER | Ty::OPEN)
+                        && resolved != Ty::OPEN
                     {
                         self.record_coercion(s.inst, inner, ty, Ty::DYNAMIC);
                         return Ok(Ty::DYNAMIC);
@@ -522,7 +522,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let info = self.index.locals.rows[local];
                         if info.owner == self.instances[s.inst].template
                             && info.declared == Ty::OPEN
-                            && info.flags.contains(LocalFlags::WRITTEN_FROM_CLOSURE)
+                            && info.rebinding == Rebinding::External
                         {
                             self.write_local_value(s, local, Ty::DYNAMIC)?;
                         }
@@ -1045,8 +1045,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             | Expr::ObjectHasOwn(object, key) => self.eval_presence(s, expr, object, key),
             Expr::Update { id, .. } => {
                 let prev = self.eval_local_get(s, *id, None)?;
-                self.convert_to_primitive(s.inst, prev)?;
-                let updated = self.numeric_result(prev);
+                let updated = self.coerce_numeric(s.inst, prev)?;
                 if let Some(lidx) = self.index.local_idx(*id) {
                     self.bind_value(s.inst, lidx, Value::scalar(updated));
                     if !self.index.locals.rows[lidx].flags.is_explicit() {

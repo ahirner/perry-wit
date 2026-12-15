@@ -169,18 +169,16 @@ impl<'s> FunctionBuilder<'s, '_> {
                     bail_internal!("promise settlement handle in a source closure")
                 }
                 EnvironmentField::Capture {
-                    local,
-                    cell: Some(_),
-                    ..
+                    local, cell: true, ..
                 } => {
                     let slot = self.local(ctx, local)?;
                     self.load(ctx, slot)?
                 }
                 EnvironmentField::Capture { local, .. } => {
                     if let Some((_, conversion)) = conversions.next_if(|&(id, _)| id == local) {
-                        conversion.emit(self, ctx, |b, ctx, _| b.load_local(ctx, local))?
+                        conversion.emit(self, ctx, |b, ctx, _| b.load_binding(ctx, local))?
                     } else {
-                        self.load_local(ctx, local)?
+                        self.load_binding(ctx, local)?
                     }
                 }
             };

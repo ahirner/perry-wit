@@ -89,6 +89,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ty)
     }
 
+    pub(super) fn coerce_numeric(&mut self, reader: InstanceId, ty: Ty) -> Result<Ty> {
+        self.convert_to_primitive(reader, ty)?;
+        Ok(self.numeric_result(ty))
+    }
+
     pub(super) fn numeric_result(&mut self, ty: Ty) -> Ty {
         match ty {
             Ty::BIGINT | Ty::DYNAMIC | Ty::BOTTOM => ty,

@@ -456,10 +456,59 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(result)
     }
 
+    pub(super) fn initialize_cell(
+        &mut self,
+        ctx: &mut Context,
+        binding: LocalBinding,
+    ) -> Result<()> {
+        let cell = self.load(ctx, binding.slot)?;
+        let ready = self.boolean(ctx, true);
+        self.emit(FieldSetOp::new(ctx, cell, "ready".into(), ready), ctx);
+        Ok(())
+    }
+
+    pub(super) fn check_initialized(
+        &mut self,
+        ctx: &mut Context,
+        id: LocalId,
+        cell: Value,
+    ) -> Result<()> {
+        let ready = if cell.get_type(ctx).deref(ctx).is::<JsonType>() {
+            let value = self.json_get(ctx, cell, "ready");
+            self.truthy(ctx, value)?
+        } else {
+            self.record_field(ctx, cell, "ready")?
+        };
+        let missing = self.not(ctx, ready);
+        let next = self.enter_case(ctx, missing);
+        let name = self.shapes.local_name(id).unwrap_or("binding");
+        self.raise_error(
+            ctx,
+            ErrorKind::ReferenceError,
+            &hir_compat::tdz_message(name),
+        );
+        self.switch_to(next);
+        Ok(())
+    }
+
     pub(super) fn load_local(&mut self, ctx: &mut Context, id: LocalId) -> Result<Value> {
+        let loaded = self.load_binding(ctx, id)?;
+        if let Some(hir_compat::Binding::ClassCell(source)) =
+            self.shapes.specialization.instances.locals.binding(id)
+        {
+            self.check_initialized(ctx, source, loaded)?;
+            return Ok(self.json_get(ctx, loaded, "v"));
+        }
+        Ok(loaded)
+    }
+
+    pub(super) fn load_binding(&mut self, ctx: &mut Context, id: LocalId) -> Result<Value> {
         let binding = self.local_binding(ctx, id)?;
         let loaded = self.load(ctx, binding.slot)?;
         let loaded = if binding.cell {
+            if self.shapes.bindings.is_checked(id) {
+                self.check_initialized(ctx, id, loaded)?;
+            }
             self.record_field(ctx, loaded, "v")?
         } else {
             loaded

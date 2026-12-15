@@ -126,9 +126,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         // An assertion waives the diagnostic. The unwrap still throws on an absent value.
         use crate::engine::types::LocalFlags;
         let saved_assertion = if let Some((Expr::LocalGet(id), _)) = hir_compat::member(site) {
-            let flags = self.shapes.specialization.instances.local(*id)?.flags;
-            flags.contains(LocalFlags::NON_NULL_ASSERTION)
-                && !flags.contains(LocalFlags::REASSIGNED)
+            let info = self.shapes.specialization.instances.local(*id)?;
+            info.flags.contains(LocalFlags::NON_NULL_ASSERTION) && !info.reassigned()
         } else {
             false
         };

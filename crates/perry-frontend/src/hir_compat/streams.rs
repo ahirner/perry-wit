@@ -1,4 +1,5 @@
 //! Preserve iterator acquisition, stepping and abrupt completion across HIR lowering.
+use super::call;
 use perry_parser::swc_ecma_ast as ast;
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::bail_unsupported;
@@ -149,7 +150,9 @@ impl super::Prepare<'_> {
             // the current element and owns the loop bounds, cursor, and control flow.
             let element =
                 ast::Ident::new_no_ctxt(format!("{prefix}element").into(), iteration.span);
-            self.analysis.record_iteration(iteration.span);
+            self.analysis.record_inferred(iteration.span);
+            self.analysis
+                .record_iteration(iteration.span, super::Binding::Element);
             let source = iteration_source(source);
             let init = source.into_var_decl(ast::VarDeclKind::Const, element.clone().into());
             return Ok(label_loop(
@@ -215,11 +218,6 @@ fn bind(head: ast::ForHead, value: ast::Ident) -> Result<ast::Stmt> {
                 .into_stmt()
         }
     })
-}
-
-fn call(name: &str, args: Vec<ast::ExprOrSpread>) -> ast::Expr {
-    ast::Ident::new_no_ctxt(crate::source::module_binding_name(0, name).into(), DUMMY_SP)
-        .as_call(DUMMY_SP, args)
 }
 
 pub(super) fn suspension(expr: &mut ast::Expr) {

@@ -62,7 +62,7 @@ enum Fact<'s> {
     Tag(Discriminant<'s>, &'s str, bool),
     Array(bool),
     Present(LocalId, Presence),
-    Initialized,
+    Assigned,
     Stored(&'s str, ExprIdx),
     Excludes(Absence),
 }
@@ -375,21 +375,21 @@ impl<'s> Guards<'s> {
             })
     }
 
-    pub(crate) fn initialize(&mut self, local: LocalId) {
-        if !self.initialized(local) {
-            self.push(Path::local(local), Fact::Initialized);
+    pub(crate) fn mark_assigned(&mut self, local: LocalId) {
+        if !self.was_assigned(local) {
+            self.push(Path::local(local), Fact::Assigned);
         }
     }
 
-    pub(crate) fn initialized(&self, local: LocalId) -> bool {
+    pub(crate) fn was_assigned(&self, local: LocalId) -> bool {
         self.facts(&Path::local(local))
-            .any(|fact| matches!(fact, Fact::Initialized))
+            .any(|fact| matches!(fact, Fact::Assigned))
     }
 
     /// End the guards on `local`, which is assigned or bound again.
-    pub(crate) fn assign(&mut self, local: LocalId) {
+    pub(crate) fn invalidate_binding(&mut self, local: LocalId) {
         self.invalidate(|guard| {
-            (guard.path.root() == local && !matches!(guard.fact, Fact::Initialized))
+            (guard.path.root() == local && !matches!(guard.fact, Fact::Assigned))
                 || matches!(guard.fact,Fact::Present(key,_) if key==local)
         });
     }
@@ -400,7 +400,7 @@ impl<'s> Guards<'s> {
     ) {
         self.invalidate(|guard| {
             let tag = match guard.fact {
-                Fact::Initialized => return false,
+                Fact::Assigned => return false,
                 Fact::Present(..) => return true,
                 Fact::Tag(Discriminant::Property(name), ..) | Fact::Stored(name, _) => Some(name),
                 _ => None,

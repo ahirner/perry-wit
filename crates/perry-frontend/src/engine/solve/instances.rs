@@ -542,10 +542,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             } else {
                 let incoming = supplied.unwrap_or(Ty::VOID);
-                let incoming = if self.index.locals.rows[local]
-                    .flags
-                    .contains(LocalFlags::REASSIGNED)
-                {
+                let incoming = if self.index.locals.rows[local].reassigned() {
                     self.types.widened(incoming)
                 } else {
                     incoming

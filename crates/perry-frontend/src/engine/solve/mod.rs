@@ -32,7 +32,7 @@ use super::boundary::{
 use super::builtins;
 use super::types::{
     BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
-    InstanceId, LocId, LocalIdx, LocationSpan, ObjectProp, Pool, TemplateId, Ty, TyKind,
+    InstanceId, LocId, LocalIdx, LocationSpan, ObjectProp, Pool, Rebinding, TemplateId, Ty, TyKind,
     TypeContext, TypeTable,
 };
 use crate::{
@@ -752,12 +752,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         for instance in self.class_insts.iter() {
             let fields = &self.index.class(instance.class).fields;
             for (&(field, _), loc) in fields.iter().zip(instance.field_locs.locations()) {
-                if field.init.is_none()
-                    && !matches!(field.ty, HirType::Any | HirType::Unknown)
-                    && self.facts.resolve(loc).1 == Ty::BOTTOM
-                {
-                    self.facts.write(self.types, loc, Ty::VOID);
-                    changed = true;
+                if field.init.is_none() && !matches!(field.ty, HirType::Any | HirType::Unknown) {
+                    changed |= self.facts.settle(loc, Ty::VOID);
                 }
             }
             let Some(ctor) = instance.ctor_inst else {
@@ -768,9 +764,23 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .view(self.instances[ctor].template)
                 .fixed_params();
             for loc in self.instances[ctor].activation.locations().take(params) {
-                if self.facts.resolve(loc).1 == Ty::BOTTOM {
-                    self.facts.write(self.types, loc, Ty::VOID);
-                    changed = true;
+                changed |= self.facts.settle(loc, Ty::VOID);
+            }
+        }
+        // An escaped closure can outlive an activation that never reached
+        // the declaration. Before convergence a missing value is provisional.
+        for (reader, inst) in self.instances.iter_enumerated() {
+            if self.inst_superseded.contains(reader.index()) {
+                continue;
+            }
+            for &local in self.index.template_captures(inst.template) {
+                if self
+                    .index
+                    .locals
+                    .is_checked(self.index.locals.rows[local].id)
+                    && let Some(loc) = self.local_location(reader, local)
+                {
+                    changed |= self.facts.settle(loc, Ty::NEVER);
                 }
             }
         }

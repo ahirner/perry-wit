@@ -114,9 +114,9 @@ impl Solver<'_, '_> {
                 && (key == Selector::Sent
                     || match self.facts.origins.objects[id].name {
                         Origin::Alloc(_) => match key {
-                            Selector::Capture(local) => self.index.locals.rows[local]
-                                .flags
-                                .contains(LocalFlags::WRITTEN_FROM_CLOSURE),
+                            Selector::Capture(local) => {
+                                self.index.locals.rows[local].rebinding == Rebinding::External
+                            }
                             Member(..)
                             | Selector::Own(..)
                             | Selector::Enumerated(..)

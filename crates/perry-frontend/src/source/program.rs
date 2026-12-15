@@ -426,6 +426,8 @@ fn dense<T>(entries: impl IntoIterator<Item = (u32, T)>) -> Vec<Option<T>> {
 }
 
 pub(crate) struct LocalDeclaration {
+    pub(crate) initial: super::InitialValue,
+    pub(crate) iteration: Option<crate::hir_compat::Binding>,
     pub(crate) span: swc_common::Span,
     pub(crate) flags: LocalFlags,
 }
@@ -469,12 +471,23 @@ impl<'s> SourceModule<'s> {
                 swc_common::BytePos(span.start),
                 swc_common::BytePos(span.end),
             );
-            let binding = analysis.bindings.get(&span.lo.0);
-            let mut flags = binding.map_or(LocalFlags::default(), |binding| binding.flags);
-            if binding.is_some_and(|binding| binding.inferred_end == Some(span.hi.0)) {
-                flags.insert(LocalFlags::INFERRED);
+            let mut binding = analysis
+                .bindings
+                .get(&span.lo.0)
+                .copied()
+                .unwrap_or_default();
+            if binding.inferred_end == Some(span.hi.0) {
+                binding.flags.insert(LocalFlags::INFERRED);
             }
-            (id, LocalDeclaration { span, flags })
+            (
+                id,
+                LocalDeclaration {
+                    span,
+                    flags: binding.flags,
+                    initial: binding.initial,
+                    iteration: binding.iteration,
+                },
+            )
         }));
         // A function takes its `name` from where it stands (NamedEvaluation), not from the
         // enclosing binding Perry displays: the one at `lo` has none for `Some(None)`, and keeps

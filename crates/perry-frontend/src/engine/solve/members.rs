@@ -137,15 +137,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(mut ty) = self.read_local_value(s.inst, lidx) else {
             return Ok(local.declared);
         };
-        // A generator frame can reserve a slot before an initialized lexical declaration.
-        if local.flags.contains(LocalFlags::DEFERRED)
-            && !local.flags.contains(LocalFlags::INITIALIZED_LEXICAL)
-            && !s.guards.initialized(id)
-        {
+        if local.starts_undefined() && !s.guards.was_assigned(id) {
             if ty == Ty::BOTTOM {
                 return Ok(Ty::VOID);
             }
-            if local.flags.contains(LocalFlags::INFERRED_DEFERRED) {
+            if local.infers_assignments() {
                 self.write_local_value(s, lidx, Ty::VOID)?;
                 ty = self.types.with_absences(ty, Absence::Undefined);
             }
@@ -547,8 +543,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if !matches!(access, Update { .. }) {
             return Ok(previous);
         }
-        self.convert_to_primitive(s.inst, previous)?;
-        let updated = self.numeric_result(previous);
+        let updated = self.coerce_numeric(s.inst, previous)?;
         let receiver = self.types.strip_nullish(receiver).0;
         let key_type = match key {
             Named(name, _) => self.types.literal(self.ctx, name),

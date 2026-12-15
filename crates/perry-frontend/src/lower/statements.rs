@@ -1,7 +1,7 @@
 //! Statements: bindings, `return`, `throw`, jumps and expression statements.
 use super::*;
+use crate::engine::Storage;
 use crate::engine::types::LocalFlags;
-use crate::engine::{CellInit, Storage};
 use crate::lower::control_flow::{LoopCondition, LoopUpdate};
 
 impl<'s> FunctionBuilder<'s, '_> {
@@ -77,28 +77,25 @@ impl<'s> FunctionBuilder<'s, '_> {
                     rest
                 }
                 None => {
-                    self.statement(ctx, first, None, &loop_cells)
-                        .map_err(|error| match first {
+                    self.statement(ctx, first, None, &mut loop_cells).map_err(
+                        |error| match first {
                             Stmt::Let { id, .. } => self.shapes.annotate_local(error, *id),
                             _ => error,
-                        })?;
+                        },
+                    )?;
                     tail
                 }
             };
-            match first {
-                Stmt::Let { id, .. } if self.per_iteration(*id) => loop_cells.push(*id),
-                _ => loop_cells.clear(),
-            }
         }
         Ok(())
     }
 
-    pub(super) fn statement(
+    fn statement(
         &mut self,
         ctx: &mut Context,
         statement: &'s Stmt,
         label: Option<&'s str>,
-        loop_cells: &[LocalId],
+        loop_cells: &mut Vec<LocalId>,
     ) -> Result<()> {
         let locals = &self.shapes.specialization.instances.locals;
         if let Some(body) = locals.normalized_statements(statement) {
@@ -119,28 +116,35 @@ impl<'s> FunctionBuilder<'s, '_> {
             Stmt::Let { id, init, .. } => {
                 let init = locals.initializer(*id, init.as_ref());
                 let storage = self.local_storage(*id);
+                if matches!(storage, Some(Storage::Boxed { .. }))
+                    && matches!(locals.binding(*id), Some(hir_compat::Binding::PerIteration))
+                {
+                    loop_cells.push(*id);
+                }
                 if matches!(storage, Some(Storage::ErasedFunction(_))) {
                     if let Some(expr) = init {
                         self.discard_function_operand(ctx, expr)?;
                     }
-                    if locals
-                        .row(*id)
-                        .is_some_and(|local| local.flags.contains(LocalFlags::CHECKED_GLOBAL))
-                    {
-                        let initialized = self.boolean(ctx, true);
-                        let ty = initialized.get_type(ctx);
-                        let slot = self.declare_slot(
-                            ctx,
-                            *id,
-                            LocalBinding::slot(ty, BindingType::plain(ty)),
-                        )?;
-                        self.store(ctx, slot, initialized);
+                    if self.shapes.bindings.is_checked(*id) {
+                        if self.shapes.bindings.is_global(*id) {
+                            let ready = self.boolean(ctx, true);
+                            let ty = ready.get_type(ctx);
+                            let slot = self.declare_slot(
+                                ctx,
+                                *id,
+                                LocalBinding::slot(ty, BindingType::plain(ty)),
+                            )?;
+                            self.store(ctx, slot, ready);
+                        } else {
+                            let binding = self.local_binding(ctx, *id)?;
+                            self.initialize_cell(ctx, binding)?;
+                        }
                     }
                     return Ok(());
                 }
                 if self.shapes.bindings.get(*id).is_some() {
                     if let Some(value) = init {
-                        self.local_set(ctx, *id, value)?;
+                        self.local_set(ctx, *id, value, expressions::Store::Initialize)?;
                     }
                 } else {
                     self.binding(ctx, *id, init, storage).map_err(|error| {
@@ -302,19 +306,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                 update,
                 body,
             } => {
-                let mut cells = loop_cells.to_vec();
-                if let Some(Stmt::Let { id, .. }) = init.as_deref()
-                    && self.per_iteration(*id)
-                {
-                    cells.push(*id);
-                }
                 self.loop_(
                     ctx,
                     init.as_deref(),
                     LoopCondition::Before(condition.as_ref()),
                     LoopUpdate {
                         expression: update.as_ref(),
-                        cells,
+                        cells: std::mem::take(loop_cells),
                     },
                     body,
                     label,
@@ -369,7 +367,20 @@ impl<'s> FunctionBuilder<'s, '_> {
                 finally,
                 ..
             } => self.try_(ctx, body, catch.as_ref(), finally.as_deref())?,
-            Stmt::PreallocateBoxes(ids) | Stmt::PreallocateTdzBoxes(ids) => {
+            Stmt::PreallocateTdzBoxes(ids) => {
+                for &id in ids {
+                    let storage = match self.local_storage(id) {
+                        Some(storage @ Storage::Boxed { .. }) => storage,
+                        Some(Storage::ErasedFunction(_)) => Storage::Boxed {
+                            ty: crate::engine::types::Ty::VOID,
+                            local: id,
+                        },
+                        _ => continue,
+                    };
+                    self.binding(ctx, id, None, Some(storage))?;
+                }
+            }
+            Stmt::PreallocateBoxes(ids) => {
                 for &id in ids {
                     self.hoist(ctx, id)?;
                 }
@@ -381,12 +392,10 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     fn hoist(&mut self, ctx: &mut Context, id: LocalId) -> Result<()> {
         if self.shapes.bindings.get(id).is_none()
-            && let Some(
-                storage @ Storage::Boxed {
-                    init: CellInit::Hoisted,
-                    ..
-                },
-            ) = self.local_storage(id)
+            && !self.shapes.bindings.is_checked(id)
+            && let Some(storage @ Storage::Boxed { .. }) = self.local_storage(id)
+            && self.shapes.specialization.instances.local(id)?.capture
+                == crate::engine::types::Capture::BeforeDeclaration
         {
             self.binding(ctx, id, None, Some(storage))
                 .map_err(|error| self.shapes.annotate_local(error, id))?;
@@ -434,19 +443,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.after_terminator(ctx);
     }
 
-    fn per_iteration(&self, id: LocalId) -> bool {
-        matches!(
-            self.local_storage(id),
-            Some(crate::engine::Storage::Boxed { .. })
-        ) && self
-            .shapes
-            .specialization
-            .instances
-            .locals
-            .row(id)
-            .is_some_and(|binding| binding.flags.contains(LocalFlags::FOR_HEAD))
-    }
-
     pub(super) fn local_storage(&self, id: LocalId) -> Option<crate::engine::Storage> {
         self.shapes
             .specialization
@@ -468,6 +464,21 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
+    pub(super) fn new_cell(
+        &mut self,
+        ctx: &mut Context,
+        record: TypedHandle<RecordType>,
+        value: Value,
+        ready: bool,
+    ) -> Value {
+        let fields = if record.deref(ctx).field("ready").is_some() {
+            vec![self.boolean(ctx, ready), value]
+        } else {
+            vec![value]
+        };
+        self.emit_value(AllocOp::new(ctx, record, fields), ctx)
+    }
+
     pub(super) fn declare_cell(
         &mut self,
         ctx: &mut Context,
@@ -476,7 +487,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
     ) -> Result<()> {
         let value = self.fit(ctx, value, payload)?;
-        let value = self.emit_value(AllocOp::new(ctx, record, vec![value]), ctx);
+        let value = self.new_cell(ctx, record, value, false);
         let ty = record.into();
         let layout = LocalBinding::slot(ty, BindingType::plain(ty)).captured(payload);
         let slot = self.declare_slot(ctx, id, layout)?;
@@ -491,34 +502,21 @@ impl<'s> FunctionBuilder<'s, '_> {
         init: Option<&'s Expr>,
         storage: Option<crate::engine::Storage>,
     ) -> Result<()> {
-        if let Some(crate::engine::Storage::Boxed {
-            ty,
-            init: cell_init,
-        }) = storage
-        {
-            let layout @ (_, payload) = self.shapes.box_layout(ctx, ty, cell_init)?;
+        if let Some(Storage::Boxed { ty, local }) = storage {
+            let layout @ (_, payload) = self.shapes.box_layout(ctx, ty, local)?;
             let value = match init {
                 Some(expr) => self.expression_with(ctx, expr, Some(payload))?,
-                None if payload.deref(ctx).is::<JsonType>()
-                    || perry_mir::admits_undefined(ctx, payload) =>
+                None if self
+                    .shapes
+                    .specialization
+                    .instances
+                    .local(id)?
+                    .starts_undefined() =>
                 {
                     self.absent_literal(ctx, false, Some(payload))?
                 }
-                None if perry_mir::absence(ctx, payload).is_some_and(|a| a.admits_null()) => {
-                    self.absent_literal(ctx, true, Some(payload))?
-                }
-                None => match ty {
-                    crate::engine::types::Ty::NUMBER | crate::engine::types::Ty::INT32 => {
-                        self.number(ctx, 0.0)
-                    }
-                    crate::engine::types::Ty::BOOLEAN => self.boolean(ctx, false),
-                    crate::engine::types::Ty::STRING => self.string(ctx, ""),
-                    _ => {
-                        return Err(Diagnostic::unsupported(
-                            "captured local declared without an initializer has no placeholder value",
-                        ));
-                    }
-                },
+                // The lexical declaration supplies the first observable value.
+                None => self.emit_value(UndefOp::new(ctx, payload), ctx),
             };
             return self.declare_cell(ctx, id, layout, value);
         }
@@ -541,7 +539,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return Ok(());
             }
         }
-        let flags = self.shapes.specialization.instances.local(id)?.flags;
+        let local = *self.shapes.specialization.instances.local(id)?;
+        let flags = local.flags;
         let explicit = flags.is_explicit();
 
         let mut binding = match self.declared_local(ctx, storage, id) {
@@ -557,7 +556,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Err(error)
                 if !explicit
-                    && flags.contains(LocalFlags::DEFERRED)
+                    && local.starts_undefined()
                     && error.code() == codes::UNSUPPORTED_TYPE =>
             {
                 let ty = match storage {
@@ -588,8 +587,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         binding.integer = binding
             .integer
             .filter(|ty| explicit || ty.deref(ctx).width() == 64);
-        let deferred = flags.contains(LocalFlags::DEFERRED);
-        let init = init.filter(|e| !deferred || !matches!(e, Expr::Undefined));
+        let starts_undefined = local.starts_undefined();
+        let init = init.filter(|e| !starts_undefined || !matches!(e, Expr::Undefined));
         let init = if is_never {
             if let Some(expr) = init {
                 self.effect(ctx, expr)?;
@@ -609,19 +608,19 @@ impl<'s> FunctionBuilder<'s, '_> {
         {
             binding.carrier = crate::lower::coerce::result_carrier(ctx, declared, &[value]);
         }
-        let storage = if deferred {
+        let storage = if starts_undefined {
             super::coerce::admitting(ctx, binding.carrier, perry_mir::Absence::Undefined)
         } else {
             binding.carrier
         };
-        if !explicit && deferred {
+        if !explicit && starts_undefined {
             binding.carrier = storage;
         }
         let slot = self.declare_slot(ctx, id, LocalBinding::slot(storage, binding))?;
         if let Some(value) = init {
             let value = self.fit_binding(ctx, value, binding)?;
             self.store(ctx, slot, value);
-        } else if deferred {
+        } else if starts_undefined {
             let undef = self.absent_literal(ctx, false, Some(storage))?;
             self.store(ctx, slot, undef);
         } else if is_never {
@@ -648,6 +647,12 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<()> {
         let resolution = self.site(expr)?.resolution;
         match expr {
+            Expr::LocalGet(id)
+                if self.shapes.bindings.is_checked(*id) && !self.shapes.bindings.is_global(*id) =>
+            {
+                self.load_local(ctx, *id)?;
+                Ok(())
+            }
             Expr::FuncRef(_)
             | Expr::Closure { .. }
             | Expr::LocalGet(_)

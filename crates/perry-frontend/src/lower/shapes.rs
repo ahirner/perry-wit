@@ -288,7 +288,7 @@ impl<'h> Shapes<'h> {
                     .carrier,
             )
             .into(),
-            Storage::Boxed { ty, init } => self.box_layout(ctx, ty, init)?.0.into(),
+            Storage::Boxed { ty, local } => self.box_layout(ctx, ty, local)?.0.into(),
         };
         Ok(BindingType::plain(ty))
     }
@@ -297,15 +297,24 @@ impl<'h> Shapes<'h> {
         &mut self,
         ctx: &Context,
         ty: Ty,
-        init: crate::engine::CellInit,
+        id: perry_hir::types::LocalId,
     ) -> Result<(TypedHandle<RecordType>, TypeHandle)> {
         let binding = self.resolved_binding(ty)?;
-        let value = if init != crate::engine::CellInit::AtDeclaration {
+        let value = if self.specialization.instances.local(id)?.starts_undefined() {
             crate::lower::coerce::admitting(ctx, binding.carrier, perry_mir::Absence::Undefined)
         } else {
             binding.expected_type(ctx)
         };
-        Ok((self.mir_record(ctx, vec![("v".into(), value)])?, value))
+        let mut fields = Vec::new();
+        if self.bindings.is_checked(id) {
+            // A successful declaration can itself store undefined.
+            fields.push((
+                "ready".into(),
+                IntegerType::get(ctx, 1, Signedness::Signless).into(),
+            ));
+        }
+        fields.push(("v".into(), value));
+        Ok((self.mir_record(ctx, fields)?, value))
     }
 }
 

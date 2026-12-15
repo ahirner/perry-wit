@@ -169,7 +169,6 @@ impl<'h> Solver<'h, '_> {
                     if self.types.has_func(v) {
                         functions.push((e, v, false));
                     }
-                    has_bottom |= v == Ty::BOTTOM;
                     v
                 }
                 perry_hir::ir::ArrayElement::Hole => Ty::VOID,
@@ -180,20 +179,16 @@ impl<'h> Solver<'h, '_> {
                     let input = self.eval_expr(s, e)?;
                     let input = self.tuple_elements(s.inst, e, input);
                     let src = self.resolve_cell_read(s.inst, input);
-                    if src == Ty::BOTTOM {
-                        has_bottom = true;
-                        Ty::BOTTOM
-                    } else {
-                        let element = self
-                            .iterated_element_of(s.inst, src, e)?
-                            .unwrap_or(Ty::OPEN);
-                        if self.types.has_func(element) {
-                            functions.push((e, input, true));
-                        }
-                        element
+                    let element = self
+                        .iterated_element_of(s.inst, src, e)?
+                        .unwrap_or(Ty::OPEN);
+                    if self.types.has_func(element) {
+                        functions.push((e, input, true));
                     }
+                    element
                 }
             };
+            has_bottom |= t == Ty::BOTTOM;
             joined = self.join_values(joined, t);
         }
         if has_bottom {

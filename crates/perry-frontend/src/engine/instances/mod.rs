@@ -8,8 +8,8 @@ use super::boundary::{ModuleIndex, TemplateKind};
 use super::solve::Invocation;
 use super::solve::{ClassInst, Receiver, SiteEntry, Solved};
 use super::types::{
-    CaptureOwner, CellKind, ClassId, Idx, IdxVec, InstanceId, LocId, LocalFlags, Ty, TyKind,
-    TypeTable,
+    Capture, CaptureOwner, CellKind, ClassId, Idx, IdxVec, InstanceId, LocId, LocalFlags, Ty,
+    TyKind, TypeTable,
 };
 use perry_hir::types::{FuncId, LocalId, Type as HirType};
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
@@ -29,12 +29,37 @@ pub(super) fn build<'h, 'r>(
     super::InstancePlans<'h>,
     Witnesses<'r, FuncId>,
 )> {
+    let mut cells = super::BitSet::default();
     for (id, instance) in solved.instances.iter_enumerated() {
-        if solved.live_instances.contains(id.index()) {
-            index.share_module_bindings(instance.template);
+        if !solved.live_instances.contains(id.index()) {
+            continue;
+        }
+        let template = instance.template;
+        index.share_module_bindings(template);
+        if !solved.escaping_env_templates.contains(template.index()) {
+            continue;
+        }
+        for &local in index.template_captures(template) {
+            let binding = index.locals.rows[local];
+            if binding.capture == Capture::BeforeDeclaration || binding.reassigned() {
+                cells.insert(local.index());
+            }
+        }
+    }
+    for id in index.locals.checked.iter() {
+        let Some(local) = index.local_idx(id as LocalId) else {
+            continue;
+        };
+        let row = &mut index.locals.rows[local];
+        match row.storage {
+            super::types::LocalStorage::Module(_) => row.flags.insert(LocalFlags::GLOBAL_SLOT),
+            super::types::LocalStorage::Activation(_) => {
+                cells.insert(local.index());
+            }
         }
     }
     let mut planner = InstancePlanner {
+        cells,
         bodies,
         locations,
         index,
@@ -61,6 +86,7 @@ pub(super) fn build<'h, 'r>(
 }
 
 struct InstancePlanner<'h, 'a, 's> {
+    cells: super::BitSet,
     bodies: &'h Bodies,
     locations: &'a mut crate::hir_compat::Locations<'s>,
     index: &'a ModuleIndex<'h>,
