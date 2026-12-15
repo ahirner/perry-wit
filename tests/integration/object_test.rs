@@ -202,3 +202,23 @@ export function run(n: number): number {
         &[("run", &[7.0], 15.0)],
     )
 }
+
+#[test]
+fn replacing_a_returned_field_with_a_getter_preserves_other_instances() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+function make(n) { return {n}; }
+function install(o) {
+    const n = o.n;
+    Object.defineProperty(o, "n", {get: () => n + 4, configurable: true});
+}
+export function run(n: number): number {
+    const a = make(n), b = make(2 * n);
+    const alias = a;
+    install(alias);
+    return Number(a.n) + Number(b.n);
+}
+"#,
+        &[("run", &[7.0], 25.0)],
+    )
+}

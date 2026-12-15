@@ -462,14 +462,16 @@ impl Solver<'_, '_> {
     pub(in crate::engine::solve) fn projected_fields<'a>(
         &mut self,
         fields: impl IntoIterator<Item = (Selector, &'a mut Ty)>,
-    ) {
-        if let Some((reader, Some(expr))) = self.active_site {
-            let site = Site::new(reader, Operation::Expression(expr));
-            let base = self.facts.intern(Origin::Alloc(site));
-            for (key, ty) in fields {
-                *ty = self.field_layout(reader, base, key, *ty);
-            }
+    ) -> Option<(InstanceId, OriginId)> {
+        let (reader, Some(expr)) = self.active_site? else {
+            return None;
+        };
+        let site = Site::new(reader, Operation::Expression(expr));
+        let base = self.facts.intern(Origin::Alloc(site));
+        for (key, ty) in fields {
+            *ty = self.field_layout(reader, base, key, *ty);
         }
+        Some((reader, base))
     }
 
     // A record's physical layout need not include later own properties.
@@ -494,11 +496,30 @@ impl Solver<'_, '_> {
     }
 
     pub(in crate::engine::solve) fn closed_object(&mut self, mut props: Vec<ObjectProp>) -> Ty {
-        self.projected_fields(
+        let allocation = self.projected_fields(
             props
                 .iter_mut()
                 .map(|field| (Member(Data, Property::Field(field.name)), &mut field.ty)),
         );
+        if !props.is_empty()
+            && let Some((reader, base)) = allocation
+        {
+            let origins = &self.facts.origins;
+            if origins.reconfigured.contains(base.index())
+                || origins.objects[base].visibility.exposed()
+                    && std::iter::once(None)
+                        .chain(props.iter().map(|p| Some(p.name)))
+                        .any(|key| {
+                            self.subscriptions.read(reader, Fact::EscapedAccessor(key));
+                            origins.escaped_accessors.contains(&key)
+                        })
+            {
+                for field in props {
+                    self.make_dynamic(field.ty);
+                }
+                return Ty::DYNAMIC;
+            }
+        }
         self.types.object(&props, None)
     }
 

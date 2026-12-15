@@ -817,6 +817,17 @@ export function projected() {
     return row[0] === undefined ? 1 : 0;
 }
 
+export function closed() {
+    let calls = 0;
+    const source = {};
+    source[Symbol.iterator] = () => ({
+        next() { return { done: false, value: 7 }; },
+        return() { calls++; return {}; }
+    });
+    const [item] = source;
+    return item === 7 ? calls : 0;
+}
+
 export function saved() {
     var source = {};
     source[Symbol.iterator] = function* () { yield 7; };
@@ -831,6 +842,7 @@ export function saved() {
 "#,
         &[
             ("run", &[], 314.0),
+            ("closed", &[], 1.0),
             ("saved", &[], 7.0),
             ("projected", &[], 1.0),
         ],

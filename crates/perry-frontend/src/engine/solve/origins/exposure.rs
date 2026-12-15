@@ -38,6 +38,42 @@ impl Solver<'_, '_> {
         }
     }
 
+    fn require_accessor(&mut self, base: OriginId, key: Property) {
+        match self.facts.origins.objects[base].name {
+            // Callers share the instruction that allocates the record, including its layout.
+            Origin::Alloc(site) => {
+                if let Some(SiteResolution::ResultType(ty)) = self.allocation_site(base)
+                    && let Some(fields) = self.types.closed_record(ty)
+                    && self
+                        .types
+                        .object_slice(fields)
+                        .iter()
+                        .any(|f| key.overlaps(Property::Field(f.name), self.types))
+                {
+                    let allocation = self
+                        .facts
+                        .intern(Origin::Alloc(Site::new(site.owner, site.operation)));
+                    if self.facts.origins.reconfigured.insert(allocation.index()) {
+                        self.facts.mark(Fact::Origin(allocation));
+                    }
+                }
+            }
+            // A boxed callback can be reached without a direct edge to its caller.
+            Origin::Input(owner, Port::Parameter(_) | Port::Receiver)
+                if self.instances[owner].invocation == Invocation::Boxed =>
+            {
+                let name = match key {
+                    Property::Field(name) => Some(name),
+                    _ => None,
+                };
+                if self.facts.origins.escaped_accessors.insert(name) {
+                    self.facts.mark(Fact::EscapedAccessor(name));
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(in crate::engine::solve) fn store(
         &mut self,
         owner: InstanceId,
@@ -63,6 +99,11 @@ impl Solver<'_, '_> {
                         solver.write_loc(storage, value.ty);
                     }
                 });
+            }
+            if let Member(Getter | Setter, property) = key
+                && !matches!(property, Property::Symbol(_))
+            {
+                solver.require_accessor(base, property);
             }
             if !solver.facts.write_slot(solver.types, slot, value) {
                 return;

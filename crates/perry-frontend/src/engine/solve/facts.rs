@@ -1,5 +1,5 @@
 use super::*;
-use crate::engine::types::OriginId;
+use crate::engine::types::{NameId, OriginId};
 use perry_mir::ValueKind;
 use std::ops::Index;
 
@@ -43,6 +43,7 @@ pub(super) enum Fact {
     Storage(LocId),
     Origin(OriginId),
     Effects(InstanceId),
+    EscapedAccessor(Option<NameId>),
     /// The template's function values are dynamic objects from their creation.
     Dynamic(TemplateId),
     /// The class constructor itself escaped as a dynamic value.
@@ -55,7 +56,7 @@ pub(super) enum Fact {
 }
 
 /// The number of [Fact] kinds.
-const KINDS: usize = 9;
+const KINDS: usize = 10;
 
 impl Fact {
     fn key(self) -> (usize, usize) {
@@ -69,6 +70,7 @@ impl Fact {
             Self::Exception(ty) => (6, ty.index()),
             Self::Origin(id) => (7, id.index()),
             Self::Effects(id) => (8, id.index()),
+            Self::EscapedAccessor(key) => (9, key.map_or(0, |id| id.index() + 1)),
         }
     }
 }

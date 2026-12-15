@@ -430,6 +430,8 @@ pub(super) struct Origins {
     edges: Interned<EdgeId, Edge, FxBuildHasher>,
     images: FxHashMap<(EdgeId, OriginId), LocId>,
     candidates: FxHashMap<LocId, PropertySet>,
+    reconfigured: BitSet,
+    escaped_accessors: rustc_hash::FxHashSet<Option<NameId>>,
     calls: IdxVec<InvocationId, InvocationInputs>,
     requests: FxHashMap<InvocationKey, InvocationId>,
     invoked: indexmap::IndexSet<InvocationId, FxBuildHasher>,
