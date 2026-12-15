@@ -1242,24 +1242,18 @@ export function fromEntries(entries: unknown): any {
     throw new TypeError("undefined is not iterable");
   }
   const result: unknown = {};
-  const state: any = openIterator(entries, false);
-  for (let k = 0; stepIterator(state, k) !== Infinity; k++) {
-    const entry: any = iteratorValue(state);
-    try {
-      if (!isObject(entry)) {
-        throw new TypeError("Iterator value " + text(entry, []) + " is not an entry object");
-      }
-      const key = propertyKey(entry[0]);
-      Object.defineProperty(result, key, {
-        value: entry[1],
-        writable: true,
-        enumerable: true,
-        configurable: true,
-      });
-    } catch (error) {
-      closeIterator(state, true);
-      throw error;
+  for (const entry of entries) {
+    if (!isObject(entry)) {
+      throw new TypeError("Iterator value " + text(entry, []) + " is not an entry object");
     }
+    const key = entry[0];
+    const value = entry[1];
+    Object.defineProperty(result, propertyKey(key), {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
   }
   return result;
 }

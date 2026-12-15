@@ -108,10 +108,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Some(Ty::DYNAMIC);
         }
         let kind = self.types.kind(receiver);
-        (self.native_properties(receiver)
+        let string = matches!(kind, TyKind::String | TyKind::Literal(_));
+        let sequence = string
+            || kind.is_array()
+            || builtins::typed_array(self.ctx, self.decls, kind).is_some();
+        ((string || self.native_properties(receiver))
             && key != Ty::BOTTOM
-            && (!kind.is_array() && builtins::typed_array(self.ctx, self.decls, kind).is_none()
-                || position.is_none() && !matches!(self.key(key), Key::Number)))
+            && (!sequence || position.is_none() && !matches!(self.key(key), Key::Number)))
         .then_some(Ty::DYNAMIC)
     }
 

@@ -162,6 +162,14 @@ export function run() {
     const handlers = {read: () => 23};
     const copied = {...handlers};
     if (Object.keys(copied).join(',') !== 'read' || copied.read() !== 23) return 23;
+    if (JSON.stringify(Object.entries("ab")) !== '[["0","a"],["1","b"]]' || Object.values("ab").join("") !== "ab") return 24;
+    let order = "";
+    const entry = {
+        get "0"() { order += "k"; return { toString() { order += "s"; return "id"; } }; },
+        get "1"() { order += "v"; return 5; },
+    };
+    const rebuilt = Object.fromEntries([entry]);
+    if (rebuilt.id !== 5 || order !== "kvs") return 25;
     return 0;
 }
 "#;
