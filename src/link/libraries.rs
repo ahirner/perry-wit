@@ -47,6 +47,7 @@ libraries! {
     Runtime => "runtime.wasm",
     Std => "std.wasm",
     Strings => "strings.wasm",
+    Regex => "regex.wasm",
     Bytes => "bytes.wasm",
     Fs => "fs.wasm",
     Web => "web.wasm",

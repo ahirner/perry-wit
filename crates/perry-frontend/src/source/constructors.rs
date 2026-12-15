@@ -153,10 +153,7 @@ pub(super) fn bind(
         return Ok(());
     }
     let args = new.args.as_deref().unwrap_or_default();
-    if builtin == Some("RegExp")
-        && args.iter().all(|arg| arg.spread.is_none())
-        && !(new.callee.unwrap_parens().is_ident() && (1..=2).contains(&args.len()))
-    {
+    if builtin == Some("RegExp") && args.iter().all(|arg| arg.spread.is_none()) {
         *expr = constructor_call(new, "perry:new RegExp");
         return Ok(());
     }
@@ -208,6 +205,10 @@ pub(super) fn bind(
 /// A source identifier cannot contain a colon or space. Perry retains named type
 /// arguments on a Call, including its original arguments and diagnostic span.
 fn mark(call: &mut ast::CallExpr, marker: &str) {
+    if matches!(marker, "perry:RegExp" | "perry:new RegExp") {
+        // The shorthand HIR constructor drops the span and conflates call and new.
+        call.callee = ast::Callee::Expr(ast::Expr::undefined(call.span));
+    }
     let types = call.type_args.get_or_insert_with(|| {
         Box::new(ast::TsTypeParamInstantiation {
             span: DUMMY_SP,

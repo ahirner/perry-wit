@@ -229,7 +229,7 @@ impl ModuleState<'_> {
         }
         let address = match table {
             StaticTable::Regex(literal) => {
-                let bytes = crate::regex::compile(&mut self.data, ctx, literal)?;
+                let bytes = literal.compile(ctx, |alphabet| self.data.constant(1, alphabet))?;
                 let program = self.data.append(4, &bytes);
                 let source = self.data.string(&literal.source(ctx));
                 let flags = self.data.string(&literal.flags(ctx));

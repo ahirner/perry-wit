@@ -506,6 +506,7 @@ macro_rules! intrinsic_catalog {
                 StdParseFloat = "std_parse_float" [ParseFloat = "parse_float" (String) -> (Number), Pure, None => NumberOnly;];
                 StdParseInt = "std_parse_int" (I32, I32, I64, I32) -> I32;
                 StdRandomUuid = "std_random_uuid" [RandomUuid = "random_uuid" () -> (String), Effectful, Conservative;];
+                RegexCompile = "std_regex_compile" [RegexCompile = "regex_compile" (String, String) -> (Regex), Throws, Atomic;];
                 RegexClone = "std_regex_clone" [RegexClone = "regex_clone" (Regex) -> (Regex), Effectful, Atomic;];
                 RegexSource = "std_regex_source" [RegexSource = "regex_source" (Regex) -> (String), Pure, None;];
                 RegexFlags = "std_regex_flags" [RegexFlags = "regex_flags" (Regex) -> (String), Pure, None;];

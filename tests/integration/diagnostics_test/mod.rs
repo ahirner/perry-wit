@@ -393,6 +393,18 @@ fn type_errors_preserve_source_spans_and_field_names() {
 
 #[test]
 fn regex_errors_preserve_the_underlying_cause() {
+    let invalid = perry_wit::compile_core(
+        r#"const bad = new RegExp("[\\uDE00]"); export function run() { return bad.test("x"); }"#,
+        "regex.ts",
+    )
+    .unwrap_err();
+    assert!(
+        invalid
+            .to_string()
+            .contains("regex.ts:1:13: error[unsupported-regex]"),
+        "{invalid}"
+    );
+
     let regex_err = perry_wit::compile_core(
         "export function run(input: string): boolean { return /(/.test(input); }",
         "regex.ts",
@@ -484,7 +496,6 @@ fn unsupported_forms_have_exact_diagnostics() {
         (regex("/(a)(b)(c)(d)(e)(f)(g)(h)(i)/"), format!("{REGEX_CONST}Regex has 9 capture groups; at most 8 are supported")),
         (regex("/(a{300})/"), format!("{REGEX_CONST}Regex capture program exceeds 256 states")),
         (regex("/\\uD800/u"), format!("{REGEX_CONST}Unpaired surrogate in regex escape")),
-        (regex("new RegExp(input)"), "case.ts:1:55: error[unsupported-construct]: RegExp construction is unsupported; use a bounded regex literal".into()),
         ("export function run(x: number): number { const d: WeakRef<object> = null as any; return x; }".into(), "case.ts:1:48: error[unsupported-type]: unresolved generic type WeakRef is not supported yet".into()),
         ("export function run(s: string): number {\n  return (s as any).byteLength;\n}".into(), "case.ts:2:10: error[unsupported-construct]: property byteLength is not supported on string yet".into()),
         ("export function run(a: bigint, b: bigint): bigint {\n  return a >>> b;\n}".into(), "case.ts:2:10: error[unsupported-operator]: operator UShr on bigint and bigint is not supported yet".into()),

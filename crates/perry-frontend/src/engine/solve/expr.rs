@@ -379,8 +379,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                     perry_mir::RegexLiteral::intern(self.ctx, pattern, flags)
                 });
                 self.record_site(s.inst, expr, SiteResolution::Regex(literal));
-                if args.flags.is_none() && matches!(self.types.kind(pattern), TyKind::Regex(_)) {
+                if flags == Ty::VOID && matches!(self.types.kind(pattern), TyKind::Regex(_)) {
                     return Ok(pattern);
+                }
+                if literal.is_none() {
+                    if !matches!(self.types.kind(pattern), TyKind::Regex(_)) {
+                        self.convert_to_primitive(s.inst, pattern)?;
+                    }
+                    self.convert_to_primitive(s.inst, flags)?;
+                    let error = self.types.named(self.ctx, "Error");
+                    self.raise_type(error);
                 }
             }
             let shape = literal
@@ -389,7 +397,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .map_err(|error| {
                     let template = self.index.view(self.instances[s.inst].template);
                     let locations = &self.hir.locations;
-                    let error = error.with_fallback_span(locations.function_span(&template.name));
+                    let error = locations
+                        .annotate_expression(error, expr)
+                        .with_fallback_span(locations.function_span(&template.name));
                     attach_inst_chain(&self.instances, self.index, locations, error, s.inst)
                 })?
                 .unwrap_or_default();

@@ -1281,7 +1281,6 @@ dependencies = [
  "pliron",
  "pliron-control",
  "pliron-wasm",
- "regex-automata",
  "wit-parser 0.264.0",
 ]
 
@@ -1383,11 +1382,11 @@ name = "perry-mir"
 version = "0.1.0"
 dependencies = [
  "perry-abi 0.1.0",
+ "perry-regex",
  "perry-wit-diagnostics",
  "pliron",
  "pliron-control",
  "regex",
- "regex-syntax",
  "thiserror",
 ]
 
@@ -1403,6 +1402,15 @@ dependencies = [
  "swc_ecma_parser",
  "swc_ecma_transforms_base",
  "swc_ecma_visit",
+]
+
+[[package]]
+name = "perry-regex"
+version = "0.1.0"
+dependencies = [
+ "perry-abi 0.1.0",
+ "regex-automata",
+ "regex-syntax",
 ]
 
 [[package]]

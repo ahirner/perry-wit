@@ -1,10 +1,10 @@
 //! Bounded literal regexes compiled into immutable forward and reverse DFA tables.
-use indexmap::IndexSet;
+use super::{Error, ParsedRegex, Result};
+use alloc::{collections::BTreeMap, format, vec, vec::Vec};
 use perry_abi::layout::regex::{
     CAPTURE_PROGRAM, GLOBAL, GROUP_COUNT, LookCode, MAX_STATES, NAMES_OFFSET, NFA_HEADER, NfaOp,
     PROGRAM_HEADER, REVERSE_OFFSET,
 };
-use perry_wit_diagnostics::{Diagnostic, Result, bail_diag, codes, diag, ensure_diag};
 use regex_automata::{
     Anchored, MatchKind,
     dfa::{Automaton, StartKind, dense},
@@ -12,24 +12,24 @@ use regex_automata::{
     util::{look::Look, primitives::StateID, start},
 };
 
-pub(super) fn compile(
-    data: &mut crate::module::Data,
-    ctx: &pliron::context::Context,
-    literal: perry_mir::RegexLiteral,
+/// The alphabet callback receives the address field offset and its 256 byte classes.
+pub fn compile(
+    parsed: &ParsedRegex,
+    global: bool,
+    mut alphabet: impl FnMut(usize, Vec<u8>) -> u32,
 ) -> Result<Vec<u8>> {
-    let parsed = literal.parsed(ctx)?;
     let group_count = table_len::<u16>(1 + parsed.captures.count as usize)?;
     let config = thompson::Config::new().nfa_size_limit(Some(1024 * 1024));
     let nfa = |config| {
         thompson::Compiler::new()
             .configure(config)
             .build_from_hir(&parsed.hir)
-            .map_err(|err| perry_mir::RegexLiteral::build_error(&err))
+            .map_err(Error::build)
     };
     let mut bytes = vec![0; PROGRAM_HEADER];
     bytes[GROUP_COUNT..GROUP_COUNT + 2].copy_from_slice(&group_count.to_le_bytes());
     let forward = nfa(config.clone())?;
-    write_dfa(data, &mut bytes, &forward, Anchored::No)?;
+    write_dfa(&mut alphabet, &mut bytes, &forward, Anchored::No)?;
     let props = parsed.hir.properties();
     let reverse = if let Some(width) = props
         .minimum_len()
@@ -42,11 +42,11 @@ pub(super) fn compile(
         let reverse = nfa(config
             .reverse(true)
             .which_captures(thompson::WhichCaptures::None))?;
-        write_dfa(data, &mut bytes, &reverse, Anchored::Yes)?;
+        write_dfa(&mut alphabet, &mut bytes, &reverse, Anchored::Yes)?;
         offset
     };
     bytes[REVERSE_OFFSET..REVERSE_OFFSET + 4].copy_from_slice(&reverse.to_le_bytes());
-    bytes[GLOBAL] = u8::from(literal.global(ctx));
+    bytes[GLOBAL] = u8::from(global);
     if group_count > 1 {
         let offset = table_len::<u32>(bytes.len())?;
         bytes[CAPTURE_PROGRAM..CAPTURE_PROGRAM + 4].copy_from_slice(&offset.to_le_bytes());
@@ -56,12 +56,8 @@ pub(super) fn compile(
     bytes[NAMES_OFFSET..NAMES_OFFSET + 4].copy_from_slice(&names_offset.to_le_bytes());
     for (slot, name) in &parsed.captures.names {
         bytes.extend(table_len::<u16>(*slot)?.to_le_bytes());
-        let name_len = u16::try_from(name.len()).map_err(|_| {
-            Diagnostic::new(
-                codes::UNSUPPORTED_REGEX,
-                "Regex capture group name is too long",
-            )
-        })?;
+        let name_len = u16::try_from(name.len())
+            .map_err(|_| Error::Unsupported("Regex capture group name is too long".into()))?;
         bytes.extend(name_len.to_le_bytes());
         bytes.extend(name.as_bytes());
     }
@@ -71,7 +67,7 @@ pub(super) fn compile(
 
 /// Append rows in discovery order. Transitions are 16-bit byte offsets from the first row.
 fn write_dfa(
-    data: &mut crate::module::Data,
+    alphabet: &mut impl FnMut(usize, Vec<u8>) -> u32,
     bytes: &mut Vec<u8>,
     nfa: &thompson::NFA,
     anchored: Anchored,
@@ -90,19 +86,20 @@ fn write_dfa(
     let dfa = dense::Builder::new()
         .configure(config)
         .build_from_nfa(nfa)
-        .map_err(|err| perry_mir::RegexLiteral::build_error(&err))?;
+        .map_err(Error::build)?;
     let classes = dfa.byte_classes();
     let end_column = table_len::<u16>(classes.alphabet_len() * 2)?;
     bytes.extend(end_column.to_le_bytes());
     let stride = usize::from(end_column) + 2;
-    let mut states = IndexSet::new();
-    let offset = |states: &mut IndexSet<StateID>, state| {
-        u16::try_from(states.insert_full(state).0 * stride).map_err(|_| {
-            diag!(
-                codes::UNSUPPORTED_REGEX,
-                "Regex state table exceeds size limit"
-            )
-        })
+    let mut states = Vec::new();
+    let mut indices = BTreeMap::new();
+    let mut offset = |states: &mut Vec<StateID>, state| {
+        let index = indices.entry(state).or_insert_with(|| {
+            states.push(state);
+            states.len() - 1
+        });
+        u16::try_from(*index * stride)
+            .map_err(|_| Error::Unsupported("Regex state table exceeds size limit".into()))
     };
     for adjacent in [None, Some(b'a'), Some(b' ')] {
         let start = dfa
@@ -111,23 +108,19 @@ fn write_dfa(
                     .anchored(anchored)
                     .look_behind(adjacent),
             )
-            .map_err(|err| {
-                diag!(
-                    codes::UNSUPPORTED_REGEX,
-                    "Regex requires an unsupported runtime fallback"
-                )
-                .with_source_notes(&err)
-            })?;
+            .map_err(Error::build)?;
         bytes.extend(offset(&mut states, start)?.to_le_bytes());
     }
-    let alphabet = data.constant(1, (0..=u8::MAX).map(|byte| classes.get(byte)).collect());
+    let alphabet = alphabet(
+        bytes.len(),
+        (0..=u8::MAX).map(|byte| classes.get(byte)).collect(),
+    );
     bytes.extend(alphabet.to_le_bytes());
     let mut index = 0;
-    while let Some(&state) = states.get_index(index) {
+    while let Some(&state) = states.get(index) {
         index += 1;
-        ensure_diag!(
+        require!(
             !dfa.is_quit_state(state),
-            codes::UNSUPPORTED_REGEX,
             "Regex requires an unsupported runtime fallback"
         );
         let flags =
@@ -145,15 +138,13 @@ fn write_dfa(
 }
 
 fn table_len<T: TryFrom<usize>>(value: usize) -> Result<T> {
-    T::try_from(value)
-        .map_err(|_| Diagnostic::new(codes::UNSUPPORTED_REGEX, "Regex table exceeds size limit"))
+    T::try_from(value).map_err(|_| Error::Unsupported("Regex table exceeds size limit".into()))
 }
 
 fn write_nfa(body: &mut Vec<u8>, nfa: &thompson::NFA) -> Result<()> {
     let states = nfa.states();
-    ensure_diag!(
+    require!(
         states.len() <= MAX_STATES,
-        codes::UNSUPPORTED_REGEX,
         "Regex capture program exceeds {MAX_STATES} states"
     );
     let header = body.len();
@@ -163,10 +154,7 @@ fn write_nfa(body: &mut Vec<u8>, nfa: &thompson::NFA) -> Result<()> {
     body.resize(instructions, 0);
     for (id, state) in states.iter().enumerate() {
         let offset = u16::try_from(body.len() - instructions).map_err(|_| {
-            diag!(
-                codes::UNSUPPORTED_REGEX,
-                "Regex capture program exceeds bytecode size limit"
-            )
+            Error::Unsupported("Regex capture program exceeds bytecode size limit".into())
         })?;
         let slot = header + NFA_HEADER + id * 2;
         body[slot..slot + 2].copy_from_slice(&offset.to_le_bytes());
@@ -198,10 +186,11 @@ fn write_nfa(body: &mut Vec<u8>, nfa: &thompson::NFA) -> Result<()> {
                     Look::WordAsciiNegate => LookCode::NotWordBoundary,
                     Look::WordStartAscii => LookCode::WordStart,
                     Look::WordEndAscii => LookCode::WordEnd,
-                    other => bail_diag!(
-                        codes::UNSUPPORTED_REGEX,
-                        "Unsupported regex look assertion: {other:?}"
-                    ),
+                    other => {
+                        return Err(Error::Unsupported(format!(
+                            "Unsupported regex look assertion: {other:?}"
+                        )));
+                    }
                 };
                 body.push(NfaOp::Look as u8);
                 body.push(code as u8);

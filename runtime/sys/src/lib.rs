@@ -857,3 +857,29 @@ pub fn reject_native(
         imports::perry_promise_reject(promise, kind as i32);
     }
 }
+
+#[cfg(all(target_arch = "wasm32", feature = "scratch"))]
+mod scratch {
+    use core::alloc::{GlobalAlloc, Layout};
+
+    #[link(wasm_import_module = "__perry_helper")]
+    unsafe extern "C" {
+        fn perry_scratch_alloc(size: usize, align: usize) -> *mut u8;
+        fn perry_scratch_free(ptr: *mut u8, size: usize, align: usize);
+    }
+
+    struct Scratch;
+    #[global_allocator]
+    static SCRATCH: Scratch = Scratch;
+
+    // Temporary library allocations share the core heap and never escape a guest call.
+    unsafe impl GlobalAlloc for Scratch {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            unsafe { perry_scratch_alloc(layout.size(), layout.align()) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { perry_scratch_free(ptr, layout.size(), layout.align()) }
+        }
+    }
+}

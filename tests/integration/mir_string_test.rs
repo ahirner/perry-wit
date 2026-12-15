@@ -430,6 +430,17 @@ export function named(n: number) {
   const variable = /[a猫]/u.exec('é猫');
   if (variable === null || variable.index !== 1 || variable[0] !== '猫') return -28;
   if (/$/.exec('é')?.index !== 1) return -29;
+  const lead = /[\uD800-\uDBFF]/;
+  if (!lead.test('🙂') || lead.test('猫') || /[\uD800-\uD801]/.test('🙂')) return -30;
+  if (!/[[a]/.test('[')) return -31;
+  const pair = "[\\uD83D\\uDE00]";
+  if (!new RegExp(pair).test("😀") || !RegExp(n > 0 ? pair : "a").test("😀")) return -36;
+  const dynamic = new RegExp(n > 0 ? "(?<letter>[bc])+" : "a", "i");
+  const clone = new RegExp(dynamic);
+  if (clone === dynamic || clone.flags !== "i" || !clone.test("B")) return -32;
+  const seen = clone.exec("aBC");
+  if (seen === null || seen[0] !== "BC" || seen.groups?.letter !== "C") return -33;
+  try { new RegExp(n > 0 ? "(" : "a"); return -34; } catch (e) { if (!(e instanceof SyntaxError)) return -35; }
   return n;
 }
 "#,

@@ -7,7 +7,7 @@ publish = false
 description = "Built-ins (dynamic values, BigInt, weak collections, random) linked into perry-wit components on demand"
 
 [features]
-bigint = []
+bigint = ["perry-rt-sys/scratch"]
 
 [dependencies]
 perry-bytes = { path = "../bytes" }

@@ -8,6 +8,22 @@ use crate::lower::classes::Heritage;
 use crate::source::constructors;
 
 impl<'s> FunctionBuilder<'s, '_> {
+    fn regex_text(&mut self, ctx: &mut Context, value: Option<Value>) -> Result<Value> {
+        let Some(value) = value else {
+            return Ok(self.string(ctx, ""));
+        };
+        if Kind::of(ctx, value.get_type(ctx)) == Some(Kind::String) {
+            return Ok(value);
+        }
+        let undefined = self.is_undefined(ctx, value)?;
+        self.choose_string(
+            ctx,
+            undefined,
+            |b, ctx| Ok(b.string(ctx, "")),
+            |b, ctx| b.display(ctx, value),
+        )
+    }
+
     pub(in crate::lower) fn site(&self, expr: &Expr) -> Result<SiteEntry> {
         self.shapes
             .specialization
@@ -316,28 +332,39 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.generator_object(ctx, resume, kind)?
             }
             (Literal(value), _) => return self.source_operand(ctx, value, expected, required),
-            (Regex(literal), _) => {
-                let args = constructors::regexp(expr);
-                if literal.is_none()
-                    && let Some(args) = args
-                    && args.flags.is_none()
-                    && let Some(pattern) = args.pattern
+            (Regex(None), _) => {
+                let args = constructors::regexp(expr)
+                    .ok_or_else(|| internal!("missing RegExp operands"))?;
+                let pattern = args
+                    .pattern
+                    .map(|expr| self.expression(ctx, expr))
+                    .transpose()?;
+                let flags = args
+                    .flags
+                    .map(|expr| self.expression(ctx, expr))
+                    .transpose()?;
+                for extra in args.extra {
+                    self.effect(ctx, extra)?;
+                }
+                let pattern = if let Some(value) = pattern
+                    && kind(ctx, value)? == Kind::Regex
                 {
-                    let value = self.expression(ctx, pattern)?;
-                    if kind(ctx, value)? == Kind::Regex {
-                        for extra in args.extra {
-                            self.effect(ctx, extra)?;
-                        }
+                    if flags.is_none() {
                         return Ok(Some(if args.construct {
                             self.intrinsic(ctx, Intrinsic::RegexClone, vec![value])
                         } else {
                             value
                         }));
                     }
-                }
-                let literal = literal.ok_or_else(|| {
-                    unsupported!("RegExp construction is unsupported; use a bounded regex literal")
-                })?;
+                    self.intrinsic(ctx, Intrinsic::RegexSource, vec![value])
+                } else {
+                    self.regex_text(ctx, pattern)?
+                };
+                let flags = self.regex_text(ctx, flags)?;
+                self.intrinsic(ctx, Intrinsic::RegexCompile, vec![pattern, flags])
+            }
+            (Regex(Some(literal)), _) => {
+                let args = constructors::regexp(expr);
                 for arg in args.into_iter().flat_map(|args| args.operands()) {
                     self.effect(ctx, arg)?;
                 }

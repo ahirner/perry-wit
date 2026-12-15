@@ -54,7 +54,6 @@ mod module;
 mod numeric;
 mod ops;
 mod optional;
-mod regex;
 mod repr;
 mod root_frame;
 mod runtime;
