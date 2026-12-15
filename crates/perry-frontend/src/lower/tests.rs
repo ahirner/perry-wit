@@ -95,6 +95,7 @@ fn nullable_property_guards_follow_control_flow() {
         "if (values === null) throw new Error('missing'); return values.length;",
         "const alias = values; values = null; if (alias === null) return 0; return alias.length;",
         "while (values !== null) { const count = values.length; values = null; } return 0;",
+        "let other = values; let i = 0; while (i++ < 10) { if (i > 4) other = values; else values = other; } if (other !== null && values !== null) return values.length; return 0;",
         "const holder: {values: number[] | null} = {values}; if (holder.values === null) return 0; return holder.values.length;",
         &format!(
             "if (values === null) return 0; let n = 0; {} return values.length + n;",

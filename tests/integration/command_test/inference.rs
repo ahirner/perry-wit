@@ -1491,6 +1491,29 @@ try { await cycle; } catch (e) { console.log(e.name); }
             "42 ok\ntrue 42\ntrue undefined stored\n7\n9\ntrue true 2\nTypeError\n",
         ),
         (
+            "settlement_preserves_bound_and_density_dependencies",
+            r#"
+async function aliases() {
+  const values = [1, 2, 3];
+  const pending = new Promise<number[]>(resolve => setTimeout(() => resolve(values), 1));
+  const delivered = await pending;
+  delivered.pop();
+  console.log(values[2] ?? -1);
+  const sparse = [1, 2, 3];
+  const [picked] = await Promise.all([new Promise<number[]>(resolve => resolve(sparse))]);
+  picked[10] = 4;
+  console.log(sparse.length, 5 in sparse);
+  const key = { index: 1 };
+  const lookup = [10, 20];
+  const alias = await new Promise<{ index: number }>(resolve => resolve(Promise.resolve(key)));
+  alias.index = 5;
+  console.log(lookup[key.index] ?? -1);
+}
+await aliases();
+"#,
+            "-1\n11 false\n-1\n",
+        ),
+        (
             "guest_settled_promises_and_global_timers",
             r#"
 type __PerryTimer = { label: string };

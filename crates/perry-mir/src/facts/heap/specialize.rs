@@ -364,7 +364,7 @@ impl LayoutPlanner<'_> {
             })
         } else if let Some(promise) = crate::typed::<PromiseType>(self.ctx, ty) {
             Some(LayoutNode::Promise(
-                self.visit(promise.deref(self.ctx).value(), cell),
+                self.visit(promise.deref(self.ctx).value(), slots.start),
             ))
         } else if let Some(array) = crate::typed::<ArrayType>(self.ctx, ty) {
             let element = array.deref(self.ctx).element();

@@ -49,7 +49,7 @@ use pliron::{
 pub(crate) struct Slot(usize);
 
 impl Slot {
-    pub(crate) const ELEMENT: Self = Self(0);
+    pub(crate) const FIRST: Self = Self(0);
     pub(crate) fn index(self) -> usize {
         self.0
     }
@@ -196,7 +196,7 @@ primitive_semantics! { _ctx, _this;
         ToNumberOp => OperationKind::ToNumber;
         FieldGetOp => field_slot(_ctx, _this.get_operation().deref(_ctx).get_operand(0), _this.get_attr_perry_get_field(_ctx).as_deref())
             .map_or(OperationKind::Unknown, |slot| OperationKind::Read { slot });
-        ArrayGetOp, ArrayAtOp => OperationKind::Read { slot: Slot::ELEMENT };
+        ArrayGetOp, ArrayAtOp => OperationKind::Read { slot: Slot::FIRST };
         ArrayLenOp, StringLenOp => OperationKind::Length;
         UndefinedOp, OmittedOp, NullOp, FieldPresentOp, ArrayPresentOp, ArrayIsDenseOp, IsNullOp, IsUndefinedOp => OperationKind::None;
         BigIntConstOp, CompareOp, ExceptionReceiverOp, GlobalInitializedOp, GlobalOp,
