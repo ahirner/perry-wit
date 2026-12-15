@@ -378,6 +378,27 @@ export function run(input: number[], copy: boolean): Vectors {
 }
 
 #[test]
+fn widening_one_map_keeps_the_enclosing_record_typed() -> Result<()> {
+    let mut component = Instance::compile(
+        "package test:maps; world boundary { export run: func() -> string; }",
+        r#"
+        interface Entry { key: string }
+        interface Lookup { index: Map<string, Entry> }
+        function index(rows: Entry[]) { return new Map(rows.map(row => [row.key, row] as const)); }
+        function make(rows: Entry[]): Lookup { return { index: index(rows) }; }
+        function read(value: Lookup) { return value.index.get("x")?.key ?? "none"; }
+        export function run(): string {
+            const rows: Entry[] = [{key: "x"}];
+            const lookup = make(rows);
+            index(rows).set("x", rows[0]);
+            return read(lookup);
+        }
+        "#,
+    )?;
+    component.check("run", (), &"x".to_owned())
+}
+
+#[test]
 fn mapped_records_can_widen_a_nullable_field() -> Result<()> {
     boundary!(
         "package test:arrays; world boundary { record entry { name: option<string> } export run: func() -> list<entry>; }"

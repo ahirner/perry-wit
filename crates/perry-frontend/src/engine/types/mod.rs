@@ -719,6 +719,24 @@ impl TypeTable {
             if self.same_shape(l.ty, r.ty, widen_fields) {
                 continue;
             }
+            // A projected write can widen one generic field between solver passes.
+            // Preserve the record when the new field still contains the old layout.
+            let generic = |kind| match kind {
+                TyKind::Generic { base, .. } => Some(base),
+                _ => None,
+            };
+            if widen_fields
+                && let Some(base) = self.common(l.ty, generic)
+                && self.common(r.ty, generic) == Some(base)
+            {
+                let left = self.alternatives(&l.ty);
+                let right = self.alternatives(&r.ty);
+                if left.iter().all(|ty| right.contains(ty))
+                    || right.iter().all(|ty| left.contains(ty))
+                {
+                    continue;
+                }
+            }
             if !widen_fields
                 || self.may_reference(l.ty)
                 || self.may_reference(r.ty)
