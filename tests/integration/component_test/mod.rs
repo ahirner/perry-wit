@@ -319,6 +319,46 @@ struct Instance {
 }
 
 #[test]
+fn guarded_array_reads_keep_required_list_elements() -> Result<()> {
+    boundary!(
+        r#"package test:arrays;
+world boundary {
+  record vectors { projected: list<f64>, sorted: list<f64> }
+  export run: func(input: list<f64>, copy: bool) -> vectors;
+}"#
+    );
+    let mut component = Instance::compile(
+        WIT,
+        r#"
+import type { Vectors } from './types/world';
+function project(input: readonly number[], copy: boolean): number[] {
+  if (copy) return [...input];
+  return input.flatMap(x => [x, x + 1]);
+}
+function vectors(projected: number[], sorted: number[]): Vectors {
+  return { projected, sorted };
+}
+export function run(input: number[], copy: boolean): Vectors {
+  const sorted = [...input];
+  sorted.sort();
+  return vectors(project(input, copy), sorted);
+}
+"#,
+    )?;
+    for (copy, projected) in [(true, vec![3., 1.]), (false, vec![3., 4., 1., 2.])] {
+        component.check(
+            "run",
+            (vec![3., 1.], copy),
+            &Vectors {
+                projected,
+                sorted: vec![1., 3.],
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn sparse_lists_lower_holes_to_options_and_reject_required_elements() -> Result<()> {
     let mut component = Instance::compile(
         "package test:sparse; world boundary { export optional:func()->list<option<f64>>; export required:func()->list<f64>; export strings:func()->list<option<string>>; }",
