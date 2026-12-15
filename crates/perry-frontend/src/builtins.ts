@@ -492,15 +492,18 @@ export function viewSetFloat64<O, V, L>(this: unknown, offset: O, value: V, litt
   data_view_set_f64(view, viewIndex(offset, value), toNumber(value), !!little, "Offset is outside the bounds of the DataView");
 }
 
-export function booleanValueOf(this: unknown): boolean {
-  const value = json_primitive_value(this);
-  if (typeof value !== "boolean") throw new TypeError("Expected a Boolean receiver");
-  return value;
+function wrongReceiver(type: string, method: string): never {
+  throw new TypeError(type + ".prototype." + method + " requires that 'this' be a " + type);
 }
 
-export function booleanToString(this: unknown): string {
-  return booleanValueOf.call(this) ? "true" : "false";
+function booleanThis(receiver: unknown, name: string): boolean {
+  const value = json_primitive_value(receiver);
+  if (typeof value === "boolean") return value;
+  return wrongReceiver("Boolean", name);
 }
+
+export function booleanValueOf(this: unknown): boolean { return booleanThis(this, "valueOf"); }
+export function booleanToString(this: unknown): string { return booleanThis(this, "toString") ? "true" : "false"; }
 
 export function numberValueOf(this: unknown): number {
   return numberThis(this, "valueOf");
@@ -508,8 +511,8 @@ export function numberValueOf(this: unknown): number {
 
 function numberThis<T>(receiver: T, name: string): number {
   const value = json_primitive_value(receiver);
-  if (typeof value === "number") { return value; }
-  throw new TypeError("Number.prototype." + name + " requires that 'this' be a Number");
+  if (typeof value === "number") return value;
+  return wrongReceiver("Number", name);
 }
 
 /** The radix of a `toString` call: an integer from 2 to 36. */
@@ -528,14 +531,16 @@ export function numberToFixed<D>(this: unknown, digits: D): string {
   return number_to_fixed(numberThis(this, "toFixed"), toNumber(digits));
 }
 
-export function bigintValueOf(this: unknown): bigint {
-  const value = json_primitive_value(this);
-  if (typeof value !== "bigint") throw new TypeError("Expected a BigInt receiver");
-  return value;
+function bigintThis(receiver: unknown, name: string): bigint {
+  const value = json_primitive_value(receiver);
+  if (typeof value === "bigint") return value;
+  return wrongReceiver("BigInt", name);
 }
 
+export function bigintValueOf(this: unknown): bigint { return bigintThis(this, "valueOf"); }
+
 export function bigintToString<R>(this: unknown, radix: R): string {
-  const value = bigintValueOf.call(this);
+  const value = bigintThis(this, "toString");
   return radix === undefined ? bigint_display(value) : bigint_to_string(value, radixOf(radix));
 }
 
@@ -714,11 +719,14 @@ export function concat<T = string>(this: unknown, ...values: T[]): string {
   return result;
 }
 
-export function stringToString(this: unknown): string {
-  const value = json_primitive_value(this);
-  if (typeof value !== "string") throw new TypeError("Expected a String receiver");
-  return value;
+function stringPrimitive(receiver: unknown, name: string): string {
+  const value = json_primitive_value(receiver);
+  if (typeof value === "string") return value;
+  return wrongReceiver("String", name);
 }
+
+export function stringValueOf(this: unknown): string { return stringPrimitive(this, "valueOf"); }
+export function stringToString(this: unknown): string { return stringPrimitive(this, "toString"); }
 
 // Temporal in the ISO calendar. Parts, units and overflow are the codes of
 // `perry_abi::layout::time`: overflow reject 0 and constrain 1, units day 0 to year 3.

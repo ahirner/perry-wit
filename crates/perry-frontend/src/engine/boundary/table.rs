@@ -760,7 +760,7 @@ builtins! {
     StringPrototype, Name("replaceAll"), 2, Script("replaceAll");
     StringPrototype, Name("match"), 1, Script("stringMatch");
     StringPrototype, Name("search"), 1, Script("stringSearch");
-    StringPrototype, Name("valueOf"), 0, Script("stringToString");
+    StringPrototype, Name("valueOf"), 0, Script("stringValueOf");
     StringPrototype, Name("toString"), 0, Script("stringToString");
     StringPrototype, Symbol("iterator"), 0, BoxedBuiltin::StringIterator;
     MapConstructor, Name("groupBy"), 2, Script("mapGroupBy");
