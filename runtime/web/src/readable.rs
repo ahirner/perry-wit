@@ -474,21 +474,22 @@ fn pump(r: &mut Reader) {
         if stream.state != OPEN {
             return at_end(r);
         }
-        let capacity = if !r.reads.is_null() {
-            let (data, capacity) = byob::destination(r);
-            r.buffer = data;
-            capacity
+        let (buffer, capacity) = if !r.reads.is_null() {
+            byob::destination(r)
+        } else if let Some(drain) = unsafe { r.drain.as_mut() }
+            && let (data, capacity @ 1..) = drain.contents.spare()
+        {
+            (data, READ_SIZE.min(capacity as u32))
+        } else if r.pending_leased != 0 || !r.drain.is_null() {
+            // At a full buffer, probe for EOF before growing the whole body.
+            if r.leased.is_null() {
+                r.leased = alloc(READ_SIZE);
+            }
+            (r.leased, READ_SIZE)
         } else {
-            r.buffer = if r.pending_leased != 0 || !r.drain.is_null() {
-                if r.leased.is_null() {
-                    r.leased = alloc(READ_SIZE);
-                }
-                r.leased
-            } else {
-                alloc(READ_SIZE)
-            };
-            READ_SIZE
+            (alloc(READ_SIZE), READ_SIZE)
         };
+        r.buffer = buffer;
         // SAFETY: the reader retains the buffer until completion or cancellation acknowledges it.
         let code = unsafe { canon::read(stream.handle, r.buffer, capacity) };
         if code == perry_rt_sys::BLOCKED {
@@ -521,6 +522,12 @@ fn copied(r: &mut Reader, code: u32) -> bool {
         }
         at_end(r);
         return false;
+    }
+    if let Some(drain) = unsafe { r.drain.as_mut() }
+        && r.buffer != r.leased
+    {
+        drain.contents.advance(count as usize);
+        return true;
     }
     deliver(r, r.buffer, count)
 }

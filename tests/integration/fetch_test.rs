@@ -68,7 +68,8 @@ export async function run(url: string) {
       const chunk = result.value;
       if (chunk !== undefined) {
         for (let i = 0; i < chunk.length; i++) {
-          if (chunk[i] !== (count & 255)) throw new Error("stream rollback lost bytes");
+          if (chunk[i] !== ((count ^ (count >> 11)) & 255)) throw new Error("stream rollback lost bytes");
+          if (chunk[i] !== bytes[count]) throw new Error("whole body differs from stream");
           count++;
         }
       }
@@ -85,23 +86,29 @@ export async function run(url: string) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn fetch_sends_requests_and_reads_responses() -> Result<()> {
-    let server = http_fixture::HttpFixture::new(|request| match request.target.as_str() {
-        "/echo?x=1" => http_fixture::Reply::WithHeaders(
-            201,
-            vec![("x-reply".into(), "yes".into())],
-            format!(
-                "{} {} {}",
-                request.method,
-                request
-                    .headers
-                    .iter()
-                    .find(|(n, _)| n.eq_ignore_ascii_case("x-token"))
-                    .map_or("", |(_, v)| v.as_str()),
-                String::from_utf8_lossy(&request.body)
+    let server = http_fixture::HttpFixture::new(|request| {
+        let token = request
+            .headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case("x-token"))
+            .map_or("", |(_, v)| v.as_str());
+        match request.target.as_str() {
+            "/echo?x=1" => http_fixture::Reply::WithHeaders(
+                201,
+                vec![("x-reply".into(), "yes".into())],
+                format!(
+                    "{} {} {}",
+                    request.method,
+                    token,
+                    String::from_utf8_lossy(&request.body)
+                ),
             ),
-        ),
-        "/bytes" => http_fixture::Reply::Bytes(200, (0..20_000u32).map(|i| i as u8).collect()),
-        _ => http_fixture::Reply::Body(404, "no".into()),
+            "/bytes" => http_fixture::Reply::Bytes(
+                200,
+                (0..70_003u32).map(|i| (i ^ (i >> 11)) as u8).collect(),
+            ),
+            _ => http_fixture::Reply::Body(404, token.into()),
+        }
     });
     let compiled = Standard.compile(WIT, "fetch", "fetch.ts", SOURCE)?;
     let has_json_parser = crate::world::function_names(&compiled.core)?
@@ -125,7 +132,7 @@ async fn fetch_sends_requests_and_reads_responses() -> Result<()> {
     assert!(store.data().table.is_empty(), "host resources leaked");
     assert_eq!(
         text,
-        "POST abc héllo|201|true|yes|20000|20000|true|404|false|no"
+        "POST abc héllo|201|true|yes|70003|70003|true|404|false|no"
     );
     Ok(())
 }
