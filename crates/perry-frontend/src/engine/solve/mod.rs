@@ -212,7 +212,6 @@ struct EvalState<'h> {
     local_changed: bool,
     deferred: bool,
     current_span: Option<swc_common::Span>,
-    present_element: Option<&'h Expr>,
 }
 
 impl EvalState<'_> {
@@ -227,7 +226,6 @@ impl EvalState<'_> {
             local_changed: false,
             deferred: false,
             current_span: None,
-            present_element: None,
         }
     }
 }
@@ -306,7 +304,9 @@ struct Solver<'h, 'a> {
     template_uses: IdxVec<TemplateId, TemplateUse>,
     helpers: Helpers,
     collapsed_locals: IdxVec<LocalIdx, Option<LocId>>,
+    observations: origins::Observations,
     writes: WriteEffects,
+    invoking: indexmap::IndexSet<super::types::InvocationId, rustc_hash::FxBuildHasher>,
     inst_sites: IdxVec<InstanceId, InstanceSites>,
     inst_superseded: BitSet,
     collapsed_closures: BitSet,
@@ -426,6 +426,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             helpers: Helpers::default(),
             collapsed_locals: index.locals.rows.filled(None),
             writes: WriteEffects::default(),
+            observations: Default::default(),
+            invoking: Default::default(),
             inst_sites: IdxVec::default(),
             inst_superseded: BitSet::default(),
             collapsed_closures: BitSet::default(),
@@ -711,9 +713,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             self.activate_builtins()?;
-            // Finish discovering requested bodies before replaying their readers.
-            // Keep every dirty fact until the queued requests have been visited.
+            // A call can switch specializations while its inputs grow. Finish discovery
+            // before retiring old readers. A later request reactivates the same instance.
             if self.worklist.is_empty() {
+                self.prune_unreachable();
                 self.enqueue_affected();
             }
         }

@@ -51,6 +51,14 @@ buffer = 2
 retained.push(9)
 console.log(buffer, retained[0])
 
+const oldList = [], newList = []
+const holder = {list: oldList}
+const previous = holder.list
+holder.list = newList
+previous.push(1)
+holder.list.push("hello")
+console.log(oldList.join(), newList.join(), previous === oldList, holder.list === newList)
+
 const leaf = {x: 2}, parent = {child: leaf}
 const siblings = []
 siblings.push(leaf)
@@ -206,7 +214,7 @@ console.log(numbers[0], current.first === object)
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "2 9\ntrue true\nundefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\ntrue undefined\ntrue undefined\nundefined undefined changed true\nundefined undefined\nundefined true true undefined\n1 1\nk 2\n0\n1,2\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n"
+        "2 9\n1 hello true true\ntrue true\nundefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\ntrue undefined\ntrue undefined\nundefined undefined changed true\nundefined undefined\nundefined true true undefined\n1 1\nk 2\n0\n1,2\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n"
     );
     Ok(())
 }
@@ -538,6 +546,15 @@ function check(o: { v: number | string }) {
     if (typeof o.v === "number" && (o.v = "x", true)) console.log(typeof o.v, o.v)
 }
 check({v: 1})
+const box: { v: string | number } = { v: "a" }
+function poke(o: any) { return o.x }
+function relay(o: any) { return poke(o) }
+const obj: any = {}
+Object.defineProperty(obj, "x", { get() { box.v = 5; return 0 } })
+if (typeof box.v === "string") {
+    relay(obj)
+    console.log(typeof box.v, String((box.v as any).length))
+}
 function read(flag) { let x; if (flag) x = 1; return x }
 console.log(read(false), read(true))
 function redeclare() {
@@ -568,7 +585,7 @@ function recover(fail) {
 }
 console.log(recover(true), recover(false))
 "#,
-            "9 bigint 10 4 number 5\nstring ok number 3\nstring x\nundefined 1\nfalse\ntrue\nreset\ntrue\ntrue\nfalse\nundefined ok\n",
+            "9 bigint 10 4 number 5\nstring ok number 3\nstring x\nnumber undefined\nundefined 1\nfalse\ntrue\nreset\ntrue\ntrue\nfalse\nundefined ok\n",
         ),
         (
             "static_accessor_without_construction",

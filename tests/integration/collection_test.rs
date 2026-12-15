@@ -1048,7 +1048,17 @@ function erase(values:Values) { delete values[1]; }
 export function run() {
  const values:Values=[10,20,30];
  const alias=values;
- erase(values);
+ let index=1;
+ if(index in alias) {
+   const before:number=alias[index];
+   erase(values);
+   if(before!==20 || alias[index]!==undefined)return 8;
+ }
+ index=0;
+ if(index in alias) {
+   index=1;
+   if(alias[index]!==undefined)return 9;
+ }
  if(values.length!==3 || 1 in alias || alias[1]!==undefined)return 1;
  if(values.map(x=>x+1).length!==3 || 1 in values.map(x=>x+1))return 2;
  const reversed=values.toReversed();

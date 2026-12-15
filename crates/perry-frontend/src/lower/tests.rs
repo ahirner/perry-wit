@@ -97,6 +97,16 @@ fn nullable_property_guards_follow_control_flow() {
         "while (values !== null) { const count = values.length; values = null; } return 0;",
         "let other = values; let i = 0; while (i++ < 10) { if (i > 4) other = values; else values = other; } if (other !== null && values !== null) return values.length; return 0;",
         "const holder: {values: number[] | null} = {values}; if (holder.values === null) return 0; return holder.values.length;",
+        r#"
+          const holder: {values:number[] | null, metadata:{version:number}} = {values, metadata:{version:0}};
+          const other: {values:number[] | null} = {values};
+          function configure(target: {metadata:{version:number}}) { target.metadata.version = 2; }
+          function clear(target: {values:number[] | null}) { target.values = null; }
+          if (holder.values === null) return 0;
+          configure(holder);
+          clear(other);
+          return holder.values.length;
+        "#,
         &format!(
             "if (values === null) return 0; let n = 0; {} return values.length + n;",
             "if (Math.random() > 0.5 && n >= 0) n++; ".repeat(64)
@@ -116,6 +126,14 @@ fn nullable_property_guards_follow_control_flow() {
         "const present = values !== null; values = null; if (present) return values.length; return 0;",
         "while (values !== null) { values = null; return values.length; } return 0;",
         "const holder: {values: number[] | null} = {values}; if (holder.values === null) return 0; const alias = holder; alias.values = null; return holder.values.length;",
+        r#"
+          const holder: {values:number[] | null} = {values};
+          const wrapper = {child:holder};
+          function clear(target: {values:number[] | null}) { target.values = null; }
+          if (holder.values === null) return 0;
+          clear(wrapper.child);
+          return holder.values.length;
+        "#,
         "const holder: {values: number[] | null} = JSON.parse('{\"values\":null}'); return holder.values.length;",
         "const pick = (): number[] | null => values; return pick().length;",
         "const rows: (number[] | null)[] = [values]; const row = rows[0]; if (row === undefined) return 0; return row.length;",

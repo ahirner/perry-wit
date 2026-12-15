@@ -86,11 +86,27 @@ const rows: Array<[number[], number[]]> = []
 rows[0] = [a, b]
 const first = rows[0][0]
 const second = rows[0][1]
-const box = {list: a}
+function configure(obj: {list: number[], metadata: {version: number}}) {
+    obj.metadata.version++
+}
+const box = {list: a, metadata: {version: 0}}
+configure(box)
 const old = box.list
 box.list = b
 const current = box.list
-console.log(first, second, old, current)
+const alias = box
+if (JSON.parse("true")) alias.list = a
+const joined = box.list
+const branch = {list: a}
+if (JSON.parse("true")) branch.list = b
+const conditional = branch.list
+const loop = {list: a}
+for (let i = 0; i < 2; i++) {
+    console.log(loop.list)
+    loop.list = b
+}
+const after = loop.list
+console.log(first, second, old, current, joined, conditional, after)
 "#,
         |s, owner| {
             let a = binding(s, owner, "a").origin;
@@ -98,10 +114,12 @@ console.log(first, second, old, current)
             assert_ne!(a, b);
             assert_eq!(binding(s, owner, "first").origin, a);
             assert_eq!(binding(s, owner, "second").origin, b);
-            let old = binding(s, owner, "old").origin;
-            assert!(s.facts.origins.ids(old).any(|id| id == single(a)));
+            assert_eq!(binding(s, owner, "old").origin, a);
+            assert_eq!(binding(s, owner, "current").origin, b);
             let both = s.facts.origins.join(a, b);
-            assert_eq!(binding(s, owner, "current").origin, both);
+            for name in ["joined", "conditional", "after"] {
+                assert_eq!(binding(s, owner, name).origin, both, "{name}");
+            }
             assert_eq!(s.facts.origins.join(b, a), both);
             assert_eq!(s.facts.origins.join(both, a), both);
             let open = s.facts.origins.join(Provenance::UNKNOWN, both);
@@ -119,11 +137,15 @@ const row = [1]
 const proto = {row}
 const child = Object.create(proto)
 const inherited = child.row
+const data = [2]
+child.data = data
+const entry = Object.entries(child)[0][1]
+const value = Object.values(child)[0]
 const copy = Object.assign({}, child)
 const own = copy.row
 Object.setPrototypeOf(child, null)
 Reflect.setPrototypeOf(proto, child)
-console.log(inherited, own)
+console.log(inherited, own, entry, value)
 "#,
         |s, owner| {
             let origin = |name| binding(s, owner, name).origin;
@@ -131,6 +153,14 @@ console.log(inherited, own)
             let graph = &s.facts.origins;
             assert!(graph.ids(origin("inherited")).any(|id| id == row));
             assert!(!graph.ids(origin("own")).any(|id| id == row));
+            for name in ["entry", "value"] {
+                let read = origin(name);
+                assert!(
+                    graph.ids(read).any(|id| id == single(origin("data"))),
+                    "{name} {read:?}"
+                );
+                assert!(!graph.ids(read).any(|id| id == row), "{name} {read:?}");
+            }
             assert_ne!(origin("proto"), origin("child"));
         },
     );
@@ -665,31 +695,27 @@ console.log(result);
 }
 
 #[test]
-fn discarded_writes_wake_existing_reads_in_either_discovery_order() {
-    for sequence in [
-        "const saved = box.list; put(box, b);",
-        "put(box, b); const saved = box.list;",
-    ] {
-        inspect(
-            &format!(
-                r#"
-function put(box:{{list:number[]}}, v:number[]):void {{ box.list=v }}
-const a=[1], b=[2], box={{list:a}};
-{sequence}
-console.log(saved)
-"#
-            ),
-            |s, owner| {
-                let a = binding(s, owner, "a");
-                let b = binding(s, owner, "b");
-                assert_ne!(a.origin, b.origin);
-                let both = s.facts.origins.join(a.origin, b.origin);
-                assert_eq!(binding(s, owner, "saved").origin, both);
-                let root = |v: Value| s.facts.resolve(s.types.array_storage_loc(v.ty).unwrap()).0;
-                assert_eq!(root(a), root(b));
-            },
-        );
-    }
+fn substituted_writes_invalidate_later_reads_and_preserve_shared_storage() {
+    inspect(
+        r#"
+function put(box:{list:number[]}, v:number[]):void { box.list=v }
+const a=[1], b=[2], box={list:a}
+const saved = box.list
+put(box, b)
+const current = box.list
+console.log(saved, current)
+"#,
+        |s, owner| {
+            let a = binding(s, owner, "a");
+            let b = binding(s, owner, "b");
+            assert_ne!(a.origin, b.origin);
+            assert_eq!(binding(s, owner, "saved").origin, a.origin);
+            let both = s.facts.origins.join(a.origin, b.origin);
+            assert_eq!(binding(s, owner, "current").origin, both);
+            let root = |v: Value| s.facts.resolve(s.types.array_storage_loc(v.ty).unwrap()).0;
+            assert_eq!(root(a), root(b));
+        },
+    );
 }
 
 #[test]

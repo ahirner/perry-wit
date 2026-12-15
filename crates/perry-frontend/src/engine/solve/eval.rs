@@ -116,8 +116,9 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn evaluate_instance(&mut self, inst_id: InstanceId) -> Result<()> {
         debug_assert_eq!(self.raised, Value::pending(Ty::BOTTOM));
         self.active_site = Some((inst_id, None));
+        self.observations.clear();
         self.evaluate_body(inst_id)?;
-        self.invoke_pending();
+        self.invoking.clear();
         let reason = std::mem::replace(&mut self.raised, Value::pending(Ty::BOTTOM));
         let throw = self.instances[inst_id].throw_loc;
         self.write_reason(throw, reason.ty);
@@ -643,7 +644,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && (callable_array || open_array && !items.is_empty())
             {
                 let array = self.array_literal(s, init_expr, items, Some(declared))?;
-                let value = self.complete_value(s.inst, init_expr, array);
+                let value = self.complete_value(s, init_expr, array);
                 self.bind_value(s.inst, lidx, value);
                 self.write_local_value(s, lidx, array)?;
                 return Ok(());
@@ -663,7 +664,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .object_fields(init_expr)
                     .is_some_and(|mut fields| fields.next().is_none())
             {
-                let value = self.complete_value(s.inst, init_expr, Ty::DYNAMIC);
+                let value = self.complete_value(s, init_expr, Ty::DYNAMIC);
                 self.bind_value(s.inst, lidx, value);
                 self.write_local_value(s, lidx, Ty::DYNAMIC)?;
                 return Ok(());
@@ -672,13 +673,25 @@ impl<'h, 'a> Solver<'h, 'a> {
             };
             if let Some(kind) = cell_kind {
                 let cell = self.alloc_expr_cell(s.inst, init_expr, kind)?;
-                let value = self.complete_value(s.inst, init_expr, cell);
+                let value = self.complete_value(s, init_expr, cell);
                 self.bind_value(s.inst, lidx, value);
                 self.write_local_value(s, lidx, cell)?;
                 return Ok(());
             }
             let initial = self.eval_operand(s, init_expr, (!is_inferred).then_some(declared))?;
             self.bind_value(s.inst, lidx, initial);
+            if !local.flags.contains(LocalFlags::REASSIGNED)
+                && local.owner == self.instances[s.inst].template
+                && let Some(fields) = self.index.expressions.object_fields(init_expr)
+            {
+                for (name, value) in fields {
+                    if self.operand(value).origin != Provenance::EMPTY
+                        && let Some(index) = self.index.expressions.index(value)
+                    {
+                        s.guards.store(local.id, name, index);
+                    }
+                }
+            }
             let init_ty = initial.ty;
             let init_ty = if is_inferred && !local.flags.contains(LocalFlags::REASSIGNED) {
                 self.literal_type(init_expr).unwrap_or(init_ty)
@@ -978,10 +991,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 let branch = s.guards.branch();
                 s.guards.condition(condition, true);
-                let previous = s.present_element;
-                s.present_element = crate::narrowing::present_element(condition, then_branch);
                 let then_flow = self.eval_stmts(s, then_branch)?;
-                s.present_element = previous;
                 let then_arm = s.guards.other_arm(branch);
                 s.guards.condition(condition, false);
                 let else_flow = self.eval_stmts(s, otherwise)?;

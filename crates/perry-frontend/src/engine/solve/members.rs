@@ -461,8 +461,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if let TyKind::Array(element) = self.types.kind(receiver)
             && self.is_index(idx_ty)
-            && s.present_element
-                .is_some_and(|read| std::ptr::eq(read, site))
+            && s.guards.presence(site).is_some()
         {
             return Ok(element);
         }

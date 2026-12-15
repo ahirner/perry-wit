@@ -172,7 +172,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         s.current_span = self.hir.locations.expression_span(expr).or(previous);
         let result = self
             .eval_value(s, expr, expected)
-            .map(|ty| self.complete_value(s.inst, expr, ty));
+            .map(|ty| self.complete_value(s, expr, ty));
         s.current_span = previous;
         self.active_site = previous_site;
         if let Some(site) = site {

@@ -1053,7 +1053,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         });
         let ty = match self.literal_type(expr) {
             Some(literal) => {
-                self.complete_value(s.inst, expr, literal);
+                self.complete_value(s, expr, literal);
                 literal
             }
             None if !spread && let Some(target) = target => {

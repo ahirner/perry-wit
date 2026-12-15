@@ -360,7 +360,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         // The global binding helpers receive names the source sites already observed.
         if self.runs_natively(s.inst) {
-            return Ok(self.complete_value(s.inst, object, Ty::DYNAMIC).ty);
+            return Ok(self.complete_value(s, object, Ty::DYNAMIC).ty);
         }
         self.facts.flags.uses_global_this = true;
         let key = match key {
@@ -381,7 +381,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => self.facts.flags.homes.insert(Homes::GLOBAL),
             }
         }
-        Ok(self.complete_value(s.inst, object, Ty::DYNAMIC).ty)
+        Ok(self.complete_value(s, object, Ty::DYNAMIC).ty)
     }
 
     pub(super) fn record_conversion(

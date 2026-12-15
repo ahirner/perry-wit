@@ -377,13 +377,16 @@ impl<'h> Solver<'h, '_> {
                     .map(|p| (Property::Field(p.name), (p.ty, false))),
             );
         }
-        self.inspect_properties(reader, from.origin, Inventory::Own, |_, part, key| {
+        for &(part, key) in self
+            .inspect_properties(reader, from.origin, Inventory::Own)
+            .iter()
+        {
             let (ty, getter) = fields.entry(key).or_insert((Ty::DYNAMIC, false));
             if part != Data {
                 *ty = Ty::DYNAMIC;
                 *getter |= part == Getter;
             }
-        });
+        }
         for (k, (ty, getter)) in fields {
             if let CopyMode::Spread(excluded) = mode
                 && let Property::Field(name) = k
@@ -524,10 +527,11 @@ impl<'h> Solver<'h, '_> {
 
     pub(in crate::engine::solve) fn complete_value(
         &mut self,
-        owner: InstanceId,
+        s: &EvalState<'h>,
         expr: &'h Expr,
         mut ty: Ty,
     ) -> Value {
+        let owner = s.inst;
         let Some(index) = self.index.expressions.index(expr) else {
             return Value::pending(ty);
         };
@@ -535,7 +539,10 @@ impl<'h> Solver<'h, '_> {
         let resolution = self.inst_sites[owner]
             .get(index)
             .and_then(|entry| entry.resolution);
-        let origin = match self.apply_site(owner, index, resolution, expr, ty) {
+        let applied = self
+            .reaching_value(s, site, expr)
+            .or_else(|| self.apply_site(owner, index, resolution, expr, ty));
+        let origin = match applied {
             Some(read @ Provenance::Field(..)) => read,
             Some(_) if ty != Ty::BOTTOM && !self.types.may_reference(ty) => Provenance::EMPTY,
             Some(origin) => origin,
@@ -691,6 +698,10 @@ impl<'h> Solver<'h, '_> {
         let source = self.operand(base);
         let object = source.origin;
         Some(match op {
+            JsonSetIntegrity => {
+                self.store(reader, object, Selector::Integrity, Value::scalar(Ty::VOID));
+                Provenance::EMPTY
+            }
             JsonToObject => self.object_coercion(site, object),
             JsonCreate | JsonCreateWith => {
                 let fresh = self.facts.allocation(site);
@@ -707,6 +718,7 @@ impl<'h> Solver<'h, '_> {
                 fresh
             }
             JsonSetPrototype | JsonReflectSetPrototype => {
+                self.invalidate_store(site.owner, object, Selector::Prototype);
                 self.store(
                     site.owner,
                     object,
@@ -841,6 +853,7 @@ impl<'h> Solver<'h, '_> {
                 array_id, value, ..
             } => {
                 let base = self.local_origin(site, *array_id);
+                self.invalidate_store(reader, base, Member(Data, Property::Element));
                 self.store(
                     reader,
                     base,
@@ -850,6 +863,7 @@ impl<'h> Solver<'h, '_> {
             }
             Expr::ArrayPushSpread { array_id, source } => {
                 let base = self.local_origin(site, *array_id);
+                self.invalidate_store(reader, base, Member(Data, Property::Element));
                 let value = self.spread_element(site, source);
                 self.store(reader, base, Member(Data, Property::Element), value);
             }
@@ -1062,8 +1076,12 @@ impl<'h> Solver<'h, '_> {
             }
             | Expr::ClassEnvSet { value: body, .. }
             | Expr::ObjectSeal(body)
-            | Expr::ObjectFreeze(body)
             | Expr::ObjectPreventExtensions(body) => self.operand(body).origin,
+            Expr::ObjectFreeze(body) => {
+                let base = self.operand(body).origin;
+                self.store(reader, base, Selector::Integrity, Value::scalar(Ty::VOID));
+                base
+            }
             Expr::Sequence(parts) => {
                 if let Some(items) = hir_compat::const_tuple(parts) {
                     let base = self.facts.allocation(site);

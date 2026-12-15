@@ -5,6 +5,7 @@ use crate::engine::types::{
     OriginWord, ProjectionId,
 };
 use rustc_hash::{FxBuildHasher, FxHashMap};
+use std::rc::Rc;
 
 type PropertySet = indexmap::IndexSet<(Part, Property), FxBuildHasher>;
 type OriginSets = Interned<OriginSetId, Box<[OriginWord]>, FxBuildHasher>;
@@ -46,7 +47,7 @@ impl Value {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) enum Provenance {
     #[default]
     Pending,
@@ -169,6 +170,7 @@ impl Property {
 #[derive(Clone, Copy)]
 enum PropertyOp {
     Get,
+    Own,
     Copy { getter: bool },
     Set(Value),
 }
@@ -179,6 +181,7 @@ pub(super) enum Selector {
     Own(Part, Property),
     Enumerated(Part, Property),
     Prototype,
+    Integrity,
     /// A deletion needs absence storage on fixed fields. Arrays track holes separately.
     Absent(Property),
     /// Only the caller can establish whether a symbolic input has this property.
@@ -421,6 +424,23 @@ impl Object {
     }
 }
 
+/// Every scan subscribes the current body to its inputs, including absent slots.
+/// Growth schedules another evaluation. Only a symbolic load depends on the use site.
+#[derive(Default)]
+pub(super) struct Observations {
+    chains: FxHashMap<Provenance, Provenance>,
+    reads: FxHashMap<(Provenance, Selector), (Provenance, Provenance)>,
+    inventories: FxHashMap<(Provenance, Inventory), Rc<PropertySet>>,
+}
+
+impl Observations {
+    pub(super) fn clear(&mut self) {
+        self.chains.clear();
+        self.reads.clear();
+        self.inventories.clear();
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Origins {
     #[cfg(test)]
@@ -439,7 +459,6 @@ pub(super) struct Origins {
     escaped_accessors: rustc_hash::FxHashSet<Option<NameId>>,
     calls: IdxVec<InvocationId, InvocationInputs>,
     requests: FxHashMap<InvocationKey, InvocationId>,
-    invoked: indexmap::IndexSet<InvocationId, FxBuildHasher>,
 }
 
 impl Origins {

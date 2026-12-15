@@ -1,36 +1,94 @@
-//! Guard invalidation at assignment and call sites.
+//! A caller observes a substituted write at the expression that ran it.
+//! One callback summary can be reached from more than one such expression.
+use super::origins::Property;
 use super::*;
-use crate::engine::types::ExprIdx;
-use std::collections::BTreeSet;
+use crate::engine::types::{ExprIdx, InvocationId, OriginId};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Point {
+    Expression(InstanceId, ExprIdx),
+    Invocation(InvocationId),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Write {
-    Heap,
+    Property(Option<OriginId>, Property),
     Reentry,
     Local(LocalId),
+    Call(InvocationId),
 }
 
-impl Write {
-    fn invalidate(self, guards: &mut crate::narrowing::Guards<'_>, index: &ModuleIndex<'_>) {
-        match self {
-            Self::Heap | Self::Reentry => guards.invalidate_heap(|id| {
-                self == Self::Reentry
-                    && index
-                        .locals
-                        .row(id)
-                        .is_some_and(|info| info.flags.contains(LocalFlags::WRITTEN_FROM_CLOSURE))
-            }),
-            Self::Local(id) => guards.assign(id),
-        }
-    }
+#[derive(Default)]
+pub(super) struct WriteEffects {
+    entries: BTreeMap<Point, Vec<Write>>,
+    pub(super) active: Option<InvocationId>,
 }
-
-pub(super) type WriteEffects = BTreeSet<(InstanceId, ExprIdx, Write)>;
 
 impl<'h> Solver<'h, '_> {
     pub(super) fn record_write(&mut self, inst: InstanceId, site: ExprIdx, write: Write) {
-        if self.writes.insert((inst, site, write)) {
+        let point = self
+            .writes
+            .active
+            .map_or(Point::Expression(inst, site), Point::Invocation);
+        let entries = self.writes.entries.entry(point).or_default();
+        if !entries.contains(&write) {
+            entries.push(write);
             self.facts.mark(Fact::Effects(inst));
+        }
+    }
+
+    pub(super) fn record_effect(&mut self, inst: InstanceId, write: Write) {
+        if let Some(site) = self.generated_site(inst)
+            && (self.writes.active.is_some()
+                || !matches!(
+                    self.inst_sites[inst]
+                        .get(site)
+                        .and_then(|entry| entry.resolution),
+                    Some(SiteResolution::TimerStart { .. })
+                ))
+        {
+            self.record_write(inst, site, write);
+        }
+    }
+
+    fn invalidate_at(&mut self, s: &mut EvalState<'h>, range: impl std::ops::RangeBounds<Point>) {
+        if s.guards.depth() == 0 {
+            return;
+        }
+        let mut pending = indexmap::IndexSet::<_, rustc_hash::FxBuildHasher>::default();
+        for (_, writes) in self.writes.entries.range(range) {
+            pending.extend(writes.iter().copied());
+        }
+        for index in 0.. {
+            let Some(&write) = pending.get_index(index) else {
+                break;
+            };
+            match write {
+                Write::Call(call) => {
+                    if let Some(writes) = self.writes.entries.get(&Point::Invocation(call)) {
+                        pending.extend(writes.iter().copied());
+                    }
+                }
+                Write::Local(id) => s.guards.assign(id),
+                Write::Reentry => s.guards.invalidate_writes(|id, path, tag| {
+                    !path.is_empty()
+                        || tag.is_some()
+                        || self.index.locals.row(id).is_some_and(|info| {
+                            info.flags.contains(LocalFlags::WRITTEN_FROM_CLOSURE)
+                        })
+                }),
+                Write::Property(base, key) => s.guards.invalidate_writes(|id, path, tag| {
+                    (!path.is_empty() || tag.is_some())
+                        && self.overwrites_path(
+                            s.inst,
+                            id,
+                            path.iter().copied().chain(tag),
+                            base,
+                            key,
+                        )
+                }),
+            }
         }
     }
 
@@ -48,12 +106,10 @@ impl<'h> Solver<'h, '_> {
         };
         // A loop back edge or exceptional exit can bypass the guards at a write.
         self.subscriptions.read(s.inst, Fact::Effects(s.inst));
-        for &(_, _, write) in self
-            .writes
-            .range((s.inst, sites.start, Write::Heap)..(s.inst, sites.end, Write::Heap))
-        {
-            write.invalidate(&mut s.guards, self.index);
-        }
+        self.invalidate_at(
+            s,
+            Point::Expression(s.inst, sites.start)..Point::Expression(s.inst, sites.end),
+        );
     }
 
     pub(super) fn finish_writes(&mut self, s: &mut EvalState<'h>, site: ExprIdx, expr: &'h Expr) {
@@ -64,23 +120,30 @@ impl<'h> Solver<'h, '_> {
                 if let Some((local, _)) = self.index.expressions.static_field(expr) {
                     s.guards.initialize(self.index.locals.rows[local].id);
                 }
-                Some(Write::Heap)
+                Some(Write::Property(None, Property::Any))
             }
             Expr::Await(..) => Some(Write::Reentry),
-            _ => hir_compat::Reference::of(expr)
-                .filter(|r| r.writes())
-                .map(|_| Write::Heap),
+            _ => None,
         };
         if let Some(write) = write {
             self.record_write(s.inst, site, write);
         }
-        if s.guards.depth() != 0 {
-            for &(_, _, write) in self
-                .writes
-                .range((s.inst, site, Write::Heap)..=(s.inst, site, Write::Local(LocalId::MAX)))
-            {
-                write.invalidate(&mut s.guards, self.index);
-            }
+        let point = Point::Expression(s.inst, site);
+        let replacement = match hir_compat::Reference::of(expr) {
+            Some(hir_compat::Reference {
+                object: Expr::LocalGet(id),
+                key: hir_compat::MemberKey::Named(name, _),
+                access: hir_compat::Access::Assign(value),
+            }) if s.guards.stored(*id, name).is_some() => self
+                .index
+                .expressions
+                .index(value)
+                .map(|source| (*id, name, source)),
+            _ => None,
+        };
+        self.invalidate_at(s, point..=point);
+        if let Some((id, name, source)) = replacement {
+            s.guards.store(id, name, source);
         }
         if let Expr::LocalSet(id, value) = expr {
             let tag = self.types.typeof_tag(self.ctx, self.operand(value).ty);

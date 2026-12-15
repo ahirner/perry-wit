@@ -1,6 +1,6 @@
 //! Facts a branch condition proves about the values read in each arm, recovered from source
 //! guards because Perry HIR carries no flow-sensitive types.
-use crate::Absence;
+use crate::{Absence, engine::types::ExprIdx};
 use perry_hir::{
     ir::{ClassField, CompareOp, Expr, LogicalOp, SwitchCase, UnaryOp},
     types::LocalId,
@@ -37,33 +37,10 @@ pub(crate) fn path(expr: &Expr) -> Option<Path<'_>> {
     }
 }
 
-/// The first read in the true arm of `key in array` has no intervening call or write.
-pub(crate) fn present_element<'s>(
-    condition: &Expr,
-    body: &'s [perry_hir::ir::Stmt],
-) -> Option<&'s Expr> {
-    use perry_hir::ir::Stmt;
-    let Expr::In { property, object } = condition else {
-        return None;
-    };
-    let value = match body.first()? {
-        Stmt::Let {
-            init: Some(value), ..
-        }
-        | Stmt::Return(Some(value), _) => value,
-        _ => return None,
-    };
-    let Expr::IndexGet {
-        object: base,
-        index,
-        ..
-    } = value
-    else {
-        return None;
-    };
-    let same_local =
-        |a: &Expr, b: &Expr| matches!((a, b), (Expr::LocalGet(a), Expr::LocalGet(b)) if a == b);
-    (same_local(object, base) && same_local(property, index)).then_some(value)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Presence {
+    Own,
+    InChain,
 }
 
 pub(crate) fn tests_undefined(condition: &Expr, id: LocalId) -> bool {
@@ -84,7 +61,9 @@ pub(crate) enum Discriminant<'s> {
 enum Fact<'s> {
     Tag(Discriminant<'s>, &'s str, bool),
     Array(bool),
+    Present(LocalId, Presence),
     Initialized,
+    Stored(&'s str, ExprIdx),
     Excludes(Absence),
 }
 
@@ -176,7 +155,10 @@ impl<'s> Guards<'s> {
         });
     }
 
-    fn facts<'a>(&'a self, path: &'a Path<'s>) -> impl Iterator<Item = Fact<'s>> + Clone + 'a {
+    fn facts<'a>(
+        &'a self,
+        path: &'a Path<'s>,
+    ) -> impl DoubleEndedIterator<Item = Fact<'s>> + Clone + 'a {
         self.stack
             .iter()
             .filter(move |g| !g.killed && &g.path == path)
@@ -218,6 +200,19 @@ impl<'s> Guards<'s> {
     pub(crate) fn array(&self, path: &Path<'s>) -> Option<bool> {
         self.facts(path).find_map(|fact| match fact {
             Fact::Array(truth) => Some(truth),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn presence(&self, read: &Expr) -> Option<Presence> {
+        let Expr::IndexGet { object, index, .. } = read else {
+            return None;
+        };
+        let (Expr::LocalGet(base), Expr::LocalGet(key)) = (object.as_ref(), index.as_ref()) else {
+            return None;
+        };
+        self.facts(&Path::local(*base)).find_map(|fact| match fact {
+            Fact::Present(k, presence) if k == *key => Some(presence),
             _ => None,
         })
     }
@@ -268,6 +263,23 @@ impl<'s> Guards<'s> {
                 op, left, right, ..
             } => (*op, left.as_ref(), right.as_ref()),
             Expr::IsUndefinedOrBareNan(value) => (CompareOp::Eq, value.as_ref(), &UNDEFINED),
+            Expr::In { object, property } if truth => {
+                if let (Expr::LocalGet(base), Expr::LocalGet(key)) =
+                    (object.as_ref(), property.as_ref())
+                {
+                    self.push(Path::local(*base), Fact::Present(*key, Presence::InChain));
+                }
+                return;
+            }
+            Expr::Call { callee, args, .. }
+                if truth
+                    && let Expr::ExternFuncRef { name, .. } = callee.as_ref()
+                    && crate::modules::runtime_member(name) == Some("json_enumerable_property")
+                    && let [Expr::LocalGet(base), Expr::LocalGet(key)] = args.as_slice() =>
+            {
+                self.push(Path::local(*base), Fact::Present(*key, Presence::Own));
+                return;
+            }
             Expr::ArrayIsArray(value) => {
                 if let Expr::LocalGet(local) = value.as_ref() {
                     self.push(Path::local(*local), Fact::Array(truth));
@@ -350,6 +362,19 @@ impl<'s> Guards<'s> {
         }
     }
 
+    pub(crate) fn store(&mut self, local: LocalId, name: &'s str, value: ExprIdx) {
+        self.push(Path::local(local), Fact::Stored(name, value));
+    }
+
+    pub(crate) fn stored(&self, local: LocalId, name: &str) -> Option<ExprIdx> {
+        self.facts(&Path::local(local))
+            .rev()
+            .find_map(|fact| match fact {
+                Fact::Stored(key, value) if key == name => Some(value),
+                _ => None,
+            })
+    }
+
     pub(crate) fn initialize(&mut self, local: LocalId) {
         if !self.initialized(local) {
             self.push(Path::local(local), Fact::Initialized);
@@ -364,19 +389,27 @@ impl<'s> Guards<'s> {
     /// End the guards on `local`, which is assigned or bound again.
     pub(crate) fn assign(&mut self, local: LocalId) {
         self.invalidate(|guard| {
-            guard.path.root() == local && !matches!(guard.fact, Fact::Initialized)
+            (guard.path.root() == local && !matches!(guard.fact, Fact::Initialized))
+                || matches!(guard.fact,Fact::Present(key,_) if key==local)
         });
     }
 
-    pub(crate) fn invalidate_heap(&mut self, shared: impl Fn(LocalId) -> bool) {
+    pub(crate) fn invalidate_writes(
+        &mut self,
+        mut affected: impl FnMut(LocalId, &[&str], Option<&str>) -> bool,
+    ) {
         self.invalidate(|guard| {
-            !guard.path.1.is_empty()
-                || matches!(guard.fact, Fact::Tag(Discriminant::Property(_), ..))
-                || (!matches!(guard.fact, Fact::Initialized) && shared(guard.path.root()))
+            let tag = match guard.fact {
+                Fact::Initialized => return false,
+                Fact::Present(..) => return true,
+                Fact::Tag(Discriminant::Property(name), ..) | Fact::Stored(name, _) => Some(name),
+                _ => None,
+            };
+            affected(guard.path.root(), &guard.path.1, tag)
         });
     }
 
-    fn invalidate(&mut self, affected: impl Fn(&Guard<'_>) -> bool) {
+    fn invalidate(&mut self, mut affected: impl FnMut(&Guard<'_>) -> bool) {
         for (index, guard) in self.stack.iter_mut().enumerate() {
             if !guard.killed && affected(guard) {
                 guard.killed = true;
