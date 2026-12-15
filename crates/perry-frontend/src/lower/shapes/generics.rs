@@ -32,7 +32,7 @@ impl<'h> Shapes<'h, Preparing<'_>> {
             let arguments = resolver.types.ty_slice(args).to_vec();
             let value = match base {
                 "Exclude" | "Extract" | "NonNullable" => resolver.utility_type(base, &arguments, 0),
-                "Partial" | "Required" | "Pick" | "Omit" => resolver
+                name if crate::hir_compat::is_record_utility(name) => resolver
                     .utility(base, &arguments, Query::Record, 0)
                     .map(|(ty, _)| ty),
                 _ => bail_diag!(
@@ -41,10 +41,11 @@ impl<'h> Shapes<'h, Preparing<'_>> {
                 ),
             }
             .ok_or_else(|| {
-                diag!(
-                    codes::UNSUPPORTED_TYPE,
-                    "could not resolve utility type {base}"
-                )
+                if base == crate::hir_compat::RECORD_INTERSECTION {
+                    diag!(codes::UNSUPPORTED_TYPE, "record intersections require closed records with matching types for shared fields")
+                } else {
+                    diag!(codes::UNSUPPORTED_TYPE, "could not resolve utility type {base}")
+                }
             })?;
             (written, value)
         };

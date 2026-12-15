@@ -463,6 +463,24 @@ impl<'a, 'h> Resolver<'a, 'h> {
         if query.aliases_only() {
             return None;
         }
+        if base == crate::hir_compat::RECORD_INTERSECTION {
+            let mut fields: Vec<ObjectProp> = Vec::new();
+            for &member in arguments {
+                let props = self.record(member, depth + 1)?;
+                for &field in self.types.object_slice(props) {
+                    if let Some(existing) = fields.iter_mut().find(|f| f.name == field.name) {
+                        if existing.ty != field.ty {
+                            return None;
+                        }
+                        existing.optional &= field.optional;
+                        existing.readonly &= field.readonly;
+                    } else {
+                        fields.push(field);
+                    }
+                }
+            }
+            return Some((self.types.object(&fields, None), depth));
+        }
         if base == "Record"
             && let &[key, value] = arguments
         {

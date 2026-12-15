@@ -110,7 +110,51 @@ impl Prepare<'_> {
     }
 }
 
+pub(crate) const RECORD_INTERSECTION: &str = "perry:record-intersection";
+
+pub(crate) fn is_record_utility(name: &str) -> bool {
+    matches!(
+        name,
+        "Partial" | "Required" | "Pick" | "Omit" | RECORD_INTERSECTION
+    )
+}
+
 impl VisitMut for Prepare<'_> {
+    fn visit_mut_ts_type(&mut self, ty: &mut ast::TsType) {
+        ty.visit_mut_children_with(self);
+        let ast::TsType::TsUnionOrIntersectionType(
+            ast::TsUnionOrIntersectionType::TsIntersectionType(intersection),
+        ) = ty
+        else {
+            return;
+        };
+        // Perry erases non-primitive intersections before the record fields are known.
+        for member in &intersection.types {
+            let ast::TsType::TsTypeRef(reference) = &**member else {
+                return;
+            };
+            let ast::TsEntityName::Ident(name) = &reference.type_name else {
+                return;
+            };
+            if !is_record_utility(&name.sym) {
+                return;
+            }
+        }
+        let span = intersection.span;
+        *ty = ast::TsTypeRef {
+            span,
+            type_name: ast::TsEntityName::Ident(ast::Ident::new_no_ctxt(
+                RECORD_INTERSECTION.into(),
+                span,
+            )),
+            type_params: Some(Box::new(ast::TsTypeParamInstantiation {
+                span,
+                params: std::mem::take(&mut intersection.types),
+            })),
+        }
+        .into();
+    }
+
     fn visit_mut_ts_type_element(&mut self, member: &mut ast::TsTypeElement) {
         member.visit_mut_children_with(self);
         if let ast::TsTypeElement::TsMethodSignature(method) = member {

@@ -317,6 +317,10 @@ fn type_errors_preserve_source_spans_and_field_names() {
             codes::MISSING_REQUIRED_FIELD,
         ),
         (
+            "interface Vector { x:number; y:number } type V = Pick<Vector, 'x'> & Partial<Vector>; export function run():number { const v:V={y:4}; return v.x; }",
+            codes::MISSING_REQUIRED_FIELD,
+        ),
+        (
             "export async function mergeDocs():Promise<Map<string,string>> { const base=JSON.parse('{\"y\":\"v\"}'); return { \"x\": base.y }; }",
             codes::TYPE_MISMATCH,
         ),

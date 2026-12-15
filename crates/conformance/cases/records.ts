@@ -1,5 +1,13 @@
 // Records, narrowing, generics, spread/destructuring, parameters, function values and classes.
 
+interface Vector { x: number; y: number }
+type Horizontal = Partial<Vector> & Pick<Vector, "x">;
+function squaredLength(v: Horizontal): number {
+  const y = v.y ?? 0;
+  return v.x * v.x + y * y;
+}
+console.log("partial-pick", squaredLength({ x: 3 }), squaredLength({ x: 3, y: 4 }));
+
 interface Row {
   name: string;
 }
