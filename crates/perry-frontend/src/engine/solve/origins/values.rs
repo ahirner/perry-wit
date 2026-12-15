@@ -302,18 +302,10 @@ impl<'h> Solver<'h, '_> {
             let base = self.environment(inst, info.owner);
             self.store(inst, base, Selector::Capture(local), value);
         }
-        if let Some(loc) = self.local_location(inst, local) {
-            if info.owner == self.instances[inst].template {
-                self.facts.write_origin(loc, value.origin);
-            }
-            // An uninitialized binding reads as undefined. An assignment whose
-            // value is still pending must wait for that value instead.
-            if value.ty == Ty::BOTTOM
-                && info.flags.contains(LocalFlags::DEFERRED)
-                && self.facts.pending_assignments.insert(loc.index())
-            {
-                self.facts.mark(Fact::Storage(loc));
-            }
+        if info.owner == self.instances[inst].template
+            && let Some(loc) = self.local_location(inst, local)
+        {
+            self.facts.write_origin(loc, value.origin);
         }
     }
 

@@ -137,25 +137,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(mut ty) = self.read_local_value(s.inst, lidx) else {
             return Ok(local.declared);
         };
-        if ty == Ty::BOTTOM
-            && local.flags.contains(LocalFlags::DEFERRED)
-            && let Some(loc) = self.local_location(s.inst, lidx)
-            && !self.facts.pending_assignments.contains(loc.index())
-        {
-            if local.flags.contains(LocalFlags::INFERRED_DEFERRED)
-                && !local.flags.contains(LocalFlags::REASSIGNED)
-            {
-                self.write_local_value(s, lidx, Ty::VOID)?;
+        if local.flags.contains(LocalFlags::DEFERRED) && !s.guards.initialized(id) {
+            if ty == Ty::BOTTOM {
+                return Ok(Ty::VOID);
             }
-            return Ok(Ty::VOID);
-        }
-        if local.flags.contains(LocalFlags::INFERRED_DEFERRED)
-            && ty != Ty::BOTTOM
-            && !s.guards.initialized(id)
-            && (local.flags.contains(LocalFlags::STATIC_FIELD) || !self.types.may_reference(ty))
-        {
-            self.write_local_value(s, lidx, Ty::VOID)?;
-            ty = self.types.with_absences(ty, Absence::Undefined);
+            if local.flags.contains(LocalFlags::INFERRED_DEFERRED) {
+                self.write_local_value(s, lidx, Ty::VOID)?;
+                ty = self.types.with_absences(ty, Absence::Undefined);
+            }
         }
         if s.guards.depth() != 0 {
             let stored = ty;

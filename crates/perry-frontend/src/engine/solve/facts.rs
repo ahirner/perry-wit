@@ -85,7 +85,6 @@ pub(super) struct Facts {
     pub(super) escaped_constructors: BitSet,
     pub(super) identified: BitSet,
     declared: BitSet,
-    pub(super) pending_assignments: BitSet,
     pub(super) self_nested: BitSet,
     pub(super) declared_arrays: BitSet,
     pub(super) flags: ProgramFlags,

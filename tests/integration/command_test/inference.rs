@@ -709,11 +709,24 @@ async function recoverDirectly() {
   try { return await Promise.reject(1); } catch { return "recovered"; }
 }
 console.log(await recoverDirectly());
+async function sequence(x) {
+  const values = [];
+  let pending;
+  for (const step of [() => x, () => Promise.resolve(x + x), () => x]) {
+    const result = step();
+    if (pending || result instanceof Promise) {
+      pending = (pending ?? Promise.resolve()).then(async () => { values.push(await result); });
+    } else values.push(result);
+  }
+  if (pending) await pending;
+  return values.join(",");
+}
+console.log(await sequence("5"));
 function stop(n) { throw n; }
 try { [1].find(() => stop(1)); } catch (e) { console.log(e); }
 try { console.log(stop(2) < stop(3)); } catch (e) { console.log(e); }
 "#,
-            "true\nn1\ngo\nnull 7\n1\n2\ncaught 1\n3\ncaught:x\n3,5\nrecovered\n1\n2\n",
+            "true\nn1\ngo\nnull 7\n1\n2\ncaught 1\n3\ncaught:x\n3,5\nrecovered\n5,55,5\n1\n2\n",
         ),
         (
             "capture_owners_and_mutual_recursion",
