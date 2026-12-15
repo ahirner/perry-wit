@@ -335,10 +335,6 @@ pub(crate) fn hir_intrinsic<'h>(
         Expr::NativeMethodCall { module, method, args, .. }
             if module == "util/types" && method == "isUint8Array" && args.len() == 1
             => JsonIsBytes(Dynamic(args.first()));
-        Expr::New { class_name, args, .. } if builtin && class_name == "WeakMap" && args.is_empty()
-            => WeakNew();
-        Expr::New { class_name, args, .. } if builtin && class_name == "WeakSet" && args.is_empty()
-            => WeakSetNew();
         Expr::New { class_name, args, .. } if builtin && class_name == "ArrayBuffer"
             => BufferNew(Length(args.first()));
         Expr::New { class_name, args, .. } if builtin && class_name == "SuppressedError"

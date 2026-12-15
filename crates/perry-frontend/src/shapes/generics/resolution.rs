@@ -303,10 +303,15 @@ impl<'a, 'h> Resolver<'a, 'h> {
         members: &[Ty],
         reflective: impl Fn(ClassInstId) -> bool,
     ) -> UnionFamily {
-        let mut scalar = false;
-        let mut array = false;
-        let mut record = false;
-        let mut dictionary = false;
+        #[derive(PartialEq)]
+        enum Storage {
+            Value,
+            Array,
+            Dictionary,
+            Builtin(TypeName),
+        }
+        let mut storage = None;
+        let mut result = UnionFamily::Aggregate;
         for &member in members {
             let layout = self.structure(member).unwrap_or(member);
             if self.native_base.is_some()
@@ -317,29 +322,34 @@ impl<'a, 'h> Resolver<'a, 'h> {
             {
                 return UnionFamily::Boxed;
             }
-            match self.types.kind(layout) {
-                TyKind::Array(_) | TyKind::Tuple(_) => array = true,
-                TyKind::Cell { kind, .. } if kind.is_array() => array = true,
-                TyKind::Object { index, .. } => {
-                    record |= index.is_none();
-                    dictionary |= index.is_some();
+            let next = match self.types.kind(layout) {
+                TyKind::Array(_) | TyKind::Tuple(_) => Storage::Array,
+                TyKind::Cell { kind, .. } if kind.is_array() => Storage::Array,
+                TyKind::Object { index: Some(_), .. } => Storage::Dictionary,
+                TyKind::Object { .. } => Storage::Value,
+                TyKind::Named(name) | TyKind::Generic { base: name, .. }
+                    if self.decls.unshadowed(name)
+                        && perry_mir::ValueKind::builtin(name.get(self.ctx)).is_some() =>
+                {
+                    Storage::Builtin(name)
                 }
-                kind if kind.scalar().is_some() => scalar = true,
-                _ => {
-                    scalar |= self
+                kind if kind.scalar().is_some()
+                    || self
                         .types
                         .integer_domain(self.ctx, self.decls, member)
-                        .is_some_and(|domain| domain.bits() <= 32)
+                        .is_some_and(|domain| domain.bits() <= 32) =>
+                {
+                    result = UnionFamily::Scalar;
+                    Storage::Value
                 }
+                _ => continue,
+            };
+            if storage.as_ref().is_some_and(|old| *old != next) {
+                return UnionFamily::Boxed;
             }
+            storage = Some(next);
         }
-        if (array || dictionary) && (scalar || record) || array && dictionary {
-            UnionFamily::Boxed
-        } else if scalar {
-            UnionFamily::Scalar
-        } else {
-            UnionFamily::Aggregate
-        }
+        result
     }
 
     pub(crate) fn record(&mut self, ty: Ty, depth: usize) -> Option<PropertiesId> {

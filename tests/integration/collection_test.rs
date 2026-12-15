@@ -385,7 +385,15 @@ nullable[3]!==undefined)return 4;
  return 0;
 }
 
+function mixed(flag) {
+ const bytes = new Uint8Array([5]);
+ let storage;
+ if (flag) storage = bytes;
+ else storage = { marker: 1 };
+ return storage === bytes;
+}
 export function weakKeys() {
+ if (!mixed(true) || mixed(false)) return 9;
  const map = new WeakMap();
  const set = new WeakSet();
  const a = { id: 1 }, b = { id: 1 };
@@ -395,6 +403,11 @@ export function weakKeys() {
  if (map.get(a) !== a || map.has(b) || !map.has(symbol) || !set.has(b) || set.has(a)) return 1;
  if (!map.delete(symbol) || map.delete(symbol) || set.delete(1)) return 2;
  try { map.set(Symbol.for("key"), 1); return 3; } catch (e) { if (!(e instanceof TypeError)) return 4; }
+ const initial = new WeakMap<object, {id:number}>([[a,b]]);
+ if (initial.get(a) !== b || initial.has(b)) return 5;
+ const seen = a && new WeakSet([Object.prototype, Error.prototype, a]);
+ if (!seen.has(Object.prototype) || !seen.has(Error.prototype) || !seen.has(a) || seen.has(b)) return 6;
+ try { new WeakSet([a,1]); return 7; } catch (e) { if (!(e instanceof TypeError)) return 8; }
  return 0;
 }
 export function canonicalKeys() {

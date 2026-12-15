@@ -181,6 +181,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Ty> {
         use crate::source::CollectionKind::{Map, Set};
         let kind = constructor.kind;
+        let weak = constructor.name != kind.name();
         let declared = if !constructor.types.is_empty() {
             let declared = self.index.expressions.annotation(expr)?;
             let bound = self
@@ -188,8 +189,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .substitute(self.types, declared, &self.type_bindings[s.inst]);
             Some(self.instantiate_annotated_class(bound, 0, Some(s.inst))?)
         } else {
-            expected.map(|ty|self.types.strip_nullish(ty).0).filter(|&ty|
-                constructor.args.is_empty() && matches!(self.types.kind(ty),TyKind::Generic{base,..} if base.get(self.ctx)==kind.name()) && !self.types.is_open(ty))
+            expected.map(|ty| self.types.strip_nullish(ty).0).filter(|&ty| {
+                constructor.args.is_empty()
+                    && matches!(self.types.kind(ty), TyKind::Generic { base, .. } if base.get(self.ctx) == constructor.name)
+                    && !self.types.is_open(ty)
+            })
         };
         let mut input = None;
         let mut parameters = [Ty::DYNAMIC; 2];
@@ -231,6 +235,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::BOTTOM);
         }
         let ty = declared.unwrap_or_else(|| {
+            if weak {
+                return self.types.named(self.ctx, constructor.name);
+            }
             let base = shapes::TypeName::new(self.ctx, kind.name().into());
             self.projected_fields(Selector::COLLECTION.into_iter().zip(&mut parameters));
             let parameters = parameters.map(|t| {
@@ -259,7 +266,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             CollectionInit::Empty
         };
-        self.record_site(s.inst, expr, SiteResolution::CollectionNew(ty, plan));
+        let storage = if weak {
+            CollectionStorage::Weak(kind)
+        } else {
+            CollectionStorage::Entries(ty)
+        };
+        self.record_site(s.inst, expr, SiteResolution::CollectionNew(storage, plan));
         Ok(ty)
     }
 

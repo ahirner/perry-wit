@@ -32,8 +32,13 @@ pub(crate) use perry_mir::iteration::CollectionKind;
 
 pub(crate) struct Constructor<'a> {
     pub(crate) kind: CollectionKind,
+    pub(crate) name: &'a str,
     pub(crate) types: &'a [Type],
     pub(crate) args: &'a [Expr],
+}
+
+fn collection_kind(name: &str) -> Option<CollectionKind> {
+    CollectionKind::from_type_name(name.strip_prefix("Weak").unwrap_or(name))
 }
 
 #[derive(Clone, Copy)]
@@ -86,13 +91,10 @@ pub(crate) fn collection(expr: &Expr) -> Option<Constructor<'_>> {
         return None;
     };
     let (marker, types) = constructor_marker(type_args)?;
-    let kind = match marker {
-        "perry:new Map" => CollectionKind::Map,
-        "perry:new Set" => CollectionKind::Set,
-        _ => return None,
-    };
+    let name = marker.strip_prefix("perry:new ")?;
     Some(Constructor {
-        kind,
+        kind: collection_kind(name)?,
+        name,
         types,
         args: match args.as_slice() {
             [Expr::Null | Expr::Undefined] => &[],
@@ -164,11 +166,11 @@ pub(super) fn bind(
     if name.ctxt != unresolved {
         return Ok(());
     }
-    let kind = match name.sym.as_ref() {
-        "TextDecoder" => return normalize_decoder_constructor(new, locations),
-        "Map" => CollectionKind::Map,
-        "Set" => CollectionKind::Set,
-        _ => return Ok(()),
+    if name.sym == "TextDecoder" {
+        return normalize_decoder_constructor(new, locations);
+    }
+    let Some(kind) = collection_kind(&name.sym) else {
+        return Ok(());
     };
     let problem = if args.iter().any(|arg| arg.spread.is_some()) {
         Some(unsupported!(
@@ -179,11 +181,13 @@ pub(super) fn bind(
         match (kind, new.type_args.as_ref().map(|args| args.params.len())) {
             (CollectionKind::Map, Some(n)) if n != 2 => Some(diag!(
                 codes::TYPE_MISMATCH,
-                "new Map takes key and value type arguments"
+                "new {} takes key and value type arguments",
+                name.sym
             )),
             (CollectionKind::Set, Some(n)) if n != 1 => Some(diag!(
                 codes::TYPE_MISMATCH,
-                "new Set takes one element type argument"
+                "new {} takes one element type argument",
+                name.sym
             )),
             _ => None,
         }
@@ -191,13 +195,13 @@ pub(super) fn bind(
     if let Some(problem) = problem {
         return Err(locations.annotate(problem, new.span));
     }
-    *expr = constructor_call(
-        new,
-        match kind {
-            CollectionKind::Map => "perry:new Map",
-            CollectionKind::Set => "perry:new Set",
-        },
-    );
+    // Only Map and Set need type arguments for the layout of their entries.
+    // Weak collections store boxed keys and values behind a runtime handle.
+    if name.sym != kind.name() {
+        new.type_args = None;
+    }
+    let marker = format!("perry:new {}", name.sym);
+    *expr = constructor_call(new, &marker);
     Ok(())
 }
 

@@ -346,7 +346,7 @@ impl<'h> ModuleIndex<'h> {
                     .iter()
                     .map(|ty| scan.types.intern_hir(scan.ctx, ty, true))
                     .collect();
-                let base = crate::shapes::TypeName::new(scan.ctx, constructor.kind.name().into());
+                let base = crate::shapes::TypeName::new(scan.ctx, constructor.name.into());
                 self.expressions
                     .annotations
                     .set(site, scan.types.generic(base, &args));

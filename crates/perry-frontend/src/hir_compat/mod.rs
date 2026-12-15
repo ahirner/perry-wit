@@ -727,6 +727,7 @@ function builtin() { return new Set<string>(); }
                     constructors::collection(expr),
                     Some(crate::source::Constructor {
                         kind: crate::source::CollectionKind::Set,
+                        name: "Set",
                         types: [HirType::String],
                         args: [],
                     })

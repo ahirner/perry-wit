@@ -528,21 +528,34 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.emit_value(AwaitOp::new(ctx, promise).to_diag(ctx)?, ctx)
             }
             (ReadFile { text }, Expr::Call { args, .. }) => self.read_file(ctx, args, text)?,
-            (CollectionNew(ty, init), Expr::Call { args, .. }) => {
-                use crate::engine::solve::CollectionInit;
-                let carrier = self.shapes.resolved_binding(ty)?.carrier;
-                let layout = self
-                    .shapes
-                    .collection_box(ctx, carrier)
-                    .ok_or_else(|| internal!("expected a collection layout"))?;
-                let layout = expected
-                    .filter(|_| matches!(init, CollectionInit::Contextual))
-                    .and_then(|ty| {
-                        self.shapes
-                            .boxed_collection(ctx, ty, layout.fields.entry_kind())
-                    })
-                    .unwrap_or(layout);
-                let out = self.alloc_collection_box(ctx, layout);
+            (CollectionNew(storage, init), Expr::Call { args, .. }) => {
+                use crate::engine::solve::{CollectionInit, CollectionStorage};
+                use crate::source::CollectionKind;
+                let out = match storage {
+                    CollectionStorage::Weak(kind) => self.intrinsic(
+                        ctx,
+                        match kind {
+                            CollectionKind::Map => Intrinsic::WeakNew,
+                            CollectionKind::Set => Intrinsic::WeakSetNew,
+                        },
+                        vec![],
+                    ),
+                    CollectionStorage::Entries(ty) => {
+                        let carrier = self.shapes.resolved_binding(ty)?.carrier;
+                        let layout = self
+                            .shapes
+                            .collection_box(ctx, carrier)
+                            .ok_or_else(|| internal!("expected a collection layout"))?;
+                        let layout = expected
+                            .filter(|_| matches!(init, CollectionInit::Contextual))
+                            .and_then(|ty| {
+                                self.shapes
+                                    .boxed_collection(ctx, ty, layout.fields.entry_kind())
+                            })
+                            .unwrap_or(layout);
+                        self.alloc_collection_box(ctx, layout)
+                    }
+                };
                 if let CollectionInit::Populate(target) = init {
                     CallTarget::Method(FunctionTarget::Direct(target)).invoke(
                         self,

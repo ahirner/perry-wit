@@ -526,11 +526,11 @@ fn generic_property_reads_require_a_live_argument_guard() -> anyhow::Result<()> 
 #[test]
 fn deferred_local_reports_incompatible_native_writes_at_its_declaration() -> anyhow::Result<()> {
     let source = r#"export function run(flag: boolean): boolean {
-  const bytes = new Uint8Array([5]);
+  const regex = /[a]/g;
   let storage;
-  if (flag) storage = bytes;
+  if (flag) storage = regex;
   else storage = { marker: 1 };
-  return storage === bytes;
+  return storage === regex;
 }"#;
     let error = perry_wit::compile_core(source, "storage.ts")
         .err()

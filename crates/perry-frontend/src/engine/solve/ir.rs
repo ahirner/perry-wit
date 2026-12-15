@@ -318,6 +318,12 @@ pub(crate) struct PromiseExecutor {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(crate) enum CollectionStorage {
+    Entries(Ty),
+    Weak(crate::source::CollectionKind),
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum CollectionInit {
     Contextual,
     Empty,
@@ -407,7 +413,7 @@ pub(crate) enum SiteResolution {
     Literal(&'static perry_hir::ir::Expr),
     Local(perry_hir::types::LocalId),
     UsingCheck,
-    CollectionNew(Ty, CollectionInit),
+    CollectionNew(CollectionStorage, CollectionInit),
     ReadFile {
         text: bool,
     },
