@@ -114,7 +114,7 @@ fn is_leaf(ctx: &Context, function: &FuncOp) -> Option<(usize, bool)> {
             | OperationKind::Await
             | OperationKind::Timer
             | OperationKind::PromisePending
-            | OperationKind::PromiseSettle
+            | OperationKind::PromiseSettle(_)
             | OperationKind::Foreign(_) => return None,
             OperationKind::Return => returns = true,
             _ => {}

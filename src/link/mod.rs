@@ -157,7 +157,7 @@ pub(crate) fn link_helpers_with(
         "std_json_create",
         "std_json_create_with",
         "std_json_link_prototype",
-        "std_json_super_result",
+        "std_json_construct_result",
         "std_json_construct_receiver",
     ]);
     let tags = user_prototypes || links(&["std_json_install_to_string_tag"]);

@@ -61,7 +61,6 @@ pub(crate) fn type_children(ty: &dyn Type) -> Option<impl Iterator<Item = TypeHa
         .or_else(|| ty.downcast_ref::<OptionalType>().map(OptionalType::value))
         .or_else(|| ty.downcast_ref::<ArrayType>().map(ArrayType::element))
         .or_else(|| ty.downcast_ref::<PromiseType>().map(PromiseType::value))
-        .or_else(|| ty.downcast_ref::<SettledType>().map(SettledType::value))
         .or_else(|| ty.downcast_ref::<SlotType>().map(SlotType::value));
     Some(
         fields
@@ -435,10 +434,13 @@ payload_type!(
     /// The eventual value of an async call, scoped to its export task.
     PromiseType("perry.promise", value)
 );
-payload_type!(
-    /// The input promise of a `Promise.allSettled` result, read by `perry.settled_field`.
-    SettledType("perry.settled", value)
-);
+impl PromiseType {
+    pub fn payload(ctx: &Context, ty: TypeHandle) -> Result<TypeHandle> {
+        Ok(TypedHandle::<Self>::from_handle(ty, ctx)?
+            .deref(ctx)
+            .value())
+    }
+}
 
 /// A value with one or both absence states (`null`, `undefined`). Single-absence references
 /// use a null pointer, and values admitting both states reserve a second unboxed sentinel.

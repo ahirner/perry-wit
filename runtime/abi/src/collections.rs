@@ -1,5 +1,5 @@
 //! Live iterator projections shared by native layouts and boxed references.
-use crate::layout::descriptor;
+use crate::builtin::Home;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum CollectionKind {
@@ -8,32 +8,31 @@ pub enum CollectionKind {
 }
 
 impl CollectionKind {
-    pub fn name(self) -> &'static str {
+    const fn home(self) -> Home {
         match self {
-            Self::Map => "Map",
-            Self::Set => "Set",
+            Self::Map => Home::MapPrototype,
+            Self::Set => Home::SetPrototype,
         }
     }
 
-    pub fn descriptor(self) -> u32 {
-        match self {
-            Self::Map => descriptor::JSON_MAP,
-            Self::Set => descriptor::JSON_SET,
-        }
+    pub fn name(self) -> &'static str {
+        self.home().name()
+    }
+
+    pub const fn descriptor(self) -> u32 {
+        self.home().descriptor()
     }
 
     pub fn from_descriptor(code: u32) -> Option<Self> {
-        match code {
-            descriptor::JSON_MAP => Some(Self::Map),
-            descriptor::JSON_SET => Some(Self::Set),
-            _ => None,
-        }
+        [Self::Map, Self::Set]
+            .into_iter()
+            .find(|k| k.descriptor() == code)
     }
 
     pub fn from_type_name(name: &str) -> Option<Self> {
-        match name {
-            "Map" | "ReadonlyMap" => Some(Self::Map),
-            "Set" | "ReadonlySet" => Some(Self::Set),
+        match Home::prototype(name).first()? {
+            Home::MapPrototype => Some(Self::Map),
+            Home::SetPrototype => Some(Self::Set),
             _ => None,
         }
     }
@@ -198,12 +197,16 @@ views! {
 }
 
 impl IteratorView {
-    pub fn brand(self) -> &'static str {
+    pub fn home(self) -> Home {
         match self {
-            Self::Array(_) => "Array Iterator",
-            Self::Collection(Map(_)) => "Map Iterator",
-            Self::Collection(SetValues | SetEntries) => "Set Iterator",
+            Self::Array(_) => Home::ArrayIteratorPrototype,
+            Self::Collection(Map(_)) => Home::MapIteratorPrototype,
+            Self::Collection(SetValues | SetEntries) => Home::SetIteratorPrototype,
         }
+    }
+
+    pub fn brand(self) -> &'static str {
+        self.home().name()
     }
 }
 

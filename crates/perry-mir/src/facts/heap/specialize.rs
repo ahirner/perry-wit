@@ -16,13 +16,12 @@ impl ProgramFacts {
             && let Some(name) = global(ctx, value)
             && let Some(&cell) = self.heap.shared.get(&Shared::Global(name))
         {
-            let inner = self.heap.cells[cell].ty;
+            let inner = self.heap[cell].ty;
             return Ok(self
                 .specialized_cell_type(ctx, inner, cell)?
                 .map(|layout| crate::SlotType::get(ctx, layout).into()));
         }
         if aggregate(ctx, ty)
-            && !ty.deref(ctx).is::<PromiseType>()
             && let Some(&cell) = self.states[id].heap_values.get(&value)
             && let Some(spec) = self.specialized_cell_type(ctx, ty, cell)?
         {
@@ -90,7 +89,7 @@ impl ProgramFacts {
         ty: TypeHandle,
     ) -> Result<Option<TypeHandle>> {
         let res = &self.states[id].results[pos];
-        if aggregate(ctx, ty) && !ty.deref(ctx).is::<PromiseType>() {
+        if aggregate(ctx, ty) {
             return res
                 .heap
                 .map(|cell| self.specialized_cell_type(ctx, ty, cell))
@@ -110,9 +109,9 @@ impl ProgramFacts {
         &self,
         ctx: &Context,
         ty: TypeHandle,
-        cell: usize,
+        cell: CellId,
     ) -> Result<Option<TypeHandle>> {
-        let nodes = LayoutPlanner::nodes(ctx, &self.heap, ty, cell, Lossless::All);
+        let nodes = LayoutPlanner::nodes(ctx, &self.heap, ty, cell);
         LayoutPlan::new(nodes)
             .map(|plan| plan.materialize(ctx, 0, &mut HashMap::new()))
             .transpose()
@@ -123,9 +122,9 @@ impl ProgramFacts {
         ctx: &Context,
         loc: &pliron::location::Location,
         ty: TypeHandle,
-        cell: usize,
+        cell: CellId,
     ) -> pliron::result::Result<()> {
-        let nodes = LayoutPlanner::nodes(ctx, &self.heap, ty, cell, Lossless::Any);
+        let nodes = LayoutPlanner::nodes(ctx, &self.heap, ty, cell);
         for node in &nodes {
             for (index, &child) in node.children().iter().enumerate() {
                 if !matches!(nodes[child], LayoutNode::Numeric(_)) {
@@ -182,13 +181,6 @@ fn projected_type(
     Some(crate::types::OptionalType::get_with(ctx, payload, absence).into())
 }
 
-/// Specialization requires unanimous slot agreement and rejects any lossy slot.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Lossless {
-    All,
-    Any,
-}
-
 /// One heap walk supplies both the specialization graph and the lossless verifier.
 struct LayoutPlan {
     nodes: Vec<LayoutNode>,
@@ -203,6 +195,7 @@ enum LayoutNode {
         inner: usize,
     },
     Array(usize),
+    Promise(usize),
     Record {
         ty: TypedHandle<RecordType>,
         fields: Vec<usize>,
@@ -212,7 +205,9 @@ enum LayoutNode {
 impl LayoutNode {
     fn children(&self) -> &[usize] {
         match self {
-            Self::Optional { inner, .. } | Self::Array(inner) => std::slice::from_ref(inner),
+            Self::Optional { inner, .. } | Self::Array(inner) | Self::Promise(inner) => {
+                std::slice::from_ref(inner)
+            }
             Self::Record { fields, .. } => fields,
             Self::Keep(_) | Self::Numeric(_) => &[],
         }
@@ -222,7 +217,6 @@ impl LayoutNode {
 struct LayoutPlanner<'a> {
     ctx: &'a Context,
     heap: &'a HeapFacts,
-    lossless: Lossless,
     visiting: HashMap<TypeHandle, usize>,
     nodes: Vec<LayoutNode>,
 }
@@ -267,6 +261,10 @@ impl LayoutPlan {
                 let inner = self.materialize(ctx, *inner, constructed)?;
                 Ok(crate::types::OptionalType::get_with(ctx, inner, *absence).into())
             }
+            LayoutNode::Promise(inner) => {
+                let payload = self.materialize(ctx, *inner, constructed)?;
+                Ok(PromiseType::get(ctx, payload).into())
+            }
             LayoutNode::Array(element) => {
                 let element = self.materialize(ctx, *element, constructed)?;
                 Ok(ArrayType::get(ctx, element).into())
@@ -305,6 +303,10 @@ impl LayoutPlan {
                 let _ = write!(out, "O{}_", *absence as u8);
                 self.write_key(ctx, *inner, path, out);
             }
+            LayoutNode::Promise(inner) => {
+                out.push('P');
+                self.write_key(ctx, *inner, path, out);
+            }
             LayoutNode::Array(element) => {
                 out.push('A');
                 self.write_key(ctx, *element, path, out);
@@ -333,17 +335,10 @@ impl LayoutPlan {
 }
 
 impl LayoutPlanner<'_> {
-    fn nodes(
-        ctx: &Context,
-        heap: &HeapFacts,
-        ty: TypeHandle,
-        cell: usize,
-        lossless: Lossless,
-    ) -> Vec<LayoutNode> {
+    fn nodes(ctx: &Context, heap: &HeapFacts, ty: TypeHandle, cell: CellId) -> Vec<LayoutNode> {
         let mut planner = LayoutPlanner {
             ctx,
             heap,
-            lossless,
             visiting: HashMap::new(),
             nodes: Vec::new(),
         };
@@ -351,79 +346,57 @@ impl LayoutPlanner<'_> {
         planner.nodes
     }
 
-    fn visit(&mut self, ty: TypeHandle, cell: usize) -> usize {
-        let layout = self.heap.cells[cell].layout;
-        let objects = &self.heap.cells[layout].layout_objects;
+    fn visit(&mut self, ty: TypeHandle, cell: CellId) -> usize {
         if let Some(&node) = self.visiting.get(&ty) {
             return node;
         }
         let node = self.nodes.len();
         self.nodes.push(LayoutNode::Keep(ty));
-        if objects.is_empty() {
+        let root = self.heap.layout_root(cell);
+        let Layout::Slots(slots) = self.heap[root].layout else {
             return node;
-        }
+        };
         self.visiting.insert(ty, node);
         let layout = if let Some((inner, absence)) = crate::optional::optional_parts(self.ctx, ty) {
             Some(LayoutNode::Optional {
                 absence,
                 inner: self.visit(inner, cell),
             })
+        } else if let Some(promise) = crate::typed::<PromiseType>(self.ctx, ty) {
+            Some(LayoutNode::Promise(
+                self.visit(promise.deref(self.ctx).value(), cell),
+            ))
         } else if let Some(array) = crate::typed::<ArrayType>(self.ctx, ty) {
             let element = array.deref(self.ctx).element();
-            self.child(objects, None, element).map(LayoutNode::Array)
+            Some(LayoutNode::Array(self.child(slots.start, element)))
         } else if let Some(record) = crate::typed::<RecordType>(self.ctx, ty) {
             record
                 .deref(self.ctx)
                 .fields()
                 .ok()
-                .and_then(|fields| {
-                    fields
+                .map(|fields| LayoutNode::Record {
+                    ty: record,
+                    fields: fields
                         .iter()
-                        .enumerate()
-                        .map(|(i, (_, ty))| self.child(objects, Some(i), *ty))
-                        .collect::<Option<Vec<_>>>()
+                        .zip(slots.iter())
+                        .map(|((_, ty), slot)| self.child(slot, *ty))
+                        .collect(),
                 })
-                .map(|fields| LayoutNode::Record { ty: record, fields })
         } else {
             None
         };
         self.visiting.remove(&ty);
-        match layout {
-            Some(layout) => self.nodes[node] = layout,
-            None => self.nodes.truncate(node + 1),
+        if let Some(layout) = layout {
+            self.nodes[node] = layout;
         }
         node
     }
 
-    fn child(
-        &mut self,
-        objects: &BTreeSet<usize>,
-        field: Option<usize>,
-        ty: TypeHandle,
-    ) -> Option<usize> {
-        let mut child = None;
-        let mut lossless = self.lossless == Lossless::All;
-        for &object in objects {
-            let slot = match (&self.heap.objects[object].contents, field) {
-                (Contents::Array { element, .. }, None) => *element,
-                (Contents::Record(slots), Some(index)) => *slots.get(index)?,
-                _ => return None,
-            };
-            let cell = &self.heap.cells[slot];
-            // Sibling slots already agree on every nested layout when the solver converges.
-            debug_assert!(child.is_none_or(
-                |other: usize| self.heap.cells[other].layout_objects == cell.layout_objects
-            ));
-            child = Some(slot);
-            let required = cell.facts.domain.needs_lossless_64();
-            match self.lossless {
-                Lossless::All => lossless &= required,
-                Lossless::Any => lossless |= required,
-            }
-        }
+    fn child(&mut self, slot: CellId, ty: TypeHandle) -> usize {
         if aggregate(self.ctx, ty) {
-            return Some(self.visit(ty, child?));
+            return self.visit(ty, slot);
         }
+        let lossless = self.heap[self.heap.layout_root(slot)].layout == Layout::Numeric;
         let node = if lossless && let Some(numeric) = numeric_type_for(self.ctx, ty) {
             LayoutNode::Numeric(numeric)
         } else {
@@ -431,7 +404,7 @@ impl LayoutPlanner<'_> {
         };
         let index = self.nodes.len();
         self.nodes.push(node);
-        Some(index)
+        index
     }
 }
 

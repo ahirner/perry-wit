@@ -44,20 +44,29 @@ impl JsonSchema {
         Self::supports_input(ctx, root, Usage::Box)
     }
 
-    pub fn scalar_descriptor(ctx: &Context, ty: TypeHandle) -> Option<u32> {
+    pub fn scalar_descriptor(ctx: &Context, ty: TypeHandle) -> Option<(u32, u32)> {
         use perry_abi::layout::descriptor as d;
-        match Self::of(ctx, ty) {
-            Some(Self::Boolean) => Some(d::BOOLEAN),
-            Some(Self::Number) => Some(d::NUMBER),
-            Some(Self::Integer(domain)) => Some(if domain.signed() {
-                d::SIGNED_INT
-            } else {
-                d::UNSIGNED_INT
-            }),
-            _ if ty.deref(ctx).is::<crate::NumericType>() => Some(d::JSON_NUMERIC),
-            _ if ty.deref(ctx).is::<crate::PromiseType>() => Some(d::JSON_PROMISE),
-            _ => crate::types::opaque_descriptor(ctx, ty),
-        }
+        let kind = match Self::of(ctx, ty) {
+            Some(Self::Boolean) => d::BOOLEAN,
+            Some(Self::Number) => d::NUMBER,
+            Some(Self::Integer(domain)) => {
+                return Some((
+                    if domain.signed() {
+                        d::SIGNED_INT
+                    } else {
+                        d::UNSIGNED_INT
+                    },
+                    domain.bits(),
+                ));
+            }
+            _ if ty.deref(ctx).is::<crate::NeverType>() => d::JSON_NEVER,
+            _ if ty.deref(ctx).is::<crate::NumericType>() => d::JSON_NUMERIC,
+            _ if ty.deref(ctx).is::<crate::PromiseType>() => {
+                crate::BuiltinHome::PromisePrototype.descriptor()
+            }
+            _ => crate::types::opaque_descriptor(ctx, ty)?,
+        };
+        Some((kind, 0))
     }
 
     fn supports_input(ctx: &Context, root: TypeHandle, usage: Usage) -> bool {
@@ -111,11 +120,10 @@ impl JsonSchema {
                     })
                 }
                 None if usage == Usage::Cursor => false,
-                None if ty.deref(ctx).is::<crate::PromiseType>() => true,
                 None => {
                     use perry_abi::layout::descriptor as d;
-                    match crate::types::opaque_descriptor(ctx, ty) {
-                        Some(d::EXCEPTION | d::JSON_DATE) => usage == Usage::Box,
+                    match Self::scalar_descriptor(ctx, ty) {
+                        Some((d::EXCEPTION | d::JSON_DATE, _)) => usage == Usage::Box,
                         Some(_) => true,
                         None => false,
                     }

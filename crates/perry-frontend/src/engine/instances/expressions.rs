@@ -1,6 +1,6 @@
 //! Instance facts attached to their original expression sites.
 use super::*;
-use crate::engine::solve::{FunctionTarget, PromisePlan, SiteResolution};
+use crate::engine::solve::{FunctionTarget, FunctionValue, SiteResolution};
 use crate::engine::types::{CaptureConversionSpan, FuncIdentity, Pool};
 use crate::engine::{ClosureValue, EnvironmentField, solve::ValueCoercion};
 use crate::source::CallerKind;
@@ -79,18 +79,13 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                         site.resolution = Some(SiteResolution::Boxed { arm, env });
                     }
                     Some(SiteResolution::Cell(_)) => site.resolution = None,
-                    Some(SiteResolution::Promise { plan, .. }) => match plan {
-                        PromisePlan::PendingExecutor => {
-                            return Err(Diagnostic::internal("unresolved promise executor"));
-                        }
-                        PromisePlan::Invoke(executor) => {
-                            for handle in executor.handles.into_iter().flatten() {
-                                self.environment(handle)?;
+                    Some(SiteResolution::Promise { executor, .. }) => {
+                        for handle in executor.handles.into_iter().flatten() {
+                            if let FunctionValue::Typed(identity) = handle {
+                                self.environment(identity)?;
                             }
                         }
-                        PromisePlan::DynamicAwait => {}
-                        PromisePlan::AwaitValue => site.resolution = None,
-                    },
+                    }
                     _ => {}
                 }
                 if site.narrowed.is_some()
@@ -133,13 +128,13 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                         else {
                             return None;
                         };
-                        let loc = self.local_location(
+                        let (_, source) = self.local_value(
                             CaptureOwner::Instance(instance),
                             self.index.local_idx(local)?,
                         )?;
                         let conversion = ValueCoercion::into_union(
                             self.types,
-                            self.solved.locations[loc],
+                            source,
                             ty,
                             &self.index.capture_free_templates,
                             &self.solved.escaping_env_templates,

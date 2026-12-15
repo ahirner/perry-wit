@@ -45,7 +45,7 @@ impl View {
             .filter(|&steps| steps != 0 && steps < position)
             && let Some(before) = self.text.as_bytes().get(..header.cursor_byte as usize)
             && let Some(offset) = before.iter().rposition(|&byte| {
-                steps -= u32::from(byte & 0xc0 != 0x80);
+                steps -= u32::from(!perry_rt_sys::utf8::is_continuation(byte));
                 steps == 0
             })
         {

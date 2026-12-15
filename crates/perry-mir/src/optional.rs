@@ -39,6 +39,11 @@ pub(crate) fn literal_absence(op: &dyn Op) -> Option<Absence> {
     }
 }
 
+/// A void result carries only `undefined`.
+pub fn void_type(ctx: &Context) -> TypeHandle {
+    OptionalType::get(ctx, crate::NeverType::get(ctx).into()).into()
+}
+
 /// The `T` of an optional type, if `ty` is one.
 pub fn optional_value(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
     optional_parts(ctx, ty).map(|(value, _)| value)

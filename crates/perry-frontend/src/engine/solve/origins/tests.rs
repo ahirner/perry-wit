@@ -1,6 +1,6 @@
 use super::*;
 
-fn inspect(source: &str, check: impl FnOnce(&mut Solver<'_, '_>, InstanceId)) {
+fn inspect<R>(source: &str, check: impl FnOnce(&mut Solver<'_, '_>, InstanceId) -> R) -> R {
     let ctx = Context::new();
     let world = crate::wit::WorldTypes::default();
     let files = Default::default();
@@ -35,7 +35,7 @@ fn inspect(source: &str, check: impl FnOnce(&mut Solver<'_, '_>, InstanceId)) {
         solver.run_worklist().unwrap();
     }
     solver.verify_fixed_point().unwrap();
-    check(&mut solver, init);
+    check(&mut solver, init)
 }
 
 fn binding(solver: &Solver<'_, '_>, owner: InstanceId, name: &str) -> Value {
@@ -112,6 +112,31 @@ console.log(first, second, old, current)
 }
 
 #[test]
+fn prototype_lookup_follows_replacements_but_copying_skips_inherited_fields() {
+    inspect(
+        r#"
+const row = [1]
+const proto = {row}
+const child = Object.create(proto)
+const inherited = child.row
+const copy = Object.assign({}, child)
+const own = copy.row
+Object.setPrototypeOf(child, null)
+Reflect.setPrototypeOf(proto, child)
+console.log(inherited, own)
+"#,
+        |s, owner| {
+            let origin = |name| binding(s, owner, name).origin;
+            let row = single(origin("row"));
+            let graph = &s.facts.origins;
+            assert!(graph.ids(origin("inherited")).any(|id| id == row));
+            assert!(!graph.ids(origin("own")).any(|id| id == row));
+            assert_ne!(origin("proto"), origin("child"));
+        },
+    );
+}
+
+#[test]
 fn discarded_calls_rebase_writes_and_returns_together() {
     inspect(
         r#"
@@ -179,9 +204,11 @@ let shared = a;
 function publish(v: number[]) { shared = v; }
 function makePair(v: number[]) {
   let saved = v;
+  const box = {list:v};
+  const original = () => box.list;
   const read = () => saved;
   const write = (value: number[]) => { saved = value };
-  return {read, write};
+  return {read, write, original};
 }
 function pass(x: number[], n: number): number[] {
   return n > 0 ? pass(x, n-1) : x;
@@ -189,11 +216,18 @@ function pass(x: number[], n: number): number[] {
 function make(n: number): {list:number[]} {
   return n > 0 ? make(n - 1) : {list:[n]};
 }
+type Holder = {list: number[]};
+function read(v: Holder) { return v.list; }
+function together(u: Holder, v: Holder) { return {l:read(u), r:read(v)}; }
+function forward(u: Holder, v: Holder) { return together(u, v); }
+const inputs = forward({list:a}, {list:b});
+const nestedLeft = inputs.l, nestedRight = inputs.r;
 const pair = makePair(a), other = makePair(b);
 const x = pass(a, 2), y = pass(b, 1);
 const l = make(3).list, r = make(2).list;
 pair.write(b); publish(b);
 const left = pair.read(), right = other.read(), global = shared;
+const first = pair.original(), second = other.original();
 console.log(x, y, l, r, left, right, global);
 "#,
         |s, owner| {
@@ -206,7 +240,11 @@ console.log(x, y, l, r, left, right, global);
             assert_eq!(graph.ids(l).count(), 2);
             assert_eq!(graph.ids(r).count(), 2);
             assert!(graph.ids(l).all(|id| graph.ids(r).all(|other| other != id)));
+            assert_eq!(origin("first"), a);
+            assert_eq!(origin("second"), b);
             assert_eq!(origin("right"), b);
+            assert_eq!(origin("nestedLeft"), a);
+            assert_eq!(origin("nestedRight"), b);
             let (global, left) = (origin("global"), origin("left"));
             let both = s.facts.origins.join(a, b);
             assert_eq!(left, both);
@@ -240,6 +278,117 @@ console.log(selected);
             }
             assert_eq!(s.facts.origins.ids(expected).count(), 4);
             assert_eq!(binding(s, owner, "selected").origin, expected);
+        },
+    );
+}
+
+#[test]
+fn copying_unknown_properties_does_not_make_every_method_recursive() {
+    let [small, medium, large] = [4, 8, 16].map(|width| {
+        let calls: String = (0..width)
+            .map(|i| format!("  ctx.op{i}?.(ctx.next{i});\n"))
+            .collect();
+        let mut source = format!("function visit(ctx) {{\n{calls}}}\n");
+        source.push_str(
+            r#"
+function install(ctx, key) {
+  const codec = JSON.parse("{}");
+  Object.defineProperty(codec, "schema", {value: {input: node => visit(node)}});
+  const other = JSON.parse('{"spec":{},"schema":{}}');
+  const methods = other[key];
+  ctx[key] = methods[key];
+  visit(ctx);
+}
+const target = JSON.parse("{}");
+install(target, Date.now() > 0 ? "spec" : "schema");
+"#,
+        );
+        inspect(&source, |solver, _| solver.facts.origins.import_requests)
+    });
+    // Subtract the fixed cost of loading the runtime. Doubling the number
+    // of unrelated reads should double only the additional work.
+    assert!(small > 0);
+    assert!(
+        large.saturating_sub(medium) <= 3 * medium.saturating_sub(small),
+        "origin imports at 4, 8 and 16 calls: {small}, {medium}, {large}"
+    );
+}
+
+#[test]
+fn shared_callbacks_do_not_expand_the_call_tree() {
+    let [small, medium, large] = [4, 8, 12].map(|depth| {
+        let mut source = String::from(
+            r#"
+const row = [1], bag = JSON.parse("{}");
+function call(fn: any, x: any) { return fn(x); }
+function pair(fn: any, x: any) { call(fn, x); return call(fn, x); }
+bag.c0 = (x: any) => x;
+"#,
+        );
+        for i in 1..=depth {
+            source.push_str(&format!(
+                "bag.c{i} = (x: any) => pair(bag.c{}, x);\n",
+                i - 1
+            ));
+        }
+        source.push_str(&format!(
+            "const result = call(bag.c{depth}, row); console.log(result === row);"
+        ));
+        inspect(&source, |s, owner| {
+            let row = single(binding(s, owner, "row").origin);
+            let result = binding(s, owner, "result").origin;
+            assert!(s.facts.origins.ids(result).any(|id| id == row));
+            s.facts.origins.import_requests
+        })
+    });
+    // Four more levels give sixteen times as many runtime paths.
+    assert!(
+        large.saturating_sub(medium) <= 3 * medium.saturating_sub(small),
+        "origin imports at depths 4, 8 and 12: {small}, {medium}, {large}"
+    );
+}
+
+#[test]
+fn copies_keep_getter_results_separate_by_key() {
+    inspect(
+        r#"
+const a = [1], b = [2], obj = JSON.parse("{}");
+function lazy(t: any, k: string, f: any) {
+  Object.defineProperty(t, k, {get:f, enumerable:true});
+}
+function copy(t: any) { return {...t}; }
+function install(t: any) { return Object.create(null, t); }
+lazy(obj, "x", () => a);
+lazy(obj, "y", () => b);
+const src = copy(obj), dst = install(Object.getOwnPropertyDescriptors(obj));
+const first = src.x, second = src.y, left = dst.x, right = dst.y, missing = obj.unrelated;
+function observe(set: any, row: any) {
+  const local: any = {};
+  Object.defineProperty(local, "item", {set});
+  local.item = row;
+  return {...local};
+}
+const saved = observe(function(value: any) { this.saved = value; }, a).saved;
+console.log(first, second, left, right, missing, saved);
+"#,
+        |s, owner| {
+            let origin = |name| binding(s, owner, name).origin;
+            let aliases = |to, from| {
+                let id = single(origin(from));
+                s.facts.origins.ids(origin(to)).any(|other| other == id)
+            };
+            for name in ["first", "second", "left", "right", "missing", "saved"] {
+                assert_eq!(
+                    aliases(name, "a"),
+                    matches!(name, "first" | "left" | "saved"),
+                    "{name}"
+                );
+                assert_eq!(
+                    aliases(name, "b"),
+                    matches!(name, "second" | "right"),
+                    "{name}"
+                );
+            }
         },
     );
 }
@@ -313,7 +462,11 @@ console.log(x,y,b);
             assert_eq!(root(a), root(b));
             let payload = |v: Value| {
                 let id = single(v.origin);
-                let loc = s.facts.origins.lookup(id, Selector::Element).unwrap();
+                let loc = s
+                    .facts
+                    .origins
+                    .lookup(id, Member(Data, Property::Element))
+                    .unwrap();
                 s.facts.values[loc].ty
             };
             assert!(s.types.may_be_undefined(payload(a)));
@@ -364,10 +517,12 @@ external.retained = holder;
 holder.box = child;
 function send(value: any) {
   const sink: any = JSON.parse("{}");
-  sink.process(value);
+  const result = {value};
+  sink.process(result);
+  return result;
 }
 const saved = [5], passed = {list:saved};
-send(passed);
+const returned = send(passed);
 const earlier = known.list, later = child.list, untouched = privateBox.list;
 console.log(earlier.length, later.length, untouched.length);
 "#,
@@ -385,11 +540,19 @@ console.log(earlier.length, later.length, untouched.length);
                     origin(name)
                 );
             }
-            for name in ["child", "passed", "saved"] {
+            for name in ["child", "returned", "passed", "saved"] {
                 assert!(graph.objects[object(name)].visibility.exposed(), "{name}");
             }
             assert!(!graph.objects[object("privateBox")].visibility.exposed());
             assert_eq!(origin("untouched"), origin("c"));
+            for scope in graph.scopes.iter() {
+                let mut output = scope.outputs;
+                while let Some(id) = output {
+                    let object = &graph.objects[id];
+                    assert!(!matches!(object.name, Origin::Alloc(_)));
+                    output = object.visibility.next();
+                }
+            }
         },
     );
 }
@@ -398,9 +561,9 @@ console.log(earlier.length, later.length, untouched.length);
 fn an_opaque_arm_keeps_aliases_and_clobbers_future_slots() {
     inspect(
         r#"
-const f = Date.now()>0 ? ((v:number[][]) => v) : JSON.parse("null");
+const f = Date.now()>0 ? ((v:number[][], unused:number[]) => v) : JSON.parse("null");
 const outer: number[][] = [], x = [1];
-const returned = f(outer);
+const returned = f(outer, x);
 outer[0] = x;
 const item = outer[0];
 console.log(returned, item);
@@ -411,9 +574,12 @@ console.log(returned, item);
             let returned = origin("returned");
             assert!(returned.is_open());
             assert!(graph.ids(returned).any(|id| id == single(origin("outer"))));
+            let x = single(origin("x"));
+            assert!(graph.objects[x].visibility.exposed());
+            assert!(!graph.ids(returned).any(|id| id == x));
             let item = origin("item");
             assert!(item.is_open());
-            assert!(graph.ids(item).any(|id| id == single(origin("x"))));
+            assert!(graph.ids(item).any(|id| id == x));
             assert!(s.facts.flags.sparse_arrays());
         },
     );
@@ -428,16 +594,44 @@ const left = [1], right = [2];
 const pick = Date.now() > 0 ? read(left) : read(right);
 const f = Date.now()>0 ? (() => [42]) : JSON.parse("null");
 const result = f(), captured = pick();
+function invoke(p: any) { return p.actions.pick() }
+function relay(p: any) { return invoke(p) }
+function forward(p: any) { return relay(p) }
+const holder: any = JSON.parse("{}");
+holder.actions = {pick};
+const forwarded = forward(holder);
+const object = JSON.parse("{}");
+Object.defineProperty(object, "callback", {value: pick});
+const selected = object.callback;
+const prefix = "call";
+const unrelated = object[prefix + "out"];
+const table = JSON.parse("{}");
+const key = `${prefix}back`;
+table[key] = pick;
+const matched = table.callback;
+const other = table.callout;
 console.log(result);
 "#,
         |s, owner| {
-            let captured = binding(s, owner, "captured").origin;
-            for name in ["left", "right"] {
-                let input = single(binding(s, owner, name).origin);
-                assert!(
-                    s.facts.origins.ids(captured).any(|id| id == input),
-                    "{name}"
-                );
+            let graph = &s.facts.origins;
+            let origin = |name| binding(s, owner, name).origin;
+            for id in graph.ids(origin("pick")) {
+                for member in ["selected", "matched"] {
+                    assert!(graph.ids(origin(member)).any(|x| x == id), "{member}");
+                }
+                for member in ["unrelated", "other"] {
+                    assert!(!graph.ids(origin(member)).any(|x| x == id), "{member}");
+                }
+            }
+            for result in ["captured", "forwarded"] {
+                let captured = binding(s, owner, result).origin;
+                for name in ["left", "right"] {
+                    let input = single(binding(s, owner, name).origin);
+                    assert!(
+                        s.facts.origins.ids(captured).any(|id| id == input),
+                        "{result} should include {name}"
+                    );
+                }
             }
             let origin = binding(s, owner, "result").origin;
             assert!(origin.is_open());

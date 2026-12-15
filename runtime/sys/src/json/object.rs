@@ -20,9 +20,9 @@ const COUNT: usize = super::MEMBER_COUNT;
 const ARRAY_CAPACITY: usize = 8;
 /// The capacity of the slots or elements stored inline after the node.
 const INLINE: usize = 24;
-/// Nodes trace their layout, prototype and out-of-line slots, then every inline slot.
+/// The wrapped primitive pointer immediately precedes the inline slots.
 static OBJECT_SHAPE: [u32; 5] = [
-    crate::TAIL | NODE_BYTES,
+    crate::TAIL | super::METADATA as u32,
     3,
     LAYOUT as u32,
     super::PROTOTYPE_OFFSET as u32,

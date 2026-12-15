@@ -128,9 +128,6 @@ impl ContextPlan {
                 .flatten();
             let layout = analysis.specialized_result_type(ctx, id, pos, *ty)?;
             result_facts.push((integer, layout));
-            if promise {
-                continue;
-            }
             let new = match integer {
                 Some(integer) => Some(integer.ty(ctx)),
                 _ if !is_root || super::super::heap::aggregate(ctx, *ty) => layout,

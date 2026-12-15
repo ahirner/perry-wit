@@ -1,0 +1,71 @@
+/** Node's TypeError for a `target` of `Reflect.<method>` that is not an object. */
+function checkReflectTarget(target: unknown, method: string): void {
+  if (!isObject(target)) {
+    throw new TypeError("Reflect." + method + " called on non-object");
+  }
+}
+
+export function reflectApply(target: unknown, receiver: unknown, list: unknown): any {
+  return Reflect.apply(target, receiver, argumentList(target, list));
+}
+
+export function reflectConstruct(target: unknown, list: unknown, newTarget: unknown = undefined): any {
+  const requested = arguments.length < 3 ? target : newTarget;
+  return Reflect.construct(target, constructArguments(target, list, requested), requested);
+}
+
+export function reflectGet(target: unknown, key: unknown, receiver: unknown = undefined): any {
+  checkReflectTarget(target, "get");
+  return ordinaryGet(target, propertyKey(key), arguments.length < 3 ? target : receiver);
+}
+
+export function reflectSet(target: unknown, key: unknown, value: unknown, receiver: unknown = undefined): boolean {
+  checkReflectTarget(target, "set");
+  return ordinarySet(target, key, value, arguments.length < 4 ? target : receiver);
+}
+
+export function reflectHas(target: unknown, key: unknown): boolean {
+  checkReflectTarget(target, "has");
+  return propertyKey(key) in target;
+}
+
+export function reflectDeleteProperty(target: unknown, key: unknown): boolean {
+  checkReflectTarget(target, "deleteProperty");
+  return Reflect.deleteProperty(target, propertyKey(key));
+}
+
+export function reflectDefineProperty(target: unknown, key: unknown, attributes: unknown): boolean {
+  checkReflectTarget(target, "defineProperty");
+  return Reflect.defineProperty(target, propertyKey(key), descriptor(attributes));
+}
+
+export function reflectGetOwnPropertyDescriptor(target: unknown, key: unknown): any {
+  checkReflectTarget(target, "getOwnPropertyDescriptor");
+  return Object.getOwnPropertyDescriptor(target, propertyKey(key));
+}
+
+export function reflectGetPrototypeOf(target: unknown): any {
+  checkReflectTarget(target, "getPrototypeOf");
+  return Object.getPrototypeOf(target);
+}
+
+export function reflectSetPrototypeOf(target: unknown, prototype: unknown): boolean {
+  checkReflectTarget(target, "setPrototypeOf");
+  return Reflect.setPrototypeOf(target, prototype);
+}
+
+export function reflectIsExtensible(target: unknown): boolean {
+  checkReflectTarget(target, "isExtensible");
+  return Object.isExtensible(target);
+}
+
+export function reflectPreventExtensions(target: unknown): boolean {
+  checkReflectTarget(target, "preventExtensions");
+  Object.preventExtensions(target);
+  return true;
+}
+
+export function reflectOwnKeys(target: unknown): any {
+  checkReflectTarget(target, "ownKeys");
+  return Reflect.ownKeys(target);
+}

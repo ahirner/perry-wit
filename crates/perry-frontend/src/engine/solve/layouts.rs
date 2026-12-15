@@ -69,7 +69,7 @@ impl Solver<'_, '_> {
             matches!(
                 self.decls.declaration(name),
                 Some(Declaration::Alias(_) | Declaration::Interface(_))
-            )
+            ) || name.get(self.ctx) == "Record" && self.decls.unshadowed(name)
         })
     }
 
@@ -99,6 +99,20 @@ impl Solver<'_, '_> {
             return false;
         }
         let (record, _) = self.types.strip_nullish(declared);
+        if actual == Ty::DYNAMIC {
+            let structure = shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                .structure(record)
+                .unwrap_or(record);
+            let element = match self.types.kind(structure) {
+                TyKind::Object { index: Some(_), .. } | TyKind::Promise(..) => return true,
+                TyKind::Array(element) => element,
+                _ => structure,
+            };
+            return self.collection_kind(element).is_some()
+                || self
+                    .index
+                    .hierarchy_annotation(self.decls, self.types.kind(record));
+        }
         if let Some(kind) = self.collection_kind(record) {
             return self.collection_kind(actual) == Some(kind);
         }
@@ -141,6 +155,17 @@ impl Solver<'_, '_> {
         true
     }
 
+    pub(super) fn result_layout(&mut self, reader: InstanceId, declared: Ty, value: Ty) -> Ty {
+        if self.types.is_open(declared)
+            || self.types.accepts(declared, value)
+            || self.identity_view(declared, value)
+        {
+            value
+        } else {
+            self.declared_storage(Some(reader), declared, value)
+        }
+    }
+
     pub(super) fn declared_storage(
         &mut self,
         reader: Option<InstanceId>,
@@ -157,6 +182,20 @@ impl Solver<'_, '_> {
         value: Ty,
         current: Option<Ty>,
     ) -> Ty {
+        if value == Ty::DYNAMIC
+            && let Some(props) = self.structural_record(declared)
+        {
+            if let Some(view) = current.filter(|&ty| self.types.has_layout(ty)) {
+                return view;
+            }
+            let record = self.types.record_type(props);
+            let projected = self.declaration_layout(record);
+            return if record == projected {
+                declared
+            } else {
+                projected
+            };
+        }
         self.annotated_layout(Annotation::Local(inst), declared, value, current)
     }
 
@@ -186,14 +225,16 @@ impl Solver<'_, '_> {
             let (root, stored) = self.subscriptions.read_storage(&self.facts, reader, loc);
             match annotation {
                 Annotation::View(_) => {
-                    if matches!(self.types.kind(value), TyKind::Cell { .. }) {
+                    let TyKind::Array(source) = self.types.kind(value) else {
                         return value;
-                    }
+                    };
+                    let admits = self.types.strip_nullish(element).1;
                     if self.types.has_func(stored)
                         || stored == Ty::DYNAMIC && element != Ty::DYNAMIC
-                        || self.types.may_be_undefined(stored)
-                            && !self.types.may_be_undefined(element)
-                            && !self.facts.declared_arrays.contains(root.index())
+                        || perry_mir::Absence::join_optional(
+                            admits,
+                            self.types.strip_nullish(source).1,
+                        ) != admits
                         || !self.facts.can_share_elements(self.types, element, stored)
                     {
                         return declared;
@@ -402,13 +443,6 @@ impl Solver<'_, '_> {
                 let reason = reader.map_or(Ty::BOXED_REASON, |id| self.promise_reason(id, ty));
                 self.types.promise_rejecting(item, reason)
             }
-            (
-                _,
-                TyKind::Cell {
-                    kind: CellKind::Dict,
-                    ..
-                },
-            ) => self.types.object(&[], Some(item)),
             _ => {
                 let item = if item == Ty::BOTTOM { Ty::OPEN } else { item };
                 if self.inferred_array(ty, root) {
@@ -555,9 +589,8 @@ impl Solver<'_, '_> {
             self.types.array_storage_loc(left),
             self.types.array_storage_loc(right),
         ) {
-            let reader = self.active_site.map(|(instance, _)| instance);
-            let (a, x) = self.subscriptions.read_storage(&self.facts, reader, a);
-            let (b, y) = self.subscriptions.read_storage(&self.facts, reader, b);
+            let (a, x) = self.read_storage(a);
+            let (b, y) = self.read_storage(b);
             // Equal inferred elements agree for now. If a projected write
             // changes one side, both reads above will be reconsidered before
             // fixing a common layout. Either call may need a new signature.

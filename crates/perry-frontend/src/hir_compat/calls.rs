@@ -2,6 +2,17 @@
 use super::*;
 use crate::engine::solve::Runtime;
 
+pub(crate) fn stringify_replacer(expr: &Expr) -> Option<&Expr> {
+    match expr {
+        Expr::JsonStringifyFull(_, replacer, _)
+            if !matches!(**replacer, Expr::Null | Expr::Undefined) =>
+        {
+            Some(replacer)
+        }
+        _ => None,
+    }
+}
+
 /// The operand of `util.types.isUint8Array(value)`.
 pub(crate) fn is_uint8_array(expr: &Expr) -> Option<&Expr> {
     match expr {
@@ -30,7 +41,8 @@ pub(crate) fn is_source_extern(name: &str, offset: u32) -> bool {
 }
 
 pub(crate) fn global_receiver(expr: &Expr) -> bool {
-    matches!(expr, Expr::GlobalGet(0)) || global_name(expr) == Some("globalThis")
+    matches!(expr, Expr::GlobalGet(0) | Expr::GlobalThisExpr)
+        || global_name(expr) == Some("globalThis")
 }
 
 /// The name of a global binding that `expr` reads: a named property of the global object, which
@@ -46,9 +58,9 @@ pub(crate) fn global_name(expr: &Expr) -> Option<&str> {
 
 /// A realm lookup that HIR leaves to the guest. A bare binding throws on absence,
 /// while the lookup HIR emits for `typeof` returns undefined.
-pub(crate) enum GlobalLookup<'a> {
-    Required(&'a str),
-    Optional(&'a str),
+pub(crate) struct GlobalLookup<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) required: bool,
 }
 
 impl<'a> GlobalLookup<'a> {
@@ -59,13 +71,19 @@ impl<'a> GlobalLookup<'a> {
             } if matches!(object.as_ref(), Expr::GlobalGet(0))
                 && !perry_hir::analysis::is_global_intrinsic_value_name(property) =>
             {
-                Some(Self::Required(property))
+                Some(Self {
+                    name: property,
+                    required: true,
+                })
             }
             Expr::Call { callee, args, .. }
                 if matches!(callee.as_ref(), Expr::ExternFuncRef { name, .. } if name == "js_global_get_optional")
                     && let [Expr::String(name)] = args.as_slice() =>
             {
-                Some(Self::Optional(name))
+                Some(Self {
+                    name,
+                    required: false,
+                })
             }
             _ => None,
         }
@@ -305,21 +323,13 @@ impl LiteralOp {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Delegate<'a> {
-    Step(&'a Expr, &'a Expr),
-    Kind(&'a Expr),
-    Return(&'a Expr),
-    Throw(&'a Expr),
-}
+pub(crate) const THIS_BEFORE_SUPER: &str = "Must call super constructor in derived class before accessing 'this' or returning from derived constructor";
 
 pub(crate) enum RuntimeCall<'a> {
-    Delegate(&'a Expr, Delegate<'a>),
     MapStorage(&'a Expr),
     Literal(LiteralOp, &'a [Expr]),
     Unresolved(&'a str, Runtime),
-    Uninitialized(&'a str),
-    ThisBeforeSuper,
+    Throw(perry_mir::ErrorKind, std::borrow::Cow<'a, str>),
     Iterator(&'a Expr, perry_mir::iteration::IteratorView),
     CollectionEpoch,
     CollectionCursor {
@@ -374,7 +384,9 @@ pub(crate) fn checked_local<'a>(
 }
 
 pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<RuntimeCall<'a>> {
+    use RuntimeCall::Throw;
     use perry_hir::tdz_check::TDZ_THROW;
+    use perry_mir::ErrorKind::{ReferenceError, SyntaxError, TypeError};
     let Expr::ExternFuncRef { name, .. } = callee else {
         return None;
     };
@@ -399,18 +411,6 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
         return Some(RuntimeCall::Literal(op, args));
     }
     Some(match (name.as_str(), args) {
-        ("js_iterator_delegate_kind", [iter, kind]) => {
-            RuntimeCall::Delegate(iter, Delegate::Kind(kind))
-        }
-        ("js_iterator_delegate_step", [iter, method, value]) => {
-            RuntimeCall::Delegate(iter, Delegate::Step(method, value))
-        }
-        ("js_iterator_delegate_return", [iter, value]) => {
-            RuntimeCall::Delegate(iter, Delegate::Return(value))
-        }
-        ("js_iterator_delegate_throw", [iter, value]) => {
-            RuntimeCall::Delegate(iter, Delegate::Throw(value))
-        }
         ("js_global_get_or_throw_unresolved", [Expr::String(name)]) => {
             RuntimeCall::Unresolved(name, Runtime::GlobalBinding)
         }
@@ -420,8 +420,54 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
         ("js_global_update", [Expr::String(name), _, _]) => {
             RuntimeCall::Unresolved(name, Runtime::UpdateGlobal)
         }
-        ("js_throw_reference_error_this_before_super", []) => RuntimeCall::ThisBeforeSuper,
-        (TDZ_THROW, [Expr::String(name)]) => RuntimeCall::Uninitialized(name),
+        // HIR folds both references of an unbound x = x into this call.
+        ("js_throw_reference_error_unresolvable_assignment", [Expr::String(name)]) => {
+            RuntimeCall::Unresolved(name, Runtime::ReassignGlobal)
+        }
+        ("js_throw_reference_error_this_before_super", []) => {
+            Throw(ReferenceError, THIS_BEFORE_SUPER.into())
+        }
+        (TDZ_THROW, [Expr::String(name)]) => Throw(
+            ReferenceError,
+            format!("Cannot access '{name}' before initialization").into(),
+        ),
+        (
+            "js_throw_reference_error_unresolved_get"
+            | "js_throw_reference_error_unresolved_assignment",
+            [],
+        ) => Throw(
+            ReferenceError,
+            "Cannot access uninitialized binding before initialization".into(),
+        ),
+        ("js_throw_reference_error_super_delete", []) => {
+            Throw(ReferenceError, "Unsupported reference to 'super'".into())
+        }
+        ("js_throw_eval_syntax_error", [Expr::String(message)]) => {
+            Throw(SyntaxError, message.as_str().into())
+        }
+        ("js_throw_strict_eval_arguments_syntax_error", []) => Throw(
+            SyntaxError,
+            "Unexpected eval or arguments in strict mode".into(),
+        ),
+        ("js_throw_type_error_const_assignment", [Expr::String(_)]) => {
+            Throw(TypeError, "Assignment to constant variable.".into())
+        }
+        ("js_throw_restricted_function_property_assignment", []) => {
+            Throw(TypeError, "Restricted function property assignment".into())
+        }
+        ("js_throw_symbol_constructor_type_error", []) => {
+            Throw(TypeError, "Symbol is not a constructor".into())
+        }
+        ("js_throw_bigint_constructor_type_error", []) => {
+            Throw(TypeError, "BigInt is not a constructor".into())
+        }
+        ("js_throw_json_constructor_type_error", []) => {
+            Throw(TypeError, "JSON is not a constructor".into())
+        }
+        ("js_throw_math_constructor_type_error", []) => {
+            Throw(TypeError, "Math is not a constructor".into())
+        }
+        ("js_throw_not_a_constructor", []) => Throw(TypeError, "value is not a constructor".into()),
         ("js_map_compaction_epoch" | "js_set_compaction_epoch", _) => RuntimeCall::CollectionEpoch,
         ("js_map_cursor_next" | "js_set_cursor_next", [collection, index, _]) => {
             RuntimeCall::CollectionCursor { collection, index }

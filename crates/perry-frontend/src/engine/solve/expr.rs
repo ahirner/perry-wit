@@ -15,8 +15,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 !self.types.is_open(target) && !self.types.contains_func(inferred)
             }
             (_, TyKind::Object { index: None, .. })
-                if hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
-                    .is_some() =>
+                if self.index.expressions.object_fields(expr).is_some() =>
             {
                 let fresh = self.fresh_result_type(expr, inferred);
                 self.types
@@ -93,8 +92,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// The literal type of a literal expression. Only tests, switch cases and arguments of
-    /// switch-tested parameters carry literal types; values elsewhere stay widened.
+    /// Keep a literal when its value matters to a test, key or operator.
+    pub(super) fn eval_exact(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
+        let ty = self.eval_expr(s, expr)?;
+        Ok(self.literal_type(expr).unwrap_or(ty))
+    }
+
     pub(super) fn literal_type(&mut self, expr: &Expr) -> Option<Ty> {
         Some(match expr {
             Expr::String(text) => self.types.literal(self.ctx, text),
@@ -105,6 +108,20 @@ impl<'h, 'a> Solver<'h, 'a> {
         })
     }
 
+    pub(super) fn function_value(
+        &mut self,
+        inst: InstanceId,
+        identity: FuncIdentity,
+    ) -> Result<FunctionValue> {
+        if self.is_dynamic(identity.template, inst) {
+            let ty = self.types.func(identity);
+            self.mark_escaping_env(ty);
+            Ok(FunctionValue::Boxed(self.boxed_arm(identity, inst)?))
+        } else {
+            Ok(FunctionValue::Typed(identity))
+        }
+    }
+
     /// A function value: static until its template becomes dynamic, then a boxed `FUNCTION`
     /// created here, so each evaluation of a function expression has its own identity.
     fn boxed_value(
@@ -113,12 +130,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         expr: &Expr,
         identity: FuncIdentity,
     ) -> Result<Ty> {
-        let ty = self.types.func(identity);
-        if !self.is_dynamic(identity.template, s.inst) {
-            return Ok(ty);
-        }
-        self.mark_escaping_env(ty);
-        let arm = self.boxed_arm(identity, s.inst)?;
+        let FunctionValue::Boxed(arm) = self.function_value(s.inst, identity)? else {
+            return Ok(self.types.func(identity));
+        };
         self.record_site(s.inst, expr, SiteResolution::Boxed { arm, env: None });
         Ok(Ty::DYNAMIC)
     }
@@ -142,15 +156,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         expr: &'h Expr,
         expected: Option<Ty>,
     ) -> Result<Value> {
-        let previous_site = std::mem::replace(
-            &mut self.active_site,
-            self.index
-                .expressions
-                .index(expr)
-                .map(|site| (s.inst, site)),
-        );
-        if let Some((inst, site)) = self.active_site
-            && let Some(entry) = self.inst_sites[inst].get_mut(site)
+        let site = self.index.expressions.index(expr);
+        let previous_site = self.active_site.replace((s.inst, site));
+        if let Some(site) = site
+            && let Some(entry) = self.inst_sites[s.inst].get_mut(site)
         {
             entry.narrowed = None;
             if matches!(expr, Expr::LocalGet(_))
@@ -165,7 +174,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             .eval_value(s, expr, expected)
             .map(|ty| self.complete_value(s.inst, expr, ty));
         s.current_span = previous;
-        if let Some((_, site)) = std::mem::replace(&mut self.active_site, previous_site) {
+        self.active_site = previous_site;
+        if let Some(site) = site {
             self.finish_writes(s, site, expr);
         }
         result
@@ -195,7 +205,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(existing) = self.read_local_value(s.inst, lidx) else {
             return Ok(val_ty);
         };
-        let flags = self.index.locals.rows[lidx].flags;
+        let local = &self.index.locals.rows[lidx];
+        let flags = local.flags;
         if matches!(self.types.kind(existing), TyKind::Func(_))
             || self.is_tagged_func_union_in(existing, s.inst)
         {
@@ -205,37 +216,33 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.write_local_value(s, lidx, joined)?;
         } else if let Some(promise) = self.contextual_promise(s.inst, existing, val_ty) {
             self.write_local_value(s, lidx, promise)?;
-        } else if let TyKind::Cell { loc, kind } = self.types.kind(existing) {
-            if !kind.is_array()
-                || (!self.assign_array_storage(s.inst, loc, val_ty, !kind.is_conservative())
-                    && val_ty != Ty::BOTTOM)
-            {
-                self.write_loc(loc, Ty::OPEN);
+        } else if self.types.array_storage_loc(existing).is_some() {
+            if flags.is_explicit() && self.types.fixes_layout(local.declared) {
+                self.require_layout(existing, val_ty);
+            } else {
+                self.write_local_value(s, lidx, val_ty)?;
             }
         } else if flags.is_explicit()
             && (!flags.contains(LocalFlags::PARAM) || flags.contains(LocalFlags::PARAM_ANNOTATED))
-            && [Ty::OPEN, Ty::DYNAMIC].contains(&self.index.locals.rows[lidx].declared)
+            && matches!(local.declared, Ty::OPEN | Ty::DYNAMIC)
         {
             // An `any` or `unknown` binding keeps its first value's type until a
             // write of another type makes it hold dynamic values.
             if val_ty != Ty::BOTTOM {
-                if let (Some(loc), Some(src)) = (
-                    self.types.tracked_array(existing),
-                    self.types.array_storage_loc(val_ty),
-                ) && self.facts.can_share_locations(self.types, loc, src)
-                {
-                    self.facts.merge_layouts(self.types, loc, src);
-                } else {
-                    let widened_val = self.types.widened(val_ty);
-                    let widened_existing = self.types.widened(existing);
-                    if self.types.representation(widened_val)
-                        != self.types.representation(widened_existing)
-                    {
-                        self.write_local_value(s, lidx, Ty::DYNAMIC)?;
-                    }
+                let next = self.types.widened(val_ty);
+                let current = self.types.widened(existing);
+                if self.types.representation(next) != self.types.representation(current) {
+                    self.write_local_value(s, lidx, Ty::DYNAMIC)?;
                 }
             }
         } else if existing == Ty::BOTTOM
+            || matches!(
+                self.types.kind(existing),
+                TyKind::Cell {
+                    kind: CellKind::Promise,
+                    ..
+                } | TyKind::Regex(_)
+            )
             || (!flags.is_explicit()
                 && (flags.contains(LocalFlags::DEFERRED)
                     || self.types.strip_nullish(existing).1.is_some()
@@ -244,20 +251,35 @@ impl<'h, 'a> Solver<'h, 'a> {
                         && (val_ty == Ty::DYNAMIC || !self.types.may_reference(val_ty))))
             || (flags.contains(LocalFlags::PARAM) && !flags.contains(LocalFlags::PARAM_ANNOTATED))
             || self.types.is_open(existing)
-            || matches!(self.types.kind(existing), TyKind::Regex(_))
         {
             let val_ty = self.escaping_type(s.inst, val_ty);
             let norm = self
                 .types
                 .normalize_for_storage(self.ctx, self.decls, val_ty);
             self.write_local_value(s, lidx, norm)?;
-        } else if let Some(loc) = self.types.tracked_array(existing) {
-            self.assign_array_storage(s.inst, loc, val_ty, true);
         }
         if let Some(cur) = self.read_local_value(s.inst, lidx) {
             self.record_coercion(s.inst, value, val_ty, cur);
         }
         Ok(val_ty)
+    }
+
+    /// Strict operators evaluate left to right before invoking either conversion.
+    pub(super) fn eval_operator_inputs(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        inputs: [&'h Expr; 2],
+    ) -> Result<Option<[Ty; 2]>> {
+        let mut types = [Ty::BOTTOM; 2];
+        for (arm, (ty, input)) in types.iter_mut().zip(inputs).enumerate() {
+            *ty = self.eval_exact(s, input)?;
+            if *ty == Ty::NEVER {
+                self.record_site(s.inst, expr, SiteResolution::Selected(arm));
+                return Ok(None);
+            }
+        }
+        Ok(Some(types))
     }
 
     fn eval_value(
@@ -277,7 +299,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::VOID);
         }
         if hir_compat::global_receiver(expr) {
-            if hir_compat::global_name(expr) == Some("globalThis") {
+            if !matches!(expr, Expr::GlobalGet(0)) {
                 self.facts.flags.uses_global_this = true;
             }
             return Ok(Ty::DYNAMIC);
@@ -298,7 +320,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 hir_compat::RecordExpr::Payload(_, inner) => {
                     let ty = self.eval_expr(s, inner)?;
                     let resolved = self.resolve_cell_read(s.inst, ty);
-                    self.iterated_element_of(s.inst, resolved, inner)?;
+                    if self.iterated_element_of(s.inst, resolved, inner)?.is_none()
+                        && !matches!(resolved, Ty::BOTTOM | Ty::NEVER | Ty::OPEN)
+                    {
+                        self.record_coercion(s.inst, inner, ty, Ty::DYNAMIC);
+                        return Ok(Ty::DYNAMIC);
+                    }
                     Ok(ty)
                 }
                 hir_compat::RecordExpr::RequireObject(inner) => {
@@ -317,10 +344,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Ok(Ty::VOID)
                 }
                 hir_compat::RecordExpr::RestAppend(array, item) => {
-                    let array = self.eval_expr(s, array)?;
-                    let ty = self.eval_expr(s, item)?;
-                    self.push_values(s.inst, array, std::slice::from_ref(item), &[ty]);
-                    Ok(array)
+                    let ty = self.eval_expr(s, array)?;
+                    self.eval_expr(s, item)?;
+                    self.append_slot(s.inst, array, item);
+                    Ok(ty)
                 }
             };
         }
@@ -328,21 +355,32 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(SiteResolution::Literal(value)) = declared {
             return self.eval_value(s, value, expected);
         }
-        if let Some(SiteResolution::Regex(literal)) = declared {
+        if let Some(SiteResolution::Regex(mut literal)) = declared {
             if let Some(args) = constructors::regexp(expr) {
-                let mut operands = args.operands();
-                let pattern = operands
-                    .next()
-                    .map(|arg| self.eval_expr(s, arg))
-                    .transpose()?;
-                for arg in operands {
+                let mut operands = [Ty::VOID; 2];
+                for (ty, expr) in operands.iter_mut().zip([args.pattern, args.flags]) {
+                    if let Some(expr) = expr {
+                        *ty = self.eval_exact(s, expr)?;
+                    }
+                }
+                for arg in args.extra {
                     self.eval_expr(s, arg)?;
                 }
-                if args.flags.is_none()
-                    && let Some(ty) = pattern
-                    && matches!(self.types.kind(ty), TyKind::Regex(_))
-                {
-                    return Ok(ty);
+                if operands.contains(&Ty::BOTTOM) {
+                    return Ok(Ty::BOTTOM);
+                }
+                let [pattern, flags] = operands;
+                let text = |ty| match self.types.kind(ty) {
+                    TyKind::Void => Some(String::new()),
+                    TyKind::Literal(name) => Some(name.get(self.ctx).clone()),
+                    _ => None,
+                };
+                literal = text(pattern).zip(text(flags)).map(|(pattern, flags)| {
+                    perry_mir::RegexLiteral::intern(self.ctx, pattern, flags)
+                });
+                self.record_site(s.inst, expr, SiteResolution::Regex(literal));
+                if args.flags.is_none() && matches!(self.types.kind(pattern), TyKind::Regex(_)) {
+                    return Ok(pattern);
                 }
             }
             let shape = literal
@@ -364,7 +402,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             && let Some(args) = hir_compat::call_arguments(expr)
         {
             match decision {
-                SiteResolution::Static(method) => return self.eval_static_call(s, method, args),
+                SiteResolution::Static(method) => {
+                    return self.eval_static_call(s, expr, method, args);
+                }
                 SiteResolution::Import(id, kind) => {
                     let types = self.eval_args(s, args)?;
                     self.observe_promise_rejections(s.inst, &types);
@@ -381,23 +421,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => {}
             }
         }
-        if let Some(text) = self.eval_stringify(s, expr)? {
-            return Ok(text);
-        }
-
-        if hir_compat::GlobalLookup::of(expr).is_some() {
-            self.facts.flags.uses_global_this = true;
+        if let Some(lookup) = hir_compat::GlobalLookup::of(expr) {
+            self.global_binding(s.inst, lookup.name);
             self.demand_runtime(s.inst, Runtime::GlobalBinding)?;
             return Ok(Ty::DYNAMIC);
         }
         if let Some(call) = SourceCall::of(expr)
-            && !(matches!(expr, Expr::New { .. })
-                && self
-                    .index
-                    .expressions
-                    .symbol(self.decls, expr)
-                    .and_then(|symbol| symbol.class_id())
-                    .is_some())
+            && !(matches!(expr, Expr::New { .. }) && self.referenced_class(expr).is_some())
         {
             return self.eval_call(s, call);
         }
@@ -408,6 +438,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             ..
         } = expr
             && matches!(object.as_ref(), Expr::GlobalGet(0))
+            && Home::namespace(property).is_none()
         {
             return Err(self.unsupported_global(s, property, *byte_offset, "a value"));
         }
@@ -441,11 +472,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_private(s, expr, name, object)
             }
             expr if let Some((_, op)) = hir_compat::class_op(expr)
-                && let Some(id) = self
-                    .index
-                    .expressions
-                    .symbol(self.decls, expr)
-                    .and_then(|s| s.class_id()) =>
+                && let Some(id) = self.referenced_class(expr) =>
             {
                 self.eval_class_op(s, expr, id, op)
             }
@@ -464,10 +491,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .as_deref()
                 .map_or(Ok(Ty::DYNAMIC), |e| self.eval_expr(s, e)),
             Expr::ClassEnvSet { value, .. } => self.eval_coerced(s, value, Ty::DYNAMIC),
-            Expr::GetIterator(input) => {
-                self.eval_coerced(s, input, Ty::DYNAMIC)?;
-                Ok(Ty::DYNAMIC)
-            }
             Expr::InstanceOf {
                 expr: value,
                 ty,
@@ -482,29 +505,32 @@ impl<'h, 'a> Solver<'h, 'a> {
                 fixed_state: true,
                 ..
             } => {
-                if let Expr::Closure { captures, .. } = obj.as_ref() {
-                    for &id in captures {
-                        if let Some(local) = self.index.local_idx(id) {
-                            let info = self.index.locals.rows[local];
-                            if info.owner == self.instances[s.inst].template
-                                && info.declared == Ty::OPEN
-                                && info.flags.contains(LocalFlags::WRITTEN_FROM_CLOSURE)
-                            {
-                                self.write_local_value(s, local, Ty::DYNAMIC)?;
-                            }
+                if let Expr::Closure { func_id, .. } = obj.as_ref()
+                    && let Some(step) = self.index.template_of_func(*func_id)
+                {
+                    for &local in self.index.template_captures(step) {
+                        let info = self.index.locals.rows[local];
+                        if info.owner == self.instances[s.inst].template
+                            && info.declared == Ty::OPEN
+                            && info.flags.contains(LocalFlags::WRITTEN_FROM_CLOSURE)
+                        {
+                            self.write_local_value(s, local, Ty::DYNAMIC)?;
                         }
                     }
                 }
-                if self.index.view(self.instances[s.inst].template).generator
+                self.eval_coerced(s, obj, Ty::DYNAMIC)?;
+                let driver = if self.index.view(self.instances[s.inst].template).generator
                     == Some(builtins::GeneratorKind::Async)
                 {
-                    self.read_home(s.inst, Home::AsyncGeneratorPrototype);
-                    self.read_home(s.inst, Home::AsyncIteratorPrototype);
-                    self.demand_runtime(s.inst, Runtime::AsyncGenerator)?;
+                    let target = self.runtime_instance(Runtime::AsyncGenerator, Some(s.inst))?;
+                    // The prototype methods dispatch through the returned closure.
+                    let resume = self.read_loc(self.instances[target].return_loc, s.inst);
+                    self.make_dynamic(resume);
+                    Some(target)
                 } else {
-                    self.read_home(s.inst, Home::GeneratorPrototype);
-                }
-                self.eval_coerced(s, obj, Ty::DYNAMIC)?;
+                    None
+                };
+                self.record_site(s.inst, expr, SiteResolution::Generator { driver });
                 Ok(Ty::DYNAMIC)
             }
             Expr::This => Ok(match s.receiver {
@@ -525,7 +551,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 for local in self.index.closure_references(template) {
                     if let Some(ty) = self.read_local_value(s.inst, local) {
-                        self.invalidate_conservative_cell(ty);
+                        self.invalidate_local_array(ty);
                     }
                 }
                 let identity = self.closure_identity(s.inst, template);
@@ -546,12 +572,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::Binary {
                 op, left, right, ..
             } => {
-                let operands = [self.eval_expr(s, left)?, self.eval_expr(s, right)?];
+                let Some(operands) = self.eval_operator_inputs(s, expr, [left, right])? else {
+                    return Ok(Ty::NEVER);
+                };
                 let op = builtins::Binary::from(*op);
-                let (operands, conversions) = self.convert_operands(s.inst, operands, op.hint())?;
-                let result = op.result(self.types, operands);
-                self.record_operator(s.inst, expr, conversions, result);
-                Ok(result)
+                self.eval_operator(s.inst, expr, operands, op.hint(), |solver, operands| {
+                    op.result(solver.ctx, solver.types, operands)
+                })
             }
             Expr::Unary { op, operand } => {
                 let ty = self.eval_expr(s, operand)?;
@@ -565,14 +592,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(Ty::BOOLEAN);
                 }
                 // A numeric operator converts its operand with ToPrimitive.
-                let ([ty], conversions) = self.convert_operands(s.inst, [ty], "number")?;
-                let result = if *op == perry_hir::ir::UnaryOp::Pos {
-                    Ty::NUMBER
-                } else {
-                    self.numeric_result(ty)
-                };
-                self.record_operator(s.inst, expr, conversions, result);
-                Ok(result)
+                self.eval_operator(s.inst, expr, [ty], "number", |solver, [ty]| {
+                    if *op == perry_hir::ir::UnaryOp::Pos {
+                        Ty::NUMBER
+                    } else {
+                        solver.numeric_result(ty)
+                    }
+                })
             }
             // The message converts with ToString, and the cause and options are stored where
             // dynamic code reads them.
@@ -581,7 +607,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             | Expr::RangeErrorNew(message)
             | Expr::ReferenceErrorNew(message)
             | Expr::SyntaxErrorNew(message) => {
-                self.eval_children_boxing(s, expr, None, &[message])?;
+                self.eval_children(s, expr, &[message])?;
                 Ok(builtins::leaf_expr_type(self.ctx, self.types, expr))
             }
             Expr::ErrorNewWithCause {
@@ -591,7 +617,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             | Expr::ErrorNewWithOptions {
                 message, options, ..
             } => {
-                self.eval_children_boxing(s, expr, None, &[message, options])?;
+                self.eval_children(s, expr, &[message, options])?;
                 Ok(builtins::leaf_expr_type(self.ctx, self.types, expr))
             }
             // The keys of an object include its methods.
@@ -638,7 +664,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 let res = builtins::logical_result(self.types, *op, l, r);
                 let res = self.escaping_type(s.inst, res);
-                self.record_site(s.inst, expr, SiteResolution::BranchResult(res));
+                self.record_site(s.inst, expr, SiteResolution::ResultType(res));
                 self.record_coercion(s.inst, left, l, res);
                 self.record_coercion(s.inst, right, r, res);
                 Ok(res)
@@ -665,7 +691,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 else_ty = self.contextual_branch(else_expr, else_ty, then_ty);
                 let joined = self.join_values(then_ty, else_ty);
                 let joined = self.escaping_type(s.inst, joined);
-                self.record_site(s.inst, expr, SiteResolution::BranchResult(joined));
+                self.record_site(s.inst, expr, SiteResolution::ResultType(joined));
                 self.record_coercion(s.inst, then_expr, then_ty, joined);
                 self.record_coercion(s.inst, else_expr, else_ty, joined);
                 Ok(joined)
@@ -687,13 +713,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.mark_escaping_env(slot);
                 }
                 let tuple = self.types.tuple(&slots);
-                self.record_site(s.inst, expr, SiteResolution::BranchResult(tuple));
+                self.record_site(s.inst, expr, SiteResolution::ResultType(tuple));
                 Ok(tuple)
             }
             Expr::Sequence(parts) => {
                 let mut last = Ty::VOID;
                 for part in parts {
-                    last = self.eval_expr(s, part)?;
+                    last = self.eval_exact(s, part)?;
+                    if last == Ty::NEVER {
+                        break;
+                    }
                 }
                 Ok(last)
             }
@@ -724,20 +753,25 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::Array(elements, _) => self.array_literal(s, expr, elements, expected),
             Expr::ArraySpread(items) => self.eval_array_spread(s, expr, items),
             Expr::Object(_) | Expr::ObjectSpread { .. } | Expr::New { .. }
-                if let Some(pairs) = hir_compat::object_literal_pairs(
-                    expr,
-                    self.index.expressions.literal(expr),
-                ) =>
+                if let Some(pairs) = self.index.expressions.object_fields(expr) =>
             {
                 let ty = self.eval_object_fields(s, pairs, expected)?;
-                if matches!(expr, Expr::ObjectSpread { .. }) {
-                    self.record_site(s.inst, expr, SiteResolution::ObjectSpread(ty));
+                if self.types.is_open(ty) || self.empty_record(ty) {
+                    self.clear_site(s.inst, expr);
+                } else {
+                    self.record_site(s.inst, expr, SiteResolution::ResultType(ty));
                 }
                 Ok(ty)
             }
             Expr::ObjectSpread { parts } => {
+                if parts
+                    .iter()
+                    .any(|part| matches!(part, perry_hir::ir::ObjectPart::Spread(_)))
+                {
+                    self.plan_copy(s.inst, false)?;
+                }
                 let ty = self.eval_object_spread(s, parts)?;
-                self.record_site(s.inst, expr, SiteResolution::ObjectSpread(ty));
+                self.record_site(s.inst, expr, SiteResolution::ResultType(ty));
                 Ok(ty)
             }
             Expr::ObjectRest {
@@ -745,6 +779,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 exclude_keys,
                 computed_keys,
             } => {
+                self.clear_site(s.inst, expr);
+                self.plan_copy(
+                    s.inst,
+                    !exclude_keys.is_empty() || !computed_keys.is_empty(),
+                )?;
                 let src = self.eval_expr(s, object)?;
                 for key in computed_keys {
                     self.eval_expr(s, key)?;
@@ -756,7 +795,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if stripped == Ty::DYNAMIC || !computed_keys.is_empty() {
                     return Ok(Ty::DYNAMIC);
                 }
-                if let Some(src_props) = self.object_props_of(stripped) {
+                if let Some(src_props) = self.copy_shape(s.inst, object, stripped) {
                     let kept: Vec<_> = src_props
                         .into_iter()
                         .filter(|p| {
@@ -765,12 +804,21 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 .any(|k| k == self.types.name_str(p.name))
                         })
                         .collect();
-                    return Ok(self.types.object(&kept, None));
+                    let ty = self.closed_object(kept);
+                    self.record_site(s.inst, expr, SiteResolution::ResultType(ty));
+                    return Ok(ty);
                 }
-                Ok(Ty::OPEN)
+                Ok(if self.types.is_open(stripped) {
+                    Ty::OPEN
+                } else {
+                    Ty::DYNAMIC
+                })
             }
             Expr::StringCoerce(object) | Expr::TemplateStringCoerce(object) => {
                 self.eval_string_coerce(s, expr, object)
+            }
+            Expr::JsonStringify(value) | Expr::JsonStringifyFull(value, ..) => {
+                self.eval_stringify(s, expr, value)
             }
             Expr::JsonParse(text)
             | Expr::JsonParseTyped { text, .. }
@@ -799,18 +847,22 @@ impl<'h, 'a> Solver<'h, 'a> {
             } => self.eval_new(s, expr, class_name, type_args, *byte_offset),
             _ if let Some(member) = hir_compat::super_member(expr) => {
                 use hir_compat::{MemberKey, SuperAccess};
-                if let Some((home, receiver)) = member.home {
+                let home = if let Some((home, receiver)) = member.home {
                     self.eval_coerced(s, receiver, Ty::DYNAMIC)?;
                     self.eval_coerced(s, home, Ty::DYNAMIC)?;
-                } else if let Some(class) = self
-                    .index
-                    .expressions
-                    .symbol(self.decls, expr)
-                    .and_then(|s| s.class_id())
-                {
+                    SuperPlan::Captured
+                } else if let Some(class) = self.referenced_class(expr) {
                     self.facts.escape_constructor(self.index, class);
-                    self.materialize_class(s.inst, class)?;
-                }
+                    SuperPlan::Static(self.materialize_class(s.inst, class)?)
+                } else {
+                    let template = self.instances[s.inst].template;
+                    let class = self
+                        .index
+                        .view(template)
+                        .class_environment()
+                        .or_else(|| self.index.captured_class(template));
+                    SuperPlan::Instance(class)
+                };
                 match member.key {
                     MemberKey::Named(name, _) => {
                         self.member_type(s.inst, expr, Ty::DYNAMIC, name, None)?;
@@ -828,7 +880,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 for arg in member.access.arguments() {
                     self.eval_coerced(s, arg, Ty::DYNAMIC)?;
                 }
-                self.record_member(s.inst, expr, MemberPlan::Dispatch);
+                self.boxed_dispatcher();
+                self.record_site(s.inst, expr, SiteResolution::Super(home));
                 Ok(Ty::DYNAMIC)
             }
             _ if let Some(args) = hir_compat::super_arguments(expr) => {
@@ -852,7 +905,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.eval_coerced(s, argument, Ty::DYNAMIC)?;
                     }
                 }
-                self.record_member(s.inst, expr, MemberPlan::Dispatch);
+                self.boxed_dispatcher();
+                self.record_site(s.inst, expr, SiteResolution::Super(SuperPlan::Construct));
                 Ok(Ty::DYNAMIC)
             }
             Expr::NativeMethodCall {
@@ -865,7 +919,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return self.eval_brand_test(s, expr, value, "Uint8Array");
                 }
                 if let Some((op, inputs)) = builtins::hir_intrinsic(expr, false) {
-                    self.eval_intrinsic(s, expr, op, inputs)?;
+                    self.eval_intrinsic(s, op, inputs)?;
                     return Ok(builtins::leaf_expr_type(self.ctx, self.types, expr));
                 }
                 let arg_tys = self.eval_args(s, args)?;
@@ -933,17 +987,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.note_dynamic_mutation(s.inst);
                 // The target is dynamic where the sources' keys are written.
                 self.note_element_write(Ty::DYNAMIC);
-                let mut arguments = Vec::with_capacity(sources.len() + 1);
                 let receiver = self.eval_coerced(s, target, Ty::DYNAMIC)?;
-                arguments.push((target.as_ref(), receiver));
                 for expr in sources {
                     let ty = self.eval_coerced(s, expr, Ty::DYNAMIC)?;
                     if !self.runs_natively(s.inst) {
                         self.note_assigned_keys(receiver, expr, ty);
                     }
-                    arguments.push((expr, ty));
                 }
-                self.reflective_call(s.inst, Runtime::Assign, Some(&arguments))?;
+                self.plan_runtime_call(s.inst, Runtime::Assign)?;
                 Ok(Ty::DYNAMIC)
             }
             Expr::Compare {
@@ -974,7 +1025,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Ok(Ty::NUMBER)
             }
             Expr::Delete(_) => {
-                self.eval_children(s, expr, None)?;
+                self.eval_children(s, expr, &[])?;
                 Ok(Ty::BOOLEAN)
             }
             Expr::In {
@@ -1001,49 +1052,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(Ty::NUMBER);
                 }
                 if let Some((op, inputs)) = builtins::hir_intrinsic(expr, false) {
-                    self.eval_intrinsic(s, expr, op, inputs)?;
+                    self.eval_intrinsic(s, op, inputs)?;
                 } else {
-                    let child_obj = self.eval_children(s, expr, None)?;
-                    if child_obj
-                        && matches!(
-                            expr,
-                            Expr::MathMin(_)
-                                | Expr::MathMax(_)
-                                | Expr::MathMinSpread(_)
-                                | Expr::MathMaxSpread(_)
-                                | Expr::ParseInt { .. }
-                        )
-                    {
-                        self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
-                    }
+                    self.eval_children(s, expr, &[])?;
                 }
                 let ty = builtins::leaf_expr_type(self.ctx, self.types, expr);
                 self.fresh_array(s.inst, expr, ty)
             }
-        }
-    }
-
-    fn assign_array_storage(
-        &mut self,
-        inst: InstanceId,
-        loc: LocId,
-        val_ty: Ty,
-        allow_share: bool,
-    ) -> bool {
-        let (def, _) = self.types.strip_nullish(val_ty);
-        if let Some(src) = self.types.array_storage_loc(def) {
-            if allow_share && self.facts.can_share_locations(self.types, loc, src) {
-                self.facts.merge_layouts(self.types, loc, src);
-            } else {
-                let elem = self.read_loc(src, inst);
-                self.write_cell(loc, elem);
-            }
-            true
-        } else if let TyKind::Array(elem) = self.types.kind(def) {
-            self.write_cell(loc, elem);
-            true
-        } else {
-            false
         }
     }
 }

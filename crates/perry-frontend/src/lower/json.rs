@@ -1,13 +1,12 @@
 //! Explicit, checked JSON schema conversion into ordinary native aggregates.
 use super::*;
-use crate::engine::solve::{GeneratedCall, Runtime};
+use crate::engine::{solve::Runtime, types::InstanceId};
 use perry_hir::ir::ObjectPart;
 use perry_mir::JsonSchema;
-use std::borrow::Cow;
 
 /// Fails for a value of `ty` that holds a Temporal value, which has no dynamic form: no
 /// prototype reaches its methods, and `JSON.stringify` cannot call its `toJSON`.
-pub(super) fn dynamic_form(ctx: &Context, ty: TypeHandle) -> Result<()> {
+fn dynamic_form(ctx: &Context, ty: TypeHandle) -> Result<()> {
     use perry_mir::ValueKind as Kind;
     let temporal = perry_mir::nested_types(ctx, [ty]).any(|ty| {
         matches!(
@@ -27,24 +26,27 @@ pub(super) fn dynamic_form(ctx: &Context, ty: TypeHandle) -> Result<()> {
 pub(super) const JSON_CALLBACKS: &str = "JSON revivers and indentation are not supported (accepted profile): parse into a typed shape and transform it in code";
 
 impl<'s> FunctionBuilder<'s, '_> {
-    /// `JSON.stringify(value)`.
-    pub(super) fn stringify(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+    pub(super) fn stringify(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        replacer: Option<Value>,
+    ) -> Result<Value> {
         dynamic_form(ctx, value.get_type(ctx))?;
+        if let Some(target) = self.runtime_target(Runtime::Stringify) {
+            let replacer = match replacer {
+                Some(value) => value,
+                None => self.absent_literal(ctx, false, None)?,
+            };
+            return self
+                .call_instance(ctx, target, &[value, replacer])?
+                .ok_or_else(|| internal!("missing serialization result"));
+        }
         Ok(self.emit_value(JsonStringifyOp::new(ctx, value), ctx))
     }
 
-    pub(super) fn runtime_target(&self, function: Runtime) -> Option<GeneratedCall> {
-        let plans = &self.shapes.specialization.instances;
-        if let Some(&target) = plans.shared_calls.get(&function) {
-            return Some(GeneratedCall {
-                target,
-                hooks: None,
-            });
-        }
-        if self.runtime {
-            return None;
-        }
-        plans.runtime_target(
+    pub(super) fn runtime_target(&self, function: Runtime) -> Option<InstanceId> {
+        self.shapes.specialization.instances.runtime_target(
             self.frame.owner,
             self.runtime_arm,
             self.runtime_site,
@@ -52,28 +54,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
-    pub(super) fn runtime_call<'a>(
+    pub(super) fn runtime_call(
         &mut self,
         ctx: &mut Context,
         function: Runtime,
-        arguments: impl Into<Cow<'a, [Value]>>,
+        arguments: &[Value],
     ) -> Result<Option<Value>> {
         let Some(target) = self.runtime_target(function) else {
             return Ok(None);
         };
-        self.invoke_runtime(ctx, target, arguments.into())
-    }
-
-    pub(super) fn invoke_runtime(
-        &mut self,
-        ctx: &mut Context,
-        target: GeneratedCall,
-        mut arguments: Cow<'_, [Value]>,
-    ) -> Result<Option<Value>> {
-        if let Some(hooks) = target.hooks {
-            arguments.to_mut().push(self.boolean(ctx, hooks));
-        }
-        self.call_instance(ctx, target.target, &arguments)
+        self.call_instance(ctx, target, arguments)
     }
 
     /// Intrinsic `op` of `values`, or the runtime function that runs it where it can call
@@ -93,13 +83,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let primitive = self.primitive_operand(ctx, value, "number")?;
                 return Ok(self.intrinsic(ctx, op, vec![primitive]));
             }
-            (Intrinsic::JsonHasProperty, _)
-                if let Some(target) = self.runtime_target(Runtime::HasProperty) =>
-            {
-                return self
-                    .invoke_runtime(ctx, target, values.into())?
-                    .ok_or_else(|| internal!("missing HasProperty value"));
-            }
+            (Intrinsic::JsonHasProperty, _) => Runtime::HasProperty,
             // ToPropertyKey of an object key calls its methods.
             (Intrinsic::JsonDescriptor, &[target, key]) => {
                 let key = self.property_key(ctx, key)?;
@@ -108,10 +92,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             _ if let Some(function) = Runtime::implementation(op) => function,
             _ => return Ok(self.intrinsic(ctx, op, values)),
         };
-        if self.runtime {
+        let Some(target) = self.runtime_target(function) else {
             return Ok(self.intrinsic(ctx, op, values));
-        }
-        self.runtime_call(ctx, function, values)?
+        };
+        self.call_instance(ctx, target, &values)?
             .ok_or_else(|| internal!("missing runtime target for {op:?}"))
     }
 
@@ -195,13 +179,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.intrinsic_void(ctx, op, vec![receiver, index, value]);
             return Ok(None);
         }
-        if let Some(target) = Runtime::implementation(op).and_then(|f| self.runtime_target(f)) {
-            let mut values = Vec::with_capacity(args.len() + usize::from(target.hooks.is_some()));
-            for arg in args {
-                values.push(self.expression(ctx, arg)?);
-            }
-            return self.invoke_runtime(ctx, target, values.into());
-        }
         let mut values = Vec::with_capacity(args.len());
         for (index, arg) in args.iter().enumerate() {
             let value = if op.takes_json(index) {
@@ -276,39 +253,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         parts: &'s [ObjectPart],
         expected: Option<TypeHandle>,
-        solved: Option<crate::engine::types::Ty>,
     ) -> Result<Value> {
-        use crate::engine::types::{Ty, TyKind};
-        let record = |ty| {
-            perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty))
-                .filter(|r| r.deref(ctx).kind() == RecordKind::Object)
-        };
-        if let Some(ty) = expected
-            && collections::iterable_record(ctx, ty).is_some()
-        {
-            bail_diag!(
-                codes::TYPE_MISMATCH,
-                "a plain object cannot initialize a Map or Set"
-            );
-        }
-        if let Some(fields) = hir_compat::literal_properties(parts) {
-            return self.record_literal(ctx, &fields, expected, RecordKind::Object);
-        }
-        let target = if solved == Some(Ty::DYNAMIC) {
-            None
-        } else {
-            match expected.and_then(record) {
-                Some(record) => Some(record),
-                None => solved
-                    .filter(|&ty| {
-                        matches!(self.shapes.types.source.kind(ty), TyKind::Object { .. })
-                    })
-                    .filter(|&ty| !self.shapes.types.source.is_open(ty))
-                    .map(|ty| self.shapes.resolved_binding(ty))
-                    .transpose()?
-                    .and_then(|b| record(b.carrier)),
-            }
-        };
+        let target = expected
+            .and_then(|ty| perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty)))
+            .filter(|r| r.deref(ctx).kind() == RecordKind::Object);
         let object = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
         let json = object.get_type(ctx);
         for (index, part) in parts.iter().enumerate() {
@@ -364,28 +312,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         source: Value,
         excluded: &[Value],
     ) -> Result<()> {
-        use crate::lower::control_flow::{Holes, Input};
-        if excluded.is_empty() && !self.signatures.solved.has_boxed_dispatcher() {
+        if let Some(target) = self.runtime_target(Runtime::CopyProperties) {
+            let keys = self.packed_values(ctx, excluded)?;
+            self.call_instance(ctx, target, &[object, source, keys])?;
+        } else {
+            if !excluded.is_empty() {
+                return Err(internal!("missing filtered property copy"));
+            }
             self.intrinsic_void(ctx, Intrinsic::JsonSpreadProperties, vec![object, source]);
-            return Ok(());
         }
-        let keys = self.intrinsic(ctx, Intrinsic::JsonEnumerableKeys, vec![source]);
-        self.iterate(
-            ctx,
-            Input::Array(keys, Holes::Dense),
-            |b, ctx, key, _, next, _| {
-                let key = b.yield_value(ctx, key)?;
-                for &name in excluded {
-                    let equal = b.intrinsic(ctx, Intrinsic::JsonStrictEqual, vec![name, key]);
-                    let copy = b.new_block(ctx, "copy_property");
-                    b.branch(ctx, equal, next, copy);
-                    b.switch_to(copy);
-                }
-                let value = b.dynamic_property(ctx, source, key, None)?;
-                b.define_member(ctx, object, key, value, None, ENUMERABLE);
-                Ok(())
-            },
-        )
+        Ok(())
     }
 
     pub(super) fn json_operand(&mut self, ctx: &mut Context, value: Value) -> Option<Value> {

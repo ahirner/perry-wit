@@ -41,22 +41,25 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.comparison_values(ctx, &CompareOp::Eq, lhs, rhs)
     }
 
-    /// `operands`, each converted by the `valueOf` or `toString` instance of `conversions`.
-    fn primitives<const N: usize>(
+    /// Both operands evaluate before either ToPrimitive can call guest code.
+    fn with_primitives<const N: usize>(
         &mut self,
         ctx: &mut Context,
         mut operands: [Value; N],
         conversions: [Option<InstanceId>; 2],
-    ) -> Result<[Value; N]> {
+        apply: impl FnOnce(&mut Self, &mut Context, [Value; N]) -> Result<Value>,
+    ) -> Result<Value> {
         for (operand, conversion) in operands.iter_mut().zip(conversions) {
             if let Some(target) = conversion {
                 *operand = self.read_accessor(ctx, *operand, target)?;
             }
+            if operand.get_type(ctx).deref(ctx).is::<NeverType>() {
+                return Ok(*operand);
+            }
         }
-        Ok(operands)
+        apply(self, ctx, operands)
     }
 
-    /// Both operands evaluate before either ToPrimitive can call guest code.
     pub(super) fn binary_expression(
         &mut self,
         ctx: &mut Context,
@@ -66,7 +69,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         result: Ty,
     ) -> Result<Value> {
         let operands = [self.expression(ctx, left)?, self.expression(ctx, right)?];
-        let [lhs, rhs] = self.primitives(ctx, operands, conversions)?;
+        self.with_primitives(ctx, operands, conversions, |b, ctx, values| {
+            b.binary_values(ctx, op, values, result)
+        })
+    }
+
+    fn binary_values(
+        &mut self,
+        ctx: &mut Context,
+        op: &BinaryOp,
+        [lhs, rhs]: [Value; 2],
+        result: Ty,
+    ) -> Result<Value> {
         let kinds = [lhs, rhs].map(|v| Kind::of(ctx, present_type(ctx, v.get_type(ctx))));
         let operation = Binary::from(*op);
         let json = match operation {
@@ -171,24 +185,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         [left, right]: [&'s Expr; 2],
         conversions: [Option<InstanceId>; 2],
     ) -> Result<Value> {
-        let (equality, loose) = match op {
-            CompareOp::Eq => (Some(CompareKind::Eq), false),
-            CompareOp::Ne => (Some(CompareKind::Ne), false),
-            CompareOp::LooseEq => (Some(CompareKind::Eq), true),
-            CompareOp::LooseNe => (Some(CompareKind::Ne), true),
-            _ => (None, false),
-        };
-        if let Some(equality) = equality
-            && let Some(value) = self.absence_test(ctx, equality, loose, left, right)?
-        {
-            return Ok(value);
-        }
-        if loose {
-            bail_unsupported!("loose equality is not supported; use === or !==");
-        }
         let operands = [self.expression(ctx, left)?, self.expression(ctx, right)?];
-        let [lhs, rhs] = self.primitives(ctx, operands, conversions)?;
-        self.comparison_values(ctx, op, lhs, rhs)
+        self.with_primitives(ctx, operands, conversions, |b, ctx, [lhs, rhs]| {
+            b.comparison_values(ctx, op, lhs, rhs)
+        })
     }
 
     /// Lower `left op right` for strict equality between functions of the set `ty`, of which
@@ -316,17 +316,43 @@ impl<'s> FunctionBuilder<'s, '_> {
         rhs: Value,
     ) -> Result<Value> {
         let kind = match op {
-            CompareOp::Eq => CompareKind::Eq,
-            CompareOp::Ne => CompareKind::Ne,
+            CompareOp::Eq | CompareOp::LooseEq => CompareKind::Eq,
+            CompareOp::Ne | CompareOp::LooseNe => CompareKind::Ne,
             CompareOp::Lt => CompareKind::Lt,
             CompareOp::Le => CompareKind::Le,
             CompareOp::Gt => CompareKind::Gt,
             CompareOp::Ge => CompareKind::Ge,
-            CompareOp::LooseEq | CompareOp::LooseNe => {
-                bail_unsupported!("loose equality is not supported; use === or !==")
-            }
         };
         let equality = matches!(kind, CompareKind::Eq | CompareKind::Ne);
+        if equality {
+            use perry_mir::Absence;
+            let loose = matches!(op, CompareOp::LooseEq | CompareOp::LooseNe);
+            for (value, other) in [(lhs, rhs), (rhs, lhs)] {
+                if let Some((inner, states)) = optional_parts(ctx, value.get_type(ctx))
+                    && inner.deref(ctx).is::<NeverType>()
+                {
+                    let equal = match states {
+                        _ if loose => self.is_nullish(ctx, other)?,
+                        Absence::Null => self.is_null(ctx, other)?,
+                        Absence::Undefined => self.is_undefined(ctx, other)?,
+                        Absence::Both => {
+                            let test = self.is_null(ctx, value)?;
+                            self.choose(
+                                ctx,
+                                test.get_type(ctx),
+                                test,
+                                |b, ctx| b.is_null(ctx, other),
+                                |b, ctx| b.is_undefined(ctx, other),
+                            )?
+                        }
+                    };
+                    return Ok(self.equality_result(ctx, kind, equal));
+                }
+            }
+            if loose {
+                bail_unsupported!("loose equality is not supported; use === or !==");
+            }
+        }
         let types = [lhs, rhs].map(|v| present_type(ctx, v.get_type(ctx)));
         let [left, right] = types.map(|ty| Kind::of(ctx, ty));
         let boxed = [left, right]
@@ -414,44 +440,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             [lhs, rhs]
         };
         Ok(self.compare(ctx, kind, lhs, rhs))
-    }
-
-    /// Strict or loose (in)equality with a `null` or `undefined` literal: a test of the other
-    /// operand's absence state. `None` when neither side is such a literal.
-    pub(super) fn absence_test(
-        &mut self,
-        ctx: &mut Context,
-        equality: CompareKind,
-        loose: bool,
-        left: &'s Expr,
-        right: &'s Expr,
-    ) -> Result<Option<Value>> {
-        let literal = |expr: &Expr| match expr {
-            Expr::Null => Some(true),
-            Expr::Undefined | Expr::Void(_) => Some(false),
-            _ => None,
-        };
-        let (value, null) = match (literal(left), literal(right)) {
-            (Some(a), Some(b)) => {
-                self.effect(ctx, left)?;
-                self.effect(ctx, right)?;
-                return Ok(Some(
-                    self.boolean(ctx, (loose || a == b) == (equality == CompareKind::Eq)),
-                ));
-            }
-            (Some(null), None) => {
-                self.effect(ctx, left)?;
-                (self.expression(ctx, right)?, null)
-            }
-            (None, Some(null)) => {
-                let value = self.expression(ctx, left)?;
-                self.effect(ctx, right)?;
-                (value, null)
-            }
-            (None, None) => return Ok(None),
-        };
-        let absent = self.absence_match(ctx, value, (!loose).then_some(null))?;
-        Ok(Some(self.equality_result(ctx, equality, absent)))
     }
 
     /// Whether `value` is `null`.
@@ -588,7 +576,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(self.not(ctx, value));
         }
         let value = self.expression(ctx, operand)?;
-        let [value] = self.primitives(ctx, [value], conversions)?;
+        self.with_primitives(ctx, [value], conversions, |b, ctx, [value]| {
+            b.unary_value(ctx, op, value)
+        })
+    }
+
+    fn unary_value(&mut self, ctx: &mut Context, op: &UnaryOp, value: Value) -> Result<Value> {
         if *op == UnaryOp::Pos {
             return self.convert_number(ctx, value, Intrinsic::JsonToNumber);
         }
@@ -718,33 +711,26 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     /// ECMAScript `ToBoolean`.
     pub(super) fn truthy(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        if self.is_optional(ctx, value) {
-            let ty = IntegerType::get(ctx, 1, Signedness::Signless).into();
-            return self.match_optional(
-                ctx,
-                value,
-                ty,
-                |b, ctx| Ok(b.boolean(ctx, false)),
-                |b, ctx| Ok(b.boolean(ctx, false)),
-                |b, ctx, defined| b.truthy(ctx, defined),
-            );
-        }
-        match kind(ctx, value)? {
-            Kind::Boolean => Ok(value),
-            Kind::String => {
-                let length = self.emit_value(StringLenOp::new(ctx, value), ctx);
-                let zero = self.i32(ctx, 0);
-                Ok(self.compare(ctx, CompareKind::Ne, length, zero))
+        let ty = IntegerType::get(ctx, 1, Signedness::Signless).into();
+        let falsy = |b: &mut Self, ctx: &mut Context| Ok(b.boolean(ctx, false));
+        self.map_present(ctx, value, ty, falsy, falsy, |b, ctx, value| {
+            match kind(ctx, value)? {
+                Kind::Boolean => Ok(value),
+                Kind::String => {
+                    let length = b.emit_value(StringLenOp::new(ctx, value), ctx);
+                    let zero = b.i32(ctx, 0);
+                    Ok(b.compare(ctx, CompareKind::Ne, length, zero))
+                }
+                Kind::Number => {
+                    let zero = b.number(ctx, 0.0);
+                    let absolute = b.intrinsic(ctx, Intrinsic::MathAbs, vec![value]);
+                    Ok(b.compare(ctx, CompareKind::Gt, absolute, zero))
+                }
+                Kind::Json | Kind::ValueUnion | Kind::BigInt | Kind::Exception => {
+                    Ok(b.intrinsic(ctx, Intrinsic::JsonTruthy, vec![value]))
+                }
+                _ => Ok(b.boolean(ctx, true)),
             }
-            Kind::Number => {
-                let zero = self.number(ctx, 0.0);
-                let absolute = self.intrinsic(ctx, Intrinsic::MathAbs, vec![value]);
-                Ok(self.compare(ctx, CompareKind::Gt, absolute, zero))
-            }
-            Kind::Json | Kind::ValueUnion | Kind::BigInt => {
-                Ok(self.intrinsic(ctx, Intrinsic::JsonTruthy, vec![value]))
-            }
-            _ => Ok(self.boolean(ctx, true)),
-        }
+        })
     }
 }

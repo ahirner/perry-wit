@@ -45,6 +45,19 @@ function twins(n: number) {
     const z = [n]
     return {x:z, y:z, w:[n]}
 }
+let buffer = []
+const retained = buffer
+buffer = 2
+retained.push(9)
+console.log(buffer, retained[0])
+
+const leaf = {x: 2}, parent = {child: leaf}
+const siblings = []
+siblings.push(leaf)
+siblings.push(parent)
+const path = [parent, "child", leaf]
+console.log(path[0] === siblings[1], path[2] === siblings[0])
+
 const first = twins(1), second = twins(2)
 const saved: (number | undefined)[] = first.x
 first.x = second.x
@@ -89,6 +102,23 @@ const viaClosure = [4]
 let visits = 0
 applyTo({list: viaClosure}, row => { visits++; return row.list })[0] = undefined
 console.log(visits, viaClosure[0])
+
+const payload = [5]
+const source = {
+    [Symbol.iterator]() { return this },
+    next() { return { done: false, value: payload } }
+}
+const copy = { [Symbol.toStringTag]: "Iterator", ...source }
+const delivered = copy.next().value
+delivered[0] = undefined
+console.log(delivered === payload, payload[0])
+
+const viaIndex = [9]
+const assign = Object.assign
+const arrayLike = assign({}, {0: viaIndex, length: 1})
+const row = Reflect.get(Object(Array.from(arrayLike)), "0")
+row[0] = undefined
+console.log(row === viaIndex, viaIndex[0])
 
 function readEntry(pairs) { return new Map(pairs).get(1) }
 const initial = [7], placed = [8], replacement = [9]
@@ -176,7 +206,7 @@ console.log(numbers[0], current.first === object)
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "undefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\nundefined undefined changed true\nundefined undefined\nundefined true true undefined\n1 1\nk 2\n0\n1,2\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n"
+        "2 9\ntrue true\nundefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\ntrue undefined\ntrue undefined\nundefined undefined changed true\nundefined undefined\nundefined true true undefined\n1 1\nk 2\n0\n1,2\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n"
     );
     Ok(())
 }
@@ -510,8 +540,35 @@ function check(o: { v: number | string }) {
 check({v: 1})
 function read(flag) { let x; if (flag) x = 1; return x }
 console.log(read(false), read(true))
+function redeclare() {
+    var x
+    x = 1
+    for (let i = 0; i < 2; i++) {
+        console.log(x === undefined)
+        var x = void 0
+    }
+    x = 2
+    try { var x = "reset"; throw 1 }
+    catch { console.log(x) }
+    var x = undefined
+    console.log(x === undefined)
+}
+redeclare()
+function recover(fail) {
+    const cell: { v?: string } = { v: "ok" }
+    if (cell.v === undefined) return
+    try {
+        if (fail) { cell.v = undefined; throw 1 }
+    } catch {
+        return String(cell.v)
+    } finally {
+        console.log(cell.v === undefined)
+    }
+    return cell.v
+}
+console.log(recover(true), recover(false))
 "#,
-            "9 bigint 10 4 number 5\nstring ok number 3\nstring x\nundefined 1\n",
+            "9 bigint 10 4 number 5\nstring ok number 3\nstring x\nundefined 1\nfalse\ntrue\nreset\ntrue\ntrue\nfalse\nundefined ok\n",
         ),
         (
             "static_accessor_without_construction",
@@ -648,8 +705,15 @@ interface Work { pending: Promise<number> }
 const work: Work = {pending: Promise.resolve(0)};
 work.pending = Promise.reject([3,5]);
 try { await work.pending; } catch (reason) { console.log(String(reason)); }
+async function recoverDirectly() {
+  try { return await Promise.reject(1); } catch { return "recovered"; }
+}
+console.log(await recoverDirectly());
+function stop(n) { throw n; }
+try { [1].find(() => stop(1)); } catch (e) { console.log(e); }
+try { console.log(stop(2) < stop(3)); } catch (e) { console.log(e); }
 "#,
-            "true\nn1\ngo\nnull 7\n1\n2\ncaught 1\n3\ncaught:x\n3,5\n",
+            "true\nn1\ngo\nnull 7\n1\n2\ncaught 1\n3\ncaught:x\n3,5\nrecovered\n1\n2\n",
         ),
         (
             "capture_owners_and_mutual_recursion",
@@ -1395,8 +1459,36 @@ const second = job("ok");
 second.send();
 first.send();
 console.log(await first.promise, await second.promise);
+function ready<T>(value: T) { return new Promise<T>(resolve => resolve(value)); }
+const count = ready(42);
+const wide: Promise<number | undefined> = count;
+console.log(count === wide, await wide);
+const row = {list:[1], tag:"stored"};
+const saved = new Promise<{list:number[]}>(resolve => resolve(row));
+async function read(): Promise<{list:(number | undefined)[]}> { return saved; }
+const result = await read();
+result.list[0] = undefined;
+console.log(row === result, row.list[0], row.tag);
+const callback = new Promise<() => number>(resolve => resolve(() => 7));
+console.log((await callback)());
+let rejectAgain;
+const thenable = { get then() { rejectAgain("late"); return resolve => resolve(9); } };
+const adopted = new Promise((resolve, reject) => {
+  rejectAgain = reject;
+  resolve(thenable);
+  throw new Error("late");
+});
+console.log(await adopted);
+let reads = 0;
+const value = { get then() { ++reads; return undefined; } };
+const input = Promise.resolve(value);
+console.log(await input === value, await Promise.race([input]) === value, reads);
+let send: any;
+const cycle = new Promise(resolve => { send = resolve; });
+send(cycle);
+try { await cycle; } catch (e) { console.log(e.name); }
 "#,
-            "42 ok\n",
+            "42 ok\ntrue 42\ntrue undefined stored\n7\n9\ntrue true 2\nTypeError\n",
         ),
         (
             "guest_settled_promises_and_global_timers",

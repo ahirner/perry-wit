@@ -306,16 +306,19 @@ fn builtin_property(value: *mut u8, name: &[u8]) -> Option<*mut u8> {
             STRING if name == b"length" => {
                 std_json_from_number(f64::from(scalars_length(string_bytes(value))))
             }
-            STRING => {
-                let bytes = string_bytes(value);
-                let (start, scalar) = core::str::from_utf8_unchecked(bytes)
-                    .char_indices()
-                    .nth(array_index(name)? as usize)?;
-                string_node(&bytes[start..start + scalar.len_utf8()])
-            }
+            STRING => string_elements(value).nth(array_index(name)? as usize)?,
             _ => return None,
         })
     }
+}
+
+fn string_elements(value: Json) -> impl Iterator<Item = Json> {
+    string_bytes(value)
+        .chunk_by(|_, &b| perry_rt_sys::utf8::is_continuation(b))
+        .map(|scalar| unsafe {
+            // An interior pointer retains the immutable payload.
+            perry_rt_sys::adopt_counted(scalar.as_ptr().cast_mut(), scalar.len() as u32, 1)
+        })
 }
 
 /// The members of a property object with their entries, in property order; none for null.
@@ -423,11 +426,11 @@ enum Keys {
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_enumerable_keys(value: *mut u8) -> *mut u8 {
+pub(crate) extern "C" fn std_json_copy_keys(value: *mut u8) -> *mut u8 {
     if value.is_null() || std_json_is_null(value) != 0 {
         crate::runtime::ReferenceArray::with_capacity(0).finish()
     } else {
-        own_keys(value, Keys::EnumerableProperties).finish()
+        own_keys(value, Keys::All).finish()
     }
 }
 
@@ -631,6 +634,7 @@ perry_rt_sys::wasm_imports!("__perry_helper";
 /// ECMAScript ToNumber of a JSON primitive other than a BigInt, or of a Date; `None` for a BigInt
 /// or another object.
 fn primitive_number(value: Json) -> Option<f64> {
+    let value = reflection::std_json_primitive_value(value);
     if let Some(number) = json_number(value) {
         return Some(number.as_f64());
     }
@@ -830,39 +834,8 @@ pub(crate) extern "C" fn std_json_object() -> *mut u8 {
     new_node(OBJECT)
 }
 
-/// `Object.assign(object, source)`: defines each enumerable own property of `source` on
-/// `object`, which a frozen or non-extensible `object` refuses with Node's TypeError.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_assign(object: *mut u8, source: *mut u8) {
-    if !checked(object, Access::Object) {
-        return;
-    }
-    copy_enumerable(source, |key, value| {
-        properties::define_key(
-            object,
-            key,
-            value,
-            core::ptr::null_mut(),
-            member::ENUMERABLE,
-        );
-    });
-}
-
-/// `{ ...source }`: defines each enumerable own property of `source` on `object`, an object
-/// literal under construction. Such a literal is extensible and its members are configurable, so
-/// each definition succeeds without the checks of [std_json_assign].
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_spread_properties(object: *mut u8, source: *mut u8) {
-    copy_enumerable(source, |key, value| {
-        properties::put_member(object, key, value, member::ENUMERABLE)
-    });
-}
-
-/// Passes each enumerable own property of `source` to `define` with its key, in ECMAScript key
-/// order; nothing for `undefined` and `null`. An accessor passes undefined, since the runtime
-/// cannot call its getter.
-#[inline(always)]
-fn copy_enumerable(source: *mut u8, mut define: impl FnMut(Json, Json)) {
     if source.is_null() || std_json_is_null(source) != 0 {
         return;
     }
@@ -871,14 +844,14 @@ fn copy_enumerable(source: *mut u8, mut define: impl FnMut(Json, Json)) {
         let value = properties::own_entry(source, unsafe { properties::Name::of(key) })
             .filter(|entry| entry.attributes & member::ACCESSOR == 0)
             .map_or(core::ptr::null_mut(), Entry::value);
-        define(key, value);
+        properties::put_member(object, key, value, member::ENUMERABLE);
     }
 }
 
 /// `key: value` in an object literal with spreads.
 ///
 /// # Safety
-/// `key` must be a `STRING` node.
+/// `key` must be a `STRING` or `SYMBOL` node.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_set(object: *mut u8, key: *mut u8, value: *mut u8) {
     append(object, value, key);

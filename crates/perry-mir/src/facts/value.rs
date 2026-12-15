@@ -19,7 +19,15 @@ impl Presence {
     }
 
     pub(super) fn declared(ctx: &Context, ty: TypeHandle) -> Self {
-        Self::PRESENT.join(crate::absence(ctx, ty).map_or(Self::default(), Self::absent))
+        let absent = crate::absence(ctx, ty).map_or(Self::default(), Self::absent);
+        if crate::present_type(ctx, ty)
+            .deref(ctx)
+            .is::<crate::NeverType>()
+        {
+            absent
+        } else {
+            Self::PRESENT.join(absent)
+        }
     }
 
     pub(super) fn join(self, other: Self) -> Self {

@@ -155,6 +155,7 @@ const base: Product = { id: 1, name: "Soup", plu: "100", price: 500 };
 const updated: Product = { ...base, plu: "200" };
 const { id, name: renamed, price = 0, ...productRest } = updated;
 console.log("spread", JSON.stringify(updated), base.plu, id, renamed, price, productRest.plu);
+console.log("rest-delete", Reflect.deleteProperty(productRest, "plu"), "plu" in productRest, updated.plu);
 const triples: Triple[] = [{ a: 1, b: 2 }, { a: 3, b: 4, c: 5 }];
 let total = 0;
 for (const { a, b: beta, c = 10 } of triples) total += a + beta + c;

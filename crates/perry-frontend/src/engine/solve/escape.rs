@@ -155,6 +155,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             _ => match kind.scalar() {
                 Some(ValueKind::String) => &[Home::StringPrototype],
                 Some(ValueKind::Number) => &[Home::NumberPrototype],
+                Some(ValueKind::Boolean) => &[Home::BooleanPrototype],
                 Some(ValueKind::BigInt) => &[Home::BigIntPrototype],
                 _ => kind
                     .nominal()
@@ -176,7 +177,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// exposure and later writes are tracked at their projected slots.
     pub(super) fn make_dynamic(&mut self, ty: Ty) {
         let mut pending = vec![ty];
-        let reader = self.active_site.map(|(owner, _)| owner);
         let mut visited = Vec::new();
         let mut dated = false;
         while let Some(ty) = pending.pop() {
@@ -225,13 +225,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     TyKind::Cell { loc, kind } => {
                         if !visited.contains(&loc) {
                             visited.push(loc);
-                            let (_, stored) =
-                                self.subscriptions.read_storage(&self.facts, reader, loc);
+                            let (_, stored) = self.read_storage(loc);
                             if kind.is_promise() {
                                 let rejected = self.rejection_location(loc);
-                                let (_, reason) =
-                                    self.subscriptions
-                                        .read_storage(&self.facts, reader, rejected);
+                                let (_, reason) = self.read_storage(rejected);
                                 self.observe_exception(reason);
                             }
                             if kind.is_array() {
@@ -249,15 +246,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                     TyKind::ClassInst(id) => {
                         let instance = &self.class_insts[id];
                         let class = instance.class;
+                        let parent = instance.parent;
                         for field in instance.field_locs.locations() {
                             if !visited.contains(&field) {
                                 visited.push(field);
-                                let (_, stored) =
-                                    self.subscriptions.read_storage(&self.facts, reader, field);
+                                let (_, stored) = self.read_storage(field);
                                 pending.push(stored);
                             }
                         }
-                        if let Some(parent) = instance.parent {
+                        if let Some(parent) = parent {
                             pending.push(self.types.class_inst(parent));
                         }
                         if self.facts.reads_constructor && self.facts.flags.mutates_dynamic {
@@ -331,6 +328,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ty)
     }
 
+    pub(super) fn global_binding(&mut self, reader: InstanceId, name: &str) {
+        self.facts.flags.uses_global_this = true;
+        self.facts.flags.homes.insert(Homes::binding(name));
+        if crate::engine::boundary::global_property(name) {
+            let global = Homes::of(&[Home::Global]);
+            self.facts.flags.homes.insert(global);
+            self.read_builtins_at(reader, global, name);
+        }
+    }
+
     /// The object of a member access under `key`. The global object there does not escape: it
     /// reaches the homes of the global bindings that the key names, as a read of each binding
     /// does, and every home only under a key that may name any.
@@ -340,7 +347,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         object: &'h Expr,
         key: hir_compat::MemberKey<'h>,
     ) -> Result<Ty> {
-        if hir_compat::global_name(object) != Some("globalThis") {
+        if !hir_compat::global_receiver(object) {
             let value = self.eval_expr(s, object)?;
             if let Some(key) = key.name()
                 && !matches!(object, Expr::PrivateGuard { .. })
@@ -350,6 +357,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(Ty::DYNAMIC);
             }
             return Ok(value);
+        }
+        // The global binding helpers receive names the source sites already observed.
+        if self.runs_natively(s.inst) {
+            return Ok(self.complete_value(s.inst, object, Ty::DYNAMIC).ty);
         }
         self.facts.flags.uses_global_this = true;
         let key = match key {
@@ -365,13 +376,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         for alternative in self.types.alternatives(&key).to_vec() {
             match self.types.kind(alternative) {
-                TyKind::Literal(name) => {
-                    let name = name.get(self.ctx);
-                    if crate::engine::boundary::global_property(name) {
-                        self.facts.flags.homes.insert(Homes::of(&[Home::Global]));
-                    }
-                    self.facts.flags.homes.insert(Homes::binding(name));
-                }
+                TyKind::Literal(name) => self.global_binding(s.inst, name.get(self.ctx)),
                 _ if self.is_index(alternative) => {}
                 _ => self.facts.flags.homes.insert(Homes::GLOBAL),
             }
@@ -491,7 +496,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let TyKind::Array(dest_elem) = self.types.kind(destination)
                     && !self.types.is_open(dest_elem)
                 {
-                    let (root, existing) = self.facts.resolve(loc);
+                    let (root, existing) = self.read_storage(loc);
                     if self
                         .facts
                         .can_share_elements(self.types, existing, dest_elem)
@@ -582,8 +587,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         });
         if let (Some(source), Some(destination)) =
             (self.types.closed_record(src_ty), destination_record)
-            && let Some(fields) =
-                hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
+            && let Some(fields) = self.index.expressions.object_fields(expr)
         {
             // Refresh field conversions even when the shapes now agree. An earlier pass
             // may have seen only the nullish branch of a field initializer.
@@ -598,7 +602,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.record_coercion(inst_id, value, from.ty, to.ty);
                 }
             }
-        } else if src_ty != dst_ty {
+        }
+        if src_ty != dst_ty {
             self.constrain_record(inst_id, self.operand(expr).origin, dst_ty);
         }
         // `Promise.resolve(value)` written where another settled type is wanted settles with the
@@ -606,21 +611,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let (TyKind::Promise(from, _), TyKind::Promise(to, _)) =
             (self.types.kind(src_ty), self.types.kind(dst_ty))
             && from != to
-            && let Some(SiteResolution::Static(crate::source::StaticMethod::Resolve)) =
+            && let Some(SiteResolution::Static(crate::source::StaticMethod::Resolve(_))) =
                 self.index.expressions.declared(expr)
             && let Some([value]) = hir_compat::call_arguments(expr)
         {
             self.record_coercion(inst_id, value, from, to);
         }
         if src_ty == Ty::BOTTOM || !matches!(self.types.kind(dst_ty), TyKind::Union(_)) {
-            return;
-        }
-        if let Some(states) = self.types.only_absences(src_ty)
-            && let (present, Some(allowed)) = self.types.strip_nullish(dst_ty)
-            && present != Ty::VOID
-            && states.join(allowed) == allowed
-        {
-            self.record_conversion(inst_id, expr, ValueCoercion::Absent { states, to: dst_ty });
             return;
         }
         self.track_function_escapes(dst_ty, inst_id);
@@ -705,6 +702,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .count()
                 > 1;
         if mixed_class
+            || (matches!(self.types.kind(ty), TyKind::Union(_))
+                && self.types.is_promise_ty(ty)
+                && self.resolve_cell_read(reader, ty) == Ty::DYNAMIC)
             || (matches!(self.types.kind(ty), TyKind::Union(_))
                 && self.types.has_func(ty)
                 && !self.is_tagged_func_union_in(ty, reader))

@@ -1,6 +1,5 @@
 //! Guard invalidation at assignment and call sites.
 use super::*;
-use crate::engine::plans::LoopSite;
 use crate::engine::types::ExprIdx;
 use std::collections::BTreeSet;
 
@@ -35,21 +34,19 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    pub(super) fn invalidate_writes(
-        &mut self,
-        s: &mut EvalState<'h>,
-        body: &'h [Stmt],
-        test: Option<&'h Expr>,
-    ) {
-        let expressions = &self.index.expressions;
+    pub(super) fn invalidate_writes(&mut self, s: &mut EvalState<'h>, stmt: &'h Stmt) {
         if s.guards.depth() == 0 {
             return;
         }
-        let Some(sites) = LoopSite::of(body, test).and_then(|key| expressions.loops.get(&key))
+        let Some(sites) = self
+            .index
+            .expressions
+            .write_ranges
+            .get(&std::ptr::from_ref(stmt))
         else {
             return;
         };
-        // The loop header can precede discovery of a write on the back edge.
+        // A loop back edge or exceptional exit can bypass the guards at a write.
         self.subscriptions.read(s.inst, Fact::Effects(s.inst));
         for &(_, _, write) in self
             .writes

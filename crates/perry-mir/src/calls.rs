@@ -13,7 +13,7 @@ use pliron::{
     op::Op,
     operation::Operation,
     result::Result,
-    r#type::{TypeHandle, Typed, TypedHandle},
+    r#type::{TypeHandle, Typed},
     value::Value,
     verify_err,
 };
@@ -104,17 +104,12 @@ op_schema! {
 }
 
 op_schema! {
-    /// Wait for a promise. Async splitting lowers each `await` into a state-machine suspension
-    /// point that continues inline when the promise is already settled.
+    /// Wait for a promise. Only awaits without a fulfillment proof need a resume point.
     pub AwaitOp(promise) -> fallible;
     name = "perry.await";
     format = "$0 ` : ` type($0)";
     constructors { pub new(promise: Value) => infer(promise); }
-    result(ctx, promise: Value): TypeHandle = Ok(
-        TypedHandle::<PromiseType>::from_handle(promise.get_type(ctx), ctx)?
-            .deref(ctx)
-            .value(),
-    );
+    result(ctx, promise: Value): TypeHandle = PromiseType::payload(ctx, promise.get_type(ctx));
     error = CallErr::Await;
     invalid_source = CallErr::Await;
 }

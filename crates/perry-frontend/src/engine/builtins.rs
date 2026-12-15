@@ -18,8 +18,6 @@ pub(crate) const URL_STRING_FIELDS: &[&str] = &[
     "port", "origin",
 ];
 
-pub(crate) const SETTLED: &str = "PromiseSettledResult";
-
 pub(super) fn native_kind(ctx: &Context, decls: &Declarations<'_>, kind: TyKind) -> Option<Kind> {
     let TyKind::Named(name) = kind else {
         return None;
@@ -209,12 +207,20 @@ impl Binary {
         }
     }
 
-    pub(crate) fn result(self, types: &mut TypeTable, operands: [Ty; 2]) -> Ty {
+    pub(crate) fn result(self, ctx: &Context, types: &mut TypeTable, operands: [Ty; 2]) -> Ty {
         if self.concatenates()
             && operands
                 .iter()
                 .any(|&t| types.kind(t).scalar() == Some(Kind::String))
         {
+            if let [TyKind::Literal(a), TyKind::Literal(b)] = operands.map(|ty| types.kind(ty)) {
+                let (a, b) = (a.get(ctx), b.get(ctx));
+                // Bound derived text before allocating it. A chain of x + x can double at every binding.
+                const MAX_INFERRED_BYTES: usize = 4096;
+                if a.len() + b.len() <= MAX_INFERRED_BYTES {
+                    return types.literal(ctx, format!("{a}{b}"));
+                }
+            }
             return Ty::STRING;
         }
         if operands.contains(&Ty::BOTTOM) {
@@ -269,7 +275,6 @@ impl Binary {
 
 #[derive(Clone, Copy)]
 pub(crate) enum IntrinsicInput<'h> {
-    Number(&'h Expr),
     Length(Option<&'h Expr>),
     CoerceNumber(&'h Expr),
     Dynamic(Option<&'h Expr>),
@@ -360,50 +365,16 @@ pub(crate) fn hir_intrinsic<'h>(
         Expr::ObjectGetOwnPropertyDescriptor(v, k) => JsonDescriptor(json(v), json(k));
         Expr::ObjectGetOwnPropertyNames(v) => JsonNames(json(v));
         Expr::ObjectGetOwnPropertySymbols(v) => JsonSymbols(json(v));
-        Expr::MathExp(x) => MathExp(Number(x));
-        Expr::MathExpm1(x) => MathExpm1(Number(x));
-        Expr::MathLog(x) => MathLog(Number(x));
-        Expr::MathLog1p(x) => MathLog1p(Number(x));
-        Expr::MathLog2(x) => MathLog2(Number(x));
-        Expr::MathLog10(x) => MathLog10(Number(x));
-        Expr::MathCbrt(x) => MathCbrt(Number(x));
-        Expr::MathSin(x) => MathSin(Number(x));
-        Expr::MathCos(x) => MathCos(Number(x));
-        Expr::MathTan(x) => MathTan(Number(x));
-        Expr::MathAsin(x) => MathAsin(Number(x));
-        Expr::MathAcos(x) => MathAcos(Number(x));
-        Expr::MathAtan(x) => MathAtan(Number(x));
-        Expr::MathSinh(x) => MathSinh(Number(x));
-        Expr::MathCosh(x) => MathCosh(Number(x));
-        Expr::MathTanh(x) => MathTanh(Number(x));
-        Expr::MathAsinh(x) => MathAsinh(Number(x));
-        Expr::MathAcosh(x) => MathAcosh(Number(x));
-        Expr::MathAtanh(x) => MathAtanh(Number(x));
-        Expr::MathAtan2(y, x) => MathAtan2(Number(y), Number(x));
-        Expr::MathPow(base, exponent) => MathPow(Number(base), Number(exponent));
-        Expr::MathSign(v) => MathSign(Number(v));
-        Expr::MathFloor(v) => MathFloor(Number(v));
-        Expr::MathCeil(v) => MathCeil(Number(v));
-        Expr::MathTrunc(v) => MathTrunc(Number(v));
-        Expr::MathAbs(v) => MathAbs(Number(v));
-        Expr::MathRound(v) => MathRound(Number(v));
-        Expr::MathSqrt(v) => MathSqrt(Number(v));
-        Expr::MathImul(a, b) => MathImul(Number(a), Number(b));
-        Expr::MathClz32(v) => MathClz32(Number(v));
-        Expr::MathF16round(v) => MathF16round(Number(v));
-        Expr::MathFround(v) => MathFround(Number(v));
         Expr::IsNaN(v) => NumberIsNaN(CoerceNumber(v));
         Expr::IsFinite(v) => NumberIsFinite(CoerceNumber(v));
         Expr::NumberIsNaN(v) => JsonIsNaN(json(v));
         Expr::NumberIsFinite(v) => JsonIsFinite(json(v));
         Expr::NumberIsInteger(v) => JsonIsInteger(json(v));
         Expr::NumberIsSafeInteger(v) => JsonIsSafeInteger(json(v));
-        Expr::MathRandom => MathRandom();
         Expr::DateNow => DateNow();
         Expr::DateParse(v) => DateParse(string(v));
         Expr::Atob(v) => Atob(Display(v));
         Expr::Btoa(v) => Btoa(Display(v));
-        Expr::ParseFloat(v) => ParseFloat(Display(v));
         Expr::EncodeURIComponent(v) => EncodeUriComponent(string(v));
         Expr::EnvGet(name) => EnvGet(Literal(name));
         Expr::UrlSearchParamsNew(v) => ParamsNew(optional_string(v.as_deref()));
@@ -422,10 +393,8 @@ pub(super) fn signature_result(
     types: &mut TypeTable,
     kinds: &[perry_mir::SignatureType],
 ) -> Ty {
-    use perry_mir::SignatureType;
     match kinds {
         [] => Ty::VOID,
-        [SignatureType::PromiseVoid] => types.promise(Ty::VOID),
         [kind] => signature_value(ctx, types, kind.canonical(ctx)),
         _ => Ty::OPEN,
     }
@@ -469,6 +438,7 @@ fn signature_value(ctx: &Context, types: &mut TypeTable, value: pliron::r#type::
         match Kind::of(ctx, present) {
             Some(Kind::Json) => Ty::DYNAMIC,
             Some(kind) => native_ty(ctx, types, kind),
+            None if present.deref(ctx).is::<perry_mir::NeverType>() => Ty::NEVER,
             None => Ty::OPEN,
         }
     };
@@ -543,30 +513,12 @@ pub(crate) fn property_type(
         TyKind::Object { .. } => field(types),
         kind if let Some((id, gargs)) = kind.nominal() => {
             let base_name = id.get(ctx);
-            if let Some(args) = gargs
-                && (base_name == "WitInput" || decls.declaration(id).is_none())
+            if base_name == "WitInput"
+                && let Some(args) = gargs
+                && let &[inner] = types.ty_slice(args)
             {
-                if base_name == "WitInput"
-                    && let &[inner] = types.ty_slice(args)
-                {
-                    let field = property_type(ctx, decls, types, inner, property)?;
-                    return Some(types.wit_input(ctx, field));
-                }
-                if base_name == SETTLED {
-                    let arg0 = match types.ty_slice(args) {
-                        &[v] => Some(v),
-                        _ => None,
-                    };
-                    return match (property, arg0) {
-                        ("status", _) => Some(Ty::STRING),
-                        ("value", Some(v)) => Some(types.with_absences(v, Absence::Undefined)),
-                        ("reason", _) => {
-                            let e = types.named(ctx, "Error");
-                            Some(types.with_absences(e, Absence::Undefined))
-                        }
-                        _ => None,
-                    };
-                }
+                let field = property_type(ctx, decls, types, inner, property)?;
+                return Some(types.wit_input(ctx, field));
             }
             if let Some(ty) = field(types) {
                 return Some(ty);
@@ -632,21 +584,13 @@ pub(crate) fn index_type(
 }
 
 pub(crate) fn logical_result(types: &mut TypeTable, op: LogicalOp, left: Ty, right: Ty) -> Ty {
-    let (l_in, l_abs) = types.strip_nullish(left);
-    let (r_in, r_abs) = types.strip_nullish(right);
-    match op {
-        LogicalOp::Coalesce => match l_abs {
-            None => left,
-            Some(_) if l_in == Ty::VOID => right,
-            Some(_) => types.join(l_in, right),
-        },
-        LogicalOp::Or => {
-            let j = types.join(l_in, r_in);
-            types.with_absences(j, r_abs)
-        }
-        LogicalOp::And => {
-            let j = types.join(left, right);
-            types.with_absences(j, Absence::join_optional(l_abs, r_abs))
-        }
+    if op == LogicalOp::And {
+        return types.join(left, right);
+    }
+    let (present, absence) = types.strip_nullish(left);
+    if op == LogicalOp::Coalesce && absence.is_none() {
+        left
+    } else {
+        types.join(present, right)
     }
 }

@@ -3,8 +3,7 @@ use super::super::BitSet;
 use super::super::plans::ExprIdx;
 use super::super::types::{
     ArmsId, CaptureOwner, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
-    InstanceId, Interned, LocId, LocationSpan, ReactionId, TemplateId, TimerId, Ty, TyKind,
-    TypeTable,
+    InstanceId, Interned, LocId, LocationSpan, TemplateId, TimerId, Ty, TyKind, TypeTable,
 };
 use super::super::types::{LocalInfo, LocalStorage};
 use crate::hir_compat;
@@ -16,7 +15,7 @@ impl CaptureOwner {
     pub(in crate::engine) fn location(
         mut self,
         instances: &IdxVec<InstanceId, Instance>,
-        local: LocalInfo<'_>,
+        local: LocalInfo,
         collapsed: Option<LocId>,
     ) -> Option<LocId> {
         let slot = match local.storage {
@@ -91,8 +90,6 @@ pub(crate) struct Instance {
     pub(crate) capture_owner: CaptureOwner,
     pub(crate) args: Ty,
     pub(crate) return_loc: LocId,
-    /// Native payload retained by a specialized promise reject handle.
-    pub(crate) reject_payload: Option<Ty>,
     pub(crate) throw_loc: LocId,
     pub(crate) partial_record_result: Option<Ty>,
     /// Source result annotation. Callable fields take their storage from reachable returns.
@@ -158,13 +155,6 @@ impl ClassInst {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) enum ReactionKind {
-    Then,
-    Catch,
-    Finally,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) enum FunctionTarget {
     Direct(InstanceId),
@@ -215,46 +205,31 @@ impl CallTarget {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ArmLink {
+    End,
+    Capture(super::BoxedId),
+    /// A constructor such as Date has one identity but a separate body for calls without `new`.
+    Call(super::BoxedId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct DispatchArm {
-    pub(crate) next: Option<super::BoxedId>,
+    pub(crate) link: ArmLink,
     pub(crate) identity: FuncIdentity,
     pub(crate) target: InstanceId,
     pub(crate) receiver: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) struct PromiseReaction {
-    pub(crate) kind: ReactionKind,
-    pub(crate) promise_ty: Ty,
-    pub(crate) inner_ty: Ty,
-    pub(crate) on_fulfilled: Option<(CallTarget, Ty)>,
-    pub(crate) on_rejected: Option<(CallTarget, Ty)>,
-    pub(crate) assimilate: Option<InstanceId>,
-    pub(crate) ret_ty: Ty,
-}
-
-impl PromiseReaction {
-    pub(crate) fn arguments(self) -> [Option<(CallTarget, Ty)>; 2] {
-        match self.kind {
-            ReactionKind::Catch => [self.on_rejected, None],
-            ReactionKind::Then | ReactionKind::Finally => [self.on_fulfilled, self.on_rejected],
-        }
-    }
-
-    pub(crate) fn result(self) -> Ty {
-        if self.ret_ty == Ty::BOTTOM {
-            Ty::VOID
-        } else {
-            self.ret_ty
-        }
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Settler {
+    Resolve(crate::source::Settlement),
+    Reject(Option<Ty>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum HelperId {
     Boxed,
     Dispatcher(DispatcherId),
-    Reaction(ReactionId),
     Timer(TimerId),
 }
 
@@ -279,7 +254,6 @@ pub(in crate::engine) struct TimerRunner {
 #[derive(Default)]
 pub(in crate::engine) struct Helpers {
     pub(in crate::engine) dispatchers: Interned<DispatcherId, Dispatcher>,
-    pub(in crate::engine) reactions: Interned<ReactionId, PromiseReaction>,
     pub(in crate::engine) timers: Interned<TimerId, TimerRunner>,
     pub(in crate::engine) offsets: std::collections::BTreeMap<DispatcherId, u32>,
 }
@@ -296,10 +270,6 @@ pub(crate) enum ValueCoercion {
     },
     /// A tuple read as the array `Ty` of its elements, which lowering copies it into.
     Elements(Ty),
-    Absent {
-        states: perry_mir::Absence,
-        to: Ty,
-    },
 }
 
 impl ValueCoercion {
@@ -331,25 +301,20 @@ impl ValueCoercion {
     }
 
     pub(crate) fn reads_operand(self) -> bool {
-        matches!(
-            self,
-            Self::Widen { .. } | Self::Elements(_) | Self::Absent { .. }
-        )
+        matches!(self, Self::Widen { .. } | Self::Elements(_))
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FunctionValue {
+    Typed(FuncIdentity),
+    Boxed(super::BoxedId),
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PromiseExecutor {
     pub(crate) call: CallTarget,
-    pub(crate) handles: [Option<FuncIdentity>; 2],
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum PromisePlan {
-    PendingExecutor,
-    AwaitValue,
-    Invoke(PromiseExecutor),
-    DynamicAwait,
+    pub(crate) handles: [Option<FunctionValue>; 2],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -360,10 +325,11 @@ pub(crate) enum CollectionInit {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum MemberPlan {
-    Property,
-    Builtin(super::BoxedId),
-    Dispatch,
+pub(crate) enum SuperPlan {
+    Construct,
+    Captured,
+    Static(ClassInstId),
+    Instance(Option<ClassId>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -391,16 +357,10 @@ impl MemberCall {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SiteResolution {
-    Unsupported(&'static str),
     Selected(usize),
     /// Evaluation of the source call stops at this argument.
     DivergingArgument(usize),
     Call(CallTarget),
-    /// An implicit source call with the constant indicating whether its operands can call guest code.
-    RuntimeCall {
-        target: InstanceId,
-        hooks: bool,
-    },
     /// `f.call(receiver, ...)` or `f.apply(receiver, list)` calling the known functions `f`.
     Forward {
         target: CallTarget,
@@ -436,9 +396,10 @@ pub(crate) enum SiteResolution {
         arm: crate::engine::types::BoxedId,
         env: Option<super::super::ClosureValue>,
     },
-    BranchResult(Ty),
-    ObjectSpread(Ty),
-    DynamicMember(MemberPlan),
+    ResultType(Ty),
+    /// A property lookup may fall through to a known built-in.
+    DynamicMember(Option<super::BoxedId>),
+    Super(SuperPlan),
     TypedArray(Ty),
     NullishReceiver,
     MissingProperty,
@@ -451,19 +412,19 @@ pub(crate) enum SiteResolution {
         text: bool,
     },
     Cell(LocId),
+    Generator {
+        driver: Option<InstanceId>,
+    },
     FoldBool(bool),
     ResolvedIntrinsic(perry_mir::Intrinsic),
     /// The receiver's native element or private field slot answers the presence check.
     NativeSlot,
     Promise {
         value_loc: LocId,
-        settlers: [TemplateId; 2],
-        plan: PromisePlan,
+        executor: PromiseExecutor,
     },
-    PromiseReaction {
-        result: LocId,
-        helper: ReactionId,
-    },
+    Settle(Settler),
+    DynamicAwait(InstanceId),
     TimerStart {
         helper: TimerId,
     },
@@ -489,16 +450,25 @@ impl SiteResolution {
         let direct = |id| CallTarget::Function(FunctionTarget::Direct(id));
         let calls = match self {
             Self::Call(call) | Self::Forward { target: call, .. } => [Some(call), None],
-            Self::RuntimeCall { target, .. } => [Some(direct(target)), None],
+            Self::Generator {
+                driver: Some(target),
+            }
+            | Self::DynamicAwait(target)
+            | Self::Settle(Settler::Resolve(crate::source::Settlement::Thenable(target)))
+            | Self::Static(crate::source::StaticMethod::Resolve(
+                crate::source::Settlement::Thenable(target),
+            ))
+            | Self::Static(crate::source::StaticMethod::Combine(
+                _,
+                crate::source::Settlement::Thenable(target),
+            )) => [Some(direct(target)), None],
             Self::CollectionNew(_, CollectionInit::Populate(target)) => [
                 Some(CallTarget::Method(FunctionTarget::Direct(target))),
                 None,
             ],
             Self::Accessor(call) => [call.getter().map(direct), call.setter().map(direct)],
             Self::Primitive { conversions, .. } => conversions.map(|id| id.map(direct)),
-            Self::DynamicMember(MemberPlan::Dispatch) => {
-                [Some(CallTarget::Method(FunctionTarget::Boxed)), None]
-            }
+            Self::Super(_) => [Some(CallTarget::Method(FunctionTarget::Boxed)), None],
             _ => [None, None],
         };
         calls.into_iter().flatten()
@@ -517,6 +487,13 @@ pub(crate) struct SiteEntry {
 pub(in crate::engine) type InstanceSites = super::super::plans::SiteRows<SiteEntry>;
 
 impl SiteEntry {
+    pub(in crate::engine) fn settler(&self) -> Option<Settler> {
+        match self.resolution {
+            Some(SiteResolution::Settle(body)) => Some(body),
+            _ => None,
+        }
+    }
+
     pub(crate) fn environment(self) -> Option<super::super::ClosureValue> {
         match self.resolution {
             Some(SiteResolution::Environment(value)) => Some(value),
@@ -531,7 +508,9 @@ impl SiteEntry {
     ) -> Result<LocId> {
         let entry = owner.instance().and_then(|inst| sites[inst].get(site));
         match entry.and_then(|e| e.resolution.as_ref()) {
-            Some(SiteResolution::Promise { value_loc, .. }) => Ok(*value_loc),
+            Some(SiteResolution::Promise { value_loc, .. } | SiteResolution::Cell(value_loc)) => {
+                Ok(*value_loc)
+            }
             _ => Err(Diagnostic::internal(
                 "missing promise constructor for settlement handle",
             )),
@@ -574,7 +553,6 @@ pub(crate) struct Solved {
 
     pub(crate) boxed_locals: BitSet,
 
-    pub(crate) dict_reads: BitSet,
     pub(crate) self_nested_locs: BitSet,
     pub(crate) flags: super::ProgramFlags,
     pub(in crate::engine) builtins: Vec<super::super::InstalledBuiltin>,

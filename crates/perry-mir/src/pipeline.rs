@@ -179,10 +179,7 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     let mut rounds = run_to_fixpoint(&mut cleanup, root, ctx, &mut analyses)?;
 
     let mut bounds = Passes::default();
-    bounds.add_pass(FnPass(
-        "specialize-future-inputs",
-        crate::foreign::specialize_future_inputs,
-    ));
+    bounds.add_pass(FnPass("project-fulfilled", crate::facts::project_fulfilled));
     bounds.add_pass(FnPass(
         "normalize-json-copy",
         crate::json_copy::normalize_json_copy,
@@ -193,10 +190,11 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
         let mut result = PassResult::default();
         result.set_preserved::<DomInfo>();
         loop {
-            let (changed, retry) = {
+            let bounds = {
                 let (facts, mut dom) = crate::facts::guards::analyses(root, ctx, analyses)?;
                 crate::ranges::prove_bounds(root, ctx, &facts, &mut dom)?
             };
+            let (changed, retry) = bounds.apply(ctx)?;
             result.ir_changed |= changed;
             if !retry {
                 break;

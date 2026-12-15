@@ -18,13 +18,13 @@ mod calls;
 mod classes;
 mod dispose;
 pub(crate) use calls::{
-    Access, Delegate, GlobalLookup, LiteralOp, MemberKey, Reference, RuntimeCall, call_arguments,
-    checked_local, class_receiver, collection_slot, global_name, global_receiver, instance_class,
-    member, runtime_call,
+    Access, GlobalLookup, LiteralOp, MemberKey, Reference, RuntimeCall, THIS_BEFORE_SUPER,
+    call_arguments, checked_local, class_receiver, collection_slot, global_name, global_receiver,
+    instance_class, member, runtime_call, stringify_replacer,
 };
 pub(crate) use classes::{
     ClassOp, FieldKey, FreshStatics, PrivateName, StaticInit, SuperAccess, class_op,
-    direct_constructor, hidden_field, is_static_block, super_arguments, super_member,
+    direct_constructor, hidden_field, is_static_block, static_slot, super_arguments, super_member,
 };
 pub(crate) use dispose::{dispose_method, is_dispose_symbol, take_dispose_aliases};
 mod locations;
@@ -34,7 +34,7 @@ pub(crate) use locations::{display_name, function_label, has_source_offset, stri
 mod iteration;
 pub(crate) use iteration::selected_operand;
 mod methods;
-pub(crate) use iteration::{Availability, Binding, Locals, RecordExpr, tuple_position};
+pub(crate) use iteration::{Availability, Binding, Iteration, Locals, RecordExpr, tuple_position};
 mod streams;
 mod timers;
 mod witnesses;
@@ -45,6 +45,7 @@ pub(crate) use witnesses::{
 };
 
 struct Prepare<'a> {
+    locations: &'a Locations<'a>,
     analysis: &'a mut crate::source::Analysis,
     local_types: Vec<ast::ModuleItem>,
     type_names: LocalTypeNames,
@@ -165,7 +166,6 @@ impl VisitMut for Prepare<'_> {
     }
 
     fn visit_mut_class(&mut self, class: &mut ast::Class) {
-        classes::preserve_public_keys(class);
         let scope = self.enter_types(class.type_params.as_deref());
         class.visit_mut_children_with(self);
         self.type_scope.truncate(scope);
@@ -199,6 +199,25 @@ impl VisitMut for Prepare<'_> {
         self.generator = outer;
     }
 
+    fn visit_mut_var_declarator(&mut self, decl: &mut ast::VarDeclarator) {
+        decl.visit_mut_children_with(self);
+        if matches!(decl.name, ast::Pat::Array(_))
+            && let Some(source) = &mut decl.init
+        {
+            *source = streams::iteration_source(source.take());
+        }
+    }
+
+    fn visit_mut_assign_expr(&mut self, assign: &mut ast::AssignExpr) {
+        assign.visit_mut_children_with(self);
+        if matches!(
+            assign.left,
+            ast::AssignTarget::Pat(ast::AssignTargetPat::Array(_))
+        ) {
+            assign.right = streams::iteration_source(assign.right.take());
+        }
+    }
+
     fn visit_mut_expr(&mut self, expr: &mut ast::Expr) {
         let async_generator =
             matches!(expr, ast::Expr::Fn(f) if f.function.is_async && f.function.is_generator);
@@ -221,10 +240,7 @@ impl VisitMut for Prepare<'_> {
             _ => None,
         };
         if let Some((value, span)) = preserve {
-            *value = ast::Expr::Seq(ast::SeqExpr {
-                span,
-                exprs: vec![Box::new(value.take())],
-            });
+            *value = keep_expression(value.take(), span);
         }
         if self.generator == Some(GeneratorKind::Async) {
             streams::suspension(expr);
@@ -327,7 +343,12 @@ impl VisitMut for Prepare<'_> {
 
     fn visit_mut_call_expr(&mut self, call: &mut ast::CallExpr) {
         call.visit_mut_children_with(self);
-        methods::preserve_arguments(call, self.unresolved, &self.analysis.classes);
+        methods::preserve_arguments(
+            call,
+            self.unresolved,
+            &self.analysis.classes,
+            self.locations,
+        );
     }
 
     fn visit_mut_opt_call(&mut self, call: &mut ast::OptCall) {
@@ -335,10 +356,18 @@ impl VisitMut for Prepare<'_> {
         methods::preserve_optional_arguments(call);
     }
 
-    fn visit_mut_class_prop(&mut self, prop: &mut ast::ClassProp) {
-        prop.visit_mut_children_with(self);
-        classes::preserve_field(prop);
+    fn visit_mut_class_member(&mut self, member: &mut ast::ClassMember) {
+        member.visit_mut_children_with(self);
+        classes::preserve_member(member);
     }
+}
+
+fn keep_expression(expr: ast::Expr, span: swc_common::Span) -> ast::Expr {
+    ast::SeqExpr {
+        span,
+        exprs: vec![Box::new(expr)],
+    }
+    .into()
 }
 
 pub(crate) fn lower<'s, 'r>(
@@ -364,6 +393,7 @@ pub(crate) fn lower<'s, 'r>(
         ))
     })?;
     let mut prepare = Prepare {
+        locations: &locations,
         analysis: &mut analysis,
         local_types: Vec::new(),
         type_names: LocalTypeNames::default(),
@@ -415,13 +445,6 @@ pub(crate) fn lower<'s, 'r>(
     }
     if generators {
         perry_transform::transform_generators_without_private_frames(&mut module);
-    }
-    for class in &mut module.classes {
-        for field in &mut class.fields {
-            if let FieldKey::Private(name) = FieldKey::of(field) {
-                field.name = perry_hir::private_names::private_value_key(class.id, name);
-            }
-        }
     }
     let witnesses = witnesses.in_hir(&mut module, &mut locations)?;
     for (&id, text) in &module.closure_source_text {
@@ -721,36 +744,6 @@ function builtin() { return new Set<string>(); }
             }
         }
     }
-
-    #[test]
-    fn typed_array_bindings_reach_perry_for_of() {
-        let source = r#"
-function walk<T>(items: T[]) {
-    const local: T[] = items, alias = local, literal = [1, 2];
-    for (const x of items) {}
-    for (const x of local) {}
-    for (const x of alias) {}
-    for (const x of literal) {}
-    { const items = "text"; for (const scalar of items) {} }
-}"#;
-        let modules = std::collections::BTreeMap::new();
-        let loaded = modules::load(source, "loops.ts", &modules, &HashMap::new()).unwrap();
-        let (lowered, _) = lower(loaded, "loops.ts", None).unwrap();
-        let adapted: Vec<_> = lowered
-            .declarations
-            .locals
-            .iter()
-            .flatten()
-            .filter(|local| {
-                local
-                    .flags
-                    .contains(crate::engine::types::LocalFlags::FOR_OF)
-                    && lowered.locations.is_entry_span(local.span)
-            })
-            .map(|local| lowered.locations.source_text(local.span).unwrap())
-            .collect();
-        assert_eq!(adapted, ["for (const scalar of items) {}"]);
-    }
 }
 
 /// A key known without executing a computed property expression.
@@ -764,15 +757,6 @@ pub(crate) fn static_property(part: &perry_hir::ir::ObjectPart) -> Option<&str> 
         },
         ObjectPart::Spread(_) => None,
     }
-}
-
-pub(crate) fn literal_properties(
-    parts: &[perry_hir::ir::ObjectPart],
-) -> Option<Vec<(&str, &Expr)>> {
-    parts
-        .iter()
-        .map(|part| Some((static_property(part)?, part.value())))
-        .collect()
 }
 
 pub(crate) fn error_class(code: u32) -> Result<perry_mir::ErrorKind> {

@@ -344,6 +344,9 @@ impl TypeTable {
         self.promise_rejecting(inner, Ty::BOXED_REASON)
     }
     pub(in crate::engine) fn promise_rejecting(&mut self, inner: Ty, reason: Ty) -> Ty {
+        if inner == Ty::BOTTOM {
+            return Ty::BOTTOM;
+        }
         let reason = if reason == Ty::DYNAMIC {
             Ty::BOXED_REASON
         } else {
@@ -410,7 +413,16 @@ impl TypeTable {
     fn finish_union(&mut self, mut flat: Vec<Ty>) -> Ty {
         let result = if flat.contains(&Ty::OPEN) {
             Ty::OPEN
-        } else if flat.contains(&Ty::DYNAMIC) {
+        } else if flat.contains(&Ty::DYNAMIC)
+            || flat.iter().any(|&item| self.kind(item).is_promise())
+                && (flat.iter().any(|&item| {
+                    item != Ty::VOID && item != Ty::NULL && !self.kind(item).is_promise()
+                }) || flat
+                    .iter()
+                    .filter(|&&item| matches!(self.kind(item), TyKind::Promise(..)))
+                    .nth(1)
+                    .is_some())
+        {
             Ty::DYNAMIC
         } else {
             for wide in [Ty::NUMBER, Ty::BOOLEAN] {
@@ -741,13 +753,17 @@ impl TypeTable {
         if old == value || value == Ty::BOTTOM || (value == Ty::NEVER && old != Ty::BOTTOM) {
             return (old, false);
         }
-        let self_nested = self.alternatives(&old).iter().any(|&member| {
-            Self::is_composite(self.kind(member)) && self.contains_nested_ty(value, member)
-        });
-        if self_nested {
+        let joined = combine(self, old, value);
+        // Keep a finite union of a parent and its child. A recursive result
+        // grows around the previous type as a whole.
+        let prior = self.entries[old].depth;
+        if prior > 0
+            && self.entries[joined].depth > prior
+            && !self.alternatives(&joined).contains(&old)
+            && self.contains_ty(joined, old)
+        {
             return (Ty::OPEN, true);
         }
-        let joined = combine(self, old, value);
         if joined != value && self.entries[joined].depth > MAX_TYPE_DEPTH {
             (Ty::OPEN, false)
         } else {
@@ -801,47 +817,33 @@ impl TypeTable {
         res
     }
 
-    pub(crate) fn only_absences(&self, ty: Ty) -> Option<Absence> {
-        match self.kind(ty) {
-            TyKind::Void => Some(Absence::Undefined),
-            TyKind::Null => Some(Absence::Null),
-            TyKind::Union(span)
-                if self
-                    .ty_slice(span)
-                    .iter()
-                    .all(|&m| matches!(m, Ty::NULL | Ty::VOID)) =>
-            {
-                Some(Absence::Both)
-            }
-            _ => None,
-        }
-    }
-
     pub(crate) fn is_nullish_only(&self, ty: Ty) -> bool {
-        self.only_absences(ty).is_some()
+        self.alternatives(&ty)
+            .iter()
+            .all(|ty| ty.absence().is_some())
     }
 
     pub(crate) fn may_be_undefined(&self, ty: Ty) -> bool {
-        matches!(ty, Ty::DYNAMIC | Ty::OPEN | Ty::BOTTOM)
-            || self.alternatives(&ty).contains(&Ty::VOID)
+        self.may_be_absent(ty, Absence::Undefined)
+    }
+
+    pub(in crate::engine) fn may_be_absent(&self, ty: Ty, states: Absence) -> bool {
+        self.alternatives(&ty).iter().any(|&member| {
+            matches!(
+                self.kind(member),
+                TyKind::Dynamic
+                    | TyKind::Open
+                    | TyKind::Bottom
+                    | TyKind::Caught(_)
+                    | TyKind::BoxedReason
+                    | TyKind::TypeVar(_)
+                    | TyKind::WitCarrier(_)
+            ) || member.absence().is_some_and(|s| s.join(states) == states)
+        })
     }
 
     pub(crate) fn strip_nullish(&mut self, ty: Ty) -> (Ty, Option<Absence>) {
-        match self.kind(ty) {
-            TyKind::Null => (Ty::VOID, Some(Absence::Null)),
-            TyKind::Void => (Ty::VOID, Some(Absence::Undefined)),
-            TyKind::Union(span) => {
-                let members = self.ty_slice(span);
-                let null = members.contains(&Ty::NULL).then_some(Absence::Null);
-                let undefined = members.contains(&Ty::VOID).then_some(Absence::Undefined);
-                let inner = match self.exclude_absences(ty, Absence::Both) {
-                    Ty::NEVER => Ty::VOID,
-                    inner => inner,
-                };
-                (inner, Absence::join_optional(null, undefined))
-            }
-            _ => (ty, None),
-        }
+        self.partition_absences(ty, Absence::Both)
     }
 
     pub(crate) fn with_absences(&mut self, ty: Ty, states: impl Into<Option<Absence>>) -> Ty {
@@ -855,25 +857,34 @@ impl TypeTable {
     }
 
     pub(crate) fn exclude_absences(&mut self, ty: Ty, excluded: Absence) -> Ty {
+        self.partition_absences(ty, excluded).0
+    }
+
+    fn partition_absences(&mut self, ty: Ty, excluded: Absence) -> (Ty, Option<Absence>) {
+        let remove = |value: Ty| value.absence().filter(|a| a.join(excluded) == excluded);
         let TyKind::Union(span) = self.kind(ty) else {
-            return match ty {
-                Ty::NULL if excluded.admits_null() => Ty::NEVER,
-                Ty::VOID if excluded.admits_undefined() => Ty::NEVER,
-                _ => ty,
+            return match remove(ty) {
+                Some(a) => (Ty::NEVER, Some(a)),
+                None => (ty, None),
             };
         };
         let mut kept = std::mem::take(&mut self.scratch);
         kept.clear();
+        let mut removed = None;
         for &m in self.ty_slice(span) {
-            if !((m == Ty::NULL && excluded.admits_null())
-                || (m == Ty::VOID && excluded.admits_undefined()))
-            {
+            if let Some(state) = remove(m) {
+                removed = Absence::join_optional(removed, Some(state));
+            } else {
                 kept.push(m);
             }
         }
-        let res = self.intern_sorted_union(&kept);
+        let result = if removed.is_some() {
+            self.intern_sorted_union(&kept)
+        } else {
+            ty
+        };
         self.scratch = kept;
-        res
+        (result, removed)
     }
 
     pub(crate) fn children(&self, kind: TyKind) -> impl Iterator<Item = Ty> {
@@ -956,12 +967,7 @@ impl TypeTable {
         })
     }
 
-    pub(crate) fn is_json_encodable_union(
-        &self,
-        ty: Ty,
-        locations: &IdxVec<LocId, Ty>,
-        dict_reads: &BitSet,
-    ) -> bool {
+    pub(crate) fn is_json_encodable_union(&self, ty: Ty, locations: &IdxVec<LocId, Ty>) -> bool {
         let TyKind::Union(span) = self.kind(ty) else {
             return false;
         };
@@ -975,13 +981,7 @@ impl TypeTable {
                 &mut |loc| (loc, locations[loc]),
                 &mut Vec::new(),
                 &mut BitSet::default(),
-                &|loc, kind, elem| match kind {
-                    CellKind::Promise => Some(true),
-                    CellKind::Dict => (!self
-                        .is_valid_dict_value(elem, dict_reads.contains(loc.index())))
-                    .then_some(true),
-                    _ => None,
-                },
+                &|_, kind, _| kind.is_promise().then_some(true),
                 &|kind| {
                     use TyKind::*;
                     match kind {
@@ -1002,20 +1002,13 @@ impl TypeTable {
         &self,
         ty: Ty,
         mut resolve: impl FnMut(LocId) -> (LocId, Ty),
-        dict_reads: &BitSet,
     ) -> bool {
         self.any_with_cells(
             ty,
             &mut resolve,
             &mut Vec::new(),
             &mut BitSet::default(),
-            &|loc, ck, elem| match ck {
-                CellKind::Dict => {
-                    Some(!self.is_valid_dict_value(elem, dict_reads.contains(loc.index())))
-                }
-                CellKind::Promise => (elem == Ty::BOTTOM).then_some(false),
-                _ => None,
-            },
+            &|_, kind, elem| (kind.is_promise() && elem == Ty::BOTTOM).then_some(false),
             &|k| matches!(k, TyKind::Bottom | TyKind::Open | TyKind::TypeVar(_)),
         )
     }
@@ -1145,18 +1138,6 @@ impl TypeTable {
         }
     }
 
-    pub(crate) fn is_valid_dict_value(&self, elem: Ty, dict_read: bool) -> bool {
-        let primitive = matches!(
-            elem,
-            Ty::NUMBER | Ty::INT32 | Ty::STRING | Ty::BOOLEAN | Ty::BIGINT
-        );
-        elem != Ty::BOTTOM
-            && !self.is_open(elem)
-            && elem != Ty::DYNAMIC
-            && !matches!(self.kind(elem), TyKind::Union(_))
-            && (!dict_read || primitive)
-    }
-
     pub(crate) fn substitute(&mut self, ty: Ty, bindings: &[(shapes::TypeName, Ty)]) -> Ty {
         if bindings.is_empty() {
             return ty;
@@ -1209,16 +1190,6 @@ impl TypeTable {
 
     pub(crate) fn contains_ty(&self, haystack: Ty, needle: Ty) -> bool {
         self.any_descendant(haystack, &mut BitSet::default(), &|ty| ty == needle)
-    }
-
-    fn contains_nested_ty(&self, haystack: Ty, needle: Ty) -> bool {
-        let mut visited = BitSet::default();
-        self.alternatives(&haystack).iter().any(|&member| {
-            Self::is_composite(self.kind(member))
-                && self.any_child(member, &mut |child| {
-                    self.any_descendant(child, &mut visited, &|ty| ty == needle)
-                })
-        })
     }
 }
 

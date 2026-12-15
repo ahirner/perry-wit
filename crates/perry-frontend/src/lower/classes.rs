@@ -53,14 +53,14 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// global binding names, or a value that `runtime.ts` checks as ClassDefinitionEvaluation
     /// does.
     pub(super) fn heritage(&mut self, ctx: &mut Context, parent: &'s Expr) -> Result<Heritage> {
-        let builtin = crate::engine::boundary::global_parent(parent);
         let parent = self.dynamic_operand(ctx, parent)?;
-        if builtin.is_some_and(|row| row.constructible) {
+        let Some(target) = self.runtime_target(Runtime::Heritage) else {
             return Ok(Heritage::Class(parent));
-        }
+        };
         let constructor = self.intrinsic(ctx, Intrinsic::JsonIsConstructor, vec![parent]);
-        let prototype = (self.runtime_call(ctx, Runtime::Heritage, &[parent, constructor])?)
-            .ok_or_else(|| internal!("no `heritage` instance for a class's parent value"))?;
+        let prototype = self
+            .call_instance(ctx, target, &[parent, constructor])?
+            .ok_or_else(|| internal!("heritage returned no prototype"))?;
         Ok(Heritage::Value { parent, prototype })
     }
 
@@ -171,7 +171,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .get(index as usize)
                     .ok_or_else(|| internal!("missing constructor capture {index}"))?;
                 let value = self.expression_with(ctx, capture, Some(param.binding.carrier))?;
-                values.insert(position, self.fixed_value(ctx, param, value)?);
+                values.insert(position, self.fit(ctx, value, param.binding.carrier)?);
             }
         }
         self.emit_signature_call(ctx, signature, values, None)?
@@ -610,14 +610,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(())
     }
 
-    pub(super) fn this_before_super(&mut self, ctx: &mut Context) {
-        self.raise_error(
-            ctx,
-            ErrorKind::ReferenceError,
-            "Must call super constructor in derived class before accessing 'this' or returning from derived constructor",
-        );
-    }
-
     pub(super) fn class_this(&mut self, ctx: &mut Context) -> Result<Value> {
         match self.frame.this {
             This::Bound(value) => Ok(value),
@@ -625,7 +617,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let value = self.load(ctx, slot)?;
                 let missing = self.is_undefined(ctx, value)?;
                 let next = self.enter_case(ctx, missing);
-                self.this_before_super(ctx);
+                self.raise_error(
+                    ctx,
+                    ErrorKind::ReferenceError,
+                    hir_compat::THIS_BEFORE_SUPER,
+                );
                 self.switch_to(next);
                 Ok(value)
             }

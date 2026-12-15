@@ -28,7 +28,6 @@ mod writes;
 use super::BitSet;
 use super::boundary::{
     ArgumentsUse, BuiltinKey, GenericOwner, Home, Homes, LocalFlags, ModuleIndex, TemplateKind,
-    global_parent,
 };
 use super::builtins;
 use super::types::{
@@ -53,7 +52,7 @@ use perry_hir::{
 };
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
-pub(crate) use runtime::{GeneratedCall, GeneratedCalls, Runtime};
+pub(crate) use runtime::{GeneratedCalls, Runtime};
 use std::collections::HashMap;
 use writes::WriteEffects;
 
@@ -73,8 +72,6 @@ type InstanceKey = (
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct ResultContract<'h> {
     byte_offset: u32,
-    caller: InstanceId,
-    parameter: LocalId,
     inst: InstanceId,
     expected: Ty,
     param_name: &'h str,
@@ -314,7 +311,6 @@ struct Solver<'h, 'a> {
     inst_superseded: BitSet,
     collapsed_closures: BitSet,
 
-    dict_reads: BitSet,
     class_insts: IdxVec<ClassInstId, ClassInst>,
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
     type_bindings: IdxVec<InstanceId, Box<[TypeScope]>>,
@@ -326,7 +322,7 @@ struct Solver<'h, 'a> {
     last_func_id: perry_hir::types::FuncId,
     generated_calls: IdxVec<InstanceId, GeneratedCalls>,
     shared_calls: std::collections::BTreeMap<Runtime, InstanceId>,
-    active_site: Option<(InstanceId, super::types::ExprIdx)>,
+    active_site: Option<(InstanceId, Option<super::types::ExprIdx>)>,
     operands: rustc_hash::FxHashMap<super::types::ExprIdx, Value>,
     /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
     places_dynamic: bool,
@@ -434,7 +430,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             inst_superseded: BitSet::default(),
             collapsed_closures: BitSet::default(),
 
-            dict_reads: BitSet::default(),
             class_insts: IdxVec::default(),
             class_index: HashMap::with_capacity(16),
             type_bindings: IdxVec::default(),
@@ -464,9 +459,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .ok_or_else(|| Diagnostic::internal("missing storage site for expression"))?;
         let entry = self.inst_sites[inst].entry(index, SiteEntry::default);
         let loc = match entry.resolution {
-            Some(
-                SiteResolution::Cell(loc) | SiteResolution::PromiseReaction { result: loc, .. },
-            ) => loc,
+            Some(SiteResolution::Cell(loc) | SiteResolution::Promise { value_loc: loc, .. }) => loc,
             Some(SiteResolution::TypedArray(ty))
                 if let Some(loc) = self.types.array_storage_loc(ty) =>
             {
@@ -485,6 +478,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             SiteResolution::Cell(loc)
         });
         Ok(cell)
+    }
+
+    fn read_storage(&mut self, loc: LocId) -> (LocId, Ty) {
+        self.subscriptions.read_storage(
+            &self.facts,
+            self.active_site.map(|(instance, _)| instance),
+            loc,
+        )
     }
 
     fn read_loc(&mut self, loc: LocId, reader: InstanceId) -> Ty {
@@ -526,7 +527,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.boxed.iter().filter_map(|arm| {
             matches!(
                 self.index.view(arm.identity.template).kind,
-                TemplateKind::Builtin(..) | TemplateKind::BuiltinCall(..)
+                TemplateKind::Builtin(..)
             )
             .then_some(arm.target)
         })
@@ -573,19 +574,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                     instance(self.boxed[arm].target);
                 }
             }
-            SiteResolution::Promise {
-                plan: PromisePlan::Invoke(executor),
-                ..
-            } => callback(executor.call),
-            SiteResolution::PromiseReaction { helper: id, .. } => {
-                let reaction = self.helpers.reactions[id];
-                for (call, _) in reaction.arguments().into_iter().flatten() {
-                    callback(call);
+            SiteResolution::Promise { executor, .. } => {
+                callback(executor.call);
+                for handle in executor.handles.into_iter().flatten() {
+                    if let FunctionValue::Boxed(arm) = handle {
+                        instance(self.boxed[arm].target)
+                    }
                 }
-                if let Some(target) = reaction.assimilate {
-                    instance(target);
-                }
-                helper(HelperId::Reaction(id));
             }
             SiteResolution::TimerStart { helper: id } => {
                 callback(self.helpers.timers[id].cb_call);
@@ -632,7 +627,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let mut builtin_by_reader = self.instances.filled(Vec::new());
-        for template in self.index.builtins() {
+        for (template, _) in self.index.builtins() {
             let usage = self.template_uses[template];
             if let Some((reader, MemberRead::Exact)) = usage.reader
                 && let Some(arm) = usage.arm
@@ -651,7 +646,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         for (caller, calls) in self.generated_calls.iter_enumerated() {
-            builtin_by_reader[caller].extend(calls.values().map(|call| call.target));
+            builtin_by_reader[caller].extend(calls.values().copied());
         }
         let mut head = 0usize;
         while let Some(&caller) = queue.get(head) {
@@ -742,7 +737,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn settle_empty_storage(&mut self) -> bool {
         let empty: Vec<LocId> = (self.types.ids())
             .filter_map(|ty| match self.types.kind(ty) {
-                TyKind::Cell { loc, kind } if kind.is_array() => Some(loc),
+                TyKind::Cell { loc, .. } => Some(loc),
                 _ => None,
             })
             .filter(|&loc| self.facts.resolve(loc).1 == Ty::BOTTOM)

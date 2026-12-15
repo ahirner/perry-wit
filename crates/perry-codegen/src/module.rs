@@ -746,16 +746,6 @@ fn bind_exports(
             .function_summary(ctx, &lowered.mir)
             .to_diag(ctx)?
             .effects;
-        if export.is_async()
-            && stderr
-            && ((effects.host_work
-                || initialization.is_some_and(|summary| summary.effects.host_work))
-                && (effects.unhandled_await
-                    || initialization.is_some_and(|summary| summary.effects.unhandled_await)))
-            && export.exception_result().is_none()
-        {
-            state.reports_rejection = true;
-        }
         if !export.is_async() && matches!(state.initializer, Some(Initializer::Async(_))) {
             return Err(diag!(
                 codes::ASYNC_MISMATCH,
@@ -767,11 +757,10 @@ fn bind_exports(
                 "Declare this WIT export async so it can await module initialization and its error channel.",
             ));
         }
-        if !export.is_command()
-            && (initialization_escapes || effects.failure.escapes())
-            && export.exception_result().is_none()
-        {
-            if export.is_async() && !stderr {
+        if export.is_async() && export.exception_result().is_none() {
+            let escapes =
+                !export.is_command() && (initialization_escapes || effects.failure.escapes());
+            if escapes && !stderr {
                 return Err(diag!(
                     codes::MISSING_ERROR_CHANNEL,
                     "{} can throw without a compatible WIT error channel",
@@ -782,9 +771,11 @@ fn bind_exports(
                     "Declare a WIT result error, or use an async export with wasi:cli/stderr support.",
                 ));
             }
-            if export.is_async() {
-                state.reports_rejection = true;
-            }
+            // Task completion can reject detached host work even without a suspending await.
+            state.reports_rejection |= stderr
+                && (escapes
+                    || effects.host_work
+                    || initialization.is_some_and(|summary| summary.effects.host_work));
         }
         resolved.push((export, lowered));
     }

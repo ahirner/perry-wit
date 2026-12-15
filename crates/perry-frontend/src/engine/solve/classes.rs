@@ -34,6 +34,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ret)
     }
 
+    pub(super) fn referenced_class(&self, expr: &Expr) -> Option<ClassId> {
+        self.index.expressions.symbol(self.decls, expr)?.class_id()
+    }
+
     pub(super) fn resolve_class_inst(
         &mut self,
         inst_id: InstanceId,
@@ -61,13 +65,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         byte_offset: u32,
     ) -> Result<Ty> {
         let (args, captures) = crate::source::constructors::arguments(expr)?;
-        let class = self
-            .index
-            .expressions
-            .symbol(self.decls, expr)
-            .and_then(|s| s.class_id());
+        let class = self.referenced_class(expr);
         if class_name == "Promise" && class.is_none() {
-            return self.eval_new_promise(s, expr, args, type_args, byte_offset);
+            return self.eval_new_promise(s, expr, args, byte_offset);
         }
         let arg_tys = self.eval_args(s, args)?;
         if let Some(cid) = class {
@@ -90,7 +90,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if class_name == "Array" {
             let array = self.alloc_expr_cell(s.inst, expr, CellKind::Array)?;
             if let [element] = self.eval_type_args(s.inst, type_args).as_slice() {
-                self.infer_element_write(array, None, &[*element]);
+                self.infer_element_write(array, &[*element]);
             }
             if !matches!(arg_tys.as_slice(), [ty] if matches!(self.types.widened(*ty), Ty::NUMBER | Ty::INT32))
             {
@@ -252,12 +252,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             if param.is_rest {
                 let rest = self.facts[slot];
                 if matches!(call, Construction::Dynamic(_)) {
-                    self.infer_element_write(rest, None, &[Ty::DYNAMIC]);
+                    self.infer_element_write(rest, &[Ty::DYNAMIC]);
                 } else if let Some(extra) = args.get(i..) {
                     if let Some(values) = direct.and_then(|exprs| exprs.get(i..)) {
                         self.push_values(reader, rest, values, extra);
                     } else {
-                        self.infer_element_write(rest, None, extra);
+                        self.infer_element_write(rest, extra);
                     }
                 }
                 break;
@@ -274,12 +274,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 )
             });
             if declared.is_some_and(|ty| !self.types.fixes_layout(ty)) {
-                let value = if param.default.is_some() {
-                    self.defaulted_argument(source)
-                } else {
-                    source
-                };
-                self.write_joined(reader, slot, self.types.widened(value));
+                self.write_joined(reader, slot, self.types.widened(source));
                 if let Some(expr) = direct.and_then(|exprs| exprs.get(i)) {
                     let parameter = self.read_loc(slot, reader);
                     self.record_coercion(reader, expr, source, parameter);
@@ -299,7 +294,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .or(ci.initializer)
             .ok_or_else(|| perry_wit_diagnostics::internal!("missing class factory"))?;
         let arm = self.add_boxed_arm(DispatchArm {
-            next: None,
+            link: ArmLink::End,
             target,
             identity: self.instances[target].identity(),
             receiver: false,
@@ -459,7 +454,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 // The class holds its static fields as properties, and calls the
                 // functions of its static blocks.
                 let values: Vec<_> = statics.values().collect();
-                self.eval_children_boxing(s, expr, None, &values)?;
+                self.eval_children(s, expr, &values)?;
                 for init in statics.initializers() {
                     if let Some(hir_compat::StaticInit::Block(name)) = init
                         && let Some((_, template)) = self.index.static_member(id, &name)
@@ -491,19 +486,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(result)
     }
 
-    /// Demands the check of the parent value of a class unless a global binding names a
-    /// built-in constructor. A built-in function that makes no object of its own, as `Number`
-    /// makes no `Number` object, is no parent here.
     fn demand_heritage(&mut self, s: &EvalState<'h>, parent: &Expr) -> Result<()> {
-        match global_parent(parent) {
-            None => self.demand_runtime(s.inst, Runtime::Heritage),
-            Some(row) if row.constructible => Ok(()),
-            Some(row) => {
-                let offset = parent.byte_offset().ok_or_else(|| {
-                    perry_wit_diagnostics::internal!("a global binding without an offset")
-                })?;
-                Err(self.unsupported_global(s, row.key.name(), offset, "a class parent"))
-            }
+        if hir_compat::global_name(parent)
+            .and_then(|name| self.index.global_builtin(name))
+            .is_none()
+        {
+            self.demand_runtime(s.inst, Runtime::Heritage)?;
         }
+        Ok(())
     }
 }

@@ -128,14 +128,14 @@ impl<'h> Solver<'h, '_> {
         let joined = self.escaping_type(s.inst, joined);
         if element == Some(Ty::OPEN) {
             let array = self.alloc_expr_cell(s.inst, expr, CellKind::Array)?;
-            self.infer_element_write(array, None, &[joined]);
+            self.infer_element_write(array, &[joined]);
             self.coerce_array_write(s.inst, array, elements, &elem_tys);
             return Ok(array);
         }
         if !self.types.has_func(joined) && self.types.contains_func(joined) {
             let array = self.types.array(joined);
             let (present, absence) = self.types.strip_nullish(joined);
-            if absence.is_some() && present != Ty::VOID {
+            if absence.is_some() && present != Ty::NEVER {
                 self.record_site(s.inst, expr, SiteResolution::TypedArray(array));
             }
             return Ok(array);
@@ -198,10 +198,6 @@ impl<'h> Solver<'h, '_> {
         }
         if has_bottom {
             return Ok(Ty::BOTTOM);
-        }
-        let (inner, abs) = self.types.strip_nullish(joined);
-        if inner == Ty::VOID && abs.is_some_and(Absence::admits_null) {
-            joined = self.types.with_absences(Ty::NUMBER, abs);
         }
         if self.types.has_func(joined) {
             let array = self.tracked_array_storage(s.inst, expr, joined)?;

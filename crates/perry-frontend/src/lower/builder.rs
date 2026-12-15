@@ -10,16 +10,14 @@ pub(super) const EXIT_STATUS: u64 = 5;
 pub(super) struct LocalBinding<S = Value> {
     pub(super) slot: S,
     pub(super) writes: BindingType,
-    pub(super) is_never: bool,
     pub(super) cell: bool,
 }
 
 impl<S> LocalBinding<S> {
-    pub(super) fn slot(slot: S, writes: BindingType, is_never: bool) -> Self {
+    pub(super) fn slot(slot: S, writes: BindingType) -> Self {
         Self {
             slot,
             writes,
-            is_never,
             cell: false,
         }
     }
@@ -27,7 +25,6 @@ impl<S> LocalBinding<S> {
         LocalBinding {
             slot,
             writes: self.writes,
-            is_never: self.is_never,
             cell: self.cell,
         }
     }
@@ -49,16 +46,12 @@ pub(super) struct FunctionBuilder<'s, 'm> {
     pub(super) frame: frame::Frame<'s>,
     pub(super) handler: Option<Handler>,
     unbound: bindings::Scope,
-    pub(super) never_values: HashSet<Value>,
     pub(super) inline_functions: Vec<FuncId>,
     pub(super) signatures: &'s Functions<'s>,
     pub(super) shapes: &'m mut Shapes<'s>,
     pub(super) result: Option<BindingType>,
     pub(super) is_async: bool,
     pub(super) labels: usize,
-    /// Whether the function belongs to the runtime module, whose dynamic operations are the
-    /// native ones ([crate::engine::solve::Runtime]).
-    pub(super) runtime: bool,
     /// Whether the function is a built-in boxed for dynamic dispatch, whose service calls are
     /// dispatched ones ([perry_mir::IntrinsicOp]).
     pub(super) dispatched: bool,
@@ -100,25 +93,18 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
     }
 
     fn lower(&mut self, ctx: &mut Context, signature: &Signature<'s>) -> Result<()> {
-        (self.runtime, self.dispatched) = match signature.body {
-            super::program::Body::Source(function) | super::program::Body::Inline(function) => {
-                (function.in_runtime, function.dispatched)
-            }
-            _ => (false, false),
-        };
         let statements = match signature.body {
             Body::Initializer(statements) => statements,
             Body::Command => &[][..],
             Body::Source(function) | Body::Inline(function) => {
+                self.dispatched = function.dispatched;
                 self.frame.owner = BodyOwner::Function(function.id);
                 self.shapes.specialization.templates[function.template].body
             }
             Body::Constructor(class, function) => {
                 let inputs = self.entry.deref(ctx).arguments().collect::<Vec<_>>();
                 self.frame.owner = BodyOwner::Function(function.id);
-                let arguments = signature.params.iter().zip(&inputs);
-                for (param, &value) in arguments.clone().filter(|(p, _)| p.binds_before_defaults())
-                {
+                for (param, &value) in signature.params.iter().zip(&inputs) {
                     self.bind_argument(ctx, param, value)?;
                 }
                 let instance = self.construct(
@@ -138,9 +124,6 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                         };
                     } else {
                         self.initialize_class_fields(ctx, instance, class)?;
-                    }
-                    for (param, &value) in arguments.filter(|(p, _)| !p.binds_before_defaults()) {
-                        self.bind_argument(ctx, param, value)?;
                     }
                     use super::inline::InlineResult;
                     let returned = if explicit && class.mode.reflective() {
@@ -183,19 +166,15 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                     NativeBody::Dispatcher(dispatch) => {
                         self.dispatch_body(ctx, *dispatch, signature.parameters(), &args)?
                     }
-                    NativeBody::Reaction(reaction) => self.reaction_body(ctx, *reaction, &args)?,
                     NativeBody::Timer(schedule, cb_call) => {
                         self.timer_body(ctx, *schedule, *cb_call, &args)?
                     }
-                    NativeBody::Settle {
-                        kind,
-                        reject_payload,
-                    } => self.settle_body(ctx, *kind, *reject_payload, &args)?,
+                    NativeBody::Settle(plan) => self.settle_body(ctx, *plan, &args)?,
                 }
                 return Ok(());
             }
         };
-        for (index, param) in signature.binding_order() {
+        for (index, param) in signature.params.iter().enumerate() {
             let value = self.entry.deref(ctx).get_argument(index);
             self.bind_argument(ctx, param, value)?;
         }
@@ -215,11 +194,15 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             }
         }
         self.statements(ctx, statements)?;
+        self.implicit_return(ctx);
+        Ok(())
+    }
+
+    pub(super) fn implicit_return(&mut self, ctx: &mut Context) {
         if !self.terminated(ctx) {
             let values = self.implicit_results(ctx);
             self.emit(ReturnOp::new(ctx, values), ctx);
         }
-        Ok(())
     }
 
     pub(super) fn new(
@@ -241,14 +224,12 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             frame: frame::Frame::new(BodyOwner::Initializer, This::Unbound),
             handler: None,
             unbound,
-            never_values: HashSet::new(),
             inline_functions: Vec::new(),
             signatures,
             shapes,
             result,
             is_async,
             labels: 0,
-            runtime: false,
             dispatched: false,
             runtime_arm: None,
             runtime_site: None,
@@ -450,7 +431,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let ty = value.get_type(ctx);
         let slot = self.entry_slot(ctx, ty);
         self.store(ctx, slot, value);
-        LocalBinding::slot(slot, BindingType::plain(ty), false)
+        LocalBinding::slot(slot, BindingType::plain(ty))
     }
 
     pub(super) fn assign_local(
@@ -459,6 +440,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         local: LocalBinding,
         value: Value,
     ) -> Result<Value> {
+        if value.get_type(ctx).deref(ctx).is::<NeverType>() {
+            return Ok(value);
+        }
         let result = self.fit_binding(ctx, value, local.writes)?;
         if local.cell {
             let record = self.load(ctx, local.slot)?;
@@ -486,9 +470,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             loaded
         };
-        if binding.is_never {
-            self.never_values.insert(result);
-        }
         Ok(result)
     }
 

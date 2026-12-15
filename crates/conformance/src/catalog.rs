@@ -649,7 +649,7 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
     ),
     catalog_entry(
         "ecma.object.inferred_storage",
-        "Fresh empty dictionaries share array inference for visible writes and aliases",
+        "Dynamic objects preserve aliasing across dictionary views",
         "https://tc39.es/ecma262/#sec-object-type",
         "String-keyed writes over numbers, strings, booleans, records, arrays and parsed JSON. Aliases, branches, loops and temporaries preserve computed keys, assignment values, absent reads, reserved array property names and nested typed JSON residue.",
         &[
@@ -663,6 +663,7 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
             "unknown-call",
             "stored-alias",
             "mutable-element-alias",
+            "declared-value-type",
             "number-writes",
             "string-writes",
             "boolean-writes",

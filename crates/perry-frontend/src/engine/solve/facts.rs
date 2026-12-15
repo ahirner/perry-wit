@@ -347,6 +347,29 @@ impl Facts {
             && !types.contains_cell(element, root, |l| self.resolve(l))
     }
 
+    /// Rebase the logical alternatives without taking a snapshot of the mutable layout.
+    fn join_list_views(
+        &mut self,
+        types: &mut TypeTable,
+        left: Ty,
+        right: Ty,
+        storage: LocId,
+    ) -> Ty {
+        let joined = match (types.kind(left), types.kind(right)) {
+            (TyKind::Array(a), TyKind::Array(b)) => {
+                let item = types.join(a, b);
+                types.tracked_array_ty(item, storage)
+            }
+            (TyKind::Tuple(_), TyKind::Tuple(_)) => {
+                let a = types.array_at(left, storage);
+                let b = types.array_at(right, storage);
+                types.join(a, b)
+            }
+            _ => types.cell(storage, CellKind::Array),
+        };
+        types.map_children(joined, |types, child| self.join_layouts(types, child))
+    }
+
     /// Merge compatible mutable array storages that meet in a union (directly or inside tuples,
     /// records, or nested containers) so every alias observes writes through the shared layout.
     pub(super) fn join_layouts(&mut self, types: &mut TypeTable, ty: Ty) -> Ty {
@@ -414,18 +437,7 @@ impl Facts {
             if let Some((rep, ty)) = group {
                 self.merge_layouts(types, *rep, root);
                 *rep = self.root(*rep);
-                let state = self.values[*rep].ty;
-                *ty = if positional {
-                    let a = types.array_at(*ty, *rep);
-                    let b = types.array_at(member, *rep);
-                    types.join(a, b)
-                } else if types.is_open(state)
-                    || types.tracked_array(*ty).is_none() && types.tracked_array(member).is_none()
-                {
-                    types.cell(*rep, CellKind::Array)
-                } else {
-                    types.tracked_array_ty(state, *rep)
-                };
+                *ty = self.join_list_views(types, *ty, member, *rep);
             } else {
                 groups.push((root, member));
             }
@@ -443,7 +455,7 @@ impl Facts {
                 })
             {
                 self.write(types, *rep, element);
-                *ty = types.array_at_state(*ty, self.values[*rep].ty, *rep);
+                *ty = self.join_list_views(types, *ty, member, *rep);
             } else {
                 kept.push(member);
             }
@@ -629,7 +641,10 @@ fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
     let mut subscriptions = Subscriptions::default();
     let reader = subscriptions.inputs.push(Vec::new());
     subscriptions.read_storage(&facts, Some(reader), right);
-    facts.merge_layouts(&mut types, left, right);
+    let a = types.tracked_array_ty(Ty::NUMBER, left);
+    let b = types.tracked_array_ty(Ty::NUMBER, right);
+    let choices = types.union(&[a, b]);
+    let view = facts.join_layouts(&mut types, choices);
     assert_eq!(
         subscriptions.affected(&facts.dirty).collect::<Vec<_>>(),
         [reader]
@@ -643,4 +658,20 @@ fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
         [reader]
     );
     assert!(types.may_be_undefined(facts[right]));
+    assert_eq!(facts.join_layouts(&mut types, choices), view);
+}
+
+#[test]
+fn nested_array_joins_reach_a_fixed_point_in_one_pass() {
+    let mut types = TypeTable::new();
+    let mut facts = Facts::new(IdxVec::default());
+    let [a, b] = [(); 2].map(|_| {
+        let row = types.tracked_array_ty(Ty::NUMBER, facts.alloc(Ty::NUMBER));
+        types.tracked_array_ty(row, facts.alloc(row))
+    });
+    let slot = facts.alloc(a);
+    facts.write(&mut types, slot, b);
+    for input in [a, b] {
+        assert!(!facts.join(&mut types, slot, input));
+    }
 }

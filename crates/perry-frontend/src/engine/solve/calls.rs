@@ -162,11 +162,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             let ty = context
                 .and_then(|target| self.contextual_array(expr, ty, target))
                 .unwrap_or(ty);
-            self.invalidate_conservative_cell(ty);
+            self.invalidate_local_array(ty);
             let ty = self.escaping_type(s.inst, ty);
             // An object the runtime module makes, such as an iterator result, holds values the
             // program already reaches.
-            if !self.reads_enumerable_keys(s.inst) {
+            if !self.runs_natively(s.inst) {
                 self.place(ty)?;
             }
             self.site_mut(s.inst, expr)?.erased = self
@@ -297,7 +297,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if ty == Ty::BOTTOM || inputs.contains(&Ty::BOTTOM) {
                         return Ok(Ty::BOTTOM);
                     }
-                    if let TyKind::ClassConstructor(class) = self.types.kind(ty) {
+                    if new_target.is_none()
+                        && let TyKind::ClassConstructor(class) = self.types.kind(ty)
+                    {
                         let id = self.construct_class(
                             class,
                             &inputs,
@@ -314,9 +316,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                         return Ok(self.instance_type(s.inst, id));
                     }
                     self.coerce_arguments(s.inst, args, &inputs, Ty::DYNAMIC);
+                } else if let Arguments::Packed(list) = call.args {
+                    self.eval_expr(s, list)?;
                 } else {
-                    for (arg, _) in call.args {
-                        self.eval_expr(s, arg)?;
+                    let Some((inputs, _)) = self.reachable_call_inputs(s, call, None)? else {
+                        return Ok(Ty::NEVER);
+                    };
+                    for ty in inputs {
+                        self.make_dynamic(ty);
                     }
                 }
                 self.record_coercion(s.inst, constructor, ty, Ty::DYNAMIC);
@@ -326,6 +333,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.boxed_dispatcher();
                 self.record_site(s.inst, expr, SiteResolution::Call(CallTarget::Construct));
                 return Ok(Ty::DYNAMIC);
+            }
+            crate::source::Callee::Numeric => {
+                let Some((inputs, spread)) = self.reachable_call_inputs(s, call, None)? else {
+                    return Ok(Ty::NEVER);
+                };
+                for ty in inputs {
+                    if spread.is_some() {
+                        self.make_dynamic(ty);
+                    }
+                    self.convert_to_primitive(s.inst, ty)?;
+                }
+                return Ok(Ty::NUMBER);
             }
             crate::source::Callee::Builtin(function)
             | crate::source::Callee::Constructor(function) => {
@@ -350,12 +369,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if arg_tys.contains(&Ty::BOTTOM) {
                     return Ok(Ty::BOTTOM);
                 }
-                if let Some(cid) = self
-                    .index
-                    .expressions
-                    .symbol(self.decls, expr)
-                    .and_then(|s| s.class_id())
-                {
+                if let Some(cid) = self.referenced_class(expr) {
                     let member = self.index.static_member(cid, method);
                     let dynamic = match member {
                         Some((MemberKind::Method, tid)) => self.index.view(tid).uses_this,
@@ -461,10 +475,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 use hir_compat::RuntimeCall::*;
                 match runtime_call {
                     AppendArraySlot(array, value) => {
-                        let base = self.operand(array);
-                        let item = self.operand(value);
-                        self.push_argument(s.inst, base.ty, value, item.ty, false)?;
-                        self.store_member(s.inst, base, Selector::Element, item);
+                        self.append_slot(s.inst, array, value);
                         return Ok(Ty::VOID);
                     }
                     NativeTypedArray { .. }
@@ -565,6 +576,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     Iterator(_, view) => {
                         let source = self.resolve_cell_read(s.inst, arg_tys[0]);
+                        let home = view.home();
                         if let Some(view) =
                             builtins::iterator_view(self.ctx, self.types, source, view)
                         {
@@ -572,10 +584,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                         self.facts
                             .observe_dynamic_source(DynamicSource::IteratorProtocol);
-                        let &[home] = Home::iterator(view);
                         self.read_home(s.inst, home);
-                        self.iterator_next(s.inst, expr, home)?;
-                        self.record_home_read(s.inst, MemberRead::Exact, Home::IteratorPrototype);
                         self.record_coercion(s.inst, &args[0], source, Ty::DYNAMIC);
                         return Ok(Ty::DYNAMIC);
                     }
@@ -641,14 +650,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                         return Ok(result);
                     }
-                    Delegate(_, op) => {
-                        self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
-                        return Ok(if matches!(op, hir_compat::Delegate::Kind(_)) {
-                            self.types.number_literal(2.0)
-                        } else {
-                            Ty::DYNAMIC
-                        });
-                    }
                     Literal(op, _) => {
                         use hir_compat::LiteralOp::*;
                         self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
@@ -672,21 +673,29 @@ impl<'h, 'a> Solver<'h, 'a> {
                         {
                             self.write_local_value(s, local, Ty::DYNAMIC)?;
                         }
+                        if op == Spread {
+                            self.plan_copy(s.inst, false)?;
+                        }
                         if op == Accessor {
-                            self.record_member(s.inst, expr, MemberPlan::Dispatch);
+                            self.boxed_dispatcher();
+                            self.raise_type(Ty::BOXED_REASON);
                         }
                         return Ok(Ty::VOID);
                     }
-                    ThisBeforeSuper | Uninitialized(_) => return Ok(Ty::NEVER),
-                    Unresolved(_, function)
+                    Throw(..) => {
+                        let error = self.types.named(self.ctx, "Error");
+                        self.raise_type(error);
+                        return Ok(Ty::NEVER);
+                    }
+                    Unresolved(name, function)
                         if self.hir.locations.javascript_binding(
                             byte_offset,
                             s.current_span,
                             &self.index.view(self.instances[s.inst].template).name,
                         ) =>
                     {
-                        self.facts.flags.uses_global_this = true;
-                        let target = self.runtime_instance(function, Some(s.inst), [], None)?;
+                        self.global_binding(s.inst, name);
+                        let target = self.runtime_instance(function, Some(s.inst))?;
                         if function == Runtime::AssignGlobal {
                             self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
                         }
@@ -814,6 +823,34 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.boxed.push(arm)
     }
 
+    fn dispatch_arm(
+        &mut self,
+        identity: FuncIdentity,
+        caller: InstanceId,
+        script: Option<&str>,
+        link: ArmLink,
+    ) -> Result<BoxedId> {
+        let (template, invocation) = match script {
+            Some(name) => (self.index.runtime_template(name)?, Invocation::Builtin),
+            None => (identity.template, Invocation::Boxed),
+        };
+        let function = self.index.view(template);
+        let receiver = function.takes_receiver();
+        let args = vec![Ty::DYNAMIC; function.input_arity()];
+        let target = self.request_instance(InstanceReq {
+            invocation,
+            ..InstanceReq::new(template, &args, Some(caller))
+                .owner(identity.capture_owner)
+                .receiver(receiver.then_some(Receiver::Object(Ty::DYNAMIC)))
+        })?;
+        Ok(self.add_boxed_arm(DispatchArm {
+            link,
+            identity,
+            target,
+            receiver,
+        }))
+    }
+
     /// The boxed dispatcher arm calling `identity` with dynamic arguments. Each identity has
     /// its own arm: closures of one template capture differently typed environments.
     pub(super) fn boxed_arm(
@@ -821,51 +858,41 @@ impl<'h, 'a> Solver<'h, 'a> {
         identity: FuncIdentity,
         caller: InstanceId,
     ) -> Result<BoxedId> {
-        let mut link = self.template_uses[identity.template].arm;
+        let head = self.template_uses[identity.template].arm;
+        let mut link = head;
         while let Some(index) = link {
-            if self.boxed[index].identity == identity {
+            let arm = self.boxed[index];
+            if arm.identity == identity {
                 return Ok(index);
             }
-            link = self.boxed[index].next;
+            let ArmLink::Capture(next) = arm.link else {
+                break;
+            };
+            link = Some(next);
         }
         let kind = self.index.view(identity.template).kind;
-        // A built-in member that `runtime.ts` implements calls its function there.
-        let (template, invocation) = match kind {
+        let script = match kind {
             TemplateKind::Builtin(Builtin {
                 action: BoxedBuiltin::Script(name),
                 ..
-            })
-            | TemplateKind::BuiltinCall(Builtin {
-                call: Some(name), ..
-            }) => (self.index.runtime_template(name)?, Invocation::Builtin),
-            _ => (identity.template, Invocation::Boxed),
+            }) => Some(*name),
+            _ => None,
         };
-        let function = self.index.view(template);
-        let receiver = function.takes_receiver();
-        let arity = if matches!(
-            function.kind,
-            TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_)
-        ) {
-            1
-        } else {
-            function.params.len()
-        };
-        let args = vec![Ty::DYNAMIC; arity];
-        let target = self.request_instance(InstanceReq {
-            invocation,
-            ..InstanceReq::new(template, &args, Some(caller))
-                .owner(identity.capture_owner)
-                .receiver(receiver.then_some(Receiver::Object(Ty::DYNAMIC)))
-        })?;
-        let index = self.add_boxed_arm(DispatchArm {
-            next: self.template_uses[identity.template].arm,
+        let index = self.dispatch_arm(
             identity,
-            target,
-            receiver,
-        });
+            caller,
+            script,
+            head.map_or(ArmLink::End, ArmLink::Capture),
+        )?;
         self.template_uses[identity.template].arm = Some(index);
         // A constructor's prototype is its parent constructor, which holds inherited statics,
         // and a call without `new` may run another function than `new` does.
+        if matches!(
+            kind,
+            TemplateKind::Builtin(_) | TemplateKind::ClassMember(..)
+        ) {
+            self.facts.mark(Fact::Dynamic(identity.template));
+        }
         if let TemplateKind::Builtin(builtin) = kind {
             if let Some(name) = builtin.parent() {
                 let parent = (self.index.global_builtin(name)).ok_or_else(|| {
@@ -873,18 +900,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                 })?;
                 self.boxed_arm(parent.uncaptured(), caller)?;
             }
-            if let Some(call) = self.index.call_template(builtin) {
-                self.boxed_arm(call.uncaptured(), caller)?;
+            if let Some(call) = builtin.call {
+                let body = self.dispatch_arm(identity, caller, Some(call), ArmLink::End)?;
+                self.boxed[index].link = ArmLink::Call(body);
             }
         }
         // A boxed guest function can reach dynamic values as a getter or a method. A built-in
         // one, or a getter or setter `runtime.ts` makes for a built-in prototype, which only a
         // descriptor shows, does so once the program stores dynamic values where conversions
         // look (see [Self::place]).
-        let guest = !matches!(
-            kind,
-            TemplateKind::Builtin(_) | TemplateKind::BuiltinCall(_)
-        ) && !self.index.in_runtime(identity.template);
+        let guest =
+            !matches!(kind, TemplateKind::Builtin(_)) && !self.index.in_runtime(identity.template);
         if guest || self.places_dynamic {
             self.facts
                 .observe_dynamic_source(DynamicSource::CallableProperty);
@@ -931,7 +957,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             );
             if !self.index.in_runtime(identity.template) {
                 for &input in inputs {
-                    self.invalidate_conservative_cell(input);
+                    self.invalidate_local_array(input);
                 }
             }
             let (arm, result) = self.select_call_arm(s, identity, receiver, inputs, invocation)?;
@@ -1136,8 +1162,22 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<()> {
         let target_view = self.index.view(self.instances[target].template);
         let fn_display = hir_compat::display_name(&target_view.name);
-        for (param, &actual) in target_view.source_params().zip(arg_tys) {
-            let declared = self.index.locals.rows[self.index.param_local(param)?].declared;
+        let index = self.index;
+        let resolve = target_view.kind.resolve_site().and_then(|_| {
+            self.types
+                .tuple_slice(self.instances[target].args)
+                .first()
+                .copied()
+        });
+        let params = target_view
+            .source_params()
+            .map(|param| {
+                let local = index.param_local(param)?;
+                Ok((param.name.as_str(), index.locals.rows[local].declared))
+            })
+            .chain(resolve.map(|ty| Ok(("value", ty))));
+        for (param, &actual) in params.zip(arg_tys) {
+            let (name, declared) = param?;
             let expected = self
                 .index
                 .substitute(self.types, declared, &self.type_bindings[target]);
@@ -1162,7 +1202,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         diag!(
                             codes::TYPE_MISMATCH,
                             "parameter '{}' of {fn_display} requires a statically known function",
-                            param.name
+                            name
                         ),
                         byte_offset,
                     ));
@@ -1182,7 +1222,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         diag!(
                             codes::TYPE_MISMATCH,
                             "callback does not match parameter '{}' of {fn_display}",
-                            param.name
+                            name
                         ),
                         byte_offset,
                     )
@@ -1233,11 +1273,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.enqueue(bound_cb);
                     }
                     self.result_contracts.insert(ResultContract {
-                        caller,
-                        parameter: param.id,
                         inst: bound_cb,
                         expected: exp_ret,
-                        param_name: &param.name,
+                        param_name: name,
                         byte_offset,
                     });
                 }

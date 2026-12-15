@@ -96,6 +96,10 @@ console.log("find-last", nums.findLast((x) => x < 4), nums.findLastIndex((x) => 
     catch (error) { console.log("callback-validation", name, reads, (error as Error).name); }
   }
   console.log("string-index", Array.prototype.indexOf.call("ab", "b"));
+  let poisoned = { length: Symbol() };
+  poisoned = { get length(): never { throw new RangeError("length"); } };
+  try { Array.prototype.flatMap.call(poisoned, x => x); }
+  catch (error) { console.log("replaced-length", (error as Error).message); }
   const pair = { 0: "a", 1: "b", length: 2 };
   const pop = Array.prototype.pop;
   console.log("borrowed-pop", pop.call(pair), pair[1], pair.length, Object.keys(pair).join());

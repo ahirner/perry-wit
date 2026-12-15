@@ -6,7 +6,11 @@
 //! rejection). Compiled code checks `state` before suspending so awaiting a settled promise
 //! continues inline, while pending observers share a private P3 future whose completion
 //! dispatches the promise's registered frames.
-use crate::{host, region::current};
+use crate::{
+    host,
+    layout::array::{Elements, Header as Array},
+    region::current,
+};
 use core::ptr;
 
 pub(crate) use crate::layout::promise::{
@@ -23,51 +27,22 @@ struct Promise {
     waiters: *mut Observer,
     waiters_tail: *mut Observer,
     signal: Signal,
+    // The operation that claimed a pending result, then the settled reference if any.
     owner: *mut u8,
     references: bool,
     cancellation_owned: bool,
     observed: bool,
 }
 
-/// A pending promise in the current task.
+/// A pending promise. Its owner is traced independently of the payload bits.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_promise_new() -> *mut u8 {
-    perry_promise_new_typed(0)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn perry_promise_new_typed(references: u32) -> *mut u8 {
-    #[cfg(feature = "collectible")]
-    {
-        perry_promise_new_collectible(references)
-    }
-    #[cfg(not(feature = "collectible"))]
-    {
-        let promise = current().allocate(core::mem::size_of::<Promise>()) as *mut Promise;
-        // SAFETY: freshly allocated.
-        unsafe { pending(promise, references) }
-    }
-}
-
-/// A typed promise whose settled reference payload is traced precisely.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_promise_new_collectible(references: u32) -> *mut u8 {
+pub extern "C" fn perry_promise_new_typed(payload: u32) -> *mut u8 {
     static SHAPE: [u32; 3] = [0, 1, core::mem::offset_of!(Promise, owner) as u32];
-    // SAFETY: the static shape describes the owner field, independently of value-slot bits.
-    let promise = unsafe {
-        crate::roots::perry_gc_alloc(core::mem::size_of::<Promise>() as u32, SHAPE.as_ptr())
-    } as *mut Promise;
-    // SAFETY: freshly allocated; allocation never collects within this helper.
-    unsafe { pending(promise, references) }
-}
-
-/// Initialize fresh storage as a pending promise, where `references` types its settled value.
-///
-/// # Safety
-/// `promise` points to writable storage for a [Promise].
-unsafe fn pending(promise: *mut Promise, references: u32) -> *mut u8 {
-    // SAFETY: guaranteed by the caller.
+    // SAFETY: the allocation has the promise's shape and stays live during initialization.
     unsafe {
+        let promise =
+            crate::region::perry_alloc_shaped(size_of::<Promise>() as u32, SHAPE.as_ptr())
+                .cast::<Promise>();
         promise.write(Promise {
             state: PENDING,
             status: 0,
@@ -76,12 +51,12 @@ unsafe fn pending(promise: *mut Promise, references: u32) -> *mut u8 {
             waiters_tail: ptr::null_mut(),
             signal: Signal::new(promise.cast(), SignalKind::Promise),
             owner: ptr::null_mut(),
-            references: references != 0,
+            references: payload != Elements::Scalar as u32,
             cancellation_owned: false,
             observed: false,
-        })
-    };
-    promise.cast()
+        });
+        promise.cast()
+    }
 }
 
 /// A pending promise whose internal completion signal is already queued for the next turn.
@@ -134,11 +109,11 @@ pub extern "C" fn perry_promise_reuse(promise: *mut u8) -> *mut u8 {
     promise
 }
 
-fn settle(promise: *mut u8, state: u32, status: i32, value: u64) {
+fn settle(promise: *mut u8, owner: *mut u8, state: u32, status: i32, value: u64) {
     let promise = promise as *mut Promise;
     // SAFETY: compiled code passes live promises of the current task.
     unsafe {
-        if (*promise).state != PENDING {
+        if (*promise).state != PENDING || (*promise).owner != owner {
             return;
         }
         (*promise).state = state;
@@ -162,7 +137,12 @@ fn settle(promise: *mut u8, state: u32, status: i32, value: u64) {
             let kind = *frame.cast::<u32>();
             if kind == COMBINATOR_KIND {
                 unlink(observer);
-                accept_completion(&mut *frame.cast::<Combinator>(), promise);
+                let group = &mut *frame.cast::<Combinator>();
+                let index = (*observer.cast::<Input>()).index;
+                if group.accept(index, promise) {
+                    group.signal.arm();
+                    group.signal.fire();
+                }
             } else if kind == FUTURE_WRITER_KIND {
                 unlink_external(observer);
                 crate::future::wake_writer(frame);
@@ -178,7 +158,7 @@ fn settle(promise: *mut u8, state: u32, status: i32, value: u64) {
 /// Fulfil `promise` with the slot bits `value` and signal its observers.
 #[unsafe(no_mangle)]
 pub extern "C" fn perry_promise_resolve(promise: *mut u8, value: u64) {
-    settle(promise, FULFILLED, 0, value);
+    settle(promise, ptr::null_mut(), FULFILLED, 0, value);
 }
 
 /// Reject `promise` with exception code `status`, taking the pending exception object into
@@ -186,7 +166,13 @@ pub extern "C" fn perry_promise_resolve(promise: *mut u8, value: u64) {
 #[unsafe(no_mangle)]
 pub extern "C" fn perry_promise_reject(promise: *mut u8, status: i32) {
     let exception = core::mem::replace(&mut current().exception, ptr::null_mut());
-    settle(promise, REJECTED, status, exception as usize as u64);
+    settle(
+        promise,
+        ptr::null_mut(),
+        REJECTED,
+        status,
+        exception as usize as u64,
+    );
 }
 
 fn observe(promise: &mut Promise) {
@@ -581,34 +567,32 @@ pub(crate) extern "C" fn perry_promise_next(completion: *mut u8) -> *mut u8 {
 pub(crate) fn prepare_cancellation() {
     // SAFETY: active observers, their frames and promises are live members of this task.
     unsafe {
-        current().observers.visit(|observer| {
-            let frame = (*observer).frame;
-            if *frame.cast::<u32>() == COMBINATOR_KIND
-                && (*(*(frame.cast::<Combinator>())).result.cast::<Promise>()).state != PENDING
-            {
-                (*(*observer).promise).cancellation_owned = true;
-            }
-        });
         loop {
             let mut changed = false;
             current().observers.visit(|observer| {
+                let input = (*observer).promise;
+                if (*input).cancellation_owned {
+                    return;
+                }
                 let frame = (*observer).frame;
-                let kind = *frame.cast::<u32>();
-                if kind != COMBINATOR_KIND {
-                    // The generated frame's result promise is the third Wasm32 word.
+                let result = if *frame.cast::<u32>() == COMBINATOR_KIND {
+                    (*frame.cast::<Combinator>()).result.cast::<Promise>()
+                } else {
                     #[cfg(target_arch = "wasm32")]
-                    let result = *frame
-                        .add(crate::layout::async_frame::PROMISE as usize)
-                        .cast::<*mut Promise>();
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let result: *mut Promise = ptr::null_mut();
-                    if !result.is_null()
-                        && (*result).cancellation_owned
-                        && !(*(*observer).promise).cancellation_owned
                     {
-                        (*(*observer).promise).cancellation_owned = true;
-                        changed = true;
+                        *frame
+                            .add(crate::layout::async_frame::PROMISE as usize)
+                            .cast::<*mut Promise>()
                     }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        return;
+                    }
+                };
+                if !result.is_null() && ((*result).state != PENDING || (*result).cancellation_owned)
+                {
+                    (*input).cancellation_owned = true;
+                    changed = true;
                 }
             });
             if !changed {
@@ -644,241 +628,191 @@ pub(crate) fn cancel_observers() {
     }
 }
 
-const ALL: u32 = 0;
-const RACE: u32 = 1;
-const ALL_SETTLED: u32 = 2;
+/// Every pending input registers once, in the order the iterator produced it.
+#[repr(C)]
+struct Input {
+    observer: Observer,
+    index: usize,
+}
 
-/// In-progress `Promise.all`, `Promise.race`, or `Promise.allSettled` combinator frame (kind
-/// first) that awaits all pending inputs simultaneously. Settlements update counters, and a
-/// single native event publishes the combined result.
+/// `all` writes directly to a private result array. `race` and adoption take the
+/// first completion. A rejection decides any of the three operations.
 #[repr(C)]
 struct Combinator {
     kind: u32,
-    mode: u32,
     result: *mut u8,
-    inputs: *mut u8,
-    remaining: u32,
-    initialized: bool,
+    values: *mut Array,
+    numeric: bool,
+    remaining: usize,
     completed: *mut Promise,
     signal: Signal,
-    pin: u32,
-    references: bool,
 }
 
-fn input(inputs: *mut u8, index: u32) -> *mut Promise {
-    // SAFETY: an array of promises (layout of crate::array).
-    unsafe {
-        let data = *(inputs.add(crate::array::DATA as usize) as *const *const u64);
-        *data.add(index as usize) as usize as *mut Promise
-    }
-}
-
-/// Start a combinator over a snapshot of `inputs`, with observer storage for each pending one.
-fn combine(mode: u32, inputs: *mut u8, collectible: bool, references: bool) -> *mut u8 {
-    let result = if collectible {
-        perry_promise_new_collectible(u32::from(mode != RACE || references))
-    } else {
-        perry_promise_new()
-    };
-    // SAFETY: compiled code passes an array of promises (layout of crate::array).
-    let count = unsafe { *(inputs as *const u32) };
-    let snapshot = if collectible {
-        crate::array::perry_array_new_collectible(count, 1)
-    } else {
-        crate::array::perry_array_new(count)
-    };
-    let mut pending = 0;
-    // SAFETY: the fresh snapshot has capacity for `count` slots.
-    unsafe {
-        let data = *snapshot.add(crate::array::DATA as usize).cast::<*mut u64>();
-        for index in 0..count {
-            let promise = input(inputs, index);
-            observe(&mut *promise);
-            *data.add(index as usize) = promise as usize as u64;
-            pending += usize::from((*promise).state == PENDING);
+impl Combinator {
+    /// Returns true only for the input that decides the result.
+    unsafe fn accept(&mut self, index: usize, promise: *mut Promise) -> bool {
+        if !self.completed.is_null() {
+            return false;
         }
-        *snapshot.cast::<u32>() = count;
-    }
-    let inputs = snapshot;
-    let size = core::mem::size_of::<Combinator>() + pending * core::mem::size_of::<Observer>();
-    let frame = if collectible {
-        static SHAPE: [u32; 4] = [
-            0,
-            2,
-            core::mem::offset_of!(Combinator, result) as u32,
-            core::mem::offset_of!(Combinator, inputs) as u32,
-        ];
-        // SAFETY: exact pointer map of the frame.
-        unsafe { crate::roots::perry_gc_alloc(size as u32, SHAPE.as_ptr()) }
-    } else {
-        current().allocate(size)
-    } as *mut Combinator;
-    let pin = if collectible {
-        crate::roots::perry_gc_pin(frame.cast())
-    } else {
-        0
-    };
-    // SAFETY: freshly allocated.
-    unsafe {
-        frame.write(Combinator {
-            kind: COMBINATOR_KIND,
-            mode,
-            result,
-            inputs,
-            remaining: 0,
-            initialized: false,
-            completed: ptr::null_mut(),
-            signal: Signal::new(frame.cast(), SignalKind::Combinator),
-            pin,
-            references,
-        })
-    };
-    perry_combinator_step(frame as *mut u8);
-    result
-}
-
-/// `Promise.all(inputs)`.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_promise_all(inputs: *mut u8) -> *mut u8 {
-    combine(ALL, inputs, false, false)
-}
-
-/// `Promise.race(inputs)`.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_promise_race(inputs: *mut u8) -> *mut u8 {
-    combine(RACE, inputs, false, false)
-}
-
-/// `Promise.allSettled(inputs)`: fulfils with the settled inputs themselves, which compiled
-/// code reads as `{ status, value, reason }` (the promise layout above).
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_promise_all_settled(inputs: *mut u8) -> *mut u8 {
-    combine(ALL_SETTLED, inputs, false, false)
-}
-
-/// Typed combinator entry point, where `references` describes fulfilled input payloads.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_promise_combine_collectible(
-    mode: u32,
-    inputs: *mut u8,
-    references: u32,
-) -> *mut u8 {
-    combine(mode, inputs, true, references != 0)
-}
-
-fn reject_with(result: *mut u8, input: *mut Promise) {
-    // SAFETY: a rejected input keeps its exception object in its value slot.
-    unsafe {
-        current().exception = (*input).value as usize as *mut u8;
-        perry_promise_reject(result, (*input).status);
+        // SAFETY: this input owns exactly one slot in the fresh array, if present.
+        unsafe {
+            if self.values.is_null() || (*promise).state == REJECTED {
+                self.completed = promise;
+                return true;
+            }
+            let data = (*self.values).data;
+            let value = (*promise).value;
+            if self.numeric {
+                // A promise holds a pointer to a numeric pair. Arrays store the pair inline.
+                let words = Elements::Numeric.words();
+                ptr::copy_nonoverlapping(
+                    value as usize as *const u64,
+                    data.add(index * words),
+                    words,
+                );
+            } else {
+                *data.add(index) = value;
+            }
+        }
+        self.remaining -= 1;
+        self.remaining == 0
     }
 }
 
-/// Record bookkeeping without recursively resuming guest code or parent combinators.
-unsafe fn accept_completion(combinator: &mut Combinator, promise: *mut Promise) {
+fn combine(result: *mut u8, inputs: &[u64], collect: Option<Elements>) {
+    static SHAPE: [u32; 5] = [
+        0,
+        3,
+        core::mem::offset_of!(Combinator, result) as u32,
+        core::mem::offset_of!(Combinator, values) as u32,
+        core::mem::offset_of!(Combinator, completed) as u32,
+    ];
+    let inputs = inputs.iter().map(|&slot| slot as usize as *mut Promise);
+    // SAFETY: every input is a live promise. Registration never resumes guest code.
+    // Task observers retain the frame until its completion signal takes ownership.
     unsafe {
-        // Each registered input observer completes exactly once.
-        assert!(
-            combinator.remaining != 0,
-            "a combinator input completed twice"
+        let values = collect.map_or(ptr::null_mut(), |elements| {
+            let len = inputs.len() as u32;
+            let array = crate::array::perry_array_new_typed(len, elements as u32).cast::<Array>();
+            (*array).len = len;
+            array
+        });
+        let pending = inputs.clone().filter(|&p| (*p).state == PENDING).count();
+        let size = crate::byte_size(
+            pending as u32,
+            size_of::<Input>() as u32,
+            size_of::<Combinator>() as u32,
         );
-        combinator.remaining -= 1;
-        if (*combinator.result.cast::<Promise>()).state != PENDING {
-            release_combinator(combinator);
-            return;
+        let frame = crate::region::perry_alloc_shaped(size, SHAPE.as_ptr());
+        let group = frame.cast::<Combinator>();
+        group.write(Combinator {
+            kind: COMBINATOR_KIND,
+            result,
+            values,
+            numeric: collect == Some(Elements::Numeric),
+            remaining: inputs.len(),
+            completed: ptr::null_mut(),
+            signal: Signal::new(frame, SignalKind::Combinator),
+        });
+        (*result.cast::<Promise>()).owner = frame;
+        let mut next = group.add(1).cast::<Input>();
+        let mut ready = !values.is_null() && inputs.len() == 0;
+        for (index, promise) in inputs.enumerate() {
+            if (*promise).state == PENDING {
+                (*next).index = index;
+                attach_observer(promise.cast(), frame, next.cast());
+                current().observers.insert(next.cast());
+                next = next.add(1);
+            } else {
+                observe(&mut *promise);
+                ready |= (*group).accept(index, promise);
+            }
         }
-        note_completion(combinator, promise);
-        if combinator_ready(combinator) && combinator.signal.state == SignalState::Dormant {
-            combinator.signal.arm();
-            combinator.signal.fire();
+        if ready {
+            perry_combinator_step(frame);
         }
     }
 }
 
-/// Remember the first input that decides the result: any for `race`, a rejection for `all`.
-unsafe fn note_completion(combinator: &mut Combinator, promise: *mut Promise) {
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn perry_promise_combine(
+    inputs: *mut u8,
+    all: u32,
+    elements: u32,
+) -> *mut u8 {
+    // SAFETY: compiled code supplies a dense array of promises. A non-null
+    // output has exactly one slot per input and stays private until complete.
     unsafe {
-        if combinator.completed.is_null()
-            && (combinator.mode == RACE || (combinator.mode == ALL && (*promise).state == REJECTED))
-        {
-            combinator.completed = promise;
-        }
+        let array = &*inputs.cast::<Array>();
+        let promises = core::slice::from_raw_parts(array.data, array.len as usize);
+        let elements = Elements::decode(elements);
+        let collect = (all != 0).then_some(elements);
+        let payload = if collect.is_some() {
+            Elements::References
+        } else {
+            elements
+        };
+        let result = perry_promise_new_typed(payload as u32);
+        combine(result, promises, collect);
+        result
     }
 }
 
-/// The result is decided: an input completed it, or every input of `all`/`allSettled` settled.
-fn combinator_ready(combinator: &Combinator) -> bool {
-    !combinator.completed.is_null() || (combinator.mode != RACE && combinator.remaining == 0)
+/// Claim a resolver before executing a thenable's getter, which can reenter it.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn perry_promise_claim(result: *mut u8) -> u32 {
+    // SAFETY: compiled code supplies a live pending or settled promise.
+    let promise = unsafe { &mut *result.cast::<Promise>() };
+    if promise.state != PENDING || !promise.owner.is_null() {
+        return 0;
+    }
+    promise.owner = result;
+    1
 }
 
-/// Unpin a collectible combinator once it settled and no input observer refers to it.
-unsafe fn release_combinator(combinator: &mut Combinator) {
-    unsafe {
-        if combinator.remaining == 0
-            && combinator.pin != 0
-            && (*combinator.result.cast::<Promise>()).state != PENDING
-        {
-            crate::roots::perry_gc_unpin(combinator.pin);
-            combinator.pin = 0;
-        }
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn perry_promise_adopt(result: *mut u8, input: *mut u8) {
+    if result == input {
+        use crate::exception::{TAG_STRING, TYPE_ERROR, perry_exception_new};
+        let message =
+            crate::string::from_static(perry_abi::static_text!("Promise cannot resolve to itself"));
+        let error = perry_exception_new(TYPE_ERROR, TAG_STRING, message as usize as u64);
+        settle(
+            result,
+            result,
+            REJECTED,
+            TYPE_ERROR as i32,
+            error as usize as u64,
+        );
+    } else {
+        combine(result, &[input as usize as u64], None);
     }
 }
 
-/// Initialize a combinator or publish the result selected by its native completion event.
+/// Publish once, outside the input's observer traversal.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn perry_combinator_step(frame: *mut u8) {
-    // SAFETY: generated dispatch supplies a live combinator frame, rooted by its signal or pin.
+    // SAFETY: a live group is dispatched only when its result is decided.
     unsafe {
-        let frame = frame.cast::<Combinator>();
-        let combinator = &mut *frame;
-        let count = *combinator.inputs.cast::<u32>();
-        if !combinator.initialized {
-            combinator.initialized = true;
-            for index in 0..count {
-                let promise = input(combinator.inputs, index);
-                if (*promise).state == PENDING {
-                    let observers = frame.add(1).cast::<Observer>();
-                    let observer = observers.add(combinator.remaining as usize);
-                    attach_observer(promise.cast(), frame.cast(), observer);
-                    current().observers.insert(observer);
-                    combinator.remaining += 1;
-                } else {
-                    note_completion(combinator, promise);
-                }
-            }
-        }
-        if !combinator_ready(combinator) {
-            return;
-        }
-        if !combinator.completed.is_null() {
-            let completed = combinator.completed;
-            if (*completed).state == REJECTED {
-                reject_with(combinator.result, completed);
-            } else {
-                perry_promise_resolve(combinator.result, (*completed).value);
-            }
+        let group = &*frame.cast::<Combinator>();
+        let completed = group.completed;
+        if completed.is_null() {
+            settle(
+                group.result,
+                frame,
+                FULFILLED,
+                0,
+                group.values as usize as u64,
+            );
         } else {
-            let values = if combinator.pin != 0 {
-                crate::array::perry_array_new_collectible(
-                    count,
-                    u32::from(combinator.mode == ALL_SETTLED || combinator.references),
-                )
-            } else {
-                crate::array::perry_array_new(count)
-            };
-            let data = *values.add(crate::array::DATA as usize).cast::<*mut u64>();
-            for index in 0..count {
-                let promise = input(combinator.inputs, index);
-                *data.add(index as usize) = if combinator.mode == ALL_SETTLED {
-                    promise as usize as u64
-                } else {
-                    (*promise).value
-                };
-            }
-            *values.cast::<u32>() = count;
-            perry_promise_resolve(combinator.result, values as usize as u64);
+            settle(
+                group.result,
+                frame,
+                (*completed).state,
+                (*completed).status,
+                (*completed).value,
+            );
         }
-        release_combinator(combinator);
     }
 }
 
@@ -888,6 +822,62 @@ mod tests {
     use crate::{RuntimeInstance, region};
 
     #[test]
+    fn all_unpacks_both_words_of_each_numeric_input() {
+        RuntimeInstance::default().enter(|| {
+            region::perry_task_enter();
+            let input = perry_promise_new_typed(Elements::Numeric as u32);
+            let pair = [crate::layout::numeric::UNSIGNED as u64, u64::MAX];
+            perry_promise_resolve(input, pair.as_ptr() as usize as u64);
+            let mut data = [input as usize as u64; 2];
+            let mut inputs = Array {
+                len: 2,
+                cap: 2,
+                data: data.as_mut_ptr(),
+                holes: ptr::null_mut(),
+            };
+            let result = perry_promise_combine(
+                ptr::from_mut(&mut inputs).cast(),
+                1,
+                Elements::Numeric as u32,
+            );
+            // SAFETY: the pair and the fulfilled result array are live throughout this task.
+            unsafe {
+                let array = (*result.cast::<Promise>()).value as usize as *const Array;
+                assert_eq!((*array).len, 2);
+                assert_eq!(*(*array).data.cast::<[[u64; 2]; 2]>(), [pair; 2]);
+            }
+            region::perry_task_free();
+        });
+    }
+
+    #[test]
+    fn cancellation_follows_a_losing_race_input_through_pending_adoption() {
+        RuntimeInstance::default().enter(|| {
+            region::perry_task_enter();
+            let pending = perry_promise_new_typed(0);
+            let adopted = perry_promise_new_typed(0);
+            let winner = perry_promise_new_typed(0);
+            let race = perry_promise_new_typed(0);
+            assert_eq!(perry_promise_claim(adopted), 1);
+            perry_promise_adopt(adopted, pending);
+            perry_promise_resolve(winner, 42);
+            combine(
+                race,
+                &[adopted as usize as u64, winner as usize as u64],
+                None,
+            );
+            prepare_cancellation();
+            // SAFETY: all promises remain live until the task exits.
+            unsafe {
+                assert_eq!(perry_promise_cancellation_owned(pending), 1);
+                assert_eq!(perry_promise_cancellation_owned(winner), 0);
+            }
+            region::perry_task_cancel();
+            region::perry_task_free();
+        });
+    }
+
+    #[test]
     fn closing_a_settled_writer_preserves_other_awaiters() {
         RuntimeInstance::default().enter(|| {
             use crate::future::{
@@ -895,7 +885,7 @@ mod tests {
                 perry_future_write_wait,
             };
             region::perry_task_enter();
-            let promise = perry_promise_new();
+            let promise = perry_promise_new_typed(0);
             let mut frame = 0u32;
             let mut observer = Observer::default();
             let frame = (&raw mut frame).cast();
@@ -921,7 +911,7 @@ mod tests {
     fn shared_completions_allocate_no_per_observer_storage() {
         RuntimeInstance::default().enter(|| {
             region::perry_task_enter();
-            let promise = perry_promise_new();
+            let promise = perry_promise_new_typed(0);
             let count = 10_000;
             let stride = (16 + core::mem::size_of::<Observer>()).next_multiple_of(8);
             let frames = current().allocate(stride * count);
@@ -960,7 +950,7 @@ mod tests {
             assert!(perry_promise_event(host::EVENT_FUTURE_READ, handle).is_null());
             assert!(current().signals.is_empty());
             assert!(current().observers.is_empty());
-            let pending = perry_promise_new();
+            let pending = perry_promise_new_typed(0);
             perry_promise_wait(pending, frames, unsafe { frames.add(16) });
             region::perry_task_cancel();
             assert!(current().observers.is_empty());

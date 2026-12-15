@@ -344,6 +344,70 @@ console.log("byte-subclass", pair instanceof Uint8Array, pair instanceof Bytes, 
   console.log("define-properties-keys", symbolTarget[tag], lateTarget.a, typeof lateTarget.b, calls);
 }
 
+{
+  const first = [1], later = [2];
+  let saved: any, trace = "";
+  const proto = { set item(value: any) { trace += "s"; saved = value; } };
+  const source: any = {
+    get item() {
+      trace += "g";
+      delete this.gone;
+      Object.defineProperty(this, "later", { enumerable: true });
+      this.added = 4;
+      return first;
+    },
+    gone: 1,
+  };
+  Object.defineProperty(source, "later", { value: later, configurable: true });
+  const receiver = Object.create(proto);
+  Object.assign(receiver, source);
+  saved[0] = undefined;
+  receiver.later[0] = undefined;
+  const copy: any = { __proto__: proto, ...source };
+  console.log("copy-accessors", trace, first[0], later[0], Object.keys(receiver).join(),
+    Object.keys(copy).join(), copy.item === first);
+}
+
+{
+  const direct = [1], described = [2], thrown = [3];
+  let calls = 0;
+  const source: any = { get item() { calls++; return direct; } };
+  const target: any = {};
+  const descriptor = Object.getOwnPropertyDescriptor(source, "item");
+  console.log("has-accessor", Reflect.has(source, "item"), typeof descriptor?.get, calls);
+  source.item[0] = undefined;
+  Object.defineProperty(target, "x", { get value() { return described; } });
+  target.x[0] = undefined;
+  function copy(o: any): any {
+    try { return { ...o }; } catch (reason) { return { reason }; }
+  }
+  copy({ get x() { throw thrown; } }).reason[0] = undefined;
+  function extend(key: string, value: any) {
+    const record = { a: 1 };
+    Object.defineProperty(record, key, { get() { return value; }, enumerable: true });
+    return copy(record);
+  }
+  const extra = [4];
+  extend("later", extra).later[0] = undefined;
+  console.log("accessor-aliases", calls, direct[0], described[0], thrown[0], extra[0]);
+}
+
+{
+  class Holder {
+    get row(): any { return (this as any).saved; }
+    set row(value: any) { (this as any).saved = value; }
+  }
+  class Child extends Holder {
+    replace(key: "row", value: any) {
+      super[key] = value;
+      return super[key];
+    }
+  }
+  const row = [1];
+  new Child().replace("row", row)[0] = undefined;
+  console.log("super-accessor", row[0]);
+}
+
 // Conversions call Symbol.toPrimitive first, String converts a symbol, join reads the length
 // before it converts the separator, and builtin methods reached through a dynamic value are
 // Node's.
@@ -770,10 +834,11 @@ class Scale {
   // A sealed array shortens past its holes and refuses only to delete an element it holds.
   // Freezing a byte view with elements fixes its other properties before it throws, and its
   // elements stay writable.
+  function removeLast(values: any) { Reflect.deleteProperty(values, "3"); }
   const holed = (f: (xs: number[]) => unknown) => {
     const xs = [1, 2, 3, 4];
     delete xs[2];
-    delete xs[3];
+    removeLast(xs);
     Object.seal(xs);
     return t(() => f(xs)) + "=" + xs.length + Object.keys(xs).join("");
   };
@@ -825,6 +890,38 @@ class Scale {
   console.log("array-subclass", failure instanceof Failure, stack.peek(), stack.length, seen.join(), Array.isArray(stack), stack instanceof Stack,
     stack instanceof Array, JSON.stringify(stack), Object.getPrototypeOf(stack) === Stack.prototype, sized.length, 0 in sized,
     sized instanceof Sized);
+}
+{
+  class Scalar extends Number {}
+  const number = new Scalar(5);
+  const flag = new Boolean(false);
+  const boxed = Object("abc");
+  const list = [1], values = [2];
+  const assign = Object.assign;
+  const direct: any = Object.assign(5, { list });
+  const borrowed: any = assign(false, { values });
+  direct.list[0] = undefined;
+  borrowed.values[0] = undefined;
+  console.log("assign-wrapper", typeof direct, direct.valueOf(), list[0], typeof borrowed, borrowed.valueOf(), values[0]);
+  let inherited = false;
+  try { Object.create(boxed).valueOf(); } catch (e) { inherited = e instanceof TypeError; }
+  console.log("wrapper-slots", number.constructor === Scalar, number.valueOf(), flag.valueOf(), !!flag,
+    Object.prototype.valueOf.call(flag) === flag, inherited, boxed[1], Reflect.ownKeys(boxed).join(),
+    Reflect.deleteProperty(boxed, "0"), JSON.stringify([number, flag, boxed]));
+}
+{
+  function Pair(this: any, x: number, y: number) { this.sum = x + y; }
+  // @ts-expect-error An ordinary function with no declared construct signature.
+  const pair = new Pair(...[2, 3]);
+  class Target {}
+  const text = Reflect.construct(String, ["abc"], Target);
+  const error = Reflect.construct(TypeError, ["message"], Target);
+  const original = Object.freeze({ x: 1 });
+  class Derived extends Object {}
+  const instance = new Derived(original);
+  console.log("construction-prototype", pair.sum, text instanceof Target, text instanceof String, String.prototype.valueOf.call(text),
+    error instanceof Target, error instanceof TypeError, error.message, Object.create(TypeError.prototype) instanceof TypeError,
+    instance instanceof Derived, instance === original, Object.getPrototypeOf(original) === Object.prototype);
 }
 {
   // A caught value is what was thrown, such as an instance of a subclass of `Error` or of
@@ -1040,6 +1137,30 @@ class Inherits extends Ordered {}
     Sealed.has(Object.create(sealed)), Object.getOwnPropertyNames(sealed).length, Reflect.ownKeys(new Sealed()).length,
     JSON.stringify(sealed), ordered.before, ordered.after, Ordered.owns(Ordered), Ordered.owns(Inherits),
     Ordered.owns(ordered), failures.join("|"));
+}
+class PrivateRecord {
+  clear() {
+    const saved = this.#box;
+    return [Reflect.deleteProperty(saved, "a"), this.#box.a];
+  }
+  #box = { a: 1 };
+  static #boxOnClass = { a: 2 };
+  static clear() {
+    const saved = this.#boxOnClass;
+    return [Reflect.deleteProperty(saved, "a"), PrivateRecord.#boxOnClass.a];
+  }
+}
+class RootRecord {
+  static box = { a: 3 };
+  static clear() { return Reflect.deleteProperty(this.box, "a"); }
+}
+class ChildRecord extends RootRecord {
+  static box = { a: 4 };
+}
+{
+  const clear = RootRecord.clear;
+  console.log("private-records", JSON.stringify(new PrivateRecord().clear()), JSON.stringify(PrivateRecord.clear()),
+    clear.call(ChildRecord), RootRecord.box.a, ChildRecord.box.a);
 }
 class Reuse {
   constructor(target: any) { return target; }

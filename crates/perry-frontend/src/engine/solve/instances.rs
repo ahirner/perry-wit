@@ -3,15 +3,6 @@ use super::*;
 use crate::engine::types::ChildPairs;
 
 impl<'h, 'a> Solver<'h, 'a> {
-    pub(super) fn defaulted_argument(&mut self, incoming: Ty) -> Ty {
-        let value = self.types.exclude_absences(incoming, Absence::Undefined);
-        if value == Ty::NEVER {
-            Ty::BOTTOM
-        } else {
-            value
-        }
-    }
-
     pub(super) fn declared_arguments(&mut self, template: TemplateId) -> Result<Vec<Ty>> {
         let bindings = self.default_type_param_bindings(template);
         self.index
@@ -128,13 +119,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             TyKind::Object { index: None, .. }
             | TyKind::ClassInst(_)
             | TyKind::Generic { .. }
+            | TyKind::Dynamic
             | TyKind::Union(_)
                 if declared.is_some_and(|d| self.identity_view(d, ty)) =>
             {
                 true
             }
-            TyKind::ClassConstructor(_) | TyKind::Func(_) => true,
-            TyKind::Promise(_, reason) if reason != Ty::BOXED_REASON => true,
+            TyKind::ClassConstructor(_) | TyKind::Func(_) | TyKind::Promise(..) => true,
             TyKind::Array(seed) => {
                 let actual = self
                     .types
@@ -148,19 +139,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     )
                 })
             }
-            TyKind::Dynamic => declared.is_some_and(|ty| {
-                let structure = shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-                    .structure(ty)
-                    .unwrap_or(ty);
-                let element = match self.types.kind(structure) {
-                    TyKind::Array(element) => element,
-                    _ => structure,
-                };
-                self.collection_kind(element).is_some()
-                    || self
-                        .index
-                        .hierarchy_annotation(self.decls, self.types.kind(ty))
-            }),
             TyKind::Regex(_) => {
                 declared.is_none_or(|d| self.types.is_open(d) || self.regex_annotation(d))
             }
@@ -233,6 +211,27 @@ impl<'h, 'a> Solver<'h, 'a> {
         } = req;
         let view = self.index.view(template);
         let runtime = self.index.in_runtime(template);
+        let settle = view.kind.resolve_site().and_then(|site| {
+            let ty = *self.index.expressions.annotations.get(site)?;
+            let owner = capture_owner.instance()?;
+            Some(
+                self.index
+                    .substitute(self.types, ty, &self.type_bindings[owner]),
+            )
+        });
+        let settle = if settle.is_some()
+            && let (Some(&input), Some(reader)) = (args.first(), caller)
+            && self.may_have_then(reader, input, call_byte_offset)?
+        {
+            None
+        } else {
+            settle
+        };
+        let args = if matches!(view.kind, TemplateKind::Settler { .. }) {
+            &args[..args.len().min(view.input_arity())]
+        } else {
+            args
+        };
         let receiver = if view.captures_this {
             capture_owner.receiver(&self.instances)
         } else if let Some(Receiver::Object(ty)) = receiver
@@ -294,6 +293,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                     ty
                 };
                 let value = self.shared_array_argument(ty);
+                if let Some(declared) = settle
+                    && let Some(reader) = caller
+                {
+                    let actual = self.types.widened(value);
+                    if self.types.is_promise_ty(actual) {
+                        return self.promise_layout(reader, declared, actual);
+                    }
+                    return self.result_layout(reader, declared, actual);
+                }
                 let local = view
                     .params
                     .get(i)
@@ -347,14 +355,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             canonical_buf.as_slice()
         } else {
             args
-        };
-        let is_promise_handle = matches!(
-            view.kind,
-            TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_)
-        );
-        let args = match args {
-            [first, ..] if is_promise_handle => std::slice::from_ref(first),
-            _ => args,
         };
         let inputs = self.types.tuple(args);
         let args_key = self.argument_key(inputs, caller);
@@ -544,7 +544,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let incoming = supplied.unwrap_or(Ty::VOID);
                 let incoming = if self.index.locals.rows[local]
                     .flags
-                    .intersects(LocalFlags::WRITTEN)
+                    .contains(LocalFlags::REASSIGNED)
                 {
                     self.types.widened(incoming)
                 } else {
@@ -556,12 +556,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     || self.specialized_argument(incoming, Some(declared))
                 {
                     incoming
-                } else if param.default.is_some() {
-                    if !self.types.is_open(declared) {
-                        declared
-                    } else {
-                        self.defaulted_argument(incoming)
-                    }
                 } else if self.types.fixes_layout(declared) {
                     self.declared_storage(caller, declared, incoming)
                 } else {
@@ -573,6 +567,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(incoming) = supplied.filter(|_| !param.is_rest) {
                 self.constrain_array_element(incoming, declared);
             }
+            let bound_ty = if param.default.is_some()
+                && supplied.is_none_or(|ty| self.types.may_be_undefined(ty))
+            {
+                self.types.with_absences(bound_ty, Absence::Undefined)
+            } else {
+                bound_ty
+            };
             let bound_ty = if invocation.boxed() || param.is_rest {
                 self.declaration_layout(bound_ty)
             } else {
@@ -663,7 +664,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             capture_owner,
             args: param_inputs,
             return_loc,
-            reject_payload: None,
             throw_loc: self.facts.alloc(Ty::BOTTOM),
             partial_record_result: None,
             declared_result: explicit_return,
@@ -675,25 +675,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         });
         self.type_bindings.push(type_bindings.into_boxed_slice());
         self.instance_index.insert(key, inst_id);
-        let mut sites = InstanceSites::default();
-        for &(site, kind, resolve_tid, reject_tid) in self.index.promises(template) {
-            let resolution = SiteResolution::Promise {
-                value_loc: self.facts.alloc(Ty::BOTTOM),
-                settlers: [resolve_tid, reject_tid],
-                plan: match kind {
-                    crate::engine::boundary::PromiseSiteKind::New => PromisePlan::PendingExecutor,
-                    crate::engine::boundary::PromiseSiteKind::Await => PromisePlan::AwaitValue,
-                },
-            };
-            sites.0.push((
-                site,
-                SiteEntry {
-                    resolution: Some(resolution),
-                    ..SiteEntry::default()
-                },
-            ));
-        }
-        self.inst_sites.push(sites);
+        self.inst_sites.push(InstanceSites::default());
         self.generated_calls.push(GeneratedCalls::default());
         self.subscriptions.inputs.push(Vec::new());
         self.facts.origins.scopes.push(Default::default());

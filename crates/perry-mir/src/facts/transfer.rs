@@ -275,7 +275,7 @@ impl Solver {
                 && matches!((lhs, rhs), (Range::Bounds(a), Range::Bounds(b))
                     if (a.lower < 0 && b.lower <= 0 && b.upper >= 0)
                         || (b.lower < 0 && a.lower <= 0 && a.upper >= 0));
-            if may_produce_negative_zero || (!fits_register && !self.can_specialize(ctx, id)) {
+            if may_produce_negative_zero || (!fits_register && !self.analysis.keys[id].specialize) {
                 if inputs.iter().any(|&input| {
                     let facts = self.analysis.states[id].value(input);
                     facts.domain == Fact::Numeric
@@ -384,7 +384,7 @@ impl Solver {
             }
             BuiltinContract::Predicate => return None,
             BuiltinContract::NumberOnly => {
-                let numeric = if self.can_specialize(ctx, id) {
+                let numeric = if self.analysis.keys[id].specialize {
                     Fact::Numeric
                 } else {
                     Fact::Original
@@ -491,14 +491,6 @@ impl Solver {
         }
     }
 
-    /// Check whether context `id` may assign lossless 64-bit numeric representations to values.
-    /// Async functions retain their promise payload representations.
-    fn can_specialize(&self, ctx: &Context, id: usize) -> bool {
-        let key = &self.analysis.keys[id];
-        key.specialize
-            && !crate::calls::is_async(ctx, &self.analysis.bodies[&key.function].function)
-    }
-
     /// Aliases carry the same requirements back to their sources.
     fn flow(&mut self, id: usize, result: Value, input: Value) {
         self.require(id, input, self.analysis.states[id].usage(result));
@@ -573,9 +565,6 @@ impl Solver {
             for input in operation.operands() {
                 self.require(id, input, Demand::Observed(None));
             }
-        }
-        if kind == OperationKind::PromiseSettle {
-            self.require(id, operation.get_operand(1), Demand::Original);
         }
         if kind == OperationKind::Return {
             let mut changed = false;

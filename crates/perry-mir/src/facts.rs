@@ -44,6 +44,7 @@ pub(crate) use value::RegexOrigin;
 use value::{Demand, Presence, Representation, ValueFacts, ValueState};
 mod outcomes;
 use outcomes::Outcomes;
+pub(crate) use outcomes::project_fulfilled;
 
 pliron::dict_key!(WIT_SIGNATURE, "perry_wit_signature");
 pliron::dict_key!(SPECIALIZATION, "perry_specialization");
@@ -313,13 +314,13 @@ struct State {
     callers: BTreeSet<(usize, usize)>,
     origins: HashMap<Value, BTreeSet<usize>>,
     summary: crate::effects::Summary,
-    heap_values: HashMap<Value, usize>,
+    heap_values: HashMap<Value, heap::CellId>,
 }
 
 #[derive(Clone, Copy, Default)]
 struct ResultFact {
     facts: ValueFacts,
-    heap: Option<usize>,
+    heap: Option<heap::CellId>,
 }
 
 impl State {
@@ -525,8 +526,7 @@ impl ProgramFacts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Work {
     Operation(usize, usize),
-    OpenObject(usize),
-    ReconcileCell(usize),
+    OpenObject(heap::ObjectId),
 }
 
 #[derive(Default)]
@@ -833,7 +833,6 @@ impl Analysis for ProgramFacts {
             match item {
                 Work::Operation(id, index) => solver.process(ctx, id, index)?,
                 Work::OpenObject(object) => solver.open_object(ctx, object)?,
-                Work::ReconcileCell(cell) => solver.reconcile_cell(ctx, cell),
             }
         }
         Ok(solver.analysis)

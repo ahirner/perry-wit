@@ -30,10 +30,104 @@ function sum(input: number, make: (n: number) => Generator<number, void, undefin
     for (const n of make(input)) total += n;
     return total;
 }
+export function delegated() {
+    let closed = 0;
+    const step = { done: false, value: 7 };
+    const source = {
+        [Symbol.iterator]() { return this; },
+        next() { return step; },
+        return() { closed++; return { done: true }; }
+    };
+    function* sequence() { yield* [1]; yield* source; }
+    const it = sequence();
+    if (it.next().value !== 1 || it.next() !== step) return -1;
+    try { it.throw(0); return -2; }
+    catch (e) { return e instanceof TypeError ? closed : -3; }
+}
+
+class Brand {
+    #token;
+    static *check() { return #token in (yield 1); }
+}
+export function checkBrand() {
+    const iterator = Brand.check();
+    const first = iterator.next();
+    const last = iterator.next(new Brand());
+    return !first.done && first.value === 1 && last.done && last.value ? 1 : 0;
+}
+
+export function storage() {
+    const row = [1], failure = [2];
+    function* feed() {
+        yield* [{row}];
+        throw failure;
+    }
+    const iterator = feed();
+    iterator.next().value.row[0] = undefined;
+    try {
+        for (const unexpected of iterator) return -1;
+        return -2;
+    } catch (error) {
+        error[0] = undefined;
+        return row[0] === undefined && failure[0] === undefined ? 1 : 0;
+    }
+}
+
+export function captured() {
+    function* sequence() {
+        let value: any;
+        yield value;
+        value = null;
+        yield value;
+        value = 2;
+        yield value;
+    }
+    const it = sequence();
+    return it.next().value === undefined && it.next().value === null && it.next().value === 2 ? 1 : 0;
+}
+
+export function pattern() {
+    let closed = 0;
+    function* pair() {
+        try { yield 1; yield 2; }
+        finally { closed++; }
+    }
+    const [a] = pair();
+    let b;
+    [b] = pair();
+    return a === 1 && b === a ? closed : 0;
+}
+
+export function parameters(n: number) {
+    let calls = 0;
+    function* take([head = ++calls, ...rest]) { calls += 10; yield head; yield rest[0]; }
+    const iter = take([undefined, n]);
+    if (calls !== 1) return -1;
+    if (iter.next().value !== 1 || iter.next().value !== n) return -2;
+    try { take(null); return -3; }
+    catch (e) { if (!(e instanceof TypeError)) return -4; }
+    function* nested({w: {x} = undefined}) { yield x; }
+    try { nested({}); return -5; }
+    catch (e) { if (!(e instanceof TypeError)) return -6; }
+    function* early(head = tail, tail = 2) { yield head; }
+    try { early(); return -7; }
+    catch (e) { if (!(e instanceof ReferenceError)) return -8; }
+    function* delayed(head = () => tail, tail = n) { yield head(); }
+    return delayed().next().value === n ? calls : -9;
+}
 export function run(n: number) { return sum(n, x => unpack(x)); }
 export function recursive(n: number) { return sum(n, x => countdown(x)); }
 "#,
-        &[("run", &[7.0], 60.0), ("recursive", &[7.0], 30.0)],
+        &[
+            ("run", &[7.0], 60.0),
+            ("recursive", &[7.0], 30.0),
+            ("parameters", &[7.0], 11.0),
+            ("delegated", &[], 1.0),
+            ("checkBrand", &[], 1.0),
+            ("storage", &[], 1.0),
+            ("pattern", &[], 2.0),
+            ("captured", &[], 1.0),
+        ],
     )
 }
 
@@ -682,6 +776,55 @@ export function tupleJoinAliases() {
 }
 
 #[test]
+fn iteration_binds_each_value_after_reading_the_live_source() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+export function run() {
+    const values = [1, 2];
+    const alias = values;
+    const shared = [], distinct = [];
+    for (var item of values) {
+        if (item === 1) alias.push(3);
+        shared.push(() => item);
+    }
+    for (let item of alias) distinct.push(() => item);
+    let last = 0;
+    for ([last] of [[item], [item + 1]]) {}
+    return shared[0]() * 100 + distinct[0]() * 10 + last;
+}
+
+export function projected() {
+    const row = [1];
+    const source: any = {};
+    source[Symbol.iterator] = () => ({ next() { return { done: false, value: row }; } });
+    function mutate(input: any) {
+        for (const item of input) { item[0] = undefined; break; }
+    }
+    mutate(source);
+    return row[0] === undefined ? 1 : 0;
+}
+
+export function saved() {
+    var source = {};
+    source[Symbol.iterator] = function* () { yield 7; };
+    const previous = source;
+    source = {};
+    const [item] = previous;
+    const receiver: any = {};
+    receiver[Symbol.iterator] = previous[Symbol.iterator];
+    for (const next of receiver) return item === 7 && next === item ? 7 : 0;
+    return -1;
+}
+"#,
+        &[
+            ("run", &[], 314.0),
+            ("saved", &[], 7.0),
+            ("projected", &[], 1.0),
+        ],
+    )
+}
+
+#[test]
 fn sparse_arrays_preserve_presence_and_iteration() -> anyhow::Result<()> {
     assert_numbers(
         r#"
@@ -712,6 +855,8 @@ export function presence() {
  if(visited!==2 || holes.some(()=>true) || !holes.every(()=>false))return 7;
  const nullable=[,null,undefined];
  if(0 in nullable || nullable[0]!==undefined || nullable[1]!==null || !(2 in nullable))return 8;
+ const copied=Array.from(nullable);
+ if(!(0 in copied) || copied[0]!==undefined || copied[1]!==null || copied[1]!=copied[2])return 12;
  const nested=[undefined,[,1],,[,2,,]];
  if(nested.flat().join(',')!==',1,2' || nested.flat().length!==3 || !(0 in nested.flat()))return 9;
  const leaf=[undefined];

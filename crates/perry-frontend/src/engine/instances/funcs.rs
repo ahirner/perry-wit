@@ -20,16 +20,23 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         })
     }
 
-    pub(super) fn local_location(
+    pub(super) fn local_value(
         &self,
         owner: CaptureOwner,
         local: LocalIdx,
-    ) -> Option<super::LocId> {
-        owner.location(
+    ) -> Option<(super::LocId, Ty)> {
+        let binding = self.index.locals.rows[local];
+        let loc = owner.location(
             &self.solved.instances,
-            self.index.locals.rows[local],
+            binding,
             self.solved.collapsed_locals[local],
-        )
+        )?;
+        // A throw can prevent every assignment after a hoisted declaration.
+        let ty = match self.solved.locations[loc] {
+            Ty::BOTTOM if binding.flags.contains(LocalFlags::DEFERRED) => Ty::VOID,
+            ty => ty,
+        };
+        Some((loc, ty))
     }
 
     fn capture_fields(&self, ident: FuncIdentity) -> Result<Vec<EnvironmentField>> {
@@ -37,11 +44,8 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         let mut fields = Vec::with_capacity(caps.len());
         for &local in caps {
             let cap_id = self.index.locals.rows[local].id;
-            let cap_ty = match self
-                .local_location(ident.capture_owner, local)
-                .map(|loc| self.solved.locations[loc])
-            {
-                Some(ty) if !matches!(ty, Ty::BOTTOM | Ty::OPEN) => ty,
+            let cap_ty = match self.local_value(ident.capture_owner, local) {
+                Some((_, ty)) if !matches!(ty, Ty::BOTTOM | Ty::OPEN) => ty,
                 _ => {
                     let err = self.annotate_local(
                         diag!(
@@ -96,12 +100,9 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
             return Ok(*layout);
         }
         let fields = match self.index.view(ident.template).kind {
-            TemplateKind::PromiseResolve(site) | TemplateKind::PromiseReject(site) => {
-                let loc = super::SiteEntry::promise(
-                    &self.solved.inst_sites,
-                    ident.capture_owner,
-                    site.index,
-                )?;
+            TemplateKind::Settler { site, .. } => {
+                let loc =
+                    super::SiteEntry::promise(&self.solved.inst_sites, ident.capture_owner, site)?;
                 let elem = self.solved.locations[loc];
 
                 vec![EnvironmentField::Settler(elem)]

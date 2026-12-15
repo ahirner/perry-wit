@@ -1,5 +1,6 @@
 //! Entry-module declarations that implement the selected world's exports.
 use super::Locations;
+use crate::source::declared_key;
 use crate::wit::{ResourceId, WitValue};
 use perry_contract::{WorldFunction, types::Input};
 use perry_hir::types::FuncId;
@@ -160,9 +161,11 @@ impl<'a> Scope<'a> {
                 };
                 let (name, decl) = match &**p {
                     ast::Prop::Shorthand(id) => (id.sym.as_str(), self.0.get(&id.to_id())?.1),
-                    ast::Prop::KeyValue(kv) => (key(&kv.key)?, Declaration::Value(&kv.value)),
+                    ast::Prop::KeyValue(kv) => {
+                        (declared_key(&kv.key)?, Declaration::Value(&kv.value))
+                    }
                     ast::Prop::Method(m) => (
-                        key(&m.key)?,
+                        declared_key(&m.key)?,
                         if m.function.is_generator {
                             Declaration::GeneratorMethod(m.span())
                         } else {
@@ -278,7 +281,7 @@ pub(super) fn resolve<'a, 'r>(
                 let ast::ClassMember::Method(m) = m else {
                     continue;
                 };
-                if let Some(name) = key(&m.key) {
+                if let Some(name) = declared_key(&m.key) {
                     methods.entry((owner, m.is_static, name)).or_insert(m.span);
                     continue;
                 }
@@ -431,14 +434,6 @@ fn interface_name<'a>(
     match key {
         WorldKey::Name(n) => Some(n),
         WorldKey::Interface(_) => r.interfaces[id].name.as_deref(),
-    }
-}
-
-fn key(prop: &ast::PropName) -> Option<&str> {
-    match prop {
-        ast::PropName::Ident(id) => Some(&id.sym),
-        ast::PropName::Str(s) => s.value.as_str(),
-        _ => None,
     }
 }
 

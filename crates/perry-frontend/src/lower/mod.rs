@@ -21,6 +21,7 @@ pub(crate) mod json;
 mod operators;
 pub(super) mod program;
 mod promises;
+use crate::source::Adoption;
 mod resources;
 mod shapes;
 use crate::engine::boundary::ArgumentsUse;
@@ -40,14 +41,13 @@ use perry_mir::{
     AllocOp, ArrayGetOp, ArrayLenOp, ArrayNewOp, ArrayPushOp, ArraySetOp, ArrayTruncateOp,
     ArrayType, AsyncCallOp, AwaitOp, BigIntType, BinaryKind, BinaryOp as MirBinary, BrOp,
     BytesType, CallOp, CatchOp, Combinator, CompareKind, CompareOp as MirCompare, ConcatOp,
-    CondBrOp, ErrorKind, ErrorNewOp, ExceptionIsOp, ExceptionType, ExitOp, FieldGetOp,
-    FieldPresentOp, FieldSetOp, Intrinsic, IsNullOp, IsUndefinedOp, JsonStringifyOp, JsonType,
-    LoadOp, NullOp, NumericCastOp, OmittedOp, OptionalCastOp, PlironResultExt as _,
-    PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp, PromiseSettleOp,
-    PromiseType, RaiseOp, RecordKind, RecordType, RethrowOp, ReturnOp, SettledField,
-    SettledFieldOp, StoreOp, StringLenOp, StringType, TimerOp, ToNumberOp, ToStringOp, UndefOp,
-    UndefinedOp, UnwrapOp, WrapOp, absence, admits_undefined, may_throw, optional_parts,
-    optional_value, present_type, property_flags::ENUMERABLE, set_async,
+    CondBrOp, ErrorKind, ErrorNewOp, ExceptionType, ExitOp, FieldGetOp, FieldPresentOp, FieldSetOp,
+    Intrinsic, IsNullOp, IsUndefinedOp, JsonStringifyOp, JsonType, LoadOp, NeverType, NullOp,
+    NumericCastOp, OmittedOp, OptionalCastOp, PlironResultExt as _, PromiseCombinatorOp,
+    PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp, PromiseSettleOp, PromiseType, RaiseOp,
+    RecordKind, RecordType, RethrowOp, ReturnOp, StoreOp, StringLenOp, StringType, TimerOp,
+    ToNumberOp, ToStringOp, UndefOp, UndefinedOp, UnwrapOp, WrapOp, absence, admits_undefined,
+    may_throw, optional_parts, optional_value, present_type, property_flags::ENUMERABLE, set_async,
 };
 use perry_wit_diagnostics::{
     Diagnostic, Result, bail_diag, bail_internal, bail_unsupported, codes, diag, ensure_diag,
@@ -78,8 +78,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::shapes::Imported;
 use builder::{EXIT_STATUS, FunctionBuilder, LocalBinding};
-use coerce::{Kind, is_integer64, kind, void_type};
+use coerce::{Kind, is_integer64, kind};
 use frame::{Control, Handler, Jump, This};
+use perry_mir::void_type;
 use program::{Body, Functions, Signature};
 
 /// The function `wasi:cli/run` binds to: the top-level statements of a module without exported

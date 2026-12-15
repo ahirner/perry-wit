@@ -174,7 +174,7 @@ impl Output {
                     let status = crate::exception::perry_exception_raise(exception);
                     crate::promise::perry_promise_reject(promise, status as i32);
                 } else {
-                    crate::promise::perry_promise_resolve(promise, crate::UNDEFINED_BITS);
+                    crate::promise::perry_promise_resolve(promise, perry_abi::UNDEFINED_BITS);
                 }
             }
         }

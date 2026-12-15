@@ -1,7 +1,11 @@
 //! Built-in function reading, reflective observation, and activation.
 use super::*;
 
-enum Key {
+pub(super) fn numeric_name(name: &str) -> bool {
+    name.parse::<f64>().is_ok()
+}
+
+pub(super) enum Key {
     Number,
     IndexName,
     Name(shapes::TypeName),
@@ -11,7 +15,7 @@ enum Key {
 }
 
 impl<'h, 'a> Solver<'h, 'a> {
-    fn key(&self, ty: Ty) -> Key {
+    pub(super) fn key(&self, ty: Ty) -> Key {
         match self.types.kind(ty) {
             TyKind::Literal(name)
                 if perry_mir::array_index(name.get(self.ctx).as_bytes()).is_none() =>
@@ -59,15 +63,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         let inherited = matches!(site, Expr::In { .. });
         let member = hir_compat::MemberKey::computed(key, 0);
         let (receiver, name) = if inherited {
-            let name = self.eval_expr(s, key)?;
+            let name = self.eval_exact(s, key)?;
             (self.eval_object(s, object, member)?, name)
         } else {
             (
                 self.eval_object(s, object, member)?,
-                self.eval_expr(s, key)?,
+                self.eval_exact(s, key)?,
             )
         };
-        let name = self.literal_type(key).unwrap_or(name);
         if self.types.kind(receiver).is_array() && matches!(self.key(name), Key::Number) {
             self.record_site(s.inst, site, SiteResolution::NativeSlot);
             return Ok(Ty::BOOLEAN);
@@ -114,9 +117,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// Effects of copying all enumerable own keys from a source to the target of Object.assign.
     pub(super) fn note_assigned_keys(&mut self, target: Ty, expr: &'h Expr, source: Ty) {
-        if let Some(mut fields) =
-            hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
-        {
+        if let Some(mut fields) = self.index.expressions.object_fields(expr) {
             if fields.any(|(name, _)| name == "then") {
                 self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
             }
@@ -190,20 +191,19 @@ impl<'h, 'a> Solver<'h, 'a> {
         // A computed key alone must not allocate the prototype registry. A wildcard
         // call that reaches a built-in installs its home with the method.
         if observed == MemberRead::Exact
-            && !self.reads_enumerable_keys(reader)
+            && !self.runs_natively(reader)
             && (read(BuiltinKey::Name("prototype")) || read(BuiltinKey::Name("__proto__")))
         {
             self.facts.flags.reads_prototype = true;
         }
-        if named && !self.reads_enumerable_keys(reader) && read(BuiltinKey::Symbol("toStringTag")) {
+        if named && !self.runs_natively(reader) && read(BuiltinKey::Symbol("toStringTag")) {
             self.facts.flags.reads_to_string_tag = true;
         }
         let reads_to_string = read(BuiltinKey::Name("toString"));
-        for template in self.index.builtins() {
-            if let TemplateKind::Builtin(builtin) = self.index.view(template).kind
-                && builtin.homes().intersects(homes)
-                && (builtin.matches(&read)
-                    || (reads_to_string && builtin.key.symbol_named("toStringTag")))
+        for (template, builtin) in self.index.builtins() {
+            if builtin
+                .keys_at(homes)
+                .any(|key| read(key) || reads_to_string && key.symbol_named("toStringTag"))
             {
                 self.template_uses[template].observe(reader, observed);
             }
@@ -246,7 +246,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.record_builtin_reads(reader, observed, true, homes, |key| key.named(name));
         }
         if self.is_index(key) {
-            self.record_class_reads(reader, observed, |name| name.parse::<f64>().is_ok());
+            self.record_class_reads(reader, observed, numeric_name);
             return;
         }
         if let Some(names) = self.literal_names(key) {
@@ -256,7 +256,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             });
         } else if key == Ty::SYMBOL {
             self.record_builtin_reads(reader, observed, true, homes, |key| key.is_symbol());
-        } else if !self.reads_enumerable_keys(reader) {
+        } else if !self.runs_natively(reader) {
             self.read_any_key(reader, observed, homes);
         }
     }
@@ -317,13 +317,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn native_error(&self, ty: Ty) -> bool {
         self.direct_homes(self.types.kind(ty))
             .intersects(Homes::of(&[Home::ErrorPrototype]))
-    }
-
-    /// Whether `reader` is a function of the runtime module, which reads computed keys and key
-    /// lists only for enumerable own properties and replacer lists (see [Self::record_key]): a
-    /// built-in member observes what its row does.
-    pub(super) fn reads_enumerable_keys(&self, reader: InstanceId) -> bool {
-        self.index.in_runtime(self.instances[reader].template)
     }
 
     /// Guest operations summarize writes before their runtime implementations erase operands.
@@ -388,7 +381,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// Records that `reader` mutates a dynamic object, unless it is a `runtime.ts` function.
     pub(super) fn note_dynamic_mutation(&mut self, reader: InstanceId) {
-        if !self.reads_enumerable_keys(reader) {
+        if !self.runs_natively(reader) {
             self.facts.flags.mutates_dynamic = true;
         }
     }
@@ -413,17 +406,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.record_home_read(reader, MemberRead::Exact, home);
     }
 
-    pub(super) fn record_home_read(
-        &mut self,
-        reader: InstanceId,
-        observed: MemberRead,
-        home: Home,
-    ) {
-        self.facts.flags.homes.insert(Homes::of(&[home]));
-        for template in self.index.builtins() {
-            if let TemplateKind::Builtin(builtin) = self.index.view(template).kind
-                && builtin.home == home
-            {
+    fn record_home_read(&mut self, reader: InstanceId, observed: MemberRead, home: Home) {
+        self.facts.flags.homes.insert(Homes::of(home.chain()));
+        for (template, builtin) in self.index.builtins() {
+            if home.chain().contains(&builtin.home) {
                 self.template_uses[template].observe(reader, observed);
             }
         }
@@ -456,7 +442,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             op => op,
         };
         let second = operands.map(|operands| operands.get(1).copied());
-        let lists = !self.reads_enumerable_keys(reader);
+        let lists = !self.runs_natively(reader);
         match op {
             JsonDescriptor | JsonHasProperty | JsonDefineProperty | JsonReflectDelete => {
                 let observed = match op {
@@ -572,7 +558,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.make_dynamic(key);
             if self.operand_may_call(reader, index, key, true) {
                 let args = [target, index].map(|expr| Value::dynamic(self.operand(expr).origin));
-                self.record_runtime_call(reader, Runtime::HasProperty, &args, None)?;
+                self.record_runtime_call(reader, Runtime::HasProperty, &args)?;
             }
         }
         if let Some(function) = Runtime::for_intrinsic(op) {
@@ -593,7 +579,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .collect();
                 self.read_builtins(reader, |key| names.iter().any(|name| key.named(name)));
             }
-            None if self.reads_enumerable_keys(reader) => {}
+            None if self.runs_natively(reader) => {}
             None => {
                 self.read_builtins(reader, |_| true);
             }
@@ -605,10 +591,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let flags = &self.facts.flags;
         self.index
             .builtins()
-            .filter_map(|template| {
-                let TemplateKind::Builtin(builtin) = self.index.view(template).kind else {
-                    return None;
-                };
+            .filter_map(|(template, builtin)| {
                 let usage = self.template_uses[template];
                 let arm = usage
                     .arm
@@ -619,12 +602,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                         MemberRead::Integrity => {
                             flags.reads_prototype
                                 || flags.uses_global_this
-                                || builtin.home.constructor().is_some()
+                                || builtin.home.is_static()
                         }
                         MemberRead::Presence => true,
                         _ => builtin.data().is_some(),
                     };
-                    if !observable || !builtin.homes().intersects(flags.homes) {
+                    if !observable || builtin.keys_at(flags.homes).next().is_none() {
                         return None;
                     }
                 }
@@ -667,18 +650,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             let mut rows: Vec<_> = self
                 .index
                 .builtins()
-                .filter_map(|template| match self.index.view(template).kind {
-                    TemplateKind::Builtin(builtin) if builtin.homes().intersects(homes) => {
-                        let (reader, observed) = self.template_uses[template].reader?;
-                        // A wildcard reaches a method body through a boxed call. Evaluating it
-                        // earlier would let its own callback calls activate the whole dispatcher.
-                        let callable = observed == MemberRead::Exact
-                            || (observed == MemberRead::Wildcard
-                                && self.facts.flags.observes(DynamicSource::BoxedCall));
-                        (callable && builtin.data().is_none())
-                            .then_some((template, reader, observed))
-                    }
-                    _ => None,
+                .filter(|(_, row)| row.data().is_none() && row.keys_at(homes).next().is_some())
+                .filter_map(|(template, _)| {
+                    let (reader, observed) = self.template_uses[template].reader?;
+                    // A wildcard reaches a method body through a boxed call. Evaluating it
+                    // earlier would let its own callback calls activate the whole dispatcher.
+                    let callable = observed == MemberRead::Exact
+                        || (observed == MemberRead::Wildcard
+                            && self.facts.flags.observes(DynamicSource::BoxedCall));
+                    callable.then_some((template, reader, observed))
                 })
                 .collect();
             for (&cid, class) in &self.index.classes {
@@ -698,22 +678,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             let before = self.facts.flags.homes;
-            let mut extra = Vec::new();
             for &(template, reader, observed) in &rows {
-                if let TemplateKind::Builtin(builtin) = self.index.view(template).kind {
-                    use crate::engine::boundary::BoxedBuiltin::*;
-                    let needed: &[Home] = match builtin.action {
-                        StringIterator => &[Home::StringIteratorPrototype, Home::IteratorPrototype],
-                        _ if builtin.home == Home::GeneratorPrototype => &[Home::IteratorPrototype],
-                        _ => &[],
-                    };
-                    for &home in needed {
-                        extra.push((reader, observed, home));
-                    }
+                if let TemplateKind::Builtin(builtin) = self.index.view(template).kind
+                    && builtin.action == crate::engine::boundary::BoxedBuiltin::StringIterator
+                {
+                    self.record_home_read(reader, observed, Home::StringIteratorPrototype);
                 }
-            }
-            for (reader, observed, home) in extra {
-                self.record_home_read(reader, observed, home);
             }
             for (template, reader, _) in rows {
                 self.boxed_arm(template.uncaptured(), reader)?;

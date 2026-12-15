@@ -23,7 +23,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         // A typeof probe can ask for a property absent from the known prototype.
         if op_ty == Ty::OPEN && matches!(operand, Expr::PropertyGet { .. }) {
-            self.record_member(s.inst, operand, MemberPlan::Property);
+            self.record_site(s.inst, operand, SiteResolution::DynamicMember(None));
             return Ok(Ty::STRING);
         }
         if op_ty != Ty::BOTTOM && self.types.has_func(op_ty) {
@@ -280,36 +280,52 @@ impl<'h, 'a> Solver<'h, 'a> {
         left: &'h Expr,
         right: &'h Expr,
     ) -> Result<Ty> {
-        let (l, r) = (self.eval_expr(s, left)?, self.eval_expr(s, right)?);
-        // An ordering converts both operands with ToPrimitive, which can call their methods.
-        let [l, r] = if matches!(
+        let Some([l, r]) = self.eval_operator_inputs(s, expr, [left, right])? else {
+            return Ok(Ty::NEVER);
+        };
+        if matches!(
             op,
             CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge
         ) {
-            let (operands, conversions) = self.convert_operands(s.inst, [l, r], "number")?;
-            self.record_operator(s.inst, expr, conversions, Ty::BOOLEAN);
-            operands
-        } else {
-            self.clear_site(s.inst, expr);
-            [l, r]
+            return self.eval_operator(s.inst, expr, [l, r], "number", |solver, [l, r]| {
+                solver
+                    .types
+                    .compare_literals(op, l, r)
+                    .map_or(Ty::BOOLEAN, |value| solver.types.boolean_literal(value))
+            });
+        }
+        self.clear_site(s.inst, expr);
+        // A parameter has passed through its binding conversion. An unchecked
+        // property read can still yield undefined outside its inferred type.
+        let comparison = match (left, right) {
+            (Expr::LocalGet(id), Expr::Null | Expr::Undefined) => Some((*id, l, r)),
+            (Expr::Null | Expr::Undefined, Expr::LocalGet(id)) => Some((*id, r, l)),
+            _ => None,
         };
-        let l = self.literal_type(left).unwrap_or(l);
-        let r = self.literal_type(right).unwrap_or(r);
-        // A parameter holds its argument converted to its storage type, even if that
-        // parameter is a known function with no runtime slot.
-        let present =
-            |value, ty| self.unassigned_parameter(value) && self.types.never_absent(self.ctx, ty);
-        let decided = match (left, right) {
-            (Expr::Null | Expr::Undefined, value) => present(value, r),
-            (value, Expr::Null | Expr::Undefined) => present(value, l),
-            _ => false,
-        };
-        if decided
-            && !matches!(
-                op,
-                CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge
-            )
+        let decided = if let Some((id, ty, literal)) = comparison
+            && let Some(state) = literal.absence()
+            && self
+                .index
+                .locals
+                .row(id)
+                .is_some_and(|local| local.flags.contains(LocalFlags::PARAM))
         {
+            let state = if matches!(op, CompareOp::LooseEq | CompareOp::LooseNe) {
+                Absence::Both
+            } else {
+                state
+            };
+            let mut resolver =
+                crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
+            let alternatives = resolver.flatten(&[ty], 0);
+            !alternatives.is_empty()
+                && alternatives
+                    .into_iter()
+                    .all(|member| !resolver.types.may_be_absent(member, state))
+        } else {
+            false
+        };
+        if decided {
             let unequal = matches!(op, CompareOp::Ne | CompareOp::LooseNe);
             self.record_site(s.inst, expr, SiteResolution::FoldBool(unequal));
             return Ok(self.types.boolean_literal(unequal));
@@ -317,12 +333,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(truth) = self.types.compare_literals(op, l, r) {
             return Ok(self.types.boolean_literal(truth));
         }
-        if matches!(
-            op,
-            CompareOp::Eq | CompareOp::Ne | CompareOp::LooseEq | CompareOp::LooseNe
-        ) && l != Ty::BOTTOM
-            && r != Ty::BOTTOM
-            && (self.types.has_func(l) || self.types.has_func(r))
+        if l != Ty::BOTTOM && r != Ty::BOTTOM && (self.types.has_func(l) || self.types.has_func(r))
         {
             if let (TyKind::Func(a), TyKind::Func(b)) = (self.types.kind(l), self.types.kind(r))
                 && (a.template != b.template
@@ -372,21 +383,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         Ok(Ty::BOOLEAN)
-    }
-
-    /// Whether `expr` reads a parameter that is never assigned: the argument, which the call
-    /// converted to the instance's parameter type.
-    fn unassigned_parameter(&self, expr: &Expr) -> bool {
-        let Expr::LocalGet(id) = expr else {
-            return false;
-        };
-        (self
-            .index
-            .local_idx(*id)
-            .and_then(|lidx| self.index.locals.rows.get(lidx)))
-        .is_some_and(|local| {
-            local.flags.contains(LocalFlags::PARAM) && !local.flags.intersects(LocalFlags::WRITTEN)
-        })
     }
 
     /// The closure templates that strict equality between the function sets `l` and `r` cannot

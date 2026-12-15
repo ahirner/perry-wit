@@ -1,28 +1,18 @@
 //! Signatures for promise handles and specialized runtime helpers.
 use super::InstancePlanner;
-use crate::engine::boundary::TemplateKind;
-use crate::engine::solve::{HelperId, Instance, ReactionKind};
+use crate::engine::solve::{HelperId, Instance, Settler};
 use crate::engine::types::Ty;
 use crate::engine::{NativeBody, NativeFunction, NativeParam};
 use perry_wit_diagnostics::Result;
 
 impl<'h> InstancePlanner<'h, '_, '_> {
-    pub(super) fn promise_handle_function(
-        &mut self,
-        inst: &Instance,
-        kind: TemplateKind,
-    ) -> Result<()> {
+    pub(super) fn promise_handle_function(&mut self, inst: &Instance, body: Settler) -> Result<()> {
         let identity = inst.identity();
         self.environment(identity)?;
         let mut params = vec![NativeParam::Environment(identity)];
         if let [ty] = self.types.tuple_slice(inst.args) {
             params.push(NativeParam::Value(*ty));
         }
-        let settle = if matches!(kind, TemplateKind::PromiseResolve(_)) {
-            perry_mir::SettleKind::Fulfill
-        } else {
-            perry_mir::SettleKind::Reject
-        };
         self.native.push((
             inst.emitted_func_id,
             NativeFunction {
@@ -30,10 +20,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 params,
                 result: Ty::VOID,
                 is_async: false,
-                body: NativeBody::Settle {
-                    kind: settle,
-                    reject_payload: inst.reject_payload,
-                },
+                body: NativeBody::Settle(body),
             },
         ));
         Ok(())
@@ -100,30 +87,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     if erased { Ty::VOID } else { result },
                     is_async,
                     NativeBody::Dispatcher(dispatch),
-                )
-            }
-            HelperId::Reaction(id) => {
-                let reaction = helpers.reactions[id];
-                let mut params = vec![NativeParam::Value(reaction.promise_ty)];
-                for (index, callback) in reaction.arguments().into_iter().enumerate() {
-                    if let Some((_, ty)) = callback.filter(|(call, _)| call.needs_value()) {
-                        params.push(NativeParam::Argument {
-                            position: index + 1,
-                            ty,
-                        });
-                    }
-                }
-                let label = match reaction.kind {
-                    ReactionKind::Then => "then",
-                    ReactionKind::Catch => "catch",
-                    ReactionKind::Finally => "finally",
-                };
-                function(
-                    label,
-                    params,
-                    reaction.result(),
-                    true,
-                    NativeBody::Reaction(reaction),
                 )
             }
             HelperId::Timer(id) => {

@@ -1,7 +1,8 @@
 //! Source declarations and executable bodies have separate lifetimes during specialization.
 use crate::engine::{BodyOwner, Storage, types::LocalFlags};
+use crate::hir_compat::FieldKey;
 use perry_hir::{
-    ir::{Class, Expr, Function, Import, Interface, Module, Param, Stmt, TypeAlias},
+    ir::{Class, Expr, Function, Import, Interface, Module, Stmt, TypeAlias},
     types::{FuncId, LocalId},
 };
 use perry_wit_diagnostics::Result;
@@ -13,11 +14,18 @@ pub(crate) enum Arguments<'s> {
     Triple(&'s Expr, &'s Expr, &'s Expr),
     Spread(&'s [perry_hir::CallArg]),
     OneSpread(&'s Expr),
-    /// The intrinsic namespace has already performed CreateListFromArrayLike.
+    /// The guest implementation already performed CreateListFromArrayLike.
     Packed(&'s Expr),
 }
 
 impl<'s> Arguments<'s> {
+    fn list(args: &'s Expr) -> Self {
+        match args {
+            Expr::Array(items, _) => Self::Plain(items),
+            _ => Self::Packed(args),
+        }
+    }
+
     /// A literal spread contributes individual arguments, including on an abrupt path.
     pub(crate) fn expand(
         args: impl IntoIterator<Item = (&'s Expr, bool)>,
@@ -56,12 +64,28 @@ pub(crate) enum Callee<'s> {
     /// A function of `builtins.ts`: a static of a built-in constructor that the global binding
     /// names, or a built-in that perry-hir represents as its own expression.
     Builtin(&'static str),
+    Numeric,
     Constructor(&'static str),
 }
 
 impl<'s> Callee<'s> {
-    fn of(expr: &'s Expr) -> Self {
+    fn of(expr: &'s Expr, types: &[perry_hir::types::Type]) -> Self {
         use crate::hir_compat::MemberKey::Named;
+        if super::constructors::by_value(types) {
+            return Self::New {
+                constructor: expr,
+                new_target: None,
+            };
+        }
+        if let Expr::ExternFuncRef { name, .. } = expr {
+            return match name.as_str() {
+                "js_iterator_delegate_kind" => Self::Builtin("delegateKind"),
+                "js_iterator_delegate_step" => Self::Builtin("delegateStep"),
+                "js_iterator_delegate_return" => Self::Builtin("delegateReturn"),
+                "js_iterator_delegate_throw" => Self::Builtin("delegateThrow"),
+                _ => Self::Value(expr),
+            };
+        }
         match crate::hir_compat::member(expr) {
             Some((Expr::ClassRef(class), Named(method, _))) => Self::Static { class, method },
             Some((object, Named(method, _)))
@@ -130,7 +154,7 @@ impl<'s> SourceCall<'s> {
                 byte_offset,
                 ..
             } => (
-                Callee::of(callee),
+                Callee::of(callee, type_args),
                 Arguments::Plain(args),
                 type_args.as_slice(),
                 *byte_offset,
@@ -142,7 +166,7 @@ impl<'s> SourceCall<'s> {
                 byte_offset,
                 ..
             } => (
-                Callee::of(callee),
+                Callee::of(callee, type_args),
                 Arguments::Spread(args),
                 type_args.as_slice(),
                 *byte_offset,
@@ -170,10 +194,7 @@ impl<'s> SourceCall<'s> {
                     function: func,
                     receiver: Some(this_arg),
                 },
-                match args.as_ref() {
-                    Expr::Array(items, _) => Arguments::Plain(items),
-                    _ => Arguments::Packed(args),
-                },
+                Arguments::list(args),
                 &[][..],
                 0,
             ),
@@ -186,9 +207,23 @@ impl<'s> SourceCall<'s> {
                     constructor: target,
                     new_target: Some(new_target),
                 },
-                Arguments::Packed(args),
+                Arguments::list(args),
                 &[][..],
                 0,
+            ),
+            Expr::NewDynamicSpread {
+                callee,
+                args,
+                byte_offset,
+                ..
+            } => (
+                Callee::New {
+                    constructor: callee,
+                    new_target: None,
+                },
+                Arguments::Spread(args),
+                &[][..],
+                *byte_offset,
             ),
             Expr::NewDynamic {
                 callee,
@@ -230,7 +265,7 @@ impl<'s> SourceCall<'s> {
                 &[][..],
                 *byte_offset,
             ),
-            Expr::ArrayFrom(items, _) => (
+            Expr::ArrayFrom(items, _) | Expr::IteratorToArray(items) => (
                 Callee::Builtin("arrayFromItems"),
                 Arguments::Plain(std::slice::from_ref(items)),
                 &[][..],
@@ -246,6 +281,12 @@ impl<'s> SourceCall<'s> {
                     Some(receiver) => Arguments::Triple(iterable, map_fn, receiver),
                     None => Arguments::Pair(iterable, map_fn),
                 },
+                &[][..],
+                0,
+            ),
+            Expr::GetIterator(source) => (
+                Callee::Builtin("getIterator"),
+                Arguments::Plain(std::slice::from_ref(source)),
                 &[][..],
                 0,
             ),
@@ -273,6 +314,9 @@ impl<'s> SourceCall<'s> {
                 &[][..],
                 0,
             ),
+            expr if let Some((_, args)) = crate::engine::boundary::numeric_call(expr) => {
+                (Callee::Numeric, args, &[][..], 0)
+            }
             Expr::DateNew(args) => (
                 Callee::Constructor("dateNew"),
                 Arguments::Plain(args),
@@ -403,6 +447,23 @@ impl<'s> SourceModule<'s> {
         resources: crate::hir_compat::ResourceClasses<super::ClassId>,
     ) -> Self {
         let dispose_aliases = crate::hir_compat::take_dispose_aliases(&mut module);
+        for class in &mut module.classes {
+            // Only an annotation fixes the field's storage. The solver already evaluates initializers.
+            for field in class.fields.iter_mut().chain(&mut class.static_fields) {
+                if analysis
+                    .bindings
+                    .get(&field.byte_offset)
+                    .is_some_and(|b| b.inferred_end.is_some())
+                {
+                    field.ty = perry_hir::types::Type::Any;
+                }
+            }
+            for field in &mut class.fields {
+                if let FieldKey::Private(name) = FieldKey::of(field) {
+                    field.name = perry_hir::private_names::private_value_key(class.id, name);
+                }
+            }
+        }
         let locals = dense(module.local_source_spans.into_iter().map(|(id, span)| {
             let span = swc_common::Span::new(
                 swc_common::BytePos(span.start),
@@ -472,38 +533,6 @@ pub(crate) struct Bodies {
     pub(crate) classes: Vec<Class>,
 }
 
-/// Perry also emits default parameter assignments as a prefix of the function body.
-/// Parameter binding owns their evaluation. Match at most one generated assignment per default.
-pub(crate) fn authored_body<'a>(params: &[Param], mut body: &'a [Stmt]) -> &'a [Stmt] {
-    for param in params.iter().filter(|p| !p.is_rest && p.default.is_some()) {
-        let Some((
-            Stmt::If {
-                condition:
-                    Expr::Compare {
-                        op: perry_hir::ir::CompareOp::Eq,
-                        left,
-                        right,
-                        ..
-                    },
-                then_branch,
-                else_branch: None,
-            },
-            rest,
-        )) = body.split_first()
-        else {
-            break;
-        };
-        if !matches!(left.as_ref(), Expr::LocalGet(id) if *id == param.id)
-            || !matches!(right.as_ref(), Expr::Undefined)
-            || !matches!(then_branch.as_slice(), [Stmt::Expr(Expr::LocalSet(id, _))] if *id == param.id)
-        {
-            break;
-        }
-        body = rest;
-    }
-    body
-}
-
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum CallerKind {
     Initializer,
@@ -513,7 +542,6 @@ pub(crate) enum CallerKind {
 }
 
 pub(crate) struct InstanceFunction<'s> {
-    pub(crate) arguments: crate::engine::types::Ty,
     pub(crate) template: crate::engine::types::TemplateId,
     pub(crate) id: FuncId,
     pub(crate) name: std::borrow::Cow<'s, str>,
@@ -522,8 +550,6 @@ pub(crate) struct InstanceFunction<'s> {
     pub(crate) receiver: Option<crate::engine::types::Ty>,
     pub(crate) result: crate::engine::InstanceResult,
     pub(crate) is_exported: bool,
-    /// Whether the function is one of `runtime.ts` or a closure inside one.
-    pub(crate) in_runtime: bool,
     /// Whether the function is a built-in boxed for dynamic dispatch, which passes it any
     /// argument shape ([perry_mir::IntrinsicOp] of a dispatched call).
     pub(crate) dispatched: bool,

@@ -75,11 +75,9 @@ struct InstancePlanner<'h, 'a, 's> {
 
 impl<'h> InstancePlanner<'h, '_, '_> {
     fn is_resolved(&self, ty: Ty) -> bool {
-        !self.types.is_open_with(
-            ty,
-            |loc| (loc, self.solved.locations[loc]),
-            &self.solved.dict_reads,
-        )
+        !self
+            .types
+            .is_open_with(ty, |loc| (loc, self.solved.locations[loc]))
     }
 
     fn annotate_local(&self, err: Diagnostic, id: LocalId) -> Diagnostic {
@@ -110,8 +108,12 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             }
             let view = self.index.view(inst.template);
             match view.kind {
-                TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_) => {
-                    self.promise_handle_function(inst, view.kind)?;
+                TemplateKind::Settler { site, .. } => {
+                    let body = self.solved.inst_sites[inst_id]
+                        .get(site)
+                        .and_then(SiteEntry::settler)
+                        .ok_or_else(|| Diagnostic::internal("missing settlement plan"))?;
+                    self.promise_handle_function(inst, body)?;
                     self.plans.targets.instances[inst_id] = Some(inst.emitted_func_id);
                 }
                 TemplateKind::Function
@@ -362,13 +364,17 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             );
         }
 
-        let captures_frame = inst.capture_owner.is_some() || self.types.tuple_slice(inst.args).iter().any(|&arg| {
-            matches!(self.types.kind(arg), TyKind::Func(id) if !self.is_env_template(id.template) && !self.index.template_captures(id.template).is_empty())
-        });
+        let needs_frame = |template| {
+            !self.is_env_template(template) && !self.index.template_captures(template).is_empty()
+        };
+        let captures_frame = inst.capture_owner.is_some()
+            || needs_frame(inst.template)
+            || self.types.tuple_slice(inst.args).iter().any(
+                |&arg| matches!(self.types.kind(arg), TyKind::Func(id) if needs_frame(id.template)),
+            );
         let inline = constructed.is_none() && !is_env_fn && captures_frame;
         self.plans.targets.instances[inst_id] = Some(inst.emitted_func_id);
         Ok(InstanceFunction {
-            arguments: inst.args,
             template: inst.template,
             inline,
             environment,
@@ -381,7 +387,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 inst.emitted_name.clone().into()
             },
             is_exported: inst.is_witness,
-            in_runtime: self.index.in_runtime(inst.template) && !inst.invocation.guest_member(),
             dispatched: inst.invocation == Invocation::Builtin,
         })
     }

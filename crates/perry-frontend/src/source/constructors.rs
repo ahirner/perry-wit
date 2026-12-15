@@ -7,6 +7,7 @@ use perry_wit_diagnostics::{
 };
 use std::collections::HashSet;
 use swc_common::{DUMMY_SP, SyntaxContext, util::take::Take};
+use swc_ecma_utils::ExprFactory;
 
 /// Perry appends live capture values to a static `new`. They supply the
 /// constructor environment and never contribute to `arguments` or rest.
@@ -50,32 +51,31 @@ impl<'a> RegExpArguments<'a> {
 }
 
 pub(crate) fn regexp(expr: &Expr) -> Option<RegExpArguments<'_>> {
-    match expr {
-        Expr::RegExpDynamic { pattern, flags, .. } => Some(RegExpArguments {
-            construct: true,
-            pattern: Some(pattern),
-            flags: flags.as_deref(),
-            extra: &[],
-        }),
+    let (construct, pattern, flags, extra) = match expr {
+        Expr::RegExpDynamic {
+            pattern,
+            flags,
+            is_call,
+        } => (!is_call, Some(pattern.as_ref()), flags.as_deref(), &[][..]),
         Expr::Call {
             args, type_args, ..
         } => {
-            let (marker, _) = constructor_marker(type_args)?;
-            let construct = match marker {
+            let construct = match constructor_marker(type_args)?.0 {
                 "perry:RegExp" => false,
                 "perry:new RegExp" => true,
                 _ => return None,
             };
             let mut args = args.iter();
-            Some(RegExpArguments {
-                construct,
-                pattern: args.next(),
-                flags: args.next(),
-                extra: args.as_slice(),
-            })
+            (construct, args.next(), args.next(), args.as_slice())
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some(RegExpArguments {
+        construct,
+        pattern,
+        flags: flags.filter(|v| !matches!(v, Expr::Undefined)),
+        extra,
+    })
 }
 
 pub(crate) fn collection(expr: &Expr) -> Option<Constructor<'_>> {
@@ -101,6 +101,10 @@ pub(crate) fn collection(expr: &Expr) -> Option<Constructor<'_>> {
     })
 }
 
+pub(super) fn by_value(types: &[Type]) -> bool {
+    matches!(constructor_marker(types), Some(("perry:new", _)))
+}
+
 fn constructor_marker(types: &[Type]) -> Option<(&str, &[Type])> {
     let (Type::Named(marker), types) = types.split_last()? else {
         return None;
@@ -108,14 +112,13 @@ fn constructor_marker(types: &[Type]) -> Option<(&str, &[Type])> {
     Some((marker, types))
 }
 
-fn is_regexp(callee: &ast::Expr, unresolved: SyntaxContext) -> bool {
+fn global(callee: &ast::Expr, unresolved: SyntaxContext) -> Option<&str> {
     match callee.unwrap_parens() {
-        ast::Expr::Ident(id) => id.ctxt == unresolved && id.sym == "RegExp",
-        ast::Expr::Member(member) => {
-            matches!(member.obj.unwrap_parens(), ast::Expr::Ident(id) if id.ctxt == unresolved && id.sym == "globalThis")
-                && matches!(&member.prop, ast::MemberProp::Ident(id) if id.sym == "RegExp")
+        ast::Expr::Ident(id) if id.ctxt == unresolved => Some(&id.sym),
+        ast::Expr::Member(member) if matches!(member.obj.unwrap_parens(), ast::Expr::Ident(id) if id.ctxt == unresolved && id.sym == "globalThis") => {
+            crate::modules::static_name(&member.prop)
         }
-        _ => false,
+        _ => None,
     }
 }
 
@@ -127,28 +130,30 @@ pub(super) fn bind(
     if let ast::Expr::Call(call) = expr
         && call.args.iter().all(|arg| arg.spread.is_none())
         && let ast::Callee::Expr(callee) = &call.callee
-        && is_regexp(callee, unresolved)
+        && global(callee, unresolved) == Some("RegExp")
     {
-        if let ast::Expr::Ident(id) = callee.unwrap_parens() {
-            // The upstream bare-call intrinsic discards the call's type marker.
-            call.callee = ast::Callee::Expr(Box::new(ast::Expr::Member(ast::MemberExpr {
-                span: id.span,
-                obj: Box::new(ast::Expr::Ident(ast::Ident::new(
-                    "globalThis".into(),
-                    id.span,
-                    unresolved,
-                ))),
-                prop: ast::MemberProp::Ident(ast::IdentName::new("RegExp".into(), id.span)),
-            })));
-        }
         mark(call, "perry:RegExp");
         return Ok(());
     }
     let ast::Expr::New(new) = expr else {
         return Ok(());
     };
-    if is_regexp(&new.callee, unresolved)
-        && new.args.iter().flatten().all(|arg| arg.spread.is_none())
+    let builtin = global(&new.callee, unresolved);
+    if builtin.is_some_and(|name| {
+        perry_mir::BuiltinHome::prototype(name)
+            .first()
+            .is_some_and(|p| p.wraps_primitive())
+    }) || builtin.is_none() && new.args.iter().flatten().any(|arg| arg.spread.is_some())
+    {
+        // Keep every operand and spread position when Perry would drop them.
+        *new.callee = new.callee.take().wrap_with_paren();
+        *expr = constructor_call(new, "perry:new");
+        return Ok(());
+    }
+    let args = new.args.as_deref().unwrap_or_default();
+    if builtin == Some("RegExp")
+        && args.iter().all(|arg| arg.spread.is_none())
+        && !(new.callee.unwrap_parens().is_ident() && (1..=2).contains(&args.len()))
     {
         *expr = constructor_call(new, "perry:new RegExp");
         return Ok(());
@@ -159,7 +164,6 @@ pub(super) fn bind(
     if name.ctxt != unresolved {
         return Ok(());
     }
-    let args = new.args.as_deref().unwrap_or_default();
     let kind = match name.sym.as_ref() {
         "TextDecoder" => return normalize_decoder_constructor(new, locations),
         "Map" => CollectionKind::Map,

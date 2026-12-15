@@ -178,7 +178,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 EnvironmentField::Capture { local, .. } => {
                     if let Some((_, conversion)) = conversions.next_if(|&(id, _)| id == local) {
-                        conversion.emit(self, ctx, None, |b, ctx, _| b.load_local(ctx, local))?
+                        conversion.emit(self, ctx, |b, ctx, _| b.load_local(ctx, local))?
                     } else {
                         self.load_local(ctx, local)?
                     }
@@ -325,25 +325,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
         let source = self.defined_operand(ctx, object)?;
-        let native = perry_mir::typed::<RecordType>(ctx, source.get_type(ctx));
-        let target = match (
-            expected.and_then(|ty| perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty))),
-            native,
-        ) {
-            (Some(target), _) => Some(target),
-            (None, Some(record)) if computed.is_empty() => {
-                let fields = record
-                    .deref(ctx)
-                    .fields()
-                    .to_diag(ctx)?
-                    .iter()
-                    .filter(|(name, _)| !excluded.contains(name))
-                    .cloned()
-                    .collect();
-                Some(self.shapes.mir_record(ctx, fields)?)
-            }
-            _ => None,
-        };
+        let target =
+            expected.and_then(|ty| perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty)));
         let json = JsonType::get(ctx).into();
         let source = self.fit(ctx, source, json)?;
         let result = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);

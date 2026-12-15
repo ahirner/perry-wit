@@ -186,21 +186,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         &self,
         expr: &'s Expr,
     ) -> Option<impl Iterator<Item = (&'s str, &'s Expr)> + use<'s>> {
-        crate::hir_compat::object_literal_pairs(
-            expr,
-            self.shapes
-                .specialization
-                .instances
-                .expressions()
-                .literal(expr),
-        )
+        self.shapes
+            .specialization
+            .instances
+            .expressions()
+            .object_fields(expr)
     }
 
     /// The fields of an init object literal, by name.
     pub(super) fn init_fields(&self, init: Option<&'s Expr>) -> Result<Vec<(&'s str, &'s Expr)>> {
         match init {
             None | Some(Expr::Undefined) => Ok(Vec::new()),
-            Some(expr @ Expr::New { .. }) if let Some(fields) = self.object_literal_pairs(expr) => {
+            Some(expr) if let Some(fields) = self.object_literal_pairs(expr) => {
                 Ok(fields.collect())
             }
             Some(_) => bail_unsupported!("init objects must be object literals yet"),

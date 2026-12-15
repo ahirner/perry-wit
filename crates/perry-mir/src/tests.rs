@@ -602,8 +602,7 @@ fn verifier_rejects_malformed_operation_contracts() {
     );
 
     let promises = "p = perry.promise_resolved v : perry.promise <builtin.fp64>; \
-        ps = perry.array_new Unassigned (p) : perry.array <perry.promise <builtin.fp64>>; \
-        settled = perry.undef : perry.settled <builtin.fp64>;";
+        ps = perry.array_new Unassigned (p) : perry.array <perry.promise <builtin.fp64>>;";
     for (operation, result) in [
         (
             "perry.promise_combinator All ps",
@@ -613,23 +612,10 @@ fn verifier_rejects_malformed_operation_contracts() {
             "perry.promise_combinator Race ps",
             "perry.promise <builtin.fp64>",
         ),
-        (
-            "perry.promise_combinator AllSettled ps",
-            "perry.promise <perry.array <perry.settled <builtin.fp64>>>",
-        ),
-        ("perry.settled_field Status settled", "perry.string"),
-        (
-            "perry.settled_field Value settled",
-            "perry.optional <builtin.fp64,Undefined>",
-        ),
-        (
-            "perry.settled_field Reason settled",
-            "perry.optional <perry.exception,Undefined>",
-        ),
         ("perry.promise_resolved v", "perry.promise <builtin.fp64>"),
         ("perry.promise_rejected v", "perry.promise <perry.string>"),
     ] {
-        let invalid = if operation.contains("rejected") || !result.starts_with("perry.promise") {
+        let invalid = if operation.contains("rejected") {
             "builtin.fp64"
         } else {
             "perry.promise <perry.exception>"
@@ -640,7 +626,6 @@ fn verifier_rejects_malformed_operation_contracts() {
         }
     }
     assert!(PromiseCombinatorOp::new(ctx, Combinator::All, value).is_none());
-    assert!(crate::SettledFieldOp::new(ctx, crate::SettledField::Value, value).is_none());
 
     let status = crate::RaiseOp::new(ctx, value).get_result(ctx);
     assert!(crate::CatchOp::new(ctx, status).verify(ctx).is_ok());

@@ -4,7 +4,7 @@ use crate::engine::ClosureValue;
 use crate::engine::boundary::{
     BoxedBuiltin, Builtin, BuiltinKey, Constant, Home, Homes, TemplateKind,
 };
-use crate::engine::solve::{CallTarget, Runtime, ValueCoercion};
+use crate::engine::solve::{ArmLink, CallTarget, Runtime, ValueCoercion};
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, Ty, func_tag};
 
 impl ValueCoercion {
@@ -12,7 +12,6 @@ impl ValueCoercion {
         self,
         b: &mut FunctionBuilder<'s, 'm>,
         ctx: &mut Context,
-        expected: Option<TypeHandle>,
         read: impl FnOnce(
             &mut FunctionBuilder<'s, 'm>,
             &mut Context,
@@ -29,20 +28,6 @@ impl ValueCoercion {
                 let ty = b.shapes.callable_type(from)?;
                 let value = read(b, ctx, ty)?;
                 b.fit(ctx, value, b.shapes.resolved_binding(to)?.carrier)
-            }
-            Self::Absent { states, to } => {
-                let value = read(b, ctx, None)?;
-                let target = match expected {
-                    Some(ty)
-                        if ty.deref(ctx).is::<JsonType>()
-                            || perry_mir::absence(ctx, ty)
-                                .is_some_and(|allowed| states.join(allowed) == allowed) =>
-                    {
-                        ty
-                    }
-                    _ => b.shapes.resolved_binding(to)?.carrier,
-                };
-                b.convert_absence(ctx, value, states, target)
             }
             Self::Elements(array) => {
                 let array = b.shapes.resolved_binding(array)?.carrier;
@@ -80,27 +65,6 @@ impl CallTarget {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
-    pub(super) fn convert_absence(
-        &mut self,
-        ctx: &mut Context,
-        value: Value,
-        states: perry_mir::Absence,
-        target: TypeHandle,
-    ) -> Result<Value> {
-        if states == perry_mir::Absence::Both {
-            let is_null = self.is_null(ctx, value)?;
-            self.choose(
-                ctx,
-                target,
-                is_null,
-                |b, ctx| b.absent_literal(ctx, true, Some(target)),
-                |b, ctx| b.absent_literal(ctx, false, Some(target)),
-            )
-        } else {
-            self.absent_literal(ctx, states == perry_mir::Absence::Null, Some(target))
-        }
-    }
-
     pub(super) fn call_values(
         &mut self,
         ctx: &mut Context,
@@ -154,11 +118,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         builtin: &Builtin,
     ) -> Result<Value> {
         let spec = self.shapes.specialization;
-        let kind = if builtin.constructible {
-            let call = spec.instances.boxed.iter().position(|(_, arm)| {
-                matches!(spec.templates[arm.identity.template].kind,
-                    TemplateKind::BuiltinCall(call) if call.key == builtin.key)
-            });
+        let kind = if builtin.home == Home::Global {
+            let call = match spec.instances.boxed_arm(id)?.1.link {
+                ArmLink::Call(body) => spec.instances.boxed.get_index_of(&body),
+                _ => None,
+            };
             call.map_or(
                 u64::from(perry_mir::function::BUILTIN_CONSTRUCTOR),
                 |index| {
@@ -192,7 +156,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let arms = spec.instances.boxed.values().map(|arm| {
             let view = &spec.templates[arm.identity.template];
             let length = match view.kind {
-                TemplateKind::Builtin(b) | TemplateKind::BuiltinCall(b) => b.length,
+                TemplateKind::Builtin(b) => b.length,
                 _ => view
                     .source_params()
                     .take_while(|p| !p.is_rest && p.default.is_none())
@@ -271,6 +235,20 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(())
     }
 
+    /// A borrowed static can be live without its constructor.
+    fn builtin_object(
+        &mut self,
+        ctx: &mut Context,
+        home: Home,
+        statics: &std::collections::HashMap<&str, Value>,
+    ) -> Option<Value> {
+        if home == Home::Global || home.is_static() {
+            return statics.get(home.name()).copied();
+        }
+        let name = self.string(ctx, home.name());
+        Some(self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]))
+    }
+
     fn install_builtins(&mut self, ctx: &mut Context, registry: Value) -> Result<()> {
         let spec = self.shapes.specialization;
         let global = self.intrinsic(ctx, Intrinsic::JsonInstallPrototypes, vec![registry]);
@@ -278,18 +256,37 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.store(ctx, slot, global);
         let mut install_to_string_tags = spec.flags.reads_to_string_tag;
         let mut typed_array_tag_getter = None;
-        let mut constructors = Vec::<(&Builtin, Value)>::new();
+        let mut statics = std::collections::HashMap::from([(Home::Global.name(), global)]);
+        let freeze = spec.freezes_intrinsics();
+        for &home in Home::NAMESPACES {
+            // Frozen members must be reachable from the registry even if only
+            // the function value escapes and its namespace is never read.
+            if !spec.flags.homes.intersects(Homes::of(&[home]))
+                && !(freeze && spec.builtins.iter().any(|entry| entry.builtin.home == home))
+            {
+                continue;
+            }
+            let key = self.string(ctx, home.name());
+            let object = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
+            self.define_member(ctx, global, key, object, None, 0);
+            statics.insert(home.name(), object);
+        }
         let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
         for &crate::engine::InstalledBuiltin { builtin, arm } in &spec.builtins {
             let value = if let Some(id) = arm {
                 let value = self.builtin_function(ctx, id, builtin)?;
                 if builtin.home == Home::Global {
-                    constructors.push((builtin, value));
+                    if let Some(parent) = builtin.parent() {
+                        let base = statics.get(parent).ok_or_else(|| {
+                            internal!("built-in `{parent}` is not boxed with its child")
+                        })?;
+                        self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![value, *base]);
+                    }
+                    statics.insert(builtin.key.name(), value);
                 }
                 value
             } else if let Some(number) = builtin.data().and_then(Constant::number) {
-                let number = self.number(ctx, number);
-                self.box_json(ctx, number)?
+                self.number(ctx, number)
             } else {
                 absent
             };
@@ -303,7 +300,28 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 _ => {}
             }
-            for key in std::iter::once(builtin.key).chain(builtin.alias.iter().copied()) {
+            for (home, key) in builtin.properties() {
+                let object = if key == BuiltinKey::Name("constructor") {
+                    let name = self.string(ctx, builtin.key.name());
+                    let prototype =
+                        self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
+                    if arm.is_some() {
+                        let key = self.string(ctx, "prototype");
+                        self.define_member(
+                            ctx,
+                            value,
+                            key,
+                            prototype,
+                            None,
+                            perry_mir::property_flags::PERMANENT,
+                        );
+                    }
+                    prototype
+                } else if let Some(object) = self.builtin_object(ctx, home, &statics) {
+                    object
+                } else {
+                    continue;
+                };
                 let name = match key {
                     BuiltinKey::Symbol(symbol) | BuiltinKey::SymbolGetter(symbol) => {
                         self.well_known_symbol(ctx, symbol)?
@@ -315,93 +333,29 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Some(constant) => constant.flags(),
                     None => 0,
                 };
-                let flags = self.i32(ctx, u64::from(flags));
-                for home in std::iter::once(builtin.home).chain(builtin.also.iter().copied()) {
-                    // A static is a property of its constructor where that is installed.
-                    if home
-                        .constructor()
-                        .is_some_and(|name| !constructors.iter().any(|(b, _)| b.key.named(name)))
-                    {
-                        continue;
-                    }
-                    let home = self.string(ctx, home.path());
-                    self.intrinsic_void(
-                        ctx,
-                        Intrinsic::JsonInstallBuiltin,
-                        vec![global, home, name, value, flags],
-                    );
-                }
+                self.define_member(ctx, object, name, value, None, flags);
             }
-        }
-        // The solver boxes the parent of each boxed constructor that has one.
-        for &(builtin, value) in &constructors {
-            let Some(name) = builtin.parent() else {
-                continue;
-            };
-            let parent = constructors
-                .iter()
-                .find(|(b, _)| b.key.named(name))
-                .ok_or_else(|| internal!("built-in `{name}` is not boxed with its child"))?;
-            self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![value, parent.1]);
         }
         if install_to_string_tags {
             let sym = self.well_known_symbol(ctx, "toStringTag")?;
             let getter = typed_array_tag_getter
                 .unwrap_or_else(|| self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]));
             self.intrinsic_void(ctx, Intrinsic::JsonInstallToStringTag, vec![sym, getter]);
-            let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
-            let read_only = self.i32(ctx, u64::from(perry_mir::property_flags::READ_ONLY));
-            for name in [
-                "ArrayBuffer",
-                "DataView",
-                "Map",
-                "Set",
-                "WeakMap",
-                "WeakSet",
-                "Promise",
-                "%AsyncFunction%",
-                "%GeneratorFunction%",
-                "%AsyncGeneratorFunction%",
-                "Generator",
-                "AsyncGenerator",
-                "Array Iterator",
-                "String Iterator",
-                "Map Iterator",
-                "Set Iterator",
-                "AbortController",
-                "AbortSignal",
-                "TextEncoder",
-                "TextDecoder",
-                "URL",
-                "URLSearchParams",
-                "Headers",
-                "Request",
-                "Response",
-                "WritableStream",
-                "WritableStreamDefaultWriter",
-                "ReadableStream",
-                "ReadableStreamDefaultReader",
-                "ReadableStreamBYOBReader",
-            ] {
-                if !Home::prototype(name).first().is_some_and(|home| {
-                    spec.flags
-                        .homes
-                        .intersects(Homes::of(std::slice::from_ref(home)))
-                }) {
+            for &home in Home::ALL {
+                if !home.tagged() || !spec.flags.homes.intersects(Homes::of(&[home])) {
                     continue;
                 }
-                let proto_name = self.string(ctx, name);
-                let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![proto_name]);
-                let tag = if name.starts_with('%') {
-                    self.string(ctx, name.trim_matches('%'))
-                } else {
-                    proto_name
+                let Some(proto) = self.builtin_object(ctx, home, &statics) else {
+                    continue;
                 };
-                let tag = self.box_json(ctx, tag)?;
-                self.intrinsic_void(
+                let tag = self.string(ctx, home.name().trim_matches('%'));
+                self.define_member(
                     ctx,
-                    Intrinsic::JsonDefine,
-                    vec![proto, sym, tag, absent, read_only],
+                    proto,
+                    sym,
+                    tag,
+                    None,
+                    perry_mir::property_flags::READ_ONLY,
                 );
             }
         }
@@ -416,13 +370,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         // built-in member is the original; only a program that can tell needs the freeze. One
         // that can show a built-in prototype's descriptor first makes the getters and setters
         // Node shows for its data properties.
-        if !spec.freezes_intrinsics() {
+        if !freeze {
             return Ok(());
         }
         let overrides = match self.runtime_target(Runtime::Overrides) {
             Some(target) => {
                 let members = self.intrinsic(ctx, Intrinsic::JsonOverrideMembers, vec![]);
-                self.invoke_runtime(ctx, target, (&[members]).into())?
+                self.call_instance(ctx, target, &[members])?
             }
             None => None,
         };
@@ -448,7 +402,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.box_json(ctx, item)
     }
 
-    fn iterator_result(&mut self, ctx: &mut Context, value: Value, done: Value) -> Result<Value> {
+    pub(super) fn iterator_result(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        done: Value,
+    ) -> Result<Value> {
         let result = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
         for (field, item) in [("value", value), ("done", done)] {
             self.json_put(ctx, result, field, item);
@@ -466,11 +425,11 @@ impl<'s> FunctionBuilder<'s, '_> {
     fn enter_generator(
         &mut self,
         ctx: &mut Context,
-        cells: [Value; 5],
+        cells: [Value; 4],
         packed: Value,
         next_only: bool,
     ) -> Result<()> {
-        let [state, done, sent, executing, step] = cells;
+        let [state, done, sent, executing] = cells;
         let running = self.record_field(ctx, executing, "v")?;
         let running = self.truthy(ctx, running)?;
         let ready = self.enter_case(ctx, running);
@@ -480,7 +439,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mode = self.require_number(ctx, mode)?;
         let arg = self.packed_argument(ctx, packed, 1.0)?;
         let zero = self.number(ctx, 0.0);
-        let one = self.number(ctx, 1.0);
         let next = self.compare(ctx, CompareKind::Eq, mode, zero);
         let completed = self.new_block(ctx, "completed");
         let resume = self.new_block(ctx, "resume");
@@ -509,7 +467,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         let reason = self.rejection_reason(ctx, arg, None)?;
         self.raise_reason(ctx, reason);
         self.switch_to(returns);
-        self.write_resume_cell(ctx, step, one)?;
         let value = self.choose(
             ctx,
             arg.get_type(ctx),
@@ -586,7 +543,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 );
             }
             let view = &self.shapes.specialization.templates[arm.identity.template];
-            let next_only = view.generator_controls.is_some() && view.params.len() == 1;
+            let next_only = view.next_only();
             let cells = if let Some(controls) = view.generator_controls {
                 let layout = self.shapes.environment(arm.identity)?;
                 let fields =
@@ -594,7 +551,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let &env = values
                     .first()
                     .ok_or_else(|| internal!("generator is missing its environment"))?;
-                let mut cells = [env; 5];
+                let mut cells = [env; 4];
                 for (slot, id) in cells.iter_mut().zip(controls) {
                     let position = fields.iter().position(|field| matches!(field, crate::engine::EnvironmentField::Capture { local, cell: Some(_), .. } if *local == id))
                                 .ok_or_else(|| internal!("missing generator control cell"))?;
@@ -611,7 +568,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 if matches!(signature.body, Body::Constructor(class, _) if class.runtime_parent() && class.declaration.constructor.is_none())
                 {
                     let parent = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![callee]);
-                    receiver = self.construct_parent(ctx, parent, receiver, packed)?;
+                    receiver =
+                        self.dispatch_packed(ctx, parent, packed, Invocation::Super(receiver))?;
                 }
                 values.push(receiver);
             }
@@ -665,27 +623,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Some(value) => self.box_json(ctx, value)?,
                     None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
                 };
-                let result = if let Some([_, _, _, executing, step]) = cells {
+                if let Some([_, _, _, executing]) = cells {
                     let no = self.boolean(ctx, false);
                     self.write_resume_cell(ctx, executing, no)?;
-                    let step = self.record_field(ctx, step, "v")?;
-                    let step = self.require_number(ctx, step)?;
-                    let two = self.number(ctx, 2.0);
-                    let delegated = self.compare(ctx, CompareKind::Eq, step, two);
-                    self.choose(
-                        ctx,
-                        result.get_type(ctx),
-                        delegated,
-                        |_, _| Ok(result),
-                        |b, ctx| {
-                            let one = b.number(ctx, 1.0);
-                            let done = b.compare(ctx, CompareKind::Eq, step, one);
-                            b.iterator_result(ctx, result, done)
-                        },
-                    )?
-                } else {
-                    result
-                };
+                }
                 self.emit(ReturnOp::new(ctx, vec![result]), ctx);
             }
         }
@@ -694,7 +635,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.switch_to(entry);
         self.emit(perry_mir::BrTableOp::new(ctx, index, targets, default), ctx);
         self.switch_to(default);
-        self.raise_error(ctx, ErrorKind::TypeError, "callee is not a function");
+        self.raise_non_callable(ctx);
         Ok(())
     }
 
@@ -749,7 +690,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         for null in [true, false] {
             if let Some(test) = self.sentinel_test(ctx, callee, null) {
                 let next = self.enter_case(ctx, test);
-                self.raise_error(ctx, ErrorKind::TypeError, "callee is not a function");
+                self.raise_non_callable(ctx);
                 self.switch_to(next);
             }
         }
@@ -782,7 +723,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             let signature = self.signatures.solved.instance(arm.target)?;
             let values = self.bind_arguments(ctx, signature, 0, inputs, [], Some(forwarded))?;
             let value = self.emit_signature_call(ctx, signature, values, None)?;
-            self.return_callback(ctx, value, false)?;
+            let result = value.map(|value| self.adopt(ctx, value)).transpose()?;
+            let values = match (self.result, result) {
+                (Some(binding), Some(value)) => vec![self.fit_binding(ctx, value, binding)?],
+                _ => self.implicit_results(ctx),
+            };
+            self.emit(ReturnOp::new(ctx, values), ctx);
             if let Some(next) = next {
                 self.switch_to(next);
             }
@@ -791,15 +737,11 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn raise_non_callable(&mut self, ctx: &mut Context) -> Value {
-        self.raise_error(ctx, ErrorKind::TypeError, "callee is not a function");
-        self.never_value(ctx)
+        self.raise_error(ctx, ErrorKind::TypeError, "callee is not a function")
     }
 
     pub(super) fn never_value(&mut self, ctx: &mut Context) -> Value {
-        let ty = void_type(ctx);
-        let never = self.emit_value(UndefinedOp::with_type(ctx, ty), ctx);
-        self.never_values.insert(never);
-        never
+        self.emit_value(UndefOp::new(ctx, NeverType::get(ctx).into()), ctx)
     }
 
     pub(super) fn callable_typeof(

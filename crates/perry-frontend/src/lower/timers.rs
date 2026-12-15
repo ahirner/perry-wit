@@ -106,8 +106,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.catch_exception(ctx, handler);
         self.jump(ctx, done);
         self.switch_to(done);
-        let result = self.implicit_results(ctx);
-        self.emit(ReturnOp::new(ctx, result), ctx);
+        self.implicit_return(ctx);
         Ok(())
     }
 }

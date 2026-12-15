@@ -1,5 +1,6 @@
 //! MIR value families, builtin names, and reference representations.
-use super::{ArrayType, RecordType, ResourceType, SettledType, ValueUnionType, VariantType};
+use super::{ArrayType, PromiseType, RecordType, ResourceType, ValueUnionType, VariantType};
+use perry_abi::builtin::Home;
 use pliron::{
     builtin::types::{FP64Type, IntegerType},
     context::Context,
@@ -9,7 +10,7 @@ use pliron::{
 
 macro_rules! value_types {
     (
-        opaque { $($(#[$doc:meta])* $variant:ident $label:literal => $ty:ident($name:literal, [$($alias:literal),*]) $(=> $descriptor:ident)?;)* }
+        opaque { $($(#[$doc:meta])* $variant:ident $($label:literal)? => $ty:ident($name:literal, [$($home:ident),*]) $(=> $descriptor:ident)?;)* }
         internal { $($(#[$internal_doc:meta])* $internal:ident => $internal_name:literal;)* }
         structural { $($family:ident $description:literal => $structure:ident;)* }
     ) => {
@@ -50,20 +51,24 @@ macro_rules! value_types {
                 match self {
                     Self::Number => "number",
                     Self::Boolean => "boolean",
-                    $(Self::$variant => $label,)*
+                    $(Self::$variant => value_types!(@label [$($label)?] [$($home),*]),)*
                     $(Self::$family => $description,)*
                 }
             }
 
             pub fn builtin(name: &str) -> Option<Self> {
-                match name { $($($alias => Some(Self::$variant),)*)* _ => None }
+                match Home::prototype(name).first()? {
+                    $($(Home::$home => Some(Self::$variant),)*)*
+                    home if home.wraps_primitive() => Some(Self::Json),
+                    _ => None,
+                }
             }
         }
 
         pub(crate) fn opaque_descriptor(ctx: &Context, ty: TypeHandle) -> Option<u32> {
             use perry_abi::layout::descriptor;
             let ty = ty.deref(ctx);
-            $(if ty.is::<$ty>() { return Some(value_types!(@descriptor $($descriptor)?)); })*
+            $(if ty.is::<$ty>() { return Some(value_types!(@descriptor [$($descriptor)?] [$($home),*])); })*
             None
         }
 
@@ -74,80 +79,84 @@ macro_rules! value_types {
         }
 
         pub fn builtin_value_type(ctx: &Context, name: &str) -> Option<TypeHandle> {
-            match name {
-                $($($alias => Some($ty::get(ctx).into()),)*)*
+            match ValueKind::builtin(name)? {
+                $(ValueKind::$variant => Some($ty::get(ctx).into()),)*
                 _ => None,
             }
         }
     };
-    (@descriptor) => { descriptor::JSON_OPAQUE };
-    (@descriptor $kind:ident) => { descriptor::$kind };
+    (@label [$label:literal] [$($home:ident),*]) => { $label };
+    (@label [] [$home:ident]) => { Home::$home.name() };
+    (@descriptor [$kind:ident] [$($home:ident),*]) => { descriptor::$kind };
+    (@descriptor [] [$home:ident]) => { Home::$home.descriptor() };
 }
 
 value_types! {
     opaque {
         /// An immutable, validated UTF-8 string indexed by Unicode scalar values.
         String "string" => StringType("perry.string", []) => STRING;
-        WeakCollection "weak collection" => WeakCollectionType("perry.weak_collection", ["WeakMap", "WeakSet"]) => JSON_WEAK_COLLECTION;
+        WeakCollection "weak collection" => WeakCollectionType("perry.weak_collection", [WeakMapPrototype, WeakSetPrototype]) => JSON_WEAK_COLLECTION;
         /// Immutable arbitrary-precision signed integer, preserving every WIT s64/u64 value.
         BigInt "bigint" => BigIntType("perry.bigint", []) => JSON_BIGINT;
         /// A `Uint8Array` view `{ length, data }` over bytes in the task region. Views created
         /// with `subarray` share the underlying byte buffer.
-        Bytes "Uint8Array" => BytesType("perry.bytes", ["Uint8Array"]) => JSON_BYTES;
+        Bytes => BytesType("perry.bytes", [Uint8ArrayPrototype]);
 
-        Int32Array "Int32Array" => Int32ArrayType("perry.int32_array", ["Int32Array"]) => JSON_INT32_ARRAY;
+        Int32Array => Int32ArrayType("perry.int32_array", [Int32ArrayPrototype]);
 
-        Url "URL" => UrlType("perry.url", ["URL"]);
+        Url => UrlType("perry.url", [URLPrototype]);
 
-        SearchParams "URLSearchParams" => SearchParamsType("perry.search_params", ["URLSearchParams"]);
+        SearchParams => SearchParamsType("perry.search_params", [URLSearchParamsPrototype]);
         /// A parsed JSON value (`JSON.parse`): a node of the JSON codec's graph, or `undefined`.
         Json "JSON value" => JsonType("perry.json", []) => JSON_VALUE;
         /// A mutable Date object containing epoch milliseconds or NaN.
-        Date "Date" => DateType("perry.date", ["Date"]) => JSON_DATE;
+        Date => DateType("perry.date", [DatePrototype]);
         /// `fs.Stats` of `stat()`: the entry type and size, read through `perry.intrinsic`.
-        Stats "Stats" => StatsType("perry.stats", ["Stats", "fs.Stats"]);
+        Stats => StatsType("perry.stats", [StatsPrototype]);
         /// A Fetch `Headers` list.
-        Headers "Headers" => HeadersType("perry.headers", ["Headers"]);
+        Headers => HeadersType("perry.headers", [HeadersPrototype]);
         /// A Fetch `Response`.
-        Response "Response" => ResponseType("perry.response", ["Response"]);
+        Response => ResponseType("perry.response", [ResponsePrototype]);
         /// A Fetch `Request`.
-        Request "Request" => RequestType("perry.request", ["Request"]);
+        Request => RequestType("perry.request", [RequestPrototype]);
         /// A Web `WritableStream` over a console output (`Writable.toWeb(process.stdout)`).
-        Writable "WritableStream" => WritableType("perry.writable", ["WritableStream"]);
+        Writable => WritableType("perry.writable", [WritableStreamPrototype]);
         /// A `WritableStreamDefaultWriter`.
-        Writer "WritableStreamDefaultWriter" => WriterType("perry.writer", ["WritableStreamDefaultWriter"]);
+        Writer => WriterType("perry.writer", [WritableStreamDefaultWriterPrototype]);
         /// A `ReadableStream<Uint8Array>` over a WIT `stream<u8>`.
-        Readable "ReadableStream" => ReadableType("perry.readable", ["ReadableStream"]);
+        Readable => ReadableType("perry.readable", [ReadableStreamPrototype]);
         /// A detachable `ArrayBuffer` backing mutable byte views.
-        ByteBuffer "ArrayBuffer" => ByteBufferType("perry.byte_buffer", ["ArrayBuffer"]) => JSON_BUFFER;
+        ByteBuffer => ByteBufferType("perry.byte_buffer", [ArrayBufferPrototype]);
         /// An offset and extent over a detachable byte buffer.
-        DataView "DataView" => DataViewType("perry.data_view", ["DataView"]) => JSON_DATA_VIEW;
+        DataView => DataViewType("perry.data_view", [DataViewPrototype]);
         /// A `ReadableStreamBYOBReader`.
-        ByobReader "ReadableStreamBYOBReader" => ByobReaderType("perry.byob_reader", ["ReadableStreamBYOBReader"]);
+        ByobReader => ByobReaderType("perry.byob_reader", [ReadableStreamBYOBReaderPrototype]);
         /// A `ReadableStreamDefaultReader`.
-        Reader "ReadableStreamDefaultReader" => ReaderType("perry.reader", ["ReadableStreamDefaultReader"]);
+        Reader => ReaderType("perry.reader", [ReadableStreamDefaultReaderPrototype]);
         /// A reader's `{ done, value }`.
-        ReadResult "ReadableStreamReadResult" => ReadResultType("perry.read_result", ["ReadableStreamReadResult"]) => JSON_READ_RESULT;
+        ReadResult => ReadResultType("perry.read_result", [ReadableStreamReadResultPrototype]) => JSON_READ_RESULT;
         /// A `Temporal.Instant`: 16 opaque bytes, little-endian `i128` epoch nanoseconds
         /// (the `perry-time` codec).
-        Instant "Temporal.Instant" => InstantType("perry.instant", ["Temporal.Instant"]);
+        Instant => InstantType("perry.instant", [InstantPrototype]);
         /// A `Temporal.PlainDate`: 16 opaque bytes, an `i32` epoch day and zero nanoseconds.
-        PlainDate "Temporal.PlainDate" => PlainDateType("perry.plain_date", ["Temporal.PlainDate"]);
+        PlainDate => PlainDateType("perry.plain_date", [PlainDatePrototype]);
         /// A `Temporal.PlainDateTime`: 16 opaque bytes, an `i32` epoch day and the `u64`
         /// nanosecond of that day.
-        PlainDateTime "Temporal.PlainDateTime" => PlainDateTimeType("perry.plain_date_time", ["Temporal.PlainDateTime"]);
-        AbortController "AbortController" => AbortControllerType("perry.abort_controller", ["AbortController"]);
-        AbortSignal "AbortSignal" => AbortSignalType("perry.abort_signal", ["AbortSignal"]);
+        PlainDateTime => PlainDateTimeType("perry.plain_date_time", [PlainDateTimePrototype]);
+        AbortController => AbortControllerType("perry.abort_controller", [AbortControllerPrototype]);
+        AbortSignal => AbortSignalType("perry.abort_signal", [AbortSignalPrototype]);
         /// A caught exception (`catch (e)`): an `Error` object or a boxed thrown value.
-        Exception "Error" => ExceptionType("perry.exception", ["Error","TypeError","RangeError","ReferenceError","SyntaxError"]) => EXCEPTION;
+        Exception => ExceptionType("perry.exception", [ErrorPrototype]) => EXCEPTION;
         /// A `TextEncoder`: stateless, so every instance is the same static UTF-8 encoder.
-        Encoder "TextEncoder" => EncoderType("perry.encoder", ["TextEncoder"]);
+        Encoder => EncoderType("perry.encoder", [TextEncoderPrototype]);
         /// Stateful UTF-8 decoder with at most three pending bytes.
-        Decoder "TextDecoder" => DecoderType("perry.decoder", ["TextDecoder"]);
+        Decoder => DecoderType("perry.decoder", [TextDecoderPrototype]);
         /// Immutable, statically compiled regular expression program.
-        Regex "RegExp" => RegexType("perry.regex", ["RegExp"]) => JSON_REGEX;
+        Regex => RegexType("perry.regex", [RegExpPrototype]);
     }
     internal {
+        /// The uninhabited payload of a call that cannot return or a promise that cannot fulfill.
+        NeverType => "perry.never";
         /// A numeric value retaining an exact signed/unsigned 64-bit integer or IEEE double.
         /// Converting a narrower integer into this type explicitly widens its domain.
         NumericType => "perry.numeric";
@@ -162,6 +171,6 @@ value_types! {
         Variant "variant" => VariantType;
         ValueUnion "finite value union" => ValueUnionType;
         Resource "WIT resource" => ResourceType;
-        Settled "PromiseSettlementResult" => SettledType;
+        Promise "Promise" => PromiseType;
     }
 }

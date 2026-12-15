@@ -10,12 +10,10 @@ impl Solver<'_, '_> {
             if object.visibility.exposed() {
                 continue;
             }
-            let owner = self.facts.origins.owner(object.name);
-            self.facts.publish(owner, id);
+            self.facts.publish(id);
             let object = &mut self.facts.origins.objects[id];
             object.visibility = Visibility::Exposed(object.visibility.next());
             self.facts.mark(Fact::Origin(id));
-            self.facts.mark(Fact::Effects(owner));
             if let Some(array) = self.allocation_layout(id) {
                 self.facts
                     .observe_dynamic_source(DynamicSource::DynamicArray);
@@ -25,9 +23,6 @@ impl Solver<'_, '_> {
             while let Some(row) = rows {
                 let Projection { key, slot, next } = self.facts.origins.slots[row];
                 rows = next;
-                if key == Selector::Methods {
-                    continue;
-                }
                 let value = self.facts.values[slot];
                 pending.extend(self.facts.origins.ids(value.origin));
                 self.observe_exposed_slot(key, value.ty);
@@ -58,27 +53,31 @@ impl Solver<'_, '_> {
             if !solver.facts.write_slot(solver.types, slot, value) {
                 return;
             }
-            // Typed element writes already constrain the receiver's view. An erased
-            // key and payload together can invalidate a proof but supply no layout.
-            if key.overlaps(Selector::Element)
-                && (key != Selector::Any || value.ty != Ty::DYNAMIC)
+            // An erased key and payload invalidate a proof without supplying a layout.
+            if key.overlaps(Member(Data, Property::Element), solver.types)
+                && (key != Member(Data, Property::Any) || value.ty != Ty::DYNAMIC)
                 && let Some(array) = solver.allocation_layout(base)
                 && let Some(loc) = solver.types.array_storage_loc(array)
-                && (key != Selector::Element || matches!(solver.types.kind(array), TyKind::Cell { .. }))
             {
                 let recursive = matches!(solver.types.kind(array), TyKind::Cell { .. })
                     && matches!(solver.types.kind(value.ty), TyKind::Cell { kind, .. } if kind.is_array())
                     && value.origin == Provenance::one(base);
                 solver.write_cell(loc, if recursive { array } else { value.ty });
             }
-            if (key == Selector::Index || matches!(key, Selector::Field(_)) && value.ty == Ty::VOID)
+            let aliases_field = match key {
+                Member(Data, Property::Index) | Member(Data, Property::Element) | Member(Data, Property::Item(_)) | Selector::Absent(_) => true,
+                Member(Data, Property::Field(_)) => value.ty == Ty::VOID,
+                _ => false,
+            };
+            if aliases_field
                 && let Some(SiteResolution::ClassNew(class)) = solver.allocation_site(base)
             {
                 let instance = &solver.class_insts[class];
                 let fields = &solver.index.class(instance.class).fields;
                 for (&(field, _), loc) in fields.iter().zip(instance.field_locs.locations()) {
+                    let name = solver.types.intern_name(&field.name);
                     if hir_compat::hidden_field(field)
-                        || matches!(key, Selector::Field(name) if solver.types.name_str(name) != field.name)
+                        || !key.overlaps(Member(Data, Property::Field(name)), solver.types)
                     {
                         continue;
                     }
@@ -94,14 +93,7 @@ impl Solver<'_, '_> {
         if bases.is_open() {
             let slot = self.facts.slot(Target::Residual(owner), key);
             self.expose(value.origin);
-            // Without a receiver or a key only exposure is known. The
-            // named writes above retain the actual payload on every base.
-            let origin = match key {
-                Selector::Any | Selector::Symbol(None) => Provenance::UNKNOWN,
-                _ => value.origin,
-            };
-            self.facts
-                .write_slot(self.types, slot, Value { origin, ..value });
+            self.facts.write_slot(self.types, slot, key.residual(value));
         }
     }
 

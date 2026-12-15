@@ -2,15 +2,17 @@
 //! tests and the optional ops.
 use crate::{
     function::FunctionLowering,
-    repr::{Carriers, Repr, repr},
-    values::is_numeric_type,
+    repr::{Carriers, repr},
 };
-use perry_abi::layout::{descriptor::Absent, numeric};
+use perry_abi::layout::{
+    descriptor::{Absent, Sentinel},
+    numeric,
+};
 use perry_mir::{
     AggregateViewOp, ErrorKind, IsNullOp, IsUndefinedOp, NullOp, OmittedOp, OptionalCastOp,
     ToNumberOp, ToStringOp, UndefinedOp, UnwrapOp, WrapOp, absence,
 };
-use perry_wit_diagnostics::{Diagnostic, Result, bail_internal};
+use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{
     context::{Context, Ptr},
     operation::Operation,
@@ -19,22 +21,9 @@ use pliron::{
 };
 use pliron_wasm::attrs::NumOpcode;
 
-enum Sentinel {
-    FloatBits(u64),
-    Word(i32),
-}
-
-impl Sentinel {
-    fn new(repr: Repr, kind: Absent) -> Result<Self> {
-        Ok(match repr {
-            Repr::F64 => Self::FloatBits(kind.float_bits()),
-            Repr::Bool => Self::Word(kind.boolean()),
-            Repr::Ref => Self::Word(kind as i32),
-            Repr::I32 | Repr::I64 => {
-                bail_internal!("optional fixed-width integer has no representation")
-            }
-        })
-    }
+fn sentinel(ctx: &Context, ty: TypeHandle, kind: Absent) -> Result<Sentinel> {
+    kind.bits(repr(ctx, ty)?)
+        .ok_or_else(|| Diagnostic::internal("optional fixed-width integer has no representation"))
 }
 
 impl FunctionLowering<'_, '_> {
@@ -149,21 +138,17 @@ impl FunctionLowering<'_, '_> {
         ty: TypeHandle,
         kind: Absent,
     ) -> Result<Carriers<Value>> {
-        if is_numeric_type(ctx, ty) {
-            Ok(Carriers::Numeric {
-                tag: self.i32_const(ctx, kind.tag()),
+        Ok(match sentinel(ctx, ty, kind)? {
+            Sentinel::Tag(tag) => Carriers::Numeric {
+                tag: self.i32_const(ctx, tag),
                 payload: self.i64_const(ctx, 0),
-            })
-        } else {
-            let value = match Sentinel::new(repr(ctx, ty)?, kind)? {
-                Sentinel::FloatBits(bits) => {
-                    let bits = self.i64_const(ctx, bits);
-                    self.num(ctx, NumOpcode::F64ReinterpretI64, vec![bits])
-                }
-                Sentinel::Word(word) => self.i32_const(ctx, word),
-            };
-            Ok(Carriers::Scalar(value))
-        }
+            },
+            Sentinel::FloatBits(bits) => {
+                let bits = self.i64_const(ctx, bits);
+                Carriers::Scalar(self.num(ctx, NumOpcode::F64ReinterpretI64, vec![bits]))
+            }
+            Sentinel::Word(word) => Carriers::Scalar(self.i32_const(ctx, word)),
+        })
     }
 
     /// Test whether `value` is the omitted marker, folding to `false` when `ty` excludes `undefined`.
@@ -254,10 +239,6 @@ impl FunctionLowering<'_, '_> {
         self.absent_value(ctx, ty, Absent::Undefined)?.scalar()
     }
 
-    pub(crate) fn omitted(&mut self, ctx: &mut Context, ty: TypeHandle) -> Result<Value> {
-        self.absent_value(ctx, ty, Absent::Omitted)?.scalar()
-    }
-
     pub(crate) fn null(&mut self, ctx: &mut Context, ty: TypeHandle) -> Result<Value> {
         self.absent_value(ctx, ty, Absent::Null)?.scalar()
     }
@@ -269,17 +250,17 @@ impl FunctionLowering<'_, '_> {
         ty: TypeHandle,
         kind: Absent,
     ) -> Result<Value> {
-        let (value, sentinel) = match value {
-            Carriers::Numeric { tag, .. } => (tag, Sentinel::Word(kind.tag())),
-            Carriers::Scalar(value) => (value, Sentinel::new(repr(ctx, ty)?, kind)?),
+        let value = match value {
+            Carriers::Numeric { tag, .. } => tag,
+            Carriers::Scalar(value) => value,
         };
-        Ok(match sentinel {
+        Ok(match sentinel(ctx, ty, kind)? {
             Sentinel::FloatBits(bits) => {
                 let value = self.num(ctx, NumOpcode::I64ReinterpretF64, vec![value]);
                 let sentinel = self.i64_const(ctx, bits);
                 self.num(ctx, NumOpcode::I64Eq, vec![value, sentinel])
             }
-            Sentinel::Word(word) => {
+            Sentinel::Word(word) | Sentinel::Tag(word) => {
                 let sentinel = self.i32_const(ctx, word);
                 self.num(ctx, NumOpcode::I32Eq, vec![value, sentinel])
             }

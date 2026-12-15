@@ -26,17 +26,14 @@ impl Shapes<'_> {
     pub(in crate::lower) fn function_result(
         &self,
         function: &crate::source::InstanceFunction<'_>,
-    ) -> Result<(Option<BindingType>, bool)> {
+    ) -> Result<Option<BindingType>> {
         let declaration = &self.specialization.templates[function.template];
         let ty = match function.result {
             crate::engine::InstanceResult::Value(ty) => ty,
             crate::engine::InstanceResult::ErasedFunction => Ty::VOID,
             crate::engine::InstanceResult::Source => declaration.result,
         };
-        Ok((
-            self.solved_result(ty, declaration.is_async)?,
-            ty == Ty::NEVER,
-        ))
+        self.solved_result(ty, declaration.is_async)
     }
 
     pub(in crate::lower) fn solved_result(
@@ -103,11 +100,14 @@ impl Shapes<'_, Preparing<'_>> {
         let kind = self.types.source.kind(ty);
         let carrier = match kind {
             TyKind::Open | TyKind::Bottom => return Err(missing_type_annotation()),
-            TyKind::Void | TyKind::Never => crate::lower::coerce::void_type(ctx),
-            TyKind::Null => {
-                OptionalType::get_with(ctx, FP64Type::get(ctx).into(), perry_mir::Absence::Null)
-                    .into()
-            }
+            TyKind::Never => perry_mir::NeverType::get(ctx).into(),
+            TyKind::Void => perry_mir::void_type(ctx),
+            TyKind::Null => OptionalType::get_with(
+                ctx,
+                perry_mir::NeverType::get(ctx).into(),
+                perry_mir::Absence::Null,
+            )
+            .into(),
             TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 => FP64Type::get(ctx).into(),
             TyKind::BigInt => perry_mir::BigIntType::get(ctx).into(),
             TyKind::String | TyKind::Literal(_) => StringType::get(ctx).into(),
@@ -233,12 +233,7 @@ impl Shapes<'_, Preparing<'_>> {
             }
             TyKind::Cell { loc, kind } => {
                 if visiting.contains(&loc) {
-                    return match kind {
-                        CellKind::Dict => {
-                            Ok(BindingType::plain(self.mir_record(ctx, Vec::new())?.into()))
-                        }
-                        _ => Err(missing_type_annotation()),
-                    };
+                    return Err(missing_type_annotation());
                 }
                 visiting.push(loc);
                 let elem = facts.locations[loc];
@@ -247,15 +242,6 @@ impl Shapes<'_, Preparing<'_>> {
                         ArrayType::get(ctx, slot(self, elem, visiting)?.carrier).into()
                     }
                     CellKind::Promise => promise(self, elem, visiting)?,
-                    CellKind::Dict
-                        if self
-                            .types
-                            .source
-                            .is_valid_dict_value(elem, facts.dict_reads.contains(loc.index())) =>
-                    {
-                        dict(self, elem, visiting)?
-                    }
-                    CellKind::Dict => self.mir_record(ctx, Vec::new())?.into(),
                 };
                 visiting.pop();
                 carrier

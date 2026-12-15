@@ -273,7 +273,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
 
         if matches!(obj_ty, Ty::NULL | Ty::VOID | Ty::NEVER) {
-            self.record_member(s.inst, callee, MemberPlan::Property);
+            self.record_site(s.inst, callee, SiteResolution::DynamicMember(None));
             return self.eval_callable(s, call, Ty::NEVER, Some(obj_ty), &[], None);
         }
 
@@ -281,13 +281,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.resource_call(s, call, owner, key);
         }
         self.check_timer_member(stripped, byte_offset)?;
-
-        if let Some(args) = call.args.plain()
-            && matches!(name, "then" | "catch" | "finally")
-            && self.types.kind(stripped).is_promise()
-        {
-            return self.eval_promise_reaction(s, expr, stripped, name, args, byte_offset);
-        }
 
         if let Some(template) = self.member_function(stripped, BuiltinKey::Name(name))? {
             if self.native_error(stripped) {
@@ -307,7 +300,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         if !self.types.may_reference(stripped) && crate::engine::boundary::prototype_method(name) {
             return self.eval_dynamic_method(s, call, object, stripped, name);
         }
-        let stripped = self.read_dict(s.inst, stripped);
         let (arg_tys, spread) = self.call_inputs(s, call.args)?;
         if let Some(args) = call.args.plain()
             && hir_compat::is_array_insertion(name)
@@ -320,7 +312,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 for arg in args {
                     let item = self.operand(arg);
                     if !matches!(item.ty, Ty::BOTTOM | Ty::DYNAMIC | Ty::OPEN) {
-                        self.store(s.inst, base.origin, Selector::Any, item);
+                        self.store(
+                            s.inst,
+                            base.origin,
+                            Selector::Member(origins::Part::Data, origins::Property::Any),
+                            item,
+                        );
                     }
                 }
             }
@@ -341,17 +338,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.class_call(s.inst, call, method_tid, Some(cinst_id), &arg_tys);
         }
 
-        if stripped == Ty::OPEN && name == "push" {
-            // A later dictionary write can still resolve the receiver. Only diagnose the
-            // unresolved mutation if this is the site's final resolution.
-            self.record_site(
-                s.inst,
-                expr,
-                SiteResolution::Unsupported("push requires a dense array receiver"),
-            );
-            return Ok(Ty::BOTTOM);
-        }
-
         let member = self.member_type(s.inst, callee, stripped, name, class)?;
         if member.is_some_and(|ty| self.types.may_call(ty))
             || matches!(stripped, Ty::DYNAMIC | Ty::OPEN)
@@ -360,7 +346,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             || matches!(self.types.kind(stripped), TyKind::Union(_))
         {
             let ty = member.unwrap_or_else(|| {
-                self.record_member(s.inst, callee, MemberPlan::Property);
+                self.record_site(s.inst, callee, SiteResolution::DynamicMember(None));
                 Ty::DYNAMIC
             });
             return self.eval_callable(s, call, ty, Some(stripped), &arg_tys, spread);

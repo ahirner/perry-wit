@@ -1,6 +1,5 @@
 //! Multi-carrier lowering for MIR values whose runtime representation uses a register pair.
 use crate::{function::FunctionLowering, repr::wasm_type};
-use perry_mir::NumericType;
 use perry_wit_diagnostics::{Diagnostic, Result, ensure_internal, internal};
 use pliron::{
     builtin::types::{FP32Type, FP64Type, IntegerType, Signedness},
@@ -91,8 +90,7 @@ impl<T: Copy> Carriers<T> {
 }
 
 pub(crate) fn is_numeric_type(ctx: &Context, ty: TypeHandle) -> bool {
-    let inner = crate::repr::optional_inner(ctx, ty).unwrap_or(ty);
-    inner.deref(ctx).is::<NumericType>()
+    crate::repr::repr(ctx, ty).is_ok_and(|r| r == crate::repr::Repr::Numeric)
 }
 
 pub(crate) fn carriers(ctx: &Context, ty: TypeHandle) -> Result<Carriers<TypeHandle>> {

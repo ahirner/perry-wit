@@ -130,11 +130,6 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
             "requires the runtime to call a guest function",
         ),
         (
-            "export function run(): number { new Promise((resolve) => resolve(Promise.resolve(1))); return 1; }",
-            "resolve(Promise.resolve(1))",
-            "resolving a Promise with another Promise is not supported yet",
-        ),
-        (
             "export function run(): number { queueMicrotask(() => {}); return 1; }",
             "queueMicrotask(() => {})",
             "queueMicrotask is not supported",
@@ -185,9 +180,22 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
     let source = format!(
         "{array_callback} export function run() {{return first(n => n > 0 ? [[n]] : [n].map(x => [String(x)]));}}"
     );
-    let err = perry_wit::compile_core(&source, "wrong-result.ts").unwrap_err();
+    for case in [
+        source.as_str(),
+        "export function run():number { new Promise<()=>number>(resolve => resolve(() => 'wrong'));return 1; }",
+    ] {
+        let err = perry_wit::compile_core(case, "wrong-result.ts").unwrap_err();
+        assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
+        assert!(err.primary().message().contains("callback result"), "{err}");
+    }
+    let source = "export function run():number { new Promise<number>(resolve => resolve(Promise.resolve('wrong')));return 1; }";
+    let err = perry_wit::compile_core(source, "adoption.ts").unwrap_err();
     assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
-    assert!(err.primary().message().contains("callback result"), "{err}");
+    assert_eq!(
+        err.primary().span().context("adopted promise")?.start_byte,
+        source.find("Promise.resolve").unwrap(),
+        "{err}"
+    );
     let wrong_alias = r#"
         function keep(x) { return x }
         function read(get: () => number[]) { return get()[0] }
@@ -361,7 +369,13 @@ fn unresolved_parameter_patterns_keep_the_source_location() -> anyhow::Result<()
 
 #[test]
 fn nested_layout_widening_preserves_the_declared_element_contract() {
-    let error = perry_wit::compile_core(
+    for source in [
+        r#"
+        class Holder {
+            #row: number[] = [1]
+            append() { this.#row.push("wrong") }
+        }
+        export function run(): number { new Holder().append(); return 0 }"#,
         r#"
         export function run(): number {
             const xs: number[] = [1]
@@ -372,11 +386,20 @@ fn nested_layout_widening_preserves_the_declared_element_contract() {
             xs.push("wrong")
             return xs.length
         }"#,
-        "element.ts",
-    )
-    .unwrap_err();
-    assert_eq!(error.primary().code(), codes::TYPE_MISMATCH, "{error}");
-    assert!(error.primary().message().contains("string"), "{error}");
+        r#"
+        export function run(): number {
+            const box: {value:unknown} = {value:{xs:[1]}}
+            const typed = box.value as {xs:number[]}
+            const saved:any = box.value
+            saved.xs[0] = undefined
+            typed.xs.push("wrong")
+            return typed.xs.length
+        }"#,
+    ] {
+        let error = perry_wit::compile_core(source, "element.ts").unwrap_err();
+        assert_eq!(error.primary().code(), codes::TYPE_MISMATCH, "{error}");
+        assert!(error.primary().message().contains("string"), "{error}");
+    }
 }
 
 #[test]

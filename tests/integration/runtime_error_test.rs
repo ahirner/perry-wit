@@ -49,6 +49,9 @@ export async function run() {
  try{throw 9007199254740993n;}catch(e){first=e;if(e!==9007199254740993n || 1n===e)return 15;}
  try{throw 9007199254740993n;}catch(e){if(e!==first)return 16;}
  try { throw 0; } catch (reason) {
+   const entries = [{reason}, {}];
+   const stored = entries[0].reason;
+   if (reason || stored !== 0 || entries[1].reason !== undefined) return 38;
    if (reason.message !== undefined) return 34;
    try { return reason.message.length > 0 ? 35 : 36; }
    catch (error) { if (!(error instanceof TypeError)) return 37; }
@@ -219,11 +222,53 @@ export function run() {
   globalThis.n = 4;
   if (n++ !== 4 || ++n !== 6 || globalThis.n !== 6) return 5;
   delete globalThis.n;
-  try { n; return 6; } catch (e) { return e instanceof ReferenceError ? 0 : 7; }
+  try { n; return 6; }
+  catch (e) { if (!(e instanceof ReferenceError)) return 7; }
+  try { n = n; return 8; }
+  catch (e) { if (!(e instanceof ReferenceError)) return 9; }
+  Object.defineProperty(globalThis, "selfAssignment", {
+    get() { ++effects; return 4; },
+    set(value) { effects += value; },
+    configurable: true
+  });
+  return (selfAssignment = selfAssignment) === 4 && effects === 6 ? 0 : 10;
 }
 "#;
     assert_eq!(
         Program::checked(source, "names.js").outcome("run", &[]),
+        (0.0, 0)
+    );
+}
+
+#[test]
+fn abrupt_expressions_evaluate_operands_once_and_unwind_to_the_nearest_handler() {
+    let source = r#"
+export function run() {
+  let n = 0;
+  const fixed = 1;
+  try { fixed = ++n; return 1; }
+  catch (e) { if (!(e instanceof TypeError) || fixed !== 1 || n !== 1) return 2; }
+  class C { remove(key) { delete super[key()]; } }
+  try { new C().remove(() => ++n); return 3; }
+  catch (e) { if (!(e instanceof ReferenceError) || n !== 2) return 4; }
+  try { new Symbol(++n, ++n); return 5; }
+  catch (e) { if (!(e instanceof TypeError) || n !== 4) return 6; }
+  function stop() { throw 42; }
+  try { new Math(stop(), ++n); return 7; }
+  catch (e) { if (e !== 42 || n !== 4) return 8; }
+  try { eval("'use strict'; arguments = 1;"); return 9; }
+  catch (e) { if (!(e instanceof SyntaxError)) return 10; }
+  function initialize(x = (++n, later), later = 1) { return x; }
+  try { initialize(); return 11; }
+  catch (e) { if (!(e instanceof ReferenceError)) return 12; }
+  if (initialize(3) !== 3 || n !== 5) return 13;
+  async function* pending({head = stop(), tail = ++n}) { yield head; }
+  try { pending({}); return 14; }
+  catch (e) { return e === 42 && n === 5 ? 0 : 15; }
+}
+"#;
+    assert_eq!(
+        Program::checked(source, "abrupt.js").outcome("run", &[]),
         (0.0, 0)
     );
 }

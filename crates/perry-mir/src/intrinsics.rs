@@ -7,7 +7,7 @@
 //! report their exception contract through [Intrinsic::throws] and [may_throw].
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, ResultType, Signature, Ty, TypePattern};
-use crate::types::{ArrayType, ExceptionType, JsonType, OptionalType, StringType};
+use crate::types::{ArrayType, JsonType, OptionalType};
 use pliron::{
     builtin::{attributes::UnitAttr, types::IntegerType},
     common_traits::Verify,
@@ -24,7 +24,7 @@ mod catalog;
 mod promises;
 pub use promises::{
     Combinator, PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp,
-    PromiseSettleOp, PromiseValueOp, SettleKind, SettledField, SettledFieldOp,
+    PromiseSettleOp, PromiseValueOp, SettleKind,
 };
 
 /// Operand kinds: a value kind, or an aggregate kind that names no single MIR type and so
@@ -180,7 +180,7 @@ macro_rules! intrinsics {
             }
 
             /// (operands, results).
-            fn types(self) -> (&'static [Operand], &'static [Ty]) {
+            const fn types(self) -> (&'static [Operand], &'static [Ty]) {
                 match self {
                     $(Intrinsic::$variant => (&[$(operand!($operand)),*], &[$(Ty::$result),*]),)*
                 }
@@ -226,7 +226,7 @@ impl Intrinsic {
     }
 
     /// The number of operands.
-    pub fn arity(self) -> usize {
+    pub const fn arity(self) -> usize {
         self.types().0.len()
     }
 
@@ -332,8 +332,6 @@ pub(super) enum IntrinsicErr {
         "perry.promise_settle takes a perry.promise and a matching fulfillment value or rejection reason"
     )]
     Settle,
-    #[error("perry.settled_field reads a perry.settled value")]
-    Settled,
 }
 
 op_schema! {

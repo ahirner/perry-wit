@@ -27,7 +27,7 @@ function objectThis<T>(receiver: T, name: string) {
   if (receiver === undefined || receiver === null) {
     throw new TypeError("Array.prototype." + name + " called on null or undefined");
   }
-  return typeof receiver === "object" || typeof receiver === "function" ? receiver : json_to_object(receiver);
+  return typeof receiver === "object" || typeof receiver === "function" ? receiver : Object(receiver);
 }
 /** ToIntegerOrInfinity of `value`. */
 function integerOf<T>(value: T): number {

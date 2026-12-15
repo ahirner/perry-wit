@@ -61,22 +61,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         // A write to an error goes to the own properties of its dynamic view.
         let error = self.error_write(receiver, key.name());
-        if constructor || error {
+        let reflective = constructor
+            || error
+            || key.name().is_none() && matches!(self.types.kind(receiver), TyKind::ClassInst(_));
+        if reflective {
             self.make_dynamic(receiver);
         }
         if property == Some(Ty::DYNAMIC)
             || receiver == Ty::DYNAMIC
-            || constructor
-            || self.dict_cell(receiver)
-                && matches!(
-                    self.resolve_cell_read(s.inst, receiver),
-                    Ty::OPEN | Ty::DYNAMIC
-                )
             || self.empty_record(receiver)
-            || key.name().is_none() && matches!(self.types.kind(receiver), TyKind::ClassInst(_))
-            || error
+            || reflective
         {
-            self.record_member(s.inst, expr, MemberPlan::Property);
+            self.record_site(s.inst, expr, SiteResolution::DynamicMember(None));
             self.record_coercion(s.inst, value, ty, Ty::DYNAMIC);
             return Ok(ty);
         }
@@ -128,7 +124,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let declared =
                     builtins::property_type(self.ctx, self.decls, self.types, obj_def, property);
                 let Some(declared) = declared else {
-                    self.record_member(s.inst, site, MemberPlan::Property);
+                    self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
                     self.record_coercion(s.inst, value, val_ty, Ty::DYNAMIC);
                     return Ok(());
                 };
@@ -165,7 +161,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     );
                     return Ok(());
                 } else {
-                    self.record_member(s.inst, site, MemberPlan::Property);
+                    self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
                     self.record_coercion(s.inst, value, val_ty, Ty::DYNAMIC);
                     return Ok(());
                 }
@@ -266,16 +262,19 @@ impl<'h, 'a> Solver<'h, 'a> {
         key: Ty,
         value: Ty,
     ) -> Result<()> {
-        if !self.reads_enumerable_keys(reader) && self.may_name(key, &["then"]) {
+        if !self.runs_natively(reader) && self.may_name(key, &["then"]) {
             self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
         }
-        if self.may_index(key) || self.may_name(key, &["length"]) {
+        let indexed = self.may_index(key);
+        if indexed {
+            self.infer_element_write(receiver, &[value]);
+        }
+        if indexed || self.may_name(key, &["length"]) {
             self.note_element_write(receiver);
         }
         if receiver == Ty::DYNAMIC || self.types.kind(receiver).is_array() && !self.is_index(key) {
             self.note_dynamic_mutation(reader);
         }
-        self.infer_element_write(receiver, Some(key), &[value]);
         if self.is_index(key) {
             return Ok(());
         }

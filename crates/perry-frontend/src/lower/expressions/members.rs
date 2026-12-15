@@ -133,7 +133,8 @@ impl<'a> Member<'a> {
             }
             Self::Length => b.set_array_length(ctx, object, value)?,
             Self::LastIndex => {
-                b.intrinsic_void(ctx, Intrinsic::RegexSetLastIndex, vec![object, value])
+                let stored = b.require_number(ctx, value)?;
+                b.intrinsic_void(ctx, Intrinsic::RegexSetLastIndex, vec![object, stored])
             }
             Self::Private(key, _) | Self::Dynamic(key) => {
                 b.dynamic_property(ctx, object, key, Some(value))?;
@@ -286,10 +287,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.expression(ctx, object)
                 .map_err(|e| self.shapes.annotate_member(e, key.offset()))?
         };
-        if self.never_values.contains(&receiver) {
-            return Ok(Some(receiver));
-        }
         let mut ty = present_type(ctx, receiver.get_type(ctx));
+        if ty.deref(ctx).is::<NeverType>() {
+            return self.defined(ctx, receiver).map(Some);
+        }
         if dynamic {
             ty = JsonType::get(ctx).into();
         }
@@ -299,7 +300,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 if let Some(SiteResolution::Accessor(MemberCall::Set(id))) = resolution {
                     let signature = self.signatures.solved.instance(id)?;
                     let value = if let Some(param) = signature.params.get(1) {
-                        Some(self.expression_with(ctx, expr, Some(param.local))?)
+                        Some(self.expression_with(ctx, expr, Some(param.binding.carrier))?)
                     } else {
                         self.discard_function_operand(ctx, expr)?;
                         None
@@ -489,20 +490,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.kv_get(ctx, value, key, k_ty, v_ty)?
             }
             (Kind::Array, "length") => self.array_length(ctx, value),
-            (Kind::Settled, field) => {
-                let field = match field {
-                    "status" => SettledField::Status,
-                    "value" => SettledField::Value,
-                    "reason" => SettledField::Reason,
-                    other => bail_diag!(
-                        codes::TYPE_MISMATCH,
-                        "settled results have no property {other}"
-                    ),
-                };
-                let op = SettledFieldOp::new(ctx, field, value)
-                    .ok_or_else(|| Diagnostic::internal("expected a settled result"))?;
-                self.emit_value(op, ctx)
-            }
             (Kind::Variant, field) => self.variant_member(ctx, site, value, field)?,
             (Kind::Record, "length")
                 if let Some(record) = perry_mir::typed::<RecordType>(ctx, ty)

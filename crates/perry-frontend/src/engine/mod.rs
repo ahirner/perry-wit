@@ -30,12 +30,6 @@ pub(crate) enum CellInit {
     Hoisted,
 }
 
-impl CellInit {
-    pub(crate) fn admits_undefined(self) -> bool {
-        self != Self::AtDeclaration
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(crate) enum Storage {
     UnusedArgument,
@@ -76,13 +70,9 @@ pub(crate) struct TimerSchedule {
 pub(crate) enum NativeBody {
     /// An export adapter: converts resource handles and the WIT result around a call.
     Export(crate::hir_compat::Target<types::InstanceId>),
-    Settle {
-        kind: perry_mir::SettleKind,
-        reject_payload: Option<types::Ty>,
-    },
+    Settle(solve::Settler),
     BoxedDispatcher,
     Dispatcher(solve::Dispatcher),
-    Reaction(solve::PromiseReaction),
     Timer(TimerSchedule, solve::CallTarget),
 }
 
@@ -185,7 +175,7 @@ impl<T: Copy> CallTargets<T> {
 #[derive(Default)]
 pub(crate) struct InstancePlans<'s> {
     pub(crate) generated_calls: types::IdxVec<types::InstanceId, solve::GeneratedCalls>,
-    pub(crate) shared_calls: std::collections::BTreeMap<solve::Runtime, types::InstanceId>,
+    shared_calls: std::collections::BTreeMap<solve::Runtime, types::InstanceId>,
     pub(crate) boxed: indexmap::IndexMap<types::BoxedId, solve::DispatchArm>,
     pub(crate) builtin_value_reads: BitSet,
     pub(crate) dispatch_arms: solve::DispatchArms,
@@ -214,7 +204,6 @@ pub(crate) struct Specialization<'s> {
     pub(crate) flags: solve::ProgramFlags,
     pub(crate) builtins: Vec<InstalledBuiltin>,
     pub(crate) locations: types::IdxVec<types::LocId, types::Ty>,
-    pub(crate) dict_reads: BitSet,
     pub(crate) capture_free: BitSet,
 
     pub(crate) instances: InstancePlans<'s>,
@@ -357,7 +346,6 @@ pub(crate) fn lower_module<'r>(
         flags: solved.flags,
         builtins: solved.builtins,
         locations: solved.locations,
-        dict_reads: solved.dict_reads,
         capture_free,
 
         instances,
@@ -406,7 +394,7 @@ impl<'s> InstancePlans<'s> {
             .map(|local| local.id)
     }
 
-    pub(crate) fn local(&self, id: perry_hir::types::LocalId) -> Result<&types::LocalInfo<'s>> {
+    pub(crate) fn local(&self, id: perry_hir::types::LocalId) -> Result<&types::LocalInfo> {
         self.locals
             .row(id)
             .ok_or_else(|| perry_wit_diagnostics::internal!("unindexed local {id}"))
@@ -427,13 +415,12 @@ impl<'s> InstancePlans<'s> {
         arm: Option<types::InstanceId>,
         site: Option<types::ExprIdx>,
         function: solve::Runtime,
-    ) -> Option<solve::GeneratedCall> {
+    ) -> Option<types::InstanceId> {
+        if let Some(&target) = self.shared_calls.get(&function) {
+            return Some(target);
+        }
         let id = arm.or_else(|| self.decisions.instance(owner))?;
-        let calls = &self.generated_calls[id];
-        calls
-            .get(&(site, function))
-            .or_else(|| calls.get(&(None, function)))
-            .copied()
+        function.generated(&self.generated_calls[id], site)
     }
 
     pub(crate) fn site(
@@ -470,6 +457,12 @@ mod tests {
 
         assert_eq!(table.join(Ty::BOTTOM, Ty::NUMBER), Ty::NUMBER);
         assert_eq!(table.join(Ty::NUMBER, Ty::NEVER), Ty::NUMBER);
+
+        let absent = table.union(&[Ty::NULL, Ty::VOID]);
+        assert_eq!(
+            table.strip_nullish(absent),
+            (Ty::NEVER, Some(Absence::Both))
+        );
 
         let (defined, abs) = table.strip_nullish(u3);
         assert_eq!(defined, u1);

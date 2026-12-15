@@ -1,6 +1,6 @@
 //! Single-pass boundary indexing over Perry HIR.
 use super::BitSet;
-use super::plans::{ExprIdx, LoopSite};
+use super::plans::ExprIdx;
 use super::solve::SiteResolution;
 pub(crate) use super::types::LocalFlags;
 use super::types::{
@@ -20,35 +20,34 @@ use std::collections::{BTreeSet, HashMap};
 mod table;
 pub(crate) use table::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum PromiseSiteKind {
-    New,
-    Await,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct PromiseSite {
-    pub(crate) index: ExprIdx,
-    pub(crate) offset: u32,
-    pub(crate) kind: PromiseSiteKind,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TemplateKind {
     ModuleInit,
     Builtin(&'static Builtin),
-    /// A call without `new` of the global constructor of a row with a `call`.
-    BuiltinCall(&'static Builtin),
     Function,
     FieldInitializers(ClassId),
     ClassConstructor(ClassId),
     ClassMember(ClassId, MemberKind),
     Closure(ExprIdx),
-    PromiseResolve(PromiseSite),
-    PromiseReject(PromiseSite),
+    Settler {
+        site: ExprIdx,
+        kind: perry_mir::SettleKind,
+        offset: u32,
+    },
 }
 
 impl TemplateKind {
+    pub(super) fn resolve_site(self) -> Option<ExprIdx> {
+        match self {
+            Self::Settler {
+                kind: perry_mir::SettleKind::Fulfill,
+                site,
+                ..
+            } => Some(site),
+            _ => None,
+        }
+    }
+
     pub(crate) fn shared_function(self) -> bool {
         matches!(self, Self::Function | Self::Builtin(_))
     }
@@ -84,7 +83,6 @@ pub(crate) struct TemplateView<'h> {
     capture_start: usize,
     pub(crate) result: Ty,
     pub(crate) body: &'h [Stmt],
-    pub(crate) captures: &'h [LocalId],
     pub(crate) type_params: &'h [perry_hir::types::TypeParam],
     pub(crate) is_async: bool,
     pub(crate) is_generator: bool,
@@ -92,7 +90,7 @@ pub(crate) struct TemplateView<'h> {
     pub(crate) captures_this: bool,
     pub(crate) arguments: Option<ArgumentsUse>,
     pub(super) uses_this: bool,
-    pub(crate) generator_controls: Option<[LocalId; 5]>,
+    pub(crate) generator_controls: Option<[LocalId; 4]>,
     /// Whether the body makes generator objects: a generator function.
     pub(crate) generator: Option<super::builtins::GeneratorKind>,
     pub(crate) explicit_return: bool,
@@ -123,6 +121,17 @@ impl<'h> TemplateView<'h> {
 
     fn call_params(&self) -> impl DoubleEndedIterator<Item = &'h Param> + use<'h> {
         self.params.iter().take(self.capture_start)
+    }
+
+    pub(crate) fn next_only(&self) -> bool {
+        self.generator_controls.is_some() && self.params.len() == 1
+    }
+
+    pub(super) fn input_arity(&self) -> usize {
+        match self.kind {
+            TemplateKind::Settler { .. } => 1,
+            _ => self.params.len(),
+        }
     }
 
     pub(crate) fn source_params(&self) -> impl DoubleEndedIterator<Item = &'h Param> {
@@ -170,7 +179,7 @@ impl<'h> TemplateView<'h> {
             uses_class_environment: false,
             name: name.into(),
             js_name: match kind {
-                TemplateKind::Builtin(b) | TemplateKind::BuiltinCall(b) => b.key.js_name(),
+                TemplateKind::Builtin(b) => b.key.js_name(),
                 _ => "".into(),
             },
             func_id: 0,
@@ -178,7 +187,6 @@ impl<'h> TemplateView<'h> {
             capture_start: 0,
             result: Ty::VOID,
             body: &[],
-            captures: &[],
             type_params: &[],
             is_async: false,
             is_generator: false,
@@ -199,14 +207,12 @@ impl<'h> TemplateView<'h> {
         scan: &mut ScanCtx<'h, '_>,
     ) -> Self {
         let signature = hir_compat::Signature::function(f);
-        let body = crate::source::authored_body(&f.params, &f.body);
         Self {
             js_name: "".into(),
             func_id: f.id,
             params: &f.params,
             result: scan.types.intern_hir(scan.ctx, signature.result, true),
-            body,
-            captures: &f.captures,
+            body: &f.body,
             type_params: signature.type_params,
             generator: signature.generator,
             is_async: f.is_async,
@@ -247,7 +253,6 @@ pub(super) enum Binding<'h> {
 #[derive(Clone, Copy, Default)]
 struct TemplateLayout {
     bindings: BindingSpan,
-    promises: super::types::PromiseSpan,
     captures: CaptureSpan,
     module_references: CaptureSpan,
     activation_slots: u32,
@@ -265,12 +270,11 @@ pub(crate) struct ModuleIndex<'h> {
     pub(super) type_slots: HashMap<(GenericOwner, crate::shapes::TypeName), usize>,
     pub(super) expressions: super::plans::Expressions<'h>,
     pub(crate) views: IdxVec<TemplateId, TemplateView<'h>>,
-    builtin_templates_end: usize,
     runtime_functions: HashMap<&'h str, TemplateId>,
     pub(super) functions: Vec<Option<TemplateId>>,
     layouts: IdxVec<TemplateId, TemplateLayout>,
     pub(super) call_offsets: super::plans::SiteRows<u32>,
-    promises: Pool<super::types::PromiseSpan, (ExprIdx, PromiseSiteKind, TemplateId, TemplateId)>,
+    pub(super) settlers: super::plans::SiteRows<[TemplateId; 2]>,
     bindings: Pool<BindingSpan, (LocalIdx, Binding<'h>)>,
     capture_pool: Pool<CaptureSpan, LocalIdx>,
     pub(crate) classes: indexmap::IndexMap<ClassId, ClassInfo<'h>>,
@@ -291,11 +295,14 @@ impl<'h> ModuleIndex<'h> {
         })
     }
 
-    pub(super) fn builtins(&self) -> impl Iterator<Item = TemplateId> + use<'h> {
+    pub(super) fn builtins(&self) -> impl Iterator<Item = (TemplateId, &'static Builtin)> {
         self.views
-            .ids()
-            .take(self.builtin_templates_end)
+            .iter_enumerated()
             .skip(TemplateId::INIT.index() + 1)
+            .map_while(|(id, view)| match view.kind {
+                TemplateKind::Builtin(row) => Some((id, row)),
+                _ => None,
+            })
     }
 
     pub(super) fn hierarchy_annotation(
@@ -316,31 +323,26 @@ impl<'h> ModuleIndex<'h> {
             return None;
         };
         if hir_compat::global_receiver(object) {
-            return self.global_builtin(property);
+            return self.builtin_at(Homes::of(&[Home::Global]), property);
         }
         let class = hir_compat::global_name(object)?;
         let homes = Home::statics(class);
         if homes.is_empty() || self.global_builtin(class).is_some() {
             return None;
         }
-        // A constructor without a boxed value can still supply its frozen static functions.
-        self.script_template(homes, BuiltinKey::Name(property))
+        // Reading a frozen method does not expose its entire namespace.
+        self.method_template(homes, BuiltinKey::Name(property))
     }
 
     pub(super) fn builtin_at(&self, homes: Homes, name: &str) -> Option<TemplateId> {
-        self.builtins().find(|&id| {
-            matches!(self.view(id).kind, TemplateKind::Builtin(b) if b.homes().intersects(homes) && b.matches(&|key| key.named(name)))
-        })
+        self.builtins()
+            .find_map(|(id, row)| row.keys_at(homes).any(|key| key.named(name)).then_some(id))
     }
 
-    pub(super) fn script_template(&self, homes: &[Home], key: BuiltinKey) -> Option<TemplateId> {
+    pub(super) fn method_template(&self, homes: &[Home], key: BuiltinKey) -> Option<TemplateId> {
         homes.iter().find_map(|&home| {
-            self.builtins().find_map(|id| {
-                let TemplateKind::Builtin(builtin) = self.views[id].kind else {
-                    return None;
-                };
-                builtin.script(home, key).map(|_| id)
-            })
+            self.builtins()
+                .find_map(|(id, row)| (row.data().is_none() && row.member(home, key)).then_some(id))
         })
     }
 
@@ -348,26 +350,16 @@ impl<'h> ModuleIndex<'h> {
         let (base, hir_compat::MemberKey::Named(key, _)) = hir_compat::member(expr)? else {
             return None;
         };
-        self.script_template(
+        self.method_template(
             Home::prototype(builtin_prototype(base)?),
             BuiltinKey::Name(key),
         )
     }
 
-    /// The template of the call without `new` of the global constructor `row`, which
-    /// [Self::build] adds after the rows.
-    pub(super) fn call_template(&self, row: &Builtin) -> Option<TemplateId> {
-        row.call?;
-        (self.views.ids().skip(self.builtin_templates_end)).find(|&id| {
-            matches!(self.views[id].kind, TemplateKind::BuiltinCall(call) if call.key == row.key)
-        })
-    }
-
     /// The row of the global function `name`.
     pub(super) fn global_builtin(&self, name: &str) -> Option<TemplateId> {
-        self.builtins().find(|&id| {
-            matches!(self.views[id].kind, TemplateKind::Builtin(b) if b.home == Home::Global)
-                && self.views[id].name == name
+        self.builtins().find_map(|(id, row)| {
+            (row.home == Home::Global && row.key == BuiltinKey::Name(name)).then_some(id)
         })
     }
 
@@ -404,7 +396,7 @@ impl<'h> ModuleIndex<'h> {
             let flags = self.locals.rows[local].flags;
             if flags.implicit_parameter(param)
                 && !flags.contains(LocalFlags::TYPED_USE)
-                && !flags.intersects(LocalFlags::WRITTEN)
+                && !flags.contains(LocalFlags::REASSIGNED)
                 && !flags.contains(LocalFlags::CAPTURED)
             {
                 return if flags.contains(LocalFlags::DYNAMIC_USE) {
@@ -417,12 +409,6 @@ impl<'h> ModuleIndex<'h> {
         ParameterUse::Typed
     }
 
-    pub(super) fn promises(
-        &self,
-        template: TemplateId,
-    ) -> &[(ExprIdx, PromiseSiteKind, TemplateId, TemplateId)] {
-        &self.promises[self.layouts[template].promises]
-    }
     pub(super) fn bindings(&self, template: TemplateId) -> &[(LocalIdx, Binding<'h>)] {
         &self.bindings[self.layouts[template].bindings]
     }
@@ -431,16 +417,6 @@ impl<'h> ModuleIndex<'h> {
     }
     pub(crate) fn class(&self, id: ClassId) -> &ClassInfo<'h> {
         &self.classes[&id]
-    }
-    pub(crate) fn is_empty_object_expr(&self, expr: &Expr) -> bool {
-        match expr {
-            Expr::Object(fields) => fields.is_empty(),
-            Expr::New { args, .. } if args.is_empty() => self
-                .expressions
-                .literal(expr)
-                .is_some_and(|fields| fields.is_empty()),
-            _ => false,
-        }
     }
     pub(crate) fn template_captures(&self, t: TemplateId) -> &[LocalIdx] {
         &self.capture_pool[self.layouts[t].captures]
@@ -473,7 +449,7 @@ impl<'h> ModuleIndex<'h> {
         std::iter::successors(Some(class), |id| self.class(*id).parent).take(self.classes.len())
     }
     /// The nearest descriptor shadows both halves of any inherited accessor.
-    fn class_members<'a>(
+    pub(super) fn class_members<'a>(
         &'a self,
         class: ClassId,
         home: ClassHome,
@@ -572,8 +548,7 @@ impl<'h> ModuleIndex<'h> {
         self.max_func_id = self.max_func_id.max(func.id);
         let mut view = TemplateView::from_function(kind, func, explicit_return, scan);
         // Perry makes a method of an object literal that captures nothing a module function.
-        view.constructible &= !scan.declarations.is_method_at(func.byte_offset)
-            && !scan.locations.is_namespace_method(func.byte_offset);
+        view.constructible &= !scan.declarations.is_method_at(func.byte_offset);
         let tid = self.add_template(view);
         self.set_func_template(func.id, tid);
         self.scan_params(scan, &func.params, tid);
@@ -633,15 +608,11 @@ struct ScanCtx<'h, 'a> {
     /// classes have no [`ClassId`]; each `new` site records its fields by site.
     literals: HashMap<&'h str, &'h [perry_hir::ir::ClassField]>,
     decls: &'a crate::shapes::Declarations<'h>,
-    strings: crate::source::ConstantStrings<'h>,
-    regex_constructors: Vec<(ExprIdx, crate::source::RegExpArguments<'h>)>,
     ctx: &'a Context,
     declarations: &'h crate::source::ModuleDeclarations,
     types: &'a mut TypeTable,
-    promise_sites: Vec<(TemplateId, PromiseSite)>,
     bindings: IdxVec<TemplateId, Vec<(LocalIdx, Binding<'h>)>>,
     defined_locals: BitSet,
-    pending_captures: Vec<(LocalId, bool, bool)>,
-    external_uses: Vec<(TemplateId, LocalId)>,
+    external_uses: Vec<(TemplateId, LocalId, LocalFlags, bool)>,
     checked_globals: Vec<LocalId>,
 }

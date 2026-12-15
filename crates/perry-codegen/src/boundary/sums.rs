@@ -206,8 +206,8 @@ impl<'e> FunctionLowering<'_, 'e> {
                 codes::CONTRACT_MISMATCH,
                 "completion-style Error objects require a {{name: string, message: string}} WIT error; return an explicit tagged result for {err:?}"
             );
-            let kind = self.load(ctx, MemKind::I32, exception, exception_layout::KIND);
-            let matches = self.status_in(ctx, kind, exception_layout::ERRORS);
+            let statuses = self.i32_const(ctx, exception_layout::ERRORS as i32);
+            let matches = self.exception_in(ctx, exception, statuses);
             self.trap_unless(ctx, matches, true);
             let record = self.state.record_layouts.completion_error;
             let (name, message) = if self.state.error_views {

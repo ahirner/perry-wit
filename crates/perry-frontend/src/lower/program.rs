@@ -15,20 +15,11 @@ pub(super) enum Parameter<'s> {
     NativeRest,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Input {
-    Value,
-    Never,
-    Absent(perry_mir::Absence),
-}
-
 pub(super) struct ParamSig<'s> {
     /// Position before erasing function-valued arguments, including the implicit prefix.
     pub(super) position: usize,
     pub(super) origin: Parameter<'s>,
-    pub(super) input: Input,
     pub(super) binding: BindingType,
-    pub(super) local: TypeHandle,
 }
 
 impl<'s> ParamSig<'s> {
@@ -44,10 +35,6 @@ impl<'s> ParamSig<'s> {
         )
     }
 
-    pub(super) fn binds_before_defaults(&self) -> bool {
-        !matches!(self.origin, Parameter::Source(..))
-    }
-
     fn native(
         shapes: &Shapes<'_>,
         param: NativeParam,
@@ -60,12 +47,6 @@ impl<'s> ParamSig<'s> {
                 position,
                 origin,
                 binding,
-                local: binding.carrier,
-                input: if ty == Ty::NEVER {
-                    Input::Never
-                } else {
-                    Input::Value
-                },
             })
         };
         match param {
@@ -78,8 +59,6 @@ impl<'s> ParamSig<'s> {
                     position,
                     origin,
                     binding: BindingType::plain(local),
-                    local,
-                    input: Input::Value,
                 })
             }
         }
@@ -108,7 +87,6 @@ pub(super) struct Signature<'s> {
     pub(super) is_async: bool,
     pub(super) await_initialization: bool,
     pub(super) params: Vec<ParamSig<'s>>,
-    pub(super) returns_never: bool,
     pub(super) result: Option<BindingType>,
 }
 
@@ -120,20 +98,11 @@ pub(super) struct CallParameters<'a, 's> {
 }
 
 impl<'s> Signature<'s> {
-    pub(super) fn binding_order(&self) -> impl Iterator<Item = (usize, &ParamSig<'s>)> {
-        let params = self.params.iter().enumerate();
-        params
-            .clone()
-            .filter(|(_, p)| p.binds_before_defaults())
-            .chain(params.filter(|(_, p)| !p.binds_before_defaults()))
-    }
-
     fn native(shapes: &Shapes<'_>, function: &'s crate::engine::NativeFunction) -> Result<Self> {
         Ok(Self {
             name: identifier(&function.name)?,
             body: Body::Native(&function.body),
             await_initialization: false,
-            returns_never: false,
             is_async: function.is_async,
             params: function
                 .params
@@ -311,21 +280,6 @@ pub(crate) fn build_module<'r>(
                 locations.annotate_caller(error, &function.name)
             })?;
 
-            let incoming = shapes
-                .types
-                .source
-                .tuple_slice(function.arguments)
-                .get(idx)
-                .copied();
-            let carrier = if param.default.is_some()
-                && !base.carrier.deref(ctx).is::<JsonType>()
-                && !function.is_exported
-                && incoming.is_none_or(|ty| shapes.types.source.may_be_undefined(ty))
-            {
-                crate::lower::coerce::admitting(ctx, base.carrier, perry_mir::Absence::Undefined)
-            } else {
-                base.carrier
-            };
             params.push(ParamSig {
                 position: prefix + idx,
                 origin: if let Some(usage) = declaration.arguments
@@ -337,19 +291,7 @@ pub(crate) fn build_module<'r>(
                 } else {
                     Parameter::Source(param)
                 },
-                input: if ty == Ty::NEVER {
-                    Input::Never
-                } else if !param.is_rest
-                    && param.arguments_object.is_none()
-                    && let Some(states) =
-                        incoming.and_then(|ty| shapes.types.source.only_absences(ty))
-                {
-                    Input::Absent(states)
-                } else {
-                    Input::Value
-                },
-                binding: BindingType { carrier, ..base },
-                local: base.carrier,
+                binding: base,
             });
         }
         if let Some(id) = declaration.class_environment() {
@@ -360,7 +302,7 @@ pub(crate) fn build_module<'r>(
                 params.len(),
             )?);
         }
-        let (result, returns_never) = shapes.function_result(function).map_err(|error| {
+        let result = shapes.function_result(function).map_err(|error| {
             let origin = locations.function_span(&function.name);
             let declaration = locations.declaration_span(&function.name);
             let note = format!("in return type of '{display_name}'");
@@ -376,13 +318,7 @@ pub(crate) fn build_module<'r>(
         })?;
         let body = if let Some(class) = class {
             Body::Constructor(class, function)
-        } else if function.inline
-            || (function.environment.is_none()
-                && declaration
-                    .captures
-                    .iter()
-                    .any(|&id| !shapes.bindings.is_global(id)))
-        {
+        } else if function.inline {
             Body::Inline(function)
         } else {
             Body::Source(function)
@@ -395,7 +331,6 @@ pub(crate) fn build_module<'r>(
                 && declarations.has_top_level_await,
             name: identifier(&function.name)?,
             params,
-            returns_never,
             result,
         });
     }
@@ -447,7 +382,6 @@ pub(crate) fn build_module<'r>(
             is_async: !exported || async_init,
             await_initialization: false,
             params: vec![],
-            returns_never: false,
             result: (!exported || async_init).then_some(settled),
         }];
         if exported {
@@ -457,7 +391,6 @@ pub(crate) fn build_module<'r>(
                 is_async: true,
                 await_initialization: async_init,
                 params: vec![],
-                returns_never: false,
                 result: Some(settled),
             });
         }
@@ -476,19 +409,7 @@ pub(crate) fn build_module<'r>(
     for (&id, signature) in &signatures {
         let name = signature.name.as_ref();
         let exported = match signature.body {
-            Body::Source(f) | Body::Constructor(_, f) => {
-                ensure_unsupported!(
-                    f.environment.is_some()
-                        || specialization.templates[f.template].captures.iter().all(
-                            |&id| matches!(
-                                shapes.bindings.get(id),
-                                Some(super::bindings::Binding::Module(_))
-                            )
-                        ),
-                    "closures capturing activation-local values are unsupported: {name}"
-                );
-                f.is_exported
-            }
+            Body::Source(f) | Body::Constructor(_, f) => f.is_exported,
             Body::Native(body) => matches!(body, crate::engine::NativeBody::Export(_)),
             Body::Inline(_) | Body::Initializer(_) | Body::Command => continue,
         };

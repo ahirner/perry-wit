@@ -6,11 +6,11 @@ use crate::{
     runtime::{Runtime, ThrownNumber},
 };
 use perry_abi::layout::exception::{
-    KIND, TAG_BIGINT, TAG_BOOLEAN, TAG_NUMBER, TAG_STRING, TAG_UNDEFINED,
+    TAG_BIGINT, TAG_BOOLEAN, TAG_NUMBER, TAG_STRING, TAG_UNDEFINED,
 };
 use perry_mir::{
-    BigIntType, CatchOp, ErrorKind, ErrorNewOp, ExceptionIsOp, ExceptionReceiverOp, ExceptionType,
-    ExitOp, RaiseOp, RethrowOp, StringType, TypedExceptionOp,
+    BigIntType, CatchOp, ErrorKind, ErrorNewOp, ExceptionReceiverOp, ExceptionType, ExitOp,
+    RaiseOp, RethrowOp, StringType, TypedExceptionOp,
 };
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::bail_unsupported;
@@ -113,19 +113,22 @@ impl FunctionLowering<'_, '_> {
             self.define(ctx, op, value);
             return Ok(true);
         }
-        if let Some(is) = Operation::get_op::<ExceptionIsOp>(op, ctx) {
-            let exception = self.operand(ctx, op, 0)?;
-            let kind = self.load(ctx, MemKind::I32, exception, KIND);
-            let value = self.status_in(ctx, kind, is.statuses(ctx).0);
-            self.define(ctx, op, value);
-            return Ok(true);
-        }
         Ok(false)
     }
 
-    /// Whether `status` is one of the `statuses` bits, as [perry_abi::layout::exception::is].
-    pub(crate) fn status_in(&mut self, ctx: &mut Context, status: Value, statuses: u32) -> Value {
-        let statuses = self.i32_const(ctx, statuses as i32);
+    /// Test the native exception kind, as [perry_abi::layout::exception::is].
+    pub(crate) fn exception_in(
+        &mut self,
+        ctx: &mut Context,
+        exception: Value,
+        statuses: Value,
+    ) -> Value {
+        let status = self.load(
+            ctx,
+            MemKind::I32,
+            exception,
+            perry_abi::layout::exception::KIND,
+        );
         let shifted = self.num(ctx, NumOpcode::I32ShrU, vec![statuses, status]);
         let bits = self.i32_const(ctx, u32::BITS as i32);
         let in_range = self.num(ctx, NumOpcode::I32LtU, vec![status, bits]);

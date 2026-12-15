@@ -6,7 +6,7 @@ use core::cmp::Ordering;
 use core::ptr::null_mut;
 use perry_rt_sys::static_text;
 use perry_rt_sys::{
-    json::{function, keys, kind::*},
+    json::{METADATA, function, keys, kind::*},
     layout::{descriptor, exception::*},
     number::Number,
 };
@@ -123,21 +123,41 @@ pub(crate) extern "C" fn std_json_is_error(value: Json) -> bool {
     tag(value) == EXCEPTION
 }
 
+/// The primitive stored in a wrapper, or the original value for other receivers.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_primitive_value(value: Json) -> Json {
+    if tag(value) == OBJECT {
+        let wrapped = unsafe { pointer(value, METADATA) };
+        if !wrapped.is_null() {
+            return wrapped;
+        }
+    }
+    value
+}
+
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_to_object(value: Json) -> Json {
     if is_object(value) {
         return value;
     }
     let object = new_node(OBJECT);
+    if !matches!(tag(value), NULL | UNDEFINED | ABSENT) {
+        unsafe { set_word(object, METADATA, address(value)) };
+    }
     if tag(value) == STRING {
-        let len = scalars_length(string_bytes(value));
-        for i in 0..len {
-            properties::put_member(
-                object,
-                index_text(i),
-                std_json_index(value, f64::from(i)),
-                member::ENUMERABLE | member::READ_ONLY | member::PERMANENT,
-            );
+        let mut len = 0;
+        for element in string_elements(value) {
+            // Increasing indices on a fresh object are all new properties.
+            unsafe {
+                object::put(
+                    object,
+                    None,
+                    index_text(len),
+                    member::ENUMERABLE | member::READ_ONLY | member::PERMANENT,
+                    element,
+                )
+            };
+            len += 1;
         }
         properties::put_member(
             object,
@@ -236,7 +256,7 @@ pub(crate) unsafe extern "C" fn std_json_new_error(
     options: Json,
     class: *mut u8,
 ) -> Json {
-    let Some(kind) = properties::error_kind(unsafe { crate::runtime::bytes(class) }) else {
+    let Some(kind) = error_kind(unsafe { crate::runtime::bytes(class) }) else {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Unknown error class");
         return null_mut();
     };
@@ -596,32 +616,13 @@ pub(crate) extern "C" fn std_json_construct_receiver(callee: Json, new_target: J
         new_target
     };
     let prototype = object_member(properties::storage(requested), b"prototype");
-    let prototype = std_json_construct_result(prototype, null_mut());
+    let prototype = if is_object(prototype) {
+        prototype
+    } else {
+        null_mut()
+    };
     // SAFETY: a function's archetype is null or a shared layout, and the prototype an object.
     unsafe { object::building(pointer(target, function::ARCHETYPE), prototype) }
-}
-
-/// After the outermost constructor of `new callee` returned: the receiver's layout, shared,
-/// becomes the archetype the next instance follows.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_construct_finish(callee: Json, receiver: Json) {
-    let callee = std_json_function_target(callee);
-    if tag(callee) == FUNCTION && tag(receiver) == OBJECT {
-        // SAFETY: a live object begun by `std_json_construct_receiver` and a live function.
-        unsafe {
-            let archetype = object::finish(receiver);
-            set_word(callee, function::ARCHETYPE, address(archetype));
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_construct_result(result: *mut u8, receiver: *mut u8) -> *mut u8 {
-    if super::is_object(result) {
-        result
-    } else {
-        receiver
-    }
 }
 
 #[unsafe(no_mangle)]
@@ -664,6 +665,7 @@ fn bigint(value: Json) -> Option<&'static Integer> {
 /// ToPrimitive of `value` through the built-in methods, with the string hint when `string`: a
 /// Date under the number hint is its time value, another object its [builtin_string].
 fn primitive(value: Json, string: bool) -> Json {
+    let value = std_json_primitive_value(value);
     if !is_object(value) {
         return value;
     }
@@ -896,13 +898,9 @@ pub(crate) extern "C" fn std_json_to_exception(value: Json) -> *mut u8 {
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_exception_is(value: Json, statuses: u32) -> u32 {
-    unsafe {
-        if tag(value) != EXCEPTION {
-            return 0;
-        }
-        u32::from(is(statuses, word(pointer(value, 8), 0)))
-    }
+pub(crate) extern "C" fn std_json_exception_is(value: Json, statuses: u32) -> bool {
+    // SAFETY: an exception view holds a live error at offset 8.
+    tag(value) == EXCEPTION && is(statuses, unsafe { word(pointer(value, 8), KIND as usize) })
 }
 
 /// ECMAScript ToString of a dynamic value; an object converts through its built-in methods.
@@ -967,8 +965,9 @@ pub(crate) extern "C" fn std_json_primitive_string(value: Json, primitive: Json)
     json_string(value, || std_json_primitive_display(primitive))
 }
 
-/// ToString of a primitive other than a symbol; `None` for a symbol or an object.
+/// Text of a primitive or its wrapper, except for symbols.
 pub(crate) fn primitive_text(value: Json) -> Option<*mut u8> {
+    let value = std_json_primitive_value(value);
     if let Some(number) = json_number(value) {
         let (tag, bits) = number.into_numeric();
         return Some(crate::number::std_number_to_string(tag, bits));
@@ -992,37 +991,22 @@ pub(crate) fn primitive_text(value: Json) -> Option<*mut u8> {
 #[unsafe(export_name = "std_json_box")]
 pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
     let flags = address(desc) & descriptor::ABSENCE_MASK;
-    let desc = node(address(desc) & descriptor::SCHEMA_MASK as u32);
     unsafe {
-        let kind = word(desc, 0);
-        if kind == descriptor::JSON_NUMERIC {
-            use perry_rt_sys::layout::numeric::Tag;
-            return match Tag::try_from(tag) {
-                Ok(Tag::Null) => new_node(NULL),
-                Ok(Tag::Undefined | Tag::Omitted) | Err(_) => null_mut(),
-                Ok(tag) => super::numeric_node(Number::from_numeric(tag, bits)),
-            };
-        }
-        if flags != 0
-            && let Some(absent) = descriptor::Absent::decode(kind, bits)
-            && absent.allowed(flags)
-        {
+        let (kind, repr) = descriptor::header(address(desc));
+        let desc = node(address(desc) & descriptor::SCHEMA_MASK as u32);
+        let value = descriptor::NativeValue { bits, tag }.normalized(repr);
+        let bits = value.bits;
+        if let Some(absent) = value.absence(repr, flags) {
             return match absent {
                 descriptor::Absent::Null => new_node(NULL),
                 descriptor::Absent::Undefined | descriptor::Absent::Omitted => null_mut(),
             };
         }
+        if let Some(value) = value.number(repr) {
+            return numeric_node(value);
+        }
         match kind {
-            descriptor::NUMBER => std_json_from_number(f64::from_bits(bits)),
             descriptor::BOOLEAN => scalar_node(BOOLEAN, bits as u32),
-            descriptor::SIGNED_INT | descriptor::UNSIGNED_INT => {
-                let shift = 64 - word(desc, 4);
-                if kind == descriptor::SIGNED_INT {
-                    numeric_node(Number::Signed(((bits << shift) as i64) >> shift))
-                } else {
-                    numeric_node(Number::Unsigned((bits << shift) >> shift))
-                }
-            }
             descriptor::STRING => node(bits as u32),
             descriptor::JSON_READ_RESULT => {
                 let read = &mut *node(bits as u32).cast::<perry_rt_sys::ReadResult>();
