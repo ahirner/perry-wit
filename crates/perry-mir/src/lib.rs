@@ -106,7 +106,8 @@ pub use attrs::{
     NumericConstant, Tier,
 };
 pub use calls::{
-    AsyncCallOp, AwaitOp, CallOp, TimerOp, is_async, is_exported, set_async, set_exported,
+    AsyncCallOp, AwaitOp, CallOp, TimerOp, is_async, is_exported, set_async, set_boxed_dispatch,
+    set_exported,
 };
 pub use collections::{
     ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayIsDenseOp, ArrayLenOp, ArrayNewOp,

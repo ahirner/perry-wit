@@ -714,8 +714,7 @@ fn bind_exports(
         initialization.is_some_and(|summary| summary.effects.failure.escapes());
     // Entry points wait for an asynchronous initializer, but not for work a synchronous one starts.
     if matches!(state.initializer, Some(Initializer::Sync(_)))
-        && initialization
-            .is_some_and(|summary| summary.effects.may_suspend || summary.effects.host_work)
+        && initialization.is_some_and(|summary| summary.effects.starts_async_work())
     {
         return Err(Diagnostic::new(
             codes::ASYNC_MISMATCH,

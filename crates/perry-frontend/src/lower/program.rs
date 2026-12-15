@@ -422,6 +422,12 @@ pub(crate) fn build_module<'r>(
                 )
             })?;
         locations.set_mir_location(ctx, &func, name);
+        if matches!(
+            signature.body,
+            Body::Native(crate::engine::NativeBody::BoxedDispatcher)
+        ) {
+            perry_mir::set_boxed_dispatch(ctx, &func);
+        }
         if let Some((params, results)) = signature.wit_constraints() {
             perry_mir::constrain_signature(ctx, &func, params, results);
         }

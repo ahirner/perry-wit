@@ -445,7 +445,11 @@ impl Solver<'_, '_> {
             }
             _ => {
                 let item = if item == Ty::BOTTOM { Ty::OPEN } else { item };
-                if self.inferred_array(ty, root) {
+                if matches!(shape, TyKind::Array(_))
+                    && !self.facts.declared_arrays.contains(root.index())
+                {
+                    self.types.tracked_array_key(item)
+                } else if self.inferred_array(ty, root) {
                     self.types.inferred_array_key(item)
                 } else {
                     self.types.array(item)

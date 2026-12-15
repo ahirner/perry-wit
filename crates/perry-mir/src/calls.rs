@@ -141,6 +141,10 @@ pub(crate) fn function_meta(ctx: &Context, function: &FuncOp) -> crate::attrs::F
         .unwrap_or_default()
 }
 
+pub fn set_boxed_dispatch(ctx: &mut Context, function: &FuncOp) {
+    update_meta(ctx, function, |m| m.boxed_dispatch = true);
+}
+
 /// Mark `function` as exported from the component so each invocation runs as a component task.
 pub fn set_exported(ctx: &mut Context, function: &FuncOp) {
     update_meta(ctx, function, |m| m.exported = true);

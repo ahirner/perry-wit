@@ -52,6 +52,14 @@ impl Failure {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum AsyncWork {
+    #[default]
+    None,
+    Guest,
+    Host,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Effects {
     pub allocates: bool,
@@ -59,6 +67,7 @@ pub struct Effects {
     /// A safepoint is required when this module uses collection, including in callees.
     pub may_collect: bool,
     pub may_suspend: bool,
+    async_work: AsyncWork,
     pub may_reenter: bool,
     /// A host operation can remain pending when the source function returns.
     pub host_work: bool,
@@ -107,6 +116,10 @@ impl Observed {
 }
 
 impl Effects {
+    pub fn starts_async_work(self) -> bool {
+        self.async_work != AsyncWork::None
+    }
+
     /// Whether a function with these effects, callees included, may change `observed` state.
     /// Other tasks and host code run while it suspends or calls out.
     pub(crate) fn may_change(&self, observed: Observed) -> bool {
@@ -134,6 +147,7 @@ impl Effects {
 pub(crate) struct LocalEffects {
     pub(crate) effects: Effects,
     asynchronous: bool,
+    boxed_dispatch: bool,
     recursive: bool,
     loop_calls: HashSet<Ptr<Operation>>,
     handled: HashSet<Ptr<Operation>>,
@@ -160,6 +174,11 @@ impl LocalEffects {
         current.may_collect |=
             !current.atomic_construction && (callee.may_collect || callee.allocates);
         current.may_suspend |= callee.may_suspend;
+        // The shared dispatcher includes every boxed callback. A guest reaction in
+        // another arm is only a possible suspension. Host work still needs a task.
+        if !self.boxed_dispatch || callee.async_work == AsyncWork::Host {
+            current.async_work = current.async_work.max(callee.async_work);
+        }
         current.may_reenter |= callee.may_reenter;
         current.host_work |= callee.host_work;
         current.writes_record |= callee.writes_record;
@@ -290,6 +309,7 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
                 ..Effects::default()
             },
             asynchronous: is_async(ctx, f),
+            boxed_dispatch: crate::calls::function_meta(ctx, f).boxed_dispatch,
             recursive: false,
             loop_calls: HashSet::new(),
             handled: HashSet::new(),
@@ -387,22 +407,28 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
             effects.may_collect |= !atomic && allocation != Allocation::None;
             effects.may_suspend |= wait || async_call;
             effects.may_reenter |= foreign;
-            // A wait in the same block observes the job on every normal exit.
-            effects.host_work |= (matches!(
+            let guest_yield = intrinsic == Some(crate::Intrinsic::PromiseYield);
+            if (async_call || wait || guest_yield) && !local[index].boxed_dispatch {
+                effects.async_work = effects.async_work.max(AsyncWork::Guest);
+            }
+            if matches!(
                 kind,
                 OperationKind::Foreign(crate::foreign::Phase::Start) | OperationKind::Timer
-            ) || intrinsic.is_some())
-                && operation.results().any(|value| {
-                    value
-                        .get_type(ctx)
-                        .deref(ctx)
-                        .is::<crate::types::PromiseType>()
-                        && !value.uses(ctx).iter().any(|usage| {
-                            let user = usage.user_op();
-                            Operation::is_op::<crate::AwaitOp>(user, ctx)
-                                && user.deref(ctx).get_parent_block() == Some(block)
-                        })
-                });
+            ) || intrinsic.is_some() && !guest_yield
+            {
+                for value in operation
+                    .results()
+                    .filter(|v| v.get_type(ctx).deref(ctx).is::<crate::types::PromiseType>())
+                {
+                    effects.async_work = AsyncWork::Host;
+                    // A wait in the same block observes the job on every normal exit.
+                    effects.host_work |= !value.uses(ctx).iter().any(|usage| {
+                        let user = usage.user_op();
+                        Operation::is_op::<crate::AwaitOp>(user, ctx)
+                            && user.deref(ctx).get_parent_block() == Some(block)
+                    });
+                }
+            }
             effects.unknown_helper_bound |= foreign
                 || intrinsic.is_some_and(|i| i.policy().allocation == Allocation::Conservative)
                 || matches!(kind, OperationKind::Stringify | OperationKind::JsonDecode);
@@ -416,6 +442,7 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
                     may_suspend: true,
                     may_reenter: true,
                     host_work: true,
+                    async_work: AsyncWork::Host,
                     writes_record: true,
                     writes_state: true,
                     shrinks_arrays: true,

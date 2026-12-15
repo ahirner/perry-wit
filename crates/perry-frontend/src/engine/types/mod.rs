@@ -33,6 +33,8 @@ enum TypeKey {
     // The element of a growable cell is inferred from writes. A typed
     // input with the same current element checks writes against its seed.
     InferredArray(Ty),
+    // A seeded allocation can widen independently of a fixed array parameter.
+    TrackedArray(Ty),
     IteratorView(shapes::TypeName, Ty),
 }
 
@@ -104,7 +106,9 @@ impl TypeTable {
             TypeKey::Kind(kind) => (kind, None),
             TypeKey::Layout(kind, loc) => (kind, Some(loc)),
             TypeKey::IteratorView(name, _) => (TyKind::Named(name), None),
-            TypeKey::InferredArray(element) => (TyKind::Array(element), None),
+            TypeKey::InferredArray(element) | TypeKey::TrackedArray(element) => {
+                (TyKind::Array(element), None)
+            }
         };
         let mut open = matches!(kind, TyKind::Bottom | TyKind::Open | TyKind::TypeVar(_));
         let mut may_store_promise = matches!(
@@ -330,6 +334,10 @@ impl TypeTable {
     pub(crate) fn array(&mut self, element: Ty) -> Ty {
         self.intern_kind(TyKind::Array(element))
     }
+    pub(super) fn tracked_array_key(&mut self, element: Ty) -> Ty {
+        self.intern(TypeKey::TrackedArray(element))
+    }
+
     pub(super) fn inferred_array_key(&mut self, element: Ty) -> Ty {
         self.intern(TypeKey::InferredArray(element))
     }

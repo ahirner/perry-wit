@@ -222,6 +222,21 @@ fn unbound_exports_do_not_require_async_hosts() -> Result<()> {
 }
 
 #[test]
+fn synchronous_initializer_does_not_run_unrelated_promise_methods() -> Result<()> {
+    let mut component = Instance::compile(
+        "package test:init; world boundary { export run: func() -> f64; }",
+        r#"
+        const state = { ...{ n: 42 } };
+        export function run(): number {
+            const p: any = Promise.resolve(1);
+            return typeof p.then === "function" ? state.n : 0;
+        }
+        "#,
+    )?;
+    component.check("run", (), &42.0)
+}
+
+#[test]
 fn indirect_parameters_lift_nested_values_and_release_storage() -> Result<()> {
     boundary!(
         "package test:indirect; world boundary {record input {n:u64,i:option<string>,h:string,g:string,f:string,e:string,d:string,c:string,b:string,a:string} export run:func(value:input)->string; export echo:func(value:input)->input;}"
@@ -319,11 +334,11 @@ struct Instance {
 }
 
 #[test]
-fn guarded_array_reads_keep_required_list_elements() -> Result<()> {
+fn array_transforms_keep_required_list_elements() -> Result<()> {
     boundary!(
         r#"package test:arrays;
 world boundary {
-  record vectors { projected: list<f64>, sorted: list<f64> }
+  record vectors { projected: list<f64>, sorted: list<f64>, copied: list<f64> }
   export run: func(input: list<f64>, copy: bool) -> vectors;
 }"#
     );
@@ -335,27 +350,51 @@ function project(input: readonly number[], copy: boolean): number[] {
   if (copy) return [...input];
   return input.flatMap(x => [x, x + 1]);
 }
-function vectors(projected: number[], sorted: number[]): Vectors {
-  return { projected, sorted };
+function vectors(projected: number[], sorted: number[], copied: number[]): Vectors {
+  return { projected, sorted, copied };
 }
 export function run(input: number[], copy: boolean): Vectors {
   const sorted = [...input];
   sorted.sort();
-  return vectors(project(input, copy), sorted);
+  return vectors(project(input, copy), sorted, input.toSorted((a, b) => b - a));
 }
 "#,
     )?;
-    for (copy, projected) in [(true, vec![3., 1.]), (false, vec![3., 4., 1., 2.])] {
+    for (copy, projected) in [
+        (true, vec![3., 1., 2.]),
+        (false, vec![3., 4., 1., 2., 2., 3.]),
+    ] {
         component.check(
             "run",
-            (vec![3., 1.], copy),
+            (vec![3., 1., 2.], copy),
             &Vectors {
                 projected,
-                sorted: vec![1., 3.],
+                sorted: vec![1., 2., 3.],
+                copied: vec![3., 2., 1.],
             },
         )?;
     }
     Ok(())
+}
+
+#[test]
+fn widening_a_set_input_preserves_other_array_layouts() -> Result<()> {
+    let mut component = Instance::compile(
+        "package test:sets; world boundary { export run: func(values: list<string>) -> bool; }",
+        r#"
+        function contains(values: string[]): boolean {
+            return new Set(values).has("x");
+        }
+        export function run(values: string[]): boolean {
+            const keys = [...new Map<string, number>().keys()];
+            const before = new Set(keys);
+            keys.push(JSON.parse('"x"'));
+            return !before.has("x") && contains(values);
+        }
+        "#,
+    )?;
+    component.check("run", (vec!["x"],), &true)?;
+    component.check("run", (vec!["y"],), &false)
 }
 
 #[test]

@@ -219,11 +219,15 @@ export function arraySort<F>(this: unknown, compare: F) {
   for (; i < length; i++) { delete array[i]; }
   return array;
 }
-export function arrayToSorted<F>(this: unknown, compare: F) {
-  const array = sortReceiver(this, compare, "toSorted");
+function readThroughHoles<A>(array: A) {
+  if (matchingArrayLayouts(array)) { return [...array]; }
   const length = lengthOf(array);
   const values = [];
   for (let i = 0; i < length; i++) { values.push(array[i]); }
+  return values;
+}
+export function arrayToSorted<F>(this: unknown, compare: F) {
+  const values = readThroughHoles(sortReceiver(this, compare, "toSorted"));
   sortValues(values, compare);
   return values;
 }

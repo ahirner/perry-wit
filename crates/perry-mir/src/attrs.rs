@@ -250,6 +250,7 @@ pub(crate) struct FunctionMeta {
     pub(crate) exported: bool,
     pub(crate) asynchronous: bool,
     pub(crate) specialized_entry: bool,
+    pub(crate) boxed_dispatch: bool,
     pub(crate) atomic_construction: bool,
 }
 
