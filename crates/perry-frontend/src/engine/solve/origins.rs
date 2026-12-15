@@ -1,7 +1,7 @@
 //! A value carries aliases or a scalar dependency. Layout representatives never identify objects.
 use super::*;
 use crate::engine::types::{
-    EdgeId, ExprIdx, Interned, InvocationId, NameId, OriginId, OriginSetId, OriginUnion,
+    EdgeId, ExprIdx, Interned, InvocationId, NameId, NamesId, OriginId, OriginSetId, OriginUnion,
     OriginWord, ProjectionId,
 };
 use rustc_hash::{FxBuildHasher, FxHashMap};
@@ -54,6 +54,7 @@ pub(super) enum Provenance {
     Open(Members),
     /// An unmodified scalar argument can specialize a property key or stored value.
     Parameter(u32),
+    Names(NamesId),
     /// A scalar depends on a field without aliasing the receiver.
     Field(Members, NameId),
 }
@@ -87,7 +88,7 @@ impl Provenance {
 
     fn members(self) -> Members {
         match self {
-            Self::Pending | Self::Parameter(_) | Self::Field(..) => Members::Empty,
+            Self::Pending | Self::Names(_) | Self::Parameter(_) | Self::Field(..) => Members::Empty,
             Self::Known(members) | Self::Open(members) => members,
         }
     }
@@ -128,6 +129,7 @@ pub(super) enum Part {
 pub(super) enum Property {
     Field(NameId),
     Argument(u32),
+    Names(NamesId),
     Symbol(Option<NameId>),
     Item(usize),
     Element,
@@ -139,6 +141,9 @@ impl Property {
     fn overlaps(self, other: Self, types: &TypeTable) -> bool {
         use Property::*;
         match (self, other) {
+            (Names(id), other) | (other, Names(id)) => types.key_sets[id]
+                .iter()
+                .any(|&name| Field(name).overlaps(other, types)),
             (Any, _)
             | (_, Any)
             | (Argument(_), _)

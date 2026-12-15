@@ -54,6 +54,18 @@ impl<'h> Solver<'h, '_> {
         owner: InstanceId,
         expr: &Expr,
     ) -> Provenance {
+        if let Expr::Array(items, _) = expr
+            && !items.is_empty()
+            && let Some(names) = items
+                .iter()
+                .map(|item| match item {
+                    Expr::String(name) => Some(self.types.intern_name(name)),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+        {
+            return Provenance::Names(self.types.key_sets.intern(&names));
+        }
         let Some(index) = self.index.expressions.index(expr) else {
             return Provenance::UNKNOWN;
         };
@@ -966,8 +978,9 @@ impl<'h> Solver<'h, '_> {
                         .flags
                         .contains(LocalFlags::WRITTEN_FROM_CLOSURE)
                     && let Some(loc) = self.local_location(reader, local)
-                    && let origin @ (Provenance::Field(..) | Provenance::Parameter(_)) =
-                        self.subscribed_value(reader, loc).origin
+                    && let origin @ (Provenance::Field(..)
+                    | Provenance::Parameter(_)
+                    | Provenance::Names(_)) = self.subscribed_value(reader, loc).origin
                 {
                     return origin;
                 }

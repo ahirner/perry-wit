@@ -139,6 +139,7 @@ id_type!(
     InvocationId,
     OriginSetId,
     NameId,
+    NamesId,
     PropertiesId,
     CasesId,
     TypeListId,

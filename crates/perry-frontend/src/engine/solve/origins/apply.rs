@@ -71,6 +71,7 @@ impl Solver<'_, '_> {
                 Property::Field(self.types.intern_name(name.get(self.ctx)))
             }
             Some(v) if let Provenance::Parameter(i) = v.origin => Property::Argument(i),
+            Some(v) if let Provenance::Names(id) = v.origin => Property::Names(id),
             _ => Property::Any,
         }
     }

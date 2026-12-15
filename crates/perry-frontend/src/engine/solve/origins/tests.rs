@@ -360,7 +360,12 @@ function copy(t: any) { return {...t}; }
 function install(t: any) { return Object.create(null, t); }
 lazy(obj, "x", () => a);
 lazy(obj, "y", () => b);
+for (const key of ["request", "response"]) {
+  const name = key;
+  lazy(obj, name, () => a);
+}
 const src = copy(obj), dst = install(Object.getOwnPropertyDescriptors(obj));
+const request = src.request, response = dst.response;
 const first = src.x, second = src.y, left = dst.x, right = dst.y, missing = obj.unrelated;
 function observe(set: any, row: any) {
   const local: any = {};
@@ -369,7 +374,13 @@ function observe(set: any, row: any) {
   return {...local};
 }
 const saved = observe(function(value: any) { this.saved = value; }, a).saved;
-console.log(first, second, left, right, missing, saved);
+const changed: any = {};
+for (let key of ["x", "y"]) {
+  key = "other";
+  changed[key] = b;
+}
+const other = changed.other;
+console.log(first, second, left, right, missing, saved, request, response, other);
 "#,
         |s, owner| {
             let origin = |name| binding(s, owner, name).origin;
@@ -377,15 +388,18 @@ console.log(first, second, left, right, missing, saved);
                 let id = single(origin(from));
                 s.facts.origins.ids(origin(to)).any(|other| other == id)
             };
-            for name in ["first", "second", "left", "right", "missing", "saved"] {
+            for name in [
+                "first", "second", "left", "right", "missing", "saved", "request", "response",
+                "other",
+            ] {
                 assert_eq!(
                     aliases(name, "a"),
-                    matches!(name, "first" | "left" | "saved"),
+                    matches!(name, "first" | "left" | "saved" | "request" | "response"),
                     "{name}"
                 );
                 assert_eq!(
                     aliases(name, "b"),
-                    matches!(name, "second" | "right"),
+                    matches!(name, "second" | "right" | "other"),
                     "{name}"
                 );
             }

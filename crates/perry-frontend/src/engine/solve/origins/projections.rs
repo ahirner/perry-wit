@@ -340,6 +340,9 @@ impl Solver<'_, '_> {
                 return Property::Symbol(Some(self.types.intern_name(&name)));
             }
             let value = self.operand(expr);
+            if let Provenance::Names(id) = value.origin {
+                return Property::Names(id);
+            }
             if let Provenance::Parameter(i) = value.origin
                 && value.ty == Ty::STRING
             {

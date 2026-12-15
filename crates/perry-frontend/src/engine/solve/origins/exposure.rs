@@ -120,7 +120,7 @@ impl Solver<'_, '_> {
                 solver.write_cell(loc, if recursive { array } else { value.ty });
             }
             let aliases_field = match key {
-                Member(Data, Property::Index) | Member(Data, Property::Element) | Member(Data, Property::Item(_)) | Selector::Absent(_) => true,
+                Member(Data, Property::Names(_)) | Member(Data, Property::Index) | Member(Data, Property::Element) | Member(Data, Property::Item(_)) | Selector::Absent(_) => true,
                 Member(Data, Property::Field(_)) => value.ty == Ty::VOID,
                 _ => false,
             };
