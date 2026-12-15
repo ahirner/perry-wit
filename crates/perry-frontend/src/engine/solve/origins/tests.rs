@@ -322,9 +322,20 @@ console.log(selected);
     );
 }
 
+fn check_import_growth(compile: impl FnMut(usize) -> usize) {
+    let [small, medium, large] = [4, 8, 16].map(compile);
+    // Subtract the fixed cost of loading the runtime. Doubling the number
+    // of unrelated reads should double only the additional work.
+    assert!(small > 0);
+    assert!(
+        large.saturating_sub(medium) <= 3 * medium.saturating_sub(small),
+        "origin imports at 4, 8 and 16 calls: {small}, {medium}, {large}"
+    );
+}
+
 #[test]
 fn copying_unknown_properties_does_not_make_every_method_recursive() {
-    let [small, medium, large] = [4, 8, 16].map(|width| {
+    check_import_growth(|width| {
         let calls: String = (0..width)
             .map(|i| format!("  ctx.op{i}?.(ctx.next{i});\n"))
             .collect();
@@ -345,12 +356,99 @@ install(target, Date.now() > 0 ? "spec" : "schema");
         );
         inspect(&source, |solver, _| solver.facts.origins.import_requests)
     });
-    // Subtract the fixed cost of loading the runtime. Doubling the number
-    // of unrelated reads should double only the additional work.
-    assert!(small > 0);
-    assert!(
-        large.saturating_sub(medium) <= 3 * medium.saturating_sub(small),
-        "origin imports at 4, 8 and 16 calls: {small}, {medium}, {large}"
+}
+
+#[test]
+fn copying_descriptors_keeps_methods_and_their_aliases_under_the_original_keys() {
+    check_import_growth(|width| {
+        let fields: String = (0..width).map(|i| format!(", k{i}: () => other")).collect();
+        let source = r#"
+const a = [1], b = [2], other = [3];
+function execute() { return a; }
+function mapped() { return b; }
+function copy(source: any) {
+  const descriptors: any = {};
+  for (const key of Object.keys(source)) {
+    const field = Object.getOwnPropertyDescriptor(source, key);
+    descriptors[key] = field;
+  }
+  return Object.create(null, descriptors);
+}
+const obj = copy({execute, saved: execute, map: mapped, then: mapped FIELDS});
+const alias = obj.saved(), first = obj.map(), second = obj.then();
+console.log(first, second, alias);
+"#
+        .replace(" FIELDS", &fields);
+        inspect(&source, |s, owner| {
+            let origin = |name| binding(s, owner, name).origin;
+            for (to, from) in [("alias", "a"), ("first", "b"), ("second", "b")] {
+                assert_eq!(origin(to), Provenance::one(single(origin(from))), "{to}");
+            }
+            s.facts.origins.import_requests
+        })
+    });
+}
+
+#[test]
+fn entry_callbacks_follow_their_own_keys() {
+    inspect(
+        r#"
+const left = [1], right = [2], other = [3];
+function keep() { return left; }
+function change() { return right; }
+function rewrite(source: any) {
+  const fields = Object.getOwnPropertyDescriptors(source);
+  for (const [key, transform] of Object.entries({saved: x => x, map: x => change})) {
+    const field = Object.getOwnPropertyDescriptor(source, key);
+    if (field && "value" in field) fields[key] = {...field, value: transform(field.value)};
+  }
+  return Object.create(null, fields);
+}
+const obj = rewrite({saved: keep, map: () => other, then: keep});
+const alias = obj.saved(), first = obj.map(), second = obj.then();
+console.log(alias, first, second);
+"#,
+        |s, owner| {
+            let origin = |name| binding(s, owner, name).origin;
+            let has = |target, source| {
+                s.facts
+                    .origins
+                    .ids(origin(target))
+                    .any(|id| id == single(origin(source)))
+            };
+            assert!(has("alias", "left") && !has("alias", "right"));
+            assert!(has("first", "right") && !has("first", "left"));
+            assert!(has("second", "left") && !has("second", "right"));
+        },
+    );
+}
+
+#[test]
+fn keyed_allocations_distinguish_the_call_and_the_iteration() {
+    inspect(
+        r#"
+const row = [1], source = {a: row, b: row};
+function wrap(value: any) { return {value}; }
+function build(input: any) {
+  const first: any = {}, second: any = {};
+  for (const key of ["a", "b"]) {
+    first[key] = wrap(input[key]);
+    second[key] = wrap(input[key]);
+  }
+  return {first, second};
+}
+const pair = build(source);
+const a = pair.first.a, b = pair.first.b, c = pair.second.a, d = pair.second.b;
+const left = a.value, right = d.value;
+console.log(a, b, c, d, left, right);
+"#,
+        |s, owner| {
+            let origin = |name| single(binding(s, owner, name).origin);
+            let instances = ["a", "b", "c", "d"].map(origin);
+            assert_eq!(std::collections::HashSet::from(instances).len(), 4);
+            assert_eq!(origin("left"), origin("row"));
+            assert_eq!(origin("right"), origin("row"));
+        },
     );
 }
 
@@ -676,6 +774,13 @@ function invoke(p: any) { return p.actions.pick() }
 function relay(p: any) { return invoke(p) }
 function forward(p: any) { return relay(p) }
 const holder: any = JSON.parse("{}");
+function call(fn: any, x: any) { return fn(x); }
+function make(x: any) { return {value: x}; }
+function pair(x: any) { return {l: make(x), r: make(x)}; }
+holder.make = make;
+holder.pair = pair;
+const first = call(make, left), second = call(make, left), siblings = call(pair, left);
+const a = siblings.l, b = siblings.r;
 holder.actions = {pick};
 const forwarded = forward(holder);
 const object = JSON.parse("{}");
@@ -693,6 +798,15 @@ console.log(result);
         |s, owner| {
             let graph = &s.facts.origins;
             let origin = |name| binding(s, owner, name).origin;
+            for (a, b) in [("first", "second"), ("a", "b")] {
+                let left = graph.ids(origin(a)).collect::<Vec<_>>();
+                let right = graph.ids(origin(b)).collect::<Vec<_>>();
+                assert!(!left.is_empty() && !right.is_empty());
+                assert!(
+                    left.iter().all(|id| !right.contains(id)),
+                    "{a} {left:?} {b} {right:?}"
+                );
+            }
             for id in graph.ids(origin("pick")) {
                 for member in ["selected", "matched"] {
                     assert!(graph.ids(origin(member)).any(|x| x == id), "{member}");

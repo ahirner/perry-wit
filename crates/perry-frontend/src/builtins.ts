@@ -265,8 +265,7 @@ export function keys<T>(object: T): string[] { return json_keys(object); }
 
 export function entries<T>(object: T) {
   const result: [string, T[keyof T]][] = [];
-  const names: string[] = json_names(object);
-  for (const key of names) {
+  for (const key of Object.getOwnPropertyNames(object)) {
     if (json_enumerable_property(object, key)) { result.push([key, object[key]]); }
   }
   return result;
@@ -274,8 +273,7 @@ export function entries<T>(object: T) {
 
 export function values<T>(object: T) {
   const result = [];
-  const names: string[] = json_names(object);
-  for (const key of names) {
+  for (const key of Object.getOwnPropertyNames(object)) {
     if (json_enumerable_property(object, key)) { result.push(object[key]); }
   }
   return result;

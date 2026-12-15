@@ -21,7 +21,9 @@ impl Solver<'_, '_> {
             }
             let mut rows = self.facts.origins.objects[id].slots;
             while let Some(row) = rows {
-                let Projection { key, slot, next } = self.facts.origins.slots[row];
+                let Projection {
+                    key, slot, next, ..
+                } = self.facts.origins.slots[row];
                 rows = next;
                 let value = self.facts.values[slot];
                 pending.extend(self.facts.origins.ids(value.origin));
@@ -175,7 +177,7 @@ impl Solver<'_, '_> {
                 solver.write_cell(loc, if recursive { array } else { value.ty });
             }
             let aliases_field = match key {
-                Member(Data, Property::Names(_)) | Member(Data, Property::Index) | Member(Data, Property::Element) | Member(Data, Property::Item(_)) | Selector::Absent(_) => true,
+                Member(Data, Property::Index) | Member(Data, Property::Element) | Member(Data, Property::Item(_)) | Selector::Absent(_) => true,
                 Member(Data, Property::Field(_)) => value.ty == Ty::VOID,
                 _ => false,
             };

@@ -233,7 +233,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return self.types.named(self.ctx, constructor.name);
             }
             let base = shapes::TypeName::new(self.ctx, kind.name().into());
-            self.projected_fields(Selector::COLLECTION.into_iter().zip(&mut parameters));
+            self.projected_fields(
+                s.inst,
+                expr,
+                Selector::COLLECTION.into_iter().zip(&mut parameters),
+            );
             let parameters = parameters.map(|t| {
                 if self.types.has_func(t) {
                     self.make_dynamic(t);
@@ -956,6 +960,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_object_spread(
         &mut self,
         s: &mut EvalState,
+        expr: &'h Expr,
         parts: &'h [perry_hir::ir::ObjectPart],
     ) -> Result<Ty> {
         if parts
@@ -1030,7 +1035,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else if is_dynamic {
             Ok(Ty::DYNAMIC)
         } else {
-            Ok(self.closed_object(props))
+            Ok(self.closed_object(s.inst, expr, props))
         }
     }
 }

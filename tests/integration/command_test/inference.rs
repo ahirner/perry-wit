@@ -208,13 +208,23 @@ const object: any = JSON.parse('{"x":42}')
 let current = ({item: undefined}).item
 if (current === undefined) current = {first: mixed(object)[1]}
 console.log(numbers[0], current.first === object)
+
+function wrapFields(source) {
+    const output = {}
+    for (const key of ["a", "b"]) output[key] = {value: source[key]}
+    return output
+}
+const wrapped = wrapFields({a: 5, b: 7})
+const retainedField = wrapped.a
+Object.defineProperty(wrapped.a, "value", {get() { return "new" }})
+console.log(retainedField.value, wrapped.b.value, wrapped.a === wrapped.b)
 "#,
     )
     .await?;
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "2 9\n1 hello true true\ntrue true\nundefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\ntrue undefined\ntrue undefined\nundefined undefined changed true\nundefined undefined\nundefined true true undefined\n1 1\nk 2\n0\n1,2\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n"
+        "2 9\n1 hello true true\ntrue true\nundefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\ntrue undefined\ntrue undefined\nundefined undefined changed true\nundefined undefined\nundefined true true undefined\n1 1\nk 2\n0\n1,2\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\nnew 7 false\n"
     );
     Ok(())
 }
@@ -338,6 +348,19 @@ function project(item) {
 }
 function forward(value) { return project((++visits, value)); }
 console.log(forward(), forward(null), forward({value: 9}), visits);
+let sequence = 0;
+const callbacks = JSON.parse("{}"), state = {item: left};
+function capture(value) {
+    return () => ({index: sequence++, captured: value, item: state.item});
+}
+function call(fn) { return fn(); }
+callbacks.one = capture(left);
+callbacks.two = capture(right);
+const a = call(callbacks.one);
+state.item = right;
+const b = call(callbacks.one), c = call(callbacks.two);
+console.log(a.index, b.index, c.index, a === b, a.item === left, b.item === right,
+    b.captured === left, c.captured === right);
 function unobserved() {}
 unobserved.check = check
 "#,
@@ -346,7 +369,7 @@ unobserved.check = check
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\nundefined true false 2 true\n4 present\ntrue\ntrue\n[object Arguments] 0,1 true true\ntrue\nundefined\n4 4\n7 5\n7 7 9 3\n"
+        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\nundefined true false 2 true\n4 present\ntrue\ntrue\n[object Arguments] 0,1 true true\ntrue\nundefined\n4 4\n7 5\n7 7 9 3\n0 1 2 false true true true true\n"
     );
     Ok(())
 }

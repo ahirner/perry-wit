@@ -351,17 +351,16 @@ impl Solver<'_, '_> {
     }
 
     fn symbol_selector(&mut self, name: &'static str) -> Selector {
+        let key = Expr::WellKnownSymbol(name);
         Member(
             Data,
-            self.property_key(
-                Ty::DYNAMIC,
-                hir_compat::MemberKey::Computed(&Expr::WellKnownSymbol(name), 0),
-            ),
+            Property::Symbol(Some(self.types.intern_name(&key.known_symbol().unwrap()))),
         )
     }
 
     pub(super) fn property_key(
         &mut self,
+        site: Site,
         receiver: Ty,
         key: hir_compat::MemberKey<'_>,
     ) -> Property {
@@ -369,10 +368,7 @@ impl Solver<'_, '_> {
             if let Some(name) = expr.known_symbol() {
                 return Property::Symbol(Some(self.types.intern_name(&name)));
             }
-            let value = self.operand(expr);
-            if let Provenance::Names(id) = value.origin {
-                return Property::Names(id);
-            }
+            let value = self.input_at(site, expr);
             if let Provenance::Parameter(i) = value.origin
                 && value.ty == Ty::STRING
             {
@@ -408,7 +404,9 @@ impl Solver<'_, '_> {
         }
         match key {
             hir_compat::MemberKey::Named(name, _) => Property::Field(self.types.intern_name(name)),
-            hir_compat::MemberKey::Computed(expr, _) if self.is_index(self.operand(expr).ty) => {
+            hir_compat::MemberKey::Computed(expr, _)
+                if self.is_index(self.input_at(site, expr).ty) =>
+            {
                 Property::Element
             }
             hir_compat::MemberKey::Computed(..)
@@ -495,17 +493,22 @@ impl Solver<'_, '_> {
 
     pub(in crate::engine::solve) fn projected_fields<'a>(
         &mut self,
+        reader: InstanceId,
+        expr: &Expr,
         fields: impl IntoIterator<Item = (Selector, &'a mut Ty)>,
-    ) -> Option<(InstanceId, OriginId)> {
-        let (reader, Some(expr)) = self.active_site? else {
-            return None;
+    ) -> Provenance {
+        let Some(index) = self.index.expressions.index(expr) else {
+            return Provenance::EMPTY;
         };
-        let site = Site::new(reader, Operation::Expression(expr));
-        let base = self.facts.intern(Origin::Alloc(site));
+        let bases = self.at_expression(reader, index, expr, |solver, site| {
+            solver.facts.allocation(site)
+        });
         for (key, ty) in fields {
-            *ty = self.field_layout(reader, base, key, *ty);
+            self.for_origins(bases, |solver, base| {
+                *ty = solver.field_layout(reader, base, key, *ty);
+            });
         }
-        Some((reader, base))
+        bases
     }
 
     // A record's physical layout need not include later own properties.
@@ -524,18 +527,27 @@ impl Solver<'_, '_> {
         closed.then_some(fields)
     }
 
-    pub(in crate::engine::solve) fn closed_object(&mut self, mut props: Vec<ObjectProp>) -> Ty {
-        let allocation = self.projected_fields(
+    pub(in crate::engine::solve) fn closed_object(
+        &mut self,
+        reader: InstanceId,
+        expr: &Expr,
+        mut props: Vec<ObjectProp>,
+    ) -> Ty {
+        let bases = self.projected_fields(
+            reader,
+            expr,
             props
                 .iter_mut()
                 .map(|field| (Member(Data, Property::Field(field.name)), &mut field.ty)),
         );
-        if !props.is_empty()
-            && let Some((reader, base)) = allocation
-        {
+        if !props.is_empty() {
             let origins = &self.facts.origins;
-            if origins.reconfigured.contains(base.index())
-                || origins.objects[base].visibility.exposed()
+            if origins
+                .ids(bases)
+                .any(|base| origins.reconfigured.contains(base.index()))
+                || origins
+                    .ids(bases)
+                    .any(|base| origins.objects[base].visibility.exposed())
                     && std::iter::once(None)
                         .chain(props.iter().map(|p| Some(p.name)))
                         .any(|key| {
@@ -631,28 +643,42 @@ impl Solver<'_, '_> {
         slot
     }
 
-    pub(super) fn reaching_value(&mut self, site: Site, expr: &Expr) -> Option<Provenance> {
+    pub(super) fn reaching_value(&mut self, site: Site, expr: &Expr, ty: Ty) -> Option<Value> {
         let (object @ Expr::LocalGet(id), key) = hir_compat::member(expr)? else {
             return None;
         };
         let name = match key {
-            hir_compat::MemberKey::Computed(..) => {
+            hir_compat::MemberKey::Computed(pos, _) => {
+                if let Some(i) = hir_compat::tuple_position(pos)
+                    && let Provenance::Known(Members::One(base)) =
+                        self.input_at(site, object).origin
+                    && let Some(slot) = self.own_data_slot(site.owner, base, Property::Item(i))
+                    && !self.writes.may_write(Fact::Storage(slot))
+                {
+                    return Some(self.subscribed_value(site.owner, slot));
+                }
                 if self.guards.presence(expr) != Some(crate::narrowing::Presence::Own) {
                     return None;
                 }
-                let base = self.operand(object);
-                let key = self.property_key(base.ty, key);
-                return Some(self.property_access(site, base.origin, base, key, PropertyOp::Own));
+                let base = self.input_at(site, object);
+                let key = self.property_key(site, base.ty, key);
+                return Some(Value {
+                    ty,
+                    origin: self.property_access(site, base.origin, base, key, PropertyOp::Own),
+                });
             }
             hir_compat::MemberKey::Named(name, _) => name,
         };
         let source = self.guards.stored(*id, name)?;
-        let Provenance::Known(Members::One(base)) = self.operand(object).origin else {
+        let Provenance::Known(Members::One(base)) = self.input_at(site, object).origin else {
             return None;
         };
         let field = Property::Field(self.types.intern_name(name));
         self.own_data_slot(site.owner, base, field)?;
-        Some(self.operands.get(&source)?.origin)
+        self.observations
+            .operands
+            .get(&Operation::Expression(source))
+            .copied()
     }
 
     pub(super) fn member_effect(
@@ -667,7 +693,7 @@ impl Solver<'_, '_> {
             hir_compat::Access::Read => {
                 return self.property_access(site, base.origin, base, key, PropertyOp::Get);
             }
-            hir_compat::Access::Assign(expr) => self.operand(expr),
+            hir_compat::Access::Assign(expr) => self.input_at(site, expr),
             hir_compat::Access::Update { .. } => {
                 self.property_access(site, base.origin, base, key, PropertyOp::Get);
                 Value::scalar(ty)

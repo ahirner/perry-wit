@@ -321,7 +321,6 @@ struct Solver<'h, 'a> {
     generated_calls: IdxVec<InstanceId, GeneratedCalls>,
     shared_calls: std::collections::BTreeMap<Runtime, InstanceId>,
     active_site: Option<(InstanceId, Option<super::types::ExprIdx>)>,
-    operands: rustc_hash::FxHashMap<super::types::ExprIdx, Value>,
     /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
     places_dynamic: bool,
     raised: Value,
@@ -440,7 +439,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             generated_calls: IdxVec::default(),
             shared_calls: Default::default(),
             active_site: None,
-            operands: Default::default(),
             places_dynamic: false,
             raised: Value::pending(Ty::BOTTOM),
         }

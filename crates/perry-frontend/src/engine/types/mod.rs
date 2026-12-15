@@ -46,7 +46,6 @@ pub(crate) struct TypeTable {
     unions: Vec<Ty>,
     cases: Interned<CasesId, Box<[VariantCase]>>,
     names: Interned<NameId, Box<str>>,
-    pub(super) key_sets: Interned<NamesId, Box<[NameId]>>,
     scratch: Vec<Ty>,
     pub(crate) applications: HashMap<shapes::generics::InstanceKey, shapes::generics::Application>,
     wit_shapes: HashMap<wit::WitKey, Ty>,

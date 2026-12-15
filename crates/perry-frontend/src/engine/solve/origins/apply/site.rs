@@ -6,7 +6,7 @@ impl<'h> Solver<'h, '_> {
         let mut values = Vec::new();
         let mut spread = None;
         for (expr, expand) in Arguments::expand(args) {
-            let value = self.operand(expr);
+            let value = self.input_at(site, expr);
             if !expand {
                 values.push(value);
             } else if let TyKind::Tuple(items) = self.types.kind(value.ty) {
@@ -114,7 +114,7 @@ impl<'h> Solver<'h, '_> {
 
     pub(in crate::engine::solve::origins) fn apply_site(
         &mut self,
-        owner: InstanceId,
+        site: Site,
         index: ExprIdx,
         resolution: Option<SiteResolution>,
         expr: &'h Expr,
@@ -122,7 +122,7 @@ impl<'h> Solver<'h, '_> {
     ) -> Option<Provenance> {
         use crate::source::{Callee, Settlement, StaticMethod};
         use SiteResolution::*;
-        let site = Site::new(owner, Operation::Expression(index));
+        let owner = site.owner;
         let mut actuals = Actuals {
             site,
             receiver: Provenance::EMPTY,
@@ -155,7 +155,7 @@ impl<'h> Solver<'h, '_> {
         if let Expr::Await(inner, _) = expr
             && resolution.is_none()
         {
-            let from = self.operand(inner);
+            let from = self.input_at(site, inner);
             return Some(if self.types.is_promise_ty(from.ty) {
                 self.resume_value(site, from.origin, None)
             } else {
@@ -180,12 +180,22 @@ impl<'h> Solver<'h, '_> {
                     } => {
                         let base = self.facts.allocation(site);
                         if let Some(parent) = parent {
-                            self.store(owner, base, Selector::Prototype, self.operand(parent));
+                            self.store(
+                                owner,
+                                base,
+                                Selector::Prototype,
+                                self.input_at(site, parent),
+                            );
                         }
                         for init in statics.initializers().flatten() {
                             if let hir_compat::StaticInit::Field(key, value) = init {
                                 let field = self.static_key(self.class_insts[class].class, key);
-                                self.store(owner, base, Member(Data, field), self.operand(value));
+                                self.store(
+                                    owner,
+                                    base,
+                                    Member(Data, field),
+                                    self.input_at(site, value),
+                                );
                             }
                         }
                         Some(base)
@@ -196,7 +206,7 @@ impl<'h> Solver<'h, '_> {
             Static(method @ (StaticMethod::Resolve(_) | StaticMethod::Reject)) => {
                 let value = hir_compat::call_arguments(expr)?
                     .first()
-                    .map_or_else(|| Value::scalar(Ty::VOID), |e| self.operand(e));
+                    .map_or_else(|| Value::scalar(Ty::VOID), |e| self.input_at(site, e));
                 let key = match method {
                     StaticMethod::Resolve(Settlement::Native(_)) => return Some(value.origin),
                     StaticMethod::Resolve(Settlement::Thenable(target)) => {
@@ -242,7 +252,7 @@ impl<'h> Solver<'h, '_> {
                     self.apply_instance(
                         Actuals {
                             receiver: dest,
-                            args: &[self.operand(input)],
+                            args: &[self.input_at(site, input)],
                             ..actuals
                         },
                         0,
@@ -274,8 +284,8 @@ impl<'h> Solver<'h, '_> {
                 };
                 for (i, (target, operand)) in conversions.into_iter().zip(operands).enumerate() {
                     if let Some(target) = target {
-                        actuals.receiver =
-                            operand.map_or(Provenance::UNKNOWN, |op| self.operand(op).origin);
+                        actuals.receiver = operand
+                            .map_or(Provenance::UNKNOWN, |op| self.input_at(site, op).origin);
                         self.apply_instance(actuals, i, target);
                     }
                 }
@@ -290,9 +300,9 @@ impl<'h> Solver<'h, '_> {
                 let args: Vec<_> = args
                     .iter()
                     .skip(usize::from(schedule.has_delay))
-                    .map(|arg| self.operand(arg))
+                    .map(|arg| self.input_at(site, arg))
                     .collect();
-                actuals.function = self.operand(callback).origin;
+                actuals.function = self.input_at(site, callback).origin;
                 self.defer_effects(|solver| {
                     solver.apply_target(
                         Actuals {
@@ -309,7 +319,7 @@ impl<'h> Solver<'h, '_> {
                 let Expr::LinkGeneratorPrototype { obj, .. } = expr else {
                     return None;
                 };
-                let step = self.operand(obj);
+                let step = self.input_at(site, obj);
                 let home = if driver.is_some() {
                     Home::AsyncGeneratorPrototype
                 } else {
@@ -337,7 +347,7 @@ impl<'h> Solver<'h, '_> {
                 let Expr::Await(inner, _) = expr else {
                     return None;
                 };
-                let value = self.operand(inner);
+                let value = self.input_at(site, inner);
                 let promise = self.apply_instance(
                     Actuals {
                         args: &[value],
@@ -351,7 +361,7 @@ impl<'h> Solver<'h, '_> {
             Promise { executor, .. } => {
                 let dest = self.facts.builtin(owner, index, Home::PromisePrototype);
                 let args = hir_compat::call_arguments(expr)?;
-                actuals.function = self.operand(args.first()?).origin;
+                actuals.function = self.input_at(site, args.first()?).origin;
                 let handles = executor.handles.map(|h| {
                     Value::dynamic(match h {
                         None => Provenance::EMPTY,
@@ -379,8 +389,8 @@ impl<'h> Solver<'h, '_> {
             NullishReceiver => Some(Provenance::EMPTY),
             DynamicMember(inherited) => {
                 let reference = hir_compat::Reference::of(expr)?;
-                let receiver = self.operand(reference.object);
-                let key = self.property_key(receiver.ty, reference.key);
+                let receiver = self.input_at(site, reference.object);
+                let key = self.property_key(site, receiver.ty, reference.key);
                 if matches!(reference.access, hir_compat::Access::Read) {
                     return Some(self.member_origin(site, receiver, key, inherited));
                 }
@@ -396,12 +406,12 @@ impl<'h> Solver<'h, '_> {
                         (reference.object, reference.access)
                     }
                 };
-                actuals.receiver = self.operand(base).origin;
+                actuals.receiver = self.input_at(site, base).origin;
                 let origin = call
                     .getter()
                     .map(|get| self.apply_instance(actuals, 0, get));
                 let arg = match access {
-                    hir_compat::Access::Assign(value) => self.operand(value),
+                    hir_compat::Access::Assign(value) => self.input_at(site, value),
                     hir_compat::Access::Update { .. } => Value::scalar(result),
                     _ => return origin,
                 };
@@ -424,7 +434,10 @@ impl<'h> Solver<'h, '_> {
                     SuperPlan::Construct => return None,
                     SuperPlan::Captured => {
                         let (home, receiver) = member.home?;
-                        (self.operand(home).origin, self.operand(receiver))
+                        (
+                            self.input_at(site, home).origin,
+                            self.input_at(site, receiver),
+                        )
                     }
                     SuperPlan::Static(id) => {
                         let constructor = self.class_origin(
@@ -442,9 +455,9 @@ impl<'h> Solver<'h, '_> {
                     }
                 };
                 let base = self.load(site, lookup, Selector::Prototype);
-                let key = self.property_key(Ty::DYNAMIC, member.key);
+                let key = self.property_key(site, Ty::DYNAMIC, member.key);
                 if let SuperAccess::Set(rhs) = member.access {
-                    let value = self.operand(rhs);
+                    let value = self.input_at(site, rhs);
                     return Some(self.property_access(
                         site,
                         base,
@@ -473,12 +486,12 @@ impl<'h> Solver<'h, '_> {
             Call(target) | Forward { target, .. } => {
                 let args = if let Some(call) = resolution.source_call(expr) {
                     if let Callee::Value(callee) = call.callee {
-                        actuals.function = self.operand(callee).origin;
+                        actuals.function = self.input_at(site, callee).origin;
                         if let Some((base, key)) = hir_compat::member(callee) {
-                            let receiver = self.operand(base);
+                            let receiver = self.input_at(site, base);
                             actuals.receiver = receiver.origin;
                             if actuals.function == Provenance::Pending && target.needs_value() {
-                                let key = self.property_key(receiver.ty, key);
+                                let key = self.property_key(site, receiver.ty, key);
                                 let plan = self
                                     .index
                                     .expressions
@@ -504,17 +517,17 @@ impl<'h> Solver<'h, '_> {
                         actuals.function = self.load(site, base, key);
                     }
                     if let Callee::Apply { function, receiver } = call.callee {
-                        actuals.function = self.operand(function).origin;
+                        actuals.function = self.input_at(site, function).origin;
                         actuals.receiver =
-                            receiver.map_or(Provenance::EMPTY, |e| self.operand(e).origin);
+                            receiver.map_or(Provenance::EMPTY, |e| self.input_at(site, e).origin);
                     } else if let Callee::New { constructor, .. } = call.callee {
-                        actuals.function = self.operand(constructor).origin;
+                        actuals.function = self.input_at(site, constructor).origin;
                         actuals.receiver = self.facts.allocation(site);
                     }
                     call.args
                 } else {
                     if let Some((base, _)) = hir_compat::member(expr) {
-                        actuals.receiver = self.operand(base).origin;
+                        actuals.receiver = self.input_at(site, base).origin;
                     }
                     Arguments::Plain(&[])
                 };

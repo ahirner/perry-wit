@@ -139,7 +139,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn evaluate_body(&mut self, inst_id: InstanceId) -> Result<()> {
-        self.operands.clear();
         let inst = &self.instances[inst_id];
         let is_witness = inst.is_witness;
         let (template, receiver, return_loc, declared_result, args_ty) = (
@@ -671,6 +670,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             let initial = self.eval_operand(s, init_expr, (!is_inferred).then_some(declared))?;
             self.bind_value(s.inst, lidx, initial);
+            if !local.reassigned() || matches!(local.role, Some(hir_compat::Binding::Temporary)) {
+                self.bind_keys(lidx, init_expr);
+            }
             if !local.reassigned()
                 && local.owner == self.instances[s.inst].template
                 && let Some(fields) = self.index.expressions.object_fields(init_expr)
@@ -777,6 +779,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 if let Some(local) = self.index.local_idx(element.id) {
                     self.bind_value(s.inst, local, self.operand(element.value));
+                    self.bind_keys(local, element.value);
                     self.write_local_value(s, local, ty)?;
                 }
                 remaining = tail;
@@ -823,7 +826,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     } else {
                         self.element_read(s.inst, ty, elem)
                     };
-                    let origin = self.iterated_origin(s.inst, source);
+                    let origin = self.iterated_origin(s.inst, lidx, source);
                     self.bind_value(s.inst, lidx, Value { ty: item, origin });
                     self.write_local_value(s, lidx, item)?;
                     return Ok(FALLTHROUGH);

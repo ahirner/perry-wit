@@ -753,7 +753,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::Object(_) | Expr::ObjectSpread { .. } | Expr::New { .. }
                 if let Some(pairs) = self.index.expressions.object_fields(expr) =>
             {
-                let ty = self.eval_object_fields(s, pairs, expected)?;
+                let ty = self.eval_object_fields(s, expr, pairs, expected)?;
                 if self.types.is_open(ty) || self.empty_record(ty) {
                     self.clear_site(s.inst, expr);
                 } else {
@@ -768,7 +768,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 {
                     self.plan_copy(s.inst, false)?;
                 }
-                let ty = self.eval_object_spread(s, parts)?;
+                let ty = self.eval_object_spread(s, expr, parts)?;
                 self.record_site(s.inst, expr, SiteResolution::ResultType(ty));
                 Ok(ty)
             }
@@ -802,7 +802,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 .any(|k| k == self.types.name_str(p.name))
                         })
                         .collect();
-                    let ty = self.closed_object(kept);
+                    let ty = self.closed_object(s.inst, expr, kept);
                     self.record_site(s.inst, expr, SiteResolution::ResultType(ty));
                     return Ok(ty);
                 }

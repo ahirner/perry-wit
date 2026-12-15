@@ -62,16 +62,16 @@ impl Solver<'_, '_> {
         let Property::Argument(i) = key else {
             return key;
         };
-        match actuals
-            .args
-            .get(i as usize)
-            .filter(|_| actuals.spread.is_none_or(|start| start > i as usize))
-        {
-            Some(v) if let TyKind::Literal(name) = self.types.kind(v.ty) => {
+        let i = i as usize;
+        if i >= actuals.args.len() || matches!(actuals.spread,Some(start) if start<=i) {
+            return Property::Any;
+        }
+        let value = actuals.args[i];
+        match (self.types.kind(value.ty), value.origin) {
+            (TyKind::Literal(name), _) => {
                 Property::Field(self.types.intern_name(name.get(self.ctx)))
             }
-            Some(v) if let Provenance::Parameter(i) = v.origin => Property::Argument(i),
-            Some(v) if let Provenance::Names(id) = v.origin => Property::Names(id),
+            (_, Provenance::Parameter(index)) => Property::Argument(index),
             _ => Property::Any,
         }
     }
@@ -165,7 +165,8 @@ impl Solver<'_, '_> {
                         ArgumentPack::All => 0,
                         ArgumentPack::Rest(i) => i,
                     };
-                    let site = Site::new(instance, Operation::Pack(pack)).import(app.edge);
+                    let site = Site::new(instance, Operation::Pack(pack))
+                        .allocate_at(app.edge, actuals.site);
                     let base = self.facts.allocation(site);
                     let start = actuals.spread.map_or(i as usize, |s| s.min(i as usize));
                     for &arg in actuals.args.iter().skip(start) {
@@ -214,7 +215,9 @@ impl Solver<'_, '_> {
                 }
             },
             Origin::Alloc(site) => {
-                let base = self.facts.allocation(site.import(app.edge));
+                let base = self
+                    .facts
+                    .allocation(site.allocate_at(app.edge, actuals.site));
                 app.mapped.insert(Members::One(id), Some(base));
                 self.transfer_slots(app, id, base);
                 return base;
@@ -286,7 +289,9 @@ impl Solver<'_, '_> {
         }
         let mut rows = self.facts.origins.objects[id].slots;
         while let Some(row) = rows {
-            let Projection { key, slot, next } = self.facts.origins.slots[row];
+            let Projection {
+                key, slot, next, ..
+            } = self.facts.origins.slots[row];
             rows = next;
             let key = self.import_key(app.actuals, key);
             match key {
@@ -468,10 +473,11 @@ impl Solver<'_, '_> {
             return result;
         }
         let edges = &mut self.facts.origins.edges;
+        let role = role.into();
         let key = Edge {
             caller,
             operation: site.operation,
-            role: role.into(),
+            role,
         };
         let edge = edges.insert(key);
         // Recursive projections join their growing bases. Keep the actual
@@ -503,7 +509,9 @@ impl Solver<'_, '_> {
         let scope = self.facts.origins.scopes[target];
         let mut rows = scope.residual;
         while let Some(row) = rows {
-            let Projection { key, slot, next } = self.facts.origins.slots[row];
+            let Projection {
+                key, slot, next, ..
+            } = self.facts.origins.slots[row];
             rows = next;
             let key = self.import_key(actuals, key);
             let stored = self.import_value(&mut app, slot);
@@ -523,8 +531,8 @@ impl Solver<'_, '_> {
         let thrown = self.import_value(&mut app, self.instances[target].throw_loc);
         let view = self.index.view(self.instances[target].template);
         if view.is_async {
-            let site =
-                Site::new(target, Operation::Builtin(Home::PromisePrototype, None)).import(edge);
+            let site = Site::new(target, Operation::Builtin(Home::PromisePrototype, None))
+                .allocate_at(edge, site);
             let promise = self.facts.allocation(site);
             let ty = self.awaited_type(caller, result.ty);
             self.constrain_record(caller, result.origin, ty);

@@ -143,6 +143,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_object_fields<'b>(
         &mut self,
         s: &mut EvalState,
+        expr: &'h Expr,
         pairs: impl Iterator<Item = (&'b str, &'h Expr)>,
         expected: Option<Ty>,
     ) -> Result<Ty> {
@@ -183,7 +184,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if props.iter().any(|p| p.ty == Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
         }
-        Ok(self.closed_object(props))
+        Ok(self.closed_object(s.inst, expr, props))
     }
 
     pub(super) fn import_result(
