@@ -35,7 +35,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Ty> {
         let value = self.eval_operand(s, input, None)?;
         self.read_dynamic(s.inst, input, value.ty);
-        let replacer = hir_compat::stringify_replacer(expr);
+        let [replacer, space] = hir_compat::stringify_options(expr);
         let list = if let Some(arg) = replacer {
             let item = self.eval_operand(s, arg, None)?;
             self.record_coercion(s.inst, arg, item.ty, Ty::DYNAMIC);
@@ -50,18 +50,23 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             Value::scalar(Ty::VOID)
         };
-        if let Expr::JsonStringifyFull(_, _, space) = expr {
-            self.eval_expr(s, space)?;
-        }
+        let gap = if let Some(arg) = space {
+            let item = self.eval_operand(s, arg, None)?;
+            self.record_coercion(s.inst, arg, item.ty, Ty::DYNAMIC);
+            item
+        } else {
+            Value::scalar(Ty::VOID)
+        };
         if !self.runs_natively(s.inst)
-            && value.ty != Ty::BOTTOM
-            && list.ty != Ty::BOTTOM
-            && (list.ty != Ty::VOID || self.operand_may_call(s.inst, input, value.ty, true))
+            && ![value.ty, list.ty, gap.ty].contains(&Ty::BOTTOM)
+            && (list.ty != Ty::VOID
+                || gap.ty != Ty::VOID
+                || self.operand_may_call(s.inst, input, value.ty, true))
         {
             self.record_runtime_call(
                 s.inst,
                 Runtime::Stringify,
-                &[Value::dynamic(value.origin), list],
+                &[Value::dynamic(value.origin), list, gap],
             )?;
         }
         let silent = replacer.is_some()

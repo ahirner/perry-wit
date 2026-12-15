@@ -848,16 +848,21 @@ export function assign(target: unknown, sources: unknown): any {
   return receiver;
 }
 
-/**
- * JSON.stringify of `value` with `replacer`, a function or a property list. This module calls
- * the getters, `toJSON` methods and the replacer in Node's order and writes objects and arrays;
- * the native serializer writes primitives.
- */
-export function stringify(value, replacer) {
+// The guest visits live properties in order. The native serializer quotes keys and primitives.
+export function stringify(value: any, replacer: any, space: any): any {
   const holder: unknown = {};
   holder[""] = value;
   const keys: any = typeof replacer === "function" ? undefined : propertyList(replacer);
-  return serialized(holder, "", value, replacer, keys, []);
+  let gap = "";
+  switch (typeof json_primitive_value(space)) {
+    case "number": {
+      const width = toNumber(space);
+      if (width > 0) gap = " ".repeat(Math.min(10, Math.floor(width)));
+      break;
+    }
+    case "string": gap = text(space, []).slice(0, 10); break;
+  }
+  return serialized(holder, "", value, replacer, keys, [], gap);
 }
 
 /** The property list of a replacer array: its strings and numbers as strings, once each. */
@@ -892,6 +897,7 @@ function serialized(
   replacer: unknown,
   keys: unknown,
   open: unknown[],
+  gap: string,
 ): string | undefined {
   if (isObject(value)) {
     const toJSON: any = value.toJSON;
@@ -921,27 +927,33 @@ function serialized(
   }
   open.push(value);
   const parts: string[] = [];
-  let result: string;
-  if (Array.isArray(value)) {
+  const array = Array.isArray(value);
+  if (array) {
     const length: number = value.length;
     for (let i = 0; i < length; i++) {
-      const member = serialized(value, "" + i, value[i], replacer, keys, open);
+      const member = serialized(value, "" + i, value[i], replacer, keys, open, gap);
       parts.push(member === undefined ? "null" : member);
     }
-    result = "[" + parts.join(",") + "]";
   } else {
     const names: any = keys === undefined ? Object.keys(value) : keys;
     for (let i = 0; i < names.length; i++) {
       const name: any = names[i];
-      const member = serialized(value, name, value[name], replacer, keys, open);
+      const member = serialized(value, name, value[name], replacer, keys, open, gap);
       if (member !== undefined) {
-        parts.push(JSON.stringify(name) + ":" + member);
+        parts.push(JSON.stringify(name) + (gap ? ": " : ":") + member);
       }
     }
-    result = "{" + parts.join(",") + "}";
   }
   open.pop();
-  return result;
+  let body: string;
+  if (gap && parts.length) {
+    const end = "\n" + gap.repeat(open.length);
+    const line = end + gap;
+    body = line + parts.join("," + line) + end;
+  } else {
+    body = parts.join(",");
+  }
+  return array ? "[" + body + "]" : "{" + body + "}";
 }
 
 /** V8's text of `value` in a message: an object's tag, a primitive as `String` gives it. */

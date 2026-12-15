@@ -123,11 +123,6 @@ export function jsonParse(text: any, reviver: any): any {
   return JSON.parse(String(text));
 }
 
-export function jsonStringify(value: any, replacer: any, space: any): any {
-  if (space != null) throw new TypeError("JSON indentation is not supported");
-  return JSON.stringify(value, replacer);
-}
-
 async function settlement(value: unknown): Promise<unknown> {
   try {
     return { status: "fulfilled", value: await value };

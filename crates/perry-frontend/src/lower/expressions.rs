@@ -1,6 +1,6 @@
 //! Expressions: the dispatch over HIR expressions, and locals, literals and member reads.
 use super::*;
-use crate::lower::{classes::StaticField, json::JSON_CALLBACKS};
+use crate::lower::classes::StaticField;
 
 mod instances;
 mod members;
@@ -440,21 +440,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Expr::JsonStringify(value) | Expr::JsonStringifyFull(value, ..) => {
                 let value = self.stringify_operand(ctx, value)?;
-                if let Expr::JsonStringifyFull(_, _, space) = expr {
-                    ensure_unsupported!(
-                        matches!(**space, Expr::Null | Expr::Undefined),
-                        "{JSON_CALLBACKS}"
-                    );
-                }
-                let replacer = hir_compat::stringify_replacer(expr)
-                    .map(|arg| self.expression(ctx, arg))
-                    .transpose()?;
-                self.stringify(ctx, value, replacer)?
+                let [replacer, space] = hir_compat::stringify_options(expr);
+                let replacer = replacer.map(|arg| self.expression(ctx, arg)).transpose()?;
+                let space = space.map(|arg| self.expression(ctx, arg)).transpose()?;
+                self.stringify(ctx, value, replacer, space)?
             }
             Expr::JsonParseWithReviver(text, reviver) => {
                 ensure_unsupported!(
                     matches!(&**reviver, Expr::Null | Expr::Undefined),
-                    "{JSON_CALLBACKS}"
+                    "JSON revivers are not supported; parse into a typed shape and transform it in code"
                 );
                 self.parse_json_text(ctx, text, expected)?
             }

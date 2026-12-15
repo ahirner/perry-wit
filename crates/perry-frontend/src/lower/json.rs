@@ -22,15 +22,13 @@ fn dynamic_form(ctx: &Context, ty: TypeHandle) -> Result<()> {
     Ok(())
 }
 
-/// Accepted deviation: JSON revivers and indentation are diagnosed at compile time.
-pub(super) const JSON_CALLBACKS: &str = "JSON revivers and indentation are not supported (accepted profile): parse into a typed shape and transform it in code";
-
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn stringify(
         &mut self,
         ctx: &mut Context,
         value: Value,
         replacer: Option<Value>,
+        space: Option<Value>,
     ) -> Result<Value> {
         dynamic_form(ctx, value.get_type(ctx))?;
         if let Some(target) = self.runtime_target(Runtime::Stringify) {
@@ -38,8 +36,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Some(value) => value,
                 None => self.absent_literal(ctx, false, None)?,
             };
+            let space = match space {
+                Some(value) => value,
+                None => self.absent_literal(ctx, false, None)?,
+            };
             return self
-                .call_instance(ctx, target, &[value, replacer])?
+                .call_instance(ctx, target, &[value, replacer, space])?
                 .ok_or_else(|| internal!("missing serialization result"));
         }
         Ok(self.emit_value(JsonStringifyOp::new(ctx, value), ctx))

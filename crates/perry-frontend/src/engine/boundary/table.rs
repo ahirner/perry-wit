@@ -801,7 +801,7 @@ builtins! {
     MapIteratorPrototype, Name("next"), 0, Script("mapIteratorNext");
     SetIteratorPrototype, Name("next"), 0, Script("setIteratorNext");
     Json, Name("parse"), 2, Script("jsonParse");
-    Json, Name("stringify"), 3, Script("jsonStringify");
+    Json, Name("stringify"), 3, Script("stringify");
     Math, Name("E"), 0, number(consts::E);
     Math, Name("LN10"), 0, number(consts::LN_10);
     Math, Name("LN2"), 0, number(consts::LN_2);

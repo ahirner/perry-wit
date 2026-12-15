@@ -2,14 +2,11 @@
 use super::*;
 use crate::engine::solve::Runtime;
 
-pub(crate) fn stringify_replacer(expr: &Expr) -> Option<&Expr> {
+pub(crate) fn stringify_options(expr: &Expr) -> [Option<&Expr>; 2] {
     match expr {
-        Expr::JsonStringifyFull(_, replacer, _)
-            if !matches!(**replacer, Expr::Null | Expr::Undefined) =>
-        {
-            Some(replacer)
-        }
-        _ => None,
+        Expr::JsonStringifyFull(_, replacer, space) => [replacer, space]
+            .map(|arg| (!matches!(**arg, Expr::Null | Expr::Undefined)).then_some(arg.as_ref())),
+        _ => [None, None],
     }
 }
 
