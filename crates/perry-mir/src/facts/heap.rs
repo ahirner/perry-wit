@@ -8,7 +8,7 @@ use crate::{
     optional::{OptionalCastOp, UnwrapOp, WrapOp, present_type},
     types::{ArrayType, RecordType},
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Bound::{Excluded, Unbounded};
 
 mod operations;

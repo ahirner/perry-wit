@@ -510,7 +510,7 @@ fn verify_lossless_context(
             state
                 .heap_values
                 .keys()
-                .filter(|value| !state.values.contains_key(value)),
+                .filter(|value| !state.values.contains_key(*value)),
         );
         for &orig_val in values {
             if body.parameters.contains(&orig_val) {

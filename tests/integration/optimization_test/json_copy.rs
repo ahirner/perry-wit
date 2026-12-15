@@ -50,3 +50,26 @@ export function run(x: number) {
     );
     Ok(())
 }
+
+#[test]
+fn native_copy_materializes_holes_and_undefined_as_null() -> Result<()> {
+    let compiled = compile(
+        r#"
+export function run(x: number) {
+    const sparse: (number | undefined)[] = [1, , undefined, x];
+    const dense = JSON.parse<(number | null)[]>(JSON.stringify(sparse));
+    return dense.length === 4 && dense[0] === 1 && (1 in dense) && dense[1] === null && dense[2] === null && dense[3] === x ? 1 : 0;
+}
+"#,
+        "func(x:f64)->s32",
+    )?;
+    let report = &compiled.allocation_report;
+    assert!(!report.contains("parse_stringify_rewrites=0"), "{report}");
+    assert!(report.contains("parse_stringify_missed=0"), "{report}");
+    let mut program = Program::from_wasm(compiled.core);
+    assert_eq!(
+        program.call("run", &[Val::F64(2.0f64.to_bits())]).0[0].unwrap_i32(),
+        1
+    );
+    Ok(())
+}
