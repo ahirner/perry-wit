@@ -51,59 +51,8 @@ impl ProgramFacts {
     }
 }
 
-enum Consumer {
-    Await(AwaitOp),
-    Import(ForeignOp, usize),
-}
-
-impl Consumer {
-    fn operand(&self) -> (Ptr<Operation>, usize) {
-        match self {
-            Self::Await(wait) => (wait.get_operation(), 0),
-            Self::Import(call, index) => (call.get_operation(), *index),
-        }
-    }
-
-    fn project(self, ctx: &mut Context) -> Result<()> {
-        let (op, index) = self.operand();
-        let promise = op.deref(ctx).get_operand(index);
-        let producer = promise
-            .defining_op()
-            .filter(|&p| Operation::is_op::<PromiseResolvedOp>(p, ctx));
-        let payload = if let Some(producer) = producer {
-            producer.deref(ctx).get_operand(0)
-        } else {
-            let read = PromiseValueOp::new(ctx, promise)?;
-            read.get_operation().insert_before(ctx, op);
-            read.get_result(ctx)
-        };
-        match self {
-            Self::Await(wait) => {
-                crate::exceptions::clear_caught(ctx, op);
-                wait.get_result(ctx).replace_all_uses_with(ctx, &payload);
-                Operation::erase(op, ctx);
-            }
-            Self::Import(call, _) => {
-                Operation::replace_operand(op, ctx, index, payload);
-                let mut inputs = call
-                    .get_attr_perry_fulfilled_inputs(ctx)
-                    .map(|a| a.0.clone())
-                    .unwrap_or_default();
-                let index = index as u32;
-                inputs.insert(inputs.partition_point(|&i| i < index), index);
-                call.set_attr_perry_fulfilled_inputs(ctx, FulfilledInputs(inputs));
-            }
-        }
-        if let Some(producer) = producer
-            && promise.num_uses(ctx) == 0
-        {
-            Operation::erase(producer, ctx);
-        }
-        Ok(())
-    }
-}
-
-/// Check the original SSA operands before replacing any await result used by another consumer.
+/// A WIT future can take an already fulfilled payload directly. JavaScript
+/// await retains its suspension even when the outcome is known.
 pub(crate) fn project_fulfilled(
     root: Ptr<Operation>,
     ctx: &mut Context,
@@ -112,15 +61,13 @@ pub(crate) fn project_fulfilled(
     let mut uses = Vec::new();
     for function in crate::functions(root, ctx) {
         for (_, op) in crate::block_operations(ctx, &function) {
-            if let Some(wait) = Operation::get_op::<AwaitOp>(op, ctx) {
-                uses.push((function, Consumer::Await(wait)));
-            } else if let Some(call) = Operation::get_op::<ForeignOp>(op, ctx) {
+            if let Some(call) = Operation::get_op::<ForeignOp>(op, ctx) {
                 // Source elaboration fits each import operand to its WIT input view.
                 for (i, operand) in op.deref(ctx).operands().enumerate() {
                     if operand.get_type(ctx).deref(ctx).is::<PromiseType>()
                         && !call.carries_fulfilled(ctx, i)
                     {
-                        uses.push((function, Consumer::Import(call, i)));
+                        uses.push((function, call, i));
                     }
                 }
             }
@@ -131,12 +78,35 @@ pub(crate) fn project_fulfilled(
         return Ok(result);
     }
     let facts = analyses.get_analysis::<ProgramFacts>(root, ctx)?;
-    uses.retain(|(f, consumer)| {
-        let (op, index) = consumer.operand();
-        facts.is_fulfilled(f, op.deref(ctx).get_operand(index))
-    });
-    for (_, consumer) in uses {
-        consumer.project(ctx)?;
+    for (function, call, index) in uses {
+        let op = call.get_operation();
+        let promise = op.deref(ctx).get_operand(index);
+        if !facts.is_fulfilled(&function, promise) {
+            continue;
+        }
+        let producer = promise
+            .defining_op()
+            .filter(|&p| Operation::is_op::<PromiseResolvedOp>(p, ctx));
+        let payload = if let Some(producer) = producer {
+            producer.deref(ctx).get_operand(0)
+        } else {
+            let read = PromiseValueOp::new(ctx, promise)?;
+            read.get_operation().insert_before(ctx, op);
+            read.get_result(ctx)
+        };
+        Operation::replace_operand(op, ctx, index, payload);
+        let mut inputs = call
+            .get_attr_perry_fulfilled_inputs(ctx)
+            .map(|a| a.0.clone())
+            .unwrap_or_default();
+        let index = index as u32;
+        inputs.insert(inputs.partition_point(|&i| i < index), index);
+        call.set_attr_perry_fulfilled_inputs(ctx, FulfilledInputs(inputs));
+        if let Some(producer) = producer
+            && promise.num_uses(ctx) == 0
+        {
+            Operation::erase(producer, ctx);
+        }
         result.ir_changed = IRStatus::Changed;
     }
     Ok(result)

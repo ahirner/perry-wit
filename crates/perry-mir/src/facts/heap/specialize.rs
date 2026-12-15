@@ -49,7 +49,7 @@ impl ProgramFacts {
                     return Ok(None);
                 }
             }
-            if crate::is_any::<(crate::locals::LoadOp, AwaitOp)>(ctx, op) {
+            if crate::is_any::<(crate::locals::LoadOp, AwaitOp, crate::ForwardOp)>(ctx, op) {
                 return Ok(None);
             }
             if let Some(intrinsic) = crate::intrinsics::intrinsic_of(ctx, op) {

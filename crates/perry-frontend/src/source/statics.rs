@@ -4,16 +4,10 @@ use crate::hir_compat::{MemberKey, member};
 use perry_hir::ir::Expr;
 use perry_mir::Combinator;
 
-pub(crate) enum Adoption<T> {
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Adoption {
     Observe,
     Resolve,
-    Settle(T),
-}
-
-impl<T> Adoption<T> {
-    pub(crate) fn resolves(&self) -> bool {
-        !matches!(self, Self::Observe)
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

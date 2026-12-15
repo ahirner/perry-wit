@@ -517,9 +517,6 @@ pub(crate) extern "C" fn perry_command_result(external: u32) -> *mut u8 {
     if task.outcome.is_some() || state == crate::promise::REJECTED {
         return root;
     }
-    if task.signals.ready != 0 {
-        return core::ptr::null_mut();
-    }
     if let Some(&rejected) = task.rejections.as_ref().and_then(|r| r.first()) {
         return rejected;
     }

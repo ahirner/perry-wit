@@ -745,20 +745,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_expr(s, body)
             }
             Expr::Await(promise, byte_offset) => self.eval_await(s, expr, promise, *byte_offset),
-            Expr::QueueMicrotask(_) | Expr::ProcessNextTick { .. } => {
-                let api = if matches!(expr, Expr::QueueMicrotask(_)) {
-                    "queueMicrotask"
-                } else {
-                    "process.nextTick"
-                };
-                Err(self.annotate_expr_error(
-                    s,
-                    Diagnostic::unsupported(format!(
-                        "{api} is not supported: this runtime has no microtask queue"
-                    )),
-                    0,
-                ))
-            }
+            Expr::ProcessNextTick { .. } => Err(self.annotate_expr_error(
+                s,
+                Diagnostic::unsupported("process.nextTick is not supported"),
+                0,
+            )),
             Expr::StructuredClone { value, .. } => self.eval_expr(s, value),
             Expr::Array(elements, _) => self.array_literal(s, expr, elements, expected),
             Expr::ArraySpread(items) => self.eval_array_spread(s, expr, items),

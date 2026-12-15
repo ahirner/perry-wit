@@ -31,7 +31,10 @@ runtime_functions! {
     /// `toPrimitive(value, hint)`, ToPrimitive with hint `"default"`, `"number"` or `"string"`.
     ToPrimitive = "toPrimitive",
     AssimilateThenable = "assimilateThenable",
+    ReadPromise = "readPromise",
     PromiseResolve = "promiseResolve",
+    PromiseAll = "promiseAll",
+    PromiseRace = "promiseRace",
     AsyncGenerator = "asyncGenerator",
     /// `join(array, separator)`, Array.prototype.join.
     Join = "join",

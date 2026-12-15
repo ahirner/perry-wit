@@ -90,7 +90,8 @@ pub(super) struct Shapes<'h, T = Prepared<'h>> {
     pub(super) types: T,
     pub(super) module: pliron::builtin::ops::ModuleOp,
     pub(super) foreign_wrappers: HashMap<(&'h str, Vec<TypeHandle>), Identifier>,
-    pub(super) promise_coercions: HashMap<(TypeHandle, TypeHandle), Identifier>,
+    pub(super) promise_coercions:
+        HashMap<(TypeHandle, TypeHandle, crate::source::Adoption), Identifier>,
     pub(super) decls: &'h Declarations<'h>,
     callables: crate::engine::BitSet,
     pub(super) class_records: HashMap<TypeHandle, crate::shapes::ClassShape<'h>>,

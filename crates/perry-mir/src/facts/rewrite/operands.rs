@@ -248,7 +248,7 @@ fn operand_types(
                 .deref(ctx)
                 .value();
         }
-    } else if Operation::get_op::<AwaitOp>(original, ctx).is_some() {
+    } else if kind == crate::semantics::OperationKind::Await {
         let promise = operand_ty(ctx, 0);
         let payload = TypedHandle::<PromiseType>::from_handle(promise, ctx)?
             .deref(ctx)

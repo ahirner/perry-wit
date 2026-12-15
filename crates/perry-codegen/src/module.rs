@@ -149,8 +149,7 @@ pub(crate) struct ModuleState<'e> {
     pub(crate) foreign_transfers: Vec<&'e boundary::Import>,
     /// Async functions in dispatch-kind order.
     pub(crate) async_functions: Vec<Identifier>,
-    /// Resume handlers registered by runtime frame constructors during lowering.
-    pub(crate) runtime_frames: BTreeMap<u32, Runtime>,
+    pub(crate) drains_jobs: bool,
     /// Whether any function writes console output (finish and callbacks then drive it).
     pub(crate) uses_io: bool,
     /// Whether any async library export reports uncaught rejections to stderr.
@@ -350,7 +349,7 @@ pub(crate) fn lower(
         resources: &resources,
         foreign_transfers: Vec::new(),
         async_functions,
-        runtime_frames: BTreeMap::new(),
+        drains_jobs: false,
         uses_io: false,
         reports_rejection: false,
         uses_fs: false,
@@ -475,9 +474,7 @@ pub(crate) fn lower(
         )?;
     }
     boundary::emit_futures(ctx, &mut state)?;
-    if !state.async_functions.is_empty() {
-        async_split::resume(ctx, &mut state);
-    }
+    async_split::emit_jobs(ctx, &mut state);
     if matches!(exports, Exports::RawChecked) {
         memory::export_checks(ctx, &mut state);
     }
@@ -714,8 +711,7 @@ fn bind_exports(
         initialization.is_some_and(|summary| summary.effects.failure.escapes());
     // Entry points wait for an asynchronous initializer, but not for work a synchronous one starts.
     if matches!(state.initializer, Some(Initializer::Sync(_)))
-        && initialization
-            .is_some_and(|summary| summary.effects.may_suspend || summary.effects.host_work)
+        && initialization.is_some_and(|summary| summary.effects.host_work)
     {
         return Err(Diagnostic::new(
             codes::ASYNC_MISMATCH,
@@ -756,6 +752,15 @@ fn bind_exports(
             .with_help(
                 "Declare this WIT export async so it can await module initialization and its error channel.",
             ));
+        }
+        if !export.is_async() && effects.host_work {
+            return Err(diag!(
+                codes::ASYNC_MISMATCH,
+                "{} can start asynchronous host work from a synchronous export",
+                export.core_name
+            )
+            .with_optional_span(perry_mir::source_span(ctx, &lowered.mir))
+            .with_help("Declare the export async and await the host operations it starts."));
         }
         if export.is_async() && export.exception_result().is_none() {
             let escapes =
@@ -859,6 +864,7 @@ fn export_wrapper(
     b.insert(ctx, call);
     let values: Vec<_> = call.deref(ctx).results().collect();
     if scope == boundary::Scope::Task {
+        b.finish_sync_jobs(ctx, name);
         b.task_free(ctx);
     }
     b.ret(ctx, values);
@@ -904,6 +910,7 @@ fn async_export_wrapper(
     b.insert(ctx, call);
     let promise = call.deref(ctx).get_result(0);
     b.runtime_void(ctx, Runtime::TaskSetResult, vec![promise]);
+    b.finish_sync_jobs(ctx, name);
     let settled = b.load(
         ctx,
         MemKind::I32,

@@ -124,6 +124,16 @@ export function jsonParse(text: any, reviver: any): any {
   return JSON.parse(String(text));
 }
 
+export function enqueueMicrotask(callback) {
+  if (typeof callback !== "function") throw new TypeError("The callback must be a function");
+  runMicrotask(callback);
+}
+
+async function runMicrotask(callback) {
+  await 0;
+  callback();
+}
+
 async function settlement(value: unknown): Promise<unknown> {
   try {
     return { status: "fulfilled", value: await value };

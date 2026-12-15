@@ -262,9 +262,6 @@ impl<'e> FunctionLowering<'_, 'e> {
         let matches = self.num(ctx, NumOpcode::I32Eq, vec![tag, expected]);
         self.trap_unless(ctx, matches, true);
         let value = self.load(ctx, kind, exception, exception_layout::VALUE);
-        if self.state.collectible && repr(ctx, mir)? == Repr::Ref {
-            self.runtime(ctx, Runtime::GcPin, vec![value]);
-        }
         Ok(Some((mir, Carriers::Scalar(value))))
     }
     pub(super) fn sum_switch<T>(

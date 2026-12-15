@@ -693,17 +693,37 @@ package test:completion;
 world boundary {
     export run: func(fail: bool) -> result<string, string>;
     export nothing: func(fail: bool) -> result;
+    export queued: func(fail: bool) -> result<list<string>, string>;
     export dynamic: func(text: string) -> result<string, string>;
 }
 "#,
         r#"
 export function run(fail: boolean) { if (fail) throw "failed"; return "done"; }
 export function nothing(fail: boolean) { if (fail) throw 3; }
+export function queued(fail: boolean) {
+    const values = ["start"];
+    Promise.resolve("done").then(value => {
+        values.push(value);
+        try { throw "other"; } catch {}
+    });
+    if (fail) throw "before " + values[0];
+    return values;
+}
 export function dynamic(text: string) { return JSON.parse(text); }
 "#,
     )?;
     component.check("run", (false,), &Ok::<_, String>("done".to_owned()))?;
     component.check("run", (true,), &Err::<String, _>("failed".to_owned()))?;
+    component.check(
+        "queued",
+        (false,),
+        &Ok::<Vec<String>, String>(vec!["start".into(), "done".into()]),
+    )?;
+    component.check(
+        "queued",
+        (true,),
+        &Err::<Vec<String>, String>("before start".into()),
+    )?;
     component.check("nothing", (false,), &Ok::<(), ()>(()))?;
     component.check("nothing", (true,), &Err::<(), ()>(()))?;
     for (text, expected) in [

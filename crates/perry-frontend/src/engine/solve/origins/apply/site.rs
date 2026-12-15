@@ -233,20 +233,7 @@ impl<'h> Solver<'h, '_> {
                     value = array;
                 }
                 self.store(owner, result, Selector::Fulfilled, Value::dynamic(value));
-                match (kind, plan) {
-                    (perry_mir::Combinator::Race, Settlement::Thenable(target)) => {
-                        Some(self.apply_instance(
-                            Actuals {
-                                site: output,
-                                args: &[Value::dynamic(result)],
-                                ..actuals
-                            },
-                            0,
-                            target,
-                        ))
-                    }
-                    _ => Some(result),
-                }
+                Some(result)
             }
             CollectionNew(_, init) => {
                 let dest = self.facts.allocation(site);

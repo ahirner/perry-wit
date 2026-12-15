@@ -1,7 +1,7 @@
 //! Primitive semantics shared by runtime capabilities and value/heap transfer.
 use crate::{
     attrs::ErrorKind,
-    calls::{AsyncCallOp, AwaitOp, CallOp, TimerOp},
+    calls::{AsyncCallOp, AwaitOp, CallOp, ForwardOp, TimerOp},
     collections::{
         ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayIsDenseOp, ArrayLenOp, ArrayNewOp,
         ArrayPresentOp, ArrayPushOp, ArraySetOp, ArrayStoreOp, ArrayTruncateOp,
@@ -19,9 +19,9 @@ use crate::{
     heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp},
     integers::BigIntConstOp,
     intrinsics::{
-        Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp, JsonStringifyOp,
-        PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp,
-        PromiseSettleOp, PromiseValueOp,
+        AsyncResultOp, Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp,
+        JsonStringifyOp, PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp,
+        PromiseResolvedOp, PromiseSettleOp, PromiseValueOp,
     },
     locals::{LoadOp, StoreOp, UndefOp},
     optional::{
@@ -165,6 +165,7 @@ primitive_semantics! { _ctx, _this;
     (Allocation::None, Some(ErrorKind::Any), true) {
         CallOp => OperationKind::Call { asynchronous: false };
         AwaitOp => OperationKind::Await;
+        ForwardOp => OperationKind::Await;
         RethrowOp => OperationKind::Unknown;
     }
     (Allocation::None, None, true) {
@@ -191,6 +192,7 @@ primitive_semantics! { _ctx, _this;
         CatchOp => OperationKind::Unknown;
     }
     (Allocation::None, None, false) {
+        AsyncResultOp => OperationKind::Unknown;
         PromiseValueOp => OperationKind::PromiseValue;
         WrapOp, AggregateViewOp => OperationKind::Alias;
         ToNumberOp => OperationKind::ToNumber;

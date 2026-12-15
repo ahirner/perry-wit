@@ -224,9 +224,22 @@ impl<'s> FunctionBuilder<'s, '_> {
                     // Returning a promise runs finalizers before adoption; its later rejection
                     // does not enter a catch surrounding the return expression.
                     let value = self.with_handler(ctx, None, None, |b, ctx| {
+                        let result =
+                            b.emit_value(perry_mir::AsyncResultOp::new(ctx, expected), ctx);
                         let promise = match target {
-                            Some(call) => b.assimilate(ctx, call, promise, Adoption::Resolve)?,
-                            None => promise,
+                            Some(call) => {
+                                let job = b.assimilate(ctx, call, promise, Some(result))?;
+                                if job.get_type(ctx) == result.get_type(ctx) {
+                                    let op = perry_mir::ForwardOp::new(ctx, job).to_diag(ctx)?;
+                                    return Ok(b.emit_value(op, ctx));
+                                }
+                                job
+                            }
+                            None => {
+                                b.check_resolution(ctx, result, promise)?;
+                                b.defer_observation(ctx)?;
+                                promise
+                            }
                         };
                         let value = b.adopt(ctx, promise)?;
                         b.fit(ctx, value, expected)

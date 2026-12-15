@@ -1520,6 +1520,26 @@ console.log(new Bucket<number>(42).selected[0], new Bucket<string>("ok").selecte
             "19 4\n6 2\n20 2\n7 3\nfalse 3\ntrue 4\nundefined undefined 0 3 undefined 4 undefined missing undefined\n7 0 0 3 1 0 0 0 0\n7 1 6 6 1 6 6 6 ok\n42 ok\n",
         ),
         (
+            "promise_combinators_reject_abrupt_iteration_after_evaluating_arguments",
+            r#"
+const input: any = JSON.parse("1");
+let combined: Promise<unknown[]> | undefined;
+try { combined = Promise.all(input); console.log("returned"); }
+catch { console.log("threw"); }
+await combined?.catch(e => console.log(e instanceof TypeError));
+function* broken() { yield Promise.resolve(1); throw new Error("step"); }
+const outcome = Promise.all(broken());
+console.log("opened");
+await outcome.catch(e => console.log(e.message));
+function* items() { yield 1; yield Promise.resolve(2); }
+const all: Promise<unknown[]> = Promise.all(items());
+console.log((await all).join(","), String(await Promise.race([Promise.resolve(1), JSON.parse("2")])));
+function fail() { throw new Error("argument"); }
+try { Promise.race(fail()); } catch (e) { console.log(e.message); }
+"#,
+            "returned\ntrue\nopened\nstep\n1,2 1\nargument\n",
+        ),
+        (
             "promise_handles_keep_their_constructor_instance",
             r#"
 function job(value) {
@@ -1560,8 +1580,19 @@ let send: any;
 const cycle = new Promise(resolve => { send = resolve; });
 send(cycle);
 try { await cycle; } catch (e) { console.log(e.name); }
+let release;
+const pending = new Promise<number>(resolve => { release = resolve; });
+const reaction: Promise<number> = pending.then(() => reaction);
+release(1);
+try { await reaction; } catch (e) { console.log(e instanceof TypeError); }
+let recovered;
+recovered = Promise.reject("reason").then(undefined, () => recovered);
+try { await recovered; } catch (e) { console.log(e instanceof TypeError); }
+async function loop(): Promise<number> { await 0; return recursive; }
+const recursive = loop();
+try { await recursive; } catch (e) { console.log(e instanceof TypeError); }
 "#,
-            "42 ok\ntrue 42\ntrue undefined stored\n7\n9\ntrue true 2\nTypeError\n",
+            "42 ok\ntrue 42\ntrue undefined stored\n7\n9\ntrue true 2\nTypeError\ntrue\ntrue\ntrue\n",
         ),
         (
             "settlement_preserves_bound_and_density_dependencies",

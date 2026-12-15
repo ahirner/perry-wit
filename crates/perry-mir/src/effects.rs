@@ -385,23 +385,19 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
                 }
             }
             effects.may_collect |= !atomic && allocation != Allocation::None;
-            effects.may_suspend |= wait || async_call;
+            effects.may_suspend |= wait || async_call || matches!(kind, OperationKind::Combine(_));
             effects.may_reenter |= foreign;
-            // A wait in the same block observes the job on every normal exit.
-            effects.host_work |= (matches!(
+            // The caller can detach a function even when it awaits the host operation itself.
+            effects.host_work |= matches!(
                 kind,
                 OperationKind::Foreign(crate::foreign::Phase::Start) | OperationKind::Timer
-            ) || intrinsic.is_some())
+            ) || intrinsic
+                .is_some_and(|op| !matches!(op, crate::Intrinsic::ModuleInitialize))
                 && operation.results().any(|value| {
                     value
                         .get_type(ctx)
                         .deref(ctx)
                         .is::<crate::types::PromiseType>()
-                        && !value.uses(ctx).iter().any(|usage| {
-                            let user = usage.user_op();
-                            Operation::is_op::<crate::AwaitOp>(user, ctx)
-                                && user.deref(ctx).get_parent_block() == Some(block)
-                        })
                 });
             effects.unknown_helper_bound |= foreign
                 || intrinsic.is_some_and(|i| i.policy().allocation == Allocation::Conservative)

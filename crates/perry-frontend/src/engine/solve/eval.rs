@@ -165,12 +165,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Settler::Reject(payload)
                 }
                 perry_mir::SettleKind::Fulfill => {
-                    let (plan, reason) = self.adoption(
-                        inst_id,
-                        arg,
-                        offset,
-                        crate::source::Adoption::Settle(inst.capture_owner),
-                    )?;
+                    // The private resolution job has already performed Get(value, "then").
+                    let (plan, reason) = if let Some(owner) = inst.capture_owner.instance()
+                        && self.runs_natively(owner)
+                        && self.instances[owner].template
+                            == self
+                                .index
+                                .runtime_template(Runtime::AssimilateThenable.name())?
+                    {
+                        (crate::source::Settlement::Direct(arg), Ty::BOTTOM)
+                    } else {
+                        self.adoption(inst_id, arg, offset, crate::source::Adoption::Resolve)?
+                    };
                     self.reject_cell(loc, reason);
                     let payload = plan.value();
                     let value = self.escaping_type(inst_id, payload);

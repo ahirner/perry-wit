@@ -551,8 +551,24 @@ impl<'s> FunctionBuilder<'s, '_> {
             ) => self.new_promise(ctx, value_loc, executor, args)?,
             (DynamicAwait(target), Expr::Await(operand, _)) => {
                 let value = self.expression(ctx, operand)?;
-                let promise = self.assimilate(ctx, target, value, Adoption::Observe)?;
-                self.emit_value(AwaitOp::new(ctx, promise).to_diag(ctx)?, ctx)
+                let value = self.box_json(ctx, value)?;
+                let input = self.intrinsic(ctx, Intrinsic::JsonPromiseOrigin, vec![value]);
+                let plain = self.is_nullish(ctx, input)?;
+                let ty = JsonType::get(ctx).into();
+                self.choose(
+                    ctx,
+                    ty,
+                    plain,
+                    |b, ctx| {
+                        let promise = b.assimilate(ctx, target, value, None)?;
+                        b.adopt(ctx, promise)
+                    },
+                    |b, ctx| {
+                        let native = b.defined(ctx, input)?;
+                        b.adopt(ctx, native)?;
+                        Ok(b.intrinsic(ctx, Intrinsic::JsonPromiseValue, vec![value]))
+                    },
+                )?
             }
             (ReadFile { text }, Expr::Call { args, .. }) => self.read_file(ctx, args, text)?,
             (CollectionNew(storage, init), Expr::Call { args, .. }) => {

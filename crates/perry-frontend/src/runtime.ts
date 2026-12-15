@@ -34,7 +34,6 @@ export function isObject<T>(value: T) {
   return (typeof value === "object" && value !== null) || typeof value === "function";
 }
 
-declare function promise_yield(): Promise<void>;
 declare function json_promise_origin(value: unknown): Promise<void> | undefined;
 declare function json_promise_value(value: unknown): unknown;
 
@@ -73,30 +72,61 @@ export function promiseRejectCall(this: any, reason: any) {
 }
 
 export function promiseAllCall(this: any, values: any) {
-  return combine(this, values, "all");
+  return collectPromises(this, values, false);
 }
 
 export function promiseRaceCall(this: any, values: any) {
-  return combine(this, values, "race");
+  const { promise, resolve, reject } = promiseCapability(this);
+  race(this, values, resolve, reject);
+  return promise;
 }
 
 export function promiseAllSettledCall(this: any, values: any) {
-  return combine(this, values, "allSettled");
+  return collectPromises(this, values, true);
 }
 
-function combine(ctor: any, values: any, kind: string) {
+export function promiseAll(values: any) {
+  return new Promise<unknown[]>((resolve, reject) => {
+    collectAll(Promise, values, false, resolve, reject);
+  });
+}
+
+export function promiseRace(values: any) {
+  return new Promise<unknown>((resolve, reject) => {
+    race(Promise, values, resolve, reject);
+  });
+}
+
+function collectPromises(ctor: any, values: any, settled: boolean) {
   const { promise, resolve, reject } = promiseCapability(ctor);
+  collectAll(ctor, values, settled, resolve, reject);
+  return promise;
+}
+
+function resolveMethod(ctor: any) {
+  const adopt = ctor.resolve;
+  if (typeof adopt !== "function") throw new TypeError("Promise resolve is not callable");
+  return adopt;
+}
+
+function race(ctor: any, values: any, resolve: any, reject: any) {
   try {
-    const adopt = ctor.resolve;
-    if (typeof adopt !== "function") throw new TypeError("Promise resolve is not callable");
+    const adopt = resolveMethod(ctor);
+    for (const value of values) {
+      Reflect.apply(adopt, ctor, [value]).then(resolve, reject);
+    }
+  } catch (error) {
+    reject(error);
+  }
+}
+
+function collectAll(ctor: any, values: any, settled: boolean, resolve: any, reject: any) {
+  try {
+    const adopt = resolveMethod(ctor);
     let remaining = 1;
-    const output: any = [];
+    const output: unknown[] = [];
     for (const value of values) {
       const next = Reflect.apply(adopt, ctor, [value]);
-      if (kind === "race") {
-        next.then(resolve, reject);
-        continue;
-      }
       const index = output.length;
       output.push(undefined);
       remaining++;
@@ -107,21 +137,20 @@ function combine(ctor: any, values: any, kind: string) {
         output[index] = item;
         if (--remaining === 0) resolve(output);
       };
-      if (kind === "all") next.then(complete, reject);
+      if (!settled) next.then(complete, reject);
       else next.then(
         (value: any) => complete({ status: "fulfilled", value }),
         (reason: any) => complete({ status: "rejected", reason }),
       );
     }
-    if (kind !== "race" && --remaining === 0) resolve(output);
+    if (--remaining === 0) resolve(output);
   } catch (error) {
     reject(error);
   }
-  return promise;
 }
 
 export function promiseResolve(value: any): any {
-  return json_promise_origin(value) === undefined ? assimilateThenable(value, false) : value;
+  return json_promise_origin(value) === undefined ? assimilateThenable(value) : value;
 }
 
 export function promiseThen(this: any, fulfilled, rejected) {
@@ -153,29 +182,69 @@ export function promiseFinally(this: any, cleanup) {
   );
 }
 
-export async function assimilateThenable(value: any, resolving: boolean, target: any = undefined): Promise<unknown> {
-  while (isObject(value)) {
-    if (value === target) throw new TypeError("Promise cannot resolve to itself");
-    const native = json_promise_origin(value);
-    if (native !== undefined) {
-      await native;
-      value = json_promise_value(value);
-      if (!resolving) return value;
-      continue;
+export function assimilateThenable(value: any, target: any = undefined): Promise<unknown> {
+  const native = json_promise_origin(value);
+  if (target === undefined && native !== undefined) return readPromise(native, value);
+  return new Promise<unknown>((fulfill, reject) => {
+    follow(value, target, fulfill, reject);
+  });
+}
+
+export async function readPromise(native: Promise<void>, value: any): Promise<unknown> {
+  await native;
+  return json_promise_value(value);
+}
+
+function follow(value: any, target: any, fulfill, reject) {
+  try {
+    if (isObject(value)) {
+      if (value === target) throw new TypeError("Promise cannot resolve to itself");
+      const native = json_promise_origin(value);
+      if (native !== undefined) {
+        observePromise(native, value, target, fulfill, reject);
+        return;
+      }
+      const then = value.then;
+      if (typeof then === "function") {
+        callThen(then, value, target, fulfill, reject);
+        return;
+      }
     }
-    const receiver = value;
-    const then = receiver.then;
-    if (typeof then !== "function") break;
-    resolving = true;
-    await promise_yield();
-    value = await new Promise<unknown>((resolve, reject) => {
-      Reflect.apply(then, receiver, [
-        (next: unknown) => resolve(next),
-        (error: unknown) => reject(error),
-      ]);
-    });
+    fulfill(value);
+  } catch (error) { reject(error); }
+}
+
+async function observePromise(native: Promise<void>, value: any, target: any, fulfill, reject) {
+  try {
+    await 0;
+    await native;
+    const next = json_promise_value(value);
+    follow(next, target, fulfill, reject);
+  } catch (error) { reject(error); }
+}
+
+async function callThen(then: any, value: any, target: any, fulfill, reject) {
+  await 0;
+  let called = false;
+  try {
+    Reflect.apply(then, value, [
+      (next: unknown) => {
+        if (called) return;
+        called = true;
+        follow(next, target, fulfill, reject);
+      },
+      (error: unknown) => {
+        if (called) return;
+        called = true;
+        reject(error);
+      },
+    ]);
+  } catch (error) {
+    if (!called) {
+      called = true;
+      reject(error);
+    }
   }
-  return value;
 }
 
 export function toPrimitive(value, hint: string): any {
@@ -416,48 +485,56 @@ export function generatorSuspension(kind: string, value: any): any {
 /** The fixed-state frame accepts next (0), return (1) and throw (2). Only that
  * frame decides which catch or finally runs when a suspension completes. */
 export function asyncGenerator(step: any): any {
-  let tail = Promise.resolve(0);
+  let tail: any;
   let delegate: any;
-  async function request(op: number, value: any) {
-    const previous = tail;
-    let unlock = (_value: number) => {};
-    tail = new Promise<number>(resolve => { unlock = resolve; });
-    try {
-      await previous;
-      if (op === 1) {
-        try { value = await value; }
-        catch (error) { op = 2; value = error; }
-      }
-      for (;;) {
-        if (delegate !== undefined) {
-          try {
-            const result = await protocolStep(delegate, op, value, true);
-            if (!result.done) return { value: result.value, done: false };
-            value = result.value;
-            if (op === 2) op = 0;
-          } catch (error) { op = 2; value = error; }
-          delegate = undefined;
+  // A queued request resumes in the same job that settles its predecessor.
+  async function drain(entry: any) {
+    for (;;) {
+      let { op, value, resolve, reject } = entry;
+      try {
+        if (op === 1) {
+          try { value = await value; }
+          catch (error) { op = 2; value = error; }
         }
-        const result = step(op, value);
-        // Explicit returns were awaited before entering the frame. An async
-        // delegate's return result carries its value unchanged through finally.
-        if (result.done) return { value: result.value, done: true };
-        const action = result.value;
-        try {
-          op = 0;
-          if (action.kind === "delegate") {
-            delegate = protocolIterator(action.value);
-            value = undefined;
-          } else {
-            value = await action.value;
-            if (action.kind === "yield") return { value, done: false };
-            if (action.kind === "return") op = 1;
+        for (;;) {
+          if (delegate !== undefined) {
+            try {
+              const result = await protocolStep(delegate, op, value, true);
+              if (!result.done) { resolve({ value: result.value, done: false }); break; }
+              value = result.value;
+              if (op === 2) op = 0;
+            } catch (error) { op = 2; value = error; }
+            delegate = undefined;
           }
-        } catch (error) { op = 2; value = error; }
-      }
-    } finally { unlock(0); }
+          const result = step(op, value);
+          // Explicit returns were awaited before entering the frame. An async
+          // delegate's return result carries its value unchanged through finally.
+          if (result.done) { resolve({ value: result.value, done: true }); break; }
+          const action = result.value;
+          try {
+            op = 0;
+            if (action.kind === "delegate") {
+              delegate = protocolIterator(action.value);
+              value = undefined;
+            } else {
+              value = await action.value;
+              if (action.kind === "yield") { resolve({ value, done: false }); break; }
+              if (action.kind === "return") op = 1;
+            }
+          } catch (error) { op = 2; value = error; }
+        }
+      } catch (error) { reject(error); }
+      entry = entry.next;
+      if (entry === undefined) { tail = undefined; return; }
+    }
   }
-  return request;
+  return (op: number, value: any) => new Promise<any>((resolve, reject) => {
+    const entry: any = { op, value, resolve, reject, next: undefined };
+    const previous = tail;
+    tail = entry;
+    if (previous === undefined) drain(entry);
+    else previous.next = entry;
+  });
 }
 
 /** The iterator state of the array-like `source`, which reads its length. */

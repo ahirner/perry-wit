@@ -64,7 +64,7 @@ pub struct Task {
     end: usize,
     /// Size class of `chunk`.
     class: usize,
-    pub(crate) signals: crate::promise::Signals,
+    pub(crate) wake: crate::future::Wake,
     pub(crate) rejections: Option<alloc::vec::Vec<*mut u8>>,
     spare_subtasks: *mut Subtask,
     pub(crate) subtasks: *mut Subtask,
@@ -100,7 +100,6 @@ impl Task {
         // SAFETY: active observers belong to this live task.
         unsafe {
             self.observers.trace(roots);
-            self.signals.trace(roots);
             let mut subtask = self.subtasks;
             while !subtask.is_null() {
                 roots.extend([(*subtask).promise, (*subtask).signal.cast()]);
@@ -205,7 +204,7 @@ fn new_task() -> *mut Task {
         class: 0,
         observers: crate::promise::Observers::new(),
         futures: crate::future::Futures::new(),
-        signals: crate::promise::Signals::new(),
+        wake: crate::future::Wake::default(),
         rejections: None,
         spare_subtasks: ptr::null_mut(),
         subtasks: ptr::null_mut(),
@@ -330,6 +329,9 @@ pub unsafe extern "C" fn perry_task_resume(task: *mut Task) {
 /// set (0 if it has no pending subtask, which would wait forever).
 #[unsafe(no_mangle)]
 pub extern "C" fn perry_task_suspend() -> u32 {
+    if !current().observers.is_empty() && !current().wake.armed() {
+        current().wake = crate::future::Wake::arm();
+    }
     let set = current().set;
     runtime().current = ptr::null_mut();
     set
@@ -343,8 +345,8 @@ pub extern "C" fn perry_task_free() {
     if task.is_null() {
         return;
     }
-    debug_assert!(current().observers.is_empty());
-    debug_assert!(current().signals.is_empty());
+    assert!(current().observers.is_empty());
+    assert!(!current().wake.armed());
     // SAFETY: every chunk on the task's chains belongs to it; the task was allocated by
     // [new_task].
     unsafe {

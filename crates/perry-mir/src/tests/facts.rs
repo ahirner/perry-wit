@@ -581,15 +581,6 @@ builtin.module @outcomes { ^module():
                     .failure;
                 assert_eq!(failure, expected, "{mutation}");
             }
-            drop(cached);
-            crate::facts::project_fulfilled(root, ctx, &mut analyses)?;
-            verify_operation(root, ctx)?;
-            assert_eq!(
-                crate::block_operations(ctx, &run)
-                    .any(|(_, op)| Operation::is_op::<AwaitOp>(op, ctx)),
-                rejects,
-                "{mutation}"
-            );
         }
     }
     Ok(())
@@ -613,12 +604,14 @@ fn a_joined_fulfilled_promise_passes_its_payload_to_a_foreign_call() -> Result<(
           b = perry.promise_resolved two : perry.promise <builtin.fp64>;
           perry.br ^send(b)
         ^send(chosen: perry.promise <builtin.fp64>):
-          perry.foreign Call "test#send" (chosen, external, chosen) fulfilled : [2] : ;
+          waited = perry.await chosen : builtin.fp64;
+          perry.foreign Call "test#send" (chosen, external, chosen, waited) fulfilled : [2] : ;
           perry.return
       }
     }"#,
     );
     let run = function(ctx, root, "run");
+    set_async(ctx, &run);
     set_exported(ctx, &run);
     for _ in 0..2 {
         crate::canonicalize(root, ctx)?;
@@ -632,6 +625,9 @@ fn a_joined_fulfilled_promise_passes_its_payload_to_a_foreign_call() -> Result<(
                 .deref(ctx)
                 .is::<pliron::builtin::types::FP64Type>()
         );
+        let wait = first::<AwaitOp>(ctx, &run);
+        assert_eq!(wait.deref(ctx).get_operand(0), op.deref(ctx).get_operand(2));
+        assert_eq!(wait.deref(ctx).get_result(0), op.deref(ctx).get_operand(3));
         let nested = op.deref(ctx).get_operand(2);
         assert!(nested.get_type(ctx).deref(ctx).is::<crate::PromiseType>());
     }

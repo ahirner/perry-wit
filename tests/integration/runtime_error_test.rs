@@ -340,6 +340,11 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
             if (which === 12) { const { a, b: [c], ...rest } = boom(); return `${a}${c}${rest}`; }
             if (which === 13) new DataView(new ArrayBuffer(4)).getUint32(2);
             if (which === 14) new Uint8Array(2).set([1, 2, 3]);
+            if (which === 15) {
+                const error = new Error("before");
+                Promise.resolve("after").then(message => { error.message = message; });
+                throw error;
+            }
             return 'unexpected success';
         }
     "#;
@@ -391,6 +396,7 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
             "Offset is outside the bounds of the DataView",
         ),
         (14.0, "RangeError", "offset is out of bounds"),
+        (15.0, "Error", "after"),
     ] {
         assert_eq!(
             run.call(&mut store, (which,))?.0,

@@ -130,16 +130,6 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
             "requires the runtime to call a guest function",
         ),
         (
-            "export function run(): number { queueMicrotask(() => {}); return 1; }",
-            "queueMicrotask(() => {})",
-            "queueMicrotask is not supported",
-        ),
-        (
-            "export function run(): void { queueMicrotask(); }",
-            "queueMicrotask()",
-            "queueMicrotask is not supported",
-        ),
-        (
             "export function run(): number { process.nextTick(() => {}); return 1; }",
             "process.nextTick(() => {})",
             "process.nextTick is not supported",

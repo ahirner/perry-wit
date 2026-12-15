@@ -864,6 +864,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             !present.deref(ctx).is::<JsonType>(),
             "await does not support dynamic values yet"
         );
+        let promise = self.as_promise_value(ctx, promise)?;
         self.adopt(ctx, promise)
     }
 }

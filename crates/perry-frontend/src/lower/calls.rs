@@ -734,7 +734,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             (Resolve(Settlement::Thenable(target)), [value]) => {
                 let value = self.expression(ctx, value)?;
-                self.assimilate(ctx, target, value, Adoption::Observe)
+                self.assimilate(ctx, target, value, None)
             }
             (Resolve(_), []) => {
                 let undef = self.absent_literal(ctx, false, expected_settled)?;
@@ -770,13 +770,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let op = PromiseCombinatorOp::new(ctx, combinator, inputs).ok_or_else(|| {
                     unsupported!("Promise combinators take an array of promises of one type")
                 })?;
-                let result = self.emit_value(op, ctx);
-                match (combinator, value) {
-                    (Combinator::Race, Settlement::Thenable(target)) => {
-                        self.assimilate(ctx, target, result, Adoption::Resolve)
-                    }
-                    _ => Ok(result),
-                }
+                Ok(self.emit_value(op, ctx))
             }
             (Unsupported(id), _) => Err(Diagnostic::unsupported(
                 self.shapes.types.source.name_str(id).to_owned(),
@@ -811,10 +805,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         self.collect_items(ctx, input, |b, ctx, item, _, _| {
             let value = match plan {
-                Settlement::Thenable(target) => {
-                    b.assimilate(ctx, target, item, Adoption::Observe)?
-                }
-                Settlement::Native(_) => b.coerce_promise(ctx, item, settled)?,
+                Settlement::Thenable(target) => b.assimilate(ctx, target, item, None)?,
+                Settlement::Native(_) => b.coerce_promise(ctx, item, settled, Adoption::Observe)?,
                 Settlement::Direct(_) => {
                     let item = b.fit(ctx, item, settled)?;
                     b.emit_value(PromiseResolvedOp::new(ctx, item), ctx)

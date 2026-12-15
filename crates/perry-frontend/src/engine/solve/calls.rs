@@ -434,12 +434,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         if let (Some(builtin), Some(args)) = (builtin, call.args.plain()) {
             match builtin {
-                "queueMicrotask" | "process.nextTick" => {
+                "process.nextTick" => {
                     return Err(self.annotate_expr_error(
                         s,
-                        Diagnostic::unsupported(format!(
-                            "{builtin} is not supported: this runtime has no microtask queue"
-                        )),
+                        Diagnostic::unsupported("process.nextTick is not supported"),
                         byte_offset,
                     ));
                 }

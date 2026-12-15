@@ -87,6 +87,20 @@ op_schema! {
 }
 
 op_schema! {
+    /// The promise created by the current async invocation, for self-resolution checks.
+    pub AsyncResultOp() -> infallible;
+    name = "perry.async_result";
+    format = "` : ` type($0)";
+    constructors {
+        pub new(settled: TypeHandle) => explicit(PromiseType::get(ctx, settled).into());
+    }
+    result(ctx): impl OutputContract = Accepts(|ctx: &Context, ty: TypeHandle| {
+        ty.deref(ctx).is::<PromiseType>()
+    });
+    error = IntrinsicErr::PromiseResult("perry.async_result");
+}
+
+op_schema! {
     /// A pending promise (`new Promise(...)`) settled later by [PromiseSettleOp].
     pub PromisePendingOp() -> infallible;
     name = "perry.promise_pending";

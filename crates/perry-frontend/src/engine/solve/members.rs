@@ -32,6 +32,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         object: &'h Expr,
     ) -> Result<Ty> {
         let ty = self.eval_exact(s, object)?;
+        self.clear_site(s.inst, expr);
         if matches!(self.types.kind(ty), TyKind::Literal(_) | TyKind::Never) {
             return Ok(ty);
         }

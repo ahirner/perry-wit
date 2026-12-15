@@ -659,6 +659,7 @@ builtins! {
     DatePrototype, Name("setUTCMilliseconds"), 1, Script("dateSetMilliseconds");
     DatePrototype, Name("setMilliseconds"), 1, Script("dateSetMilliseconds");
     DatePrototype, Name("setTime"), 1, Script("dateSetTime");
+    Global, Name("queueMicrotask"), 1, Script("enqueueMicrotask");
     Global, Class(PromisePrototype), 1, Script("promiseNew"), call "promiseCall";
     Global, Class(ArrayPrototype), 1, Script("arrayCall");
     ArrayConstructor, Name("isArray"), 1, Script("arrayIsArray");

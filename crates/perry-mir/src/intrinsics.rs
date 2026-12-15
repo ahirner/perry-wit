@@ -23,8 +23,8 @@ use pliron::{
 mod catalog;
 mod promises;
 pub use promises::{
-    Combinator, PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp,
-    PromiseSettleOp, PromiseValueOp, SettleKind,
+    AsyncResultOp, Combinator, PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp,
+    PromiseResolvedOp, PromiseSettleOp, PromiseValueOp, SettleKind,
 };
 
 /// Operand kinds: a value kind, or an aggregate kind that names no single MIR type and so

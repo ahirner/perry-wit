@@ -104,9 +104,20 @@ op_schema! {
 }
 
 op_schema! {
-    /// Wait for a promise. Only awaits without a fulfillment proof need a resume point.
+    /// Suspend until the next reaction job even if the input is already fulfilled.
     pub AwaitOp(promise) -> fallible;
     name = "perry.await";
+    format = "$0 ` : ` type($0)";
+    constructors { pub new(promise: Value) => infer(promise); }
+    result(ctx, promise: Value): TypeHandle = PromiseType::payload(ctx, promise.get_type(ctx));
+    error = CallErr::Await;
+    invalid_source = CallErr::Await;
+}
+
+op_schema! {
+    /// Pass a private resolution job directly to the async return without a second reaction.
+    pub ForwardOp(promise) -> fallible;
+    name = "perry.forward";
     format = "$0 ` : ` type($0)";
     constructors { pub new(promise: Value) => infer(promise); }
     result(ctx, promise: Value): TypeHandle = PromiseType::payload(ctx, promise.get_type(ctx));
