@@ -536,7 +536,7 @@ impl TypeTable {
             self.caught_value(reason)
         } else if let (TyKind::Promise(value, left), TyKind::Promise(other, right)) =
             (self.kind(a), self.kind(b))
-            && self.same_shape(value, other, false)
+            && self.same_shape(a, b, false)
         {
             let value = self.join(value, other);
             let reason = self.join_reasons(left, right);
@@ -669,7 +669,10 @@ impl TypeTable {
                     })
                 });
             }
-            (TyKind::Promise(l, _), TyKind::Promise(r, _)) => return self.same_shape(l, r, false),
+            (TyKind::Promise(l, _), TyKind::Promise(r, _)) => {
+                let records = self.closed_record(l).is_some() && self.closed_record(r).is_some();
+                return self.same_shape(l, r, records);
+            }
             (TyKind::Array(l), TyKind::Array(r)) => {
                 if self.tracked_array(a).is_some() || self.tracked_array(b).is_some() {
                     let (l, r) = (self.widened(l), self.widened(r));
