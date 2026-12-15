@@ -153,14 +153,14 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         let mut exports = Vec::with_capacity(roots.len());
         for (i, witness) in roots.into_iter().enumerate() {
             use crate::engine::{NativeBody, NativeFunction, NativeParam, solve::ExportRoot};
-            exports.push(witness.try_map(|_, root| match root {
+            exports.push(witness.try_map(|decl, root| match root {
                 ExportRoot::Function(id) => self.plans.targets.instance(id),
                 ExportRoot::Adapter {
                     target,
                     params,
                     result,
                 } => {
-                    use crate::hir_compat::Target;
+                    use crate::hir_compat::{ExportDeclaration, Target};
                     let id = super::fresh_func_id(&mut self.last_func_id)?;
                     let name = crate::hir_compat::adapter_name(i);
                     if let Target::Function(id) = target {
@@ -175,6 +175,14 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     let is_async = target.result_function().is_some_and(|id| {
                         self.index.view(self.solved.instances[id].template).is_async
                     });
+                    let wit_result = match decl {
+                        ExportDeclaration::Function(entry, _) => entry
+                            .function
+                            .result
+                            .and_then(|ty| perry_contract::result_type(entry.resolve, ty))
+                            .is_some(),
+                        _ => false,
+                    };
                     self.native.push((
                         id,
                         NativeFunction {
@@ -188,7 +196,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                                 .collect(),
                             result,
                             is_async,
-                            body: NativeBody::Export(target),
+                            body: NativeBody::Export { target, wit_result },
                         },
                     ));
                     Ok(id)

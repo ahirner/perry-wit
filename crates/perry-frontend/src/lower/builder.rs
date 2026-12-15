@@ -161,7 +161,9 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                 use crate::engine::NativeBody;
                 let args = self.entry.deref(ctx).arguments().collect::<Vec<_>>();
                 match body {
-                    NativeBody::Export(target) => self.export_adapter(ctx, *target, args)?,
+                    NativeBody::Export { target, wit_result } => {
+                        self.export_adapter(ctx, *target, *wit_result, args)?
+                    }
                     NativeBody::BoxedDispatcher => self.boxed_dispatch(ctx, &args)?,
                     NativeBody::Dispatcher(dispatch) => {
                         self.dispatch_body(ctx, *dispatch, signature.parameters(), &args)?

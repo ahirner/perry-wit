@@ -24,10 +24,41 @@ impl<'s> FunctionBuilder<'s, '_> {
         op.get_operation().deref(ctx).get_result(0)
     }
 
+    /// An unannotated export may return either the success payload or an explicit result.
+    fn dynamic_result(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+        let nullish = self.is_nullish(ctx, value)?;
+        let boolean = nullish.get_type(ctx);
+        let explicit = self.choose(
+            ctx,
+            boolean,
+            nullish,
+            |b, ctx| Ok(b.boolean(ctx, false)),
+            |b, ctx| {
+                let tag = b.string(ctx, perry_mir::RESULT_TAG);
+                let inherited = b.boolean(ctx, false);
+                Ok(b.intrinsic(ctx, Intrinsic::JsonHasProperty, vec![value, tag, inherited]))
+            },
+        )?;
+        self.choose(
+            ctx,
+            value.get_type(ctx),
+            explicit,
+            |_, _| Ok(value),
+            |b, ctx| {
+                let result = b.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
+                let ok = b.boolean(ctx, true);
+                b.json_put(ctx, result, perry_mir::RESULT_TAG, ok);
+                b.json_put(ctx, result, perry_mir::RESULT_PAYLOADS[0], value);
+                Ok(result)
+            },
+        )
+    }
+
     pub(super) fn export_adapter(
         &mut self,
         ctx: &mut Context,
         target: Target<crate::engine::types::InstanceId>,
+        wit_result: bool,
         mut args: Vec<Value>,
     ) -> Result<()> {
         let resources = &self.shapes.specialization.resources;
@@ -97,6 +128,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                         binding.carrier,
                     )
                 } else {
+                    let value = if wit_result && value.get_type(ctx).deref(ctx).is::<JsonType>() {
+                        self.dynamic_result(ctx, value)?
+                    } else {
+                        value
+                    };
                     self.boundary_fit(ctx, value, binding.carrier)?
                 },
             ),
