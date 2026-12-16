@@ -55,7 +55,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 kind: CellKind::Promise,
             } => {
                 let rejected = self.rejection_location(loc);
-                self.read_loc(rejected, reader)
+                self.facts.read_storage(reader, rejected).1
             }
             TyKind::Union(_) => {
                 let mut reason = Ty::BOTTOM;
@@ -106,7 +106,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let reason = self.promise_reason(reader, ty);
                         self.observe_exception(reason);
                     }
-                    pending.push(self.read_loc(loc, reader));
+                    pending.push(self.facts.read_storage(reader, loc).1);
                 }
                 TyKind::Promise(value, reason) => {
                     self.observe_exception(reason);
@@ -176,7 +176,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                         expr,
                         SiteResolution::Call(CallTarget::Function(FunctionTarget::Direct(target))),
                     );
-                    return Ok(self.read_loc(self.instances[target].return_loc, s.inst));
+                    return Ok(self
+                        .facts
+                        .read_storage(s.inst, self.instances[target].return_loc)
+                        .1);
                 };
                 if settlement.value() == Ty::BOTTOM {
                     return Ok(Ty::BOTTOM);
@@ -375,7 +378,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(true);
         }
-        let written = self.dynamic_source(reader, DynamicSource::ThenWrite);
+        let written = self
+            .facts
+            .query(reader, Flag::Source(DynamicSource::ThenWrite));
         let field = if let Some(class) = self.resolve_class_inst(reader, ty, offset)? {
             let cid = self.class_insts[class].class;
             if [MemberKind::Getter, MemberKind::Method]
@@ -385,7 +390,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(true);
             }
             self.class_field_loc(class, "then")
-                .map(|loc| self.read_loc(loc, reader))
+                .map(|loc| self.facts.read_storage(reader, loc).1)
         } else if let Some(props) = self.object_props_of(ty) {
             props
                 .into_iter()
@@ -572,7 +577,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 loc,
                 kind: CellKind::Promise,
             } => {
-                let value = self.read_loc(loc, inst);
+                let value = self.facts.read_storage(inst, loc).1;
                 self.awaited_type(inst, value)
             }
             TyKind::Union(_) => self

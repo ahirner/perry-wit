@@ -113,7 +113,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         inst: InstanceId,
         identity: FuncIdentity,
     ) -> Result<FunctionValue> {
-        if self.is_dynamic(identity.template, inst) {
+        if self.facts.query(inst, Flag::Dynamic(identity.template)) {
             let ty = self.types.func(identity);
             self.mark_escaping_env(ty);
             Ok(FunctionValue::Boxed(self.boxed_arm(identity, inst)?))
@@ -157,7 +157,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         expected: Option<Ty>,
     ) -> Result<Value> {
         let site = self.index.expressions.index(expr);
-        let previous_site = self.active_site.replace((s.inst, site));
+        let previous_site = self
+            .facts
+            .subscriptions
+            .active_site
+            .replace((s.inst, site.map(Point::Expression)));
         if let Some(site) = site
             && let Some(entry) = self.inst_sites[s.inst].get_mut(site)
         {
@@ -174,7 +178,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .eval_value(s, expr, expected)
             .map(|ty| self.complete_value(s.inst, expr, ty));
         s.current_span = previous;
-        self.active_site = previous_site;
+        self.facts.subscriptions.active_site = previous_site;
         if let Some(site) = site {
             self.finish_writes(s.inst, site, expr);
         }
@@ -531,7 +535,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 {
                     let target = self.runtime_instance(Runtime::AsyncGenerator, Some(s.inst))?;
                     // The prototype methods dispatch through the returned closure.
-                    let resume = self.read_loc(self.instances[target].return_loc, s.inst);
+                    let resume = self
+                        .facts
+                        .read_storage(s.inst, self.instances[target].return_loc)
+                        .1;
                     self.make_dynamic(resume);
                     Some(target)
                 } else {
@@ -567,7 +574,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.mark_escaping_env(ty);
                 }
                 self.record_site(s.inst, expr, SiteResolution::Closure(identity));
-                if self.is_escaping_env(template, s.inst) {
+                if self.facts.query(s.inst, Flag::Escape(template)) {
                     for &local in self.index.template_captures(template) {
                         if let Some(cap_ty) = self.read_local_value(s.inst, local) {
                             self.mark_escaping_env(cap_ty);

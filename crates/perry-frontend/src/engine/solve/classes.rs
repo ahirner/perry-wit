@@ -98,9 +98,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return Ok(array);
         }
-        if matches!(class_name, "ArrayBuffer" | "DataView")
-            && arg_tys.iter().any(|&ty| self.may_be_object(ty))
-        {
+        if class_name == "ArrayBuffer" && arg_tys.iter().any(|&ty| self.may_be_object(ty)) {
             self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
         }
         if class_name == "Response"
@@ -169,7 +167,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if !self.class_insts[instance].mode.reflective()
             && let Some(reader) = caller
             && let Some(tid) = self.index.class(cid).identity_template()
-            && self.is_dynamic(tid, reader)
+            && self.facts.query(reader, Flag::Dynamic(tid))
         {
             self.boxed_dispatcher();
             let arm = self.class_arm(instance)?;
@@ -276,7 +274,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if declared.is_some_and(|ty| !self.types.fixes_layout(ty)) {
                 self.write_joined(reader, slot, self.types.widened(source));
                 if let Some(expr) = direct.and_then(|exprs| exprs.get(i)) {
-                    let parameter = self.read_loc(slot, reader);
+                    let parameter = self.facts.read_storage(reader, slot).1;
                     self.record_coercion(reader, expr, source, parameter);
                 }
             }
@@ -309,7 +307,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .index
                 .class(self.class_insts[id].class)
                 .identity_template()
-                .is_some_and(|tid| self.is_dynamic(tid, reader))
+                .is_some_and(|tid| self.facts.query(reader, Flag::Dynamic(tid)))
     }
 
     pub(super) fn instance_type(&mut self, reader: InstanceId, class: ClassInstId) -> Ty {
@@ -386,6 +384,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             emitted_name,
         });
         self.class_index.insert(key, cinst_id);
+        self.facts.mark(Fact::ClassInstances(class));
 
         let mut activate = |template| {
             self.request_instance(

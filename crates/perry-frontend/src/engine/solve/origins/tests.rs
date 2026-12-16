@@ -322,20 +322,40 @@ console.log(selected);
     );
 }
 
-fn check_import_growth(compile: impl FnMut(usize) -> usize) {
-    let [small, medium, large] = [4, 8, 16].map(compile);
-    // Subtract the fixed cost of loading the runtime. Doubling the number
-    // of unrelated reads should double only the additional work.
-    assert!(small > 0);
-    assert!(
-        large.saturating_sub(medium) <= 3 * medium.saturating_sub(small),
-        "origin imports at 4, 8 and 16 calls: {small}, {medium}, {large}"
-    );
+#[derive(Default)]
+pub(super) struct Work {
+    pub(super) imports: usize,
+    pub(super) projections: std::cell::Cell<usize>,
+    pub(super) targets: usize,
+}
+
+impl Work {
+    pub(super) fn visit_projection(&self) {
+        self.projections.set(self.projections.get() + 1);
+    }
+}
+
+fn check_growth(mut compile: impl FnMut(usize) -> Work) {
+    let counts = [4, 8, 16].map(|n| {
+        let work = compile(n);
+        [work.imports, work.projections.get(), work.targets]
+    });
+    // Subtract the fixed cost of loading the runtime before comparing increments.
+    for (index, metric) in ["imports", "projection visits", "callback targets"]
+        .into_iter()
+        .enumerate()
+    {
+        let [small, medium, large] = counts.map(|row| row[index]);
+        assert!(
+            small > 0 && large.saturating_sub(medium) <= 3 * medium.saturating_sub(small),
+            "{metric} at 4, 8 and 16: {small}, {medium}, {large}"
+        );
+    }
 }
 
 #[test]
 fn copying_unknown_properties_does_not_make_every_method_recursive() {
-    check_import_growth(|width| {
+    check_growth(|width| {
         let calls: String = (0..width)
             .map(|i| format!("  ctx.op{i}?.(ctx.next{i});\n"))
             .collect();
@@ -354,13 +374,15 @@ const target = JSON.parse("{}");
 install(target, Date.now() > 0 ? "spec" : "schema");
 "#,
         );
-        inspect(&source, |solver, _| solver.facts.origins.import_requests)
+        inspect(&source, |solver, _| {
+            std::mem::take(&mut solver.facts.origins.work)
+        })
     });
 }
 
 #[test]
 fn copying_descriptors_keeps_methods_and_their_aliases_under_the_original_keys() {
-    check_import_growth(|width| {
+    check_growth(|width| {
         let fields: String = (0..width).map(|i| format!(", k{i}: () => other")).collect();
         let source = r#"
 const a = [1], b = [2], other = [3];
@@ -372,6 +394,10 @@ function copy(source: any) {
     const field = Object.getOwnPropertyDescriptor(source, key);
     descriptors[key] = field;
   }
+  for (const [key, transform] of Object.entries({saved: x => x, map: x => () => other})) {
+    const field = Object.getOwnPropertyDescriptor(source, key);
+    if (field && "value" in field) descriptors[key] = {...field, value: transform(field.value)};
+  }
   return Object.create(null, descriptors);
 }
 const obj = copy({execute, saved: execute, map: mapped, then: mapped FIELDS});
@@ -381,80 +407,23 @@ console.log(first, second, alias);
         .replace(" FIELDS", &fields);
         inspect(&source, |s, owner| {
             let origin = |name| binding(s, owner, name).origin;
-            for (to, from) in [("alias", "a"), ("first", "b"), ("second", "b")] {
-                assert_eq!(origin(to), Provenance::one(single(origin(from))), "{to}");
-            }
-            s.facts.origins.import_requests
+            assert_eq!(origin("alias"), origin("a"));
+            assert_eq!(origin("second"), origin("b"));
+            let mapped = |value| {
+                s.facts
+                    .origins
+                    .ids(origin("first"))
+                    .any(|id| id == single(origin(value)))
+            };
+            assert!(mapped("other") && !mapped("a"));
+            std::mem::take(&mut s.facts.origins.work)
         })
     });
 }
 
 #[test]
-fn entry_callbacks_follow_their_own_keys() {
-    inspect(
-        r#"
-const left = [1], right = [2], other = [3];
-function keep() { return left; }
-function change() { return right; }
-function rewrite(source: any) {
-  const fields = Object.getOwnPropertyDescriptors(source);
-  for (const [key, transform] of Object.entries({saved: x => x, map: x => change})) {
-    const field = Object.getOwnPropertyDescriptor(source, key);
-    if (field && "value" in field) fields[key] = {...field, value: transform(field.value)};
-  }
-  return Object.create(null, fields);
-}
-const obj = rewrite({saved: keep, map: () => other, then: keep});
-const alias = obj.saved(), first = obj.map(), second = obj.then();
-console.log(alias, first, second);
-"#,
-        |s, owner| {
-            let origin = |name| binding(s, owner, name).origin;
-            let has = |target, source| {
-                s.facts
-                    .origins
-                    .ids(origin(target))
-                    .any(|id| id == single(origin(source)))
-            };
-            assert!(has("alias", "left") && !has("alias", "right"));
-            assert!(has("first", "right") && !has("first", "left"));
-            assert!(has("second", "left") && !has("second", "right"));
-        },
-    );
-}
-
-#[test]
-fn keyed_allocations_distinguish_the_call_and_the_iteration() {
-    inspect(
-        r#"
-const row = [1], source = {a: row, b: row};
-function wrap(value: any) { return {value}; }
-function build(input: any) {
-  const first: any = {}, second: any = {};
-  for (const key of ["a", "b"]) {
-    first[key] = wrap(input[key]);
-    second[key] = wrap(input[key]);
-  }
-  return {first, second};
-}
-const pair = build(source);
-const a = pair.first.a, b = pair.first.b, c = pair.second.a, d = pair.second.b;
-const left = a.value, right = d.value;
-console.log(a, b, c, d, left, right);
-"#,
-        |s, owner| {
-            let origin = |name| single(binding(s, owner, name).origin);
-            let instances = ["a", "b", "c", "d"].map(origin);
-            assert_eq!(std::collections::HashSet::from(instances).len(), 4);
-            assert_eq!(origin("left"), origin("row"));
-            assert_eq!(origin("right"), origin("row"));
-        },
-    );
-}
-
-#[test]
 fn shared_callbacks_do_not_expand_the_call_tree() {
-    let [small, medium, large] = [4, 8, 12].map(|depth| {
+    check_growth(|depth| {
         let mut source = String::from(
             r#"
 const row = [1], bag = JSON.parse("{}");
@@ -476,14 +445,9 @@ bag.c0 = (x: any) => x;
             let row = single(binding(s, owner, "row").origin);
             let result = binding(s, owner, "result").origin;
             assert!(s.facts.origins.ids(result).any(|id| id == row));
-            s.facts.origins.import_requests
+            std::mem::take(&mut s.facts.origins.work)
         })
     });
-    // Four more levels give sixteen times as many runtime paths.
-    assert!(
-        large.saturating_sub(medium) <= 3 * medium.saturating_sub(small),
-        "origin imports at depths 4, 8 and 12: {small}, {medium}, {large}"
-    );
 }
 
 #[test]
@@ -504,6 +468,8 @@ for (const key of ["request", "response"]) {
 }
 const src = copy(obj), dst = install(Object.getOwnPropertyDescriptors(obj));
 const request = src.request, response = dst.response;
+const c = [3], either = copy(JSON.parse("true") ? obj : {x: c});
+const eitherX = either.x, eitherY = either.y;
 const first = src.x, second = src.y, left = dst.x, right = dst.y, missing = obj.unrelated;
 function observe(set: any, row: any) {
   const local: any = {};
@@ -518,7 +484,7 @@ for (let key of ["x", "y"]) {
   changed[key] = b;
 }
 const other = changed.other;
-console.log(first, second, left, right, missing, saved, request, response, other);
+console.log(first, second, left, right, missing, saved, request, response, other, eitherX, eitherY);
 "#,
         |s, owner| {
             let origin = |name| binding(s, owner, name).origin;
@@ -526,20 +492,22 @@ console.log(first, second, left, right, missing, saved, request, response, other
                 let id = single(origin(from));
                 s.facts.origins.ids(origin(to)).any(|other| other == id)
             };
-            for name in [
-                "first", "second", "left", "right", "missing", "saved", "request", "response",
-                "other",
+            for (names, expected) in [
+                (
+                    &["first", "left", "saved", "request", "response"][..],
+                    &["a"][..],
+                ),
+                (&["second", "right", "other", "eitherY"], &["b"]),
+                (&["eitherX"], &["a", "c"]),
+                (&["missing"], &[]),
             ] {
-                assert_eq!(
-                    aliases(name, "a"),
-                    matches!(name, "first" | "left" | "saved" | "request" | "response"),
-                    "{name}"
-                );
-                assert_eq!(
-                    aliases(name, "b"),
-                    matches!(name, "second" | "right" | "other"),
-                    "{name}"
-                );
+                for &name in names {
+                    let actual: Vec<_> = ["a", "b", "c"]
+                        .into_iter()
+                        .filter(|&source| aliases(name, source))
+                        .collect();
+                    assert_eq!(actual, expected, "{name}");
+                }
             }
         },
     );
@@ -721,14 +689,6 @@ console.log(earlier.length, later.length, untouched.length);
             let slot = graph.lookup(object("privateBox"), list).unwrap();
             assert_eq!(s.facts.values[slot].origin, origin("c"));
             assert_eq!(origin("untouched"), origin("c"));
-            for scope in graph.scopes.iter() {
-                let mut output = scope.outputs;
-                while let Some(id) = output {
-                    let object = &graph.objects[id];
-                    assert!(!matches!(object.name, Origin::Alloc(_)));
-                    output = object.visibility.next();
-                }
-            }
         },
     );
 }

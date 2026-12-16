@@ -48,7 +48,9 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn callee_throws(&mut self, reader: InstanceId, target: InstanceId) -> Ty {
-        self.read_loc(self.instances[target].throw_loc, reader)
+        self.facts
+            .read_storage(reader, self.instances[target].throw_loc)
+            .1
     }
 
     fn sync_throws(&mut self, reader: InstanceId, target: InstanceId) -> Ty {
@@ -115,11 +117,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn evaluate_instance(&mut self, inst_id: InstanceId) -> Result<()> {
         debug_assert_eq!(self.raised, Value::pending(Ty::BOTTOM));
-        self.active_site = Some((inst_id, None));
-        self.guards.clear();
-        self.observations.clear();
         self.evaluate_body(inst_id)?;
-        self.writes.invoking.clear();
         let reason = std::mem::replace(&mut self.raised, Value::pending(Ty::BOTTOM));
         let throw = self.instances[inst_id].throw_loc;
         self.write_reason(throw, reason.ty);
@@ -134,7 +132,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             let escaping = self.facts[self.instances[inst_id].throw_loc];
             self.observe_exception(escaping);
         }
-        self.active_site = None;
         Ok(())
     }
 
@@ -197,7 +194,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         // A generator resumes at its yield with the argument to Generator.throw.
         self.facts.flags.throws_symbol |= view.generator_controls.is_some();
         if let TemplateKind::Builtin(builtin) = view.kind {
-            if !self.dynamic_source(inst_id, DynamicSource::BoxedCall) {
+            if !self
+                .facts
+                .query(inst_id, Flag::Source(DynamicSource::BoxedCall))
+            {
                 return Ok(());
             }
             if matches!(
@@ -342,7 +342,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn read_local_value(&mut self, inst: InstanceId, local: LocalIdx) -> Option<Ty> {
         let loc = self.local_location(inst, local)?;
         Some(if self.index.locals.rows[local].shared() {
-            self.read_loc(loc, inst)
+            self.facts.read_storage(inst, loc).1
         } else {
             self.facts[loc]
         })
@@ -476,7 +476,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn resolve_cell_read(&mut self, inst_id: InstanceId, ty: Ty) -> Ty {
         let (stripped, abs) = self.types.strip_nullish(ty);
         if let Some(loc) = self.types.array_storage_loc(stripped) {
-            let elem = self.read_loc(loc, inst_id);
+            let elem = self.facts.read_storage(inst_id, loc).1;
             if elem == Ty::BOTTOM {
                 return Ty::BOTTOM;
             }
@@ -488,7 +488,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 loc,
                 kind: CellKind::Promise,
             } => {
-                let elem = self.read_loc(loc, inst_id);
+                let elem = self.facts.read_storage(inst_id, loc).1;
                 let reason = self.promise_reason(inst_id, stripped);
                 let promise = self.types.promise_rejecting(elem, reason);
                 self.types.with_absences(promise, abs)
@@ -837,7 +837,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && self.index.locals.rows[lidx].reassigned()
                     && let Some(site) = init.and_then(|e| self.index.expressions.index(e))
                 {
-                    self.record_write(s.inst, site, writes::Write::Local(*id));
+                    self.record_write(s.inst, Point::Expression(site), Write::Local(*id));
                     self.guards.invalidate_binding(*id);
                 }
             }
@@ -946,7 +946,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             .unwrap_or(declared),
                         _ => {
                             let async_result = self.index.view(inst.template).is_async;
-                            let previous = self.read_loc(inst.return_loc, s.inst);
+                            let previous = self.facts.read_storage(s.inst, inst.return_loc).1;
                             let previous = if async_result {
                                 self.awaited_type(s.inst, previous)
                             } else {
@@ -1244,7 +1244,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         if !self.type_may_be_array(ty) || matches!(elem, Ty::DYNAMIC | Ty::OPEN) {
             return elem;
         }
-        if self.dynamic_source(inst, DynamicSource::SparseArrays) {
+        if self
+            .facts
+            .query(inst, Flag::Source(DynamicSource::SparseArrays))
+        {
             self.types.with_absences(elem, Absence::Undefined)
         } else {
             elem

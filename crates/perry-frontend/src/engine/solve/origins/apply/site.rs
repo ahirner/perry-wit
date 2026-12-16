@@ -68,7 +68,7 @@ impl<'h> Solver<'h, '_> {
         let mut demanded = false;
         self.for_origins(frame, |solver, id| {
             let sent = solver.facts.slot(Target::Named(id), Selector::Sent);
-            demanded |= solver.read_loc(sent, site.owner) != Ty::BOTTOM;
+            demanded |= solver.facts.read_storage(site.owner, sent).1 != Ty::BOTTOM;
         });
         if !demanded {
             return;
@@ -104,7 +104,7 @@ impl<'h> Solver<'h, '_> {
         if self
             .builtin_row(arm)
             .is_some_and(|row| row.home == Home::FunctionPrototype)
-            && !self.has_property(site.owner, bases, Probe::Callable)
+            && !self.has_property(site.owner, bases, Probe::Call(CallProbe::Known))
         {
             return own;
         }

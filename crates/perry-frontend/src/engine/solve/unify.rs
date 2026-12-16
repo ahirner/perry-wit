@@ -31,7 +31,7 @@ impl Solver<'_, '_> {
                     Some([arg_ty, ..]) => *arg_ty,
                     _ => continue,
                 };
-                let mut read = |loc| self.subscriptions.read_storage(&self.facts, reader, loc);
+                let mut read = |loc| self.facts.read_storage(reader, loc);
                 // An array that holds nothing is TypeScript's `never[]`, which any other
                 // argument outranks.
                 let holds_nothing = match self.types.kind(arg_ty) {
@@ -56,7 +56,7 @@ impl Solver<'_, '_> {
         bindings: &mut [Ty],
         reader: Option<InstanceId>,
     ) -> Result<()> {
-        let mut read = |loc| self.subscriptions.read_storage(&self.facts, reader, loc).1;
+        let mut read = |loc| self.facts.read_storage(reader, loc).1;
         let mut remaining = shapes::generics::ARGUMENT_LIMIT;
         while let Some((pattern, actual)) = pending.pop_front() {
             if actual == Ty::OPEN {

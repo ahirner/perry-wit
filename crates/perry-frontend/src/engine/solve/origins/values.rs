@@ -32,14 +32,17 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn input_at(&self, site: Site, expr: &Expr) -> Value {
-        if let Operation::Keyed(index, _) = site.operation
-            && let Some((source, keys)) = self.enumeration(expr)
-            && let Some((_, active)) = self
+        if let Operation::Keyed(index, key @ Property::Field(_)) = site.operation
+            && let Some(keys) = self.enumeration(expr)
+            && let Some(active) = self
                 .observations
                 .enumeration
                 .get(&Operation::Expression(index))
-            && let Some(key) = site.input(*source, keys.binding, active.binding)
-            && let Some(&v) = self.observations.operands.get(&key)
+            && keys.binding == active.binding
+            && let Some(&v) = self
+                .observations
+                .operands
+                .get(&Operation::Keyed(keys.source, key))
         {
             return v;
         }
@@ -101,24 +104,15 @@ impl<'h> Solver<'h, '_> {
             _ => None,
         };
         if let Some(keys) = keys {
-            for &name in &keys {
-                let ty = self
-                    .types
-                    .literal(self.ctx, self.types.name_str(name).to_owned());
-                self.observations.operands.insert(
-                    Operation::Keyed(index, Property::Field(name)),
-                    Value::scalar(ty),
-                );
-            }
-            self.observations.enumeration.insert(
-                Operation::Binding(local),
-                (
-                    index,
-                    Rc::new(Iteration {
-                        binding: local,
-                        names: keys,
-                    }),
-                ),
+            self.observations.bind_keys(
+                local,
+                index,
+                keys.into_iter().map(|name| {
+                    let ty = self
+                        .types
+                        .literal(self.ctx, self.types.name_str(name).to_owned());
+                    (name, Value::scalar(ty))
+                }),
             );
         }
         item
@@ -190,7 +184,7 @@ impl<'h> Solver<'h, '_> {
         if let TemplateKind::ClassConstructor(class) = self.index.view(instance.template).kind
             && crate::source::has_parent(self.index.class(class).declaration)
         {
-            let returned = self.subscribed_value(owner, instance.return_loc).origin;
+            let returned = self.subscribed_value(owner, instance.return_loc).0.origin;
             return self.facts.origins.join(input, returned);
         }
         input
@@ -247,7 +241,12 @@ impl<'h> Solver<'h, '_> {
             .objects
             .iter()
             .filter(|object| live.contains(self.facts.origins.owner(object.name).index()))
-            .flat_map(|object| self.facts.origins.entries(object.slots).map(|row| row.slot));
+            .flat_map(|object| {
+                self.facts
+                    .origins
+                    .entries(object.slots)
+                    .map(|(_, slot)| slot)
+            });
         let pending: Vec<_> = frames
             .chain(slots)
             .filter(|&loc| {
@@ -255,7 +254,7 @@ impl<'h> Solver<'h, '_> {
                 origin == Provenance::Pending
                     && ty != Ty::BOTTOM
                     && self.types.may_reference(ty)
-                    && self.subscriptions.observed(Fact::Storage(loc))
+                    && self.facts.subscriptions.observed(Fact::Storage(loc))
             })
             .collect();
         for &loc in &pending {
@@ -298,7 +297,7 @@ impl<'h> Solver<'h, '_> {
             let Some(loc) = self.local_location(inst, local) else {
                 continue;
             };
-            let ty = self.read_loc(loc, inst);
+            let ty = self.facts.read_storage(inst, loc).1;
             if ty == Ty::BOTTOM {
                 continue;
             }
@@ -387,7 +386,9 @@ impl<'h> Solver<'h, '_> {
         let Some(loc) = self.local_location(site.owner, local) else {
             return Provenance::UNKNOWN;
         };
-        self.subscriptions.read(site.owner, Fact::Storage(loc));
+        self.facts
+            .subscriptions
+            .read(site.owner, Fact::Storage(loc));
         self.facts.values[loc].origin
     }
 
@@ -410,7 +411,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(in crate::engine::solve) fn bind_keys(&mut self, local: LocalIdx, expr: &Expr) {
-        let source = if matches!(
+        if matches!(
             self.index.locals.expression(expr),
             Some(hir_compat::RecordExpr::Payload(..))
         ) {
@@ -421,7 +422,7 @@ impl<'h> Solver<'h, '_> {
             if item.origin.is_open() {
                 return;
             }
-            let mut keys = indexmap::IndexSet::<_, FxBuildHasher>::default();
+            let mut keys = indexmap::IndexMap::<_, _, FxBuildHasher>::default();
             for obj in self.facts.origins.ids(item.origin) {
                 let Origin::Alloc(Site {
                     operation: Operation::Keyed(_, Property::Field(key)),
@@ -430,43 +431,30 @@ impl<'h> Solver<'h, '_> {
                 else {
                     return;
                 };
-                if !keys.insert(key) {
+                let value = Value {
+                    origin: Provenance::one(obj),
+                    ..item
+                };
+                if keys.insert(key, value).is_some() {
                     return;
                 }
-                self.observations.operands.insert(
-                    Operation::Keyed(index, Property::Field(key)),
-                    Value {
-                        origin: Provenance::one(obj),
-                        ..item
-                    },
-                );
             }
-            if keys.is_empty() && item.origin != Provenance::Pending {
-                return;
+            if !keys.is_empty() || item.origin == Provenance::Pending {
+                self.observations.bind_keys(local, index, keys);
             }
-            (
-                index,
-                Rc::new(Iteration {
-                    binding: local,
-                    names: keys.into_iter().collect(),
-                }),
-            )
-        } else if let Some(source) = self.enumeration(expr) {
-            source.clone()
-        } else {
-            return;
-        };
-        self.observations
-            .enumeration
-            .insert(Operation::Binding(local), source);
+        } else if let Some(keys) = self.enumeration(expr) {
+            self.observations
+                .enumeration
+                .insert(Operation::Binding(local), keys);
+        }
     }
 
-    fn enumeration(&self, expr: &Expr) -> Option<&(ExprIdx, Rc<Iteration>)> {
+    fn enumeration(&self, expr: &Expr) -> Option<Iteration> {
         let op = match expr {
             Expr::LocalGet(id) => Operation::Binding(self.index.local_idx(*id)?),
             _ => Operation::Expression(self.index.expressions.index(expr)?),
         };
-        self.observations.enumeration.get(&op)
+        self.observations.enumeration.get(&op).copied()
     }
 
     pub(super) fn at_expression(
@@ -481,26 +469,27 @@ impl<'h> Solver<'h, '_> {
         if !self.observations.enumeration.is_empty() {
             perry_hir::walker::walk_expr_children(expr, &mut |child| {
                 if keys.is_none() {
-                    keys = self.enumeration(child).map(|(_, keys)| Rc::clone(keys));
+                    keys = self.enumeration(child);
                 }
             });
         }
         let Some(keys) = keys else {
             return visit(self, Site::new(owner, op));
         };
-        self.observations
-            .enumeration
-            .insert(op, (index, Rc::clone(&keys)));
-        let results = keys
-            .names
-            .iter()
-            .map(|&name| {
-                visit(
-                    self,
-                    Site::new(owner, Operation::Keyed(index, Property::Field(name))),
-                )
-            })
-            .collect::<Vec<_>>();
+        self.observations.enumeration.insert(
+            op,
+            Iteration {
+                source: index,
+                ..keys
+            },
+        );
+        let mut results = Vec::new();
+        while let Some(&name) = self.observations.names[keys.names].get(results.len()) {
+            results.push(visit(
+                self,
+                Site::new(owner, Operation::Keyed(index, Property::Field(name))),
+            ));
+        }
         self.facts.origins.union(&results)
     }
 
@@ -517,10 +506,8 @@ impl<'h> Solver<'h, '_> {
                     .map(|p| (Property::Field(p.name), (p.ty, false))),
             );
         }
-        for &(part, key) in self
-            .inspect_properties(reader, from.origin, Inventory::Own)
-            .iter()
-        {
+        let keys = self.inspect_properties(reader, from.origin, Inventory::Own);
+        for &(part, key) in &self.observations.properties[keys] {
             let (ty, getter) = fields.entry(key).or_insert((Ty::DYNAMIC, false));
             if part != Data {
                 *ty = Ty::DYNAMIC;
@@ -623,13 +610,9 @@ impl<'h> Solver<'h, '_> {
                 return;
             }
             seen.push((id, view));
-            solver.subscriptions.read(reader, Fact::Origin(id));
+            solver.facts.subscriptions.read(reader, Fact::Origin(id));
             let mut rows = object.slots;
-            while let Some(row) = rows {
-                let Projection {
-                    key, slot, next, ..
-                } = solver.facts.origins.slots[row];
-                rows = next;
+            while let Some((key, slot)) = solver.facts.origins.next_entry(&mut rows) {
                 let target = match (key, layout) {
                     (Member(Data, Property::Field(name)), TyKind::Object { props, .. }) => {
                         let Some(field) = solver
@@ -648,7 +631,7 @@ impl<'h> Solver<'h, '_> {
                     ) => element,
                     _ => continue,
                 };
-                let actual = solver.read_loc(slot, reader);
+                let actual = solver.facts.read_storage(reader, slot).1;
                 if target == actual || actual == Ty::BOTTOM {
                     continue;
                 }
@@ -660,8 +643,8 @@ impl<'h> Solver<'h, '_> {
                         && let Some(base) = solver.types.tracked_array(actual)
                         && solver.types.kind(target) == solver.types.kind(actual)
                     {
-                        let observed = solver.read_loc(base, reader);
-                        if observed != solver.read_loc(view, reader)
+                        let observed = solver.facts.read_storage(reader, base).1;
+                        if observed != solver.facts.read_storage(reader, view).1
                             && solver.facts.can_share_locations(solver.types, view, base)
                         {
                             solver.write_loc(view, observed);
@@ -760,9 +743,10 @@ impl<'h> Solver<'h, '_> {
             {
                 return None;
             }
-            let mut fields = self.facts.projections(
+            let (_, mut fields) = self.facts.origins.projections(
+                &self.facts.values,
                 self.types,
-                &mut self.subscriptions,
+                &mut self.facts.subscriptions,
                 reader,
                 Target::Named(base),
                 key,
@@ -1176,7 +1160,7 @@ impl<'h> Solver<'h, '_> {
                     && self.index.locals.rows[local].rebinding != Rebinding::External
                     && let Some(loc) = self.local_location(reader, local)
                     && let origin @ (Provenance::Field(..) | Provenance::Parameter(_)) =
-                        self.subscribed_value(reader, loc).origin
+                        self.subscribed_value(reader, loc).0.origin
                 {
                     return origin;
                 }

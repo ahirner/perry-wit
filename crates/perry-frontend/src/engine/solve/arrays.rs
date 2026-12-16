@@ -41,7 +41,7 @@ impl<'h> Solver<'h, '_> {
     pub(super) fn array_context(&mut self, reader: InstanceId, array: Ty, element: Ty) -> Ty {
         if self.types.annotates_function(element)
             && let Some(loc) = self.types.array_storage_loc(array)
-            && let stored = self.read_loc(loc, reader)
+            && let stored = self.facts.read_storage(reader, loc).1
             && self.types.contains_func(stored)
         {
             stored

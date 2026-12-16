@@ -6,8 +6,8 @@ use crate::engine::types::{ExprIdx, InvocationId, OriginId};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Point {
-    Expression(InstanceId, ExprIdx),
+pub(super) enum Point {
+    Expression(ExprIdx),
     Invocation(InvocationId),
 }
 
@@ -19,82 +19,77 @@ pub(super) enum Write {
     Call(InvocationId),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Delivery {
-    Immediate,
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Delivery {
+    #[default]
+    Never,
     Queued,
+    Immediate,
 }
 
-#[derive(Default)]
-pub(super) struct WriteEffects {
-    entries: BTreeMap<Point, Vec<Write>>,
-    earliest: rustc_hash::FxHashMap<Fact, Delivery>,
-    pub(super) invoking: indexmap::IndexSet<InvocationId, rustc_hash::FxBuildHasher>,
-    pub(super) active: Option<InvocationId>,
-}
-
-impl WriteEffects {
-    pub(super) fn may_write(&self, fact: Fact) -> bool {
-        self.earliest.contains_key(&fact)
+impl Delivery {
+    pub(super) fn can_change(self, execution: Execution) -> bool {
+        match self {
+            Delivery::Never => false,
+            Delivery::Immediate => true,
+            Delivery::Queued => execution != Execution::Initial,
+        }
     }
 
-    pub(super) fn immediate(&self, slot: LocId) -> bool {
-        self.earliest.get(&Fact::Storage(slot)) == Some(&Delivery::Immediate)
+    fn include(&mut self, execution: Execution) -> bool {
+        let next = match execution {
+            Execution::Initial => Self::Immediate,
+            Execution::Resumed | Execution::Deferred => Self::Queued,
+        };
+        if *self == Self::Immediate || *self == next {
+            return false;
+        }
+        *self = next;
+        true
     }
 }
+
+pub(super) type Writes = BTreeMap<(InstanceId, Point), Vec<Write>>;
 
 impl<'h> Solver<'h, '_> {
-    pub(super) fn record_write(&mut self, inst: InstanceId, site: ExprIdx, write: Write) {
-        let point = self
-            .writes
-            .active
-            .map_or(Point::Expression(inst, site), Point::Invocation);
-        let entries = self.writes.entries.entry(point).or_default();
+    pub(super) fn record_write(&mut self, inst: InstanceId, point: Point, write: Write) {
+        let entries = self.writes.entry((inst, point)).or_default();
         if !entries.contains(&write) {
             entries.push(write);
-            self.facts.mark(Fact::Effects(inst));
+            let fact = match point {
+                Point::Expression(_) => Fact::Effects(inst),
+                Point::Invocation(call) => self.facts.callback_effect(call),
+            };
+            self.facts.mark(fact);
         }
     }
 
     pub(super) fn record_effect(&mut self, inst: InstanceId, write: Write) {
-        if self.guards.execution != Execution::Deferred
-            && let Some(site) = self.generated_site(inst)
-        {
-            self.record_write(inst, site, write);
+        if self.guards.execution == Execution::Deferred {
+            return;
+        }
+        self.facts.subscriptions.check_reader(inst);
+        if let Some((_, Some(point))) = self.facts.subscriptions.active_site {
+            self.record_write(inst, point, write);
+        } else if !self.guards.is_empty() {
+            // Generated code without an expression site executes in the current body.
+            self.apply_writes(inst, [write].into_iter().collect());
         }
     }
 
     pub(super) fn record_timing(&mut self, fact: Fact) {
-        let next = match self.guards.execution {
-            Execution::Initial => Delivery::Immediate,
-            Execution::Resumed | Execution::Deferred => Delivery::Queued,
-        };
-        if self
-            .writes
-            .earliest
-            .get(&fact)
-            .is_some_and(|&old| old <= next)
-        {
-            return;
-        }
-        self.writes.earliest.insert(fact, next);
-        self.facts.mark(fact);
-    }
-
-    pub(super) fn can_change(&self, fact: Fact) -> bool {
-        match self.writes.earliest.get(&fact) {
-            None => false,
-            Some(Delivery::Immediate) => true,
-            Some(Delivery::Queued) => self.guards.execution != Execution::Initial,
+        let row = self.facts.subscriptions.row(fact);
+        if row.delivery.include(self.guards.execution) {
+            self.facts.mark(fact);
         }
     }
 
     pub(super) fn import_effect<R>(
         &mut self,
-        slot: LocId,
+        delivery: Delivery,
         apply: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        if self.writes.immediate(slot) {
+        if delivery == Delivery::Immediate {
             apply(self)
         } else {
             self.defer_effects(apply)
@@ -108,14 +103,26 @@ impl<'h> Solver<'h, '_> {
         result
     }
 
-    fn invalidate_at(&mut self, inst: InstanceId, range: impl std::ops::RangeBounds<Point>) {
+    fn invalidate_at(
+        &mut self,
+        inst: InstanceId,
+        range: impl std::ops::RangeBounds<(InstanceId, Point)>,
+    ) {
         if self.guards.is_empty() {
             return;
         }
         let mut pending = indexmap::IndexSet::<_, rustc_hash::FxBuildHasher>::default();
-        for (_, writes) in self.writes.entries.range(range) {
+        for (_, writes) in self.writes.range(range) {
             pending.extend(writes.iter().copied());
         }
+        self.apply_writes(inst, pending);
+    }
+
+    fn apply_writes(
+        &mut self,
+        inst: InstanceId,
+        mut pending: indexmap::IndexSet<Write, rustc_hash::FxBuildHasher>,
+    ) {
         if pending.is_empty() {
             return;
         }
@@ -127,7 +134,10 @@ impl<'h> Solver<'h, '_> {
             };
             match write {
                 Write::Call(call) => {
-                    if let Some(writes) = self.writes.entries.get(&Point::Invocation(call)) {
+                    self.facts
+                        .subscriptions
+                        .read(inst, self.facts.callback_effect(call));
+                    if let Some(writes) = self.writes.get(&(inst, Point::Invocation(call))) {
                         pending.extend(writes.iter().copied());
                     }
                 }
@@ -166,10 +176,10 @@ impl<'h> Solver<'h, '_> {
             return;
         };
         // A loop back edge or exceptional exit can bypass the guards at a write.
-        self.subscriptions.read(inst, Fact::Effects(inst));
+        self.facts.subscriptions.read(inst, Fact::Effects(inst));
         self.invalidate_at(
             inst,
-            Point::Expression(inst, sites.start)..Point::Expression(inst, sites.end),
+            (inst, Point::Expression(sites.start))..(inst, Point::Expression(sites.end)),
         );
     }
 
@@ -190,9 +200,9 @@ impl<'h> Solver<'h, '_> {
             _ => None,
         };
         if let Some(write) = write {
-            self.record_write(inst, site, write);
+            self.record_write(inst, Point::Expression(site), write);
         }
-        let point = Point::Expression(inst, site);
+        let point = (inst, Point::Expression(site));
         let replacement = match hir_compat::Reference::of(expr) {
             Some(hir_compat::Reference {
                 object: Expr::LocalGet(id),

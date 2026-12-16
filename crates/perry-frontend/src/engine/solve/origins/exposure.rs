@@ -20,11 +20,7 @@ impl Solver<'_, '_> {
                 self.make_dynamic(array);
             }
             let mut rows = self.facts.origins.objects[id].slots;
-            while let Some(row) = rows {
-                let Projection {
-                    key, slot, next, ..
-                } = self.facts.origins.slots[row];
-                rows = next;
+            while let Some((key, slot)) = self.facts.origins.next_entry(&mut rows) {
                 let value = self.facts.values[slot];
                 pending.extend(self.facts.origins.ids(value.origin));
                 self.observe_exposed_slot(key, value.ty);
@@ -148,7 +144,7 @@ impl Solver<'_, '_> {
                 && matches!(key, Member(Data, Property::Field(_)) | Selector::Absent(_))
                 && let Some(binding) = solver.local_location(owner, local)
             {
-                let targets = solver.subscribed_value(owner, binding).origin;
+                let targets = solver.subscribed_value(owner, binding).0.origin;
                 solver.for_origins(targets, |solver, target| {
                     if matches!(solver.facts.origins.objects[target].name, Origin::Alloc(_)) {
                         let storage = solver.facts.slot(Target::Named(target), key);

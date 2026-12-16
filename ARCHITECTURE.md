@@ -55,7 +55,9 @@ A WIT resolver and declaration ID identify one type across SDK paths, re-exports
 
 ## Type inference
 
-One worklist solves types, value dependencies, stored values and layout requirements. A read subscribes the evaluating instance to a fact, even when it is still empty. A new reference, write or exposure can wake a caller whose result type stayed `void`. Each evaluation replaces its subscriptions and shares prototype walks, property inventories and slot reads within the body. After discovering requested bodies, the solver refreshes reachability before replaying affected readers. A later call can reactivate an earlier specialization. Empty elements settle to `never` after the queue drains. An observed reference with a type but no remaining evidence becomes open.
+The solver prioritizes new specializations over readers awaiting another evaluation. Each body or callback subscribes to the facts it reads, including absent slots. A new reference, write, exposure or earlier delivery wakes its readers even when result types stay the same. The solver checks reachability after creating instances and before convergence. It removes subscriptions for retired instances and schedules their bodies and callbacks if they become reachable again.
+
+An evaluation shares prototype walks, property inventories and slot reads. If an input changes during the evaluation, the solver discards these cached reads immediately and keeps listening for further changes. Already evaluated operands retain their values. After the worklist drains, empty elements settle to `never`. An observed reference with a type but no remaining evidence becomes open.
 
 ### Bindings
 
@@ -73,7 +75,9 @@ A local that saves an unknown object gives it a stable name without proving fres
 
 A closure refers to the bindings it captures, including module bindings. An unknown call can retain the callee, receiver and arguments. Following their references exposes the captured values and any later replacements. A sibling closure can still keep other bindings private.
 
-At each executing call, one substitution binds parameters, receiver and captured bindings, then imports reachable writes, escapes, returns and throws. Requesting a witness alone executes no call. A fresh result keeps its allocation site and the outermost two call edges. Deeper contexts can merge. A deferred read belongs to the caller and uses the substituted references directly. Only inputs and deferred reads can be independent outputs. An allocation travels with the return, throw or store that reaches it. A cycle needs a persistent image, which grows on the same queue. The loop header subscribes to writes on its back edge.
+At each executing call, one substitution binds parameters, receiver and captured bindings, then imports reachable writes, escapes, returns and throws. Requesting a witness alone executes no call. A deferred read or callback uses the references supplied by its caller. The loop header subscribes to writes on its back edge.
+
+An allocation travels with the return, throw or store that reaches it. A fresh result keeps its allocation site and up to two call edges. A callback keeps the outer caller and the edge that distinguishes allocations inside the callback. Deeper contexts can merge. A cycle needs a persistent image, which grows on the same worklist.
 
 For `rows.push([a, "x"])`, the element slot of `rows` receives the tuple, and its first position holds a reference to `a`. A write through a wider view of `rows[0][0]` requires the allocator, call signatures, stores and reads to agree on the representation of `undefined`. Another list using that representation retains its own contents. Lowering receives the resolved layouts. The origin graph ends at inference.
 

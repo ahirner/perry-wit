@@ -88,7 +88,6 @@ fn literal_tag<'s>(
 struct Guard<'s> {
     path: Path<'s>,
     fact: Fact<'s>,
-    killed: bool,
 }
 
 fn absence_test<'a>(
@@ -137,21 +136,20 @@ pub(crate) struct Arm<'s> {
     kills: Vec<usize>,
 }
 
-/// The guards in effect, appended as conditions narrow and truncated when branches exit.
-/// An assignment kills the guards on its local in place, so lengths stay valid scope marks.
+/// Branches remember both the guards in scope and the invalidations before entry.
 #[derive(Default)]
 pub(crate) struct Guards<'s> {
     pub(crate) execution: Execution,
     stack: Vec<Guard<'s>>,
     /// Short-circuit tests whose right operand invalidated a fact from the left.
     invalidated: Vec<&'s Expr>,
-    /// Stack indices in kill order, so a branch arm can undo the kills it made.
+    /// Stack indices in the order they became invalid.
     kills: Vec<usize>,
 }
 
 impl<'s> Guards<'s> {
     pub(crate) fn is_empty(&self) -> bool {
-        self.stack.is_empty()
+        self.kills.len() == self.stack.len()
     }
 
     pub(crate) fn clear(&mut self) {
@@ -168,11 +166,7 @@ impl<'s> Guards<'s> {
     }
 
     fn push(&mut self, path: Path<'s>, fact: Fact<'s>) {
-        self.stack.push(Guard {
-            path,
-            fact,
-            killed: false,
-        });
+        self.stack.push(Guard { path, fact });
     }
 
     fn facts<'a>(
@@ -181,8 +175,9 @@ impl<'s> Guards<'s> {
     ) -> impl DoubleEndedIterator<Item = Fact<'s>> + Clone + 'a {
         self.stack
             .iter()
-            .filter(move |g| !g.killed && &g.path == path)
-            .map(|g| g.fact)
+            .enumerate()
+            .filter(move |(i, g)| &g.path == path && !self.kills.contains(i))
+            .map(|(_, g)| g.fact)
     }
 
     pub(crate) fn tags<'a>(
@@ -430,9 +425,8 @@ impl<'s> Guards<'s> {
     }
 
     fn invalidate(&mut self, mut affected: impl FnMut(&Guard<'_>) -> bool) {
-        for (index, guard) in self.stack.iter_mut().enumerate() {
-            if !guard.killed && affected(guard) {
-                guard.killed = true;
+        for (index, guard) in self.stack.iter().enumerate() {
+            if !self.kills.contains(&index) && affected(guard) {
                 self.kills.push(index);
             }
         }
@@ -468,13 +462,17 @@ impl<'s> Guards<'s> {
         let facts = self
             .stack
             .drain(branch.depth..)
-            .filter(|guard| !guard.killed)
+            .enumerate()
+            .filter_map(|(i, guard)| (!self.kills.contains(&(branch.depth + i))).then_some(guard))
             .collect();
-        self.kills.retain(|&index| index < branch.depth);
         Arm {
             execution: std::mem::replace(&mut self.execution, branch.execution),
             facts,
-            kills: self.revive(branch.kills),
+            kills: self
+                .kills
+                .drain(branch.kills..)
+                .filter(|&index| index < branch.depth)
+                .collect(),
         }
     }
 
@@ -487,15 +485,12 @@ impl<'s> Guards<'s> {
         else_reaches: bool,
     ) {
         let otherwise = self.other_arm(branch);
-        for (arm, reaches) in [(&then, then_reaches), (&otherwise, else_reaches)] {
-            if !reaches {
-                continue;
-            }
-            for &index in &arm.kills {
-                if let Some(guard) = self.stack.get_mut(index)
-                    && !guard.killed
-                {
-                    guard.killed = true;
+        if then_reaches {
+            self.kills.extend(then.kills);
+        }
+        if else_reaches {
+            for index in otherwise.kills {
+                if !self.kills.contains(&index) {
                     self.kills.push(index);
                 }
             }
@@ -521,15 +516,5 @@ impl<'s> Guards<'s> {
             }
             (false, false) => {}
         }
-    }
-
-    fn revive(&mut self, mark: usize) -> Vec<usize> {
-        let revived = self.kills.split_off(mark);
-        for &index in &revived {
-            if let Some(guard) = self.stack.get_mut(index) {
-                guard.killed = false;
-            }
-        }
-        revived
     }
 }

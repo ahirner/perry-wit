@@ -118,7 +118,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             && !self.types.is_promise_ty(ty)
         {
             let loc = SiteEntry::promise(&self.inst_sites, identity.capture_owner, site)?;
-            let target = self.read_loc(loc, s.inst);
+            let target = self.facts.read_storage(s.inst, loc).1;
             self.record_coercion(s.inst, value, ty, target);
         }
         if recv_ty.is_none()

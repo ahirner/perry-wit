@@ -427,7 +427,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             self.instances[id].is_witness |= witness.is_some();
             let result = caller.filter(|_| read_result).map_or(Ty::BOTTOM, |reader| {
-                self.read_loc(self.instances[id].return_loc, reader)
+                self.facts
+                    .read_storage(reader, self.instances[id].return_loc)
+                    .1
             });
             return Ok((id, result));
         }
@@ -670,11 +672,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.instance_index.insert(key, inst_id);
         self.inst_sites.push(InstanceSites::default());
         self.generated_calls.push(GeneratedCalls::default());
-        self.subscriptions.inputs.push(Vec::new());
         self.facts.origins.scopes.push(Default::default());
         self.enqueue(inst_id);
         let result = caller.filter(|_| read_result).map_or(Ty::BOTTOM, |reader| {
-            self.read_loc(self.instances[inst_id].return_loc, reader)
+            self.facts
+                .read_storage(reader, self.instances[inst_id].return_loc)
+                .1
         });
         Ok((inst_id, result))
     }

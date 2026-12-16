@@ -127,7 +127,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             && local.owner == self.instances[ctor].template
             && let Some(loc) = self.local_location(ctor, lidx)
         {
-            return Ok(self.read_loc(loc, s.inst));
+            return Ok(self.facts.read_storage(s.inst, loc).1);
         }
         let Some(mut ty) = self.read_local_value(s.inst, lidx) else {
             return Ok(local.declared);
@@ -741,7 +741,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     _ => None,
                 });
             if let Some(loc) = self.class_field_loc(class, property) {
-                let ty = self.read_loc(loc, inst);
+                let ty = self.facts.read_storage(inst, loc).1;
                 if update.is_some() {
                     let written = self.numeric_result(ty);
                     self.write_joined(inst, loc, written);
@@ -754,7 +754,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             let get = self.request_accessor(inst, class, property, None)?;
             let previous = get.map_or(Ty::VOID, |id| {
-                self.read_loc(self.instances[id].return_loc, inst)
+                self.facts
+                    .read_storage(inst, self.instances[id].return_loc)
+                    .1
             });
             let set = if update.is_some() {
                 let written = self.numeric_result(previous);

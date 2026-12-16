@@ -77,7 +77,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         ) {
             return None;
         }
-        let receiver = self.types.strip_nullish(types[0]).0;
+        let receiver = self.types.strip_nullish(*types.first()?).0;
         let slot = hir_compat::collection_slot(op, args);
         match self.types.kind(receiver) {
             TyKind::Bottom => Some(Ty::BOTTOM),
@@ -85,7 +85,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             TyKind::Tuple(fields) => {
                 let field = *self.types.ty_slice(fields).get(slot?)?;
                 if op == SetCollectionSlot {
-                    self.record_coercion(inst, &args[2], types[2], field);
+                    self.record_coercion(inst, args.get(2)?, *types.get(2)?, field);
                     Some(Ty::VOID)
                 } else {
                     Some(field)
@@ -111,9 +111,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 if op == NewCollectionEntry {
                     let [key, _] = entry.key_value();
-                    self.record_coercion(inst, &args[1], types[1], key);
+                    self.record_coercion(inst, args.get(1)?, *types.get(1)?, key);
                     if let Yield::Pair(_, value) = entry {
-                        self.record_coercion(inst, &args[2], types[2], value);
+                        self.record_coercion(inst, args.get(2)?, *types.get(2)?, value);
                     }
                     Some(row)
                 } else if op == CollectionSlot {
@@ -473,7 +473,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(runtime_call) = hir_compat::runtime_call(callee, args) {
                 use hir_compat::RuntimeCall::*;
                 match runtime_call {
-                    ToNumeric(_) => return self.coerce_numeric(s.inst, arg_tys[0]),
+                    ToNumeric(value) => return self.coerce_numeric(s.inst, self.operand(value).ty),
                     AppendArraySlot(array, value) => {
                         self.append_slot(s.inst, array, value);
                         return Ok(Ty::VOID);
@@ -518,14 +518,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.record_site(s.inst, expr, SiteResolution::FoldBool(matches));
                         return Ok(self.types.boolean_literal(matches));
                     }
-                    CopyArraySlots(_, _) => {
-                        return Ok(self.resolve_cell_read(s.inst, arg_tys[0]));
+                    CopyArraySlots(first, _) => {
+                        return Ok(self.resolve_cell_read(s.inst, self.operand(first).ty));
                     }
                     CaptureFree => {
-                        let known = matches!(
-                            self.types.kind(arg_tys[0]),
-                            TyKind::Regex(shape) if matches!(shape.captures, Some((0, _)))
-                        );
+                        let known = arg_tys.first().is_some_and(|&ty| {
+                            matches!(
+                                self.types.kind(ty),
+                                TyKind::Regex(shape) if matches!(shape.captures, Some((0, _)))
+                            )
+                        });
                         self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                         return Ok(self.types.boolean_literal(known));
                     }
@@ -548,8 +550,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                         return Ok(self.types.boolean_literal(known));
                     }
-                    MapStorage(_) => {
-                        let storage = self.resolve_cell_read(s.inst, arg_tys[0]);
+                    MapStorage(source) => {
+                        let input = self.operand(source).ty;
+                        let storage = self.resolve_cell_read(s.inst, input);
                         let row =
                             builtins::iterated_element(self.ctx, self.decls, self.types, storage)
                                 .unwrap_or(Ty::BOTTOM);
@@ -560,7 +563,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 self.types
                                     .tuple(&[Ty::DYNAMIC, values, Ty::BOOLEAN, Ty::NUMBER]);
                             let array = self.types.array(row);
-                            self.constrain_array_element(arg_tys[0], array);
+                            self.constrain_array_element(input, array);
                             row
                         } else {
                             row
@@ -574,8 +577,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let name = shapes::TypeName::new(self.ctx, "Map".into());
                         return Ok(self.types.generic(name, &[key, value]));
                     }
-                    Iterator(_, view) => {
-                        let source = self.resolve_cell_read(s.inst, arg_tys[0]);
+                    Iterator(input, view) => {
+                        let source = self.resolve_cell_read(s.inst, self.operand(input).ty);
                         let home = view.home();
                         if let Some(view) =
                             builtins::iterator_view(self.ctx, self.types, source, view)
@@ -585,7 +588,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.facts
                             .observe_dynamic_source(DynamicSource::IteratorProtocol);
                         self.read_home(s.inst, home);
-                        self.record_coercion(s.inst, &args[0], source, Ty::DYNAMIC);
+                        self.record_coercion(s.inst, input, source, Ty::DYNAMIC);
                         return Ok(Ty::DYNAMIC);
                     }
                     Is(class) => {
@@ -602,9 +605,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                             return Ok(result);
                         }
                         if op == perry_mir::Intrinsic::JsonHasBrand
-                            && let [_, Expr::String(class)] = args
+                            && let [input, Expr::String(class)] = args
                             && let Some(known) =
-                                self.types.instance_test(self.ctx, arg_tys[0], class)
+                                self.types
+                                    .instance_test(self.ctx, self.operand(input).ty, class)
                         {
                             self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                             return Ok(self.types.boolean_literal(known));
@@ -798,22 +802,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         FunctionTarget::Boxed
     }
 
-    pub(super) fn is_dynamic(&mut self, template: TemplateId, reader: InstanceId) -> bool {
-        self.subscriptions.read(reader, Fact::Dynamic(template));
-        self.facts.dynamic.contains(template.index())
-    }
-
     pub(super) fn is_constructor_escaped(&mut self, class: ClassId, reader: InstanceId) -> bool {
-        let mut escaped = false;
-        for ancestor in self.index.ancestry(class) {
-            self.subscriptions
-                .read(reader, Fact::EscapedConstructor(ancestor));
-            escaped |= self
-                .facts
-                .escaped_constructors
-                .contains(ancestor.0 as usize);
-        }
-        escaped
+        self.index
+            .ancestry(class)
+            .any(|ancestor| self.facts.query(reader, Flag::EscapedConstructor(ancestor)))
     }
 
     pub(super) fn add_boxed_arm(&mut self, arm: DispatchArm) -> BoxedId {
@@ -891,7 +883,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             kind,
             TemplateKind::Builtin(_) | TemplateKind::ClassMember(..)
         ) {
-            self.facts.mark(Fact::Dynamic(identity.template));
+            self.facts
+                .mark(Fact::Flag(Flag::Dynamic(identity.template)));
         }
         if let TemplateKind::Builtin(builtin) = kind {
             if let Some(name) = builtin.parent() {
@@ -961,7 +954,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             let (arm, result) = self.select_call_arm(s, identity, receiver, inputs, invocation)?;
-            let function = if self.is_escaping_env(identity.template, s.inst) {
+            let function = if self.facts.query(s.inst, Flag::Escape(identity.template)) {
                 FunctionTarget::Closure(arm.target)
             } else {
                 FunctionTarget::Direct(arm.target)
@@ -1107,7 +1100,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let mut element = Ty::BOTTOM;
             for ty in self.types.alternatives(actual).to_vec() {
                 let item = match self.types.array_storage_loc(ty) {
-                    Some(loc) => self.read_loc(loc, reader),
+                    Some(loc) => self.facts.read_storage(reader, loc).1,
                     None => match self.types.kind(ty) {
                         TyKind::Dynamic => Ty::DYNAMIC,
                         TyKind::Array(item) => item,

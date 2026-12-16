@@ -350,7 +350,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else if self.types.is_function_set(l) && self.types.is_function_set(r) {
                 // After identification no value holds the identity without environment.
                 let mut unidentified = self.unidentified_closures(l, r);
-                unidentified.retain(|&template| !self.is_identified(template, s.inst));
+                unidentified
+                    .retain(|&template| !self.facts.query(s.inst, Flag::Identity(template)));
                 if unidentified.is_empty() {
                     // Lowering compares the functions and their environments, so both
                     // operands need runtime values in one tagged set.

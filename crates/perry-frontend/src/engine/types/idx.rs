@@ -243,6 +243,13 @@ impl<I: Idx, T, S> std::ops::Index<I> for Interned<I, T, S> {
 }
 
 impl<I: sealed::MintIdx, T: Eq + std::hash::Hash, S: std::hash::BuildHasher> Interned<I, T, S> {
+    pub(in crate::engine) fn lookup<Q: ?Sized + Eq + std::hash::Hash>(&self, key: &Q) -> Option<&T>
+    where
+        T: std::borrow::Borrow<Q>,
+    {
+        self.items.get(key)
+    }
+
     pub(in crate::engine) fn insert(&mut self, value: T) -> I {
         I::from_usize(self.items.insert_full(value).0)
     }
@@ -288,6 +295,10 @@ impl<S, T> Default for Pool<S, T> {
 
 #[allow(private_bounds)]
 impl<S: sealed::MintSpan, T> Pool<S, T> {
+    pub(in crate::engine) fn clear(&mut self) {
+        self.data.clear();
+    }
+
     pub(crate) fn extend(&mut self, items: impl IntoIterator<Item = T>) -> S {
         let start = self.data.len();
         self.data.extend(items);
@@ -338,6 +349,8 @@ span_type!(
     CaptureConversionSpan,
     CaptureSpan,
     LocationSpan,
+    KeySpan,
+    PropertySpan,
 );
 
 impl<T> IdxVec<LocId, T> {

@@ -222,7 +222,7 @@ impl Solver<'_, '_> {
                 Annotation::View(reader) => reader,
                 Annotation::Local(reader) => Some(reader),
             };
-            let (root, stored) = self.subscriptions.read_storage(&self.facts, reader, loc);
+            let (root, stored) = self.facts.read_storage(reader, loc);
             match annotation {
                 Annotation::View(_) => {
                     let TyKind::Array(source) = self.types.kind(value) else {
@@ -394,7 +394,7 @@ impl Solver<'_, '_> {
         if let Some(loc) = self.types.view_properties(ty)
             && let TyKind::Named(name) = self.types.kind(ty)
         {
-            let (_, state) = self.subscriptions.read_storage(&self.facts, reader, loc);
+            let (_, state) = self.facts.read_storage(reader, loc);
             return match mode {
                 Input::Key => self.types.iterator_view_key(name, state),
                 Input::Formal => self.types.array_at(ty, self.facts.alloc(state)),
@@ -417,7 +417,7 @@ impl Solver<'_, '_> {
                 solver.input_shape(child, reader, mode, stack)
             });
         };
-        let (root, stored) = self.subscriptions.read_storage(&self.facts, reader, loc);
+        let (root, stored) = self.facts.read_storage(reader, loc);
         if stack.contains(&root) {
             return Ty::OPEN;
         }
@@ -494,7 +494,7 @@ impl Solver<'_, '_> {
     }
 
     pub(super) fn constrain_slot_layout(&mut self, reader: InstanceId, slot: LocId, source: Ty) {
-        let target = self.read_loc(slot, reader);
+        let target = self.facts.read_storage(reader, slot).1;
         if self.types.array_storage_loc(target).is_some() {
             return self.require_layout(target, source);
         }
@@ -502,7 +502,7 @@ impl Solver<'_, '_> {
             return self.require_layout(target, source);
         };
         let incoming = match self.types.array_storage_loc(source) {
-            Some(loc) => self.read_loc(loc, reader),
+            Some(loc) => self.facts.read_storage(reader, loc).1,
             None => match self.types.kind(source) {
                 TyKind::Array(element) => element,
                 _ => return,

@@ -209,22 +209,28 @@ let current = ({item: undefined}).item
 if (current === undefined) current = {first: mixed(object)[1]}
 console.log(numbers[0], current.first === object)
 
+function wrap(value) { return {value} }
 function wrapFields(source) {
-    const output = {}
-    for (const key of ["a", "b"]) output[key] = {value: source[key]}
-    return output
+    const first = {}, second = {}
+    for (const key of ["a", "b"]) {
+        first[key] = wrap(source[key])
+        second[key] = wrap(source[key])
+    }
+    return {first, second}
 }
-const wrapped = wrapFields({a: 5, b: 7})
-const retainedField = wrapped.a
-Object.defineProperty(wrapped.a, "value", {get() { return "new" }})
-console.log(retainedField.value, wrapped.b.value, wrapped.a === wrapped.b)
+const sharedRow = {id: 7}
+const wrapped = wrapFields({a: sharedRow, b: sharedRow})
+const retainedField = wrapped.first.a
+Object.defineProperty(retainedField, "value", {get() { return "new" }})
+console.log(wrapped.first.a.value, wrapped.first.b.value === sharedRow,
+  wrapped.second.a.value === sharedRow, wrapped.second.b !== wrapped.first.b)
 "#,
     )
     .await?;
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "2 9\n1 hello true true\ntrue true\nundefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\ntrue undefined\ntrue undefined\nundefined undefined changed true\nundefined undefined\nundefined true true undefined\n1 1\nk 2\n0\n1,2\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\nnew 7 false\n"
+        "2 9\n1 hello true true\ntrue true\nundefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\ntrue undefined\ntrue undefined\nundefined undefined changed true\nundefined undefined\nundefined true true undefined\n1 1\nk 2\n0\n1,2\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\nnew true true true\n"
     );
     Ok(())
 }
@@ -357,7 +363,8 @@ function call(fn) { return fn(); }
 callbacks.one = capture(left);
 callbacks.two = capture(right);
 const a = call(callbacks.one);
-state.item = right;
+callbacks.change = () => { state.item = right; return a; };
+if (call(callbacks.change) !== a) throw new Error("changed result");
 const b = call(callbacks.one), c = call(callbacks.two);
 console.log(a.index, b.index, c.index, a === b, a.item === left, b.item === right,
     b.captured === left, c.captured === right);

@@ -225,11 +225,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             .index
             .class(self.class_insts[class].class)
             .identity_template()
-            .is_some_and(|template| self.is_dynamic(template, inst_id))
+            .is_some_and(|template| self.facts.query(inst_id, Flag::Dynamic(template)))
         {
             self.record_coercion(inst_id, value, ty, Ty::DYNAMIC);
         }
-        self.read_loc(loc, inst_id)
+        self.facts.read_storage(inst_id, loc).1
     }
 
     pub(super) fn request_accessor(

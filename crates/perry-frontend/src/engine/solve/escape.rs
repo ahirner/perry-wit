@@ -17,7 +17,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             && self.type_bindings[owner].is_empty()
             && view.generator_environment().is_none()
             && self.index.captured_class(template).is_none()
-            && !self.is_identified(template, owner)
+            && !self.facts.query(owner, Flag::Identity(template))
         {
             CaptureOwner::None
         } else {
@@ -80,16 +80,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    pub(super) fn is_escaping_env(&mut self, tid: TemplateId, reader: InstanceId) -> bool {
-        self.subscriptions.read(reader, Fact::Escape(tid));
-        self.facts.escaping.contains(tid.index())
-    }
-
-    pub(super) fn is_identified(&mut self, template: TemplateId, reader: InstanceId) -> bool {
-        self.subscriptions.read(reader, Fact::Identity(template));
-        self.facts.identified.contains(template.index())
-    }
-
     pub(super) fn escape_thrown(&mut self, thrown: Ty) {
         for i in 0..self.types.alternatives(&thrown).len() {
             let alternative = self.types.alternatives(&thrown)[i];
@@ -106,13 +96,15 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Give each evaluation of the closure `template` an environment that identifies it.
     pub(super) fn identify(&mut self, template: TemplateId) {
         if self.facts.identified.insert(template.index()) {
-            self.facts.mark(Fact::Identity(template));
+            self.facts.mark(Fact::Flag(Flag::Identity(template)));
         }
     }
 
     fn track_function_escapes(&mut self, ty: Ty, reader: InstanceId) {
         for id in self.types.func_members(&ty) {
-            self.subscriptions.read(reader, Fact::Escape(id.template));
+            self.facts
+                .subscriptions
+                .read(reader, Fact::Flag(Flag::Escape(id.template)));
         }
     }
 
@@ -201,6 +193,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                     kind if let Some((name, _)) = kind.nominal()
                         && let Some(class) = self.decls.symbol(name).and_then(|s| s.class_id()) =>
                     {
+                        if let Some((reader, _)) = self.facts.subscriptions.active_site {
+                            self.facts
+                                .subscriptions
+                                .read(reader, Fact::ClassInstances(class));
+                        }
                         for (id, instance) in self.class_insts.iter_enumerated() {
                             if instance.class == class {
                                 pending.push(self.types.class_inst(id));
@@ -728,6 +725,6 @@ impl Facts {
         {
             return;
         }
-        self.mark(Fact::Escape(template));
+        self.mark(Fact::Flag(Flag::Escape(template)));
     }
 }

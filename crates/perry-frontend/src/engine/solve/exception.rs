@@ -52,12 +52,18 @@ impl<'h> Solver<'h, '_> {
             return None;
         }
         let receiver = self.resolve_cell_read(reader, reason);
-        self.subscriptions.read(reader, Fact::Exception(reason));
-        self.subscriptions.read(reader, Fact::Exception(Ty::OPEN));
+        self.facts
+            .subscriptions
+            .read(reader, Fact::Exception(reason));
+        self.facts
+            .subscriptions
+            .read(reader, Fact::Exception(Ty::OPEN));
         if self.payload_uses.get(&reason) == Some(&PayloadUse::Observed) {
             self.mark_exception_observed(receiver);
         }
-        self.subscriptions.read(reader, Fact::Exception(receiver));
+        self.facts
+            .subscriptions
+            .read(reader, Fact::Exception(receiver));
         let eligible = match self.types.kind(receiver) {
             TyKind::Array(_) => true,
             TyKind::Object { props, index: None } => {
@@ -99,11 +105,15 @@ impl<'h> Solver<'h, '_> {
             self.observe_exception(reasons);
         }
         let mut cases = Vec::new();
-        self.subscriptions.read(s.inst, Fact::Exception(Ty::OPEN));
+        self.facts
+            .subscriptions
+            .read(s.inst, Fact::Exception(Ty::OPEN));
         for i in 0..self.types.alternatives(&reasons).len() {
             let ty = self.types.alternatives(&reasons)[i];
             let receiver = self.resolve_cell_read(s.inst, ty);
-            self.subscriptions.read(s.inst, Fact::Exception(receiver));
+            self.facts
+                .subscriptions
+                .read(s.inst, Fact::Exception(receiver));
             if self.payload_uses.contains_key(&Ty::OPEN)
                 || self.payload_uses.get(&receiver) != Some(&PayloadUse::Native)
             {

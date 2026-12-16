@@ -148,9 +148,10 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn generated_site(&self, caller: InstanceId) -> Option<ExprIdx> {
-        self.active_site
-            .filter(|&(owner, _)| owner == caller)
-            .and_then(|(_, site)| site)
+        match self.facts.subscriptions.active_site {
+            Some((owner, Some(Point::Expression(expr)))) if owner == caller => Some(expr),
+            _ => None,
+        }
     }
 
     pub(super) fn plan_runtime_call(
@@ -190,7 +191,11 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn plan_copy(&mut self, caller: InstanceId, excludes: bool) -> Result<()> {
-        if excludes || self.dynamic_source(caller, DynamicSource::BoxedCall) {
+        if excludes
+            || self
+                .facts
+                .query(caller, Flag::Source(DynamicSource::BoxedCall))
+        {
             self.plan_runtime_call(caller, Runtime::CopyProperties)?;
         }
         Ok(())
@@ -248,8 +253,7 @@ impl<'h> Solver<'h, '_> {
                 return false;
             };
             let write = if let Some(properties) = self.types.view_properties(ty) {
-                self.subscriptions.read(caller, Fact::Storage(properties));
-                if self.facts[properties] != Ty::NEVER {
+                if self.facts.read_storage(caller, properties).1 != Ty::NEVER {
                     return true;
                 }
                 DynamicSource::UnknownIteratorWrite(kind)
@@ -261,7 +265,7 @@ impl<'h> Solver<'h, '_> {
                 DynamicSource::UnknownIteratorWrite(perry_mir::ValueKind::Json),
             ]
             .into_iter()
-            .any(|write| self.subscriptions.read_source(caller, write, &self.facts))
+            .any(|write| self.facts.query(caller, Flag::Source(write)))
         })
     }
 
@@ -292,8 +296,12 @@ impl<'h> Solver<'h, '_> {
         if overridden
             || generator
             || matches!(source, Ty::DYNAMIC | Ty::OPEN)
-                && (self.dynamic_source(caller, DynamicSource::CallableProperty)
-                    || self.dynamic_source(caller, DynamicSource::IteratorProtocol))
+                && (self
+                    .facts
+                    .query(caller, Flag::Source(DynamicSource::CallableProperty))
+                    || self
+                        .facts
+                        .query(caller, Flag::Source(DynamicSource::IteratorProtocol)))
         {
             for function in [
                 Runtime::OpenIterator,
@@ -352,12 +360,12 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn reflective_sources(&mut self, caller: InstanceId, date: bool) -> bool {
-        self.dynamic_source(caller, DynamicSource::CallableProperty)
-            || date && self.dynamic_source(caller, DynamicSource::DateValue)
-    }
-
-    pub(super) fn dynamic_source(&mut self, caller: InstanceId, source: DynamicSource) -> bool {
-        self.subscriptions.read_source(caller, source, &self.facts)
+        self.facts
+            .query(caller, Flag::Source(DynamicSource::CallableProperty))
+            || date
+                && self
+                    .facts
+                    .query(caller, Flag::Source(DynamicSource::DateValue))
     }
 
     pub(super) fn may_be_object(&self, ty: Ty) -> bool {
@@ -446,7 +454,10 @@ impl<'h> Solver<'h, '_> {
             if let Some(domain) = self.types.integer_domain(self.ctx, self.decls, *operand) {
                 *operand = Ty::integer_value(domain);
             } else if let Some(target) = self.primitive_member(reader, *operand, hint)? {
-                *operand = self.read_loc(self.instances[target].return_loc, reader);
+                *operand = self
+                    .facts
+                    .read_storage(reader, self.instances[target].return_loc)
+                    .1;
                 *conversion = Some(target);
             } else {
                 self.convert_to_primitive(reader, *operand)?;
