@@ -1,16 +1,7 @@
 //! Resolve guest promise handlers and timer callbacks.
 use super::*;
-
-enum ThenMember {
-    Method(ClassInstId, TemplateId),
-    Field(Ty),
-}
-
-enum ThenLookup {
-    None,
-    Static(ThenMember),
-    Dynamic,
-}
+use crate::source::{Adoption, CombinatorInput, Settlement};
+use perry_mir::Combinator;
 
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn rejection_location(&mut self, value: LocId) -> LocId {
@@ -21,9 +12,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn reject_cell(&mut self, value: LocId, reason: Ty) {
-        if self.facts.escaped.contains(value.index()) {
-            self.observe_exception(reason);
-        }
         let rejected = self.rejection_location(value);
         self.write_reason(rejected, reason);
     }
@@ -34,14 +22,32 @@ impl<'h, 'a> Solver<'h, 'a> {
         declared: Ty,
         value: Ty,
     ) -> Option<Ty> {
-        let TyKind::Promise(fulfilled, _) = self.types.kind(declared) else {
+        let (present, absence) = self.types.strip_nullish(declared);
+        let TyKind::Promise(fulfilled, _) = self.types.kind(present) else {
             return None;
         };
+        if value == Ty::DYNAMIC {
+            return Some(value);
+        }
         if self.types.is_open(fulfilled) || !self.types.is_promise_ty(value) {
             return None;
         }
-        let reason = self.promise_reason(reader, value);
-        Some(self.types.promise_rejecting(fulfilled, reason))
+        let (value, _) = self.types.strip_nullish(value);
+        let layout = self.promise_layout(reader, fulfilled, value);
+        Some(self.types.with_absences(layout, absence))
+    }
+
+    pub(super) fn promise_layout(&mut self, reader: InstanceId, declared: Ty, promise: Ty) -> Ty {
+        let actual = self.awaited_type(reader, promise);
+        if actual == Ty::BOTTOM {
+            return actual;
+        }
+        if actual == Ty::DYNAMIC {
+            return promise;
+        }
+        let fulfilled = self.result_layout(reader, declared, actual);
+        let reason = self.promise_reason(reader, promise);
+        self.types.promise_rejecting(fulfilled, reason)
     }
 
     pub(super) fn promise_reason(&mut self, reader: InstanceId, ty: Ty) -> Ty {
@@ -52,7 +58,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 kind: CellKind::Promise,
             } => {
                 let rejected = self.rejection_location(loc);
-                self.read_loc(rejected, reader)
+                self.facts.read_storage(reader, rejected).1
             }
             TyKind::Union(_) => {
                 let mut reason = Ty::BOTTOM;
@@ -103,7 +109,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let reason = self.promise_reason(reader, ty);
                         self.observe_exception(reason);
                     }
-                    pending.push(self.read_loc(loc, reader));
+                    pending.push(self.facts.read_storage(reader, loc).1);
                 }
                 TyKind::Promise(value, reason) => {
                     self.observe_exception(reason);
@@ -124,7 +130,8 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_static_call(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
+        expr: &'h Expr,
         method: crate::source::StaticMethod,
         args: &'h [Expr],
     ) -> Result<Ty> {
@@ -132,50 +139,53 @@ impl<'h, 'a> Solver<'h, 'a> {
         let args_ty = self.eval_args(s, args)?;
         let first = args_ty.first().copied().unwrap_or(Ty::VOID);
         let (settled, reason) = match method {
-            Resolve => (
-                self.awaited_type(s.inst, first),
-                self.promise_reason(s.inst, first),
-            ),
+            Resolve(_) if first == Ty::DYNAMIC => {
+                let template = self
+                    .index
+                    .runtime_template(Runtime::PromiseResolve.name())?;
+                return self.member_call(s.inst, expr, template, None, args_ty);
+            }
+            Resolve(_) => {
+                let (plan, reason) = self.adoption(s.inst, first, 0, Adoption::Observe)?;
+                self.record_site(s.inst, expr, SiteResolution::Static(Resolve(plan)));
+                (plan.value(), reason)
+            }
             Reject => {
+                self.record_site(s.inst, expr, SiteResolution::Static(Reject));
                 if let Some(value) = args.first() {
                     self.record_throw(s, value, first)?;
                 }
                 (Ty::NEVER, self.caught_reason(first).unwrap_or(first))
             }
-            Combine(combinator) => {
+            Combine(combinator, _) => {
                 let source = self.resolve_cell_read(s.inst, first);
-                let element = match args {
-                    [Expr::Array(items, _)] if items.is_empty() => Ty::VOID,
-                    [_] if source == Ty::BOTTOM => return Ok(Ty::BOTTOM),
-                    [operand] => self
-                        .iterated_element_of(s.inst, source, operand)?
-                        .unwrap_or(Ty::OPEN),
-                    _ => Ty::OPEN,
-                };
-                let value = self.awaited_type(s.inst, element);
-                if value == Ty::BOTTOM {
-                    return Ok(value);
+                if source == Ty::BOTTOM {
+                    return Ok(Ty::BOTTOM);
                 }
-                let value = if value == Ty::NEVER { Ty::VOID } else { value };
-                let reason = self.promise_reason(s.inst, element);
+                let native = match args {
+                    [input] => self.combinator_input(s.inst, combinator, source, input)?,
+                    _ => None,
+                };
+                let Some((settlement, reason)) = native else {
+                    let helper = match combinator {
+                        Combinator::All => Runtime::PromiseAll,
+                        Combinator::Race => Runtime::PromiseRace,
+                    };
+                    let template = self.index.runtime_template(helper.name())?;
+                    return self.member_call(s.inst, expr, template, None, args_ty);
+                };
+                if settlement.value() == Ty::BOTTOM {
+                    return Ok(Ty::BOTTOM);
+                }
+                self.record_site(
+                    s.inst,
+                    expr,
+                    SiteResolution::Static(Combine(combinator, settlement)),
+                );
+                let value = settlement.element();
                 match combinator {
-                    perry_mir::Combinator::All => (self.types.array(value), reason),
-                    perry_mir::Combinator::AllSettled => {
-                        let settled = self.types.generic(
-                            crate::shapes::TypeName::new(self.ctx, builtins::SETTLED.to_owned()),
-                            &[value],
-                        );
-                        self.observe_exception(reason);
-                        let rejects = if source == Ty::DYNAMIC {
-                            Ty::BOXED_REASON
-                        } else if self.types.is_open(source) {
-                            Ty::OPEN
-                        } else {
-                            Ty::BOTTOM
-                        };
-                        (self.types.array(settled), rejects)
-                    }
-                    perry_mir::Combinator::Race => (value, reason),
+                    Combinator::All => (self.types.array(value), reason),
+                    Combinator::Race => (value, reason),
                 }
             }
             PerformanceNow => return Ok(Ty::NUMBER),
@@ -184,68 +194,56 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(self.types.promise_rejecting(settled, reason))
     }
 
-    pub(super) fn apply_promise_handle_call(
-        &mut self,
-        s: &mut EvalState<'h>,
-        ident: FuncIdentity,
-        arg_tys: &[Ty],
-        args: Option<&'h [Expr]>,
-        byte_offset: u32,
-    ) -> Result<bool> {
-        let view = self.index.view(ident.template);
-        match view.kind {
-            TemplateKind::PromiseResolve(site) => {
-                let site = site.index;
-                if let Some(&arg0) = arg_tys.first()
-                    && self.types.is_promise_ty(arg0)
-                {
-                    return Err(self.annotate_expr_error(
-                        s,
-                        Diagnostic::unsupported(
-                            "resolving a Promise with another Promise is not supported yet",
-                        ),
-                        byte_offset,
-                    ));
-                }
-                let value_loc = SiteEntry::promise(&self.inst_sites, ident.capture_owner, site)?;
-                let val = arg_tys.first().copied().unwrap_or(Ty::VOID);
-                if val != Ty::BOTTOM {
-                    let val = self.escaping_type(s.inst, val);
-                    let norm = self.types.normalize_for_storage(self.ctx, self.decls, val);
-                    self.write_loc(value_loc, norm);
-                    if let Some(arg0_expr) = args.and_then(|a| a.first()) {
-                        let cur = self.read_loc(value_loc, s.inst);
-                        self.record_coercion(s.inst, arg0_expr, val, cur);
-                    }
-                }
-                Ok(true)
-            }
-            TemplateKind::PromiseReject(site) => {
-                let reason = arg_tys.first().copied().unwrap_or(Ty::VOID);
-                self.reject_handle(s.inst, ident, site.index, reason)?;
-                Ok(true)
-            }
-            _ => Ok(false),
-        }
-    }
-
-    pub(super) fn reject_handle(
+    /// Native collection registers all inputs at once. An iterator that can run guest
+    /// code must instead open, step and register reactions inside the rejection boundary.
+    fn combinator_input(
         &mut self,
         reader: InstanceId,
-        handle: FuncIdentity,
-        site: crate::engine::types::ExprIdx,
-        reason: Ty,
-    ) -> Result<Option<Ty>> {
-        let payload = self.exception_payload(reader, reason);
-        let reason = self.caught_reason(reason).unwrap_or(reason);
-        let value = SiteEntry::promise(&self.inst_sites, handle.capture_owner, site)?;
-        self.reject_cell(value, reason);
-        Ok(payload)
+        combinator: Combinator,
+        source: Ty,
+        operand: &Expr,
+    ) -> Result<Option<(CombinatorInput, Ty)>> {
+        if matches!(operand, Expr::Array(items, _) if items.is_empty()) {
+            return Ok(Some((Settlement::Direct(Ty::VOID), Ty::BOTTOM)));
+        }
+        let kind = self.types.kind(source);
+        let collection = self.collection_kind(source).is_some();
+        if !(matches!(
+            kind,
+            TyKind::Array(_) | TyKind::Tuple(_) | TyKind::String | TyKind::Literal(_)
+        ) || collection
+            || builtins::typed_array(self.ctx, self.decls, kind).is_some())
+            || self.iterator_overridden(reader, source)
+        {
+            return Ok(None);
+        }
+        let Some(item) = builtins::iterated_element(self.ctx, self.decls, self.types, source)
+        else {
+            return Ok(None);
+        };
+        let mut item = self.element_read(reader, operand, source, item);
+        if self.types.is_promise_ty(item) {
+            // Coercing a promise to a wider payload adds an observable reaction.
+            if self.types.strip_nullish(item).1.is_some() {
+                return Ok(None);
+            }
+            // Collection cursors deliver boxed promises.
+            item = if collection {
+                Ty::DYNAMIC
+            } else {
+                self.resolve_cell_read(reader, item)
+            };
+        }
+        let action = match combinator {
+            Combinator::All => Adoption::Observe,
+            Combinator::Race => Adoption::Resolve,
+        };
+        self.typed_input(reader, item, 0, action)
     }
 
     fn resolve_callback_call(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         cb_ty: Ty,
         recv_ty: Option<Ty>,
         arg_tys: &[Ty],
@@ -263,34 +261,18 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_new_promise(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         args: &'h [Expr],
-        type_args: &'h [HirType],
         byte_offset: u32,
     ) -> Result<Ty> {
         let (value_loc, settlers) = self.settlement(s.inst, expr)?;
-        if !type_args.is_empty() {
-            let targs = self.eval_type_args(s.inst, type_args);
-            if let Some(&ta) = targs.first() {
-                self.constrain_promise_loc(value_loc, ta);
-            }
-        }
         let handles = self.settlement_arguments(settlers);
-        let Some((exec_expr, tail)) = args.split_first() else {
-            return Err(self.annotate_expr_error(
-                s,
-                diag!(
-                    codes::TYPE_MISMATCH,
-                    "new Promise requires an executor function"
-                ),
-                byte_offset,
-            ));
-        };
-        let exec_ty = self.eval_expr(s, exec_expr)?;
-        for extra in tail {
-            self.eval_expr(s, extra)?;
-        }
+        let exec_ty = self
+            .eval_args(s, args)?
+            .first()
+            .copied()
+            .unwrap_or(Ty::VOID);
         let promise_cell = self.types.cell(value_loc, CellKind::Promise);
         if exec_ty == Ty::BOTTOM {
             return Ok(promise_cell);
@@ -298,31 +280,39 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some((executor, _)) =
             self.resolve_callback_call(s, exec_ty, None, &handles, byte_offset)?
         {
-            self.record_executor(s.inst, expr, value_loc, executor, settlers)?;
+            self.record_executor(s.inst, expr, value_loc, executor, settlers);
         }
         Ok(promise_cell)
     }
 
-    fn settlement(&mut self, inst: InstanceId, expr: &Expr) -> Result<(LocId, [FuncIdentity; 2])> {
-        let Some(SiteResolution::Promise {
-            value_loc,
-            settlers,
-            ..
-        }) = self.site_mut(inst, expr)?.resolution
-        else {
-            return Err(Diagnostic::internal("missing promise settlement site"));
-        };
-        Ok((
-            value_loc,
-            settlers.map(|template| FuncIdentity {
-                template,
-                capture_owner: CaptureOwner::Instance(inst),
-            }),
-        ))
+    fn settlement(&mut self, inst: InstanceId, expr: &Expr) -> Result<(LocId, [FunctionValue; 2])> {
+        let settlers = self
+            .index
+            .expressions
+            .index(expr)
+            .and_then(|i| self.index.settlers.get(i))
+            .ok_or_else(|| Diagnostic::internal("missing promise settlement site"))?;
+        let (entry, value_loc, _) = self.storage_site(inst, expr, CellKind::Promise)?;
+        entry
+            .resolution
+            .get_or_insert(SiteResolution::Cell(value_loc));
+        let [resolve, reject] = settlers.map(|template| {
+            self.function_value(
+                inst,
+                FuncIdentity {
+                    template,
+                    capture_owner: CaptureOwner::Instance(inst),
+                },
+            )
+        });
+        Ok((value_loc, [resolve?, reject?]))
     }
 
-    fn settlement_arguments(&mut self, settlers: [FuncIdentity; 2]) -> [Ty; 2] {
-        settlers.map(|identity| {
+    fn settlement_arguments(&mut self, settlers: [FunctionValue; 2]) -> [Ty; 2] {
+        settlers.map(|handle| {
+            let FunctionValue::Typed(identity) = handle else {
+                return Ty::DYNAMIC;
+            };
             let ty = self.types.func(identity);
             self.mark_escaping_env(ty);
             ty
@@ -335,363 +325,192 @@ impl<'h, 'a> Solver<'h, 'a> {
         expr: &Expr,
         value_loc: LocId,
         call: CallTarget,
-        settlers: [FuncIdentity; 2],
-    ) -> Result<()> {
+        settlers: [FunctionValue; 2],
+    ) {
         let reason = self.call_throws(inst, call);
         self.reject_cell(value_loc, reason);
-        let arity = match call.callee() {
-            Some(FunctionTarget::Direct(target) | FunctionTarget::Closure(target)) => {
-                let view = self.index.view(self.instances[target].template);
-                if view.params.iter().any(|p| p.is_rest) {
-                    2
-                } else {
-                    view.params.len()
-                }
-            }
-            Some(FunctionTarget::Dispatcher(_) | FunctionTarget::Boxed(_)) => 2,
-            None => 0,
+        let supplied = match call.callee() {
+            Some(FunctionTarget::Direct(target) | FunctionTarget::Closure(target)) => self
+                .index
+                .view(self.instances[target].template)
+                .accepted_inputs(&settlers),
+            Some(FunctionTarget::Dispatcher(_) | FunctionTarget::Boxed) => &settlers,
+            None => &[],
         };
-        let handles = [
-            (arity >= 1).then_some(settlers[0]),
-            (arity >= 2).then_some(settlers[1]),
-        ];
-        self.set_promise_plan(
+        let handles = std::array::from_fn(|i| supplied.get(i).copied());
+        self.record_site(
             inst,
             expr,
-            PromisePlan::Invoke(PromiseExecutor { call, handles }),
-        )
+            SiteResolution::Promise {
+                value_loc,
+                executor: PromiseExecutor { call, handles },
+            },
+        );
     }
 
-    fn set_promise_plan(&mut self, inst: InstanceId, expr: &Expr, next: PromisePlan) -> Result<()> {
-        let Some(SiteResolution::Promise { plan, .. }) = &mut self.site_mut(inst, expr)?.resolution
-        else {
-            return Err(Diagnostic::internal("missing promise settlement plan"));
-        };
-        *plan = next;
-        Ok(())
-    }
-
-    fn clear_await_thenable(&mut self, inst: InstanceId, expr: &'h Expr) {
-        if let Some(site) = self.index.expressions.index(expr)
-            && let Some(entry) = self.inst_sites[inst].get_mut(site)
-            && let Some(SiteResolution::Promise { plan, .. }) = &mut entry.resolution
-        {
-            *plan = PromisePlan::AwaitValue;
+    pub(super) fn may_have_then(
+        &mut self,
+        reader: InstanceId,
+        ty: Ty,
+        offset: u32,
+    ) -> Result<bool> {
+        if self.types.kind(ty).is_promise() || !self.may_be_object(ty) {
+            return Ok(false);
         }
-    }
-
-    fn lookup_then(&mut self, s: &EvalState<'h>, ty: Ty, byte_offset: u32) -> Result<ThenLookup> {
         if matches!(self.types.kind(ty), TyKind::Union(_)) {
             for alt in self.types.alternatives(&ty).to_vec() {
-                if !matches!(self.lookup_then(s, alt, byte_offset)?, ThenLookup::None) {
-                    return Ok(ThenLookup::Dynamic);
+                if self.may_have_then(reader, alt, offset)? {
+                    return Ok(true);
                 }
             }
-            return Ok(ThenLookup::None);
+            return Ok(false);
         }
-        if self.types.is_promise_ty(ty) || !self.may_be_object(ty) {
-            return Ok(ThenLookup::None);
+        if ty == Ty::DYNAMIC
+            || self.types.is_open(ty)
+            || matches!(self.types.kind(ty), TyKind::Caught(_))
+        {
+            return Ok(true);
         }
-        self.subscriptions.read(s.inst, Fact::MutatesThen);
-        if ty == Ty::DYNAMIC || self.types.is_open(ty) {
-            return Ok(ThenLookup::Dynamic);
-        }
-        let missing = if self.facts.mutates_then {
-            ThenLookup::Dynamic
-        } else {
-            ThenLookup::None
-        };
-        if let Some(class) = self.resolve_class_inst(s.inst, ty, byte_offset)? {
+        let written = self
+            .facts
+            .query(reader, Flag::Source(DynamicSource::ThenWrite));
+        let field = if let Some(class) = self.resolve_class_inst(reader, ty, offset)? {
             let cid = self.class_insts[class].class;
-            if self.facts.mutates_then
-                || self
-                    .index
-                    .prototype_member(cid, "then", MemberKind::Getter)
-                    .is_some()
+            if [MemberKind::Getter, MemberKind::Method]
+                .into_iter()
+                .any(|kind| self.index.prototype_member(cid, "then", kind).is_some())
             {
-                return Ok(ThenLookup::Dynamic);
+                return Ok(true);
             }
-            if let Some(method) = self.index.prototype_member(cid, "then", MemberKind::Method) {
-                return Ok(ThenLookup::Static(ThenMember::Method(class, method)));
-            }
-            if let Some(loc) = self.class_field_loc(class, "then") {
-                let field_ty = self.read_loc(loc, s.inst);
-                return Ok(self.classify_then_field(field_ty, false));
-            }
-            return Ok(ThenLookup::None);
-        }
-        if let Some(props) = self.object_props_of(ty) {
-            if let Some(prop) = props
+            self.class_field_loc(class, "then")
+                .map(|loc| self.facts.read_storage(reader, loc).1)
+        } else if let Some(props) = self.object_props_of(ty) {
+            props
                 .into_iter()
                 .find(|prop| self.types.name_str(prop.name) == "then")
-            {
-                return Ok(self.classify_then_field(prop.ty, prop.optional));
-            }
-            return Ok(missing);
-        }
-        match self.types.kind(ty) {
-            TyKind::Cell {
-                kind: CellKind::Dict,
-                loc,
-            } => {
-                let value_ty = self.read_loc(loc, s.inst);
-                Ok(self.classify_then_field(value_ty, true))
-            }
-            TyKind::Func(_)
-            | TyKind::Array(_)
-            | TyKind::Tuple(_)
-            | TyKind::ClassConstructor(_)
-            | TyKind::Cell {
-                kind: CellKind::Array | CellKind::LocalArray,
-                ..
-            } => Ok(missing),
-            _ => Ok(ThenLookup::None),
-        }
-    }
-
-    fn classify_then_field(&self, field_ty: Ty, optional: bool) -> ThenLookup {
-        if self.facts.mutates_then || self.types.is_open(field_ty) || field_ty == Ty::DYNAMIC {
-            ThenLookup::Dynamic
-        } else if !self.types.has_func(field_ty) {
-            ThenLookup::None
-        } else if optional || !self.types.is_function_set(field_ty) {
-            ThenLookup::Dynamic
+                .map(|p| p.ty)
         } else {
-            ThenLookup::Static(ThenMember::Field(field_ty))
+            let kind = self.types.kind(ty);
+            return Ok(written
+                && (kind.is_array()
+                    || matches!(
+                        kind,
+                        TyKind::Func(_) | TyKind::Tuple(_) | TyKind::ClassConstructor(_)
+                    )));
+        };
+        Ok(written
+            || field.is_some_and(|ty| {
+                self.types.is_open(ty) || ty == Ty::DYNAMIC || self.types.has_func(ty)
+            }))
+    }
+
+    /// Observing a native promise needs no property lookup. Resolving a second promise
+    /// with its outcome can invoke a getter on the fulfilled value again.
+    pub(super) fn adoption(
+        &mut self,
+        reader: InstanceId,
+        input: Ty,
+        offset: u32,
+        action: Adoption,
+    ) -> Result<(Settlement, Ty)> {
+        if let Some((plan, reason)) = self.typed_input(reader, input, offset, action)? {
+            return Ok((plan.into(), reason));
         }
+        self.make_dynamic(input);
+        let target = self.runtime_instance(Runtime::AssimilateThenable, Some(reader))?;
+        Ok((Settlement::Thenable(target), Ty::BOXED_REASON))
     }
 
-    fn settlement_needs_assimilation(
+    fn typed_input(
         &mut self,
-        s: &EvalState<'h>,
-        value: LocId,
-        byte_offset: u32,
-    ) -> Result<bool> {
-        let settled = self.read_loc(value, s.inst);
-        Ok(self.types.is_promise_ty(settled)
-            || !matches!(self.lookup_then(s, settled, byte_offset)?, ThenLookup::None))
+        reader: InstanceId,
+        input: Ty,
+        offset: u32,
+        action: Adoption,
+    ) -> Result<Option<(CombinatorInput, Ty)>> {
+        if self.types.is_promise_ty(input) {
+            let payload = self.awaited_type(reader, input);
+            if action == Adoption::Observe || !self.may_have_then(reader, payload, offset)? {
+                return Ok(Some((
+                    Settlement::Native(payload),
+                    self.promise_reason(reader, input),
+                )));
+            }
+        } else {
+            let ty = self.resolve_cell_read(reader, input);
+            if !self.may_have_then(reader, ty, offset)? {
+                return Ok(Some((Settlement::Direct(input), Ty::BOTTOM)));
+            }
+        }
+        Ok(None)
     }
 
-    fn eval_dynamic_await_thenable(
+    pub(super) fn async_result(
         &mut self,
-        s: &mut EvalState<'h>,
-        expr: &'h Expr,
-        operand: &'h Expr,
-        raw: Ty,
-        ty: Ty,
-    ) -> Result<Ty> {
-        self.raise_type(Ty::BOXED_REASON);
-        self.make_dynamic(ty);
-        self.record_coercion(s.inst, operand, raw, Ty::DYNAMIC);
-        self.demand_runtime(s.inst, Runtime::AssimilateThenable)?;
-        self.set_promise_plan(s.inst, expr, PromisePlan::DynamicAwait)?;
-        Ok(Ty::DYNAMIC)
+        reader: InstanceId,
+        expr: &Expr,
+        input: Value,
+        offset: u32,
+    ) -> Result<(Ty, Provenance)> {
+        let site = self.index.expressions.index(expr);
+        let key = (site, Runtime::AssimilateThenable);
+        let primitive = matches!(
+            site.and_then(|index| self.inst_sites[reader].get(index)?.resolution),
+            Some(SiteResolution::Primitive { .. })
+        );
+        let payload = self.runs_natively(reader)
+            && self.instances[reader].template
+                == self.index.runtime_template(Runtime::ReadPromise.name())?;
+        let (plan, reason) = if primitive || payload {
+            (Settlement::Direct(input.ty), Ty::BOTTOM)
+        } else {
+            self.adoption(reader, input.ty, offset, Adoption::Resolve)?
+        };
+        let promise = match plan {
+            Settlement::Thenable(target) => {
+                self.generated_calls[reader].insert(key, target);
+                self.apply_generated(reader, site, Runtime::AssimilateThenable, target, &[input])
+            }
+            _ => {
+                self.generated_calls[reader].remove(&key);
+                if matches!(plan, Settlement::Direct(_)) {
+                    return Ok((input.ty, input.origin));
+                }
+                input.origin
+            }
+        };
+        let thrown = self.instances[reader].throw_loc;
+        self.write_reason(thrown, reason);
+        let rejection = self.project(reader, expr, promise, Selector::Rejected);
+        self.facts.write_origin(thrown, rejection);
+        Ok((
+            plan.value(),
+            self.project(reader, expr, promise, Selector::Fulfilled),
+        ))
     }
 
     pub(super) fn eval_await(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         operand: &'h Expr,
         byte_offset: u32,
     ) -> Result<Ty> {
         let raw = self.eval_expr(s, operand)?;
-        let reason = self.promise_reason(s.inst, raw);
+        let (plan, reason) = self.adoption(s.inst, raw, byte_offset, Adoption::Observe)?;
         self.raise_type(reason);
-        let ty = self.resolve_cell_read(s.inst, raw);
-        if ty == Ty::BOTTOM {
-            return Ok(Ty::BOTTOM);
-        }
-        let (stripped, abs) = self.types.strip_nullish(ty);
-        let then_member = match self.lookup_then(s, stripped, byte_offset)? {
-            ThenLookup::None => {
-                self.clear_await_thenable(s.inst, expr);
-                return Ok(self.awaited_type(s.inst, ty));
-            }
-            ThenLookup::Dynamic if self.types.is_promise_ty(stripped) => {
-                return Err(self.annotate_expr_error(
-                    s,
-                    Diagnostic::unsupported(
-                        "awaiting a union that may be a thenable is not supported yet",
-                    ),
-                    byte_offset,
-                ));
-            }
-            ThenLookup::Static(member) if abs.is_none() => member,
-            _ => return self.eval_dynamic_await_thenable(s, expr, operand, raw, ty),
-        };
-        let (value_loc, settlers) = self.settlement(s.inst, expr)?;
-        if self.settlement_needs_assimilation(s, value_loc, byte_offset)? {
-            return self.eval_dynamic_await_thenable(s, expr, operand, raw, ty);
-        }
-        let handles = self.settlement_arguments(settlers);
-        let call = match then_member {
-            ThenMember::Method(class, method_tid) => {
-                let target = self.request_instance(
-                    InstanceReq::new(method_tid, &handles, Some(s.inst))
-                        .receiver(Some(Receiver::Class(class)))
-                        .at(byte_offset),
-                )?;
-                Some(CallTarget::Method(FunctionTarget::Direct(target)))
-            }
-            ThenMember::Field(then_ty) => self
-                .resolve_callback_call(s, then_ty, Some(stripped), &handles, byte_offset)?
-                .map(|(call, _)| call),
-        };
-        if self.settlement_needs_assimilation(s, value_loc, byte_offset)? {
-            return self.eval_dynamic_await_thenable(s, expr, operand, raw, ty);
-        }
-        if let Some(call) = call {
-            self.record_executor(s.inst, expr, value_loc, call, settlers)?;
-        }
-        let promise_cell = self.types.cell(value_loc, CellKind::Promise);
-        let reason = self.promise_reason(s.inst, promise_cell);
-        self.raise_type(reason);
-        Ok(self.awaited_type(s.inst, promise_cell))
-    }
-
-    pub(super) fn eval_promise_reaction(
-        &mut self,
-        s: &mut EvalState<'h>,
-        expr: &'h Expr,
-        promise_ty: Ty,
-        name: &str,
-        args: &'h [Expr],
-        byte_offset: u32,
-    ) -> Result<Ty> {
-        let kind = match name {
-            "then" => ReactionKind::Then,
-            "catch" => ReactionKind::Catch,
-            _ => ReactionKind::Finally,
-        };
-        let inner_raw = self.awaited_type(s.inst, promise_ty);
-        let incoming_reason = self.promise_reason(s.inst, promise_ty);
-        let (fulfilled_expr, rejected_expr) = match kind {
-            ReactionKind::Then => (args.first(), args.get(1)),
-            ReactionKind::Catch => (None, args.first()),
-            ReactionKind::Finally => (args.first(), None),
-        };
-        let f_ty = match fulfilled_expr {
-            Some(e) => Some(self.eval_expr(s, e)?),
-            None => None,
-        };
-        let g_ty = match rejected_expr {
-            Some(e) => Some(self.eval_expr(s, e)?),
-            None => None,
-        };
-        let extra_start = match kind {
-            ReactionKind::Then => 2,
-            ReactionKind::Catch | ReactionKind::Finally => 1,
-        };
-        for extra in args.get(extra_start..).unwrap_or(&[]) {
-            self.eval_expr(s, extra)?;
-        }
-        if f_ty == Some(Ty::BOTTOM) || g_ty == Some(Ty::BOTTOM) {
-            return Ok(Ty::BOTTOM);
-        }
-        let is_handler =
-            |ty: Ty| ty == Ty::DYNAMIC || self.types.has_func(ty) || self.types.is_open(ty);
-        let f_present = f_ty.filter(|&t| is_handler(t));
-        let g_present = g_ty.filter(|&t| is_handler(t));
-        if g_ty.is_some_and(|ty| self.types.is_open(ty) || ty == Ty::DYNAMIC) {
-            self.observe_exception(incoming_reason);
-        }
-
-        let mut reason = if g_present.is_some_and(|ty| {
-            self.types
-                .alternatives(&ty)
-                .iter()
-                .all(|&member| matches!(self.types.kind(member), TyKind::Func(_)))
-        }) {
-            Ty::BOTTOM
+        if let Settlement::Thenable(target) = plan {
+            self.record_coercion(s.inst, operand, raw, Ty::DYNAMIC);
+            self.record_site(s.inst, expr, SiteResolution::DynamicAwait(target));
         } else {
-            incoming_reason
-        };
-        // A callback that ignores its parameter can be resolved before the promise settles.
-        let fulfilled_args = if kind == ReactionKind::Finally {
-            Some(&[][..])
-        } else if inner_raw != Ty::BOTTOM {
-            Some(std::slice::from_ref(&inner_raw))
-        } else {
-            f_present
-                .filter(|ty| {
-                    self.types.func_members(ty).all(|id| {
-                        let view = self.index.view(id.template);
-                        view.params.is_empty()
-                            && !matches!(
-                                view.kind,
-                                TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_)
-                            )
-                    })
-                })
-                .map(|_| &[][..])
-        };
-        let caught = g_present.map(|_| self.types.caught_value(incoming_reason));
-        let mut assimilate = None;
-        let mut handler = |callback: Option<Ty>, inputs: Option<&[Ty]>| -> Result<_> {
-            if let Some(ty) = callback {
-                self.mark_escaping_env(ty);
-                if let Some(args) = inputs
-                    && let Some((call, result)) =
-                        self.resolve_callback_call(s, ty, None, args, byte_offset)?
-                {
-                    let thrown = self.call_throws(s.inst, call);
-                    let adopted = if result == Ty::DYNAMIC {
-                        assimilate = Some(self.runtime_instance(
-                            Runtime::AssimilateThenable,
-                            Some(s.inst),
-                            [],
-                            None,
-                        )?);
-                        Ty::BOXED_REASON
-                    } else {
-                        self.promise_reason(s.inst, result)
-                    };
-                    reason = self.types.join_reasons(reason, thrown);
-                    reason = self.types.join_reasons(reason, adopted);
-                    return Ok((Some((call, ty)), self.awaited_type(s.inst, result)));
-                }
-            }
-            Ok((None, Ty::BOTTOM))
-        };
-        let (on_fulfilled, f_ret) = handler(f_present, fulfilled_args)?;
-        let (on_rejected, g_ret) = handler(g_present, Some(caught.as_slice()))?;
-
-        let ret_settled = if kind == ReactionKind::Finally {
-            inner_raw
-        } else {
-            let fulfilled = match f_present {
-                None => inner_raw,
-                Some(ty) if self.types.strip_nullish(ty).1.is_some() => {
-                    self.types.join(inner_raw, f_ret)
-                }
-                Some(_) => f_ret,
-            };
-            self.types.join(fulfilled, g_ret)
-        };
-
-        let helper = self.intern_helper(
-            HelperSpec::PromiseReaction(PromiseReaction {
-                kind,
-                promise_ty,
-                inner_ty: inner_raw,
-                on_fulfilled,
-                on_rejected,
-                assimilate,
-                ret_ty: ret_settled,
-            }),
-            byte_offset,
-        );
-        let (site, result, cell) = self.storage_site(s.inst, expr, CellKind::Promise)?;
-        site.resolution = Some(SiteResolution::PromiseReaction { result, helper });
-        self.reject_cell(result, reason);
-        self.write_loc(result, ret_settled);
-        Ok(cell)
+            self.clear_site(s.inst, expr);
+        }
+        Ok(plan.value())
     }
 
     pub(super) fn eval_timer_start(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         name: &str,
         args: &'h [Expr],
@@ -725,14 +544,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.resolve_callback_call(s, cb_ty, Some(Ty::TIMER), extras, byte_offset)?
         {
             let inputs = self.types.tuple(&inputs);
-            let helper = self.intern_helper(
-                HelperSpec::TimerRunner {
-                    schedule,
-                    cb_call,
-                    inputs,
-                },
-                byte_offset,
-            );
+            let helper = self.helpers.timers.insert(TimerRunner {
+                schedule,
+                cb_call,
+                inputs,
+            });
             self.record_site(s.inst, expr, SiteResolution::TimerStart { helper });
         }
         Ok(Ty::TIMER)
@@ -740,7 +556,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_timer_clear(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         args: &'h [Expr],
     ) -> Result<Ty> {
@@ -762,7 +578,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 loc,
                 kind: CellKind::Promise,
             } => {
-                let value = self.read_loc(loc, inst);
+                let value = self.facts.read_storage(inst, loc).1;
                 self.awaited_type(inst, value)
             }
             TyKind::Union(_) => self
@@ -773,12 +589,5 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .unwrap_or(Ty::BOTTOM),
             _ => ty,
         }
-    }
-
-    pub(super) fn constrain_promise_loc(&mut self, loc: LocId, expected: Ty) {
-        if self.types.is_open(expected) {
-            return;
-        }
-        self.facts.declare(loc, expected);
     }
 }

@@ -20,15 +20,28 @@ use pliron::{
     verify_err,
 };
 
-pliron::dict_key!(ASSERT_PRESENT, "perry_assert_present");
-pliron::dict_key!(PROVEN_PRESENT, "perry_proven_present");
-
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OptionalErr {
     #[error("{0} expects a perry.optional operand")]
     NotOptional(&'static str),
     #[error("{0} result type does not match its operand")]
     Result(&'static str),
+}
+
+/// Omission and explicit undefined compare alike, but retain distinct storage sentinels.
+pub(crate) fn literal_absence(op: &dyn Op) -> Option<Absence> {
+    if op.is::<NullOp>() {
+        Some(Absence::Null)
+    } else if op.is::<UndefinedOp>() || op.is::<OmittedOp>() {
+        Some(Absence::Undefined)
+    } else {
+        None
+    }
+}
+
+/// A void result carries only `undefined`.
+pub fn void_type(ctx: &Context) -> TypeHandle {
+    OptionalType::get(ctx, crate::NeverType::get(ctx).into()).into()
 }
 
 /// The `T` of an optional type, if `ty` is one.
@@ -186,45 +199,19 @@ op_schema! {
     error = OptionalErr::Result("perry.optional_cast");
 }
 
-impl OptionalCastOp {
-    /// Preserve a source non-null assertion without changing the runtime value.
-    pub fn assert_present(ctx: &mut Context, value: Value) -> Self {
-        let op = Self::new(ctx, value, value.get_type(ctx));
-        op.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ASSERT_PRESENT.clone(), UnitAttr::new());
-        op
-    }
-
-    pub(crate) fn asserts_presence(&self, ctx: &Context) -> bool {
-        crate::receivers::has_marker(ctx, self, &ASSERT_PRESENT)
-    }
-}
-
 op_schema! {
     /// Extract the defined value or throw a catchable `TypeError` on `undefined`. Emitted at
     /// typed boundaries and before property access, matching ECMAScript `TypeError` semantics.
     pub UnwrapOp(value) -> fallible;
     name = "perry.unwrap";
-    format = "$0 ` : ` type($0)";
+    format = "$0 ` : ` type($0) opt_attr($perry_require_non_null, $UnitAttr, label($receiver)) opt_attr($perry_proven_present, $UnitAttr, label($present))";
+    attributes = (perry_require_non_null: UnitAttr, perry_proven_present: UnitAttr);
     constructors { pub new(value: Value) => infer(value); }
     result(ctx, value: Value): TypeHandle = inner(ctx, value, "perry.unwrap");
     error = OptionalErr::Result("perry.unwrap");
 }
 
 impl UnwrapOp {
-    pub(crate) fn mark_present(&self, ctx: &mut Context) {
-        self.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(PROVEN_PRESENT.clone(), UnitAttr::new());
-    }
-
-    pub fn proven_present(&self, ctx: &Context) -> bool {
-        crate::receivers::has_marker(ctx, self, &PROVEN_PRESENT)
-    }
-
     /// A property receiver: `null` is a compile error unless `prove-optional-reads` proves it
     /// excluded at this use. `undefined` keeps the runtime `TypeError`.
     pub fn receiver(
@@ -234,7 +221,10 @@ impl UnwrapOp {
     ) -> Result<Self> {
         let op = Self::new(ctx, value)?;
         if absence(ctx, value.get_type(ctx)).is_some_and(Absence::admits_null) {
-            crate::receivers::require_non_null(ctx, &op, span());
+            op.set_attr_perry_require_non_null(ctx, UnitAttr::new());
+            if let Some(span) = span() {
+                crate::set_source_span(ctx, &op, &span);
+            }
         }
         Ok(op)
     }

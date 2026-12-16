@@ -12,7 +12,7 @@ use pliron::{
     op::Op,
 };
 use std::collections::HashMap;
-use wit_parser::{Resolve, Type, WorldId};
+use wit_parser::Type;
 
 /// Validate source number/bigint distinctions before exposing integer domains to MIR.
 fn constrain_numbers(ctx: &mut Context, function: &FuncOp, exports: &[&Export]) -> Result<()> {
@@ -23,9 +23,10 @@ fn constrain_numbers(ctx: &mut Context, function: &FuncOp, exports: &[&Export]) 
         },
         r#type::TypedHandle,
     };
-    let existing =
-        perry_mir::wit_signature(ctx, function).unwrap_or_else(|| function.get_type(ctx));
-    let ty = TypedHandle::<FunctionType>::from_handle(existing, ctx).to_diag(ctx)?;
+    let ty = match perry_mir::wit_signature(ctx, function) {
+        Some(ty) => TypedHandle::<FunctionType>::from_handle(ty, ctx).to_diag(ctx)?,
+        None => function.get_type(ctx),
+    };
     let (mut args, mut results) = (ty.deref(ctx).arg_types(), ty.deref(ctx).res_types());
     let mut common = vec![None; args.len() + results.len()];
     for (member, &export) in exports.iter().enumerate() {
@@ -108,7 +109,7 @@ pub(super) fn exports(
     targets: Vec<perry_frontend::ExportTarget>,
 ) -> Result<Vec<Export>> {
     use perry_frontend::ExportTarget;
-    let resolve = layouts.resolve;
+    let resolve = layouts.world.resolve;
     let mut bound = Vec::with_capacity(targets.len());
     for target in targets {
         let (mir_function, entry, annotations, source_name, command) = match target {
@@ -142,8 +143,8 @@ pub(super) fn exports(
             }
         };
         let function = entry.function;
-        let core_name = entry.core_name(resolve);
-        let signature = layouts.signature(function, false);
+        let core_name = entry.core_name();
+        let signature = layouts.world.export_signature(function);
         let implementation = mir_function.get_symbol_name(ctx).to_string();
         let expected_async = function.kind.is_async();
         if !command && perry_mir::is_async(ctx, &mir_function) != expected_async {
@@ -256,20 +257,13 @@ pub(super) fn finalize_exports(
     Ok(())
 }
 
-/// Names of the interfaces `world` imports.
-pub(super) fn imports(resolve: &Resolve, world_id: WorldId) -> Vec<String> {
-    perry_contract::world_interfaces(&resolve.worlds[world_id].imports)
-        .map(|(key, _)| resolve.name_world_key(key))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn exported_declarations_survive_reordering() -> anyhow::Result<()> {
-        let mut resolve = Resolve::default();
+        let mut resolve = wit_parser::Resolve::default();
         let package = resolve.push_source("api.wit",
             "package test:order; world api { record point { n: u32, label: string } export left: func(x: point, y: point) -> point; export right: func() -> string; }")?;
         let world = resolve.select_world(&[package], Some("api"))?;
@@ -279,7 +273,13 @@ mod tests {
             "export function left(x: {n:number,label:string}, y: {n:number,label:string}) { return x; } export function right() { return 'r'; }",
             "order.ts",
             &Default::default(),
-            &perry_frontend::wit::WorldTypes::new(&resolve, Some(world)),
+            &perry_frontend::wit::WorldTypes::with_imports(
+                &resolve,
+                world,
+                &Default::default(),
+                |_, _, _| None::<()>,
+            )?
+            .0,
             Some((&resolve, world)),
         )?;
         let mut targets = program.exports;

@@ -18,6 +18,9 @@ pub(super) fn is_integer64(ctx: &Context, ty: TypeHandle) -> bool {
 /// `ty` widened to also admit `state`: `T | undefined` from `T`, and `T | null | undefined`
 /// from `T | null`.
 pub(super) fn admitting(ctx: &Context, ty: TypeHandle, state: perry_mir::Absence) -> TypeHandle {
+    if ty.deref(ctx).is::<JsonType>() {
+        return ty;
+    }
     let states = absence(ctx, ty).map_or(state, |existing| existing.join(state));
     let inner = present_type(ctx, ty);
     perry_mir::OptionalType::get_with(ctx, inner, states).into()
@@ -28,11 +31,9 @@ pub(super) fn result_carrier(
     solved: TypeHandle,
     operands: &[Value],
 ) -> TypeHandle {
-    if !admits_undefined(ctx, solved)
-        && !solved.deref(ctx).is::<JsonType>()
-        && operands
-            .iter()
-            .any(|v| admits_undefined(ctx, v.get_type(ctx)))
+    if operands
+        .iter()
+        .any(|v| admits_undefined(ctx, v.get_type(ctx)))
     {
         admitting(ctx, solved, perry_mir::Absence::Undefined)
     } else {
@@ -62,27 +63,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         optional_value(ctx, value.get_type(ctx)).is_some()
     }
 
-    /// ECMAScript coercion of `T | undefined` for arithmetic, ordering and concatenation:
-    /// `undefined` becomes `NaN` or `"undefined"`. Other values pass through.
-    pub(super) fn arithmetic(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        if let Some(json) = self.json_operand(ctx, value) {
-            let primitive = self.primitive_operand(ctx, json, "number")?;
-            return Ok(self.intrinsic(ctx, Intrinsic::JsonToNumber, vec![primitive]));
-        }
-        let Some(inner) = optional_value(ctx, value.get_type(ctx)) else {
-            return Ok(value);
-        };
-        Ok(
-            if inner.deref(ctx).is::<pliron::builtin::types::FP64Type>() {
-                self.emit_value(ToNumberOp::new(ctx, value), ctx)
-            } else if inner.deref(ctx).is::<StringType>() {
-                self.emit_value(ToStringOp::new(ctx, value), ctx)
-            } else {
-                value
-            },
-        )
-    }
-
     /// ToPrimitive of a dynamic `value` with `hint` ("default", "number" or "string"), by the
     /// runtime module, which calls a guest `valueOf` or `toString`. In a program without function
     /// values, the native operation that takes the value converts it.
@@ -108,14 +88,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         hint: &str,
     ) -> Result<Option<Value>> {
-        let Some(target) = self
-            .runtime_target(crate::engine::solve::Runtime::ToPrimitive)
-            .filter(|target| target.hooks == Some(true))
-        else {
+        let Some(target) = self.runtime_target(crate::engine::solve::Runtime::ToPrimitive) else {
             return Ok(None);
         };
         let hint = self.string(ctx, hint);
-        self.invoke_runtime(ctx, target, (&[value, hint]).into())
+        self.call_instance(ctx, target, &[value, hint])
     }
 
     /// ToPropertyKey of a dynamic `key`: ToPrimitive with the string hint, then a symbol or
@@ -123,20 +100,6 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn property_key(&mut self, ctx: &mut Context, key: Value) -> Result<Value> {
         let key = self.primitive_operand(ctx, key, "string")?;
         Ok(self.intrinsic(ctx, Intrinsic::JsonPropertyKey, vec![key]))
-    }
-
-    /// ToNumber of a boolean (1 or 0); other values pass through.
-    pub(super) fn boolean_number(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        if Kind::of(ctx, value.get_type(ctx)) != Some(Kind::Boolean) {
-            return Ok(value);
-        }
-        self.choose(
-            ctx,
-            pliron::builtin::types::FP64Type::get(ctx).into(),
-            value,
-            |b, ctx| Ok(b.number(ctx, 1.0)),
-            |b, ctx| Ok(b.number(ctx, 0.0)),
-        )
     }
 
     /// Extract the defined value of `T | undefined`, throwing `TypeError` on `undefined`.
@@ -152,6 +115,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn receiver(
         &mut self,
         ctx: &mut Context,
+        site: &Expr,
         value: Value,
         byte_offset: u32,
     ) -> Result<Value> {
@@ -159,13 +123,25 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(value);
         }
         let locations = &self.shapes.locations;
-        let op =
-            UnwrapOp::receiver(ctx, value, || locations.member_span(byte_offset)).to_diag(ctx)?;
+        // An assertion waives the diagnostic. The unwrap still throws on an absent value.
+        use crate::engine::types::LocalFlags;
+        let saved_assertion = if let Some((Expr::LocalGet(id), _)) = hir_compat::member(site) {
+            let info = self.shapes.specialization.instances.local(*id)?;
+            info.flags.contains(LocalFlags::NON_NULL_ASSERTION) && !info.reassigned()
+        } else {
+            false
+        };
+        let op = if saved_assertion || locations.asserted_receiver(byte_offset) {
+            UnwrapOp::new(ctx, value)
+        } else {
+            UnwrapOp::receiver(ctx, value, || locations.member_span(byte_offset))
+        }
+        .to_diag(ctx)?;
         Ok(self.emit_value(op, ctx))
     }
 
-    /// Dispatch an optional value, unwrapping only on its present branch.
-    pub(super) fn match_optional(
+    /// Convert only reachable values, unwrapping optionals on the present branch.
+    pub(super) fn map_present(
         &mut self,
         ctx: &mut Context,
         value: Value,
@@ -174,6 +150,24 @@ impl<'s> FunctionBuilder<'s, '_> {
         null: impl FnOnce(&mut Self, &mut Context) -> Result<Value>,
         present: impl FnOnce(&mut Self, &mut Context, Value) -> Result<Value>,
     ) -> Result<Value> {
+        let ty = value.get_type(ctx);
+        let Some((inner, states)) = optional_parts(ctx, ty) else {
+            return if ty.deref(ctx).is::<NeverType>() {
+                self.fit(ctx, value, target)
+            } else {
+                present(self, ctx, value)
+            };
+        };
+        if inner.deref(ctx).is::<NeverType>() {
+            return match states {
+                perry_mir::Absence::Undefined => undefined(self, ctx),
+                perry_mir::Absence::Null => null(self, ctx),
+                perry_mir::Absence::Both => {
+                    let is_null = self.is_null(ctx, value)?;
+                    self.choose(ctx, target, is_null, null, undefined)
+                }
+            };
+        }
         let is_undefined = self.emit_value(IsUndefinedOp::new(ctx, value), ctx);
         self.choose(ctx, target, is_undefined, undefined, |b, ctx| {
             let is_null = b.emit_value(IsNullOp::new(ctx, value), ctx);
@@ -182,30 +176,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 present(b, ctx, defined)
             })
         })
-    }
-
-    /// View `value` with `undefined` excluded from its absence states (after a `!== undefined` check).
-    pub(super) fn strip_undefined(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        let ty = value.get_type(ctx);
-        match optional_parts(ctx, ty) {
-            Some((_, perry_mir::Absence::Undefined)) => self.defined(ctx, value),
-            Some((inner, perry_mir::Absence::Both)) => {
-                let target =
-                    perry_mir::OptionalType::get_with(ctx, inner, perry_mir::Absence::Null).into();
-                let is_null = self.emit_value(IsNullOp::new(ctx, value), ctx);
-                self.choose(
-                    ctx,
-                    target,
-                    is_null,
-                    |b, ctx| Ok(b.emit_value(NullOp::new(ctx, target), ctx)),
-                    |b, ctx| {
-                        let defined = b.defined(ctx, value)?;
-                        b.fit(ctx, defined, target)
-                    },
-                )
-            }
-            _ => Ok(value),
-        }
     }
 
     /// View `value` as `T | undefined`.
@@ -226,8 +196,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         target: TypeHandle,
     ) -> Result<Value> {
         let ty = value.get_type(ctx);
+        if ty == target {
+            return Ok(value);
+        }
         // A value that never materializes takes any type.
-        if self.never_values.contains(&value) {
+        if ty.deref(ctx).is::<NeverType>() {
             return Ok(if admits_undefined(ctx, target) {
                 self.emit_value(UndefinedOp::with_type(ctx, target), ctx)
             } else {
@@ -255,7 +228,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let value = self.defined(ctx, value)?;
                 return self.fit(ctx, value, target);
             };
-            return self.match_optional(
+            return self.map_present(
                 ctx,
                 value,
                 target,
@@ -326,8 +299,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return Ok(self.intrinsic(ctx, convert, vec![value]));
             }
         }
-        if ty.deref(ctx).is::<JsonType>() && target.deref(ctx).is::<ExceptionType>() {
-            return Ok(self.intrinsic(ctx, Intrinsic::JsonToException, vec![value]));
+        if source != target && target.deref(ctx).is::<ExceptionType>() {
+            let payload = self.box_json(ctx, value)?;
+            return Ok(self.intrinsic(ctx, Intrinsic::JsonToException, vec![payload]));
         }
         if ty.deref(ctx).is::<JsonType>()
             && ty != target
@@ -335,20 +309,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         {
             return self.decode_json(ctx, value, target);
         }
-        let thrown = present_type(ctx, ty);
-        let wanted = present_type(ctx, target);
-        if thrown.deref(ctx).is::<ExceptionType>() && thrown != wanted {
+        if source.deref(ctx).is::<ExceptionType>() && source != wanted {
             let value = self.emit_value(perry_mir::JsonBoxOp::new(ctx, value), ctx);
             return self.fit(ctx, value, target);
         }
-        if (thrown.deref(ctx).is::<BigIntType>() && is_integer64(ctx, wanted))
-            || (is_integer64(ctx, thrown) && wanted.deref(ctx).is::<BigIntType>())
+        if (source.deref(ctx).is::<BigIntType>() && is_integer64(ctx, wanted))
+            || (is_integer64(ctx, source) && wanted.deref(ctx).is::<BigIntType>())
         {
             let defined = self.defined(ctx, value)?;
             let casted = self.emit_value(NumericCastOp::new(ctx, defined, wanted), ctx);
             return self.fit(ctx, casted, target);
         }
-        let zero_sized_callable = thrown.deref(ctx).is::<FP64Type>()
+        let zero_sized_callable = source.deref(ctx).is::<FP64Type>()
             .then(|| perry_mir::typed::<RecordType>(ctx, wanted))
             .flatten()
             .filter(|rec| {
@@ -357,43 +329,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                     && matches!(r.fields().as_deref(), Ok([(_, field_ty)]) if field_ty.deref(ctx).is::<IntegerType>())
             });
         if let Some(rec) = zero_sized_callable {
-            let materialize = |b: &mut Self, ctx: &mut Context| {
-                let flag = b.boolean(ctx, true);
-                let alloc = b.emit_value(AllocOp::new(ctx, rec, vec![flag]), ctx);
-                b.fit(ctx, alloc, target)
-            };
-            if let Some(states) = absence(ctx, target)
-                && self.is_optional(ctx, value)
-            {
-                return self.match_optional(
-                    ctx,
-                    value,
-                    target,
-                    |b, ctx| {
-                        if states.admits_undefined() {
-                            Ok(b.emit_value(UndefinedOp::with_type(ctx, target), ctx))
-                        } else {
-                            let _ = b.defined(ctx, value)?;
-                            materialize(b, ctx)
-                        }
-                    },
-                    |b, ctx| {
-                        if states.admits_null() {
-                            Ok(b.emit_value(NullOp::new(ctx, target), ctx))
-                        } else {
-                            let _ = b.defined(ctx, value)?;
-                            materialize(b, ctx)
-                        }
-                    },
-                    |b, ctx, _| materialize(b, ctx),
-                );
-            }
-            let _ = self.defined(ctx, value)?;
-            return materialize(self, ctx);
+            let flag = self.boolean(ctx, true);
+            let alloc = self.emit_value(AllocOp::new(ctx, rec, vec![flag]), ctx);
+            return self.fit(ctx, alloc, target);
         }
-        if ty == target {
-            Ok(value)
-        } else if ty.deref(ctx).is::<JsonType>() && target.deref(ctx).is::<perry_mir::DateType>() {
+        if ty.deref(ctx).is::<JsonType>() && target.deref(ctx).is::<perry_mir::DateType>() {
             // A dynamic value is a date where it has a date's time value, which `JsonDate` checks.
             Ok(self.intrinsic(ctx, Intrinsic::JsonDate, vec![value]))
         } else if optional_value(ctx, target) == Some(ty) {
@@ -618,6 +558,11 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     /// An ECMAScript number used as an array index (out-of-bounds reads yield `undefined`).
     pub(super) fn index(&mut self, ctx: &mut Context, index: &'s Expr) -> Result<Value> {
+        if let Expr::String(name) = index
+            && let Some(i) = perry_mir::array_index(name.as_bytes())
+        {
+            return Ok(self.number(ctx, f64::from(i)));
+        }
         let index = self.expression(ctx, index)?;
         self.checked_number(ctx, index, "array indices must be numbers")
     }
@@ -638,13 +583,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         message: &str,
     ) -> Result<Value> {
-        let value = self.arithmetic(ctx, value)?;
+        let present = present_type(ctx, value.get_type(ctx));
         ensure_diag!(
-            kind(ctx, value)? == Kind::Number,
+            present.deref(ctx).is::<NeverType>()
+                || matches!(Kind::of(ctx, present), Some(Kind::Number | Kind::Json)),
             codes::TYPE_MISMATCH,
             "{message}"
         );
-        Ok(value)
+        self.convert_number(ctx, value, Intrinsic::JsonToNumber)
     }
 
     /// An optional numeric argument, or `default`.
@@ -702,28 +648,83 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         mode: DisplayMode,
     ) -> Result<Value> {
-        if let Some(inner) = optional_value(ctx, value.get_type(ctx)) {
-            if inner.deref(ctx).is::<StringType>() {
-                return Ok(self.emit_value(ToStringOp::new(ctx, value), ctx));
+        if optional_value(ctx, value.get_type(ctx))
+            .is_some_and(|ty| ty.deref(ctx).is::<StringType>())
+        {
+            return Ok(self.emit_value(ToStringOp::new(ctx, value), ctx));
+        }
+        self.map_text(ctx, value, "null", |b, ctx, value, kind| {
+            if kind == Kind::Exception && !matches!(mode, DisplayMode::Console) {
+                let (cases, symbol) = b
+                    .shapes
+                    .specialization
+                    .exception_displays(b.frame.owner, b.runtime_site);
+                return b.display_exception(ctx, value, mode, cases, symbol);
             }
-            let ty = StringType::get(ctx).into();
-            return self.match_optional(
-                ctx,
-                value,
-                ty,
-                |b, ctx| Ok(b.string(ctx, "undefined")),
-                |b, ctx| Ok(b.string(ctx, "null")),
-                |b, ctx, defined| b.display_as(ctx, defined, mode),
-            );
-        }
-        if kind(ctx, value)? == Kind::Exception && !matches!(mode, DisplayMode::Console) {
-            let (cases, symbol) = self
-                .shapes
-                .specialization
-                .exception_displays(self.frame.owner, self.runtime_site);
-            return self.display_exception(ctx, value, mode, cases, symbol);
-        }
-        self.display_uncached(ctx, value, mode)
+            Ok(match kind {
+                Kind::BigInt => {
+                    let value = b.bigint_view(ctx, value);
+                    b.intrinsic(ctx, Intrinsic::BigIntDisplay, vec![value])
+                }
+                Kind::String => value,
+                Kind::Exception => b.intrinsic(ctx, Intrinsic::ExceptionDisplay, vec![value]),
+                Kind::Number => b.intrinsic(
+                    ctx,
+                    match mode {
+                        DisplayMode::String | DisplayMode::StringCall => Intrinsic::NumberToString,
+                        DisplayMode::Console => Intrinsic::NumberInspect,
+                    },
+                    vec![value],
+                ),
+                Kind::Boolean => b.choose_string(
+                    ctx,
+                    value,
+                    |b, ctx| Ok(b.string(ctx, "true")),
+                    |b, ctx| Ok(b.string(ctx, "false")),
+                )?,
+                _ if !matches!(mode, DisplayMode::Console) => {
+                    let value = b.box_json(ctx, value)?;
+                    let primitive = b.guest_primitive(ctx, value, "string")?;
+                    let (display, args) = match (mode, primitive) {
+                        (DisplayMode::StringCall, Some(p)) => {
+                            (Intrinsic::JsonPrimitiveString, vec![value, p])
+                        }
+                        (DisplayMode::StringCall, None) => {
+                            (Intrinsic::JsonString, vec![value, value])
+                        }
+                        (_, Some(p)) => (Intrinsic::JsonPrimitiveDisplay, vec![p]),
+                        (_, None) => (Intrinsic::JsonDisplay, vec![value]),
+                    };
+                    b.intrinsic(ctx, display, args)
+                }
+                // Node inspects a Temporal value, which has no own properties, by its tag.
+                kind @ (Kind::Instant | Kind::PlainDate | Kind::PlainDateTime) => {
+                    b.string(ctx, &format!("Object [{}] {{}}", kind.label()))
+                }
+                _ => {
+                    let value = b.box_json(ctx, value)?;
+                    b.intrinsic(ctx, Intrinsic::JsonDisplay, vec![value])
+                }
+            })
+        })
+    }
+
+    fn map_text(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        null: &str,
+        defined: impl FnOnce(&mut Self, &mut Context, Value, Kind) -> Result<Value>,
+    ) -> Result<Value> {
+        let text = StringType::get(ctx).into();
+        self.map_present(
+            ctx,
+            value,
+            text,
+            |b, ctx| Ok(b.string(ctx, "undefined")),
+            |b, ctx| Ok(b.string(ctx, null)),
+            |b, ctx, value| defined(b, ctx, value, kind(ctx, value)?),
+        )
     }
 
     fn display_exception(
@@ -736,7 +737,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         use crate::engine::types::Idx;
         let Some((case, rest)) = cases.split_first() else {
-            if self.shapes.specialization.instances.dispatcher.is_none()
+            if !self.signatures.solved.has_boxed_dispatcher()
                 && !(symbol && self.shapes.specialization.flags.throws_symbol)
             {
                 return Ok(self.intrinsic(ctx, Intrinsic::ExceptionDisplay, vec![value]));
@@ -787,94 +788,29 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
-    fn display_uncached(
-        &mut self,
-        ctx: &mut Context,
-        value: Value,
-        mode: DisplayMode,
-    ) -> Result<Value> {
-        Ok(match kind(ctx, value)? {
-            Kind::BigInt => {
-                let value = self.bigint_view(ctx, value);
-                self.intrinsic(ctx, Intrinsic::BigIntDisplay, vec![value])
-            }
-            Kind::String => value,
-            Kind::Exception => self.intrinsic(ctx, Intrinsic::ExceptionDisplay, vec![value]),
-            Kind::Number => self.intrinsic(
-                ctx,
-                match mode {
-                    DisplayMode::String | DisplayMode::StringCall => Intrinsic::NumberToString,
-                    DisplayMode::Console => Intrinsic::NumberInspect,
-                },
-                vec![value],
-            ),
-            Kind::Boolean => self.choose_string(
-                ctx,
-                value,
-                |b, ctx| Ok(b.string(ctx, "true")),
-                |b, ctx| Ok(b.string(ctx, "false")),
-            )?,
-            _ if !matches!(mode, DisplayMode::Console) => {
-                let value = self.box_json(ctx, value)?;
-                let primitive = self.guest_primitive(ctx, value, "string")?;
-                let (display, args) = match (mode, primitive) {
-                    (DisplayMode::StringCall, Some(p)) => {
-                        (Intrinsic::JsonPrimitiveString, vec![value, p])
-                    }
-                    (DisplayMode::StringCall, None) => (Intrinsic::JsonString, vec![value, value]),
-                    (_, Some(p)) => (Intrinsic::JsonPrimitiveDisplay, vec![p]),
-                    (_, None) => (Intrinsic::JsonDisplay, vec![value]),
-                };
-                self.intrinsic(ctx, display, args)
-            }
-            // Node inspects a Temporal value, which has no own properties, by its tag.
-            kind @ (Kind::Instant | Kind::PlainDate | Kind::PlainDateTime) => {
-                self.string(ctx, &format!("Object [{}] {{}}", kind.label()))
-            }
-            _ => {
-                let value = self.box_json(ctx, value)?;
-                self.intrinsic(ctx, Intrinsic::JsonDisplay, vec![value])
-            }
-        })
-    }
-
     /// `typeof value`, including the active case of a closed primitive union.
     pub(super) fn type_of(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        if optional_value(ctx, value.get_type(ctx)).is_some() {
-            let ty = StringType::get(ctx).into();
-            return self.match_optional(
-                ctx,
-                value,
-                ty,
-                |b, ctx| Ok(b.string(ctx, "undefined")),
-                |b, ctx| Ok(b.string(ctx, "object")),
-                |b, ctx, defined| b.type_of(ctx, defined),
-            );
-        }
-        if value.get_type(ctx).deref(ctx).is::<PromiseType>() {
-            return Ok(self.string(ctx, "object"));
-        }
-        let name = match kind(ctx, value)? {
-            Kind::ValueUnion => {
-                return Ok(self.emit_value(perry_mir::VariantTagOp::new(ctx, value), ctx));
-            }
-            Kind::BigInt => "bigint",
-            Kind::Number => "number",
-            Kind::String => "string",
-            Kind::Boolean => "boolean",
-            Kind::Json | Kind::Exception => {
-                let value = self.box_json(ctx, value)?;
-                return Ok(self.intrinsic(ctx, Intrinsic::JsonTypeOf, vec![value]));
-            }
-            Kind::Record
-                if perry_mir::typed::<RecordType>(ctx, value.get_type(ctx))
-                    .is_some_and(|r| r.deref(ctx).kind() == RecordKind::Callable) =>
-            {
-                "function"
-            }
-            _ => "object",
-        };
-        Ok(self.string(ctx, name))
+        self.map_text(ctx, value, "object", |b, ctx, value, kind| {
+            let name = match kind {
+                Kind::ValueUnion => {
+                    return Ok(b.emit_value(perry_mir::VariantTagOp::new(ctx, value), ctx));
+                }
+                Kind::BigInt | Kind::Number | Kind::String | Kind::Boolean => kind.label(),
+                Kind::Json | Kind::Exception => {
+                    let value = b.box_json(ctx, value)?;
+                    return Ok(b.intrinsic(ctx, Intrinsic::JsonTypeOf, vec![value]));
+                }
+                Kind::Record
+                    if perry_mir::typed::<RecordType>(ctx, value.get_type(ctx))
+                        .is_some_and(|r| r.deref(ctx).kind() == RecordKind::Callable) =>
+                {
+                    "function"
+                }
+                _ => "object",
+            };
+
+            Ok(b.string(ctx, name))
+        })
     }
 }
 
@@ -905,26 +841,17 @@ fn record_projection(
         .then_some(dst_rec)
 }
 
-/// The settled type of `Promise<void>`: `undefined` as `number | undefined`.
-pub(super) fn void_type(ctx: &Context) -> TypeHandle {
-    let number = FP64Type::get(ctx).into();
-    perry_mir::OptionalType::get(ctx, number).into()
-}
-
 impl Shapes<'_> {
     fn describe_type(&self, ctx: &Context, ty: TypeHandle) -> String {
-        if let Some(map) = self.boxed_collection(ctx, ty, crate::source::CollectionKind::Map) {
-            let [k, v] = map.fields;
-            format!(
-                "Map<{}, {}>",
-                self.describe_type(ctx, k),
-                self.describe_type(ctx, v)
-            )
-        } else if self
-            .boxed_collection(ctx, ty, crate::source::CollectionKind::Set)
-            .is_some()
-        {
-            "Set".into()
+        if let Some(layout) = self.collection_box(ctx, ty) {
+            match layout.fields {
+                perry_mir::iteration::Yield::Pair(k, v) => format!(
+                    "Map<{}, {}>",
+                    self.describe_type(ctx, k),
+                    self.describe_type(ctx, v)
+                ),
+                perry_mir::iteration::Yield::Item(_) => "Set".into(),
+            }
         } else if let Some((k, v, _)) = super::collections::dict_entry_types(ctx, ty) {
             format!(
                 "Record<{}, {}>",

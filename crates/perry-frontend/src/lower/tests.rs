@@ -37,7 +37,7 @@ fn unsupported_forms_are_rejected_with_located_diagnostics() {
         ),
         (
             "export function run(x: number): void {\n  (x as any)[0] = 1;\n}",
-            "computed property keys are only supported on arrays (subset rule R1)",
+            "own properties of a statically typed number are not supported",
             (2, 3),
         ),
         (
@@ -95,7 +95,40 @@ fn nullable_property_guards_follow_control_flow() {
         "if (values === null) throw new Error('missing'); return values.length;",
         "const alias = values; values = null; if (alias === null) return 0; return alias.length;",
         "while (values !== null) { const count = values.length; values = null; } return 0;",
+        "let other = values; let i = 0; while (i++ < 10) { if (i > 4) other = values; else values = other; } if (other !== null && values !== null) return values.length; return 0;",
         "const holder: {values: number[] | null} = {values}; if (holder.values === null) return 0; return holder.values.length;",
+        r#"
+          const holder: {values:number[] | null, metadata:{version:number}} = {values, metadata:{version:0}};
+          const other: {values:number[] | null} = {values};
+          function configure(target: {metadata:{version:number}}) { target.metadata.version = 2; }
+          function clear(target: {values:number[] | null}) { target.values = null; }
+          if (holder.values === null) return 0;
+          configure(holder);
+          clear(other);
+          return holder.values.length;
+        "#,
+        r#"
+          const holder: {values:number[] | null} = {values};
+          const clear = () => { holder.values = null; };
+          async function later() { try { await 0; } finally { clear(); } }
+          if (holder.values === null) return 0;
+          queueMicrotask(clear);
+          Promise.resolve().then(clear);
+          later();
+          return holder.values.length;
+        "#,
+        r#"
+          async function check() {
+            const holder = {values, count:0};
+            const alias = holder;
+            if (holder.values === null) return 0;
+            queueMicrotask(() => { alias.count++; });
+            await 0;
+            return holder.values.length;
+          }
+          check();
+          return 0;
+        "#,
         &format!(
             "if (values === null) return 0; let n = 0; {} return values.length + n;",
             "if (Math.random() > 0.5 && n >= 0) n++; ".repeat(64)
@@ -115,7 +148,47 @@ fn nullable_property_guards_follow_control_flow() {
         "const present = values !== null; values = null; if (present) return values.length; return 0;",
         "while (values !== null) { values = null; return values.length; } return 0;",
         "const holder: {values: number[] | null} = {values}; if (holder.values === null) return 0; const alias = holder; alias.values = null; return holder.values.length;",
+        r#"
+          const holder: {values:number[] | null} = {values};
+          const wrapper = {child:holder};
+          function clear(target: {values:number[] | null}) { target.values = null; }
+          if (holder.values === null) return 0;
+          clear(wrapper.child);
+          return holder.values.length;
+        "#,
         "const holder: {values: number[] | null} = JSON.parse('{\"values\":null}'); return holder.values.length;",
+        r#"
+          const holder: {values:number[] | null} = {values};
+          if (holder.values === null) return 0;
+          Promise.resolve({get then() {holder.values = null; return undefined;}});
+          return holder.values.length;
+        "#,
+        r#"
+          const holder: {values:number[] | null} = {values};
+          async function maybe() { if (Math.random() > 0) await 0; holder.values = null; }
+          if (holder.values === null) return 0;
+          maybe();
+          return holder.values.length;
+        "#,
+        r#"
+          async function check() {
+            const holder = {values};
+            const alias = {child:holder};
+            if (holder.values === null) return 0;
+            queueMicrotask(() => { alias.child.values = null; });
+            await 0;
+            return holder.values.length;
+          }
+          check();
+          return 0;
+        "#,
+        r#"
+          function invoke(f:any, arg:any) { f(arg); }
+          const holder = {values};
+          if (holder.values === null) return 0;
+          invoke(JSON.parse("null"), holder);
+          return holder.values.length;
+        "#,
         "const pick = (): number[] | null => values; return pick().length;",
         "const rows: (number[] | null)[] = [values]; const row = rows[0]; if (row === undefined) return 0; return row.length;",
         "for (let i = 0; i < 3; i++) { if (values === null) return 0; } return values.length;",
@@ -152,7 +225,7 @@ export function run(flag: boolean): number {
   }
   return total;
 }"#;
-    for callback in ["flip", "flag ? flip : (): void => {}"] {
+    for callback in ["flip", "flag ? flip : (): void => {}", "() => flip()"] {
         let diagnostic = rejection(&source.replace("CALLBACK", callback), "narrowing.ts");
         assert_eq!(
             diagnostic.message(),
@@ -165,6 +238,7 @@ export function run(flag: boolean): number {
     let source = r#"type Shape = { tag: "a"; val: number } | { tag: "b"; val: string };
 let current: Shape = { tag: "a", val: 1 };
 function count(n: number): number { return n > 0 ? count(n - 1) : 0; }
+function invoke(f: () => void): void { f(); }
 function flip(): void { current = { tag: "b", val: "x" }; }
 export function run(): number {
   switch (current.tag) {
@@ -178,10 +252,13 @@ export function run(): number {
         "calls.ts",
     )
     .unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(
-        rejection(&source.replace("CALL", "flip()"), "calls.ts").message(),
-        "narrow a heterogeneous variant by its tag before reading val"
-    );
+    for call in ["flip()", "invoke(flip)"] {
+        assert_eq!(
+            rejection(&source.replace("CALL", call), "calls.ts").message(),
+            "narrow a heterogeneous variant by its tag before reading val",
+            "{call}"
+        );
+    }
 }
 
 #[test]
@@ -208,10 +285,7 @@ export function escaped(x: number): number { const cell: Cell = { value: x }; sa
 fn generic_collections_keep_concrete_payloads()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     use pliron::{
-        builtin::{
-            op_interfaces::SymbolOpInterface, type_interfaces::FunctionTypeInterface,
-            types::FunctionType,
-        },
+        builtin::{op_interfaces::SymbolOpInterface, type_interfaces::FunctionTypeInterface},
         r#type::TypedHandle,
     };
     let ctx = &mut Context::new();
@@ -286,9 +360,7 @@ export function run(input:string):string {
             .iter()
             .find(|function| function.get_symbol_name(ctx).as_ref() == name)
             .unwrap();
-        let ty = TypedHandle::<FunctionType>::from_handle(function.get_type(ctx), ctx)?
-            .deref(ctx)
-            .arg_types()[0];
+        let ty = function.get_type(ctx).deref(ctx).arg_types()[0];
         let record = TypedHandle::<perry_mir::RecordType>::from_handle(ty, ctx)?;
         assert_eq!(record.deref(ctx).field("next").unwrap().1, ty);
         if let Some(previous) = recursive_type {

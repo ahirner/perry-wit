@@ -5,11 +5,11 @@ use crate::{
     repr::{Repr, repr},
     runtime::{Runtime, W},
 };
-use perry_mir::{ErrorKind, Intrinsic, IntrinsicOp, NumericType, absence};
+use perry_mir::{Intrinsic, NumericType, absence};
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::{codes, ensure_diag, internal};
 use pliron::{
-    builtin::types::{FP64Type, IntegerType, Signedness},
+    builtin::types::FP64Type,
     context::{Context, Ptr},
     operation::Operation,
     r#type::{TypeHandle, Typed},
@@ -27,9 +27,10 @@ impl FunctionLowering<'_, '_> {
         let len = self.load(ctx, MemKind::I32, array, perry_abi::layout::array::LEN);
         let data = self.load(ctx, MemKind::I32, array, perry_abi::layout::array::DATA);
         let buffer = self.alloc(ctx, len);
-        let byte_type = IntegerType::get(ctx, 8, Signedness::Unsigned).into();
+        let byte_type =
+            perry_mir::integer_type(ctx, perry_abi::layout::numeric::Integer::U8).into();
         self.counted_loop(ctx, len, |b, ctx, index| {
-            let slot = b.slot_address(ctx, data, index, element);
+            let slot = b.slot_address(ctx, data, index, element)?;
             let value = b.load_slot_value(ctx, slot, 0, element)?;
             let byte = b.cast_value(ctx, value, element, byte_type)?.scalar()?;
             let target = b.num(ctx, NumOpcode::I32Add, vec![buffer, index]);
@@ -45,29 +46,6 @@ impl FunctionLowering<'_, '_> {
             codes::CONTRACT_MISMATCH,
             "{what} needs the WIT world to import {interface}"
         );
-        Ok(())
-    }
-
-    /// `op`, whose service needs `interface` that the world does not import: a dispatched one
-    /// throws a `TypeError` and gives zero results, another fails the compilation.
-    fn throw_missing_import(
-        &mut self,
-        ctx: &mut Context,
-        op: Ptr<Operation>,
-        interface: &str,
-        what: &str,
-    ) -> Result<()> {
-        let dispatched =
-            Operation::get_op::<IntrinsicOp>(op, ctx).is_some_and(|op| op.dispatched(ctx));
-        if !dispatched {
-            return self.needs_import(interface, what);
-        }
-        let message = format!("{what} needs the WIT world to import {interface}");
-        let message = self.state.data.string(&message);
-        self.throw_error(ctx, ErrorKind::TypeError, message);
-        let ty = op.deref(ctx).get_result(0).get_type(ctx);
-        let value = crate::values::carriers(ctx, ty)?.try_map(|ty| Ok(self.zero(ctx, ty)))?;
-        self.define_value(ctx, op, value);
         Ok(())
     }
 
@@ -95,7 +73,8 @@ impl FunctionLowering<'_, '_> {
         // Integer and tagged arguments keep their exact value; floats take the generic paths.
         let exact_number = |ctx: &Context| {
             let arg_ty = op.deref(ctx).get_operand(0).get_type(ctx);
-            arg_ty.deref(ctx).is::<NumericType>() || crate::numeric::integer(ctx, arg_ty).is_some()
+            arg_ty.deref(ctx).is::<NumericType>()
+                || perry_mir::integer_domain(ctx, arg_ty).is_some()
         };
         if intrinsic == Intrinsic::NumberInspect
             || (intrinsic == Intrinsic::NumberToString && exact_number(ctx))
@@ -144,12 +123,16 @@ impl FunctionLowering<'_, '_> {
             self.define_value(ctx, op, value);
             return Ok(());
         }
-        if intrinsic == Intrinsic::BytesFromArray {
+        if matches!(intrinsic, Intrinsic::BytesFromArray | Intrinsic::MathHypot) {
             let input = op.deref(ctx).get_operand(0);
             let element = Self::element_type(ctx, input)?;
             if !element.deref(ctx).is::<FP64Type>() {
                 let array = self.mapped(ctx, input)?;
-                let value = self.bytes_from_array(ctx, array, element)?;
+                let value = if intrinsic == Intrinsic::MathHypot {
+                    self.runtime(ctx, Runtime::StdMathHypotNumeric, vec![array])
+                } else {
+                    self.bytes_from_array(ctx, array, element)?
+                };
                 self.define(ctx, op, value);
                 return Ok(());
             }
@@ -216,15 +199,9 @@ impl FunctionLowering<'_, '_> {
                 let address = self.num(ctx, NumOpcode::I32Add, vec![data, args[1]]);
                 let byte = self.load(ctx, MemKind::I32U8, address, 0);
                 let ty = op.deref(ctx).get_result(0).get_type(ctx);
-                if let Some((bits, _)) = crate::numeric::integer(ctx, ty) {
-                    if bits == 64 {
-                        Some(self.num(ctx, NumOpcode::I64ExtendI32U, vec![byte]))
-                    } else {
-                        Some(self.normalize_integer(ctx, byte, ty))
-                    }
-                } else {
-                    Some(self.num(ctx, NumOpcode::F64ConvertI32U, vec![byte]))
-                }
+                let source =
+                    perry_mir::integer_type(ctx, perry_abi::layout::numeric::Integer::U8).into();
+                Some(self.numeric_cast(ctx, byte, source, ty)?)
             }
             Intrinsic::NumberIsNaN => {
                 let x = args[0];
@@ -363,8 +340,20 @@ impl FunctionLowering<'_, '_> {
                 None
             }
             Intrinsic::JsonIsUndefined => Some(self.num(ctx, NumOpcode::I32Eqz, args)),
+            Intrinsic::ExceptionIs => {
+                let &[exception, statuses] = args.as_slice() else {
+                    return Err(internal!(
+                        "an exception test takes an error and a status mask"
+                    ));
+                };
+                Some(self.exception_in(ctx, exception, statuses))
+            }
             Intrinsic::ExceptionSetCause => {
-                let (exception, cause) = (args[0], args[1]);
+                let &[exception, cause] = args.as_slice() else {
+                    return Err(internal!(
+                        "setting an exception cause takes an error and its cause"
+                    ));
+                };
                 use perry_abi::layout::exception::{CAUSE, FLAGS, HAS_CAUSE};
                 self.store(ctx, MemKind::I32, exception, CAUSE, cause);
                 let flags = self.load(ctx, MemKind::I32, exception, FLAGS);
@@ -409,14 +398,11 @@ impl FunctionLowering<'_, '_> {
                 Some(self.runtime(ctx, Runtime::WebReaderRead, vec![args[0], leased]))
             }
             other => {
-                if let Some((interface, what)) = other.import()
-                    && !self.state.can_import(interface)
-                {
-                    return self.throw_missing_import(ctx, op, interface, what);
+                if let Some((interface, what)) = other.import() {
+                    self.needs_import(interface, what)?;
                 }
                 match other {
                     Intrinsic::Fetch => {
-                        self.needs_import("wasi:http/client@0.3.0", "fetch")?;
                         self.needs_import("wasi:http/types@0.3.0", "fetch")?;
                         self.state.uses_fetch = true;
                         self.state.uses_streams = true;

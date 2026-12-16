@@ -3,12 +3,9 @@ use crate::attrs::{BinaryKind, CompareKind};
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, ResultType, Ty};
 use pliron::{
-    builtin::{
-        op_interfaces::{
-            NOpdsInterface, OneResultInterface, SameOperandsAndResultType, SameOperandsType,
-            SameResultsType,
-        },
-        types::IntegerType,
+    builtin::op_interfaces::{
+        NOpdsInterface, OneResultInterface, SameOperandsAndResultType, SameOperandsType,
+        SameResultsType,
     },
     common_traits::Verify,
     context::Context,
@@ -99,8 +96,8 @@ pub(crate) fn is_bool(ctx: &Context, value: Value) -> bool {
 
 op_schema! {
     /// Representation conversion with explicit source and destination numeric types.
-    /// Integer narrowing wraps, and integer widening uses the source signedness. Floating-point
-    /// conversion to an integer saturates, matching the floating-point WIT boundary.
+    /// Widening uses the source signedness. Narrowing wraps. Floating-point inputs
+    /// use ToInt32 up to 32 bits and saturate at 64 bits.
     pub NumericCastOp(value) -> infallible;
     name = "perry.numeric_cast";
     format = "$0 ` : ` type($0)";
@@ -109,19 +106,14 @@ op_schema! {
         Accepts(move |ctx: &Context, target: TypeHandle| {
             let source = value.get_type(ctx);
             let bigint = |ty: TypeHandle| ty.deref(ctx).is::<crate::types::BigIntType>();
-            let integer = |ty: TypeHandle| {
-                ty.deref(ctx)
-                    .downcast_ref::<IntegerType>()
-                    .is_some_and(|ty| matches!(ty.width(), 8 | 16 | 32 | 64))
-            };
             if bigint(source) || bigint(target) {
-                return integer(if bigint(source) { target } else { source });
+                return crate::integer_domain(ctx, if bigint(source) { target } else { source }).is_some();
             }
             [source, target].into_iter().all(|ty| {
                 let ty = crate::optional::present_type(ctx, ty);
                 ty.deref(ctx).is::<crate::types::NumericType>()
                     || Ty::Number.matches(ctx, ty)
-                    || integer(ty)
+                    || crate::integer_domain(ctx, ty).is_some()
             })
         })
     };

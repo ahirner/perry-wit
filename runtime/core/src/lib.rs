@@ -16,6 +16,7 @@ pub mod array;
 #[cfg(feature = "collectible")]
 mod buffers;
 mod collectible;
+mod descriptor;
 pub mod exception;
 pub mod future;
 pub mod host;
@@ -39,10 +40,6 @@ mod heap;
 #[global_allocator]
 static ALLOCATOR: heap::Allocator = heap::Allocator::new();
 
-/// Bits of `undefined` in a `number | undefined` slot (`perry_abi::UNDEFINED_BITS`), the
-/// value of `Promise<void>`.
-pub(crate) const UNDEFINED_BITS: u64 = 0x7FF0_0000_0000_0001;
-
 macro_rules! dlist_push_front {
     ($head:expr, $node:expr, $prev:ident, $next:ident) => {{
         (*$node).$next = $head;
@@ -53,6 +50,19 @@ macro_rules! dlist_push_front {
     }};
 }
 pub(crate) use dlist_push_front;
+
+macro_rules! dlist_push_back {
+    ($head:expr, $tail:expr, $node:expr, $next:ident $(, prev = $prev:ident)?) => {{
+        $((*$node).$prev = $tail;)?
+        if $tail.is_null() {
+            $head = $node;
+        } else {
+            (*$tail).$next = $node;
+        }
+        $tail = $node;
+    }};
+}
+pub(crate) use dlist_push_back;
 
 macro_rules! dlist_unlink {
     ($head:expr, $node:expr, $prev:ident, $next:ident $(, tail = $tail:expr)?) => {{
@@ -137,11 +147,11 @@ mod tests {
         crate::RuntimeInstance::default().enter(|| {
             let outer = perry_task_enter();
             let mark = perry_future_write_mark();
-            let first = perry_future_write_new(0, 1, 2, promise::perry_promise_new());
+            let first = perry_future_write_new(0, 1, 2, promise::perry_promise_new_typed(0));
             perry_task_mark_returned(1);
             perry_task_suspend();
             let inner = perry_task_enter();
-            let second = perry_future_write_new(0, 3, 4, promise::perry_promise_new());
+            let second = perry_future_write_new(0, 3, 4, promise::perry_promise_new_typed(0));
             assert_eq!(perry_task_returned(), 0);
             perry_task_suspend();
 
@@ -166,7 +176,10 @@ mod tests {
             use promise::*;
             use region::*;
             let a = perry_task_enter();
-            let p = perry_promise_new();
+            let p = perry_promise_new_typed(0);
+            let shared = perry_promise_new_typed(0);
+            let f0 = perry_alloc(80);
+            perry_promise_wait(shared, f0, unsafe { f0.add(16) });
             let (f1, f2) = (perry_alloc(80), perry_alloc(80));
             perry_promise_wait(p, f1, unsafe { f1.add(16) });
             perry_promise_wait(p, f2, unsafe { f2.add(16) });
@@ -178,21 +191,24 @@ mod tests {
             let b = perry_task_enter();
             assert_ne!(a, b);
             perry_alloc(100_000);
+            perry_promise_resolve(shared, 1);
+            assert!(perry_promise_next().is_null());
             perry_task_free();
             unsafe { perry_task_resume(a) };
             assert_eq!(perry_subtask_done(9), 0);
             assert_eq!(perry_subtask_done(7), 1);
             assert_eq!(unsafe { *(p as *const u32) }, FULFILLED);
             assert_eq!(unsafe { *(p.add(VALUE as usize) as *const u64) }, 42);
-            // The subtask's settlement fires one shared completion for both observers.
+            // Only the other task needs a host wake. Its job precedes the local settlement.
             let events = host::mock::completed_reactions();
             assert_eq!(events.len(), 1);
-            let completion = perry_promise_event(host::EVENT_FUTURE_READ, events[0]);
-            assert_eq!(perry_promise_next(completion), f1);
-            assert_eq!(perry_promise_next(completion), f2);
-            assert!(perry_promise_next(completion).is_null());
+            assert_eq!(perry_promise_event(host::EVENT_FUTURE_READ, events[0]), 1);
+            assert_eq!(perry_promise_next(), unsafe { f0.add(16).cast() });
+            assert_eq!(perry_promise_next(), unsafe { f1.add(16).cast() });
+            assert_eq!(perry_promise_next(), unsafe { f2.add(16).cast() });
+            assert!(perry_promise_next().is_null());
             // Settling twice is a no-op; rejection records the status.
-            let q = perry_promise_new();
+            let q = perry_promise_new_typed(0);
             perry_promise_reject(q, 2);
             perry_promise_resolve(q, 1);
             assert_eq!(

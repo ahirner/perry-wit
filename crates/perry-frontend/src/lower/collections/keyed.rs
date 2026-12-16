@@ -1,4 +1,4 @@
-//! Keyed operations of `Map`, `Set` and `Record<K, V>` dictionaries, and their iterators.
+//! String-keyed dictionaries.
 
 use super::StorageField as Field;
 use super::*;
@@ -6,26 +6,16 @@ use crate::lower::coerce::admitting;
 use crate::lower::control_flow::Input;
 
 impl<'s> FunctionBuilder<'s, '_> {
-    fn canonicalize_collection_key(&mut self, ctx: &mut Context, key: Value) -> Result<Value> {
-        let ty = key.get_type(ctx);
-        let numeric = match Kind::of(ctx, present_type(ctx, ty)) {
-            Some(Kind::Number | Kind::Json) => true,
-            Some(Kind::ValueUnion) => perry_mir::VariantType::of(ctx, present_type(ctx, ty))
-                .to_diag(ctx)?
-                .case("number")
-                .is_some(),
-            _ => false,
-        };
-        if !numeric {
-            return Ok(key);
-        }
-        let zero = self.number(ctx, 0.0);
-        let zero = self.fit(ctx, zero, ty)?;
-        let is_zero = self.comparison_values(ctx, &CompareOp::Eq, key, zero)?;
-        self.choose(ctx, ty, is_zero, |_, _| Ok(zero), |_, _| Ok(key))
+    fn matches_key(&mut self, ctx: &mut Context, entry: Value, key: Value) -> Result<Value> {
+        let candidate = self.storage_field(ctx, entry, Field::Key)?;
+        self.same_value(
+            ctx,
+            candidate,
+            key,
+            crate::lower::operators::Equality::SameValueZero,
+        )
     }
 
-    /// Return `miss` or the result of `hit` on the first live SameValueZero match.
     fn lookup_entry(
         &mut self,
         ctx: &mut Context,
@@ -34,54 +24,29 @@ impl<'s> FunctionBuilder<'s, '_> {
         miss: impl FnOnce(&mut Self, &mut Context) -> Result<Value>,
         hit: impl FnOnce(&mut Self, &mut Context, Value) -> Result<Value>,
     ) -> Result<Value> {
-        let entries = self.collection_entries_array(ctx, collection)?;
-        let kind = self
-            .shapes
-            .collection_box(ctx, collection.get_type(ctx))
-            .map(|layout| layout.view.source());
         self.find_item(
             ctx,
-            Input::Array(entries, crate::lower::control_flow::Holes::Skip),
+            Input::Array(collection, crate::lower::control_flow::Holes::Skip),
             miss,
-            |b, ctx, entry, _| {
-                let compare = |b: &mut Self, ctx: &mut Context| {
-                    let candidate = b.storage_field(ctx, entry, Field::Key)?;
-                    b.same_value(
-                        ctx,
-                        candidate,
-                        key,
-                        crate::lower::operators::Equality::SameValueZero,
-                    )
-                };
-                if let Some(kind) = kind {
-                    let live = b.storage_field(ctx, entry, Field::Live(kind))?;
-                    b.choose(ctx, live.get_type(ctx), live, compare, |b, ctx| {
-                        Ok(b.boolean(ctx, false))
-                    })
-                } else {
-                    compare(b, ctx)
-                }
-            },
+            |b, ctx, entry, _| b.matches_key(ctx, entry, key),
             |b, ctx, entry, _| hit(b, ctx, entry),
         )
     }
 
-    /// `get(key)` on a `Map` or dictionary: the value, or `undefined`.
-    pub(crate) fn kv_get(
+    pub(in crate::lower) fn kv_get(
         &mut self,
         ctx: &mut Context,
         coll: Value,
         key: Value,
-        k_ty: TypeHandle,
         v_ty: TypeHandle,
     ) -> Result<Value> {
-        let key = self.fit(ctx, key, k_ty)?;
+        let key = self.display(ctx, key)?;
         let opt_v_ty = admitting(ctx, v_ty, perry_mir::Absence::Undefined);
         self.lookup_entry(
             ctx,
             coll,
             key,
-            |b, ctx| Ok(b.emit_value(UndefinedOp::with_type(ctx, opt_v_ty), ctx)),
+            |b, ctx| b.absent_literal(ctx, false, Some(opt_v_ty)),
             |b, ctx, entry| {
                 let value = b.storage_field(ctx, entry, Field::MapValue)?;
                 b.fit(ctx, value, opt_v_ty)
@@ -89,158 +54,43 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
-    /// The private handle table only inserts fresh keys. Its insertion sequence survives deletions.
-    pub(in crate::lower) fn insert_resource(
-        &mut self,
-        ctx: &mut Context,
-        table: Value,
-        instance: Value,
-    ) -> Result<Value> {
-        let sequence = self.record_field(ctx, table, StorageField::BoxSequence.name())?;
-        let one = self.number(ctx, 1.0);
-        let rep = self.binary(ctx, BinaryKind::Add, sequence, one);
-        let (_, ty) = self
-            .shapes
-            .key_value_types(ctx, table.get_type(ctx))
-            .ok_or_else(|| internal!("invalid resource table"))?;
-        let value = self.fit(ctx, instance, ty)?;
-        let entries = self.collection_entries_array(ctx, table)?;
-        self.append_entry(ctx, entries, Some(table), &[rep, value])?;
-        Ok(rep)
-    }
-
-    /// Insert or overwrite `(key, val)` in a `Map<K, V>` or `Record<K, V>`.
-    pub(crate) fn kv_set(
+    pub(in crate::lower) fn kv_set(
         &mut self,
         ctx: &mut Context,
         coll: Value,
         key: Value,
         val: Value,
     ) -> Result<Value> {
-        let (k_ty, v_ty) = self
-            .shapes
-            .key_value_types(ctx, coll.get_type(ctx))
-            .ok_or_else(|| {
-                Diagnostic::new(
-                    codes::TYPE_MISMATCH,
-                    "key-value insertion requires a Map, dictionary or entry array",
-                )
-            })?;
-        let key = self.fit(ctx, key, k_ty)?;
+        let (_, v_ty, record) = dict_entry_types(ctx, coll.get_type(ctx))
+            .ok_or_else(|| internal!("expected dictionary storage"))?;
+        let key = self.display(ctx, key)?;
         let val = self.fit(ctx, val, v_ty)?;
-        self.insert_or_update(
-            ctx,
-            coll,
-            key,
-            |_, _, key| Ok([key, val]),
-            |b, ctx, entry| {
-                b.set_storage_field(ctx, entry, Field::MapValue, val);
-                Ok(())
-            },
-        )
-    }
-
-    fn insert_or_update<const N: usize>(
-        &mut self,
-        ctx: &mut Context,
-        coll: Value,
-        key: Value,
-        vacant: impl FnOnce(&mut Self, &mut Context, Value) -> Result<[Value; N]>,
-        occupied: impl FnOnce(&mut Self, &mut Context, Value) -> Result<()>,
-    ) -> Result<Value> {
-        let (entries, owner) = match self.collection_storage(ctx, coll)? {
-            Some((_, owner)) => (
-                self.storage_field(ctx, owner, Field::BoxEntries)?,
-                Some(owner),
-            ),
-            None => (coll, None),
-        };
-        let key = self.canonicalize_collection_key(ctx, key)?;
         self.lookup_entry(
             ctx,
             coll,
             key,
             |b, ctx| {
-                let fields = vacant(b, ctx, key)?;
-                b.append_entry(ctx, entries, owner, &fields)?;
+                let entry = b.emit_value(AllocOp::new(ctx, record, vec![key, val]), ctx);
+                b.emit_unchecked(ArrayPushOp::new(ctx, coll, entry), ctx);
                 Ok(coll)
             },
             |b, ctx, entry| {
-                occupied(b, ctx, entry)?;
+                b.set_storage_field(ctx, entry, Field::MapValue, val);
                 Ok(coll)
             },
-        )?;
-        Ok(coll)
+        )
     }
 
-    fn append_entry(
-        &mut self,
-        ctx: &mut Context,
-        entries: Value,
-        owner: Option<Value>,
-        payload: &[Value],
-    ) -> Result<()> {
-        let record = TypedHandle::<RecordType>::from_handle(self.array_element(ctx, entries)?, ctx)
-            .map_err(|_| Diagnostic::internal("collection entries must be records"))?;
-        let mut fields = Vec::with_capacity(record.deref(ctx).fields().to_diag(ctx)?.len());
-        fields.extend_from_slice(payload);
-        if let Some(box_val) = owner {
-            fields.push(self.boolean(ctx, true));
-            let (sequence, _) =
-                self.update_counter(ctx, box_val, Field::BoxSequence, BinaryKind::Add)?;
-            fields.push(sequence);
-        }
-        let entry = self.emit_value(AllocOp::new(ctx, record, fields), ctx);
-        self.emit_unchecked(ArrayPushOp::new(ctx, entries, entry), ctx);
-        if let Some(box_val) = owner {
-            self.update_counter(ctx, box_val, Field::BoxLength, BinaryKind::Add)?;
-        }
-        Ok(())
-    }
-
-    /// Lower `delete(key)`, tombstoning the entry on a `Map` or `Set` or compacting in place on a dictionary.
-    pub(crate) fn kv_delete(
+    pub(in crate::lower) fn kv_delete(
         &mut self,
         ctx: &mut Context,
         coll: Value,
         key: Value,
-        k_ty: TypeHandle,
     ) -> Result<Value> {
-        let key = self.fit(ctx, key, k_ty)?;
-        if let Some(layout) = self.shapes.collection_box(ctx, coll.get_type(ctx)) {
-            let kind = layout.view.source();
-            let entries = self.storage_field(ctx, coll, Field::BoxEntries)?;
-            return self.lookup_entry(
-                ctx,
-                coll,
-                key,
-                |b, ctx| Ok(b.boolean(ctx, false)),
-                |b, ctx, entry| {
-                    b.delete_entry(ctx, coll, entries, entry, kind)?;
-                    Ok(b.boolean(ctx, true))
-                },
-            );
-        }
+        let key = self.display(ctx, key)?;
         self.retain_array(ctx, coll, |b, ctx, entry| {
-            let candidate = b.storage_field(ctx, entry, Field::Key)?;
-            let matched = b.same_value(
-                ctx,
-                candidate,
-                key,
-                crate::lower::operators::Equality::SameValueZero,
-            )?;
+            let matched = b.matches_key(ctx, entry, key)?;
             Ok(b.not(ctx, matched))
         })
-    }
-
-    pub(crate) fn set_add(
-        &mut self,
-        ctx: &mut Context,
-        coll: Value,
-        val: Value,
-        elem_ty: TypeHandle,
-    ) -> Result<Value> {
-        let key = self.fit(ctx, val, elem_ty)?;
-        self.insert_or_update(ctx, coll, key, |_, _, key| Ok([key]), |_, _, _| Ok(()))
     }
 }

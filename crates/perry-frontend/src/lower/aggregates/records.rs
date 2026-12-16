@@ -14,15 +14,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         kind: u64,
         prototype: Option<Value>,
     ) -> Result<Value> {
-        let arms = &self.shapes.specialization.instances.boxed;
-        // Live arms are sorted by id; a function object holds its arm's position.
-        let pos = arms.partition_point(|(id, _)| id.index() < arm.index());
-        let Some(&(_, dispatch)) = arms.get(pos).filter(|(id, _)| *id == arm) else {
-            bail_internal!("unreachable function object");
-        };
-        let (kind, shared) = if let Some(generator) =
-            self.shapes.specialization.templates[dispatch.identity.template].generator
-        {
+        let (pos, dispatch) = self.shapes.specialization.instances.boxed_arm(arm)?;
+        let view = &self.shapes.specialization.templates[dispatch.identity.template];
+        let (kind, shared) = if let Some(generator) = view.generator {
             (
                 3,
                 Some(self.generator_properties(ctx, dispatch.identity, env, generator)?),
@@ -30,11 +24,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             (kind, prototype)
         };
-        let index = self.i32(ctx, pos as u64);
+        let index = self.i32(ctx, perry_mir::function::arm(pos));
         let kind = self.i32(ctx, kind);
         let shared =
             shared.unwrap_or_else(|| self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]));
-        Ok(self.intrinsic(ctx, Intrinsic::JsonClosure, vec![index, env, kind, shared]))
+        let function = self.intrinsic(ctx, Intrinsic::JsonClosure, vec![index, env, kind, shared]);
+        let prototype = view.function_prototype();
+        if prototype != "Function" && self.shapes.specialization.initializes_builtins() {
+            let name = self.string(ctx, prototype);
+            let parent = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
+            self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![function, parent]);
+        }
+        Ok(function)
     }
 
     /// The own properties of the generator function `identity`, which its function object and
@@ -120,7 +121,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let index = arms
             .iter()
             .position(|(_, arm)| arm.identity.template == template)
-            .map_or(u64::from(u32::MAX), |position| position as u64);
+            .map_or(u64::from(u32::MAX), perry_mir::function::arm);
         let index = self.i32(ctx, index);
         let name = self.string(ctx, kind.name());
         self.intrinsic(ctx, Intrinsic::JsonGeneratorProperties, vec![index, name])
@@ -159,6 +160,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .expected_type(ctx);
             let value = match field {
                 EnvironmentField::Receiver(_) => self.class_this(ctx)?,
+                EnvironmentField::ClassEnvironment(_) => self.frame.class_env()?,
                 EnvironmentField::Unit => self.number(ctx, 0.0),
                 EnvironmentField::GeneratorProperties(kind) => {
                     self.new_generator_properties(ctx, closure.identity.template, kind)
@@ -167,20 +169,16 @@ impl<'s> FunctionBuilder<'s, '_> {
                     bail_internal!("promise settlement handle in a source closure")
                 }
                 EnvironmentField::Capture {
-                    local,
-                    cell: Some(_),
-                    ..
-                } => self.load(ctx, self.local(local)?)?,
+                    local, cell: true, ..
+                } => {
+                    let slot = self.local(ctx, local)?;
+                    self.load(ctx, slot)?
+                }
                 EnvironmentField::Capture { local, .. } => {
                     if let Some((_, conversion)) = conversions.next_if(|&(id, _)| id == local) {
-                        conversion.emit(self, ctx, None, |b, ctx, _| b.load_local(ctx, local))?
+                        conversion.emit(self, ctx, |b, ctx, _| b.load_binding(ctx, local))?
                     } else {
-                        let value = self.load_local(ctx, local)?;
-                        self.narrow_value(
-                            ctx,
-                            || Some(crate::narrowing::Path::local(local)),
-                            value,
-                        )?
+                        self.load_binding(ctx, local)?
                     }
                 }
             };
@@ -209,8 +207,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             expected
         };
         if kind == RecordKind::Object {
-            if fields.is_empty() && expected.is_some_and(|ty| ty.deref(ctx).is::<JsonType>()) {
-                return Ok(self.intrinsic(ctx, Intrinsic::JsonObject, vec![]));
+            if expected.is_some_and(|ty| ty.deref(ctx).is::<JsonType>()) {
+                let object = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
+                for &(name, expr) in fields {
+                    let value = self.expression_with(ctx, expr, expected)?;
+                    self.json_put(ctx, object, name, value);
+                }
+                return Ok(object);
             }
             if let Some(ty) = expected
                 && ty.deref(ctx).is::<perry_mir::VariantType>()
@@ -321,32 +324,21 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         object: &'s Expr,
         excluded: &[String],
+        computed: &'s [Expr],
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
         let source = self.defined_operand(ctx, object)?;
-        let native = perry_mir::typed::<RecordType>(ctx, source.get_type(ctx));
-        let target = match (
-            expected.and_then(|ty| perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty))),
-            native,
-        ) {
-            (Some(target), _) => Some(target),
-            (None, Some(record)) => {
-                let fields = record
-                    .deref(ctx)
-                    .fields()
-                    .to_diag(ctx)?
-                    .iter()
-                    .filter(|(name, _)| !excluded.contains(name))
-                    .cloned()
-                    .collect();
-                Some(self.shapes.mir_record(ctx, fields)?)
-            }
-            _ => None,
-        };
+        let target =
+            expected.and_then(|ty| perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty)));
         let json = JsonType::get(ctx).into();
         let source = self.fit(ctx, source, json)?;
         let result = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
-        self.copy_properties(ctx, result, source, excluded)?;
+        let mut keys = Vec::with_capacity(excluded.len() + computed.len());
+        keys.extend(excluded.iter().map(|name| self.string(ctx, name)));
+        for key in computed {
+            keys.push(self.dynamic_operand(ctx, key)?);
+        }
+        self.copy_properties(ctx, result, source, &keys)?;
         match target {
             Some(target) => self.decode_json(ctx, result, target.into()),
             None => Ok(result),

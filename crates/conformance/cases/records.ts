@@ -19,6 +19,15 @@ const nullBefore = boundary.rows[0].row === null;
 const undefinedBefore = boundary.rows[0].row === undefined;
 const assertedRow = boundary.rows[0].row!;
 console.log("non-null-assertion", assertedRow === null);
+{
+  const pair = { x: 1, y: 2 };
+  let key = "x";
+  pair[key as keyof typeof pair] = JSON.parse("true");
+  console.log("computed field", pair.x, pair.y);
+  console.log("deleted", Reflect.deleteProperty(pair, key), pair.x, key in pair, Object.keys(pair).join());
+  Reflect.defineProperty(pair, key, { value: undefined, writable: true, enumerable: true, configurable: true });
+  console.log("present", pair.x, key in pair, Object.keys(pair).join());
+}
 const counts: Record<string, number> = {a: 1};
 const key = "a";
 (counts[key] as number) += 2;
@@ -146,6 +155,7 @@ const base: Product = { id: 1, name: "Soup", plu: "100", price: 500 };
 const updated: Product = { ...base, plu: "200" };
 const { id, name: renamed, price = 0, ...productRest } = updated;
 console.log("spread", JSON.stringify(updated), base.plu, id, renamed, price, productRest.plu);
+console.log("rest-delete", Reflect.deleteProperty(productRest, "plu"), "plu" in productRest, updated.plu);
 const triples: Triple[] = [{ a: 1, b: 2 }, { a: 3, b: 4, c: 5 }];
 let total = 0;
 for (const { a, b: beta, c = 10 } of triples) total += a + beta + c;
@@ -162,6 +172,14 @@ const nullableA: { p: number | null } = { p: 1 };
 const nullableB: { p: number | null } = { p: null };
 console.log("presence", overUndef.p, "p" in overUndef, overOmitted.p, "p" in overOmitted, "p" in omitted, "p" in copyOmitted, Object.keys(copyOmitted).length);
 console.log("rest-presence", q, "p" in restOmitted, Object.keys(restOmitted).length, { ...nullableA, ...nullableB }.p);
+
+{
+  let keys = 0, reads = 0;
+  function select() { keys++; return "x"; }
+  const source: any = { get x() { return ++reads; }, y: 2, z: 3 };
+  const { [select()]: x, y, ...rest } = source;
+  console.log("computed-rest", keys, reads, x, y, JSON.stringify(rest));
+}
 
 interface ProjectionSource { item?: { value: number; extra: string }; extra: number }
 interface ProjectionTarget { item?: { value: number } }
@@ -236,6 +254,14 @@ class Counter {
     return `${this.label}:${this.count}`;
   }
 }
+class BigCounter {
+  count = 1n;
+  get value() { return this.count; }
+  set value(v: bigint) { this.count = v; }
+}
+const bigCounter = new BigCounter();
+console.log("accessor update", String(++bigCounter["value"]), typeof bigCounter.count, String(bigCounter.value++));
+
 class Holder<T> {
   item: T;
   constructor(item: T) {
@@ -370,6 +396,13 @@ function describeFields(record: any): string {
   return text;
 }
 console.log("mixed-record", describeFields({ name: "x", count: 2, flag: true, missing: null }));
+function orderedFields(reverse: boolean) {
+  return reverse ? { count: 1, name: "a" } : { name: "b", count: 2 };
+}
+for (const reverse of [true, false]) {
+  const row = orderedFields(reverse);
+  console.log("record-order", row.name, row.count, describeFields(row));
+}
 function pickField(flag: boolean): string {
   const value = { text: "hi", count: 4 }[flag ? "text" : "count"];
   return typeof value === "number" ? value.toFixed(1) : value.toUpperCase();

@@ -103,9 +103,7 @@ pub struct DataSegment {
 type Signature = (Vec<ValType>, Vec<ValType>);
 
 /// The Wasm signature of the function type `ty` of `what`.
-fn signature(ctx: &Context, ty: TypeHandle, what: &str) -> EmitResult<Signature> {
-    let ty = TypedHandle::<FunctionType>::from_handle(ty, ctx)
-        .map_err(|_| EmitError::ValueType(what.to_string()))?;
+fn signature(ctx: &Context, ty: TypedHandle<FunctionType>, what: &str) -> EmitResult<Signature> {
     let ty = ty.deref(ctx);
     let map = |types: Vec<TypeHandle>| -> EmitResult<Vec<ValType>> {
         types
@@ -164,7 +162,7 @@ pub fn emit_module(ctx: &Context, module: &ModuleOp, options: &EmitOptions) -> E
             function: symbol.to_string(),
             message: "missing or invalid import signature".into(),
         })?;
-        let sig = signature(ctx, ty.into(), symbol.as_ref())?;
+        let sig = signature(ctx, ty, symbol.as_ref())?;
         let ty = intern(&sig);
         let (Some(module), Some(name)) = (
             import.get_attr_wasm_import_module(ctx),

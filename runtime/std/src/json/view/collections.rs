@@ -1,5 +1,6 @@
 //! Boxed access to native Map and Set storage and their live cursors.
 use super::*;
+use perry_rt_sys::collections::{CollectionKind, CollectionView};
 
 /// A storage slot of the native collection box, independent of its public properties.
 #[unsafe(no_mangle)]
@@ -83,11 +84,13 @@ pub(crate) extern "C" fn std_retire_collection_entry(entry: Json) {
 pub(in crate::json) fn next(
     value: Json,
     from: f64,
-    projection: Option<u32>,
+    view: Option<CollectionView>,
 ) -> Option<(usize, f64, Json)> {
     unsafe {
         let schema = native_schema(value, &[d::JSON_MAP, d::JSON_SET])?;
-        let map = word(schema, 0) == d::JSON_MAP;
+        let kind = CollectionKind::from_descriptor(word(schema, 0))?;
+        let map = kind == CollectionKind::Map;
+        let view = view.unwrap_or_else(|| kind.default_view());
         let entries = field_descriptor(schema, 0);
         let array = pointer(
             pointer(value, 8),
@@ -114,14 +117,12 @@ pub(in crate::json) fn next(
             .find(|&(_, entry)| word(node(entry as u32), live) != 0)
             .map(|(index, entry)| {
                 let origin = node(entry as u32);
-                let projection = projection.unwrap_or(if map { 2 } else { 0 });
-                let first = field(origin, schema, u32::from(map && projection == 0));
-                let item = if projection < 2 {
-                    first
-                } else {
-                    let value = if map { field(origin, schema, 1) } else { first };
-                    snapshot(ARRAY, [first, value].into_iter().map(|v| (v, null_mut())))
-                };
+                let read = |slot| field(origin, schema, slot);
+                let item = view.project([0, 1]).materialize(read, |[key, value]| {
+                    let first = read(key);
+                    let second = if key == value { first } else { read(value) };
+                    snapshot(ARRAY, [first, second].into_iter().map(|v| (v, null_mut())))
+                });
                 (index, seq(entry), item)
             })
     }
@@ -129,14 +130,9 @@ pub(in crate::json) fn next(
 
 /// A boxed reference to a native collection cursor shares its position and exhaustion.
 pub(in crate::json) fn advance_cursor(view: Json) -> Option<Option<Json>> {
-    let schema = native_schema(
-        view,
-        &[
-            d::JSON_COLLECTION_KEYS,
-            d::JSON_COLLECTION_VALUES,
-            d::JSON_COLLECTION_ENTRIES,
-        ],
-    )?;
+    let (IteratorView::Collection(projection), schema) = native_iterator(view)? else {
+        return None;
+    };
     unsafe {
         let origin = pointer(view, 8);
         let source = field(origin, schema, 0);
@@ -145,8 +141,7 @@ pub(in crate::json) fn advance_cursor(view: Json) -> Option<Option<Json>> {
         let cursor_schema = pointer(cursor, 12);
         let position = |slot| slot_address(cursor_origin, cursor_schema, slot).cast::<f64>();
         let seq = position(1).read();
-        let kind = word(schema, 0) - d::JSON_COLLECTION_VALUES;
-        let item = next(source, seq, Some(kind));
+        let item = next(source, seq, Some(projection));
         if let Some((index, seq, item)) = item {
             position(0).write(index as f64 + 1.0);
             position(1).write(seq + 1.0);

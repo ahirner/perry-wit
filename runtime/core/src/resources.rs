@@ -414,6 +414,31 @@ mod tests {
     use crate::{exception::perry_status, region::*, roots::*};
 
     #[test]
+    fn class_representations_cannot_release_another_owners_pin() {
+        static CLASS: u32 = 1;
+        static OTHER: u32 = 2;
+        crate::RuntimeInstance::default().enter(|| {
+            perry_task_enter();
+            perry_gc_task_enter();
+            let class = (&raw const CLASS).cast();
+            let other = (&raw const OTHER).cast();
+            let object = perry_resource_new(0, 1, 0).cast();
+            let task_pin = perry_gc_pin(object);
+            let rep = perry_resource_retain(class, object);
+            for (owner, token) in [(other, rep), (class, task_pin), (class, 0)] {
+                assert!(perry_resource_instance(owner, token, 1).is_null());
+                assert_eq!(perry_status(), crate::exception::TYPE_ERROR);
+            }
+            perry_gc_unpin(task_pin);
+            assert_eq!(perry_resource_instance(class, rep, 1), object);
+            assert!(perry_resource_instance(class, rep, 0).is_null());
+            assert_eq!(perry_status(), crate::exception::TYPE_ERROR);
+            perry_gc_task_leave();
+            perry_task_free();
+        });
+    }
+
+    #[test]
     fn resource_transfers_rollback_pin_and_expire_exactly_once() {
         crate::RuntimeInstance::default().enter(|| {
             let task = perry_task_enter();

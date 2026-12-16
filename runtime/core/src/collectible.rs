@@ -485,14 +485,11 @@ impl Collector {
     }
 
     pub(crate) fn due(&self) -> bool {
-        if self.volume >= self.threshold {
-            return true;
-        }
+        let due = self.volume >= self.threshold;
         #[cfg(all(target_arch = "wasm32", feature = "collectible"))]
-        if self.volume >= self.pressure_threshold && crate::ALLOCATOR.available() < 8192 {
-            return true;
-        }
-        false
+        let due =
+            due || self.volume >= self.pressure_threshold && crate::ALLOCATOR.available() < 8192;
+        due
     }
     pub(crate) fn counters(&self) -> Counters {
         self.counters

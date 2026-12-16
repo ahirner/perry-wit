@@ -1,16 +1,32 @@
-// ECMAScript operations that invoke guest methods, accessors or callbacks. Generated calls
-// specialize on their operands and on whether those values can reach guest code.
+// ECMAScript operations that invoke guest methods, accessors or callbacks.
 //
 // Ambient intrinsics and built-in operations inside this module supply the native operations.
 // Reflect.apply calls a guest function without reading its "call" property.
 
 import { isUint8Array } from "node:util/types";
 
-declare function json_assign(target: unknown, source: unknown): void;
+function requireGlobal(name: string): void {
+  if (!(name in globalThis)) throw new ReferenceError(name + " is not defined");
+}
 
-export function globalBinding(name: string, required: boolean): any {
-  if (required && !(name in globalThis)) throw new ReferenceError(name + " is not defined");
+export function globalBinding(name: string, required: unknown = true): any {
+  if (required) requireGlobal(name);
   return globalThis[name];
+}
+
+export function assignGlobal(name: string, value: unknown): any {
+  requireGlobal(name);
+  return globalThis[name] = value;
+}
+
+export function reassignGlobal(name: string): any {
+  return assignGlobal(name, globalBinding(name));
+}
+
+export function updateGlobal(name: string, increment: boolean, prefix: boolean): any {
+  requireGlobal(name);
+  if (increment) return prefix ? ++globalThis[name] : globalThis[name]++;
+  return prefix ? --globalThis[name] : globalThis[name]--;
 }
 
 /** Whether `value` is an object, as ECMAScript's Type(value) is Object. */
@@ -18,62 +34,216 @@ export function isObject<T>(value: T) {
   return (typeof value === "object" && value !== null) || typeof value === "function";
 }
 
-declare function promise_yield(): Promise<void>;
 declare function json_promise_origin(value: unknown): Promise<void> | undefined;
 declare function json_promise_value(value: unknown): unknown;
 
-function promiseReceiver(receiver: any) {
-  if (json_promise_origin(receiver) === undefined) throw new TypeError("Incompatible Promise receiver");
-  return assimilateThenable(receiver);
+export function promiseCall() {
+  throw new TypeError("Promise constructor requires 'new'");
 }
 
-export function promiseThen(this: any, fulfilled: any, rejected: any) {
-  return promiseReceiver(this).then(fulfilled, rejected);
+export function promiseNew(executor: any) {
+  return new Promise<unknown>(executor);
 }
 
-export function promiseCatch(this: any, rejected: any) {
-  return promiseReceiver(this).catch(rejected);
+function promiseCapability(ctor: any) {
+  let resolve: any;
+  let reject: any;
+  const promise = new ctor((ok: any, fail: any) => {
+    if (resolve !== undefined || reject !== undefined) throw new TypeError("Promise capability already initialized");
+    resolve = ok;
+    reject = fail;
+  });
+  if (typeof resolve !== "function" || typeof reject !== "function") throw new TypeError("Invalid promise capability");
+  return { promise, resolve, reject };
 }
 
-export function promiseFinally(this: any, cleanup: any) {
-  return promiseReceiver(this).finally(cleanup);
+export function promiseResolveCall(this: any, value: any) {
+  if (!isObject(this)) throw new TypeError("Promise.resolve requires an object receiver");
+  if (json_promise_origin(value) !== undefined && value.constructor === this) return value;
+  const { promise, resolve } = promiseCapability(this);
+  resolve(value);
+  return promise;
 }
 
-export async function assimilateThenable(value: any): Promise<unknown> {
-  while (isObject(value)) {
-    const native = json_promise_origin(value);
-    if (native !== undefined) {
-      await native;
-      value = json_promise_value(value);
-      continue;
+export function promiseRejectCall(this: any, reason: any) {
+  const { promise, reject } = promiseCapability(this);
+  reject(reason);
+  return promise;
+}
+
+export function promiseAllCall(this: any, values: unknown) {
+  return collectPromises(this, values, false);
+}
+
+export function promiseRaceCall(this: any, values: unknown) {
+  return race(this, values);
+}
+
+export function promiseAllSettledCall(this: any, values: unknown) {
+  return collectPromises(this, values, true);
+}
+
+export function promiseAll(values: unknown) {
+  return collectPromises(Promise, values, false);
+}
+
+export function promiseRace(values: unknown) {
+  return race(Promise, values);
+}
+
+export function promiseAllSettled(values: unknown) {
+  return collectPromises(Promise, values, true);
+}
+
+function resolveMethod(ctor: any) {
+  const adopt = ctor.resolve;
+  if (typeof adopt !== "function") throw new TypeError("Promise resolve is not callable");
+  return adopt;
+}
+
+function race(ctor: any, values: any) {
+  const { promise, resolve, reject } = promiseCapability(ctor);
+  try {
+    const adopt = resolveMethod(ctor);
+    for (const value of values) {
+      Reflect.apply(adopt, ctor, [value]).then(resolve, reject);
     }
-    const receiver = value;
-    const then = receiver.then;
-    if (typeof then !== "function") break;
-    await promise_yield();
-    value = await new Promise<unknown>((resolve, reject) => {
-      Reflect.apply(then, receiver, [
-        (next: unknown) => resolve(next),
-        (error: unknown) => reject(error),
-      ]);
-    });
+  } catch (error) {
+    reject(error);
   }
+  return promise;
+}
+
+function collectPromises(ctor: any, values: any, settled: boolean) {
+  const { promise, resolve, reject } = promiseCapability(ctor);
+  try {
+    const adopt = resolveMethod(ctor);
+    let remaining = 1;
+    const output: unknown[] = [];
+    for (const value of values) {
+      const next = Reflect.apply(adopt, ctor, [value]);
+      const index = output.length;
+      output.push(undefined);
+      remaining++;
+      let called = false;
+      const complete = (item: any) => {
+        if (called) return;
+        called = true;
+        output[index] = item;
+        if (--remaining === 0) resolve(output);
+      };
+      if (!settled) next.then(complete, reject);
+      else next.then(
+        (value: any) => complete({ status: "fulfilled", value }),
+        (reason: any) => complete({ status: "rejected", reason }),
+      );
+    }
+    if (--remaining === 0) resolve(output);
+  } catch (error) {
+    reject(error);
+  }
+  return promise;
+}
+
+export function promiseResolve(value: any): any {
+  return json_promise_origin(value) === undefined ? assimilateThenable(value) : value;
+}
+
+export function promiseThen(this: any, fulfilled, rejected) {
+  if (json_promise_origin(this) === undefined) throw new TypeError("Expected a Promise");
+  return react(this, fulfilled, rejected);
+}
+
+async function react(input, fulfilled, rejected) {
+  let value;
+  try {
+    value = await input;
+  } catch (reason) {
+    if (typeof rejected === "function") return rejected(reason);
+    throw reason;
+  }
+  if (typeof fulfilled === "function") return fulfilled(value);
   return value;
 }
 
-/** Whether `object` has an own enumerable property `key`, as [[GetOwnProperty]] reports it now. */
-function enumerable(object: unknown, key: unknown): boolean {
-  return Object.prototype.propertyIsEnumerable.call(object, key);
+export function promiseCatch(this: any, rejected) {
+  return this.then(undefined, rejected);
 }
 
-/**
- * ToPrimitive of `value` with `hint`: "default", "number" or "string". A string hint, as the
- * module's own calls pass, shares their instance of `primitive`.
- */
-export function toPrimitive(value, hint: string, hooks): any {
-  switch (hooks) {
-    case false: return value;
+export function promiseFinally(this: any, cleanup) {
+  if (typeof cleanup !== "function") return this.then(cleanup, cleanup);
+  return this.then(
+    async value => { await cleanup(); return value; },
+    async reason => { await cleanup(); throw reason; },
+  );
+}
+
+export function assimilateThenable(value: any, target: any = undefined): Promise<unknown> {
+  const native = json_promise_origin(value);
+  if (target === undefined && native !== undefined) return readPromise(native, value);
+  return new Promise<unknown>((fulfill, reject) => {
+    follow(value, target, fulfill, reject);
+  });
+}
+
+export async function readPromise(native: Promise<void>, value: any): Promise<unknown> {
+  await native;
+  return json_promise_value(value);
+}
+
+function follow(value: any, target: any, fulfill, reject) {
+  try {
+    if (isObject(value)) {
+      if (value === target) throw new TypeError("Promise cannot resolve to itself");
+      const native = json_promise_origin(value);
+      if (native !== undefined) {
+        observePromise(native, value, target, fulfill, reject);
+        return;
+      }
+      const then = value.then;
+      if (typeof then === "function") {
+        callThen(then, value, target, fulfill, reject);
+        return;
+      }
+    }
+    fulfill(value);
+  } catch (error) { reject(error); }
+}
+
+async function observePromise(native: Promise<void>, value: any, target: any, fulfill, reject) {
+  try {
+    await 0;
+    await native;
+    const next = json_promise_value(value);
+    follow(next, target, fulfill, reject);
+  } catch (error) { reject(error); }
+}
+
+async function callThen(then: any, value: any, target: any, fulfill, reject) {
+  await 0;
+  let called = false;
+  try {
+    Reflect.apply(then, value, [
+      (next: unknown) => {
+        if (called) return;
+        called = true;
+        follow(next, target, fulfill, reject);
+      },
+      (error: unknown) => {
+        if (called) return;
+        called = true;
+        reject(error);
+      },
+    ]);
+  } catch (error) {
+    if (!called) {
+      called = true;
+      reject(error);
+    }
   }
+}
+
+export function toPrimitive(value, hint: string): any {
   return primitive(value, hint, []);
 }
 
@@ -128,10 +298,7 @@ function arrayString(value: unknown, joining: unknown[]): any {
 }
 
 /** Array.prototype.join of `array` with `separator`. */
-export function join(array, separator, hooks): string {
-  switch (hooks) {
-    case false: return json_array_join(array, separator);
-  }
+export function join(array, separator): string {
   return joined(array, separator, []);
 }
 
@@ -180,12 +347,38 @@ function checkArrayLengthLimit(length: number): void {
   if (length >= 4294967296) { throw new RangeError("Invalid array length"); }
 }
 
+function requireIterator(iterator: any) {
+  if (!isObject(iterator)) throw new TypeError("Result of the Symbol.iterator method is not an object");
+  return iterator;
+}
+
+export function getIterator<S>(source: S) {
+  return requireIterator(source[Symbol.iterator]());
+}
+
+// Perry's step ABI uses 2 for an iterator result forwarded intact by yield*.
+export function delegateKind() { return 2; }
+
+export function delegateStep(iterator: any, method: any, value: any) {
+  return iteratorResult(Reflect.apply(method, iterator, [value]));
+}
+
+export function delegateReturn(iterator: any, value: any) {
+  const close = iterator.return;
+  if (close === undefined || close === null) return undefined;
+  return delegateStep(iterator, close, value);
+}
+
+export function delegateThrow(iterator: any, value: any) {
+  const fail = iterator.throw;
+  if (fail !== undefined && fail !== null) return delegateStep(iterator, fail, value);
+  closeSync(iterator);
+  throw new TypeError("Missing iterator method");
+}
+
 /** Open an iterator by calling `method` on `source` and snapshotting its `next`. */
 function openWithMethod(source: unknown, method: unknown): any {
-  const iterator: any = Reflect.apply(method, source, []);
-  if (!isObject(iterator)) {
-    throw new TypeError("Result of the Symbol.iterator method is not an object");
-  }
+  const iterator = requireIterator(Reflect.apply(method, source, []));
   const state: unknown = Object.create(null);
   state.i = iterator;
   state.n = iterator.next;
@@ -227,7 +420,7 @@ async function fromSyncResult(state: any, result: any, closeOnRejection: boolean
   const done = !!step.done;
   const value = step.value;
   try {
-    return { done, value: await assimilateThenable(value) };
+    return { done, value: await value };
   } catch (error) {
     if (!done && closeOnRejection) closeIterator(state, true);
     throw error;
@@ -278,7 +471,7 @@ async function protocolStep(state: any, op: number, value: any, supplied: boolea
   }
   const result = supplied ? Reflect.apply(method, state.i, [value]) : Reflect.apply(method, state.i, []);
   if (state.sync) return await fromSyncResult(state, result, op !== 1);
-  return iteratorResult(await assimilateThenable(result));
+  return iteratorResult(await result);
 }
 
 export function generatorSuspension(kind: string, value: any): any {
@@ -288,46 +481,56 @@ export function generatorSuspension(kind: string, value: any): any {
 /** The fixed-state frame accepts next (0), return (1) and throw (2). Only that
  * frame decides which catch or finally runs when a suspension completes. */
 export function asyncGenerator(step: any): any {
-  let tail = Promise.resolve(0);
+  let tail: any;
   let delegate: any;
-  async function request(op: number, value: any) {
-    const previous = tail;
-    let unlock = (_value: number) => {};
-    tail = new Promise<number>(resolve => { unlock = resolve; });
-    try {
-      await previous;
-      if (op === 1) {
-        try { value = await assimilateThenable(value); }
-        catch (error) { op = 2; value = error; }
-      }
-      for (;;) {
-        if (delegate !== undefined) {
-          try {
-            const result = await protocolStep(delegate, op, value, true);
-            if (!result.done) return { done: false, value: result.value };
-            value = result.value;
-            if (op === 2) op = 0;
-          } catch (error) { op = 2; value = error; }
-          delegate = undefined;
+  // A queued request resumes in the same job that settles its predecessor.
+  async function drain(entry: any) {
+    for (;;) {
+      let { op, value, resolve, reject } = entry;
+      try {
+        if (op === 1) {
+          try { value = await value; }
+          catch (error) { op = 2; value = error; }
         }
-        const result = step(op, value);
-        if (result.done) return { done: true, value: await assimilateThenable(result.value) };
-        const action = result.value;
-        try {
-          op = 0;
-          if (action.kind === "delegate") {
-            delegate = protocolIterator(action.value);
-            value = undefined;
-          } else {
-            value = await assimilateThenable(action.value);
-            if (action.kind === "yield") return { done: false, value };
-            if (action.kind === "return") op = 1;
+        for (;;) {
+          if (delegate !== undefined) {
+            try {
+              const result = await protocolStep(delegate, op, value, true);
+              if (!result.done) { resolve({ value: result.value, done: false }); break; }
+              value = result.value;
+              if (op === 2) op = 0;
+            } catch (error) { op = 2; value = error; }
+            delegate = undefined;
           }
-        } catch (error) { op = 2; value = error; }
-      }
-    } finally { unlock(0); }
+          const result = step(op, value);
+          // Explicit returns were awaited before entering the frame. An async
+          // delegate's return result carries its value unchanged through finally.
+          if (result.done) { resolve({ value: result.value, done: true }); break; }
+          const action = result.value;
+          try {
+            op = 0;
+            if (action.kind === "delegate") {
+              delegate = protocolIterator(action.value);
+              value = undefined;
+            } else {
+              value = await action.value;
+              if (action.kind === "yield") { resolve({ value, done: false }); break; }
+              if (action.kind === "return") op = 1;
+            }
+          } catch (error) { op = 2; value = error; }
+        }
+      } catch (error) { reject(error); }
+      entry = entry.next;
+      if (entry === undefined) { tail = undefined; return; }
+    }
   }
-  return request;
+  return (op: number, value: any) => new Promise<any>((resolve, reject) => {
+    const entry: any = { op, value, resolve, reject, next: undefined };
+    const previous = tail;
+    tail = entry;
+    if (previous === undefined) drain(entry);
+    else previous.next = entry;
+  });
 }
 
 /** The iterator state of the array-like `source`, which reads its length. */
@@ -363,22 +566,16 @@ export function iteratorValue(state: unknown): unknown {
   return state.l < 0 ? state.v.value : state.v;
 }
 
-/** Close a dynamic iterator on early exit (`break`/`return`/`throw`), per IteratorClose. */
+function closeSync(iterator: any) {
+  const close = iterator.return;
+  if (close !== undefined && close !== null) iteratorResult(Reflect.apply(close, iterator, []));
+}
+
 export function closeIterator(state: unknown, abrupt: boolean): number {
   if (state.l < 0) {
     if (abrupt) {
-      try {
-        const close: any = state.i.return;
-        if (close !== undefined && close !== null) {
-          Reflect.apply(close, state.i, []);
-        }
-      } catch {}
-    } else {
-      const close: any = state.i.return;
-      if (close !== undefined && close !== null) {
-        iteratorResult(Reflect.apply(close, state.i, []));
-      }
-    }
+      try { closeSync(state.i); } catch {}
+    } else closeSync(state.i);
   }
   return 0;
 }
@@ -418,15 +615,43 @@ export function toStringTag(value: unknown): any {
   return typeof tag === "string" ? "[object " + tag + "]" : undefined;
 }
 
-/**
- * The arguments that `Reflect.apply` and `Function.prototype.apply` pass to `target`: a
- * `target` that is not callable throws before `list` is read, as the dispatcher would throw;
- * then CreateListFromArrayLike of `list`, read through the length and element getters.
- */
+declare function json_function_target(value: unknown): any;
+
+export function ordinaryInstanceOf(value: unknown, constructor: unknown): boolean {
+  if (!isObject(constructor)) throw new TypeError("Right-hand side of 'instanceof' is not an object");
+  if (typeof constructor !== "function") throw new TypeError("Right-hand side of 'instanceof' is not callable");
+  if (!isObject(value)) return false;
+  const prototype = json_function_target(constructor).prototype;
+  if (!isObject(prototype)) throw new TypeError("Function has non-object prototype in instanceof check");
+  return json_has_prototype(value, prototype);
+}
+
+function restrictedCallee(): never {
+  throw new TypeError("Cannot access 'callee' in strict mode");
+}
+
+export function argumentObject(items: unknown[]): unknown {
+  const result = json_arguments(items);
+  json_define_property(result, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
+  json_define_property(result, "callee", { get: restrictedCallee, set: restrictedCallee });
+  return result;
+}
+
 export function argumentList(target: unknown, list: unknown): unknown[] {
   if (typeof target !== "function") {
     throw new TypeError("callee is not a function");
   }
+  return createListFromArrayLike(list);
+}
+
+export function constructArguments(target: unknown, list: unknown, newTarget: unknown): unknown[] {
+  if (!json_is_constructor(target) || !json_is_constructor(newTarget)) {
+    throw new TypeError("value is not a constructor");
+  }
+  return createListFromArrayLike(list);
+}
+
+function createListFromArrayLike(list: unknown): unknown[] {
   if (!isObject(list)) {
     throw new TypeError("CreateListFromArrayLike called on non-object");
   }
@@ -439,10 +664,85 @@ export function argumentList(target: unknown, list: unknown): unknown[] {
   return result;
 }
 
+export function hasProperty(target: unknown, key: unknown, inherited: boolean): boolean {
+  const valid = inherited ? isObject(target) : target !== null && target !== undefined;
+  return json_has_property(target, valid ? propertyKey(key) : key, inherited);
+}
+
 /** ToPropertyKey of `key`. */
 export function propertyKey(key: unknown): any {
   const value: any = primitive(key, "string", []);
   return typeof value === "symbol" ? value : "" + value;
+}
+
+/**
+ * Whether `key` names an element of the byte view `holder` or none: a canonical numeric
+ * string, whose [[Get]] and [[Set]] never reach the prototype. A DataView has no elements.
+ */
+function numericKey(holder: unknown, key: unknown): boolean {
+  return isUint8Array(holder) && typeof key === "string" && (key === "-0" || "" + +key === key);
+}
+
+declare function json_property_read(target: unknown, key: unknown, resolve: boolean): any;
+declare function json_property_write(target: unknown, key: unknown, value: unknown, resolve: boolean): any;
+declare function json_accessor(slot: unknown, setter: boolean): any;
+
+/** The native lookup returns either a value or the getter and setter for guest dispatch. */
+export function ordinaryGet(target: unknown, name: unknown, receiver: unknown): any {
+  const slot = json_property_read(target, name, true);
+  const getter = json_accessor(slot, false);
+  return getter === undefined ? slot : Reflect.apply(getter, receiver, []);
+}
+
+export function assignProperty(target: unknown, name: unknown, value: unknown): any {
+  const slot = json_property_write(target, name, value, true);
+  const setter = json_accessor(slot, true);
+  if (setter !== undefined) Reflect.apply(setter, target, [value]);
+  return value;
+}
+
+export function ordinarySet(target: unknown, key: unknown, value: unknown, self: any): boolean {
+  if (target === null) throw new TypeError("Cannot set properties of null");
+  const name: any = propertyKey(key);
+  let holder: any = target;
+  let own: any = undefined;
+  while (holder !== null) {
+    // A byte view's [[Set]] writes its own element, converting the value, and ignores an index
+    // it lacks; for another receiver only an element it has continues as an own data property.
+    const indexed = numericKey(holder, name);
+    if (indexed && holder === self) {
+      holder[name] = value;
+      return true;
+    }
+    own = Object.getOwnPropertyDescriptor(holder, name);
+    if (own !== undefined) break;
+    if (indexed) return true;
+    holder = Object.getPrototypeOf(holder);
+  }
+  if (own !== undefined && !("value" in own)) {
+    const setter: any = own.set;
+    if (setter === undefined) {
+      return false;
+    }
+    Reflect.apply(setter, self, [value]);
+    return true;
+  }
+  if ((own !== undefined && !own.writable) || !isObject(self)) {
+    return false;
+  }
+  const existing: any = Object.getOwnPropertyDescriptor(self, name);
+  if (existing === undefined) {
+    return Reflect.defineProperty(self, name, { value: value, writable: true, enumerable: true, configurable: true });
+  }
+  if (!("value" in existing) || !existing.writable) {
+    return false;
+  }
+  return Reflect.defineProperty(self, name, { value: value });
+}
+
+export function setSuper(target: unknown, key: unknown, value: unknown, receiver: unknown): any {
+  if (!ordinarySet(target, key, value, receiver)) throw new TypeError("Cannot set property");
+  return value;
 }
 
 /**
@@ -485,10 +785,7 @@ export function descriptor(attributes: unknown): any {
 }
 
 /** Object.defineProperty. */
-export function defineProperty(target, key, attributes, hooks): any {
-  switch (hooks) {
-    case false: return json_define_property(target, key, attributes);
-  }
+export function defineProperty(target, key, attributes): any {
   if (!isObject(target)) {
     return Object.defineProperty(target, key, attributes);
   }
@@ -500,10 +797,7 @@ export function defineProperty(target, key, attributes, hooks): any {
  * Object.defineProperties. Each own property of `properties` that is enumerable when it is
  * reached is read and checked, on a new dynamic object, before the first definition.
  */
-export function defineProperties(target, properties, hooks): any {
-  switch (hooks) {
-    case false: return json_define_properties(target, properties);
-  }
+export function defineProperties(target, properties): any {
   if (!isObject(target) || !isObject(properties)) {
     return Object.defineProperties(target, properties);
   }
@@ -511,7 +805,7 @@ export function defineProperties(target, properties, hooks): any {
   const fields: unknown = {};
   for (let i = 0; i < keys.length; i++) {
     const key: any = keys[i];
-    if (enumerable(properties, key)) {
+    if (json_enumerable_property(properties, key)) {
       const read: any = descriptor(properties[key]);
       Object.defineProperty({}, key, read);
       Object.defineProperty(fields, key, { value: read, enumerable: true });
@@ -526,7 +820,7 @@ export function defineProperties(target, properties, hooks): any {
  * list of prototype, key, getter and setter. Called on another object, a setter assigns its own
  * property or defines one, so an assignment of an inherited built-in member succeeds.
  */
-export function overrides(members: any): unknown[] {
+export function overrides(members: unknown[]): unknown[] {
   const result: unknown[] = [];
   for (let i = 0; i + 2 < members.length; i += 3) {
     override(members[i], members[i + 1], members[i + 2], result);
@@ -555,10 +849,7 @@ function override(holder: any, key: any, value: unknown, result: unknown[]): voi
 }
 
 /** Error.prototype.toString, whose reads of `name` and `message` call getters. */
-export function errorToString(error, hooks): string {
-  switch (hooks) {
-    case false: return json_error_to_string(error);
-  }
+export function errorToString(error): string {
   if (!isObject(error)) {
     throw new TypeError("Error.prototype.toString requires that 'this' be an Object");
   }
@@ -596,62 +887,55 @@ export function stackAccessors(): unknown[] {
 }
 
 /** Object.create. */
-export function create(prototype, properties, hooks): any {
-  switch (hooks) {
-    case false: return json_create_with(prototype, properties);
-  }
+export function create(prototype, properties): any {
   const object: any = Object.create(prototype);
   return properties === undefined ? object : defineProperties(object, properties);
 }
 
-/**
- * Object.assign of `sources`, an array: each own property that is enumerable when it is
- * reached, symbols after strings, read through its getter and written through the target's
- * setter. A string's own enumerable properties are its indices; other primitives have none.
- */
-export function assign(target: unknown, sources: unknown, hooks): any {
-  switch (hooks) {
-    case false: {
-      if (sources.length === 0) { json_assign(target, undefined); }
-      for (let i = 0; i < sources.length; i++) { json_assign(target, sources[i]); }
-      return target;
+declare function json_copy_keys(source: unknown): unknown[];
+declare function json_set(object: unknown, key: unknown, value: unknown): void;
+
+/** Snapshot keys, then check each property after the preceding getter and setter have run. */
+export function copyProperties(target: unknown, source: unknown, excluded: any): void {
+  const keys = json_copy_keys(source);
+  for (let i = 0; i < keys.length; i++) {
+    const key: any = keys[i];
+    if (excluded !== undefined) {
+      let j = 0;
+      while (j < excluded.length && key !== excluded[j]) j++;
+      if (j < excluded.length) continue;
     }
+    if (!json_enumerable_property(source, key)) continue;
+    const value = source[key];
+    if (excluded === undefined) target[key] = value;
+    else json_set(target, key, value);
   }
-  if (target === undefined || target === null) {
-    throw new TypeError("Cannot convert undefined or null to object");
-  }
-  for (let i = 0; i < sources.length; i++) {
-    const source: any = sources[i];
-    if (typeof source === "string") {
-      for (let k = 0; k < source.length; k++) {
-        target["" + k] = source[k];
-      }
-    } else if (isObject(source)) {
-      const keys: any = Reflect.ownKeys(source);
-      for (let k = 0; k < keys.length; k++) {
-        const key: any = keys[k];
-        if (enumerable(source, key)) {
-          target[key] = source[key];
-        }
-      }
-    }
-  }
-  return target;
 }
 
-/**
- * JSON.stringify of `value` with `replacer`, a function or a property list. This module calls
- * the getters, `toJSON` methods and the replacer in Node's order and writes objects and arrays;
- * the native serializer writes primitives.
- */
-export function stringify(value, replacer, hooks) {
-  switch (hooks) {
-    case false: return JSON.stringify(value);
+export function assign(target: unknown, sources: unknown): any {
+  const {} = target;
+  const receiver = Object(target);
+  for (let i = 0; i < sources.length; i++) {
+    copyProperties(receiver, sources[i], undefined);
   }
+  return receiver;
+}
+
+// The guest visits live properties in order. The native serializer quotes keys and primitives.
+export function stringify(value: any, replacer: any, space: any): any {
   const holder: unknown = {};
   holder[""] = value;
   const keys: any = typeof replacer === "function" ? undefined : propertyList(replacer);
-  return serialized(holder, "", value, replacer, keys, []);
+  let gap = "";
+  switch (typeof json_primitive_value(space)) {
+    case "number": {
+      const width = toNumber(space);
+      if (width > 0) gap = " ".repeat(Math.min(10, Math.floor(width)));
+      break;
+    }
+    case "string": gap = text(space, []).slice(0, 10); break;
+  }
+  return serialized(holder, "", value, replacer, keys, [], gap);
 }
 
 /** The property list of a replacer array: its strings and numbers as strings, once each. */
@@ -663,8 +947,9 @@ function propertyList(replacer: unknown): any {
   const length: number = replacer.length;
   for (let i = 0; i < length; i++) {
     const item: any = replacer[i];
-    if (typeof item === "string" || typeof item === "number") {
-      const key = "" + item;
+    const type = typeof json_primitive_value(item);
+    if (type === "string" || type === "number") {
+      const key = text(item, []);
       if (keys.indexOf(key) < 0) {
         keys.push(key);
       }
@@ -685,6 +970,7 @@ function serialized(
   replacer: unknown,
   keys: unknown,
   open: unknown[],
+  gap: string,
 ): string | undefined {
   if (isObject(value)) {
     const toJSON: any = value.toJSON;
@@ -698,8 +984,13 @@ function serialized(
   if (value === undefined || typeof value === "function" || typeof value === "symbol") {
     return undefined;
   }
-  if (!isObject(value)) {
-    return JSON.stringify(value);
+  if (!isObject(value)) return JSON.stringify(value);
+  const wrapped = json_primitive_value(value);
+  switch (typeof wrapped) {
+    case "number": return JSON.stringify(toNumber(value));
+    case "string": return JSON.stringify(text(value, []));
+    case "boolean":
+    case "bigint": return JSON.stringify(wrapped);
   }
   if (open.indexOf(value) >= 0) {
     throw new TypeError("Converting circular structure to JSON");
@@ -709,27 +1000,33 @@ function serialized(
   }
   open.push(value);
   const parts: string[] = [];
-  let result: string;
-  if (Array.isArray(value)) {
+  const array = Array.isArray(value);
+  if (array) {
     const length: number = value.length;
     for (let i = 0; i < length; i++) {
-      const member = serialized(value, "" + i, value[i], replacer, keys, open);
+      const member = serialized(value, "" + i, value[i], replacer, keys, open, gap);
       parts.push(member === undefined ? "null" : member);
     }
-    result = "[" + parts.join(",") + "]";
   } else {
     const names: any = keys === undefined ? Object.keys(value) : keys;
     for (let i = 0; i < names.length; i++) {
       const name: any = names[i];
-      const member = serialized(value, name, value[name], replacer, keys, open);
+      const member = serialized(value, name, value[name], replacer, keys, open, gap);
       if (member !== undefined) {
-        parts.push(JSON.stringify(name) + ":" + member);
+        parts.push(JSON.stringify(name) + (gap ? ": " : ":") + member);
       }
     }
-    result = "{" + parts.join(",") + "}";
   }
   open.pop();
-  return result;
+  let body: string;
+  if (gap && parts.length) {
+    const end = "\n" + gap.repeat(open.length);
+    const line = end + gap;
+    body = line + parts.join("," + line) + end;
+  } else {
+    body = parts.join(",");
+  }
+  return array ? "[" + body + "]" : "{" + body + "}";
 }
 
 /** V8's text of `value` in a message: an object's tag, a primitive as `String` gives it. */
@@ -935,32 +1232,24 @@ export function heritage(parent: unknown, constructor: boolean): unknown {
   return prototype;
 }
 
-declare function json_object(): any;
-
 /** Object.fromEntries: each entry of the iterable `entries` defines an own data property. */
 export function fromEntries(entries: unknown): any {
   if (entries === undefined || entries === null) {
     throw new TypeError("undefined is not iterable");
   }
-  const result = json_object();
-  const state: any = openIterator(entries, false);
-  for (let k = 0; stepIterator(state, k) !== Infinity; k++) {
-    const entry: any = iteratorValue(state);
-    try {
-      if (!isObject(entry)) {
-        throw new TypeError("Iterator value " + text(entry, []) + " is not an entry object");
-      }
-      const key = propertyKey(entry[0]);
-      Object.defineProperty(result, key, {
-        value: entry[1],
-        writable: true,
-        enumerable: true,
-        configurable: true,
-      });
-    } catch (error) {
-      closeIterator(state, true);
-      throw error;
+  const result: unknown = {};
+  for (const entry of entries) {
+    if (!isObject(entry)) {
+      throw new TypeError("Iterator value " + text(entry, []) + " is not an entry object");
     }
+    const key = entry[0];
+    const value = entry[1];
+    Object.defineProperty(result, propertyKey(key), {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
   }
   return result;
 }

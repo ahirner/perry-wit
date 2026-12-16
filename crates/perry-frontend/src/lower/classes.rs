@@ -1,6 +1,11 @@
 //! User-defined class construction, field initialization, methods, accessors, and inheritance.
 use super::*;
 use crate::engine::solve::Runtime;
+use crate::source::{ClassHome, MemberKind, NamedMember};
+use perry_mir::{
+    PrivateAccess,
+    property_flags::{PRIVATE, READ_ONLY},
+};
 
 /// What a class inherits from: a class that the program declares or a built-in constructor, or
 /// the value of its `extends` clause with the prototype that [FunctionBuilder::heritage] gives.
@@ -10,19 +15,19 @@ pub(super) enum Heritage {
     Value { parent: Value, prototype: Value },
 }
 
+pub(super) enum StaticField<'s> {
+    Class(
+        &'s crate::source::InstanceClass<'s>,
+        Option<&'s perry_hir::ir::ClassField>,
+    ),
+    Local(LocalId),
+}
+
 pub(super) struct ComputedMember {
     pub(super) key: Value,
     pub(super) is_static: bool,
     pub(super) kind: crate::source::MemberKind,
     pub(super) arm: crate::engine::types::BoxedId,
-}
-
-/// How code reaches a private name of a dynamic value.
-#[derive(Clone, Copy)]
-enum PrivateAccess {
-    Read,
-    Write,
-    BrandCheck,
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
@@ -48,14 +53,14 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// global binding names, or a value that `runtime.ts` checks as ClassDefinitionEvaluation
     /// does.
     pub(super) fn heritage(&mut self, ctx: &mut Context, parent: &'s Expr) -> Result<Heritage> {
-        let builtin = crate::engine::boundary::global_parent(parent);
         let parent = self.dynamic_operand(ctx, parent)?;
-        if builtin.is_some_and(|row| row.constructible) {
+        let Some(target) = self.runtime_target(Runtime::Heritage) else {
             return Ok(Heritage::Class(parent));
-        }
+        };
         let constructor = self.intrinsic(ctx, Intrinsic::JsonIsConstructor, vec![parent]);
-        let prototype = (self.runtime_call(ctx, Runtime::Heritage, &[parent, constructor])?)
-            .ok_or_else(|| internal!("no `heritage` instance for a class's parent value"))?;
+        let prototype = self
+            .call_instance(ctx, target, &[parent, constructor])?
+            .ok_or_else(|| internal!("heritage returned no prototype"))?;
         Ok(Heritage::Value { parent, prototype })
     }
 
@@ -103,30 +108,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         })
     }
 
-    /// The reflective class whose static member `expr` accesses, if the class escapes as a value.
-    pub(super) fn reflective_class(
-        &self,
-        expr: &Expr,
-    ) -> Option<&'s crate::source::InstanceClass<'s>> {
-        let id = self.shapes.symbol(expr)?.class_id()?;
-        self.shapes
-            .specialization
-            .bodies
-            .classes
-            .iter()
-            .find(|class| class.reflective && class.declaration.id == id.0)
-    }
-
-    /// The class whose declared static field `expr` accesses, if the class is a value: its
-    /// constructor object then holds the field. The class environment keeps what the compiler
-    /// stores for itself, such as computed field keys.
-    pub(super) fn value_class(&self, expr: &Expr) -> Option<&'s crate::source::InstanceClass<'s>> {
-        self.shapes
-            .specialization
-            .instances
-            .expressions()
-            .static_field(expr)?;
-        self.reflective_class(expr)
+    pub(super) fn static_field(&self, expr: &Expr) -> Option<StaticField<'s>> {
+        let plans = &self.shapes.specialization.instances;
+        let (local, definition) = plans.expressions().static_field(expr)?;
+        Some(match self.shapes.symbol(expr).and_then(|s| s.reflective) {
+            Some(class) => StaticField::Class(class, definition),
+            None => StaticField::Local(plans.locals.rows[local].id),
+        })
     }
 
     pub(super) fn invoke_static_callee(
@@ -138,8 +126,8 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         if matches!(
             target.callee(),
-            Some(crate::engine::solve::FunctionTarget::Boxed(_))
-        ) && let Some(class) = self.reflective_class(call.site)
+            Some(crate::engine::solve::FunctionTarget::Boxed)
+        ) && let Some(class) = self.shapes.symbol(call.site).and_then(|s| s.reflective)
             && let crate::source::Callee::Static { method, .. } = call.callee
         {
             let constructor = self.class_object(ctx, class)?;
@@ -159,20 +147,38 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         class: &'s crate::source::InstanceClass<'s>,
-        args: &'s [Expr],
+        expr: &'s Expr,
     ) -> Result<Value> {
-        if class.reflective {
+        let (args, captures) = crate::source::constructors::arguments(expr)?;
+        if class.mode.reflective() {
             let constructor = self.class_object(ctx, class)?;
-            return self.invoke_constructor(ctx, constructor, None, Arguments::Plain(args));
+            return self.invoke_constructor(ctx, constructor, Arguments::Plain(args), None);
         }
-        self.invoke_arguments(
+        let signature = self.signature(class.factory()?)?;
+        let mut values = self.bind_arguments(
             ctx,
-            self.signature(class.factory()?)?,
+            signature,
+            0,
             std::iter::empty(),
             Arguments::Plain(args),
             None,
-        )?
-        .ok_or_else(|| internal!("class constructor has no result"))
+        )?;
+        // A direct call supplies live captures after the source arguments, before
+        // the optional class environment. Dynamic dispatch reads them from the callee.
+        for (position, param) in signature.params.iter().enumerate() {
+            if let program::Parameter::Capture(_, index) = param.origin {
+                let capture = captures
+                    .get(index as usize)
+                    .ok_or_else(|| internal!("missing constructor capture {index}"))?;
+                let value = match self.capture_cell(ctx, capture)? {
+                    Some(cell) => cell,
+                    None => self.expression_with(ctx, capture, Some(param.binding.carrier))?,
+                };
+                values.insert(position, self.fit(ctx, value, param.binding.carrier)?);
+            }
+        }
+        self.emit_signature_call(ctx, signature, values, None)?
+            .ok_or_else(|| internal!("class constructor has no result"))
     }
 
     pub(super) fn construct(
@@ -181,7 +187,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         class: &'s crate::source::InstanceClass<'s>,
         arguments: Option<&[Value]>,
     ) -> Result<Value> {
-        if class.reflective {
+        if class.mode.reflective() {
             return self.class_this(ctx);
         }
         let class_name = class.name.as_str();
@@ -211,155 +217,86 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let instance = self.emit_value(AllocOp::ordered(ctx, rec, operands, order), ctx);
         if arguments.is_none() {
-            self.frame.this_slot = Some(self.initialized_local(ctx, instance).slot);
+            self.frame.this = This::Bound(instance);
         }
         Ok(instance)
     }
 
-    /// A class environment operation, or the receiver of a private field read: `None` for an
-    /// operation without a value.
-    /// Tests whether the dynamic `value` holds the private name `field` of the class `class`,
-    /// which an object holds as an own member, as `access` reaches it: a brand check is the test,
-    /// and a read or a write throws without the name. A primitive holds none and throws.
-    fn private_member(
+    fn environment_of(&mut self, ctx: &mut Context, id: u32) -> Result<Value> {
+        match self.frame.class_environment {
+            Some((owner, env)) if owner.0 == id => Ok(env),
+            _ => self.shared_class_environment(ctx, id),
+        }
+    }
+
+    /// The class environment is a symbol registry scoped to one evaluation of a class.
+    pub(super) fn private_symbol(
+        &mut self,
+        ctx: &mut Context,
+        name: hir_compat::PrivateName<'_>,
+    ) -> Result<Value> {
+        let env = self.environment_of(ctx, name.owner.0)?;
+        Ok(self.private_key(ctx, env, &name.key()))
+    }
+
+    fn private_key(&mut self, ctx: &mut Context, env: Value, name: &str) -> Value {
+        let name = self.string(ctx, name);
+        let registered = self.boolean(ctx, false);
+        self.intrinsic(ctx, Intrinsic::SymbolIntern, vec![env, name, registered])
+    }
+
+    pub(super) fn private_member(
         &mut self,
         ctx: &mut Context,
         value: Value,
-        (class, field): (perry_hir::ir::ClassId, &str),
+        key: Value,
+        name: hir_compat::PrivateName<'_>,
         access: PrivateAccess,
-    ) -> Result<Value> {
-        // Each message is a text, or a text and a suffix that show `value` between them.
-        let searched = format!("Cannot use 'in' operator to search for '{field}' in ");
-        let (missing, nullish) = match access {
-            PrivateAccess::Read => (
-                format!(
-                    "Cannot read private member {field} from an object whose class did not declare it"
-                ),
-                (
-                    "Cannot read properties of ".to_owned(),
-                    Some(format!(" (reading '{field}')")),
-                ),
-            ),
-            PrivateAccess::Write => (
-                format!(
-                    "Cannot write private member {field} to an object whose class did not declare it"
-                ),
-                (
-                    "Cannot set properties of ".to_owned(),
-                    Some(format!(" (setting '{field}')")),
-                ),
-            ),
-            PrivateAccess::BrandCheck => (String::new(), (searched.clone(), Some(String::new()))),
-        };
-        let primitive_message = match access {
-            PrivateAccess::BrandCheck => (searched, Some(String::new())),
-            _ => (missing.clone(), None),
-        };
-        let is_nullish = self.is_nullish(ctx, value)?;
-        let present = self.not(ctx, is_nullish);
-        let absent = self.enter_case(ctx, present);
-        let kind = self.intrinsic(ctx, Intrinsic::JsonTypeOf, vec![value]);
-        let function = self.string(ctx, "function");
-        let callable = self.compare(ctx, CompareKind::Eq, kind, function);
-        let not_callable = self.not(ctx, callable);
-        let object = self.enter_case(ctx, not_callable);
-        let typed_object = self.string(ctx, "object");
-        let typed_object = self.compare(ctx, CompareKind::Eq, kind, typed_object);
-        let primitive = self.enter_case(ctx, typed_object);
-        self.jump(ctx, object);
-        for (block, (text, suffix)) in [(primitive, primitive_message), (absent, nullish)] {
-            self.switch_to(block);
-            let mut message = self.string(ctx, &text);
-            if let Some(suffix) = suffix {
-                let shown = self.intrinsic(ctx, Intrinsic::JsonDisplay, vec![value]);
-                message = self.emit_value(ConcatOp::new(ctx, message, shown), ctx);
-                let suffix = self.string(ctx, &suffix);
-                message = self.emit_value(ConcatOp::new(ctx, message, suffix), ctx);
-            }
-            self.raise_message(ctx, ErrorKind::TypeError, message);
-        }
-        self.switch_to(object);
-        let key = perry_hir::private_names::private_value_key(class, field);
-        let key = self.string(ctx, &key);
-        let own = self.boolean(ctx, false);
-        let held = self.intrinsic(ctx, Intrinsic::JsonHasProperty, vec![value, key, own]);
-        if !matches!(access, PrivateAccess::BrandCheck) {
-            let missing_name = self.not(ctx, held);
-            let next = self.enter_case(ctx, missing_name);
-            self.raise_error(ctx, ErrorKind::TypeError, &missing);
-            self.switch_to(next);
-        }
-        Ok(held)
+    ) -> Value {
+        let text = self.string(ctx, name.text);
+        let mode = self.i32(ctx, access as u64);
+        let held = self.intrinsic(ctx, Intrinsic::JsonHasPrivate, vec![value, key, text, mode]);
+        self.require_private(ctx, held, name, access);
+        held
     }
 
-    /// The receiver `object` of an assignment, with the private name the write reaches on it
-    /// when it is dynamic, which [Self::private_write] tests.
-    pub(super) fn assigned_receiver(
+    pub(super) fn require_private(
         &mut self,
         ctx: &mut Context,
-        object: &'s Expr,
-    ) -> Result<(Value, Option<(perry_hir::ir::ClassId, &'s str)>)> {
-        match object {
-            Expr::PrivateGuard {
-                kind: 0,
-                object,
-                class_id,
-                field_name,
-                ..
-            } => {
-                let value = self.defined_operand(ctx, object)?;
-                let dynamic = kind(ctx, value)? == Kind::Json;
-                Ok((value, dynamic.then_some((*class_id, field_name.as_str()))))
-            }
-            _ => Ok((self.defined_operand(ctx, object)?, None)),
+        held: Value,
+        name: hir_compat::PrivateName<'_>,
+        access: PrivateAccess,
+    ) {
+        use PrivateAccess::*;
+        let (verb, preposition) = match access {
+            BrandCheck => return,
+            Read => ("read", "from"),
+            Write => ("write", "to"),
+        };
+        let missing = self.not(ctx, held);
+        let next = self.enter_case(ctx, missing);
+        self.raise_error(ctx,ErrorKind::TypeError,&format!("Cannot {verb} private member {} {preposition} an object whose class did not declare it",name.text));
+        self.switch_to(next);
+        if name.setter_only() && access == Read {
+            self.raise_error(
+                ctx,
+                ErrorKind::TypeError,
+                &format!("'{}' was defined without a getter", name.text),
+            );
         }
-    }
-
-    /// Throws as a write of the private name `private` does when `receiver` does not hold it.
-    /// PrivateSet runs after the assigned value is computed.
-    pub(super) fn private_write(
-        &mut self,
-        ctx: &mut Context,
-        receiver: Value,
-        private: Option<(perry_hir::ir::ClassId, &str)>,
-    ) -> Result<()> {
-        if let Some(name) = private {
-            self.private_member(ctx, receiver, name, PrivateAccess::Write)?;
-        }
-        Ok(())
     }
 
     pub(super) fn class_expression(
         &mut self,
         ctx: &mut Context,
         expr: &'s Expr,
-        expected: Option<TypeHandle>,
     ) -> Result<Option<Value>> {
         Ok(Some(match expr {
-            Expr::PrivateGuard {
-                kind: 0,
-                object,
-                class_id,
-                field_name,
-                ..
-            } => {
-                let value = self.expression_with(ctx, object, expected)?;
-                // A dynamic value of another class does not hold the field.
-                if kind(ctx, value)? == Kind::Json {
-                    let name = (*class_id, field_name.as_str());
-                    self.private_member(ctx, value, name, PrivateAccess::Read)?;
-                }
-                value
-            }
-            Expr::PrivateBrandCheck {
-                object,
-                class_id,
-                field_name,
-                ..
-            } => {
+            Expr::PrivateGuard { object, .. } => self.dynamic_operand(ctx, object)?,
+            expr if let Some((name, object)) = hir_compat::PrivateName::of(expr) => {
                 let value = self.dynamic_operand(ctx, object)?;
-                let name = (*class_id, field_name.as_str());
-                self.private_member(ctx, value, name, PrivateAccess::BrandCheck)?
+                let key = self.private_symbol(ctx, name)?;
+                self.private_member(ctx, value, key, name, PrivateAccess::BrandCheck)
             }
             Expr::RegisterClassCaptures { captures, .. } => {
                 let id = self
@@ -388,7 +325,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::ClassCaptureValue {
                 fallback: Some(value),
                 ..
-            } => self.expression(ctx, value)?,
+            } => match self.capture_cell(ctx, value)? {
+                Some(cell) => cell,
+                None => self.expression(ctx, value)?,
+            },
             // A static initializer reads a variable of the defining function from the class
             // environment.
             Expr::ClassCaptureValue {
@@ -405,6 +345,28 @@ impl<'s> FunctionBuilder<'s, '_> {
         }))
     }
 
+    fn capture_cell(&mut self, ctx: &mut Context, expr: &Expr) -> Result<Option<Value>> {
+        let Expr::LocalGet(id) = expr else {
+            return Ok(None);
+        };
+        let locals = &self.shapes.specialization.instances.locals;
+        if locals.checked_class_capture(*id).is_some() {
+            if matches!(locals.binding(*id), Some(hir_compat::Binding::ClassCell(_))) {
+                return self.load_binding(ctx, *id).map(Some);
+            }
+            let slot = self.local(ctx, *id)?;
+            return self.load(ctx, slot).map(Some);
+        }
+        Ok(None)
+    }
+
+    fn class_capture(&mut self, ctx: &mut Context, value: &'s Expr) -> Result<Value> {
+        match self.capture_cell(ctx, value)? {
+            Some(cell) => self.box_json(ctx, cell),
+            None => self.dynamic_operand(ctx, value),
+        }
+    }
+
     pub(super) fn write_class_captures(
         &mut self,
         ctx: &mut Context,
@@ -412,7 +374,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         captures: &'s [Expr],
     ) -> Result<()> {
         for (index, value) in captures.iter().enumerate() {
-            let value = self.dynamic_operand(ctx, value)?;
+            let value = self.class_capture(ctx, value)?;
             self.json_put(ctx, env, &index.to_string(), value);
         }
         Ok(())
@@ -426,7 +388,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         op: &'s Expr,
     ) -> Result<Value> {
         if let Expr::ClassEnvSet { value, .. } | Expr::StaticFieldSet { value, .. } = op {
-            let value = self.dynamic_operand(ctx, value)?;
+            let value = if matches!(op, Expr::ClassEnvSet { publish: true, .. }) {
+                self.class_capture(ctx, value)?
+            } else {
+                self.dynamic_operand(ctx, value)?
+            };
+            let value = if matches!(op, Expr::StaticFieldSet { .. }) {
+                self.property_key(ctx, value)?
+            } else {
+                value
+            };
             self.json_put(ctx, env, name, value);
             Ok(value)
         } else {
@@ -448,40 +419,79 @@ impl<'s> FunctionBuilder<'s, '_> {
         heritage: Option<Heritage>,
     ) -> Result<Value> {
         let object = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
-        for &(name, kind, arm) in &class.members {
-            let key = self.string(ctx, name);
-            self.class_member(ctx, object, key, env, (kind, arm), false)?;
-        }
-        for &name in &class.present_methods {
-            self.present_method(ctx, object, name);
-        }
         let arm = class
-            .boxed
+            .mode
+            .arm()
             .ok_or_else(|| internal!("missing class constructor arm"))?;
         let constructor = self.new_function(ctx, arm, env, 2, Some(object))?;
-        let statics = class
-            .statics
-            .iter()
-            .filter(|(name, _)| !hir_compat::is_static_block(name));
-        for &(name, arm) in statics {
-            let key = self.string(ctx, name);
-            self.class_member(
-                ctx,
-                constructor,
-                key,
-                env,
-                (crate::source::MemberKind::Method, arm),
-                false,
-            )?;
-        }
-        for &name in &class.present_statics {
-            self.present_method(ctx, constructor, name);
+        for &(member, arm) in &class.members {
+            if hir_compat::is_static_block(member.name) {
+                continue;
+            }
+            let function = match arm {
+                Some(arm) => self.new_function(ctx, arm, env, 0, None)?,
+                None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
+            };
+            let home = match member.home {
+                ClassHome::Prototype if member.private() => {
+                    self.json_put(ctx, env, &member.environment_slot(), function);
+                    continue;
+                }
+                ClassHome::Prototype => object,
+                ClassHome::Constructor => constructor,
+            };
+            self.named_member(ctx, home, env, member, function);
         }
         self.json_put(ctx, env, "class", constructor);
         if let Some(heritage) = heritage {
             self.inherit(ctx, constructor, heritage)?;
         }
         Ok(constructor)
+    }
+
+    fn named_member(
+        &mut self,
+        ctx: &mut Context,
+        home: Value,
+        env: Value,
+        member: NamedMember,
+        func: Value,
+    ) {
+        let (key, flags) = if member.private() {
+            let flags = match member.kind {
+                MemberKind::Method => PRIVATE | READ_ONLY,
+                MemberKind::Getter | MemberKind::Setter => PRIVATE,
+            };
+            (self.private_key(ctx, env, member.name), flags)
+        } else {
+            (self.string(ctx, member.name), 0)
+        };
+        self.install_member(ctx, home, key, member.kind, func, flags);
+    }
+
+    pub(super) fn define_field(
+        &mut self,
+        ctx: &mut Context,
+        class: &crate::source::InstanceClass<'s>,
+        instance: Value,
+        field: hir_compat::FieldKey<'_>,
+        value: Value,
+    ) -> Result<()> {
+        use hir_compat::FieldKey::*;
+        let key = match field {
+            Public(name) | Capture(name) => self.string(ctx, name),
+            Computed(slot) => {
+                let env = self.environment_of(ctx, class.declaration.id)?;
+                self.json_get(ctx, env, slot)
+            }
+            Private(name) => {
+                let env = self.environment_of(ctx, class.declaration.id)?;
+                self.private_key(ctx, env, name)
+            }
+        };
+        let flags = if field.hidden() { PRIVATE } else { ENUMERABLE };
+        self.define_member(ctx, instance, key, value, None, flags);
+        Ok(())
     }
 
     /// Runs the static initializers of `class`, which an evaluation of its definition made as
@@ -494,34 +504,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         env: Value,
         statics: hir_compat::FreshStatics<'s>,
     ) -> Result<()> {
-        // A static initializer reads the class through its binding, which the definition
-        // initializes before it runs them.
-        if let Some(owner) = statics.owner {
-            let binding = self.load_local(ctx, owner)?;
-            if kind(ctx, binding)? == Kind::Array {
-                let element = self.array_element(ctx, binding)?;
-                let first = self.number(ctx, 0.0);
-                let class = self.fit(ctx, constructor, element)?;
-                self.emit(ArraySetOp::new(ctx, binding, first, class), ctx);
-            } else {
-                let binding = self.local_binding(owner)?;
-                self.assign_local(ctx, binding, constructor)?;
-            }
-        }
         for init in statics.initializers() {
             match init.ok_or_else(|| internal!("missing static initializer"))? {
                 hir_compat::StaticInit::Field(key, value) => {
-                    let key = match key {
-                        Ok(name) => self.string(ctx, name),
-                        Err(slot) => self.json_get(ctx, env, slot),
-                    };
                     let value = self.dynamic_operand(ctx, value)?;
-                    self.define_member(ctx, constructor, key, value, None, ENUMERABLE);
+                    self.define_field(ctx, class, constructor, key, value)?;
                 }
                 hir_compat::StaticInit::Block(name) => {
                     let block = self.static_block(ctx, class, &name, env)?;
                     let packed = self.packed_values(ctx, &[])?;
-                    self.dispatch_packed(ctx, block, Some(constructor), packed, false)?;
+                    self.dispatch_packed(ctx, block, packed, Invocation::Call(Some(constructor)))?;
                 }
             }
         }
@@ -536,17 +528,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         name: &str,
         env: Value,
     ) -> Result<Value> {
-        let &(_, arm) = (class.statics.iter())
-            .find(|(method, _)| *method == name)
+        let arm = class
+            .members
+            .iter()
+            .find(|(member, _)| member.home == ClassHome::Constructor && member.name == name)
+            .and_then(|&(_, arm)| arm)
             .ok_or_else(|| internal!("missing static block {name}"))?;
         self.new_function(ctx, arm, env, 0, None)
-    }
-
-    /// Defines the method `name` of `home` without its value, which no code reads.
-    fn present_method(&mut self, ctx: &mut Context, home: Value, name: &str) {
-        let key = self.string(ctx, name);
-        let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
-        self.define_member(ctx, home, key, absent, None, 0);
     }
 
     pub(super) fn computed_member(
@@ -561,37 +549,41 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             self.json_get(ctx, class, "prototype")
         };
-        self.class_member(ctx, home, member.key, env, (member.kind, member.arm), true)
+        let func = self.new_function(ctx, member.arm, env, 0, None)?;
+        if self.shapes.specialization.flags.reads_function_name {
+            let prefix = match member.kind {
+                MemberKind::Method => 0,
+                MemberKind::Getter => 1,
+                MemberKind::Setter => 2,
+            };
+            let prefix = self.i32(ctx, prefix);
+            self.intrinsic_void(
+                ctx,
+                Intrinsic::JsonSetFunctionName,
+                vec![func, member.key, prefix],
+            );
+        }
+        self.install_member(ctx, home, member.key, member.kind, func, 0);
+        Ok(())
     }
 
-    fn class_member(
+    fn install_member(
         &mut self,
         ctx: &mut Context,
         home: Value,
         key: Value,
-        env: Value,
-        (kind, arm): (crate::source::MemberKind, crate::engine::types::BoxedId),
-        computed: bool,
-    ) -> Result<()> {
-        let func = self.new_function(ctx, arm, env, 0, None)?;
-        use crate::source::MemberKind::*;
-        if computed && self.shapes.specialization.flags.reads_function_name {
-            let prefix = match kind {
-                Method => 0,
-                Getter => 1,
-                Setter => 2,
-            };
-            let prefix = self.i32(ctx, prefix);
-            self.intrinsic_void(ctx, Intrinsic::JsonSetFunctionName, vec![func, key, prefix]);
-        }
+        kind: MemberKind,
+        func: Value,
+        flags: u32,
+    ) {
+        use MemberKind::*;
         let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
         let (value, setter) = match kind {
             Method => (func, None),
             Getter => (func, Some(absent)),
             Setter => (absent, Some(func)),
         };
-        self.define_member(ctx, home, key, value, setter, 0);
-        Ok(())
+        self.define_member(ctx, home, key, value, setter, flags);
     }
 
     pub(super) fn initialize_class_fields(
@@ -605,6 +597,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.frame.owner = class
             .initializer
             .map_or(BodyOwner::Initializer, BodyOwner::Function);
+        if record.is_none() {
+            for &(member, _) in &class.members {
+                if member.private() && member.home == ClassHome::Prototype {
+                    let env = self.environment_of(ctx, class.declaration.id)?;
+                    let function = self.json_get(ctx, env, &member.environment_slot());
+                    self.named_member(ctx, instance, env, member, function);
+                }
+            }
+        }
         for field in &class.declaration.fields {
             // The constructor writes a variable that HIR stores on each instance, which a dynamic
             // instance holds as a hidden member.
@@ -613,26 +614,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 continue;
             }
             let Some(record) = record else {
-                let key = match &field.key_expr {
-                    Some(_) => {
-                        let env = match self.frame.class_environment {
-                            Some((owner, env)) if owner.0 == class.declaration.id => env,
-                            _ => self.shared_class_environment(ctx, class.declaration.id)?,
-                        };
-                        self.json_get(ctx, env, &field.name)
-                    }
-                    None => self.string(ctx, &field.name),
-                };
                 let value = match &field.init {
                     Some(init) => self.dynamic_operand(ctx, init)?,
                     None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
                 };
-                let flags = if hir_compat::hidden_field(field) {
-                    perry_mir::property_flags::PRIVATE
-                } else {
-                    ENUMERABLE
-                };
-                self.define_member(ctx, instance, key, value, None, flags);
+                self.define_field(ctx, class, instance, hir_compat::FieldKey::of(field), value)?;
                 continue;
             };
             // A field holding a function without captures has no storage; its initializer runs
@@ -643,37 +629,45 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 continue;
             }
-            let (index, ty) = record.deref(ctx).field(&field.name).ok_or_else(|| {
+            let (_, ty) = record.deref(ctx).field(&field.name).ok_or_else(|| {
                 internal!("missing declared field {} in class layout", field.name)
             })?;
             let assigned = match &field.init {
-                Some(expr) => expressions::Assigned::Expression(expr),
-                None => expressions::Assigned::Value(
-                    self.emit_value(UndefinedOp::with_type(ctx, ty), ctx),
-                ),
+                Some(expr) => self.expression_with(ctx, expr, Some(ty))?,
+                None => self.emit_value(UndefinedOp::with_type(ctx, ty), ctx),
             };
-            expressions::Member::Field(instance, &field.name, index, ty)
-                .write(self, ctx, assigned)?;
+            expressions::Member::definition(field, ty).write(self, ctx, instance, assigned)?;
         }
         self.frame.owner = previous;
         Ok(())
     }
 
     pub(super) fn class_this(&mut self, ctx: &mut Context) -> Result<Value> {
-        let slot = self.frame.this_slot.ok_or_else(|| {
-            Diagnostic::unsupported(
-                "'this' is only supported inside class constructors, methods, and accessors",
-            )
-        })?;
-        self.load(ctx, slot)
+        match self.frame.this {
+            This::Bound(value) => Ok(value),
+            This::Derived { slot, .. } => {
+                let value = self.load(ctx, slot)?;
+                let missing = self.is_undefined(ctx, value)?;
+                let next = self.enter_case(ctx, missing);
+                self.raise_error(
+                    ctx,
+                    ErrorKind::ReferenceError,
+                    hir_compat::THIS_BEFORE_SUPER,
+                );
+                self.switch_to(next);
+                Ok(value)
+            }
+            This::Unbound => self.absent_literal(ctx, false, None),
+        }
     }
 
     pub(super) fn is_proven_this_class(&self, ctx: &Context, class_name: &str) -> bool {
-        self.frame
-            .this_slot
-            .and_then(|slot| self.slot_type(ctx, slot).ok())
-            .and_then(|ty| self.shapes.class_of_type(ctx, ty))
-            .map(|c| c.name())
-            == Some(class_name)
+        matches!(self.frame.this,This::Bound(value) if self.shapes.class_of_type(ctx,value.get_type(ctx)).is_some_and(|class|class.name()==class_name))
+    }
+}
+
+impl NamedMember<'_> {
+    fn environment_slot(self) -> String {
+        format!("{:?}{}", self.kind, self.name)
     }
 }

@@ -186,24 +186,8 @@ impl WitSlots {
 
 /// A statically typed host import from the selected WIT world.
 #[derive(Clone, Debug)]
-pub struct ResourceDefinition {
-    pub key: u32,
-    pub module: String,
-    pub name: String,
-    pub exported: bool,
-}
-pub use perry_contract::ResourceOperation;
-#[derive(Clone, Debug)]
-pub enum ImportKind {
-    Function(WasmSignature),
-    Resource {
-        key: u32,
-        operation: ResourceOperation,
-    },
-}
-#[derive(Clone, Debug)]
 pub struct Import {
-    pub kind: ImportKind,
+    pub signature: WasmSignature,
     pub binding: String,
     pub module: String,
     pub name: String,
@@ -452,9 +436,11 @@ impl FunctionLowering<'_, '_> {
         raw: Value,
     ) -> Result<Value> {
         let opcode = match scalar {
-            Scalar::Integer(domain) if matches!(repr(ctx, mir)?, Repr::I32 | Repr::I64) => {
+            Scalar::Integer(domain)
+                if matches!(repr(ctx, mir)?, Repr::Integer(_) | Repr::Numeric) =>
+            {
                 let source = perry_mir::integer_type(ctx, domain).into();
-                let value = self.normalize_integer(ctx, raw, source);
+                let value = self.normalize_integer(ctx, raw, domain);
                 return self.numeric_cast(ctx, value, source, mir);
             }
             Scalar::Integer(domain) if domain.bits() == 64 => {
@@ -592,7 +578,7 @@ impl FunctionLowering<'_, '_> {
         self.list_elements(ctx, element, ptr, len, |b, ctx, i, source| {
             let value = b.lift_abi(ctx, element, lift_mir, Canonical::Memory(source, 0))?;
             let carriers = b.cast_value(ctx, Carriers::Scalar(value), lift_mir, element_mir)?;
-            let slot = b.slot_address(ctx, data, i, element_mir);
+            let slot = b.slot_address(ctx, data, i, element_mir)?;
             b.store_slot_value(ctx, slot, 0, element_mir, carriers)?;
             Ok(())
         })?;
@@ -637,10 +623,10 @@ impl FunctionLowering<'_, '_> {
         match scalar {
             Scalar::Bool => value.scalar(),
             Scalar::Integer(domain) => {
-                if matches!(repr(ctx, mir)?, Repr::I32 | Repr::I64) || is_numeric_type(ctx, mir) {
+                if matches!(repr(ctx, mir)?, Repr::Integer(_) | Repr::Numeric) {
                     if domain.bits() == 64
-                        && crate::numeric::integer(ctx, mir)
-                            .is_some_and(|(bits, signed)| bits == 64 && signed != domain.signed())
+                        && perry_mir::integer_domain(ctx, mir)
+                            .is_some_and(|source| source.bits() == 64 && source != domain)
                     {
                         self.check_integer_signedness(ctx, value.scalar()?);
                     }
@@ -652,18 +638,17 @@ impl FunctionLowering<'_, '_> {
                     return self.lower_integer(ctx, domain.signed(), mir, value);
                 }
                 expect_number(ctx, mir, scalar)?;
-                Ok(self.int32_bits(ctx, value, domain.signed(), None))
+                Ok(self.int32_bits(ctx, value, domain, None))
             }
             Scalar::F32 | Scalar::F64 => {
-                let number = if crate::numeric::integer(ctx, mir).is_some_and(|(bits, _)| bits > 1)
-                    || is_numeric_type(ctx, mir)
-                {
-                    self.cast_value(ctx, value, mir, FP64Type::get(ctx).into())?
-                        .scalar()?
-                } else {
-                    expect_number(ctx, mir, scalar)?;
-                    value.scalar()?
-                };
+                let number =
+                    if perry_mir::integer_domain(ctx, mir).is_some() || is_numeric_type(ctx, mir) {
+                        self.cast_value(ctx, value, mir, FP64Type::get(ctx).into())?
+                            .scalar()?
+                    } else {
+                        expect_number(ctx, mir, scalar)?;
+                        value.scalar()?
+                    };
                 Ok(if scalar == Scalar::F32 {
                     self.num(ctx, NumOpcode::F32DemoteF64, vec![number])
                 } else {
@@ -702,7 +687,7 @@ impl FunctionLowering<'_, '_> {
         let bytes = self.num(ctx, NumOpcode::I32Mul, vec![len, stride]);
         let buffer = self.alloc(ctx, bytes);
         self.list_elements(ctx, element, buffer, len, |b, ctx, i, target| {
-            let slot = b.slot_address(ctx, data, i, element_mir);
+            let slot = b.slot_address(ctx, data, i, element_mir)?;
             let item = b.load_slot_value(ctx, slot, 0, element_mir)?;
             let mut done = None;
             if b.state.program_facts.has_array_holes() {

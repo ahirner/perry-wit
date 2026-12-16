@@ -32,7 +32,7 @@ pub mod array {
     /// Nullable hole bitset: bit `index % 8` of byte `index / 8` marks a missing element.
     pub const HOLES: u32 = 12;
     pub const SLOT: u32 = 8;
-    pub const NUMERIC_SLOT: u32 = 16;
+    pub const NUMERIC_SLOT: u32 = size_of::<super::descriptor::NativeValue>() as u32;
     /// Bytes of a hole bitset covering `capacity` elements.
     pub const fn hole_bytes(capacity: u32) -> u32 {
         capacity.div_ceil(8)
@@ -64,7 +64,7 @@ pub mod array {
     }
 
     impl Elements {
-        /// Decode the ABI flag, trapping if `references` is outside `{0, 1}`.
+        /// Decode the element kind supplied by generated code.
         pub fn decode(references: u32) -> Self {
             match references {
                 SCALAR_ELEMENTS => Self::Scalar,
@@ -190,6 +190,7 @@ pub mod promise {
     pub const VALUE: u32 = 8;
     pub const FULFILLED: u32 = 1;
     pub const REJECTED: u32 = 2;
+    pub const OBSERVER_FRAME: u32 = 0;
     pub const COMBINATOR_KIND: u32 = u32::MAX;
     pub const FUTURE_WRITER_KIND: u32 = u32::MAX - 1;
 }
@@ -265,6 +266,22 @@ pub mod exception {
         status < u32::BITS && (statuses >> status) & 1 != 0
     }
 
+    pub fn error_kind(name: &[u8]) -> Option<u32> {
+        let stem = name.strip_suffix(b"Error")?;
+        (0..u32::BITS).find(|&kind| {
+            !is(DOM_EXCEPTIONS, kind)
+                && error_stem(kind).is_some_and(|known| known.as_bytes() == stem)
+        })
+    }
+
+    pub fn error_statuses(name: &[u8]) -> Option<u32> {
+        match name {
+            b"Error" => Some(ERRORS),
+            b"DOMException" => Some(DOM_EXCEPTIONS),
+            _ => error_kind(name).map(|kind| 1 << kind),
+        }
+    }
+
     /// The stem of the name of the native error kind of `status`.
     pub fn error_stem(status: u32) -> Option<&'static str> {
         if !is(ERRORS, status) {
@@ -272,55 +289,11 @@ pub mod exception {
         }
         // Rows ascend by status, so the row of `status` counts the statuses below it.
         let row = (ERRORS & ((1 << status) - 1)).count_ones() as usize;
-        // SAFETY: the linked artifact returns its immutable static table.
-        let NativeErrorNames { stems, ends } = unsafe { &*native_error_stems() };
-        // SAFETY: a row's stem spans from the end of the previous stem to its own end.
-        unsafe {
-            let (start, end) = (*ends.get_unchecked(row), *ends.get_unchecked(row + 1));
-            let stem = stems.get_unchecked(usize::from(start)..usize::from(end));
-            Some(core::str::from_utf8_unchecked(stem))
-        }
+        // SAFETY: each set bit names exactly one row.
+        Some(unsafe { table_text(row) })
     }
 
-    #[repr(C)]
-    struct NativeErrorNames {
-        stems: [u8; STEM_BYTES],
-        ends: [u8; NATIVE_ERRORS.len() + 1],
-    }
-
-    // The guest linker supplies one name table when formatting is reachable.
-    #[cfg(all(target_arch = "wasm32", not(feature = "error-names")))]
-    #[link(wasm_import_module = "__perry_helper")]
-    unsafe extern "C" {
-        fn native_error_stems() -> *const NativeErrorNames;
-    }
-
-    #[cfg(any(not(target_arch = "wasm32"), feature = "error-names"))]
-    #[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
-    unsafe extern "C" fn native_error_stems() -> *const NativeErrorNames {
-        static NAMES: NativeErrorNames = {
-            let mut stems = [0; STEM_BYTES];
-            let mut ends = [0; NATIVE_ERRORS.len() + 1];
-            let mut row = 0;
-            while row < NATIVE_ERRORS.len() {
-                let (stem, start) = (NATIVE_ERRORS[row].1.as_bytes(), ends[row] as usize);
-                let (_, free) = stems.split_at_mut(start);
-                free.split_at_mut(stem.len()).0.copy_from_slice(stem);
-                ends[row + 1] = (start + stem.len()) as u8;
-                row += 1;
-            }
-            NativeErrorNames { stems, ends }
-        };
-        &NAMES
-    }
-    const STEM_BYTES: usize = {
-        let (mut bytes, mut rest) = (0, NATIVE_ERRORS.as_slice());
-        while let [(_, stem, _), tail @ ..] = rest {
-            (bytes, rest) = (bytes + stem.len(), tail);
-        }
-        assert!(bytes <= u8::MAX as usize, "stem ends must fit a byte");
-        bytes
-    };
+    crate::utf8::linked_text!(native_error_stems, "error-names", u8, NATIVE_ERRORS, row => row.1);
 }
 
 pub mod foreign {
@@ -361,55 +334,293 @@ pub mod roots {
 /// Native storage descriptors shared by cause reflection and JSON.
 /// Descriptor references carry absence flags in their low bits.
 pub mod descriptor {
-    pub const NUMBER: u32 = 1;
-    pub const BOOLEAN: u32 = 2;
-    pub const STRING: u32 = 3;
-    pub const RECORD: u32 = 4;
-    pub const ARRAY: u32 = 5;
-    pub const EXCEPTION: u32 = 6;
-    pub const SIGNED_INT: u32 = 8;
-    pub const UNSIGNED_INT: u32 = 9;
-    pub const JSON_VALUE: u32 = 10;
-    pub const JSON_NUMERIC: u32 = 11;
-    pub const JSON_TUPLE: u32 = 12;
-    pub const JSON_VARIANT: u32 = 13;
-    pub const JSON_DICTIONARY: u32 = 15;
-    pub const JSON_DATE: u32 = 16;
-    pub const JSON_BIGINT: u32 = 17;
-    pub const JSON_VALUE_UNION: u32 = 18;
-    pub const JSON_MAP: u32 = 19;
-    pub const JSON_SET: u32 = 20;
-    pub const JSON_BYTES: u32 = 21;
-    pub const JSON_BUFFER: u32 = 22;
-    pub const JSON_DATA_VIEW: u32 = 23;
-    pub const JSON_REGEX: u32 = 24;
-    pub const JSON_OPAQUE: u32 = 25;
-    pub const JSON_ARRAY_VALUES: u32 = 26;
-    pub const JSON_ARRAY_KEYS: u32 = 27;
-    pub const JSON_ARRAY_ENTRIES: u32 = 28;
-    pub const JSON_COLLECTION_VALUES: u32 = 29;
-    pub const JSON_COLLECTION_KEYS: u32 = 30;
-    pub const JSON_COLLECTION_ENTRIES: u32 = 31;
-    pub const JSON_WEAK_COLLECTION: u32 = 32;
-    pub const JSON_INT32_ARRAY: u32 = 33;
-    pub const JSON_PROMISE: u32 = 34;
-    pub const JSON_READ_RESULT: u32 = 35;
+    use super::{array::Elements, numeric::Integer};
 
-    pub const BRAND_MISMATCH: i32 = -5;
+    /// A native value occupies one word, or a numeric tag and its payload.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum Repr {
+        F64,
+        Bool,
+        Ref,
+        Integer(Integer),
+        Numeric,
+    }
+
+    #[derive(Copy, Clone)]
+    pub enum Codec {
+        Number,
+        Signed,
+        Unsigned,
+        Boolean,
+        String,
+        Value,
+        Aggregate,
+        Empty,
+        Opaque,
+    }
+
+    macro_rules! descriptors {
+        ($width:ident; $($kind:ident = $code:literal => $repr:expr, $codec:ident;)+) => {
+            $(pub const $kind: u32 = $code;)+
+
+            impl Codec {
+                pub fn by_kind() -> impl Iterator<Item = Self> {
+                    let last = [$($kind,)+].into_iter().fold(0, u32::max);
+                    (0..=last).map(Self::of)
+                }
+
+                #[inline(always)]
+                pub const fn of(kind: u32) -> Self {
+                    match kind {
+                        $($kind => Self::$codec,)+
+                        _ => Self::Opaque,
+                    }
+                }
+            }
+
+            impl Repr {
+                pub fn decode(kind: u32, $width: u32) -> Self {
+                    match kind {
+                        $($kind => $repr,)+
+                        _ if crate::collections::IteratorView::from_descriptor(kind).is_some() => Self::Ref,
+                        _ => panic!("invalid native descriptor"),
+                    }
+                }
+            }
+        };
+    }
+
+    descriptors! {
+        width;
+        NUMBER = 1 => Self::F64, Number;
+        BOOLEAN = 2 => Self::Bool, Boolean;
+        STRING = 3 => Self::Ref, String;
+        RECORD = 4 => Self::Ref, Aggregate;
+        ARRAY = 5 => Self::Ref, Aggregate;
+        EXCEPTION = 6 => Self::Ref, Opaque;
+        SIGNED_INT = 8 => Self::integer(width, true), Signed;
+        UNSIGNED_INT = 9 => Self::integer(width, false), Unsigned;
+        JSON_VALUE = 10 => Self::Ref, Value;
+        JSON_NUMERIC = 11 => Self::Numeric, Number;
+        JSON_TUPLE = 12 => Self::Ref, Aggregate;
+        JSON_VARIANT = 13 => Self::Ref, Aggregate;
+        JSON_DICTIONARY = 15 => Self::Ref, Aggregate;
+        JSON_DATE = 16 => Self::Ref, Opaque;
+        JSON_BIGINT = 17 => Self::Ref, Opaque;
+        JSON_VALUE_UNION = 18 => Self::Ref, Aggregate;
+        JSON_MAP = 19 => Self::Ref, Opaque;
+        JSON_SET = 20 => Self::Ref, Opaque;
+        JSON_BYTES = 21 => Self::Ref, Opaque;
+        JSON_BUFFER = 22 => Self::Ref, Opaque;
+        JSON_DATA_VIEW = 23 => Self::Ref, Opaque;
+        JSON_REGEX = 24 => Self::Ref, Opaque;
+        JSON_OPAQUE = 25 => Self::Ref, Opaque;
+        JSON_WEAK_COLLECTION = 34 => Self::Ref, Opaque;
+        JSON_INT32_ARRAY = 35 => Self::Ref, Opaque;
+        JSON_PROMISE = 36 => Self::Ref, Opaque;
+        JSON_READ_RESULT = 37 => Self::Ref, Opaque;
+        JSON_NEVER = 38 => Self::F64, Empty;
+    }
+
+    impl Repr {
+        fn integer(width: u32, signed: bool) -> Self {
+            match Integer::new(width, signed) {
+                Some(domain) => Self::Integer(domain),
+                None => panic!("invalid native integer width"),
+            }
+        }
+
+        pub fn elements(self) -> Elements {
+            match self {
+                Self::Numeric => Elements::Numeric,
+                Self::Ref => Elements::References,
+                Self::Bool | Self::F64 | Self::Integer(_) => Elements::Scalar,
+            }
+        }
+
+        fn normalize(self, bits: u64) -> u64 {
+            match self {
+                Self::F64 | Self::Numeric => bits,
+                Self::Ref | Self::Bool => bits as u32 as u64,
+                Self::Integer(domain) => domain.normalize(bits),
+            }
+        }
+    }
+
+    /// # Safety
+    /// The schema points to two aligned words in Wasm memory. Its low
+    /// bits carry the absence flags of the enclosing field.
+    pub unsafe fn header(schema: u32) -> (u32, Repr) {
+        let [kind, detail] = unsafe { *((schema & SCHEMA_MASK as u32) as *const [u32; 2]) };
+        (kind, Repr::decode(kind, detail))
+    }
+
+    pub enum Sentinel {
+        FloatBits(u64),
+        Word(i32),
+        Tag(i32),
+    }
+
+    impl Sentinel {
+        pub fn payload(self) -> u64 {
+            match self {
+                Self::FloatBits(bits) => bits,
+                Self::Word(word) => word as u64,
+                Self::Tag(_) => 0,
+            }
+        }
+    }
+
+    /// Tagged numeric slots and decoder results share this layout.
+    /// Other slots contain just the payload.
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    pub struct NativeValue {
+        pub tag: i32,
+        pub bits: u64,
+    }
+
+    pub const VALUE_TAG: u32 = core::mem::offset_of!(NativeValue, tag) as u32;
+    pub const VALUE_BITS: u32 = core::mem::offset_of!(NativeValue, bits) as u32;
+
+    impl NativeValue {
+        pub const fn word(bits: u64) -> Self {
+            Self {
+                bits,
+                tag: super::numeric::FLOAT,
+            }
+        }
+
+        /// # Safety
+        /// The address holds a live slot for the supplied representation.
+        pub unsafe fn read(at: *const u8, elements: Elements) -> Self {
+            unsafe {
+                if elements == Elements::Numeric {
+                    at.cast::<Self>().read_unaligned()
+                } else {
+                    Self::word(at.cast::<u64>().read_unaligned())
+                }
+            }
+        }
+
+        /// # Safety
+        /// The address is writable for the supplied representation.
+        pub unsafe fn write(self, at: *mut u8, elements: Elements) {
+            unsafe {
+                if elements == Elements::Numeric {
+                    at.cast::<Self>().write_unaligned(self);
+                } else {
+                    at.cast::<u64>().write_unaligned(self.bits);
+                }
+            }
+        }
+        pub fn normalized(self, repr: Repr) -> Self {
+            Self {
+                bits: repr.normalize(self.bits),
+                ..self
+            }
+        }
+
+        pub fn absence(self, repr: Repr, flags: u32) -> Option<Absent> {
+            Absent::decode(repr, self.bits, self.tag)
+                .filter(|missing| repr == Repr::Numeric || missing.allowed(flags))
+        }
+
+        pub fn number(self, repr: Repr) -> Option<crate::number::Number> {
+            use super::numeric::Tag;
+            let tag = match repr {
+                Repr::F64 => Tag::Float,
+                Repr::Integer(domain) => Tag::try_from(domain.tag()).ok()?,
+                Repr::Numeric => Tag::try_from(self.tag).ok()?,
+                Repr::Ref | Repr::Bool => return None,
+            };
+            Some(crate::number::Number::from_numeric(tag, self.bits))
+        }
+    }
+
     pub const UNDEFINED_ALLOWED: u32 = 1;
     pub const NULL_ALLOWED: u32 = 2;
     pub const ABSENCE_MASK: u32 = UNDEFINED_ALLOWED | NULL_ALLOWED;
     pub const SCHEMA_MASK: i32 = !(ABSENCE_MASK as i32);
     pub const UNDEFINED_BITS: u64 = 0x7ff0_0000_0000_0001;
-    pub const OMITTED_BITS: u64 = 0x7ff0_0000_0000_0003;
     pub const UNDEFINED_BOOL: i32 = 2;
-    pub const OMITTED_BOOL: i32 = 4;
-    pub const NULL_REF: i32 = 1;
-    pub const OMITTED_REF: i32 = 2;
-    pub const COPY_UNDEFINED: i32 = -1;
-    pub const COPY_ABSENT: i32 = -2;
-    pub const COPY_NONFINITE: i32 = -3;
-    pub const VARIANT_TAG: i32 = -4;
+    pub const NULL_REF: i32 = Absent::Null as i32;
+
+    /// A native slot distinguishes a present `undefined` from a deleted property.
+    #[derive(Copy, Clone, PartialEq, Eq)]
+    pub enum Absent {
+        Undefined,
+        Null,
+        Omitted,
+    }
+
+    impl Absent {
+        pub const fn tag(self) -> i32 {
+            super::numeric::UNDEFINED + self as i32
+        }
+
+        fn flag(self) -> u32 {
+            match self {
+                Self::Null => NULL_ALLOWED,
+                Self::Undefined | Self::Omitted => UNDEFINED_ALLOWED,
+            }
+        }
+
+        pub fn allowed(self, descriptor: u32) -> bool {
+            descriptor & self.flag() != 0
+        }
+
+        pub fn from_tag(tag: i32) -> Option<Self> {
+            Self::from_offset(tag.wrapping_sub(super::numeric::UNDEFINED) as u64)
+        }
+
+        fn from_offset(offset: u64) -> Option<Self> {
+            match offset {
+                0 => Some(Self::Undefined),
+                1 => Some(Self::Null),
+                2 => Some(Self::Omitted),
+                _ => None,
+            }
+        }
+
+        fn decode(repr: Repr, bits: u64, tag: i32) -> Option<Self> {
+            match Self::Undefined.bits(repr)? {
+                Sentinel::Tag(_) => Self::from_tag(tag),
+                base => Self::from_offset(bits.wrapping_sub(base.payload())),
+            }
+        }
+
+        pub fn bits(self, repr: Repr) -> Option<Sentinel> {
+            Some(match repr {
+                Repr::F64 => Sentinel::FloatBits(UNDEFINED_BITS + self as u64),
+                Repr::Bool => Sentinel::Word(UNDEFINED_BOOL + self as i32),
+                Repr::Ref => Sentinel::Word(self as i32),
+                Repr::Numeric => Sentinel::Tag(self.tag()),
+                Repr::Integer(_) => return None,
+            })
+        }
+    }
+
+    macro_rules! failures {
+        ($($code:ident => $text:literal,)+) => {
+            #[allow(non_camel_case_types)]
+            enum Failure { $($code,)+ }
+            $(pub const $code: i32 = -1 - Failure::$code as i32;)+
+            pub const FAILURE_MESSAGES: &[&str] = &[$($text,)+];
+        }
+    }
+    failures! {
+        COPY_UNDEFINED => "undefined value is not valid in JSON at this position",
+        COPY_ABSENT => "unexpected absent value in JSON copy",
+        COPY_NONFINITE => "non-finite number is not valid for non-nullable target schema",
+        VARIANT_TAG => "JSON tag is not a case of the declared variant",
+        TYPE_MISMATCH => "value does not match the declared JSON type",
+    }
+    pub const COPY_CHILDREN: i32 = 1;
+
+    pub const COPY_ROOT: i32 = 0;
+    pub const COPY_FIELD: i32 = 1;
+    pub const COPY_ELEMENT: i32 = 2;
 
     pub const FIELDS: u32 = 8;
     pub const FIELD_SIZE: u32 = 12;
@@ -419,10 +630,8 @@ pub mod descriptor {
     pub const DICTIONARY_VALUE_OFFSET: u32 = FIELDS + FIELD_SIZE + FIELD_OFFSET;
 
     const _: () = {
-        assert!(OMITTED_BITS == UNDEFINED_BITS + 2);
-        assert!(OMITTED_BOOL == UNDEFINED_BOOL + 2 && OMITTED_REF == 2);
-        assert!(super::numeric::NULL == super::numeric::UNDEFINED + 1);
-        assert!(super::numeric::OMITTED == super::numeric::UNDEFINED + 2);
+        assert!(super::numeric::NULL == Absent::Null.tag());
+        assert!(super::numeric::OMITTED == Absent::Omitted.tag());
     };
 }
 
@@ -458,8 +667,9 @@ pub mod numeric {
 
         pub fn integer_signed(self) -> Option<bool> {
             match self {
-                Self::Float | Self::Null | Self::Undefined | Self::Omitted => None,
-                _ => Some(self as i32 & 1 != 0),
+                Self::Signed => Some(true),
+                Self::Unsigned => Some(false),
+                _ => self.fixed().map(Integer::signed),
             }
         }
     }
@@ -497,6 +707,26 @@ pub mod numeric {
         }
         pub fn signed(self) -> bool {
             self.0 & 1 != 0
+        }
+
+        pub fn normalize(self, bits: u64) -> u64 {
+            let shift = 64 - self.bits();
+            let high = bits << shift;
+            if self.signed() {
+                ((high as i64) >> shift) as u64
+            } else {
+                high >> shift
+            }
+        }
+
+        pub fn limits(self) -> (i128, i128) {
+            let end = 1i128 << (self.bits() - u32::from(self.signed()));
+            (if self.signed() { -end } else { 0 }, end - 1)
+        }
+
+        pub fn covers(self, (lower, upper): (i128, i128)) -> bool {
+            let (min, max) = self.limits();
+            lower >= min && upper <= max
         }
 
         pub fn common(self, other: Self) -> Self {
@@ -539,10 +769,9 @@ pub mod bigint {
     pub const SIZE: u32 = core::mem::size_of::<Integer>() as u32;
 }
 
-/// A module cell: the value, then whether it is initialized and whether the collector knows it.
+/// The first store initializes the cell and registers a reference cell with the collector.
 pub mod cell {
     pub const INITIALIZED: u32 = 8;
-    pub const REGISTERED: u32 = 12;
 }
 
 impl Integer {

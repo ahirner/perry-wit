@@ -102,11 +102,12 @@ pub use aggregates::{
     block_operations, function_values, functions, operations, reachable_functions,
 };
 pub use attrs::{
-    Absence, BinaryKind, CallableMeta, CompareKind, ErrorKind, ErrorStatuses, FieldOrder,
+    Absence, BinaryKind, CallableInfo, CallableMeta, CompareKind, ErrorKind, FieldOrder,
     NumericConstant, Tier,
 };
 pub use calls::{
-    AsyncCallOp, AwaitOp, CallOp, TimerOp, is_async, is_exported, set_async, set_exported,
+    AsyncCallOp, AwaitOp, CallOp, ForwardOp, TimerOp, is_async, is_exported, set_async,
+    set_exported,
 };
 pub use collections::{
     ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayIsDenseOp, ArrayLenOp, ArrayNewOp,
@@ -122,21 +123,20 @@ pub use diagnostics::{
 };
 pub use effects::{Allocation, Effects, Failure, Summary, allocates, allocation};
 pub use exceptions::{
-    CatchOp, CaughtOp, ErrorNewOp, ExceptionIsOp, ExceptionReceiverOp, ExitOp, RaiseOp, RethrowOp,
+    CatchOp, CaughtOp, ErrorNewOp, ExceptionReceiverOp, ExitOp, RaiseOp, RethrowOp,
     TypedExceptionOp, branch_on_throw, error_views, mark_error_views, set_exit_only,
 };
 pub use facts::{
     FactLimits, ProgramFacts, constrain_signature, specialized_implementation, wit_signature,
 };
-pub use foreign::{ForeignOp, Phase};
+pub use foreign::{ForeignOp, Phase, ResourceAction, ResourceOp};
 pub use globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp, INITIALIZER};
 pub use heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp};
-pub use integers::{BigIntConstOp, integer_type};
+pub use integers::{BigIntConstOp, integer_domain, integer_type};
 pub use intrinsics::{
-    Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp, JsonStringifyOp, MONOTONIC_CLOCK,
-    PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp, PromiseSettleOp,
-    PromiseValueOp, SYSTEM_CLOCK, SettleKind, SettledField, SettledFieldOp, TypedArrayOps,
-    may_throw,
+    AsyncResultOp, Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp, JsonStringifyOp,
+    MONOTONIC_CLOCK, PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp,
+    PromiseSettleOp, PromiseValueOp, SYSTEM_CLOCK, SettleKind, TypedArrayOps, may_throw,
 };
 pub use json_copy::{CopySlot, JsonCopyPlan};
 pub use json_schema::JsonSchema;
@@ -145,10 +145,13 @@ pub use locals::{LoadOp, LocalOp, StoreOp, UndefOp};
 pub use optional::{
     IsNullOp, IsUndefinedOp, NullOp, OmittedOp, OptionalCastOp, ToNumberOp, ToStringOp,
     UndefinedOp, UnwrapOp, WrapOp, absence, admits_undefined, field_order_may_change,
-    optional_parts, optional_value, present_type,
+    optional_parts, optional_value, present_type, void_type,
 };
-pub use perry_abi::json::function::{BUILTIN_CALL, BUILTIN_CONSTRUCTOR};
-pub use perry_abi::json::member as property_flags;
+pub use perry_abi::builtin::Home as BuiltinHome;
+pub use perry_abi::collections as iteration;
+pub use perry_abi::json::function;
+pub use perry_abi::json::{PrivateAccess, array_index, member as property_flags, numeric_index};
+pub use perry_abi::layout::exception::error_statuses;
 /// The node flags of the integrity levels `Object.preventExtensions`, `Object.seal` and
 /// `Object.freeze` raise an object to.
 pub mod integrity {

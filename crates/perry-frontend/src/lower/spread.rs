@@ -133,86 +133,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         })
     }
 
-    pub(super) fn call_spread(
-        &mut self,
-        ctx: &mut Context,
-        callee: &'s Expr,
-        args: &'s [perry_hir::CallArg],
-    ) -> Result<Value> {
-        if let Expr::FuncRef(id) = callee {
-            let signature = self.signature(*id)?;
-            let result = self.invoke_arguments(
-                ctx,
-                signature,
-                std::iter::empty(),
-                Arguments::Spread(args),
-                None,
-            )?;
-            return result.map_or_else(|| self.absent_literal(ctx, false, None), Ok);
-        }
-        let Expr::PropertyGet { property, .. } = callee else {
-            bail_unsupported!("unsupported spread call")
-        };
-        match property.as_str() {
-            "max" | "min" => self.math_extremum(ctx, property == "max", Arguments::Spread(args)),
-            _ => bail_unsupported!("unsupported spread call to {property}"),
-        }
-    }
-
-    pub(super) fn math_extremum(
-        &mut self,
-        ctx: &mut Context,
-        maximum: bool,
-        args: Arguments<'s>,
-    ) -> Result<Value> {
-        let (init, op) = if maximum {
-            (f64::NEG_INFINITY, Intrinsic::MathMax)
-        } else {
-            (f64::INFINITY, Intrinsic::MathMin)
-        };
-        let init = self.number(ctx, init);
-        self.fold_arguments(ctx, args, init, |b, ctx, previous, item| {
-            let value = b.require_number(ctx, item)?;
-            Ok(b.intrinsic(ctx, op, vec![previous, value]))
-        })
-    }
-
-    /// `Math.hypot(...values)`, which the runtime sums once it has every number.
-    pub(super) fn math_hypot(&mut self, ctx: &mut Context, values: &'s [Expr]) -> Result<Value> {
-        let numbers = ArrayType::get(ctx, FP64Type::get(ctx).into()).into();
-        let array = self.array_literal(ctx, &[], Some(numbers))?;
-        for value in values {
-            let number = self.number_operand(ctx, value)?;
-            self.emit(ArrayPushOp::new(ctx, array, number), ctx);
-        }
-        Ok(self.intrinsic(ctx, Intrinsic::MathHypot, vec![array]))
-    }
-
-    pub(super) fn fold_arguments(
-        &mut self,
-        ctx: &mut Context,
-        args: Arguments<'s>,
-        initial: Value,
-        mut step: impl FnMut(&mut Self, &mut Context, Value, Value) -> Result<Value>,
-    ) -> Result<Value> {
-        if let Arguments::Plain(args) = args {
-            return args.iter().try_fold(initial, |previous, arg| {
-                let value = self.expression(ctx, arg)?;
-                step(self, ctx, previous, value)
-            });
-        }
-        let ty = initial.get_type(ctx);
-        let slot = self.entry_slot(ctx, ty);
-        self.store(ctx, slot, initial);
-        self.for_each_spread_arg(ctx, args, ty, |b, ctx, item| {
-            let previous = b.load(ctx, slot)?;
-            let value = step(b, ctx, previous, item)?;
-            b.store(ctx, slot, value);
-            Ok(())
-        })?;
-        self.load(ctx, slot)
-    }
-
     pub(super) fn for_each_spread_arg(
         &mut self,
         ctx: &mut Context,
@@ -220,7 +140,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         hint: TypeHandle,
         mut on_value: impl FnMut(&mut Self, &mut Context, Value) -> Result<()>,
     ) -> Result<()> {
-        for (expression, spread) in args {
+        for (expression, spread) in Arguments::expand(args) {
             if !spread {
                 let value = self.expression(ctx, expression)?;
                 on_value(self, ctx, value)?;

@@ -1,28 +1,24 @@
 //! Comparisons and type tests: `typeof`, `Array.isArray`, `instanceof` and equality.
 use super::*;
+use crate::narrowing::{Discriminant, Path};
 
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_typeof(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         operand: &'h Expr,
     ) -> Result<Ty> {
         // A function operand can become dynamic in a later pass, which retires the resolution.
         self.clear_site(s.inst, expr);
-        let op_ty = if let Expr::PropertyGet {
-            object,
-            property,
-            byte_offset,
-            ..
-        } = operand
-            && matches!(object.as_ref(), Expr::GlobalGet(0))
+        let op_ty = if let Some(reference) = hir_compat::Reference::of(operand)
+            && matches!(reference.access, hir_compat::Access::Read)
+            && matches!(reference.object, Expr::GlobalGet(0))
             && self.index.builtin(operand).is_none()
             && !hir_compat::global_receiver(operand)
         {
-            self.facts.uses_global_this = true;
-            self.clear_site(s.inst, operand);
-            self.eval_property_get(s, operand, object, property, *byte_offset)?
+            self.facts.flags.uses_global_this = true;
+            self.eval_member(s, operand, reference)?
         } else {
             self.eval_expr(s, operand)?
         };
@@ -49,21 +45,25 @@ impl<'h, 'a> Solver<'h, 'a> {
             let tag = resolver.types.literal(self.ctx, tag);
             result = resolver.types.join(result, tag);
         }
-        Ok(if s.may_read_missing_element(operand) {
-            let undefined = self.types.literal(self.ctx, "undefined");
-            self.types.join(result, undefined)
-        } else {
-            result
-        })
+        Ok(result)
     }
 
-    pub(super) fn narrow_typeof(
-        &mut self,
-        ty: Ty,
-        guards: impl Iterator<Item = (&'h str, bool)> + Clone,
-    ) -> Ty {
+    pub(super) fn narrow_typeof(&mut self, ty: Ty, path: &Path<'h>) -> Ty {
+        let guards = self.guards.tags(path, Discriminant::TypeOf);
         if guards.clone().next().is_none() {
             return ty;
+        }
+        if ty == Ty::DYNAMIC || self.types.caught_reason(ty).is_some() {
+            return guards
+                .filter(|&(_, equal)| equal)
+                .find_map(|(tag, _)| match tag {
+                    "string" => Some(Ty::STRING),
+                    "number" => Some(Ty::NUMBER),
+                    "boolean" => Some(Ty::BOOLEAN),
+                    "bigint" => Some(Ty::BIGINT),
+                    _ => None,
+                })
+                .unwrap_or(ty);
         }
         let mut resolver = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
         let mut members = resolver.flatten(&[ty], 0);
@@ -84,7 +84,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// the built-in `class`, folded where the types decide it.
     pub(super) fn eval_brand_test(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         value: &'h Expr,
         class: &str,
@@ -119,20 +119,23 @@ impl<'h, 'a> Solver<'h, 'a> {
         Some((present, info.declaration.name.as_str(), absent))
     }
 
-    pub(super) fn narrow_instance_test(
-        &mut self,
-        inst: InstanceId,
-        ty: Ty,
-        guards: impl Iterator<Item = (&'h str, bool)>,
-    ) -> Ty {
-        let mut guards = guards.peekable();
-        if guards.peek().is_none() {
+    pub(super) fn narrow_instance_test(&mut self, inst: InstanceId, ty: Ty, path: &Path<'h>) -> Ty {
+        if self
+            .guards
+            .tags(path, Discriminant::InstanceOf)
+            .next()
+            .is_none()
+        {
             return ty;
         }
         let Some((present, class, absent)) = self.optional_native_class(inst, ty) else {
             return ty;
         };
-        match guards.find(|&(guard, _)| guard == class) {
+        match self
+            .guards
+            .tags(path, Discriminant::InstanceOf)
+            .find(|&(guard, _)| guard == class)
+        {
             Some((_, true)) => present,
             Some((_, false)) => match absent {
                 Absence::Null => Ty::NULL,
@@ -162,7 +165,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// name and reads the binding `binding` of a source class only.
     pub(super) fn eval_instance_of(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         value: &'h Expr,
         class: &str,
@@ -174,6 +177,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         // runs: lowering tests the dynamic value's prototype chain for its `prototype`.
         if let Some(binding) = binding {
             let holder = self.eval_expr(s, binding)?;
+            self.require_shared(Runtime::OrdinaryInstanceOf)?;
             self.make_dynamic(holder);
             self.make_dynamic(value);
             for &alternative in self.types.alternatives(&value) {
@@ -184,33 +188,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return Ok(Ty::BOOLEAN);
         }
-        // As lowering decides, so that a test selects one branch: no value reaches a test of a
-        // value without type, a primitive, `null` and `undefined` are instances of nothing, an
-        // instance of a static class is an instance of exactly its class, and a plain object of
-        // no class.
-        let primitive = |kind| {
-            matches!(
-                kind,
-                TyKind::Bottom
-                    | TyKind::Never
-                    | TyKind::Void
-                    | TyKind::Null
-                    | TyKind::Number
-                    | TyKind::Int32
-                    | TyKind::Integer(_)
-                    | TyKind::NumberLiteral(_)
-                    | TyKind::String
-                    | TyKind::Literal(_)
-                    | TyKind::Boolean
-                    | TyKind::BooleanLiteral(_)
-                    | TyKind::BigInt
-            )
-        };
-        let alternatives = self.types.alternatives(&value);
-        if alternatives
-            .iter()
-            .all(|&alt| primitive(self.types.kind(alt)))
-        {
+        if self.types.has_func(value) {
+            self.make_dynamic(value);
+        }
+        if !self.may_be_object(value) {
             return Ok(self.types.boolean_literal(false));
         }
         let named = |c: &crate::engine::boundary::ClassInfo<'_>| c.declaration.name == class;
@@ -239,147 +220,121 @@ impl<'h, 'a> Solver<'h, 'a> {
         })
     }
 
-    /// `#name in value` for the private name `name` of the class `class`. An instance of
-    /// `class` or of a subclass holds a private method from the start, and a private field once
-    /// the field's initializer has run, which code can observe unless the constructor only
-    /// assigns its parameters. Only the class itself holds a static private name, and a plain
-    /// object holds none. Where the types leave the test open, lowering tests the field slot of
-    /// an instance, compares the value with the class, or tests the value, made dynamic, for the
-    /// own member. A class that a function defines has new private names on each call, which
-    /// no type tells apart, so there a dynamic value is no receiver.
-    pub(super) fn eval_brand_check(
+    pub(super) fn eval_private(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
-        value: &'h Expr,
-        (class, name): (perry_hir::ir::ClassId, &str),
+        name: hir_compat::PrivateName<'h>,
+        object: &'h Expr,
     ) -> Result<Ty> {
-        #[derive(Clone, Copy, PartialEq)]
-        enum Brand {
-            Known(bool),
-            Slot,
-            Dynamic,
-        }
         self.clear_site(s.inst, expr);
-        let value = self.eval_expr(s, value)?;
-        let id = ClassId(class);
-        let info = (self.index.classes.get(&id))
-            .ok_or_else(|| perry_wit_diagnostics::internal!("private name of an unknown class"))?;
-        let is_static = info
-            .declaration
-            .static_fields
-            .iter()
-            .any(|f| f.name == name)
-            || info.statics.iter().any(|&(member, _)| member == name);
-        let key = perry_hir::private_names::private_value_key(class, name);
-        let late = !info.direct_constructor && info.fields.iter().any(|(f, _)| f.name == key);
-        let per_evaluation = info.per_evaluation;
-        let mut outcomes = Vec::new();
-        for alternative in self.types.alternatives(&value).to_vec() {
-            outcomes.push(match self.types.kind(alternative) {
-                TyKind::ClassConstructor(other) if is_static => Brand::Known(other == id),
-                TyKind::ClassInst(_) if is_static => Brand::Known(false),
-                TyKind::ClassInst(instance) => {
-                    match (self.index.ancestry(self.class_insts[instance].class))
-                        .any(|ancestor| self.index.class(ancestor).declaration.id == class)
-                    {
-                        true if late => Brand::Slot,
-                        declares => Brand::Known(declares),
-                    }
-                }
-                _ if self.types.closed_record(alternative).is_some() => Brand::Known(false),
-                _ => Brand::Dynamic,
-            });
+        let value = self.eval_expr(s, object)?;
+        if value == Ty::BOTTOM {
+            return Ok(value);
         }
-        let resolution = match outcomes.split_first() {
-            Some((&Brand::Known(known), rest))
-                if rest.iter().all(|&o| o == Brand::Known(known)) =>
-            {
-                self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
-                return Ok(self.types.boolean_literal(known));
+        let id = name.owner;
+        let info =
+            self.index.classes.get(&id).ok_or_else(|| {
+                perry_wit_diagnostics::internal!("private name of an unknown class")
+            })?;
+        let check = matches!(expr, Expr::PrivateBrandCheck { .. });
+        // A derived class can install its private names on any object returned by super().
+        if !name.is_static
+            && !info.per_evaluation
+            && let TyKind::ClassInst(instance) = self.types.kind(value)
+            && self.class_insts[instance].class == id
+            && !self.reflective_instance(s.inst, instance)
+        {
+            if check && (!name.field() || info.direct_constructor) {
+                self.record_site(s.inst, expr, SiteResolution::FoldBool(true));
+                return Ok(self.types.boolean_literal(true));
             }
-            Some((Brand::Slot, [])) => SiteResolution::PrivateSlot,
-            _ if per_evaluation && outcomes.contains(&Brand::Dynamic) => {
-                return Err(Diagnostic::unsupported(format!(
-                    "receiver of private name '{name}' must be an instance of its declaring class known at compile time, since a function defines the class"
-                )));
+            if name.field() {
+                self.record_site(s.inst, expr, SiteResolution::NativeSlot);
+                return Ok(if check { Ty::BOOLEAN } else { value });
             }
-            _ if is_static => {
-                let ctor = self.index.class(id).ctor;
-                let args =
-                    vec![Ty::DYNAMIC; ctor.map_or(0, |tid| self.index.view(tid).params.len())];
-                let class = self.construct_class(id, &args, Vec::new(), 0, Some(s.inst))?;
-                self.class_arm(class)?;
-                let constructor = self.types.class_constructor(id);
-                self.make_dynamic(constructor);
-                self.make_dynamic(value);
-                SiteResolution::IsClass(class)
+        }
+        if !name.field() {
+            let read = if check {
+                MemberRead::Presence
+            } else {
+                MemberRead::Exact
+            };
+            for &(member, template) in &info.members {
+                if member.name == name.text {
+                    self.template_uses[template].observe(s.inst, read);
+                }
             }
-            _ => {
-                self.make_dynamic(value);
-                return Ok(Ty::BOOLEAN);
-            }
-        };
-        self.record_site(s.inst, expr, resolution);
-        Ok(Ty::BOOLEAN)
+        }
+        if name.is_static {
+            self.facts.escape_constructor(self.index, id);
+        }
+        self.read_dynamic(s.inst, object, value);
+        Ok(if check { Ty::BOOLEAN } else { Ty::DYNAMIC })
     }
 
     pub(super) fn eval_compare(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         op: CompareOp,
         left: &'h Expr,
         right: &'h Expr,
     ) -> Result<Ty> {
-        let (l, r) = (self.eval_expr(s, left)?, self.eval_expr(s, right)?);
-        // An ordering converts both operands with ToPrimitive, which can call their methods.
-        let [l, r] = if matches!(
+        let Some([l, r]) = self.eval_operator_inputs(s, expr, [left, right])? else {
+            return Ok(Ty::NEVER);
+        };
+        if matches!(
             op,
             CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge
         ) {
-            self.convert_operands(s.inst, expr, [l, r], "number")?
-        } else {
-            self.clear_site(s.inst, expr);
-            [l, r]
+            return self.eval_operator(s.inst, expr, [l, r], "number", |solver, [l, r]| {
+                solver
+                    .types
+                    .compare_literals(op, l, r)
+                    .map_or(Ty::BOOLEAN, |value| solver.types.boolean_literal(value))
+            });
+        }
+        self.clear_site(s.inst, expr);
+        // A parameter has passed through its binding conversion. An unchecked
+        // property read can still yield undefined outside its inferred type.
+        let comparison = match (left, right) {
+            (Expr::LocalGet(id), Expr::Null | Expr::Undefined) => Some((*id, l, r)),
+            (Expr::Null | Expr::Undefined, Expr::LocalGet(id)) => Some((*id, r, l)),
+            _ => None,
         };
-        let l = self.literal_type(left).unwrap_or(l);
-        let r = self.literal_type(right).unwrap_or(r);
-        // A parameter holds its argument converted to its storage type, even if that
-        // parameter is a known function with no runtime slot.
-        let present =
-            |value, ty| self.unassigned_parameter(value) && self.types.never_absent(self.ctx, ty);
-        let decided = match (left, right) {
-            (Expr::Null | Expr::Undefined, value) => present(value, r),
-            (value, Expr::Null | Expr::Undefined) => present(value, l),
-            _ => false,
-        };
-        if decided
-            && !matches!(
-                op,
-                CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge
-            )
+        let decided = if let Some((id, ty, literal)) = comparison
+            && let Some(state) = literal.absence()
+            && self
+                .index
+                .locals
+                .row(id)
+                .is_some_and(|local| local.flags.contains(LocalFlags::PARAM))
         {
+            let state = if matches!(op, CompareOp::LooseEq | CompareOp::LooseNe) {
+                Absence::Both
+            } else {
+                state
+            };
+            let mut resolver =
+                crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
+            let alternatives = resolver.flatten(&[ty], 0);
+            !alternatives.is_empty()
+                && alternatives
+                    .into_iter()
+                    .all(|member| !resolver.types.may_be_absent(member, state))
+        } else {
+            false
+        };
+        if decided {
             let unequal = matches!(op, CompareOp::Ne | CompareOp::LooseNe);
             self.record_site(s.inst, expr, SiteResolution::FoldBool(unequal));
             return Ok(self.types.boolean_literal(unequal));
         }
-        // An unchecked index read may still produce `undefined`: keep those tests, but not of a
-        // parameter, which holds its argument converted to the instance's parameter type.
-        let undefined_test = matches!(
-            (left, right),
-            (Expr::TypeOf(value), Expr::String(tag)) | (Expr::String(tag), Expr::TypeOf(value))
-                if tag == "undefined" && !self.unassigned_parameter(value)
-        );
-        if !undefined_test && let Some(truth) = self.types.compare_literals(op, l, r) {
+        if let Some(truth) = self.types.compare_literals(op, l, r) {
             return Ok(self.types.boolean_literal(truth));
         }
-        if matches!(
-            op,
-            CompareOp::Eq | CompareOp::Ne | CompareOp::LooseEq | CompareOp::LooseNe
-        ) && l != Ty::BOTTOM
-            && r != Ty::BOTTOM
-            && (self.types.has_func(l) || self.types.has_func(r))
+        if l != Ty::BOTTOM && r != Ty::BOTTOM && (self.types.has_func(l) || self.types.has_func(r))
         {
             if let (TyKind::Func(a), TyKind::Func(b)) = (self.types.kind(l), self.types.kind(r))
                 && (a.template != b.template
@@ -395,7 +350,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else if self.types.is_function_set(l) && self.types.is_function_set(r) {
                 // After identification no value holds the identity without environment.
                 let mut unidentified = self.unidentified_closures(l, r);
-                unidentified.retain(|&template| !self.is_identified(template, s.inst));
+                unidentified
+                    .retain(|&template| !self.facts.query(s.inst, Flag::Identity(template)));
                 if unidentified.is_empty() {
                     // Lowering compares the functions and their environments, so both
                     // operands need runtime values in one tagged set.
@@ -429,21 +385,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         Ok(Ty::BOOLEAN)
-    }
-
-    /// Whether `expr` reads a parameter that is never assigned: the argument, which the call
-    /// converted to the instance's parameter type.
-    fn unassigned_parameter(&self, expr: &Expr) -> bool {
-        let Expr::LocalGet(id) = expr else {
-            return false;
-        };
-        (self
-            .index
-            .local_idx(*id)
-            .and_then(|lidx| self.index.locals.rows.get(lidx)))
-        .is_some_and(|local| {
-            local.flags.contains(LocalFlags::PARAM) && !local.flags.intersects(LocalFlags::WRITTEN)
-        })
     }
 
     /// The closure templates that strict equality between the function sets `l` and `r` cannot

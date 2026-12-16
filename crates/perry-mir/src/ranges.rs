@@ -87,33 +87,51 @@ impl Object {
 
 /// Operations during which a view may be detached: calls, awaits and BYOB reads.
 fn may_detach(ctx: &Context, op: Ptr<Operation>) -> bool {
-    crate::is_any::<(crate::foreign::ForeignOp, CallOp, AsyncCallOp, AwaitOp)>(ctx, op)
+    crate::is_any::<(
+        crate::ForeignOp,
+        crate::ResourceOp,
+        CallOp,
+        AsyncCallOp,
+        AwaitOp,
+    )>(ctx, op)
         || intrinsic(ctx, op) == Some(Intrinsic::ReaderReadByob)
 }
 
-/// Fold stable array lengths and replace accesses proven in bounds with unchecked operations.
+enum Proof {
+    Length(u32),
+    True,
+    InBounds(Object),
+}
+
+pub(crate) struct Bounds {
+    rewrites: Vec<(Ptr<Operation>, Proof)>,
+    retry: bool,
+}
+
+/// A length guard can consult operations in any callee. Finish all proofs before erasing any of them.
 pub(crate) fn prove_bounds(
     root: Ptr<Operation>,
-    ctx: &mut Context,
+    ctx: &Context,
     numeric: &crate::facts::ProgramFacts,
     dominance: &mut DomInfo,
-) -> Result<(IRStatus, bool)> {
+) -> Result<Bounds> {
     let mut proved_store = false;
     let mut deferred_read = false;
-    let mut status = IRStatus::Unchanged;
+    let mut rewrites = Vec::new();
     for function in functions(root, ctx) {
         let mut intervals = GuardedFacts::new(ctx, numeric, &function);
-        let mut lengths = Vec::new();
-        let mut accesses = Vec::new();
-        let mut always_true = Vec::new();
         for (block, op) in crate::block_operations(ctx, &function) {
-            if Operation::get_op::<ArrayLenOp>(op, ctx).is_some() {
-                lengths.push(op);
+            if let Some(length) = Operation::get_op::<ArrayLenOp>(op, ctx) {
+                if let Some((min, max)) = numeric.array_length(&function, length.get_operand(ctx))
+                    && min == max
+                {
+                    rewrites.push((op, Proof::Length(min)));
+                }
                 continue;
             }
             if Operation::is_op::<ArrayIsDenseOp>(op, ctx) {
                 if numeric.array_is_dense(ctx, op.deref(ctx).get_operand(0)) {
-                    always_true.push(op);
+                    rewrites.push((op, Proof::True));
                 }
                 continue;
             }
@@ -179,39 +197,42 @@ pub(crate) fn prove_bounds(
                         }));
             if proven {
                 proved_store |= Operation::is_op::<ArraySetOp>(op, ctx);
-                accesses.push((op, object, index, kind));
+                let proof = if Operation::is_op::<ArrayPresentOp>(op, ctx) {
+                    Proof::True
+                } else {
+                    Proof::InBounds(kind)
+                };
+                rewrites.push((op, proof));
             }
         }
-        for (op, object, index, kind) in accesses {
-            if Operation::is_op::<ArrayPresentOp>(op, ctx) {
-                always_true.push(op);
-            } else {
-                unchecked(ctx, op, object, index, kind)?;
-            }
-            status = IRStatus::Changed;
-        }
-        let mut replace_int = |ctx: &mut Context, op: Ptr<Operation>, bits: u32, value: u64| {
+    }
+    Ok(Bounds {
+        rewrites,
+        retry: proved_store && deferred_read,
+    })
+}
+
+impl Bounds {
+    pub(crate) fn apply(self, ctx: &mut Context) -> Result<(IRStatus, bool)> {
+        let changed = !self.rewrites.is_empty();
+        for (op, proof) in self.rewrites {
+            let (bits, value) = match proof {
+                Proof::Length(length) => (32, u64::from(length)),
+                Proof::True => (1, 1),
+                Proof::InBounds(kind) => {
+                    unchecked(ctx, op, kind)?;
+                    continue;
+                }
+            };
             let constant = crate::constants::integer_constant(ctx, bits, value).get_operation();
             constant.insert_before(ctx, op);
             let result = op.deref(ctx).get_result(0);
             let replacement = constant.deref(ctx).get_result(0);
             result.replace_all_uses_with(ctx, &replacement);
             Operation::erase(op, ctx);
-            status = IRStatus::Changed;
-        };
-        for op in always_true {
-            replace_int(ctx, op, 1, 1);
         }
-        for op in lengths {
-            let array = op.deref(ctx).get_operand(0);
-            if let Some((minimum, maximum)) = numeric.array_length(&function, array)
-                && minimum == maximum
-            {
-                replace_int(ctx, op, 32, minimum.into());
-            }
-        }
+        Ok((changed.into(), self.retry))
     }
-    Ok((status, proved_store && deferred_read))
 }
 
 /// Array shrinking and byte detachment invalidate the length observed by a branch.
@@ -237,13 +258,9 @@ fn stable_length(
 }
 
 /// Replace an access, preserving the checked read's optional result type.
-fn unchecked(
-    ctx: &mut Context,
-    op: Ptr<Operation>,
-    object: Value,
-    index: Value,
-    kind: Object,
-) -> Result<()> {
+fn unchecked(ctx: &mut Context, op: Ptr<Operation>, kind: Object) -> Result<()> {
+    let object = op.deref(ctx).get_operand(0);
+    let index = op.deref(ctx).get_operand(1);
     let target = IntegerType::get(ctx, 32, Signedness::Unsigned).into();
     let convert = NumericCastOp::new(ctx, index, target).get_operation();
     convert.insert_before(ctx, op);

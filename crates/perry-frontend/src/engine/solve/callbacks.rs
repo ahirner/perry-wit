@@ -4,89 +4,88 @@ use super::*;
 use crate::engine::boundary::TemplateView;
 
 impl TemplateView<'_> {
-    pub(super) fn accepted_inputs<'i>(&self, inputs: &'i [Ty]) -> &'i [Ty] {
-        if self.argc.is_some() || self.params.iter().any(|p| p.is_rest) {
+    fn variadic(&self) -> bool {
+        self.arguments.is_some() || self.source_params().any(|p| p.is_rest)
+    }
+
+    pub(super) fn accepted_inputs<'i, T>(&self, inputs: &'i [T]) -> &'i [T] {
+        if self.variadic() {
             inputs
         } else {
-            inputs.get(..self.params.len()).unwrap_or(inputs)
+            &inputs[..inputs.len().min(self.fixed_params())]
         }
     }
 
-    /// The source parameters before a rest parameter, without the hidden argument count.
     pub(super) fn fixed_params(&self) -> usize {
-        let declared = self.params.len() - usize::from(self.argc.is_some());
-        self.params
-            .iter()
-            .take(declared)
-            .position(|param| param.is_rest)
-            .unwrap_or(declared)
+        if matches!(self.kind, TemplateKind::Settler { .. }) {
+            return self.input_arity();
+        }
+        self.source_params()
+            .take_while(|param| !param.is_rest)
+            .count()
     }
 }
 
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_stringify(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
-    ) -> Result<Option<Ty>> {
-        if let Expr::JsonStringify(value) | Expr::JsonStringifyFull(value, ..) = expr {
-            // The serializer reads the value as a dynamic one: a function in it can be a getter
-            // or a `toJSON` method, which the runtime module calls. A replacer function is given
-            // the value's objects themselves and may write into them.
-            let value_ty = self.eval_expr(s, value)?;
-            self.read_dynamic(s.inst, value, value_ty);
-            // The text is undefined for undefined, a function or a symbol, which a dynamic or
-            // absent value, a `toJSON` method or a replacer can give.
-            let mut silent = self.types.has_func(value_ty)
-                || self
-                    .types
-                    .alternatives(&value_ty)
-                    .iter()
-                    .any(|&alternative| matches!(alternative, Ty::DYNAMIC | Ty::VOID | Ty::SYMBOL));
-            let mut list = Ty::VOID;
-            if let Expr::JsonStringifyFull(_, replacer, space) = expr {
-                self.eval_expr(s, space)?;
-                if !matches!(replacer.as_ref(), Expr::Null | Expr::Undefined) {
-                    list = self.eval_coerced(s, replacer, Ty::DYNAMIC)?;
-                    let callable =
-                        matches!(replacer.as_ref(), Expr::Closure { .. } | Expr::FuncRef(_))
-                            || self.types.has_func(list);
-                    if callable || list == Ty::DYNAMIC {
-                        self.constrain_array_element(value_ty, Ty::DYNAMIC);
-                    }
-                    if !callable {
-                        let names =
-                            builtins::iterated_element(self.ctx, self.decls, self.types, list)
-                                .unwrap_or(Ty::DYNAMIC);
-                        self.read_listed_keys(s.inst, names);
-                    }
-                    silent = true;
-                }
+        input: &'h Expr,
+    ) -> Result<Ty> {
+        let value = self.eval_operand(s, input, None)?;
+        self.read_dynamic(s.inst, input, value.ty);
+        let [replacer, space] = hir_compat::stringify_options(expr);
+        let list = if let Some(arg) = replacer {
+            let item = self.eval_operand(s, arg, None)?;
+            self.record_coercion(s.inst, arg, item.ty, Ty::DYNAMIC);
+            if !self.types.has_func(item.ty)
+                && !matches!(arg, Expr::Closure { .. } | Expr::FuncRef(_))
+            {
+                let names = builtins::iterated_element(self.ctx, self.decls, self.types, item.ty)
+                    .unwrap_or(Ty::DYNAMIC);
+                self.read_listed_keys(s.inst, names);
             }
-            if !self.runs_natively(s.inst) && value_ty != Ty::BOTTOM && list != Ty::BOTTOM {
-                let hooks =
-                    list != Ty::VOID || self.operand_may_call(s.inst, value, value_ty, true);
-                let boxed = self.reflective_argument(value_ty, hooks);
-                let args = [boxed, list, self.types.boolean_literal(hooks)];
-                let template = self.index.runtime_template("stringify")?;
-                let target =
-                    self.request_instance(InstanceReq::new(template, &args, Some(s.inst)))?;
-                self.record_site(s.inst, expr, SiteResolution::RuntimeCall { target, hooks });
-            }
-            let text = builtins::leaf_expr_type(self.ctx, self.types, expr);
-            return Ok(Some(if silent {
-                self.types.with_absences(text, Absence::Undefined)
-            } else {
-                text
-            }));
+            item
+        } else {
+            Value::scalar(Ty::VOID)
+        };
+        let gap = if let Some(arg) = space {
+            let item = self.eval_operand(s, arg, None)?;
+            self.record_coercion(s.inst, arg, item.ty, Ty::DYNAMIC);
+            item
+        } else {
+            Value::scalar(Ty::VOID)
+        };
+        if !self.runs_natively(s.inst)
+            && ![value.ty, list.ty, gap.ty].contains(&Ty::BOTTOM)
+            && (list.ty != Ty::VOID
+                || gap.ty != Ty::VOID
+                || self.operand_may_call(s.inst, input, value.ty, true))
+        {
+            self.record_runtime_call(
+                s.inst,
+                Runtime::Stringify,
+                &[Value::dynamic(value.origin), list, gap],
+            )?;
         }
-
-        Ok(None)
+        let silent = replacer.is_some()
+            || self.types.has_func(value.ty)
+            || self
+                .types
+                .alternatives(&value.ty)
+                .iter()
+                .any(|&ty| matches!(ty, Ty::DYNAMIC | Ty::VOID | Ty::SYMBOL));
+        Ok(if silent {
+            self.types.with_absences(Ty::STRING, Absence::Undefined)
+        } else {
+            Ty::STRING
+        })
     }
 
     pub(super) fn select_call_arm(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         identity: FuncIdentity,
         recv_ty: Option<Ty>,
         arg_tys: &[Ty],
@@ -113,8 +112,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             _ => arg_tys,
         };
-        let is_promise_handle =
-            self.apply_promise_handle_call(s, identity, arg_tys, args, byte_offset)?;
+        if let Some(site) = view.kind.resolve_site()
+            && let Some(&ty) = arg_tys.first()
+            && let Some(value) = args.and_then(|args| args.first())
+            && !self.types.is_promise_ty(ty)
+        {
+            let loc = SiteEntry::promise(&self.inst_sites, identity.capture_owner, site)?;
+            let target = self.facts.read_storage(s.inst, loc).1;
+            self.record_coercion(s.inst, value, ty, target);
+        }
         if recv_ty.is_none()
             && args.into_iter().flatten().any(|a| {
                 matches!(
@@ -136,9 +142,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let recv = recv_ty
             .filter(|_| view.takes_receiver())
             .map(Receiver::Object);
-        let call_args = if is_promise_handle {
-            arg_tys.get(..1).unwrap_or(&[])
-        } else if source.is_some() && !view.kind.is_class_member() {
+        let call_args = if source.is_some() && !view.kind.is_class_member() {
             arg_tys
         } else {
             view.accepted_inputs(arg_tys)
@@ -147,7 +151,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let variable = spread.is_some();
         // An argument a source call omits is undefined.
         let mut padded = call_args.to_vec();
-        if source.is_some() && !variable && !is_promise_handle {
+        if source.is_some() && !variable {
             padded.resize(padded.len().max(view.fixed_params()), Ty::VOID);
         }
         let (target, ret) = self.request_call(
@@ -160,10 +164,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .at(byte_offset),
         )?;
         self.check_callback_params(s.inst, target, arg_tys, byte_offset)?;
-        self.propagate_writes(s.inst, target);
         Ok((
             DispatchArm {
-                next: None,
+                link: ArmLink::End,
                 identity,
                 target,
                 receiver: recv.is_some(),
@@ -174,13 +177,13 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn callback_dispatcher(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         callee_ty: Ty,
         identities: &[FuncIdentity],
         inputs: &[Ty],
         receiver: Option<Ty>,
         origin: CallOrigin<'h>,
-    ) -> Result<(HelperId, bool, Ty)> {
+    ) -> Result<(DispatcherId, bool, Ty)> {
         // The dispatcher passes positional arguments: after an array spread, each position up
         // to the widest arm takes one of its elements or `undefined`. When an arm takes rest
         // parameters or reads `arguments`, the dispatcher instead passes the spread as one array
@@ -190,10 +193,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let inputs = match origin {
             CallOrigin::Source(_, Some(at)) => {
                 let views = identities.iter().map(|id| self.index.view(id.template));
-                if views
-                    .clone()
-                    .any(|view| view.argc.is_some() || view.params.iter().any(|p| p.is_rest))
-                {
+                if views.clone().any(TemplateView::variadic) {
                     spread = Some(at);
                     inputs
                 } else {
@@ -214,7 +214,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut needs_recv = false;
         let mut arms = Vec::with_capacity(identities.len());
         for &input in inputs {
-            self.invalidate_conservative_cell(input);
+            self.invalidate_local_array(input);
         }
         for &identity in identities {
             let (arm, ret) = self.select_call_arm(s, identity, receiver, inputs, origin)?;
@@ -222,7 +222,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             needs_recv |= arm.receiver;
             arms.push(arm);
         }
-        let arms = self.intern_dispatch_arms(&arms);
+        let arms = self.dispatch_arms.intern(arms.as_slice());
         let arg_tys = match spread {
             Some(at) => {
                 let (known, variadic) = inputs.split_at(at.min(inputs.len()));
@@ -235,17 +235,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             None => self.types.tuple(inputs),
         };
-        let helper = self.intern_helper(
-            HelperSpec::Dispatcher {
-                result,
-                callee_ty,
-                arms,
-                arg_tys,
-                recv_ty: receiver.filter(|_| needs_recv),
-                spread,
-            },
-            origin.offset(),
-        );
+        let helper = self.helpers.dispatchers.insert(Dispatcher {
+            result,
+            callee_ty,
+            arms,
+            arg_tys,
+            recv_ty: receiver.filter(|_| needs_recv),
+            spread,
+        });
+        let offset = origin.offset();
+        if hir_compat::has_source_offset(offset) {
+            self.helpers.offsets.entry(helper).or_insert(offset);
+        }
         Ok((helper, needs_recv, result))
     }
 
@@ -254,6 +255,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         match expr {
             Expr::Null => return Ty::NULL,
             Expr::Undefined => return Ty::VOID,
+            Expr::Array(items, _) if items.is_empty() => return self.types.array(Ty::NEVER),
             _ => {}
         }
         if let Some(literal) = self.literal_type(expr) {
@@ -262,9 +264,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let TyKind::Object { props, index } = self.types.kind(stored) else {
             return stored;
         };
-        let Some(pairs) =
-            hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
-        else {
+        let Some(pairs) = self.index.expressions.object_fields(expr) else {
             return stored;
         };
         let mut refined: Option<Vec<_>> = None;

@@ -3,7 +3,7 @@ use crate::Absence;
 use pliron::{context::Context, r#type::TypeHandle};
 
 /// Possible present, null and undefined states; the empty set is an unreachable value.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Presence(u8);
 
 impl Presence {
@@ -19,7 +19,15 @@ impl Presence {
     }
 
     pub(super) fn declared(ctx: &Context, ty: TypeHandle) -> Self {
-        Self::PRESENT.join(crate::absence(ctx, ty).map_or(Self::default(), Self::absent))
+        let absent = crate::absence(ctx, ty).map_or(Self::default(), Self::absent);
+        if crate::present_type(ctx, ty)
+            .deref(ctx)
+            .is::<crate::NeverType>()
+        {
+            absent
+        } else {
+            Self::PRESENT.join(absent)
+        }
     }
 
     pub(super) fn join(self, other: Self) -> Self {

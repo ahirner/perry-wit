@@ -64,7 +64,7 @@ pub struct Task {
     end: usize,
     /// Size class of `chunk`.
     class: usize,
-    pub(crate) signals: crate::promise::Signals,
+    pub(crate) wake: crate::future::Wake,
     pub(crate) rejections: Option<alloc::vec::Vec<*mut u8>>,
     spare_subtasks: *mut Subtask,
     pub(crate) subtasks: *mut Subtask,
@@ -84,6 +84,8 @@ pub struct Task {
     /// Status of the last runtime service that threw (`crate::exception::raise`), taken by
     /// compiled code with `perry_status`.
     pub(crate) status: u32,
+    #[cfg(not(feature = "collectible"))]
+    properties: *mut u8,
     pub(crate) observers: crate::promise::Observers,
     pub(crate) futures: crate::future::Futures,
 }
@@ -98,7 +100,6 @@ impl Task {
         // SAFETY: active observers belong to this live task.
         unsafe {
             self.observers.trace(roots);
-            self.signals.trace(roots);
             let mut subtask = self.subtasks;
             while !subtask.is_null() {
                 roots.extend([(*subtask).promise, (*subtask).signal.cast()]);
@@ -122,6 +123,8 @@ impl Task {
 pub(crate) struct Runtime {
     current: *mut Task,
     free: [*mut Chunk; CLASSES],
+    #[cfg(feature = "collectible")]
+    properties: *mut u8,
 }
 
 impl Runtime {
@@ -129,6 +132,8 @@ impl Runtime {
         Self {
             current: ptr::null_mut(),
             free: [ptr::null_mut(); CLASSES],
+            #[cfg(feature = "collectible")]
+            properties: ptr::null_mut(),
         }
     }
 }
@@ -199,7 +204,7 @@ fn new_task() -> *mut Task {
         class: 0,
         observers: crate::promise::Observers::new(),
         futures: crate::future::Futures::new(),
-        signals: crate::promise::Signals::new(),
+        wake: crate::future::Wake::default(),
         rejections: None,
         spare_subtasks: ptr::null_mut(),
         subtasks: ptr::null_mut(),
@@ -210,6 +215,8 @@ fn new_task() -> *mut Task {
         outputs: [crate::io::Output::new(), crate::io::Output::new()],
         outcome: None,
         status: 0,
+        #[cfg(not(feature = "collectible"))]
+        properties: ptr::null_mut(),
     };
     #[cfg(target_arch = "wasm32")]
     {
@@ -322,6 +329,9 @@ pub unsafe extern "C" fn perry_task_resume(task: *mut Task) {
 /// set (0 if it has no pending subtask, which would wait forever).
 #[unsafe(no_mangle)]
 pub extern "C" fn perry_task_suspend() -> u32 {
+    if !current().observers.is_empty() && !current().wake.armed() {
+        current().wake = crate::future::Wake::arm();
+    }
     let set = current().set;
     runtime().current = ptr::null_mut();
     set
@@ -335,8 +345,8 @@ pub extern "C" fn perry_task_free() {
     if task.is_null() {
         return;
     }
-    debug_assert!(current().observers.is_empty());
-    debug_assert!(current().signals.is_empty());
+    assert!(current().observers.is_empty());
+    assert!(!current().wake.armed());
     // SAFETY: every chunk on the task's chains belongs to it; the task was allocated by
     // [new_task].
     unsafe {
@@ -570,6 +580,28 @@ pub unsafe extern "C" fn perry_cabi_release(data: *mut u8) {
     };
     #[cfg(not(feature = "collectible"))]
     let _ = data;
+}
+
+/// Allocate a weak entry with a collector that traces its value only for a live key.
+#[cfg(any(
+    not(target_arch = "wasm32"),
+    not(feature = "collectible"),
+    feature = "ephemerons"
+))]
+#[unsafe(no_mangle)]
+pub extern "C" fn perry_ephemeron() -> *mut perry_abi::ephemeron::Entry {
+    use perry_abi::ephemeron::{Entry, SHAPE};
+    // SAFETY: the allocating helper initializes all three pointers before the next safe point.
+    unsafe { perry_alloc_shaped(size_of::<Entry>() as u32, SHAPE.as_ptr()).cast() }
+}
+
+/// The weak property table lives as long as the objects it indexes.
+#[unsafe(no_mangle)]
+pub extern "C" fn perry_property_table() -> *mut *mut u8 {
+    #[cfg(feature = "collectible")]
+    return &raw mut runtime().properties;
+    #[cfg(not(feature = "collectible"))]
+    return &raw mut current().properties;
 }
 
 /// Allocate `size` bytes, 8-aligned, in the current task's region. Never returns null.

@@ -21,7 +21,7 @@ pub(crate) fn export(
         if is_async { "" } else { "not " },
         if export.is_async() { "" } else { "not " },
     );
-    let (mir_params, mir_results) = crate::analysis::function_signature(ctx, function)?;
+    let (mir_params, mir_results) = crate::analysis::function_signature(ctx, function);
     ensure_diag!(
         mir_params.len() == export.params.len(),
         codes::CONTRACT_MISMATCH,
@@ -136,23 +136,30 @@ pub(crate) fn export(
     if let Some(status) = status {
         // An uncaught exception without a WIT error type has no value to return.
         let normal = b.enter_if(ctx, status);
-        b.return_resources(ctx);
         if let Some(ty) = export.exception_result() {
-            let returned = b.lower_exception(ctx, ty, status, indirect)?;
+            let exception = b.catch_exception(ctx, status);
+            b.finish_sync_jobs(ctx, &function.get_symbol_name(ctx));
+            b.return_resources(ctx);
+            let returned = b.lower_exception(ctx, ty, exception, indirect)?;
             b.ret(ctx, returned);
         } else {
+            b.return_resources(ctx);
             b.task_free(ctx);
             b.trap(ctx);
         }
         b.block = normal;
     }
-    if b.state.collectible
-        && mir_results
-            .first()
-            .is_some_and(|ty| repr(ctx, *ty).is_ok_and(|r| r == Repr::Ref))
-    {
-        b.runtime(ctx, Runtime::GcPin, vec![values[0]]);
-    }
+    let payload = if let Some((&ty, &value)) = mir_results.first().zip(values.first()) {
+        if b.state.collectible && repr(ctx, ty)? == Repr::Ref {
+            b.runtime(ctx, Runtime::GcPin, vec![value]);
+        }
+        Some((ty, Carriers::Scalar(value)))
+    } else {
+        None
+    };
+    // Jobs can collect and can still mutate the result. Keep the guest value
+    // live until they finish, then build the canonical return area.
+    b.finish_sync_jobs(ctx, &function.get_symbol_name(ctx));
     b.return_resources(ctx);
     let effects = export
         .result
@@ -160,9 +167,6 @@ pub(crate) fn export(
         .map(AbiType::lowering_effects)
         .unwrap_or_default();
     b.begin_boundary(ctx, effects.tracked, None)?;
-    let payload = mir_results
-        .first()
-        .map(|ty| (*ty, Carriers::Scalar(values[0])));
     let source = BoundaryValue::returned(completion, payload);
     let returned = match (&export.result, source) {
         (Some(ty), Some(source)) => b.lower_return(ctx, ty, source, indirect).map_err(|e| {
@@ -244,6 +248,7 @@ fn async_export(
     let finish = FuncOp::new(ctx, finish_name.clone(), finish_ty);
     {
         let mut b = FunctionLowering::glue(state, ctx, &finish);
+        b.drain_jobs(ctx);
         let uses_io = b.state.uses_io;
         let has_outbound = b.state.uses_future_writers
             || b.state.uses_outbound_streams
@@ -421,9 +426,7 @@ fn async_export(
                     && !mir_ty.is_some_and(|ty| {
                         perry_mir::typed::<perry_mir::PromiseType>(ctx, ty).is_some()
                     }) {
-                    let inner_mir = mir_ty.unwrap_or_else(|| {
-                        perry_mir::OptionalType::get(ctx, FP64Type::get(ctx).into()).into()
-                    });
+                    let inner_mir = mir_ty.unwrap_or_else(|| perry_mir::void_type(ctx));
                     let promise_mir: TypeHandle =
                         perry_mir::PromiseType::get(ctx, inner_mir).into();
                     Some((promise_mir, Carriers::Scalar(promise)))
@@ -481,21 +484,22 @@ fn async_export(
             b.block = on_reject;
             let rej_promise = on_reject.deref(ctx).get_argument(0);
             if let Some(ty) = export.exception_result() {
+                if draining.is_none() {
+                    b.return_resources(ctx);
+                    if uses_io {
+                        b.flush_io(ctx, wait);
+                    }
+                }
+                let status = b.runtime(ctx, Runtime::PromiseRethrow, vec![rej_promise]);
+                let exception = b.catch_exception(ctx, status);
+                let values = b.lower_exception(ctx, ty, exception, indirect)?;
                 if let Some(draining) = draining {
-                    let status = b.runtime(ctx, Runtime::PromiseRethrow, vec![rej_promise]);
-                    let values = b.lower_exception(ctx, ty, status, indirect)?;
                     b.expire_call_borrows(ctx);
                     b.host_void(ctx, task_return.clone(), values);
                     let one = b.i32_const(ctx, 1);
                     b.runtime_void(ctx, Runtime::TaskMarkReturned, vec![one]);
                     b.br(ctx, draining, vec![]);
                 } else {
-                    b.return_resources(ctx);
-                    if uses_io {
-                        b.flush_io(ctx, wait);
-                    }
-                    let status = b.runtime(ctx, Runtime::PromiseRethrow, vec![rej_promise]);
-                    let values = b.lower_exception(ctx, ty, status, indirect)?;
                     b.close_web_handles(ctx, true);
                     b.host_void(ctx, task_return.clone(), values);
                     b.runtime_void(ctx, Runtime::TaskCloseSet, vec![]);
@@ -569,8 +573,7 @@ fn async_export(
             let joined = b.new_block(ctx, vec![i32]);
             b.cond_br(ctx, status, (failed, vec![]), (active, vec![]));
             b.block = failed;
-            let promise = b.runtime(ctx, Runtime::PromiseNew, vec![]);
-            b.runtime_void(ctx, Runtime::PromiseReject, vec![promise, status]);
+            let promise = b.rejected_promise(ctx, status);
             b.br(ctx, joined, vec![promise]);
             b.block = active;
             joined
@@ -596,9 +599,10 @@ fn async_export(
             b.cond_br(ctx, is_rejected, (call_finish, vec![]), (publish, vec![]));
             b.block = publish;
             b.expire_call_borrows(ctx);
-            let inner_mir = mir_results.first().copied().unwrap_or_else(|| {
-                perry_mir::OptionalType::get(ctx, FP64Type::get(ctx).into()).into()
-            });
+            let inner_mir = mir_results
+                .first()
+                .copied()
+                .unwrap_or_else(|| perry_mir::void_type(ctx));
             let promise_mir: TypeHandle = perry_mir::PromiseType::get(ctx, inner_mir).into();
             let flat = b
                 .lower_return(
@@ -650,18 +654,9 @@ fn async_export(
         b.ret(ctx, vec![exit]);
         b.block = active;
         let next = b.new_block(ctx, vec![]);
-        let completion = b.runtime(ctx, Runtime::PromiseEvent, vec![event, handle]);
-        let observe = b.new_block(ctx, vec![]);
-        let resume = b.new_block(ctx, vec![]);
+        let wake = b.runtime(ctx, Runtime::PromiseEvent, vec![event, handle]);
         let host_event = b.new_block(ctx, vec![]);
-        b.cond_br(ctx, completion, (observe, vec![]), (host_event, vec![]));
-        b.block = observe;
-        let frame = b.runtime(ctx, Runtime::PromiseNext, vec![completion]);
-        b.cond_br(ctx, frame, (resume, vec![]), (next, vec![]));
-        b.block = resume;
-        let call = CallOp::new(ctx, crate::async_split::RESUME, vec![frame], vec![]);
-        b.insert(ctx, call.get_operation());
-        b.br(ctx, observe, vec![]);
+        b.cond_br(ctx, wake, (next, vec![]), (host_event, vec![]));
         b.block = host_event;
         for (used, callee) in [
             (b.state.uses_future_readers, READ_EVENT),
@@ -745,8 +740,7 @@ impl FunctionLowering<'_, '_> {
         let tag = self.i32_const(ctx, 3);
         let exception = self.runtime(ctx, Runtime::ExceptionNew, vec![kind, tag, message]);
         let status = self.runtime(ctx, Runtime::ExceptionRaise, vec![exception]);
-        let failure = self.runtime(ctx, Runtime::PromiseNew, vec![]);
-        self.runtime_void(ctx, Runtime::PromiseReject, vec![failure, status]);
+        let failure = self.rejected_promise(ctx, status);
         self.runtime_void(ctx, Runtime::TaskSetResult, vec![failure]);
         failure
     }
@@ -780,14 +774,21 @@ impl FunctionLowering<'_, '_> {
         self.block = closed;
     }
 
+    fn catch_exception(&mut self, ctx: &mut Context, status: Value) -> Value {
+        let exception = self.runtime(ctx, Runtime::ExceptionCatch, vec![status]);
+        if self.state.collectible {
+            self.runtime(ctx, Runtime::GcPin, vec![exception]);
+        }
+        exception
+    }
+
     fn lower_exception(
         &mut self,
         ctx: &mut Context,
         ty: &AbiType,
-        status: Value,
+        exception: Value,
         indirect: bool,
     ) -> Result<Vec<Value>> {
-        let exception = self.runtime(ctx, Runtime::ExceptionCatch, vec![status]);
         let payload = self.completion_error(ctx, ty, exception)?;
         self.lower_return(ctx, ty, BoundaryValue::Thrown(payload), indirect)
     }

@@ -8,11 +8,12 @@ pub(super) fn preserve_arguments(
     call: &mut ast::CallExpr,
     unresolved: swc_common::SyntaxContext,
     classes: &HashSet<ast::Id>,
+    locations: &super::Locations,
 ) {
     let ast::Callee::Expr(callee) = &mut call.callee else {
         return;
     };
-    // Perry's microtask intrinsics discard the call site. An ordinary call retains it.
+    use crate::engine::boundary::{Home, drops_arguments};
     // A static that `builtins.ts` implements stays a call of a member of the constructor, which
     // perry-hir reads as the global binding only within parentheses.
     if let ast::Expr::Member(member) = &mut **callee
@@ -20,7 +21,27 @@ pub(super) fn preserve_arguments(
         && class.ctxt == unresolved
         && let Some(method) = crate::modules::static_name(&member.prop)
     {
-        if crate::engine::boundary::static_function(&class.sym, method).is_some() {
+        // A dense argument list reaches the native ReflectApply unchanged.
+        if class.sym == "Reflect" {
+            if locations.in_runtime(class.span.lo.0) {
+                return;
+            }
+            if method == "apply"
+                && let [_, _, list] = call.args.as_slice()
+                && call.args.iter().all(|arg| arg.spread.is_none())
+                && let ast::Expr::Array(array) = list.expr.unwrap_parens()
+                && array
+                    .elems
+                    .iter()
+                    .all(|arg| arg.as_ref().is_some_and(|a| a.spread.is_none()))
+            {
+                return;
+            }
+        }
+        if crate::engine::boundary::static_function(&class.sym, method).is_some()
+            || class.sym == "Number"
+                && drops_arguments(Home::NumberConstructor, method, call.args.len())
+        {
             if let ast::MemberProp::Computed(property) = &member.prop {
                 member.prop =
                     ast::MemberProp::Ident(ast::IdentName::new(method.into(), property.span));
@@ -37,7 +58,14 @@ pub(super) fn preserve_arguments(
         }
     }
     let preserve = match &**callee {
-        ast::Expr::Ident(id) => id.sym == "queueMicrotask",
+        ast::Expr::Ident(id) => {
+            id.sym == "queueMicrotask"
+                || id.ctxt == unresolved
+                    && (drops_arguments(Home::Global, &id.sym, call.args.len())
+                        || !locations.in_runtime(id.span.lo.0)
+                            && (!call.args.is_empty() || locations.is_javascript(id.span.lo.0))
+                            && crate::engine::boundary::host_function(&id.sym).is_some())
+        }
         ast::Expr::Member(member) if let ast::MemberProp::Ident(method) = &member.prop => {
             method.sym == "nextTick"
                 && matches!(&*member.obj, ast::Expr::Ident(_))

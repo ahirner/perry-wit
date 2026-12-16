@@ -79,3 +79,12 @@ impl<'a> NfaTable<'a> {
         }
     }
 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Regex {
+    pub program: *const u8,
+    pub source: *mut u8,
+    pub flags: *mut u8,
+    pub last_index: f64,
+}

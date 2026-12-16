@@ -4,7 +4,7 @@ mod decode;
 use crate::{
     function::FunctionLowering,
     module::StaticTable,
-    repr::{Carriers, optional_inner, slot_size},
+    repr::{Carriers, optional_inner, repr},
     runtime::Runtime,
 };
 use perry_abi::layout::descriptor;
@@ -14,12 +14,10 @@ use perry_abi::layout::descriptor::{
 use perry_mir::{ArrayType, JsonSchema, JsonType, PlironResultExt as _, RecordType};
 use perry_wit_diagnostics::{Diagnostic, Result, ensure_internal, unsupported};
 use pliron::{
-    builtin::types::IntegerType,
     context::{Context, Ptr},
     operation::Operation,
     r#type::{TypeHandle, Typed, TypedHandle},
 };
-use pliron_wasm::attrs::NumOpcode;
 
 impl crate::module::Data {
     pub(super) fn field_names<'a>(&mut self, names: impl Iterator<Item = &'a str>) -> u32 {
@@ -57,11 +55,9 @@ impl FunctionLowering<'_, '_> {
         }
         if let Some(inner) = optional_inner(ctx, ty) {
             ensure_internal!(
-                crate::values::is_numeric_type(ctx, inner)
-                    || matches!(
-                        crate::repr::repr(ctx, inner)?,
-                        crate::repr::Repr::F64 | crate::repr::Repr::Bool | crate::repr::Repr::Ref
-                    ),
+                descriptor::Absent::Undefined
+                    .bits(repr(ctx, inner)?)
+                    .is_some(),
                 "optional integer lacks sentinel representation"
             );
             let absence = perry_mir::absence(ctx, ty).ok_or_else(|| {
@@ -95,18 +91,7 @@ impl FunctionLowering<'_, '_> {
         self.state.layout_descriptors.insert(ty, address);
         let words = if let Some(layout) = layout {
             let kind = match layout.record.deref(ctx).kind() {
-                perry_mir::RecordKind::Map => descriptor::JSON_MAP,
-                perry_mir::RecordKind::Set => descriptor::JSON_SET,
-                perry_mir::RecordKind::ArrayKeys => descriptor::JSON_ARRAY_KEYS,
-                perry_mir::RecordKind::ArrayValues => descriptor::JSON_ARRAY_VALUES,
-                perry_mir::RecordKind::ArrayEntries => descriptor::JSON_ARRAY_ENTRIES,
-                perry_mir::RecordKind::MapKeys => descriptor::JSON_COLLECTION_KEYS,
-                perry_mir::RecordKind::MapValues | perry_mir::RecordKind::SetValues => {
-                    descriptor::JSON_COLLECTION_VALUES
-                }
-                perry_mir::RecordKind::MapEntries | perry_mir::RecordKind::SetEntries => {
-                    descriptor::JSON_COLLECTION_ENTRIES
-                }
+                perry_mir::RecordKind::Iterable(record) => record.descriptor(),
                 _ if layout.record.deref(ctx).is_tuple() => JSON_TUPLE,
                 _ => RECORD,
             };
@@ -142,7 +127,8 @@ impl FunctionLowering<'_, '_> {
             let mut words = vec![kind, variant.cases().len() as u32];
             for (name, payload) in variant.cases() {
                 ensure_internal!(
-                    payload.is_none_or(|ty| slot_size(ctx, ty) <= 8),
+                    payload.map(|ty| repr(ctx, ty)).transpose()?
+                        != Some(crate::repr::Repr::Numeric),
                     "tagged numeric variant payload exceeds its native slot"
                 );
                 let name = self.state.data.string(name);
@@ -150,9 +136,8 @@ impl FunctionLowering<'_, '_> {
                     .map(|ty| self.layout_descriptor(ctx, ty))
                     .transpose()?
                     .unwrap_or(0);
-                let reference = payload.is_some_and(|ty| {
-                    crate::repr::repr(ctx, ty).ok() == Some(crate::repr::Repr::Ref)
-                });
+                let reference =
+                    payload.is_some_and(|ty| repr(ctx, ty).ok() == Some(crate::repr::Repr::Ref));
                 words.extend([name, child, u32::from(reference)]);
             }
             let shape = self.state.data.pointer_shape(&[
@@ -169,7 +154,7 @@ impl FunctionLowering<'_, '_> {
             ]
         } else if let Some(array) = perry_mir::typed::<ArrayType>(ctx, ty) {
             let element = array.deref(ctx).element();
-            let kind = Self::array_element_kind(ctx, element)? as u32;
+            let kind = repr(ctx, element)?.elements() as u32;
             let element = self.layout_descriptor(ctx, element)?;
             let dictionary = matches!(JsonSchema::of(ctx, ty), Some(JsonSchema::Dictionary { .. }));
             vec![
@@ -178,7 +163,7 @@ impl FunctionLowering<'_, '_> {
                 kind,
             ]
         } else {
-            let kind = JsonSchema::scalar_descriptor(ctx, ty).ok_or_else(|| {
+            let (kind, width) = JsonSchema::scalar_descriptor(ctx, ty).ok_or_else(|| {
                 unsupported!("unsupported native cause field type {}", ty.disp(ctx))
             })?;
             self.state.bigint_values |= kind == descriptor::JSON_BIGINT;
@@ -191,9 +176,7 @@ impl FunctionLowering<'_, '_> {
                 descriptor::JSON_READ_RESULT => {
                     self.layout_descriptor(ctx, perry_mir::BytesType::get(ctx).into())?
                 }
-                _ => definition
-                    .downcast_ref::<IntegerType>()
-                    .map_or(0, |ty| ty.width()),
+                _ => width,
             };
             vec![kind, detail]
         };
@@ -218,9 +201,8 @@ impl FunctionLowering<'_, '_> {
         match value {
             Carriers::Numeric { tag, payload } => (payload, tag),
             Carriers::Scalar(value) => {
-                let bits = if matches!(crate::numeric::integer(ctx, ty), Some((width, true)) if width <= 32)
-                {
-                    self.num(ctx, NumOpcode::I64ExtendI32S, vec![value])
+                let bits = if let Some(domain) = perry_mir::integer_domain(ctx, ty) {
+                    self.integer_payload(ctx, value, domain)
                 } else {
                     self.slot_bits(ctx, value)
                 };

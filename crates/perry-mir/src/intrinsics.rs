@@ -7,9 +7,9 @@
 //! report their exception contract through [Intrinsic::throws] and [may_throw].
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, ResultType, Signature, Ty, TypePattern};
-use crate::types::{ArrayType, ExceptionType, JsonType, OptionalType, StringType};
+use crate::types::{ArrayType, JsonType, OptionalType};
 use pliron::{
-    builtin::{attributes::UnitAttr, types::IntegerType},
+    builtin::types::IntegerType,
     common_traits::Verify,
     context::{Context, Ptr},
     derive::pliron_attr,
@@ -23,8 +23,8 @@ use pliron::{
 mod catalog;
 mod promises;
 pub use promises::{
-    Combinator, PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp,
-    PromiseSettleOp, PromiseValueOp, SettleKind, SettledField, SettledFieldOp,
+    AsyncResultOp, Combinator, PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp,
+    PromiseResolvedOp, PromiseSettleOp, PromiseValueOp, SettleKind,
 };
 
 /// Operand kinds: a value kind, or an aggregate kind that names no single MIR type and so
@@ -180,7 +180,7 @@ macro_rules! intrinsics {
             }
 
             /// (operands, results).
-            fn types(self) -> (&'static [Operand], &'static [Ty]) {
+            const fn types(self) -> (&'static [Operand], &'static [Ty]) {
                 match self {
                     $(Intrinsic::$variant => (&[$(operand!($operand)),*], &[$(Ty::$result),*]),)*
                 }
@@ -208,9 +208,10 @@ pub const SYSTEM_CLOCK: &str = "wasi:clocks/system-clock@0.3.0";
 pub const MONOTONIC_CLOCK: &str = "wasi:clocks/monotonic-clock@0.3.0";
 
 impl Intrinsic {
-    /// The one WIT interface the service imports, and how a program names the service.
+    /// The required WIT service and its name in a source program.
     pub fn import(self) -> Option<(&'static str, &'static str)> {
         Some(match self {
+            Self::Fetch => ("wasi:http/client@0.3.0", "fetch"),
             Self::EnvGet | Self::EnvKeys => ("wasi:cli/environment@0.3.0", "process.env"),
             Self::PerformanceNow => (MONOTONIC_CLOCK, "performance.now()"),
             Self::DateNow => (SYSTEM_CLOCK, "Date.now()"),
@@ -226,7 +227,7 @@ impl Intrinsic {
     }
 
     /// The number of operands.
-    pub fn arity(self) -> usize {
+    pub const fn arity(self) -> usize {
         self.types().0.len()
     }
 
@@ -309,9 +310,8 @@ pub(crate) fn intrinsic_of(ctx: &Context, op: Ptr<Operation>) -> Option<Intrinsi
 
 /// Whether the operation contract permits throwing, including the selected intrinsic.
 pub fn may_throw(ctx: &Context, op: Ptr<Operation>) -> bool {
-    if let Some(op) = Operation::get_op::<IntrinsicOp>(op, ctx) {
-        let intrinsic = op.intrinsic(ctx);
-        return intrinsic.throws() || op.dispatched(ctx) && intrinsic.import().is_some();
+    if let Some(intrinsic) = intrinsic_of(ctx, op) {
+        return intrinsic.throws();
     }
     crate::semantics::exception(ctx, op).is_some()
 }
@@ -332,18 +332,14 @@ pub(super) enum IntrinsicErr {
         "perry.promise_settle takes a perry.promise and a matching fulfillment value or rejection reason"
     )]
     Settle,
-    #[error("perry.settled_field reads a perry.settled value")]
-    Settled,
 }
 
 op_schema! {
-    /// A call of a host or runtime service. A dispatched one is compiled for the argument shapes
-    /// that dynamic dispatch passes to a boxed built-in, which the program may never pass: without
-    /// its [Intrinsic::import] it throws where another fails the compilation.
+    /// A call of a host or runtime service.
     pub IntrinsicOp(.._args) -> infallible;
     name = "perry.intrinsic";
-    format = "attr($perry_intrinsic, $Intrinsic) ` (` operands(CharSpace(`,`)) `) : ` types(CharSpace(`,`)) opt_attr($perry_dispatched, $UnitAttr, label($dispatched))";
-    attributes = (perry_intrinsic: Intrinsic, perry_dispatched: UnitAttr);
+    format = "attr($perry_intrinsic, $Intrinsic) ` (` operands(CharSpace(`,`)) `) : ` types(CharSpace(`,`))";
+    attributes = (perry_intrinsic: Intrinsic);
     constructors {
         pub new(intrinsic: Intrinsic, args: Vec<Value>) operands(args)
             => results(intrinsic.result_types(ctx).collect());
@@ -353,12 +349,6 @@ op_schema! {
     prepare(_this) { let intrinsic = *intrinsic; }
     result(ctx, intrinsic: Intrinsic): Intrinsic = intrinsic;
     error = IntrinsicErr::Signature(intrinsic.name().into());
-}
-
-impl IntrinsicOp {
-    pub fn dispatched(&self, ctx: &Context) -> bool {
-        self.get_attr_perry_dispatched(ctx).is_some()
-    }
 }
 
 impl OutputContract for Intrinsic {

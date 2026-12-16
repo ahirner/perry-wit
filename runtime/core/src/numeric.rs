@@ -11,6 +11,17 @@ fn numeric_tag(raw: i32) -> Tag {
 }
 
 #[unsafe(no_mangle)]
+pub(crate) extern "C" fn perry_number_float(tag: i32, bits: u64, optional: bool) -> f64 {
+    use perry_abi::layout::descriptor::{Absent, Repr};
+    if optional
+        && let Some(sentinel) = Absent::from_tag(tag).and_then(|missing| missing.bits(Repr::F64))
+    {
+        return f64::from_bits(sentinel.payload());
+    }
+    Number::from_numeric(numeric_tag(tag), bits).as_f64()
+}
+
+#[unsafe(no_mangle)]
 pub(crate) extern "C" fn perry_number_relation(at: i32, a: u64, bt: i32, b: u64) -> i32 {
     match (numeric_tag(at), numeric_tag(bt)) {
         (Tag::Null, Tag::Null) | (Tag::Undefined | Tag::Omitted, Tag::Undefined | Tag::Omitted) => {
@@ -56,18 +67,21 @@ pub(crate) unsafe extern "C" fn perry_number_extremum(
 
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn perry_number_abs(tag: i32, bits: u64, out: *mut u64) -> i32 {
-    let (tag, magnitude) = if tag == numeric::FLOAT {
-        (tag, bits & !(1 << 63))
-    } else if tag & 1 != 0 {
-        let magnitude = (bits as i64).unsigned_abs();
-        let tag = if magnitude > i64::MAX as u64 {
-            numeric::UNSIGNED
-        } else {
-            numeric::SIGNED
-        };
-        (tag, magnitude)
-    } else {
-        (tag, bits)
+    let input = numeric_tag(tag);
+    let (tag, magnitude) = match input.integer_signed() {
+        Some(true) => {
+            let magnitude = (bits as i64).unsigned_abs();
+            (
+                if magnitude > i64::MAX as u64 {
+                    numeric::UNSIGNED
+                } else {
+                    numeric::SIGNED
+                },
+                magnitude,
+            )
+        }
+        Some(false) => (tag, bits),
+        None => Number::Float(Number::from_numeric(input, bits).as_f64().abs()).into_numeric(),
     };
     unsafe { out.write(magnitude) };
     tag
@@ -149,14 +163,7 @@ impl Arithmetic {
         };
         if let Some(width) = fixed {
             let width = if widen { width.unconstrained() } else { width };
-            let shift = 64 - width.bits();
-            let shifted = bits << shift;
-            let value = if width.signed() {
-                ((shifted as i64) >> shift) as u64
-            } else {
-                shifted >> shift
-            };
-            (width.tag(), value)
+            (width.tag(), width.normalize(bits))
         } else {
             (
                 if both_signed {

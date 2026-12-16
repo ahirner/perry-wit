@@ -76,7 +76,7 @@ fn unused_host_imports_do_not_root_the_allocator() -> Result<()> {
 }
 
 #[test]
-fn unreachable_functions_do_not_add_code_or_host_requirements() {
+fn unreachable_functions_do_not_add_code_or_host_requirements() -> Result<()> {
     let source = r#"
 function recur(n: number): number { if (n <= 0) return 2; return recur(n - 1) + 1; }
 async function next(n: number) { return recur(n); }
@@ -93,6 +93,66 @@ function unusedLog() { console.log('unreachable'); }
     assert_eq!(core, build(&format!("{source}{extra}")));
     let mut program = Program::from_wasm(core);
     assert_eq!(program.number("run", 5.0), 7.0);
+
+    let borrowed = r#"
+const abs = Math.abs;
+const table: any = JSON.parse('{"a": -1}');
+export function run(key: string) { return typeof missing + String(abs(table[key])); }
+"#;
+    let signature = "func(key: string) -> string";
+    compile(borrowed, signature)?;
+    let frozen = r#"
+const abs = Math.abs;
+export function run(n: number): number {
+  return Object.isFrozen(abs) && !Reflect.deleteProperty(abs, "name") ? Number(abs(n)) : -1;
+}
+"#;
+    assert_eq!(Program::new(frozen).number("run", -7.0), 7.0);
+    let unknown = r#"
+const { btoa: encode } = globalThis;
+export function run(key: string) {
+  const root = globalThis;
+  if (typeof root[key] !== "function") return "absent";
+  if (key === "fetch") {
+    try { root[key]("https://example.test/"); return "unexpected request"; }
+    catch (e) { if (!(e instanceof TypeError)) return "unexpected error"; }
+  }
+  const { URL: Link, DataView: View } = root;
+  const view = new View(new ArrayBuffer(16), 2, 8);
+  view.setUint32(0, 42);
+  if (view.constructor !== View || view.getUint32(0) !== 42) return "bad view";
+  const url = new Link("path", "https://example.test/").toString();
+  return root.atob(encode(key)) + "|" + url;
+}"#;
+    let component = compile(unknown, signature)?.component.unwrap();
+    let engine = wasmtime::Engine::default();
+    let (mut store, instance) = crate::world::instantiate(&engine, &component.stripped)?;
+    let run = instance.get_typed_func::<(String,), (String,)>(&mut store, "run")?;
+    for name in ["fetch", "URL", "btoa"] {
+        assert_eq!(
+            run.call(&mut store, (name.to_owned(),))?.0,
+            format!("{name}|https://example.test/path")
+        );
+    }
+    let math = r#"
+export function run(key: string) {
+  try { return String(Math[key](1)); }
+  catch (e) { return e instanceof TypeError ? "missing" : "unexpected"; }
+}"#;
+    let component = compile(math, signature)?.component.unwrap();
+    let (mut store, instance) = crate::world::instantiate(&engine, &component.stripped)?;
+    let run = instance.get_typed_func::<(String,), (String,)>(&mut store, "run")?;
+    for (name, expected) in [("abs", "1"), ("random", "missing")] {
+        assert_eq!(run.call(&mut store, (name.to_owned(),))?.0, expected);
+    }
+    let Err(error) = compile(
+        "export function run() { return Math.random(); }",
+        "func()->f64",
+    ) else {
+        anyhow::bail!("a direct call to Math.random requires an import");
+    };
+    assert!(error.to_string().contains("wasi:random"), "{error}");
+    Ok(())
 }
 
 /// A parameter of a type without `null` or `undefined` is neither, so the branch of such a test

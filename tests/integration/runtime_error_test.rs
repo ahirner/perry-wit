@@ -49,6 +49,9 @@ export async function run() {
  try{throw 9007199254740993n;}catch(e){first=e;if(e!==9007199254740993n || 1n===e)return 15;}
  try{throw 9007199254740993n;}catch(e){if(e!==first)return 16;}
  try { throw 0; } catch (reason) {
+   const entries = [{reason}, {}];
+   const stored = entries[0].reason;
+   if (reason || stored !== 0 || entries[1].reason !== undefined) return 38;
    if (reason.message !== undefined) return 34;
    try { return reason.message.length > 0 ? 35 : 36; }
    catch (error) { if (!(error instanceof TypeError)) return 37; }
@@ -204,6 +207,88 @@ export async function run() {
 }
 
 #[test]
+fn javascript_names_observe_the_global_object_when_evaluated() {
+    let source = r#"
+const moduleReceiver = this;
+const read = () => this;
+function receiver() { return this; }
+function encode(f) { return f("a/b"); }
+export function run() {
+  const obj = { read, receiver };
+  if (moduleReceiver !== undefined || obj.read() !== undefined) return 13;
+  if (receiver() !== undefined || obj.receiver() !== obj) return 14;
+  if (encode(encodeURIComponent) !== "a%2Fb" || encodeURIComponent !== globalThis.encodeURIComponent) return 15;
+  const host = typeof Buffer === "function" ? Buffer : undefined;
+  if (host !== undefined || typeof missing !== "undefined") return 1;
+  try { Buffer; return 11; }
+  catch (e) { if (!(e instanceof ReferenceError)) return 12; }
+  let effects = 0;
+  try { missing = ++effects; return 2; }
+  catch (e) { if (!(e instanceof ReferenceError) || effects !== 1) return 3; }
+  globalThis.rows = [1];
+  const saved = rows;
+  rows = [2];
+  saved[0] = undefined;
+  if (rows[0] !== 2 || saved[0] !== undefined) return 4;
+  globalThis.n = 4;
+  if (n++ !== 4 || ++n !== 6 || globalThis.n !== 6) return 5;
+  delete globalThis.n;
+  try { n; return 6; }
+  catch (e) { if (!(e instanceof ReferenceError)) return 7; }
+  try { n = n; return 8; }
+  catch (e) { if (!(e instanceof ReferenceError)) return 9; }
+  Object.defineProperty(globalThis, "selfAssignment", {
+    get() { ++effects; return 4; },
+    set(value) { effects += value; },
+    configurable: true
+  });
+  return (selfAssignment = selfAssignment) === 4 && effects === 6 ? 0 : 10;
+}
+"#;
+    assert_eq!(
+        Program::checked(source, "names.js").outcome("run", &[]),
+        (0.0, 0)
+    );
+}
+
+#[test]
+fn abrupt_expressions_evaluate_operands_once_and_unwind_to_the_nearest_handler() {
+    let source = r#"
+export function run() {
+  let n = 0;
+  const fixed = 1;
+  try { fixed = ++n; return 1; }
+  catch (e) { if (!(e instanceof TypeError) || fixed !== 1 || n !== 1) return 2; }
+  class C { remove(key) { delete super[key()]; } }
+  try { new C().remove(() => ++n); return 3; }
+  catch (e) { if (!(e instanceof ReferenceError) || n !== 2) return 4; }
+  try { new Symbol(++n, ++n); return 5; }
+  catch (e) { if (!(e instanceof TypeError) || n !== 4) return 6; }
+  function stop() { throw 42; }
+  try { new Math(stop(), ++n); return 7; }
+  catch (e) { if (e !== 42 || n !== 4) return 8; }
+  function parse() {
+    eval("'use strict'; arguments = 1;");
+    class Unreached {}
+  }
+  try { parse(); return 9; }
+  catch (e) { if (!(e instanceof SyntaxError)) return 10; }
+  function initialize(x = (++n, later), later = 1) { return x; }
+  try { initialize(); return 11; }
+  catch (e) { if (!(e instanceof ReferenceError)) return 12; }
+  if (initialize(3) !== 3 || n !== 5) return 13;
+  async function* pending({head = stop(), tail = ++n}) { yield head; }
+  try { pending({}); return 14; }
+  catch (e) { return e === 42 && n === 5 ? 0 : 15; }
+}
+"#;
+    assert_eq!(
+        Program::checked(source, "abrupt.js").outcome("run", &[]),
+        (0.0, 0)
+    );
+}
+
+#[test]
 fn caught_record_preserves_its_method_property_read_failure() {
     let source = r#"
 export function run() {
@@ -251,7 +336,6 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
     let native_wit = "package test:errors; world boundary { record failure {name:string,message:string} export run:func(which:f64)->result<string,failure>; }";
     let native_source = r#"
         interface Pair { z: number; missing?: number }
-        class Later extends Date {}
         function boom() { throw new RangeError('never returns'); return { a: 1, b: [2] }; }
         export function run(which: number) {
             const locked: Pair = { z: 7 };
@@ -265,14 +349,17 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
             if (which === 7) Object.defineProperty(locked, 'z', { value: 9, writable: false });
             if (which === 8) Object.defineProperty(locked, 'missing', { value: 3 });
             if (which === 9) Object.setPrototypeOf([1, 2], null);
-            if (which === 10) Object.defineProperty(new Map<string, number>(), 'k', { value: 1 });
-            if (which === 11) new Later(0);
             const Constructor: any = Date;
-            if (which === 12) new Constructor();
-            if (which === 13) Temporal.PlainDate.from('2024-01-01').add({ hours: 1 });
-            if (which === 14) { const { a, b: [c], ...rest } = boom(); return `${a}${c}${rest}`; }
-            if (which === 15) new DataView(new ArrayBuffer(4)).getUint32(2);
-            if (which === 16) new Uint8Array(2).set([1, 2, 3]);
+            if (which === 10) new Constructor();
+            if (which === 11) Temporal.PlainDate.from('2024-01-01').add({ hours: 1 });
+            if (which === 12) { const { a, b: [c], ...rest } = boom(); return `${a}${c}${rest}`; }
+            if (which === 13) new DataView(new ArrayBuffer(4)).getUint32(2);
+            if (which === 14) new Uint8Array(2).set([1, 2, 3]);
+            if (which === 15) {
+                const error = new Error("before");
+                Promise.resolve("after").then(message => { error.message = message; });
+                throw error;
+            }
             return 'unexpected success';
         }
     "#;
@@ -310,30 +397,21 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
         (
             10.0,
             "TypeError",
-            "Own properties and prototype changes of this statically typed value are not supported",
-        ),
-        (
-            11.0,
-            "TypeError",
-            "Own properties and prototype changes of this statically typed value are not supported",
-        ),
-        (
-            12.0,
-            "TypeError",
             "Date.now() needs the WIT world to import wasi:clocks/system-clock@0.3.0",
         ),
         (
-            13.0,
+            11.0,
             "RangeError",
             "Temporal durations with time fields are not supported; use years, months, weeks, or days",
         ),
-        (14.0, "RangeError", "never returns"),
+        (12.0, "RangeError", "never returns"),
         (
-            15.0,
+            13.0,
             "RangeError",
             "Offset is outside the bounds of the DataView",
         ),
-        (16.0, "RangeError", "offset is out of bounds"),
+        (14.0, "RangeError", "offset is out of bounds"),
+        (15.0, "Error", "after"),
     ] {
         assert_eq!(
             run.call(&mut store, (which,))?.0,

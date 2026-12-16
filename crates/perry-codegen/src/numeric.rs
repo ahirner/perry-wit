@@ -7,15 +7,11 @@ use crate::{
     runtime::Runtime,
     values::is_numeric_type,
 };
-use perry_abi::layout::numeric::{FLOAT, Integer, NULL, OMITTED, SIGNED, UNDEFINED, UNSIGNED};
-use perry_mir::{BinaryKind, CompareKind, NumericConstant, NumericType};
-use perry_wit_diagnostics::{Diagnostic, Result, bail_internal, ensure_internal};
+use perry_abi::layout::numeric::{FLOAT, Integer, NULL, OMITTED, UNDEFINED};
+use perry_mir::{BinaryKind, CompareKind, NumericType, integer_domain, integer_type};
+use perry_wit_diagnostics::{Result, bail_internal, ensure_internal};
 use pliron::{
-    builtin::{
-        attributes::IntegerAttr,
-        ops::ConstantOp,
-        types::{FP64Type, IntegerType, Signedness},
-    },
+    builtin::{attributes::IntegerAttr, ops::ConstantOp, types::FP64Type},
     context::{Context, Ptr},
     operation::Operation,
     printable::Printable,
@@ -26,65 +22,53 @@ use pliron_wasm::attrs::{MemKind, NumOpcode};
 use pliron_wasm::ops::{LoadOp, NumOp};
 
 /// Bounds guaranteed by the producing instruction, independent of source-level types.
-fn produced_range(ctx: &Context, value: Value) -> Option<(i64, i64)> {
-    let op = value.defining_op()?;
-    if let Some(constant) = Operation::get_op::<ConstantOp>(op, ctx) {
-        let attr = constant.get_attr_builtin_constant_value(ctx)?;
-        let value = attr.downcast_ref::<IntegerAttr>()?.value().to_i64();
+fn produced_range(ctx: &Context, value: Value) -> Option<(i128, i128)> {
+    let constant = |value: Value| {
+        let op = Operation::get_op::<ConstantOp>(value.defining_op()?, ctx)?;
+        let attr = op.get_attr_builtin_constant_value(ctx)?;
+        Some(i128::from(
+            attr.downcast_ref::<IntegerAttr>()?.value().to_i64(),
+        ))
+    };
+    if let Some(value) = constant(value) {
         return Some((value, value));
     }
+    let op = value.defining_op()?;
     if let Some(load) = Operation::get_op::<LoadOp>(op, ctx) {
         return match *load.get_attr_wasm_load_kind(ctx)? {
-            MemKind::I32S8 => Some((-128, 127)),
-            MemKind::I32S16 => Some((-32768, 32767)),
-            MemKind::I32U8 => Some((0, 255)),
-            MemKind::I32U16 => Some((0, 65535)),
+            MemKind::I32S8 => Some(Integer::I8.limits()),
+            MemKind::I32S16 => Some(Integer::I16.limits()),
+            MemKind::I32U8 => Some(Integer::U8.limits()),
+            MemKind::I32U16 => Some(Integer::U16.limits()),
             _ => None,
         };
     }
     let num = Operation::get_op::<NumOp>(op, ctx)?;
     match *num.get_attr_wasm_num(ctx)? {
-        NumOpcode::I32Extend8S => Some((-128, 127)),
-        NumOpcode::I32Extend16S => Some((-32768, 32767)),
+        NumOpcode::I32Extend8S => Some(Integer::I8.limits()),
+        NumOpcode::I32Extend16S => Some(Integer::I16.limits()),
         NumOpcode::I32And => op.deref(ctx).operands().find_map(|value| {
-            let constant = Operation::get_op::<ConstantOp>(value.defining_op()?, ctx)?;
-            let attr = constant.get_attr_builtin_constant_value(ctx)?;
-            let mask = attr.downcast_ref::<IntegerAttr>()?.value().to_i64();
+            let mask = constant(value)?;
             (mask >= 0).then_some((0, mask))
         }),
         _ => None,
     }
 }
 
-pub(crate) fn integer(ctx: &Context, ty: TypeHandle) -> Option<(u32, bool)> {
-    ty.deref(ctx)
-        .downcast_ref::<IntegerType>()
-        .map(|ty| (ty.width(), ty.signedness() != Signedness::Unsigned))
-}
-
 impl FunctionLowering<'_, '_> {
-    /// ECMAScript `ToInt32` of an `f64`, as the `i32` bits `ToUint32`, `ToInt16` and the other
-    /// narrower conversions share: truncate, map `NaN` and infinities to 0, wrap modulo 2^32.
-    /// `bounds`, an interval `ProgramFacts` proved for `x`, selects a cheaper exact sequence:
-    /// one saturating truncation inside the 32-bit range of `signed`, or a 64-bit truncation
-    /// and wrap within ±2^62, where rounding a large `f64` cannot reach the `i64` limits.
-    /// Only an unbounded `x` needs the reduction
-    /// `x - trunc(x / 2^32) * 2^32`, which is exact and lies within (-2^32, 2^32).
-    pub(crate) fn int32_bits(
+    /// ToInt32 truncates and wraps modulo 2^32. Within ±2^62 a signed
+    /// 64-bit truncation cannot saturate. Otherwise subtract whole multiples
+    /// of 2^32 first. NaN and infinities then truncate to zero.
+    pub(super) fn int32_bits(
         &mut self,
         ctx: &mut Context,
         x: Value,
-        signed: bool,
+        target: Integer,
         bounds: Option<(i128, i128)>,
     ) -> Value {
-        let range = if signed {
-            (i128::from(i32::MIN), i128::from(i32::MAX))
-        } else {
-            (0, i128::from(u32::MAX))
-        };
         let x = match bounds {
-            Some((lower, upper)) if lower >= range.0 && upper <= range.1 => {
-                let truncate = if signed {
+            Some(range) if target.register().covers(range) => {
+                let truncate = if target.signed() {
                     NumOpcode::I32TruncSatF64S
                 } else {
                     NumOpcode::I32TruncSatF64U
@@ -105,50 +89,90 @@ impl FunctionLowering<'_, '_> {
         self.num(ctx, NumOpcode::I32WrapI64, vec![integer])
     }
 
-    /// A number as the 32-bit or narrower integer `target`, converted like ECMAScript
-    /// (`ToInt32` and its narrower forms): see [Self::int32_bits] for `bounds`.
-    pub(crate) fn narrow_number(
-        &mut self,
-        ctx: &mut Context,
-        x: Value,
-        target: TypeHandle,
-        signed: bool,
-        bounds: Option<(i128, i128)>,
-    ) -> Value {
-        let bits = self.int32_bits(ctx, x, signed, bounds);
-        self.normalize_integer(ctx, bits, target)
-    }
-
-    pub(crate) fn normalize_integer(
+    pub(super) fn normalize_integer(
         &mut self,
         ctx: &mut Context,
         value: Value,
-        ty: TypeHandle,
+        target: Integer,
     ) -> Value {
-        if let Some((bits @ (8 | 16), signed)) = integer(ctx, ty)
-            && let Some((lower, upper)) = produced_range(ctx, value)
-        {
-            let bounds = if signed {
-                (-(1 << (bits - 1)), (1 << (bits - 1)) - 1)
-            } else {
-                (0, (1 << bits) - 1)
-            };
-            if lower >= bounds.0 && upper <= bounds.1 {
-                return value;
-            }
+        if target.bits() >= 32 {
+            return value;
         }
-        match integer(ctx, ty) {
-            Some((8, true)) => self.num(ctx, NumOpcode::I32Extend8S, vec![value]),
-            Some((16, true)) => self.num(ctx, NumOpcode::I32Extend16S, vec![value]),
-            Some((bits @ (8 | 16), false)) => {
-                let mask = self.i32_const(ctx, (1 << bits) - 1);
-                self.num(ctx, NumOpcode::I32And, vec![value, mask])
-            }
-            _ => value,
+        if produced_range(ctx, value).is_some_and(|range| target.covers(range)) {
+            return value;
+        }
+        if target.signed() {
+            let extend = if target == Integer::I8 {
+                NumOpcode::I32Extend8S
+            } else {
+                NumOpcode::I32Extend16S
+            };
+            self.num(ctx, extend, vec![value])
+        } else {
+            let mask = self.i32_const(ctx, target.limits().1 as i32);
+            self.num(ctx, NumOpcode::I32And, vec![value, mask])
         }
     }
 
-    pub(crate) fn numeric_cast(
+    pub(super) fn integer_payload(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        source: Integer,
+    ) -> Value {
+        if source.bits() == 64 {
+            return value;
+        }
+        let extend = if source.signed() {
+            NumOpcode::I64ExtendI32S
+        } else {
+            NumOpcode::I64ExtendI32U
+        };
+        self.num(ctx, extend, vec![value])
+    }
+
+    fn number_to_integer(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        target: Integer,
+        bounds: Option<(i128, i128)>,
+    ) -> Value {
+        if target.bits() == 64 {
+            let truncate = if target.signed() {
+                NumOpcode::I64TruncSatF64S
+            } else {
+                NumOpcode::I64TruncSatF64U
+            };
+            return self.num(ctx, truncate, vec![value]);
+        }
+        let bits = self.int32_bits(ctx, value, target, bounds);
+        self.normalize_integer(ctx, bits, target)
+    }
+
+    pub(super) fn cast_operand(
+        &mut self,
+        ctx: &mut Context,
+        operand: Value,
+        target: TypeHandle,
+    ) -> Result<Carriers<Value>> {
+        let source = operand.get_type(ctx);
+        let value = self.mapped_value(ctx, operand)?;
+        if source.deref(ctx).is::<FP64Type>()
+            && let Some(domain) = integer_domain(ctx, target)
+        {
+            let bounds = self.state.program_facts.integral_interval(ctx, operand);
+            return Ok(Carriers::Scalar(self.number_to_integer(
+                ctx,
+                value.scalar()?,
+                domain,
+                bounds,
+            )));
+        }
+        self.cast_value(ctx, value, source, target)
+    }
+
+    pub(super) fn numeric_cast(
         &mut self,
         ctx: &mut Context,
         value: Value,
@@ -163,99 +187,47 @@ impl FunctionLowering<'_, '_> {
             let magnitude = self.load(ctx, MemKind::I64, value, bigint::MAGNITUDE);
             let negative = self.load(ctx, MemKind::I32, value, bigint::NEGATIVE);
             let raw = self.apply_integer_sign(ctx, magnitude, negative);
-            let source = IntegerType::get(ctx, 64, Signedness::Unsigned).into();
+            let source = integer_type(ctx, Integer::U64).into();
             return self.numeric_cast(ctx, raw, source, target);
         }
-        if target.deref(ctx).is::<perry_mir::BigIntType>() {
-            let (_, signed) = integer(ctx, source)
-                .ok_or_else(|| Diagnostic::internal("bigint boxing needs an integer"))?;
-            let wide = IntegerType::get(
-                ctx,
-                64,
-                if signed {
-                    Signedness::Signed
-                } else {
-                    Signedness::Unsigned
-                },
-            )
-            .into();
-            let raw = self.numeric_cast(ctx, value, source, wide)?;
-            return self.lift_integer(ctx, signed, target, raw);
-        }
-        // A number becomes a 32-bit or narrower integer as in ECMAScript (`ToInt32` and its
-        // narrower forms), the conversion typed arrays and JavaScript component bindings use.
-        if source.deref(ctx).is::<FP64Type>()
-            && let Some((8 | 16 | 32, signed)) = integer(ctx, target)
-        {
-            return Ok(self.narrow_number(ctx, value, target, signed, None));
-        }
-        let opcode = match (integer(ctx, source), integer(ctx, target)) {
-            (Some((from, signed)), Some((to, _))) => {
-                if from <= 32 && to == 64 {
-                    Some(if signed {
-                        NumOpcode::I64ExtendI32S
-                    } else {
-                        NumOpcode::I64ExtendI32U
-                    })
-                } else if from == 64 && to <= 32 {
-                    Some(NumOpcode::I32WrapI64)
-                } else {
-                    None
+        match (integer_domain(ctx, source), integer_domain(ctx, target)) {
+            (Some(from), Some(to)) if to.bits() == 64 => Ok(self.integer_payload(ctx, value, from)),
+            (Some(from), Some(to)) => {
+                if to.covers(from.limits()) {
+                    return Ok(value);
                 }
+                let bits = if from.bits() == 64 {
+                    self.num(ctx, NumOpcode::I32WrapI64, vec![value])
+                } else {
+                    value
+                };
+                Ok(self.normalize_integer(ctx, bits, to))
             }
-            (Some((bits, signed)), None) if target.deref(ctx).is::<FP64Type>() => {
-                Some(match (bits == 64, signed) {
+            (Some(from), None) if target.deref(ctx).is::<perry_mir::BigIntType>() => {
+                let raw = self.integer_payload(ctx, value, from);
+                self.lift_integer(ctx, from.signed(), target, raw)
+            }
+            (Some(from), None) if target.deref(ctx).is::<FP64Type>() => {
+                let convert = match (from.bits() == 64, from.signed()) {
                     (false, true) => NumOpcode::F64ConvertI32S,
                     (false, false) => NumOpcode::F64ConvertI32U,
                     (true, true) => NumOpcode::F64ConvertI64S,
                     (true, false) => NumOpcode::F64ConvertI64U,
-                })
+                };
+                Ok(self.num(ctx, convert, vec![value]))
             }
-            (None, Some((bits, signed))) if source.deref(ctx).is::<FP64Type>() => {
-                Some(match (bits == 64, signed) {
-                    (false, true) => NumOpcode::I32TruncSatF64S,
-                    (false, false) => NumOpcode::I32TruncSatF64U,
-                    (true, true) => NumOpcode::I64TruncSatF64S,
-                    (true, false) => NumOpcode::I64TruncSatF64U,
-                })
+            (None, Some(to)) if source.deref(ctx).is::<FP64Type>() => {
+                Ok(self.number_to_integer(ctx, value, to, None))
             }
             _ => bail_internal!(
                 "unsupported numeric representation conversion: source={}, target={}",
                 source.disp(ctx),
                 target.disp(ctx)
             ),
-        };
-        let value = opcode.map_or(value, |opcode| self.num(ctx, opcode, vec![value]));
-        let preserves_range = match (integer(ctx, source), integer(ctx, target)) {
-            (Some((from, signed)), Some((to, target_signed))) => {
-                (signed == target_signed && from <= to) || (!signed && target_signed && from < to)
-            }
-            _ => false,
-        };
-        Ok(if preserves_range {
-            value
-        } else {
-            self.normalize_integer(ctx, value, target)
-        })
-    }
-
-    pub(super) fn numeric_constant(
-        &mut self,
-        ctx: &mut Context,
-        number: NumericConstant,
-    ) -> Carriers<Value> {
-        let (tag, bits) = match number {
-            NumericConstant::Signed(value) => (SIGNED, value as u64),
-            NumericConstant::Unsigned(value) => (UNSIGNED, value),
-            NumericConstant::Float(bits) => (FLOAT, bits),
-        };
-        Carriers::Numeric {
-            tag: self.i32_const(ctx, tag),
-            payload: self.i64_const(ctx, bits),
         }
     }
 
-    pub(crate) fn cast_value(
+    pub(super) fn cast_value(
         &mut self,
         ctx: &mut Context,
         value: Carriers<Value>,
@@ -305,14 +277,12 @@ impl FunctionLowering<'_, '_> {
             let undef = self.absence_test(ctx, value, source, false)?;
             let null = self.absence_test(ctx, value, source, true)?;
             let omit = self.is_omitted(ctx, value, source)?;
-            let not_omit = self.num(ctx, NumOpcode::I32Eqz, vec![omit]);
-            let undef_not_omit = self.num(ctx, NumOpcode::I32And, vec![undef, not_omit]);
             let tag_float = self.i32_const(ctx, FLOAT);
             let tag_null = self.i32_const(ctx, NULL);
             let tag_undef = self.i32_const(ctx, UNDEFINED);
             let tag_omit = self.i32_const(ctx, OMITTED);
             let tag = self.select(ctx, null, tag_null, tag_float);
-            let tag = self.select(ctx, undef_not_omit, tag_undef, tag);
+            let tag = self.select(ctx, undef, tag_undef, tag);
             let tag = self.select(ctx, omit, tag_omit, tag);
             // `undefined` already covers omission.
             let absent = self.num(ctx, NumOpcode::I32Or, vec![undef, null]);
@@ -321,25 +291,8 @@ impl FunctionLowering<'_, '_> {
             let payload = self.select(ctx, absent, zero, float_bits);
             return Ok((tag, payload));
         }
-        let (tag, payload) = if let Some((bits, signed)) = integer(ctx, source) {
-            let wide = IntegerType::get(
-                ctx,
-                64,
-                if signed {
-                    Signedness::Signed
-                } else {
-                    Signedness::Unsigned
-                },
-            )
-            .into();
-            (
-                Integer::new(bits, signed)
-                    .ok_or_else(|| {
-                        perry_wit_diagnostics::internal!("{bits}-bit integers have no numeric tag")
-                    })?
-                    .tag(),
-                self.numeric_cast(ctx, value, source, wide)?,
-            )
+        let (tag, payload) = if let Some(domain) = integer_domain(ctx, source) {
+            (domain.tag(), self.integer_payload(ctx, value, domain))
         } else {
             (
                 FLOAT,
@@ -349,8 +302,6 @@ impl FunctionLowering<'_, '_> {
         Ok((self.i32_const(ctx, tag), payload))
     }
 
-    /// Convert present numeric payloads with nontrapping conversions and select the absent
-    /// sentinel when the tag indicates absence.
     fn untag_numeric(
         &mut self,
         ctx: &mut Context,
@@ -358,43 +309,18 @@ impl FunctionLowering<'_, '_> {
         payload: Value,
         target: TypeHandle,
     ) -> Result<Value> {
-        let inner = crate::repr::optional_inner(ctx, target);
-        let scalar = inner.unwrap_or(target);
-        let float_type = FP64Type::get(ctx).into();
-        let float = self.num(ctx, NumOpcode::F64ReinterpretI64, vec![payload]);
-        let float = self.numeric_cast(ctx, float, float_type, scalar)?;
-        let signed_type = IntegerType::get(ctx, 64, Signedness::Signed).into();
-        let mut integer = self.numeric_cast(ctx, payload, signed_type, scalar)?;
-        if scalar == float_type {
-            let unsigned_type = IntegerType::get(ctx, 64, Signedness::Unsigned).into();
-            let unsigned = self.numeric_cast(ctx, payload, unsigned_type, scalar)?;
-            let one = self.i32_const(ctx, 1);
-            let signed = self.num(ctx, NumOpcode::I32And, vec![tag, one]);
-            integer = self.select(ctx, signed, integer, unsigned);
+        if repr(ctx, target)? == Repr::F64 {
+            let optional =
+                self.i32_const(ctx, i32::from(perry_mir::absence(ctx, target).is_some()));
+            return Ok(self.runtime(ctx, Runtime::NumberFloat, vec![tag, payload, optional]));
         }
-        let is_float = self.num(ctx, NumOpcode::I32Eqz, vec![tag]);
-        let present = self.select(ctx, is_float, float, integer);
-        let Some(_) = inner else { return Ok(present) };
-        let absent = self.is_absent_tag(ctx, tag);
-        let null_tag = self.i32_const(ctx, NULL);
-        let omit_tag = self.i32_const(ctx, OMITTED);
-        let is_null = self.num(ctx, NumOpcode::I32Eq, vec![tag, null_tag]);
-        let is_omit = self.num(ctx, NumOpcode::I32Eq, vec![tag, omit_tag]);
-        let undef_val = self.undefined(ctx, target)?;
-        let null_val = self.null(ctx, target)?;
-        let omit_val = self.omitted(ctx, target)?;
-        let absent_val = self.select(ctx, is_null, null_val, undef_val);
-        let absent_val = self.select(ctx, is_omit, omit_val, absent_val);
-        Ok(self.select(ctx, absent, absent_val, present))
-    }
-
-    /// Whether `tag` is `undefined`, `null` or omitted.
-    fn is_absent_tag(&mut self, ctx: &mut Context, tag: Value) -> Value {
-        let undef_tag = self.i32_const(ctx, UNDEFINED);
-        let omit_tag = self.i32_const(ctx, OMITTED);
-        let ge_undef = self.num(ctx, NumOpcode::I32GeU, vec![tag, undef_tag]);
-        let le_omit = self.num(ctx, NumOpcode::I32LeU, vec![tag, omit_tag]);
-        self.num(ctx, NumOpcode::I32And, vec![ge_undef, le_omit])
+        let float = self.num(ctx, NumOpcode::F64ReinterpretI64, vec![payload]);
+        let float = self.numeric_cast(ctx, float, FP64Type::get(ctx).into(), target)?;
+        let integer =
+            self.numeric_cast(ctx, payload, integer_type(ctx, Integer::I64).into(), target)?;
+        let float_tag = self.i32_const(ctx, FLOAT);
+        let is_float = self.num(ctx, NumOpcode::I32Eq, vec![tag, float_tag]);
+        Ok(self.select(ctx, is_float, float, integer))
     }
 
     pub(super) fn binary(
@@ -466,8 +392,8 @@ impl FunctionLowering<'_, '_> {
             self.throw_status_if(ctx, status, status);
             return Ok(value);
         }
-        if let Some((bits, signed)) = integer(ctx, ty) {
-            let opcode = match (kind, bits == 64, signed) {
+        if let Some(domain) = integer_domain(ctx, ty) {
+            let opcode = match (kind, domain.bits() == 64, domain.signed()) {
                 (BinaryKind::Add, false, _) => NumOpcode::I32Add,
                 (BinaryKind::Sub, false, _) => NumOpcode::I32Sub,
                 (BinaryKind::Mul, false, _) => NumOpcode::I32Mul,
@@ -484,7 +410,7 @@ impl FunctionLowering<'_, '_> {
                 (BinaryKind::Rem, true, false) => NumOpcode::I64RemU,
             };
             let value = self.num(ctx, opcode, operands);
-            return Ok(self.normalize_integer(ctx, value, ty));
+            return Ok(self.normalize_integer(ctx, value, domain));
         }
         if !ty.deref(ctx).is::<FP64Type>() {
             bail_internal!("{kind:?} requires a resolved numeric representation");
@@ -559,19 +485,19 @@ impl FunctionLowering<'_, '_> {
             self.num(ctx, opcode, vec![left, right])
         } else {
             let scalar = crate::repr::optional_inner(ctx, ty).unwrap_or(ty);
-            let (bits, signed) = match integer(ctx, scalar) {
+            let domain = match integer_domain(ctx, scalar) {
                 Some(integer) => integer,
                 None => {
                     ensure_internal!(
-                        repr(ctx, scalar)? == Repr::Ref
+                        matches!(repr(ctx, scalar)?, Repr::Ref | Repr::Bool)
                             && matches!(kind, CompareKind::Eq | CompareKind::Ne),
                         "comparison {kind:?} is not supported on {}",
                         ty.disp(ctx)
                     );
-                    (32, false)
+                    Integer::U32
                 }
             };
-            let opcode = match (kind, bits == 64, signed) {
+            let opcode = match (kind, domain.bits() == 64, domain.signed()) {
                 (CompareKind::Lt, false, true) => NumOpcode::I32LtS,
                 (CompareKind::Le, false, true) => NumOpcode::I32LeS,
                 (CompareKind::Gt, false, true) => NumOpcode::I32GtS,
@@ -613,8 +539,14 @@ impl FunctionLowering<'_, '_> {
         Ok(self.num(ctx, NumOpcode::I32Ne, vec![selected, zero]))
     }
 
-    fn apply_integer_sign(&mut self, ctx: &mut Context, value: Value, negative: Value) -> Value {
-        let wide = integer(ctx, value.get_type(ctx)).is_some_and(|(bits, _)| bits == 64);
+    pub(super) fn apply_integer_sign(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        negative: Value,
+    ) -> Value {
+        let wide =
+            integer_domain(ctx, value.get_type(ctx)).is_some_and(|domain| domain.bits() == 64);
         let opcode = if wide {
             NumOpcode::I64Sub
         } else {

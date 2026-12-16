@@ -279,11 +279,10 @@ impl Verify for ImportFuncOp {
 
 /// The signature of callable `symbol` (a `builtin.func` or an [ImportFuncOp]).
 fn callee_type(ctx: &Context, symbol: Ptr<Operation>) -> Option<TypedHandle<FunctionType>> {
-    let ty = match Operation::get_op::<FuncOp>(symbol, ctx) {
-        Some(function) => function.get_type(ctx),
-        None => return Operation::get_op::<ImportFuncOp>(symbol, ctx)?.signature(ctx),
-    };
-    TypedHandle::<FunctionType>::from_handle(ty, ctx).ok()
+    match Operation::get_op::<FuncOp>(symbol, ctx) {
+        Some(function) => Some(function.get_type(ctx)),
+        None => Operation::get_op::<ImportFuncOp>(symbol, ctx)?.signature(ctx),
+    }
 }
 
 /// A direct call of a function or import of the enclosing module.

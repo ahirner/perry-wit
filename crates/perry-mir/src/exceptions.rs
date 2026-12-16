@@ -15,9 +15,9 @@
 //!   [RethrowOp] leaves the function with a status.
 //! - [CatchOp] takes the pending exception or materializes one for a status raised by the
 //!   runtime, such as the `TypeError` from `perry.unwrap`.
-//! - [ErrorNewOp] and [ExceptionIsOp] implement `new Error(...)` and `instanceof`; the
-//!   runtime reads an error's properties, which its first dynamic view moves.
-use crate::attrs::{Absence, ErrorKind, ErrorStatuses, ExceptionSite};
+//! - [ErrorNewOp] creates an error. Its first dynamic view retains the error's
+//!   properties and identity for subsequent reads and prototype checks.
+use crate::attrs::{Absence, ErrorKind, ExceptionSite};
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, ResultType, Ty};
 use pliron::{
@@ -172,13 +172,15 @@ op_schema! {
     check_before Ty::Status.matches(ctx, status.get_type(ctx)) => ExceptionErr::Status("perry.catch");
 }
 
-/// Replace the status observation when `op` is removed or proven not to throw.
-pub(crate) fn clear_caught(ctx: &mut Context, op: Ptr<Operation>) {
-    let Some(caught) = op
-        .deref(ctx)
+pub(crate) fn caught(ctx: &Context, op: Ptr<Operation>) -> Option<CaughtOp> {
+    op.deref(ctx)
         .get_next()
         .and_then(|next| Operation::get_op::<CaughtOp>(next, ctx))
-    else {
+}
+
+/// Replace the status observation when `op` is removed or proven not to throw.
+pub(crate) fn clear_caught(ctx: &mut Context, op: Ptr<Operation>) {
+    let Some(caught) = caught(ctx, op) else {
         return;
     };
     let ty = IntegerType::get(ctx, 32, Signedness::Signless);
@@ -194,21 +196,6 @@ pub(crate) fn clear_caught(ctx: &mut Context, op: Ptr<Operation>) {
     Operation::erase(caught.get_operation(), ctx);
 }
 
-op_schema! {
-    /// `e instanceof C`: whether the status of `e` is one of the [ErrorStatuses] of `C`.
-    pub ExceptionIsOp(exception) -> infallible;
-    name = "perry.exception_is";
-    format = "attr($perry_error_statuses, $ErrorStatuses) ` ` $0";
-    attributes = (perry_error_statuses: ErrorStatuses);
-    constructors { pub new(statuses: ErrorStatuses, exception: Value) => infer(); }
-    attribute(statuses: ErrorStatuses, get_attr_perry_error_statuses,
-        set_attr_perry_error_statuses) = statuses;
-    result(ctx): Ty = Ty::Predicate;
-    error = ExceptionErr::Result("perry.exception_is");
-    check_before Ty::Exception.matches(ctx, exception.get_type(ctx))
-        => ExceptionErr::Exception("perry.exception_is");
-}
-
 /// Mark the status-only bypass that sends process.exit around catch and finally.
 pub fn set_exit_only(ctx: &mut Context, op: &RethrowOp) {
     op.get_operation().deref_mut(ctx).attributes.set(
@@ -219,9 +206,7 @@ pub fn set_exit_only(ctx: &mut Context, op: &RethrowOp) {
 
 /// Local handling suppresses an export error channel, while retaining the operation's status.
 pub(crate) fn is_handled(ctx: &Context, op: pliron::context::Ptr<Operation>) -> bool {
-    op.deref(ctx)
-        .get_next()
-        .is_some_and(|next| Operation::get_op::<CaughtOp>(next, ctx).is_some())
+    caught(ctx, op).is_some()
         || Operation::get_op::<RethrowOp>(op, ctx).is_some()
             && op
                 .deref(ctx)

@@ -306,16 +306,19 @@ fn builtin_property(value: *mut u8, name: &[u8]) -> Option<*mut u8> {
             STRING if name == b"length" => {
                 std_json_from_number(f64::from(scalars_length(string_bytes(value))))
             }
-            STRING => {
-                let bytes = string_bytes(value);
-                let (start, scalar) = core::str::from_utf8_unchecked(bytes)
-                    .char_indices()
-                    .nth(array_index(name)? as usize)?;
-                string_node(&bytes[start..start + scalar.len_utf8()])
-            }
+            STRING => string_elements(value).nth(array_index(name)? as usize)?,
             _ => return None,
         })
     }
+}
+
+fn string_elements(value: Json) -> impl Iterator<Item = Json> {
+    string_bytes(value)
+        .chunk_by(|_, &b| perry_rt_sys::utf8::is_continuation(b))
+        .map(|scalar| unsafe {
+            // An interior pointer retains the immutable payload.
+            perry_rt_sys::adopt_counted(scalar.as_ptr().cast_mut(), scalar.len() as u32, 1)
+        })
 }
 
 /// The members of a property object with their entries, in property order; none for null.
@@ -366,22 +369,21 @@ fn member_value(value: *mut u8) -> *mut u8 {
 /// `value[index]` of an array, or `undefined`.
 #[inline(always)]
 pub(super) fn json_index(value: *mut u8, index: f64, inherited: bool) -> *mut u8 {
-    if tag(value) != ARRAY {
-        let mut text = [0; 40];
-        let name = Name::from_bytes(crate::runtime::number_format(index, &mut text));
+    if tag(value) == ARRAY
+        && let Some(index) = perry_rt_sys::json::numeric_index(index)
+    {
         return if inherited {
-            properties::read(value, name, false)
+            array_element(value, index)
         } else {
-            properties::read_own(value, name)
+            own_array_element(value, index).unwrap_or(core::ptr::null_mut())
         };
     }
-    if !(index >= 0.0 && libm::trunc(index) == index && index < f64::from(u32::MAX)) {
-        return core::ptr::null_mut();
-    }
+    let mut text = [0; 40];
+    let name = Name::from_bytes(crate::runtime::number_format(index, &mut text));
     if inherited {
-        array_element(value, index as u32)
+        properties::read(value, name, false)
     } else {
-        own_array_element(value, index as u32).unwrap_or(core::ptr::null_mut())
+        properties::read_own(value, name)
     }
 }
 
@@ -424,11 +426,11 @@ enum Keys {
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_enumerable_keys(value: *mut u8) -> *mut u8 {
+pub(crate) extern "C" fn std_json_copy_keys(value: *mut u8) -> *mut u8 {
     if value.is_null() || std_json_is_null(value) != 0 {
         crate::runtime::ReferenceArray::with_capacity(0).finish()
     } else {
-        own_keys(value, Keys::EnumerableProperties).finish()
+        own_keys(value, Keys::All).finish()
     }
 }
 
@@ -500,14 +502,10 @@ fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
     unsafe {
         let kind = word(value, 0);
         let indexed = view::indexed_length(value);
-        let graph = if kind == VIEW {
-            view::key_graph(value)
-        } else if kind == ARRAY {
-            properties::existing_storage(value)
-        } else if kind == STRING {
-            core::ptr::null_mut()
-        } else {
-            properties::storage(value)
+        let graph = match kind {
+            VIEW => view::key_graph(value),
+            FUNCTION => reflection::function_properties(value, core::ptr::null_mut()),
+            _ => properties::existing_storage(value),
         };
         let count = if graph.is_null() {
             0
@@ -558,6 +556,42 @@ pub(crate) extern "C" fn std_array_constructor_length(value: *mut u8) -> f64 {
     view::valid_length(length).map_or(0.0, f64::from)
 }
 
+/// Packed calls store initialized JSON references, including explicit `undefined`.
+fn arguments(
+    items: &perry_rt_sys::layout::array::Header,
+) -> impl ExactSizeIterator<Item = Json> + Clone + '_ {
+    let words = if items.len == 0 {
+        &[][..]
+    } else {
+        // SAFETY: the caller passes a nonempty array of `items.len` live references.
+        unsafe { core::slice::from_raw_parts(items.data, items.len as usize) }
+    };
+    words.iter().map(|&item| node(item as u32))
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_arguments(items: &perry_rt_sys::layout::array::Header) -> Json {
+    let result = new_node(OBJECT);
+    // SAFETY: a fresh ordinary object.
+    unsafe {
+        set_word(
+            result,
+            perry_rt_sys::json::NODE_FLAGS,
+            perry_rt_sys::json::ARGUMENTS,
+        )
+    };
+    properties::put_member(
+        result,
+        keys::LENGTH.node(),
+        std_json_from_number(f64::from(items.len)),
+        0,
+    );
+    for (index, item) in (0u32..).zip(arguments(items)) {
+        append(result, item, index_text(index));
+    }
+    result
+}
+
 /// `Array(...items)` through a dynamic call or construction: a dynamic array, which can hold own
 /// properties and the prototype of a subclass. A single number is the length of an array of
 /// holes.
@@ -566,10 +600,9 @@ pub(crate) extern "C" fn std_json_array_construct(
     items: &perry_rt_sys::layout::array::Header,
 ) -> Json {
     let array = object::with_capacity(items.len);
-    // SAFETY: packed arguments hold `len` initialized references.
-    let items = unsafe { core::slice::from_raw_parts(items.data, items.len as usize) };
-    if let [single] = items
-        && let Some(length) = json_number(perry_rt_sys::json::node(*single as u32))
+    let items = arguments(items);
+    if items.len() == 1
+        && let Some(length) = items.clone().next().and_then(json_number)
     {
         if let Some(length) = view::valid_length(length.as_f64()) {
             // SAFETY: a fresh `ARRAY` node.
@@ -577,9 +610,9 @@ pub(crate) extern "C" fn std_json_array_construct(
         }
         return array;
     }
-    for &item in items {
+    for item in items {
         // SAFETY: a fresh `ARRAY` node and a live reference.
-        unsafe { object::push(array, perry_rt_sys::json::node(item as u32)) };
+        unsafe { object::push(array, item) };
     }
     array
 }
@@ -601,6 +634,7 @@ perry_rt_sys::wasm_imports!("__perry_helper";
 /// ECMAScript ToNumber of a JSON primitive other than a BigInt, or of a Date; `None` for a BigInt
 /// or another object.
 fn primitive_number(value: Json) -> Option<f64> {
+    let value = reflection::std_json_primitive_value(value);
     if let Some(number) = json_number(value) {
         return Some(number.as_f64());
     }
@@ -800,39 +834,8 @@ pub(crate) extern "C" fn std_json_object() -> *mut u8 {
     new_node(OBJECT)
 }
 
-/// `Object.assign(object, source)`: defines each enumerable own property of `source` on
-/// `object`, which a frozen or non-extensible `object` refuses with Node's TypeError.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_assign(object: *mut u8, source: *mut u8) {
-    if !checked(object, Access::Object) {
-        return;
-    }
-    copy_enumerable(source, |key, value| {
-        properties::define_key(
-            object,
-            key,
-            value,
-            core::ptr::null_mut(),
-            member::ENUMERABLE,
-        );
-    });
-}
-
-/// `{ ...source }`: defines each enumerable own property of `source` on `object`, an object
-/// literal under construction. Such a literal is extensible and its members are configurable, so
-/// each definition succeeds without the checks of [std_json_assign].
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_spread_properties(object: *mut u8, source: *mut u8) {
-    copy_enumerable(source, |key, value| {
-        properties::put_member(object, key, value, member::ENUMERABLE)
-    });
-}
-
-/// Passes each enumerable own property of `source` to `define` with its key, in ECMAScript key
-/// order; nothing for `undefined` and `null`. An accessor passes undefined, since the runtime
-/// cannot call its getter.
-#[inline(always)]
-fn copy_enumerable(source: *mut u8, mut define: impl FnMut(Json, Json)) {
     if source.is_null() || std_json_is_null(source) != 0 {
         return;
     }
@@ -841,14 +844,14 @@ fn copy_enumerable(source: *mut u8, mut define: impl FnMut(Json, Json)) {
         let value = properties::own_entry(source, unsafe { properties::Name::of(key) })
             .filter(|entry| entry.attributes & member::ACCESSOR == 0)
             .map_or(core::ptr::null_mut(), Entry::value);
-        define(key, value);
+        properties::put_member(object, key, value, member::ENUMERABLE);
     }
 }
 
 /// `key: value` in an object literal with spreads.
 ///
 /// # Safety
-/// `key` must be a `STRING` node.
+/// `key` must be a `STRING` or `SYMBOL` node.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_set(object: *mut u8, key: *mut u8, value: *mut u8) {
     append(object, value, key);
@@ -874,6 +877,11 @@ pub(crate) extern "C" fn scalar_node(kind: u32, payload: u32) -> Json {
     let node = new_node(kind);
     unsafe { set_word(node, 8, payload) };
     node
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_require_coercible(value: Json) {
+    checked(value, Access::Object);
 }
 
 #[unsafe(no_mangle)]

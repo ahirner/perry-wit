@@ -2,20 +2,27 @@
 
 Perry-WIT accepts a statically typed subset of TypeScript.
 Names, object layouts and host capabilities are resolved at compile time, and a construct outside the subset is a compile error with a source location.
-Property reads through nullable values require narrowing: check for `null`, supply a non-null fallback, or use optional chaining before reading a property such as `.length`.
-A `typeof` or tag check narrows a union until its local is assigned directly or by a closure. Assigning a literal narrows the local to that alternative.
-A `let` declaration without an initializer infers its storage type from statically visible writes.
-Functions are specialized per distinct argument types at their call sites, up to 256 specializations per function.
-A narrowed read of a property or global that another reference or call has since changed throws `TypeError`.
+Check for `null`, supply a non-null fallback or use optional chaining before reading a property such as `.length` on a nullable value.
+A `typeof`, equality or tag check can narrow a union. A check on an own data property such as `item.name` survives a write to `item.count`. A callback that can replace `item` or change `item.name` requires a fresh check, including when it runs during an `await`.
+Functions specialize on argument types at their call sites, up to 256 specializations per function.
+
+## Bindings
+
+- Reading or assigning a `let` or `const` binding before initialization throws a catchable `ReferenceError`. A closure can capture the binding before its declaration and read it after initialization.
+- A `var` binding starts as `undefined` on entry to its scope. A `let` declaration without an initializer supplies `undefined` when execution reaches it. The compiler infers storage from the values assigned to the binding.
+- Reassigning an initialized `const` throws `TypeError`. The object it refers to can still change through any of its aliases.
+- Closures over a `for (let …)` variable keep the binding for their iteration. Closures over a `var` loop variable share one binding.
 
 ## Objects
 
 - Interfaces, type aliases and object literals compile to records with fixed field offsets. Types with the same fields share a layout, while classes and recursive types receive dedicated layouts.
+- In an intersection of closed records, a field is required if any operand requires it. For a `Point` with coordinates `x` and `y`, both `Partial<Point> & Pick<Point, "x">` and the reverse order require `x`. An omitted `y` reads as `undefined`. Shared fields need compatible types.
 - Records keep their declared fields. Dynamic objects support string and symbol keys, data and accessor descriptors, and mutable prototype chains. Reflective classes use the same chain for inherited properties and `instanceof`. `Record<string, V>` dictionaries accept new keys, and `delete` removes dictionary keys and optional properties.
 - Programs run as under `node --frozen-intrinsics`. Adding, changing or deleting a property of a built-in prototype, constructor or function, or changing its prototype, throws `TypeError`. A plain object or array can still shadow an inherited built-in method with an own property, and a function can have its own `call` or `apply`.
-- A non-reassigned empty object local (`const object = {}`) becomes a dictionary when every write stores the same value type (primitive when read). Writes through local aliases, branches and loops count. An empty object that escapes or stores different value types needs an explicit annotation such as `Record<string, V>` (which admits optionals and value unions). `const object: any = {}` stays a dynamic object that accepts writes of any type. An unwritten `{}` remains an empty record.
-- Unions of literals, records and WIT variants narrow through `typeof`, equality and discriminant properties.
-- In JavaScript files, a named property proven absent from an imported WIT resource constructor reads as `undefined`. TypeScript files diagnose the missing property. Optional WIT input fields accept `undefined` as `none`.
+- An empty literal in `const object = {}` or `const object: any = {}` creates a dynamic object. Aliases see later writes, including symbol keys. Use `Record<string, V>` for a typed dictionary or a declared interface for a fixed set of fields.
+- A JavaScript read of an unresolved name checks the global object when the expression runs. If the property is missing, the read throws a catchable `ReferenceError`. The expression `typeof missing` still returns `"undefined"`. TypeScript diagnoses the unresolved name at compile time.
+- `Function.prototype.bind` preserves the first bound receiver and appends later arguments. Construction ignores the bound receiver. Perry can compile supported literal function bodies ahead of time. It cannot compile a function body supplied as a string at runtime.
+- A named property proven absent from a closed record or an imported WIT resource constructor reads as `undefined` in JavaScript. TypeScript diagnoses missing properties on records with a known shape. A parameter with no declared shape can receive different records, so reading a missing property of that parameter yields `undefined`. In either language, optional access (`item?.key`) can yield `undefined` and destructuring can supply a default. Optional WIT input fields accept `undefined` as `none`.
 - Classes exported inside a WIT interface object adapt directly to exported WIT resources, keeping each instance alive until the host drops its canonical handle and running `[Symbol.dispose]()` on drop when defined.
 
 Synchronous `using` declarations release owned WIT resources and call local classes’ `[Symbol.dispose]()` methods in reverse declaration order when control leaves the scope, including on return and throw.
@@ -25,8 +32,8 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 - Arrays (`T[]`) are growable and track element presence separately from `T`, allocating a hole bitset when the array first gets a hole. Elements share one type or a finite union of numbers, strings, booleans and one object alternative (a plain record or `Uint8Array`).
 - Array literals preserve elisions, including trailing holes, and `delete array[i]` turns an in-bounds element into a hole. `in` reports holes as absent, while `Object.keys`, `Object.values`, `Object.entries`, and sparse-skipping array methods (such as `map`) skip holes and visit present `undefined` elements. Methods that visit every index in JavaScript (such as `find`) receive `undefined` at holes.
 - `map`, `slice`, `concat`, `reverse`, and casts of dynamic values (`error.cause as T[]`) preserve holes, while `sort` moves holes to the end. Spreads and iterable copies (`[...a]`, `Array.from`, `toReversed`, `toSorted`, `with`) materialize holes as `undefined`, throwing `TypeError` unless the target element type admits `undefined`.
-- Reading a hole, an index outside the array, or a fractional index yields `undefined`. Storing or passing it where the declared type excludes `undefined` throws `TypeError`.
-- Writing at `length` appends. Writing at a larger valid array index grows the array and leaves holes between the old length and the new element. Writing at a negative, fractional or non-array-index key throws `RangeError`.
+- Reading a hole or an index outside the array yields `undefined`. Storing or passing it where the declared type excludes `undefined` throws `TypeError`.
+- Writing at `length` appends. Writing at a larger valid array index grows the array and leaves holes between the old length and the new element. A key such as `"01"` or a known fractional number names an ordinary property and leaves the length unchanged. A numeric write compiled as element access still throws `RangeError` if the index turns out to be negative, fractional or at least 2³² − 1.
 - At a WIT `list<T>` boundary, holes lower to `none` when `T` is `option<U>` and trap otherwise.
 - Fresh empty arrays (`[]`) infer their element type from `push` calls and numeric-indexed writes across branches, loops, local aliases and helper returns, widening string literals to `string` and preserving nested record and array layouts. Inferred arrays support `.length`, index reads, `Object.keys`, `Array.isArray` and `JSON.stringify` without a replacer. Other uses or empty arrays with zero writes require an explicit element type. `any[]` arrays, including reassigned ones, accept elements of any type.
 
@@ -39,14 +46,14 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 
 ## Regular Expressions
 
-- Regular expressions require compile-time constant patterns and flags (regex literals or `RegExp` calls with string literal arguments) and compile to finite-automaton search tables.
+- Regex literals and constant `RegExp` patterns compile to search tables ahead of time. Computed patterns and flags use the same regex compiler in the component. Search supports `g`, `i`, `s` and `u`. It rejects `d`, `m`, `v` and `y`, lookaround, backreferences and Unicode property escapes such as `\p{Letter}`.
 - `test`, `exec`, `match`, `search`, `split`, `replace` and `replaceAll` support named capture groups (`.groups` on `exec` and non-global `match`), `$<name>` replacement templates and synchronous replacement callbacks.
 
 ## JSON
 
 - `JSON.parse` decodes into the expected static target type (retaining extra object properties for serialization) or into a dynamic JSON value that is validated when assigned to a typed binding. Reviver callbacks are compile errors.
 - A cast (`value as T`) or typed binding of a dynamic value returns the original object when it already has type `T`, such as an `Error` cause or an `unknown` field holding a `T`, so identity and mutations stay shared. Any other dynamic value, including a `JSON.parse` result or an object of a different type, is decoded into a new `T`, and later mutations of either side are not shared.
-- `JSON.stringify` supports synchronous replacer callbacks and property-allowlist arrays. The third indentation argument is a compile error.
+- `JSON.stringify` accepts a synchronous replacer or an array of property names. The third argument sets indentation to at most ten spaces or the first ten UTF-16 code units of a string.
 
 ## Dates
 
@@ -64,8 +71,11 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 
 ## Async
 
-- An `async` function runs eagerly until its first suspension. Awaiting an already settled promise continues inline. Resolving a `Promise` with another `Promise` is a compile error.
-- Waiting tasks resume from WASI 0.3 callbacks, so continuation order across distinct host events follows the host scheduler. Observers of the same promise resume in registration order.
+- An `async` function runs synchronously up to its first suspension. Every `await` resumes in a later job, including `await 0` and an `await` of an already settled promise.
+- Promise reactions and `queueMicrotask` callbacks share a FIFO queue with those continuations. A job runs to completion. Jobs it enqueues go behind those already waiting. WASI 0.3 delivers independent host events in the order the host schedules them.
+- A promise executor runs immediately. The first call to `resolve` or `reject` wins. Resolving a thenable reads `then` synchronously and schedules the call. Resolving a promise with itself rejects it with a `TypeError`.
+- `Promise.race` forwards the first outcome. `Promise.all` returns values in input order or rejects on the first failure. `Promise.allSettled` returns one outcome record per input, also in input order.
+- A synchronous export computes its result, then drains ready jobs before returning to the host. Code that can start asynchronous host work needs an async export.
 - Commands (`wasi:cli/run`) drain pending timers and external async operations before exiting. Async library exports cancel lingering detached tasks at return. An existing rejection takes precedence, and cancellation otherwise fails the export through a compatible WIT error channel or traps.
 - `ReadableStream` supports default readers (`getReader()`), `for await` loops, BYOB readers (`getReader({ mode: "byob" })` with `read(view, { min })` into a caller-provided `Uint8Array`), and explicit cancellation. `for await` over a byte stream releases the reader lock and cancels the stream on early exit, and releasing a reader lock rejects pending reads while keeping buffered chunks (plus in-flight bytes for BYOB readers) for the next reader. `Writable.toWeb` wraps `process.stdout` and `process.stderr` as Web `WritableStream`s with acknowledged writes.
 

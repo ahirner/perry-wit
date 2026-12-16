@@ -1,5 +1,4 @@
 //! Immutable literal regular expressions, compiled before guest execution.
-mod syntax;
 
 use crate::operation_schema::op_schema;
 use crate::signatures::Ty;
@@ -15,9 +14,9 @@ use pliron::{
     result::Result,
 };
 
+use perry_regex::{Error, ParsedRegex};
 use perry_wit_diagnostics::{Diagnostic, codes, diag};
 use pliron::uniqued_any::Uniqued;
-use regex_syntax::hir::Hir;
 use std::{
     hash::{Hash, Hasher},
     sync::OnceLock,
@@ -67,17 +66,6 @@ impl Parsable for RegexLiteral {
         Spelling::parse(stream, ())
             .map(|(spelling, rest)| (Self::from_spelling(stream.state.ctx, spelling), rest))
     }
-}
-
-pub struct ParsedRegex {
-    pub hir: Hir,
-    pub captures: Captures,
-}
-
-#[derive(Default)]
-pub struct Captures {
-    pub count: u32,
-    pub names: Vec<(usize, String)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -134,32 +122,11 @@ impl RegexLiteral {
 
     pub fn flags(self, ctx: &Context) -> String {
         let flags = self.0.get(ctx).spelling.1.as_str();
-        "dgimsuvy".chars().filter(|c| flags.contains(*c)).collect()
+        perry_regex::flags(flags)
     }
 
     pub fn source(self, ctx: &Context) -> String {
-        let pattern = self.0.get(ctx).spelling.0.as_str();
-        if pattern.is_empty() {
-            return "(?:)".into();
-        }
-        let mut escaped = false;
-        let mut in_class = false;
-        let mut source = String::new();
-        for ch in pattern.chars() {
-            match ch {
-                '/' if !escaped && !in_class => source.push_str(r"\/"),
-                '\n' => source.push_str(if escaped { "n" } else { r"\n" }),
-                '\r' => source.push_str(if escaped { "r" } else { r"\r" }),
-                '\u{2028}' => source.push_str(if escaped { "u2028" } else { r"\u2028" }),
-                '\u{2029}' => source.push_str(if escaped { "u2029" } else { r"\u2029" }),
-                _ => source.push(ch),
-            }
-            if !escaped && matches!(ch, '[' | ']') {
-                in_class = ch == '[';
-            }
-            escaped = ch == '\\' && !escaped;
-        }
-        source
+        perry_regex::source(self.0.get(ctx).spelling.0.as_str())
     }
 
     pub fn global(self, ctx: &Context) -> bool {
@@ -170,7 +137,10 @@ impl RegexLiteral {
         let literal = self.0.get(ctx);
         literal
             .parsed
-            .get_or_init(|| syntax::parse(literal.spelling.0.as_str(), literal.spelling.1.as_str()))
+            .get_or_init(|| {
+                perry_regex::parse(literal.spelling.0.as_str(), literal.spelling.1.as_str())
+                    .map_err(Self::diagnostic)
+            })
             .as_ref()
             .map_err(Clone::clone)
     }
@@ -184,12 +154,26 @@ impl RegexLiteral {
         })
     }
 
-    pub fn build_error(err: &(dyn std::error::Error + 'static)) -> Diagnostic {
-        diag!(
-            codes::UNSUPPORTED_REGEX,
-            "Unsupported or oversized literal regex"
-        )
-        .with_source_notes(err)
+    pub fn compile(
+        self,
+        ctx: &Context,
+        mut alphabet: impl FnMut(Vec<u8>) -> u32,
+    ) -> perry_wit_diagnostics::Result<Vec<u8>> {
+        perry_regex::compile(self.parsed(ctx)?, self.global(ctx), |_, bytes| {
+            alphabet(bytes)
+        })
+        .map_err(Self::diagnostic)
+    }
+
+    fn diagnostic(error: Error) -> Diagnostic {
+        match error {
+            Error::Unsupported(message) => Diagnostic::new(codes::UNSUPPORTED_REGEX, message),
+            Error::Build(detail) => diag!(
+                codes::UNSUPPORTED_REGEX,
+                "Unsupported or oversized literal regex"
+            )
+            .with_note(detail),
+        }
     }
 }
 

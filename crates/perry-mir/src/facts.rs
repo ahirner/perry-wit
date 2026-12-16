@@ -21,10 +21,10 @@ use pliron::{
     pass::{Analysis, AnalysisManager},
     result::Result,
     r#type::{TypeHandle, Typed, TypedHandle},
-    utils::table::HSet,
+    utils::table::{HMap, HSet, IMap},
     value::Value,
 };
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 
 mod domains;
 pub(crate) mod guards;
@@ -44,6 +44,7 @@ pub(crate) use value::RegexOrigin;
 use value::{Demand, Presence, Representation, ValueFacts, ValueState};
 mod outcomes;
 use outcomes::Outcomes;
+pub(crate) use outcomes::project_fulfilled;
 
 pliron::dict_key!(WIT_SIGNATURE, "perry_wit_signature");
 pliron::dict_key!(SPECIALIZATION, "perry_specialization");
@@ -191,7 +192,7 @@ struct Body {
     /// The function's own type, resolved once so later phases need not re-check it.
     signature: TypedHandle<FunctionType>,
     constraints: Vec<Constraint>,
-    dependents: HashMap<Value, Vec<usize>>,
+    dependents: HMap<Value, Vec<usize>>,
     parameters: Vec<Value>,
     returns: Vec<Ptr<Operation>>,
     declared_args: Vec<Option<Integer>>,
@@ -203,9 +204,9 @@ struct Body {
 
 impl Body {
     fn new(ctx: &Context, function: FuncOp, effects: crate::effects::LocalEffects) -> Result<Self> {
-        let fn_ty = TypedHandle::<FunctionType>::from_handle(function.get_type(ctx), ctx)?;
+        let fn_ty = function.get_type(ctx);
         let mut constraints = Vec::new();
-        let mut dependents: HashMap<Value, Vec<usize>> = HashMap::new();
+        let mut dependents: HMap<Value, Vec<usize>> = HMap::new();
         let mut returns = Vec::new();
         let signature = wit_function_type(ctx, &function)?;
         let exported = crate::calls::is_exported(ctx, &function);
@@ -307,19 +308,19 @@ impl FactLimits {
 
 #[derive(Default)]
 struct State {
-    values: HashMap<Value, ValueState>,
-    calls: HashMap<Ptr<Operation>, usize>,
+    values: IMap<Value, ValueState>,
+    calls: IMap<Ptr<Operation>, usize>,
     results: Vec<ResultFact>,
     callers: BTreeSet<(usize, usize)>,
-    origins: HashMap<Value, BTreeSet<usize>>,
+    origins: IMap<Value, BTreeSet<usize>>,
     summary: crate::effects::Summary,
-    heap_values: HashMap<Value, usize>,
+    heap_values: IMap<Value, heap::CellId>,
 }
 
 #[derive(Clone, Copy, Default)]
 struct ResultFact {
     facts: ValueFacts,
-    heap: Option<usize>,
+    heap: Option<heap::CellId>,
 }
 
 impl State {
@@ -376,11 +377,11 @@ impl State {
 /// Cached analysis result for an unchanged module. Domain propagation implements Perry
 /// semantics on top of pliron scheduling, cloning, verification, and invalidation infrastructure.
 pub struct ProgramFacts {
-    bodies: HashMap<Identifier, Body>,
+    bodies: IMap<Identifier, Body>,
     keys: Vec<Key>,
     states: Vec<State>,
     roots: Vec<(FuncOp, usize)>,
-    generic: HashMap<Ptr<Operation>, usize>,
+    generic: HMap<Ptr<Operation>, usize>,
     pub(crate) constraint_visits: usize,
     /// Alias sets collapsed to a typed summary after exceeding 32 allocation sites.
     pub(crate) summarized_heap_sets: usize,
@@ -525,8 +526,7 @@ impl ProgramFacts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Work {
     Operation(usize, usize),
-    OpenObject(usize),
-    ReconcileCell(usize),
+    OpenObject(heap::ObjectId),
 }
 
 #[derive(Default)]
@@ -552,9 +552,9 @@ impl Worklist {
 struct Solver {
     limits: FactLimits,
     analysis: ProgramFacts,
-    contexts: HashMap<Key, usize>,
-    precise_counts: HashMap<Identifier, usize>,
-    summary_contexts: HashMap<Identifier, usize>,
+    contexts: HMap<Key, usize>,
+    precise_counts: HMap<Identifier, usize>,
+    summary_contexts: HMap<Identifier, usize>,
     work: Worklist,
 }
 
@@ -763,7 +763,7 @@ impl Analysis for ProgramFacts {
                 keys: Vec::new(),
                 states: Vec::new(),
                 roots: Vec::new(),
-                generic: HashMap::new(),
+                generic: HMap::new(),
                 constraint_visits: 0,
                 summarized_heap_sets: 0,
                 summarized_contexts: 0,
@@ -782,9 +782,9 @@ impl Analysis for ProgramFacts {
                     })
                 }),
             },
-            contexts: HashMap::new(),
-            precise_counts: HashMap::new(),
-            summary_contexts: HashMap::new(),
+            contexts: HMap::new(),
+            precise_counts: HMap::new(),
+            summary_contexts: HMap::new(),
             work: Worklist::default(),
         };
         let persistent = solver
@@ -833,7 +833,6 @@ impl Analysis for ProgramFacts {
             match item {
                 Work::Operation(id, index) => solver.process(ctx, id, index)?,
                 Work::OpenObject(object) => solver.open_object(ctx, object)?,
-                Work::ReconcileCell(cell) => solver.reconcile_cell(ctx, cell),
             }
         }
         Ok(solver.analysis)

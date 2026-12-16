@@ -216,6 +216,56 @@ async fn asynchronous_imports_overlap_and_can_be_observed_repeatedly() -> Result
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn async_record_returns_join_local_and_imported_arrays() -> Result<()> {
+    let bytes = MemoryChecked.component(
+        r#"
+        package test:imports;
+        interface service { load: async func() -> list<string>; }
+        world app { import service; export run: async func(local: bool) -> string; }
+    "#,
+        "app",
+        "async-record.ts",
+        r#"
+        import { load } from 'test:imports/service';
+        interface Batch { names: string[] }
+        function cached(): Batch {
+            const names: string[] = ['cached'];
+            return { names };
+        }
+        async function read(local: boolean): Promise<Batch> {
+            if (local) return cached();
+            const names = await load();
+            return { names };
+        }
+        export async function run(local: boolean): Promise<string> {
+            try {
+                const batch = await read(local);
+                return batch.names[0];
+            } catch {
+                return 'failed';
+            }
+        }
+    "#,
+    )?;
+    let engine = async_engine()?;
+    let component = Component::new(&engine, bytes)?;
+    let mut linker = Linker::<()>::new(&engine);
+    linker
+        .instance("test:imports/service")?
+        .func_wrap_concurrent("load", |_, (): ()| {
+            Box::pin(async { Ok((vec!["loaded".to_owned()],)) })
+        })?;
+    let mut store = Store::new(&engine, ());
+    let instance = linker.instantiate_async(&mut store, &component).await?;
+    let run = instance.get_typed_func::<(bool,), (String,)>(&mut store, "run")?;
+    for (local, expected) in [(true, "cached"), (false, "loaded")] {
+        let (name,) = run.call_async(&mut store, (local,)).await?;
+        assert_eq!(name, expected);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn detached_imports_acknowledge_cancellation_before_task_cleanup() -> Result<()> {
     use std::sync::{
         Arc,

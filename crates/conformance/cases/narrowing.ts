@@ -3,6 +3,33 @@
 type Shape = { tag: "circle"; val: number } | { tag: "label"; val: string };
 type Holder = { shape: Shape };
 
+function assertedLength(words: (string | null)[]) {
+  try {
+    const word = words[1]!;
+    return word.length;
+  } catch (error) {
+    return error instanceof TypeError;
+  }
+}
+console.log("asserted index", assertedLength(["a"]), assertedLength(["a", null]), assertedLength(["a", "bc"]));
+
+try {
+  const absent: any = null;
+  absent[(console.log("key"), "x")] = (console.log("rhs"), 1);
+} catch (error) {
+  console.log("absent assignment", error instanceof TypeError);
+}
+
+function assignIndex(items: number[] | null) {
+  try {
+    items![(console.log("key"), 0)] = (console.log("rhs"), 7);
+  } catch (error) {
+    console.log("nullable assignment", error instanceof TypeError);
+  }
+}
+assignIndex(null);
+assignIndex([1]);
+
 function reassigned(x: number | string): number {
   if (typeof x === "number") {
     x = "abc";

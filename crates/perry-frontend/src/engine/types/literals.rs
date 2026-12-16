@@ -3,20 +3,6 @@ use super::{Ty, TyKind, TypeTable};
 use crate::shapes;
 use pliron::context::Context;
 
-impl Ty {
-    /// The type a `typeof` guard with the primitive `tag` proves for a dynamic read; another
-    /// type stays as it is.
-    pub(crate) fn guarded(self, tag: Option<&str>) -> Ty {
-        match (self, tag) {
-            (Ty::DYNAMIC, Some("string")) => Ty::STRING,
-            (Ty::DYNAMIC, Some("number")) => Ty::NUMBER,
-            (Ty::DYNAMIC, Some("boolean")) => Ty::BOOLEAN,
-            (Ty::DYNAMIC, Some("bigint")) => Ty::BIGINT,
-            _ => self,
-        }
-    }
-}
-
 impl TypeTable {
     pub(crate) fn number_literal(&mut self, n: f64) -> Ty {
         self.intern_kind(TyKind::NumberLiteral(n.to_bits()))
@@ -49,27 +35,12 @@ impl TypeTable {
         })
     }
 
-    /// Whether `ty` has alternatives, none of them `null`, `undefined` or of unknown `typeof`.
-    pub(crate) fn never_absent(&self, ctx: &Context, ty: Ty) -> bool {
-        let alternatives = self.alternatives(&ty);
-        !alternatives.is_empty()
-            && alternatives.iter().all(|&alternative| {
-                alternative != Ty::NULL
-                    && self
-                        .typeof_tag(ctx, alternative)
-                        .is_some_and(|tag| tag != "undefined")
-            })
-    }
-
     /// The `typeof` tag of one alternative, when its static type decides it. Every built-in
     /// value type, such as `Uint8Array` or `Date`, is an object, except `Error`, which also
     /// carries a caught value of any kind.
     pub(crate) fn typeof_tag(&self, ctx: &Context, ty: Ty) -> Option<&'static str> {
-        Some(match self.kind(self.widened(ty)) {
-            TyKind::Number | TyKind::Int32 | TyKind::Integer(_) => "number",
-            TyKind::String => "string",
-            TyKind::Boolean => "boolean",
-            TyKind::BigInt => "bigint",
+        Some(match self.kind(ty) {
+            kind if let Some(value) = kind.scalar() => value.label(),
             TyKind::Symbol => "symbol",
             TyKind::ClassConstructor(_) | TyKind::Func(_) => "function",
             TyKind::Void => "undefined",
@@ -106,25 +77,11 @@ impl TypeTable {
             class,
             "NativeCursor" | "Array Iterator" | "Map Iterator" | "Set Iterator"
         ) {
-            return Some(self.alternatives(&ty).iter().all(|&alternative| {
-                self.kind(alternative).nominal().is_some_and(|(name, _)| {
-                    let name = name.get(ctx);
-                    let family =
-                        if crate::collections::IteratorMethod::from_array_name(name).is_some() {
-                            "Array Iterator"
-                        } else if let Some(view) =
-                            crate::collections::CollectionViewKind::from_type_name(name)
-                        {
-                            match view.source() {
-                                crate::source::CollectionKind::Map => "Map Iterator",
-                                crate::source::CollectionKind::Set => "Set Iterator",
-                            }
-                        } else {
-                            return false;
-                        };
-                    class == "NativeCursor" || class == family
-                })
-            }));
+            return Some(
+                self.kind(ty)
+                    .iterator_view(ctx)
+                    .is_some_and(|view| class == "NativeCursor" || class == view.brand()),
+            );
         }
         if !builtin_class(class) {
             return None;
@@ -212,7 +169,7 @@ impl TypeTable {
         })
     }
 
-    pub(crate) fn literal(&mut self, ctx: &Context, value: &str) -> Ty {
+    pub(crate) fn literal(&mut self, ctx: &Context, value: impl Into<String>) -> Ty {
         self.intern_kind(TyKind::Literal(shapes::TypeName::new(ctx, value.into())))
     }
 }

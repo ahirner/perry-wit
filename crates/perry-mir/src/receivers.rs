@@ -1,5 +1,5 @@
 //! Prove receiver presence and regex layout requirements on the completed control-flow graph.
-use crate::{SourceSpan, aggregates::functions, facts::guards::GuardedFacts, optional::UnwrapOp};
+use crate::{aggregates::functions, facts::guards::GuardedFacts, optional::UnwrapOp};
 use perry_wit_diagnostics::{Diagnostic, codes};
 use pliron::{
     builtin::{attributes::UnitAttr, op_interfaces::OneOpdInterface, ops::FuncOp},
@@ -11,28 +11,6 @@ use pliron::{
     pass::{AnalysisManager, PassResult},
     result::Result,
 };
-
-pliron::dict_key!(REQUIRE_NON_NULL, "perry_require_non_null");
-
-/// Mark `unwrap` as a property receiver MIR must prove non-null, located at `span`.
-pub(crate) fn require_non_null(ctx: &mut Context, unwrap: &UnwrapOp, span: Option<SourceSpan>) {
-    unwrap
-        .get_operation()
-        .deref_mut(ctx)
-        .attributes
-        .set(REQUIRE_NON_NULL.clone(), UnitAttr::new());
-    if let Some(span) = span {
-        crate::set_source_span(ctx, unwrap, &span);
-    }
-}
-
-pub(crate) fn has_marker(ctx: &Context, op: &dyn Op, key: &pliron::identifier::Identifier) -> bool {
-    op.get_operation()
-        .deref(ctx)
-        .attributes
-        .get::<UnitAttr>(key)
-        .is_some()
-}
 
 fn violation(ctx: &Context, function: &FuncOp, unwrap: &UnwrapOp) -> Diagnostic {
     let span = crate::source_span(ctx, unwrap).or_else(|| crate::source_span(ctx, function));
@@ -89,7 +67,7 @@ pub(crate) fn prove_receivers(
             let presence = guards.presence_at(&mut dominance, block, unwrap.get_operand(ctx));
             if !presence.admits(crate::Absence::Both) {
                 proven.push(unwrap);
-            } else if has_marker(ctx, &unwrap, &REQUIRE_NON_NULL)
+            } else if unwrap.get_attr_perry_require_non_null(ctx).is_some()
                 && presence.admits(crate::Absence::Null)
             {
                 return pliron::input_err_noloc!(violation(ctx, &function, &unwrap));
@@ -102,7 +80,8 @@ pub(crate) fn prove_receivers(
         result.set_preserved::<crate::ProgramFacts>();
     } else {
         for unwrap in proven {
-            unwrap.mark_present(ctx);
+            crate::exceptions::clear_caught(ctx, unwrap.get_operation());
+            unwrap.set_attr_perry_proven_present(ctx, UnitAttr::new());
         }
         result.ir_changed = IRStatus::Changed;
     }

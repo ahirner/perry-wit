@@ -1,7 +1,6 @@
-//! Globals that embedded TypeScript modules implement: the web globals that a free reference or
-//! a `globalThis` access reaches, and the `Reflect` functions that a free `Reflect.<name>` reads.
+//! The embedded web globals reached by a free reference or a globalThis access.
 use perry_parser::swc_ecma_ast as ast;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use swc_common::SyntaxContext;
 use swc_ecma_visit::{Visit, VisitWith};
 
@@ -9,12 +8,6 @@ use swc_ecma_visit::{Visit, VisitWith};
 /// reads the export of that name.
 pub(super) const WEB_GLOBALS: (&str, &str) = ("web:globals", include_str!("../web/globals.ts"));
 const GLOBAL_NAMES: [&str; 2] = ["Event", "EventTarget"];
-
-/// The `Reflect` functions implemented in TypeScript, which a free `Reflect.<name>` reads. The
-/// functions in [NATIVE_REFLECT] are native operations.
-pub(super) const REFLECT: (&str, &str) = ("perry:reflect", include_str!("../reflect.ts"));
-pub(super) const MATH: (&str, &str) = ("perry:math", include_str!("../math.ts"));
-const NATIVE_REFLECT: [&str; 3] = ["apply", "construct", "ownKeys"];
 
 /// The property a static member read names: `object.name` or `object["name"]`.
 pub(crate) fn static_name(prop: &ast::MemberProp) -> Option<&str> {
@@ -28,25 +21,10 @@ pub(crate) fn static_name(prop: &ast::MemberProp) -> Option<&str> {
     }
 }
 
-/// Free references to web globals, `globalThis` accesses that observe them, and the free
-/// `Reflect` of a member read that [REFLECT] implements.
 #[derive(Default)]
 pub(super) struct GlobalRefs {
     pub(super) free: BTreeSet<ast::Id>,
     pub(super) on_global_this: BTreeSet<&'static str>,
-    pub(super) namespaces: BTreeMap<&'static str, ast::Id>,
-}
-
-/// Direct calls without a spread use Perry's Math intrinsics.
-pub(super) fn native_math_call(
-    call: &ast::CallExpr,
-    global: impl FnOnce(&ast::Ident) -> bool,
-) -> bool {
-    matches!(&call.callee, ast::Callee::Expr(callee)
-        if matches!(callee.unwrap_parens(), ast::Expr::Member(member)
-            if matches!(member.obj.as_ref(), ast::Expr::Ident(id) if id.sym == "Math" && global(id))
-                && static_name(&member.prop).is_some()))
-        && !call.args.iter().any(|arg| arg.spread.is_some())
 }
 
 pub(super) fn free_globals(module: &ast::Module, free: SyntaxContext) -> GlobalRefs {
@@ -65,28 +43,7 @@ pub(super) fn free_globals(module: &ast::Module, free: SyntaxContext) -> GlobalR
         }
     }
     impl Visit for Scanner {
-        fn visit_call_expr(&mut self, call: &ast::CallExpr) {
-            if native_math_call(call, |id| id.ctxt == self.free_ctxt) {
-                call.args.visit_with(self);
-            } else {
-                call.visit_children_with(self);
-            }
-        }
         fn visit_member_expr(&mut self, member: &ast::MemberExpr) {
-            if let Some(name) = static_name(&member.prop) {
-                if let Some(id) = self.free(&member.obj, "Math")
-                    && !matches!(
-                        name,
-                        "E" | "LN10" | "LN2" | "LOG10E" | "LOG2E" | "PI" | "SQRT1_2" | "SQRT2"
-                    )
-                {
-                    self.refs.namespaces.insert(MATH.0, id);
-                } else if let Some(id) = self.free(&member.obj, "Reflect")
-                    && !NATIVE_REFLECT.contains(&name)
-                {
-                    self.refs.namespaces.insert(REFLECT.0, id);
-                }
-            }
             if self.free(&member.obj, "globalThis").is_some() {
                 match &member.prop {
                     ast::MemberProp::Ident(prop) => {

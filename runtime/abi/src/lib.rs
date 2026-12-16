@@ -4,6 +4,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 extern crate std;
 
+pub mod builtin;
+pub mod collections;
 pub mod ephemeron;
 pub mod json;
 pub mod layout;
@@ -43,8 +45,6 @@ pub use layout::exception::{
 pub const EXCEPTION_KIND: usize = layout::exception::KIND as usize;
 pub const EXCEPTION_TAG: usize = layout::exception::TAG as usize;
 pub const EXCEPTION_VALUE: usize = layout::exception::VALUE as usize;
-/// Bits of an omitted optional field in a `number | undefined` slot.
-pub use layout::descriptor::OMITTED_BITS;
 /// Signalling-NaN bit pattern representing `undefined` in a `number | undefined` slot.
 pub use layout::descriptor::UNDEFINED_BITS;
 /// Offset of an array's data address ([layout::array::DATA]).

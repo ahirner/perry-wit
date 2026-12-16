@@ -760,6 +760,11 @@ export function run() {
  try { JSON.stringify(cycle,(key,value) => value); return 21; } catch(e) { if(!(e instanceof TypeError)) return 22; }
  const choice:Choice = {tag:"ok",val:{n:1}};
  if(JSON.stringify(choice,(key,value) => value)!=='{"tag":"ok","val":{"n":1}}') return 23;
+ const pretty = JSON.stringify({a:[{},[],null], b:0}, (k,v) => k === 'b' ? undefined : v, 2);
+ if (pretty !== '{\n  "a": [\n    {},\n    [],\n    null\n  ]\n}') return 26;
+ const stringify = JSON.stringify;
+ if (stringify({a:1,b:2}, ["a"], 12) !== '{\n          "a": 1\n}') return 27;
+ if (JSON.stringify([1], null, "ABCDEFGHIJK") !== '[\nABCDEFGHIJ1\n]') return 28;
  return 0;
 }
 export function retained() {
@@ -871,6 +876,14 @@ export function identity() {
  const wider = error.cause as (number|undefined)[];
  numbers.push(4);
  if(wider.length!==3) return 4;
+ const names = ["a"];
+ const raw = {names};
+ const held: Box = {value:raw};
+ const typed = held.value as {names:string[]};
+ const alias:any = held.value;
+ alias.names[0] = undefined;
+ typed.names.push("b");
+ if(typed!==raw || typed.names!==names || names[0]!==undefined || names[1]!=="b") return 5;
  return 0;
 }
 "#,
@@ -949,7 +962,9 @@ export function presence() {
  if(Object.keys({...partialBox.value}).join(',')!=='b,a') return 15;
  const text:any = 'ab';
  if(JSON.stringify({...text})!=='{"0":"a","1":"b"}') return 21;
- const child = Object.create({inherited:1});
+ try { Object.create({}, null); return 23; }
+ catch (e) { if (!(e instanceof TypeError)) return 24; }
+ const child = Object.create({inherited:1}, undefined);
  child.own = 2;
  const copy = {...child};
  if(JSON.stringify(copy)!=='{"own":2}' || 'inherited' in copy) return 22;

@@ -1,11 +1,29 @@
 //! Lower a solved operation at its lexical expression.
 use super::*;
-use crate::engine::solve::{Runtime, SiteEntry, SiteResolution, ValueCoercion};
+use crate::engine::solve::{
+    CallTarget, FunctionTarget, HelperId, MemberCall, Runtime, SiteEntry, SiteResolution, SuperPlan,
+};
 use crate::engine::types::Ty;
 use crate::lower::classes::Heritage;
 use crate::source::constructors;
 
 impl<'s> FunctionBuilder<'s, '_> {
+    fn regex_text(&mut self, ctx: &mut Context, value: Option<Value>) -> Result<Value> {
+        let Some(value) = value else {
+            return Ok(self.string(ctx, ""));
+        };
+        if Kind::of(ctx, value.get_type(ctx)) == Some(Kind::String) {
+            return Ok(value);
+        }
+        let undefined = self.is_undefined(ctx, value)?;
+        self.choose_string(
+            ctx,
+            undefined,
+            |b, ctx| Ok(b.string(ctx, "")),
+            |b, ctx| b.display(ctx, value),
+        )
+    }
+
     pub(in crate::lower) fn site(&self, expr: &Expr) -> Result<SiteEntry> {
         self.shapes
             .specialization
@@ -17,6 +35,23 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.site(expr)?.erased)
     }
 
+    pub(in crate::lower) fn with_runtime_site<T>(
+        &mut self,
+        expr: &Expr,
+        apply: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let site = self
+            .shapes
+            .specialization
+            .instances
+            .expressions()
+            .index(expr);
+        let previous = std::mem::replace(&mut self.runtime_site, site);
+        let value = apply(self);
+        self.runtime_site = previous;
+        value
+    }
+
     pub(in crate::lower) fn instance_operand(
         &mut self,
         ctx: &mut Context,
@@ -25,65 +60,40 @@ impl<'s> FunctionBuilder<'s, '_> {
         required: bool,
     ) -> Result<Option<Value>> {
         let site = self.site(expr)?;
-        let previous = std::mem::replace(
-            &mut self.runtime_site,
-            self.shapes
-                .specialization
-                .instances
-                .expressions()
-                .index(expr),
-        );
-        let result = if let Some(conversion) = site.conversion {
-            if !conversion.reads_operand() {
-                self.discard_function_operand(ctx, expr)?;
+        let read = |b: &mut Self, ctx: &mut Context, input, required| -> Result<Option<Value>> {
+            let value = b.instance_value(ctx, expr, input, site.resolution, required)?;
+            let (Some(value), Some(ty)) = (value, site.narrowed) else {
+                return Ok(value);
+            };
+            let target = b.shapes.resolved_binding(ty)?.carrier;
+            // A guard can select a tagged payload or remove absence. It cannot
+            // change an array's element layout or reinterpret another object.
+            if perry_mir::value_tag(ctx, present_type(ctx, target)).is_some() {
+                b.fit(ctx, value, target).map(Some)
+            } else if perry_mir::absence(ctx, target).is_none() {
+                b.defined(ctx, value).map(Some)
+            } else {
+                Ok(Some(value))
             }
-            conversion
-                .emit(self, ctx, expected, |b, ctx, input| {
-                    match b.instance_value(ctx, expr, input, site.resolution, true)? {
-                        Some(value) => Ok(value),
-                        None if matches!(conversion, ValueCoercion::Absent { .. }) => {
-                            b.absent_literal(ctx, false, input)
-                        }
-                        None => Err(internal!("missing value operand for conversion")),
-                    }
-                })
-                .map(Some)
-        } else {
-            self.instance_value(ctx, expr, expected, site.resolution, required)
         };
-        let result = match result {
-            Ok(Some(value)) => self.guarded_primitive(ctx, expr, value).map(Some),
-            other => other,
-        };
-        if self.variant_guards.depth() != 0 {
-            let guards = &mut self.variant_guards;
-            let specialization = &self.shapes.specialization;
-            specialization.call_written(self.frame.owner, expr, |local| guards.assign(local));
-        }
-        self.runtime_site = previous;
-        result.map_err(|e| self.shapes.locations.annotate_expression(e, expr))
+        self.with_runtime_site(expr, |builder| {
+            if let Some(conversion) = site.conversion {
+                if !conversion.reads_operand() {
+                    builder.discard_function_operand(ctx, expr)?;
+                }
+                conversion
+                    .emit(builder, ctx, |b, ctx, input| {
+                        read(b, ctx, input, true)?
+                            .ok_or_else(|| internal!("missing value operand for conversion"))
+                    })
+                    .map(Some)
+            } else {
+                read(builder, ctx, expected, required)
+            }
+        })
+        .map_err(|e| self.shapes.locations.annotate_expression(e, expr))
     }
 
-    /// A dynamic value read where a `typeof` guard proves it primitive converts to that type,
-    /// as the solver types the read.
-    fn guarded_primitive(
-        &mut self,
-        ctx: &mut Context,
-        expr: &'s Expr,
-        value: Value,
-    ) -> Result<Value> {
-        if !value.get_type(ctx).deref(ctx).is::<JsonType>() {
-            return Ok(value);
-        }
-        let target: TypeHandle = match self.variant_guards.primitive(expr) {
-            Some("string") => perry_mir::StringType::get(ctx).into(),
-            Some("number") => FP64Type::get(ctx).into(),
-            Some("boolean") => IntegerType::get(ctx, 1, Signedness::Signless).into(),
-            Some("bigint") => return Ok(self.intrinsic(ctx, Intrinsic::JsonBigInt, vec![value])),
-            _ => return Ok(value),
-        };
-        self.fit(ctx, value, target)
-    }
     pub(in crate::lower) fn instance_value(
         &mut self,
         ctx: &mut Context,
@@ -104,11 +114,50 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.closure_value(ctx, value, expected).map(Some);
         }
         use SiteResolution::*;
-        let (get, set) = match site {
-            Some(ReadMember(id)) => (Some(id), None),
-            Some(WriteMember(id)) => (None, Some(id)),
-            Some(UpdateMember { get, set }) => (get, set),
-            None | Some(Cell(_) | DynamicMember(_) | DisplayException { .. }) => (None, None),
+        if let Expr::ObjectHasOwn(left, right)
+        | Expr::In {
+            property: left,
+            object: right,
+        } = expr
+        {
+            let native = matches!(site, Some(NativeSlot));
+            let read = if native {
+                Self::expression
+            } else {
+                Self::dynamic_operand
+            };
+            let left = read(self, ctx, left)?;
+            let right = read(self, ctx, right)?;
+            let inherited = matches!(expr, Expr::In { .. });
+            let (object, key) = if inherited {
+                (right, left)
+            } else {
+                (left, right)
+            };
+            if native {
+                return Ok(Some(self.emit_value(
+                    perry_mir::ArrayPresentOp::new(ctx, object, key),
+                    ctx,
+                )));
+            }
+            let inherited = self.boolean(ctx, inherited);
+            return self
+                .guest_intrinsic(
+                    ctx,
+                    Intrinsic::JsonHasProperty,
+                    vec![object, key, inherited],
+                )
+                .map(Some);
+        }
+        match site {
+            None
+            | Some(
+                Accessor(_)
+                | Cell(_)
+                | MissingProperty
+                | DynamicMember(_)
+                | DisplayException { .. },
+            ) => {}
             Some(site) => {
                 return self
                     .solved_value(ctx, expr, expected, site, required)
@@ -121,13 +170,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some(target) = self.runtime_target(Runtime::GlobalBinding)
             && let Some(lookup) = hir_compat::GlobalLookup::of(expr)
         {
-            let (name, required) = match lookup {
-                hir_compat::GlobalLookup::Required(name) => (name, true),
-                hir_compat::GlobalLookup::Optional(name) => (name, false),
-            };
-            let name = self.string(ctx, name);
-            let required = self.boolean(ctx, required);
-            return self.call_instance(ctx, target.target, &[name, required]);
+            let name = self.string(ctx, lookup.name);
+            let required = self.boolean(ctx, lookup.required);
+            return self.call_instance(ctx, target, &[name, required]);
         }
         if hir_compat::global_receiver(expr) {
             let global =
@@ -150,74 +195,15 @@ impl<'s> FunctionBuilder<'s, '_> {
                 vec![name],
             )));
         }
-        if let Some((object, key)) = hir_compat::member(expr) {
-            if let (Expr::ClassRef(class), Some(property)) = (object, key.name())
-                && plans.expressions().static_field(object).is_some()
-            {
-                if let Some(reflective) = self.reflective_class(object) {
-                    let constructor = self.class_object(ctx, reflective)?;
-                    let key = self.string(ctx, property);
-                    return self.dynamic_property(ctx, constructor, key, None).map(Some);
-                }
-                return self
-                    .load_local(ctx, self.shapes.static_field(object, class, property)?)
-                    .map(Some);
-            }
-            let receiver = self
-                .expression(ctx, object)
-                .map_err(|e| self.shapes.annotate_member(e, key.offset()))?;
-            // A member of a value that never exists is never read.
-            if self.never_values.contains(&receiver) {
-                return Ok(Some(receiver));
-            }
-            if matches!(site, Some(DynamicMember(_))) {
-                let key = self.member_key(ctx, key)?;
-                return self.dynamic_property(ctx, receiver, key, None).map(Some);
-            }
-            return self.read_member(ctx, object, receiver, key, get);
-        }
-        if let Some((object, key, value)) = hir_compat::member_assignment(expr) {
-            if matches!(site, Some(DynamicMember(_))) {
-                let (receiver, private) = self.assigned_receiver(ctx, object)?;
-                let key = self.member_key(ctx, key)?;
-                let value = self.dynamic_operand(ctx, value)?;
-                self.private_write(ctx, receiver, private)?;
-                return self
-                    .dynamic_property(ctx, receiver, key, Some(value))
-                    .map(Some);
-            }
-            return match key {
-                hir_compat::MemberKey::Named(name, _) => {
-                    self.set_field(ctx, object, name, value, set)
-                }
-                hir_compat::MemberKey::Computed(index, _) => {
-                    self.set_index(ctx, object, index, value).map(Some)
-                }
-            };
+        if let Some(reference) = hir_compat::Reference::of(expr) {
+            return self.reference(ctx, expr, reference, site);
         }
         let value = match expr {
-            Expr::PropertyUpdate {
-                object,
-                property,
-                op,
-                prefix,
-                ..
-            } => self.property_update(ctx, object, property, op, *prefix, (get, set))?,
-            Expr::IndexUpdate {
-                object,
-                index,
-                op,
-                prefix,
-                ..
-            } => {
-                let dynamic = matches!(site, Some(DynamicMember(_)));
-                self.index_update(ctx, (object, index, dynamic), op, *prefix)?
-            }
             Expr::StringCoerce(object) | Expr::TemplateStringCoerce(object)
-                if let Some(id) = get =>
+                if let Some(Accessor(MemberCall::Get(id))) = site =>
             {
-                let object = self.expression(ctx, object)?;
-                Member::Accessor(self.defined(ctx, object)?, id).read(self, ctx)?
+                let object = self.defined_operand(ctx, object)?;
+                self.read_accessor(ctx, object, id)?
             }
             // Each evaluation of a class definition creates its class object, as the solver types.
             Expr::ClassIsFirstEvaluation { value, .. } => {
@@ -266,55 +252,129 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         use SiteResolution::*;
         let result = match (site, expr) {
+            (Super(SuperPlan::Construct), _)
+                if let Some(args) = hir_compat::super_arguments(expr) =>
+            {
+                let BodyOwner::Function(id) = self.frame.owner else {
+                    bail_internal!("super outside constructor")
+                };
+                let Body::Constructor(class, _) = self.signature(id)?.body else {
+                    bail_internal!("super outside constructor")
+                };
+                let This::Derived { allocation, slot } = self.frame.this else {
+                    bail_internal!("super outside derived constructor")
+                };
+                let env = self.frame.class_env()?;
+                let constructor = self.json_get(ctx, env, "class");
+                let base = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![constructor]);
+                let packed = self.pack_arguments(ctx, args)?;
+                let instance =
+                    self.dispatch_packed(ctx, base, packed, Invocation::Super(allocation))?;
+                let current = self.load(ctx, slot)?;
+                let missing = self.is_undefined(ctx, current)?;
+                let duplicate = self.not(ctx, missing);
+                let next = self.enter_case(ctx, duplicate);
+                self.raise_error(
+                    ctx,
+                    ErrorKind::ReferenceError,
+                    "Super constructor may only be called once",
+                );
+                self.switch_to(next);
+                self.store(ctx, slot, instance);
+                self.initialize_class_fields(ctx, instance, class)?;
+                instance
+            }
+            (Super(home), _) if let Some(member) = hir_compat::super_member(expr) => {
+                use hir_compat::SuperAccess;
+                let (home, receiver) = if let Some((home, receiver)) = member.home {
+                    let receiver = self.dynamic_operand(ctx, receiver)?;
+                    (self.dynamic_operand(ctx, home)?, receiver)
+                } else if let SuperPlan::Static(id) = home {
+                    let class = &self.shapes.specialization.bodies.classes[id];
+                    let constructor = if class.per_evaluation {
+                        let env = self.frame.class_env()?;
+                        self.json_get(ctx, env, "class")
+                    } else {
+                        self.class_object(ctx, class)?
+                    };
+                    (constructor, constructor)
+                } else {
+                    let env = self.frame.class_env()?;
+                    let class = self.json_get(ctx, env, "class");
+                    let this = self.class_this(ctx)?;
+                    (
+                        self.json_get(ctx, class, "prototype"),
+                        self.box_json(ctx, this)?,
+                    )
+                };
+                let key = self.member_key(ctx, member.key)?;
+                let base = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![home]);
+                let value = if let SuperAccess::Set(rhs) = member.access {
+                    let value = self.dynamic_operand(ctx, rhs)?;
+                    self.runtime_call(ctx, Runtime::SetSuper, &[base, key, value, receiver])?
+                } else {
+                    let key = self.primitive_operand(ctx, key, "string")?;
+                    self.runtime_call(ctx, Runtime::OrdinaryGet, &[base, key, receiver])?
+                }
+                .ok_or_else(|| internal!("missing super member operation"))?;
+                if let SuperAccess::Call(args) = member.access {
+                    let packed = self.pack_arguments(ctx, Arguments::Plain(args))?;
+                    self.dispatch_packed(ctx, value, packed, Invocation::Call(Some(receiver)))?
+                } else {
+                    value
+                }
+            }
             (ResolvedIntrinsic(op), Expr::Call { args, .. }) => {
                 return self.bridged_intrinsic(ctx, op, args);
             }
-            (Unsupported(message), _) => bail_unsupported!("{message}"),
-            (
-                RuntimeCall { target, hooks },
-                Expr::JsonStringify(value) | Expr::JsonStringifyFull(value, ..),
-            ) => {
-                let value = self.stringify_operand(ctx, value)?;
-                crate::lower::json::dynamic_form(ctx, value.get_type(ctx))?;
-                let replacer = if let Expr::JsonStringifyFull(_, replacer, space) = expr {
-                    ensure_unsupported!(
-                        matches!(**space, Expr::Null | Expr::Undefined),
-                        "{JSON_CALLBACKS}"
-                    );
-                    if matches!(**replacer, Expr::Null | Expr::Undefined) {
-                        self.absent_literal(ctx, false, None)?
-                    } else {
-                        self.expression(ctx, replacer)?
+            (Generator { driver }, Expr::LinkGeneratorPrototype { obj, .. }) => {
+                use crate::engine::builtins::GeneratorKind;
+                let step = self.dynamic_operand(ctx, obj)?;
+                let (resume, kind) = match driver {
+                    Some(target) => {
+                        let resume = self
+                            .call_instance(ctx, target, &[step])?
+                            .ok_or_else(|| internal!("missing generator resume function"))?;
+                        (resume, GeneratorKind::Async)
                     }
-                } else {
-                    self.absent_literal(ctx, false, None)?
+                    None => (step, GeneratorKind::Sync),
                 };
-                let hooks = self.boolean(ctx, hooks);
-                return self.call_instance(ctx, target, &[value, replacer, hooks]);
+                self.generator_object(ctx, resume, kind)?
             }
             (Literal(value), _) => return self.source_operand(ctx, value, expected, required),
-            (Regex(literal), _) => {
-                let args = constructors::regexp(expr);
-                if literal.is_none()
-                    && let Some(args) = args
-                    && args.flags.is_none()
-                    && let Some(pattern) = args.pattern
+            (Regex(None), _) => {
+                let args = constructors::regexp(expr)
+                    .ok_or_else(|| internal!("missing RegExp operands"))?;
+                let pattern = args
+                    .pattern
+                    .map(|expr| self.expression(ctx, expr))
+                    .transpose()?;
+                let flags = args
+                    .flags
+                    .map(|expr| self.expression(ctx, expr))
+                    .transpose()?;
+                for extra in args.extra {
+                    self.effect(ctx, extra)?;
+                }
+                let pattern = if let Some(value) = pattern
+                    && kind(ctx, value)? == Kind::Regex
                 {
-                    let value = self.expression(ctx, pattern)?;
-                    if kind(ctx, value)? == Kind::Regex {
-                        for extra in args.extra {
-                            self.effect(ctx, extra)?;
-                        }
+                    if flags.is_none() {
                         return Ok(Some(if args.construct {
                             self.intrinsic(ctx, Intrinsic::RegexClone, vec![value])
                         } else {
                             value
                         }));
                     }
-                }
-                let literal = literal.ok_or_else(|| {
-                    unsupported!("RegExp construction is unsupported; use a bounded regex literal")
-                })?;
+                    self.intrinsic(ctx, Intrinsic::RegexSource, vec![value])
+                } else {
+                    self.regex_text(ctx, pattern)?
+                };
+                let flags = self.regex_text(ctx, flags)?;
+                self.intrinsic(ctx, Intrinsic::RegexCompile, vec![pattern, flags])
+            }
+            (Regex(Some(literal)), _) => {
+                let args = constructors::regexp(expr);
                 for arg in args.into_iter().flat_map(|args| args.operands()) {
                     self.effect(ctx, arg)?;
                 }
@@ -331,6 +391,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 use hir_compat::ClassOp::*;
                 let source = &self.shapes.specialization.bodies.classes[id];
                 let own = crate::source::ClassId(source.declaration.id);
+                if let StaticField(key, value) = op {
+                    let class = self.class_object(ctx, source)?;
+                    let value = self.dynamic_operand(ctx, value)?;
+                    self.define_field(ctx, source, class, key, value)?;
+                    return Ok(None);
+                }
                 if let (Some(arm), Member(key, _, is_static, kind)) = (member, op) {
                     let key = self.dynamic_operand(ctx, key)?;
                     let key = self.property_key(ctx, key)?;
@@ -369,6 +435,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                         (None, None) => None,
                     };
                     let env = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
+                    let class = self.new_class(ctx, source, env, parent)?;
+                    // Methods and static blocks can capture the class's own lexical binding.
+                    if let Some(owner) = statics.owner {
+                        let binding = self.local_binding(ctx, owner)?;
+                        self.assign_local(ctx, binding, class)?;
+                    }
                     self.write_class_captures(ctx, env, captures)?;
                     // The definition reads the variables of the defining function from this
                     // evaluation's class environment.
@@ -380,10 +452,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                             Expr::StaticFieldSet { field_name, .. } => {
                                 self.class_slot(ctx, env, field_name, step)?;
                             }
-                            step => self.effect(ctx, step)?,
+                            step => {
+                                self.effect(ctx, step)?;
+                            }
                         }
                     }
-                    let class = self.new_class(ctx, source, env, parent)?;
                     if let Some(members) = self.frame.class_members.remove(&own) {
                         for member in members {
                             self.computed_member(ctx, class, env, member)?;
@@ -407,22 +480,27 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             }
             (Environment(value), _) => self.closure_value(ctx, value, expected)?,
-            (Boxed { arm, identity, env }, _) => {
-                let module_function = matches!(expr, Expr::FuncRef(_));
-                self.boxed_function(ctx, arm, identity, env, module_function)?
-            }
-            (ObjectSpread(ty), Expr::ObjectSpread { parts }) => {
-                self.object_spread(ctx, parts, expected, Some(ty))?
-            }
-            (BranchResult(ty) | TypedArray(ty), _) => {
+            (Boxed { arm, env }, _) => self.boxed_function(ctx, arm, env)?,
+            (ResultType(ty) | TypedArray(ty), _) => {
+                let spread = matches!(expr, Expr::ObjectSpread { .. });
                 let ty = match expected {
-                    Some(ty)
-                        if matches!(
-                            Kind::of(ctx, present_type(ctx, ty)),
-                            Some(Kind::Record | Kind::Variant | Kind::ValueUnion | Kind::Array)
-                        ) =>
+                    Some(context)
+                        if spread && collections::iterable_record(ctx, context).is_some() =>
                     {
-                        ty
+                        bail_diag!(
+                            codes::TYPE_MISMATCH,
+                            "a plain object cannot initialize a Map or Set"
+                        )
+                    }
+                    Some(context)
+                        if !(spread && ty == crate::engine::types::Ty::DYNAMIC
+                            || self.shapes.types.source.is_promise_ty(ty))
+                            && matches!(
+                                Kind::of(ctx, present_type(ctx, context)),
+                                Some(Kind::Record | Kind::Variant | Kind::ValueUnion | Kind::Array)
+                            ) =>
+                    {
+                        context
                     }
                     _ => self.shapes.resolved_binding(ty)?.carrier,
                 };
@@ -434,17 +512,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                     other => Ok(other),
                 };
             }
-            (Call(_), Expr::NewDynamic { callee, args, .. }) => {
-                let callee = self.dynamic_operand(ctx, callee)?;
-                self.invoke_constructor(ctx, callee, None, Arguments::Plain(args))?
-            }
             (DivergingArgument(index), expr) => {
                 let call = crate::source::SourceCall::of(expr)
                     .ok_or_else(|| internal!("missing source call for diverging argument"))?;
                 if let crate::source::Callee::Value(callee) = call.callee {
                     self.discard_function_operand(ctx, callee)?;
                 }
-                for (i, (arg, spread)) in call.args.enumerate() {
+                for (i, (arg, spread)) in Arguments::expand(call.args).enumerate() {
                     if i == index {
                         return self.instance_operand(ctx, arg, expected, required);
                     }
@@ -455,22 +529,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     }
                 }
                 bail_internal!("missing diverging argument")
-            }
-            (
-                Call(target),
-                Expr::ReflectApply {
-                    func,
-                    this_arg,
-                    args,
-                },
-            ) if let Expr::Array(items, _) = args.as_ref() => {
-                return self.invoke_forwarded(
-                    ctx,
-                    target,
-                    func,
-                    Some(this_arg),
-                    Arguments::Plain(items),
-                );
             }
             (
                 Call(target),
@@ -489,82 +547,85 @@ impl<'s> FunctionBuilder<'s, '_> {
                     crate::lower::calls::CallArguments::Expressions(Arguments::Plain(args)),
                 );
             }
-            (Call(target), call) => {
-                let call = crate::source::SourceCall::of(call)
+            (site @ (Call(target) | Forward { target, .. }), expr) => {
+                let call = site
+                    .source_call(expr)
                     .ok_or_else(|| internal!("solved call requires a call expression"))?;
                 return self.invoke_site(ctx, target, call);
             }
-            (Forward { target, apply }, call) => {
-                let forwarded = crate::source::SourceCall::of(call).and_then(|call| {
-                    let crate::source::Callee::Value(callee) = call.callee else {
-                        return None;
-                    };
-                    Some((hir_compat::member(callee)?.0, call.args.forwarded(apply)?))
-                });
-                let (function, (receiver, args)) =
-                    forwarded.ok_or_else(|| internal!("a forwarded call reads call or apply"))?;
-                return self.invoke_forwarded(ctx, target, function, receiver, args);
-            }
             (
                 Promise {
                     value_loc,
-                    plan: crate::engine::solve::PromisePlan::Invoke(executor),
-                    ..
+                    executor,
                 },
                 Expr::New { args, .. },
             ) => self.new_promise(ctx, value_loc, executor, args)?,
-            (
-                Promise {
-                    value_loc,
-                    plan: crate::engine::solve::PromisePlan::Invoke(executor),
-                    ..
-                },
-                Expr::Await(operand, byte_offset),
-            ) => self.await_thenable(ctx, value_loc, executor, operand, *byte_offset)?,
-            (
-                Promise {
-                    plan: crate::engine::solve::PromisePlan::DynamicAwait,
-                    ..
-                },
-                Expr::Await(operand, _),
-            ) => {
+            (DynamicAwait(target), Expr::Await(operand, _)) => {
                 let value = self.expression(ctx, operand)?;
-                let promise = self
-                    .runtime_call(ctx, Runtime::AssimilateThenable, &[value])?
-                    .ok_or_else(|| internal!("missing thenable assimilation function"))?;
-                self.emit_value(AwaitOp::new(ctx, promise).to_diag(ctx)?, ctx)
+                let value = self.box_json(ctx, value)?;
+                let input = self.intrinsic(ctx, Intrinsic::JsonPromiseOrigin, vec![value]);
+                let plain = self.is_nullish(ctx, input)?;
+                let ty = JsonType::get(ctx).into();
+                self.choose(
+                    ctx,
+                    ty,
+                    plain,
+                    |b, ctx| {
+                        let promise = b.assimilate(ctx, target, value, None)?;
+                        b.adopt(ctx, promise)
+                    },
+                    |b, ctx| {
+                        let native = b.defined(ctx, input)?;
+                        b.adopt(ctx, native)?;
+                        Ok(b.intrinsic(ctx, Intrinsic::JsonPromiseValue, vec![value]))
+                    },
+                )?
             }
             (ReadFile { text }, Expr::Call { args, .. }) => self.read_file(ctx, args, text)?,
-            (CollectionNew(ty), _) => {
-                // A `Map` or `Set` constructed without type arguments or entries takes the layout
-                // wanted where it is written, as TypeScript infers its type arguments from there.
-                let wanted = crate::source::constructors::collection(expr)
-                    .filter(|new| new.types.is_empty() && new.init.is_none())
-                    .and_then(|new| {
-                        expected
-                            .filter(|&ty| self.shapes.boxed_collection(ctx, ty, new.kind).is_some())
-                    });
-                let ty = match wanted {
-                    Some(ty) => ty,
-                    None => self.shapes.resolved_binding(ty)?.carrier,
+            (CollectionNew(storage, init), Expr::Call { args, .. }) => {
+                use crate::engine::solve::{CollectionInit, CollectionStorage};
+                use crate::source::CollectionKind;
+                let out = match storage {
+                    CollectionStorage::Weak(kind) => self.intrinsic(
+                        ctx,
+                        match kind {
+                            CollectionKind::Map => Intrinsic::WeakNew,
+                            CollectionKind::Set => Intrinsic::WeakSetNew,
+                        },
+                        vec![],
+                    ),
+                    CollectionStorage::Entries(ty) => {
+                        let carrier = self.shapes.resolved_binding(ty)?.carrier;
+                        let layout = self
+                            .shapes
+                            .collection_box(ctx, carrier)
+                            .ok_or_else(|| internal!("expected a collection layout"))?;
+                        let layout = expected
+                            .filter(|_| matches!(init, CollectionInit::Contextual))
+                            .and_then(|ty| {
+                                self.shapes
+                                    .boxed_collection(ctx, ty, layout.fields.entry_kind())
+                            })
+                            .unwrap_or(layout);
+                        self.alloc_collection_box(ctx, layout)
+                    }
                 };
-                return self.source_operand(ctx, expr, Some(ty), required);
+                if let CollectionInit::Populate(target) = init {
+                    CallTarget::Method(FunctionTarget::Direct(target)).invoke(
+                        self,
+                        ctx,
+                        None,
+                        Some(out),
+                        crate::lower::calls::CallArguments::Expressions(Arguments::Plain(args)),
+                    )?;
+                }
+                out
             }
-            (PromiseReaction { helper, .. }, Expr::Call { callee, args, .. })
-                if let Some((receiver, _)) = hir_compat::member(callee) =>
-            {
-                let arguments = std::iter::once((receiver, false)).chain(Arguments::Plain(args));
-                return self.invoke_arguments(
-                    ctx,
-                    self.signatures.solved.helper(helper)?,
-                    std::iter::empty(),
-                    arguments,
-                    None,
-                );
-            }
-            (TimerStart { helper }, Expr::Call { args, .. }) => {
-                self.start_timer(ctx, self.signatures.solved.helper(helper)?, args)?
-            }
+            (TimerStart { helper }, Expr::Call { args, .. }) => self.start_timer(
+                ctx,
+                self.signatures.solved.helper(HelperId::Timer(helper))?,
+                args,
+            )?,
             (TimerClear { arg_ty }, Expr::Call { args, .. }) => {
                 self.clear_timer_args(
                     ctx,
@@ -580,38 +641,27 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.static_call(ctx, method, args, expected)?
             }
             (UsingCheck, _) if !required => return Ok(None),
-            (ResourceCall(id), _) => {
-                let (args, _) = hir_compat::call_arguments(expr)
-                    .ok_or_else(|| internal!("expected a member invocation"))?;
-                let receiver = if let Expr::Call { callee, .. } = expr
-                    && let Some((object, property)) = hir_compat::member(callee)
-                    && (property.name().is_none() || hir_compat::class_receiver(object).is_none())
-                {
-                    let value = self.expression(ctx, object)?;
-                    Some(self.defined(ctx, value)?)
-                } else {
-                    None
-                };
-                return self.resource_call(ctx, id, receiver, args);
-            }
-            (ClassNew(id), Expr::New { args, .. } | Expr::NewDynamic { args, .. }) => {
+            (Import(id, kind), _) => return self.import_call(ctx, id, kind, expr),
+            (ClassNew(id), Expr::New { .. } | Expr::NewDynamic { .. }) => {
                 if let Expr::NewDynamic { callee, .. } = expr {
                     self.effect(ctx, callee)?;
                 }
                 let class = &self.shapes.specialization.bodies.classes[id];
-                self.class_new(ctx, class, args)?
+                self.class_new(ctx, class, expr)?
             }
-            (
-                ZeroSizedFieldSet,
-                Expr::PropertySet { object, value, .. }
-                | Expr::PutValueSet {
-                    target: object,
-                    value,
-                    ..
-                },
-            ) => {
-                self.discard_function_operand(ctx, object)?;
-                self.discard_function_operand(ctx, value)?;
+            (NullishReceiver | ZeroSizedFieldSet, _)
+                if let Some(reference) = hir_compat::Reference::of(expr) =>
+            {
+                for operand in reference.operands() {
+                    self.discard_function_operand(ctx, operand)?;
+                }
+                if matches!(site, NullishReceiver) {
+                    return Ok(Some(self.raise_error(
+                        ctx,
+                        ErrorKind::TypeError,
+                        "Cannot access a property of null or undefined",
+                    )));
+                }
                 return if required {
                     self.absent_literal(ctx, false, expected).map(Some)
                 } else {
@@ -639,7 +689,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.boolean(ctx, value)
             }
             (
-                PrivateSlot,
+                NativeSlot,
                 Expr::PrivateBrandCheck {
                     object,
                     class_id,
@@ -652,12 +702,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let present = FieldPresentOp::new(ctx, record, key).to_diag(ctx)?;
                 self.emit_value(present, ctx)
             }
-            (IsClass(id), Expr::PrivateBrandCheck { object, .. }) => {
-                let value = self.dynamic_operand(ctx, object)?;
-                let source = (self.shapes.specialization.bodies.classes.get(id))
-                    .ok_or_else(|| internal!("missing class of a static private name"))?;
-                let class = self.class_object(ctx, source)?;
-                self.intrinsic(ctx, Intrinsic::JsonStrictEqual, vec![value, class])
+            (NativeSlot, Expr::PrivateGuard { object, .. }) => {
+                self.expression_with(ctx, object, expected)?
             }
             (FoldBool(value), Expr::NativeMethodCall { args, .. } | Expr::Call { args, .. }) => {
                 for arg in args {
@@ -684,18 +730,21 @@ impl<'s> FunctionBuilder<'s, '_> {
                 },
             ) => self.function_comparison(ctx, op, [left, right], [ty, shared])?,
             (
-                Primitive(conversions),
+                Primitive {
+                    conversions,
+                    result,
+                },
                 Expr::Binary {
                     op, left, right, ..
                 },
-            ) => self.binary_expression(ctx, op, [left, right], conversions)?,
+            ) => self.binary_expression(ctx, op, [left, right], conversions, result)?,
             (
-                Primitive(conversions),
+                Primitive { conversions, .. },
                 Expr::Compare {
                     op, left, right, ..
                 },
             ) => self.comparison(ctx, op, [left, right], conversions)?,
-            (Primitive(conversions), Expr::Unary { op, operand }) => {
+            (Primitive { conversions, .. }, Expr::Unary { op, operand }) => {
                 self.unary(ctx, op, operand, conversions)?
             }
 

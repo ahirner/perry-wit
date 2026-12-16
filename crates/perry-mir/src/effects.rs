@@ -62,8 +62,6 @@ pub struct Effects {
     pub may_reenter: bool,
     /// A host operation can remain pending when the source function returns.
     pub host_work: bool,
-    /// An unhandled await or synchronous callee exposes the async boundary's error channel.
-    pub unhandled_await: bool,
     pub writes_record: bool,
     pub writes_state: bool,
     pub(crate) shrinks_arrays: bool,
@@ -164,8 +162,6 @@ impl LocalEffects {
         current.may_suspend |= callee.may_suspend;
         current.may_reenter |= callee.may_reenter;
         current.host_work |= callee.host_work;
-        current.unhandled_await |=
-            synchronous && callee.unhandled_await && !self.handled.contains(&call);
         current.writes_record |= callee.writes_record;
         current.writes_state |= callee.writes_state;
         current.shrinks_arrays |= callee.shrinks_arrays;
@@ -185,7 +181,7 @@ impl LocalEffects {
 /// Explicit storage mutations. Operand zero is the destination.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mutation {
-    Field { slot: Option<usize> },
+    Field { slot: crate::semantics::Slot },
     Element { index: Option<usize> },
     InBoundsElement,
     Hole,
@@ -372,12 +368,14 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
                                 .defining_op()
                                 .is_none_or(|def| !Operation::is_op::<StringConstOp>(def, ctx))
                     });
-            if !call && !wait && crate::intrinsics::may_throw(ctx, op) {
-                let escapes = !Operation::get_op::<crate::UnwrapOp>(op, ctx)
-                    .is_some_and(|unwrap| unwrap.proven_present(ctx));
-                effects.failure = local[index].fail(effects.failure, op, escapes);
+            if !call && !wait {
+                let throws = crate::intrinsics::may_throw(ctx, op);
+                // The raw ABI keeps the unwrap status even when a presence
+                // proof removes the check and the need for a WIT error channel.
+                if throws || Operation::is_op::<crate::UnwrapOp>(op, ctx) {
+                    effects.failure = local[index].fail(effects.failure, op, throws);
+                }
             }
-            effects.unhandled_await |= wait && !local[index].handled.contains(&op);
             let allocates = allocation != Allocation::None || async_call;
             effects.allocates |= allocates;
             if cyclic_blocks.contains(&block) {
@@ -387,17 +385,20 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
                 }
             }
             effects.may_collect |= !atomic && allocation != Allocation::None;
-            effects.may_suspend |= wait || async_call;
+            effects.may_suspend |= wait || async_call || matches!(kind, OperationKind::Combine(_));
             effects.may_reenter |= foreign;
-            effects.host_work |= kind == OperationKind::Foreign(crate::foreign::Phase::Start)
-                || kind == OperationKind::Timer
-                || intrinsic.is_some()
-                    && operation.results().any(|value| {
-                        value
-                            .get_type(ctx)
-                            .deref(ctx)
-                            .is::<crate::types::PromiseType>()
-                    });
+            // The caller can detach a function even when it awaits the host operation itself.
+            effects.host_work |= matches!(
+                kind,
+                OperationKind::Foreign(crate::foreign::Phase::Start) | OperationKind::Timer
+            ) || intrinsic
+                .is_some_and(|op| !matches!(op, crate::Intrinsic::ModuleInitialize))
+                && operation.results().any(|value| {
+                    value
+                        .get_type(ctx)
+                        .deref(ctx)
+                        .is::<crate::types::PromiseType>()
+                });
             effects.unknown_helper_bound |= foreign
                 || intrinsic.is_some_and(|i| i.policy().allocation == Allocation::Conservative)
                 || matches!(kind, OperationKind::Stringify | OperationKind::JsonDecode);

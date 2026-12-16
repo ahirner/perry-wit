@@ -6,7 +6,7 @@ use core::cmp::Ordering;
 use core::ptr::null_mut;
 use perry_rt_sys::static_text;
 use perry_rt_sys::{
-    json::{function, keys, kind::*},
+    json::{METADATA, function, keys, kind::*},
     layout::{descriptor, exception::*},
     number::Number,
 };
@@ -123,21 +123,41 @@ pub(crate) extern "C" fn std_json_is_error(value: Json) -> bool {
     tag(value) == EXCEPTION
 }
 
+/// The primitive stored in a wrapper, or the original value for other receivers.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_primitive_value(value: Json) -> Json {
+    if tag(value) == OBJECT {
+        let wrapped = unsafe { pointer(value, METADATA) };
+        if !wrapped.is_null() {
+            return wrapped;
+        }
+    }
+    value
+}
+
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_to_object(value: Json) -> Json {
     if is_object(value) {
         return value;
     }
     let object = new_node(OBJECT);
+    if !matches!(tag(value), NULL | UNDEFINED | ABSENT) {
+        unsafe { set_word(object, METADATA, address(value)) };
+    }
     if tag(value) == STRING {
-        let len = scalars_length(string_bytes(value));
-        for i in 0..len {
-            properties::put_member(
-                object,
-                index_text(i),
-                std_json_index(value, f64::from(i)),
-                member::ENUMERABLE | member::READ_ONLY | member::PERMANENT,
-            );
+        let mut len = 0;
+        for element in string_elements(value) {
+            // Increasing indices on a fresh object are all new properties.
+            unsafe {
+                object::put(
+                    object,
+                    None,
+                    index_text(len),
+                    member::ENUMERABLE | member::READ_ONLY | member::PERMANENT,
+                    element,
+                )
+            };
+            len += 1;
         }
         properties::put_member(
             object,
@@ -236,7 +256,7 @@ pub(crate) unsafe extern "C" fn std_json_new_error(
     options: Json,
     class: *mut u8,
 ) -> Json {
-    let Some(kind) = properties::error_kind(unsafe { crate::runtime::bytes(class) }) else {
+    let Some(kind) = error_kind(unsafe { crate::runtime::bytes(class) }) else {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Unknown error class");
         return null_mut();
     };
@@ -254,17 +274,19 @@ pub(crate) unsafe extern "C" fn std_json_new_error(
     std_json_from_exception(error)
 }
 
+use perry_rt_sys::collections::{IteratorView, STRING_ITERATOR};
+
+fn boxed_iterator(iter: Json) -> Option<IteratorView> {
+    (tag(iter) == ITERATOR)
+        .then(|| unsafe { word(iter, 4) })
+        .and_then(IteratorView::from_descriptor)
+}
+
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_iter_new(source: Json, subkind: u32) -> Json {
-    let subkind = if subkind >= 4 && view::native_schema(source, &[descriptor::JSON_SET]).is_some()
-    {
-        subkind + 4
-    } else {
-        subkind
-    };
+pub(crate) extern "C" fn std_json_iter_new(source: Json, kind: u32) -> Json {
     let iter = new_node(ITERATOR);
     unsafe {
-        set_word(iter, 4, subkind);
+        set_word(iter, 4, kind);
         set_word(iter, 8, address(source));
         set_word(iter, 16, address(object::new_object(null_mut())));
     }
@@ -278,10 +300,10 @@ fn iter_result(value: Json, done: bool, done_key: Json) -> Json {
     result
 }
 
-/// Advance a built-in String iterator (`subkind == 3`).
+/// Advance a built-in String iterator.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_iter_next(iter: Json, done_key: Json) -> Json {
-    if tag(iter) != ITERATOR || unsafe { word(iter, 4) } != 3 {
+    if tag(iter) != ITERATOR || unsafe { word(iter, 4) } != STRING_ITERATOR {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
         return null_mut();
     }
@@ -319,24 +341,23 @@ pub(crate) extern "C" fn std_json_iter_begin(iter: Json) -> Json {
     if let Some(cursor) = view::ArrayCursor::of(iter) {
         return cursor.source();
     }
-    if tag(iter) != ITERATOR || unsafe { word(iter, 4) } > 2 {
+    if !matches!(boxed_iterator(iter), Some(IteratorView::Array(_))) {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
         return null_mut();
     }
     unsafe { pointer(iter, 8) }
 }
 
-/// Advance an array/typed-array iterator against `len`: returns `index * 4 + subkind`, or `-1.0`
+/// Advance an array/typed-array iterator against `len`: returns `index * 4 + projection`, or `-1.0`
 /// once exhausted (clearing the iterator's source).
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_iter_advance(iter: Json, len: f64) -> f64 {
     if let Some(cursor) = view::ArrayCursor::of(iter) {
         return cursor.advance(len);
     }
-    if tag(iter) != ITERATOR {
+    let Some(IteratorView::Array(method)) = boxed_iterator(iter) else {
         return -1.0;
-    }
-    let subkind = unsafe { word(iter, 4) };
+    };
     let source = unsafe { pointer(iter, 8) };
     let index = unsafe { word(iter, 12) };
     if source.is_null() || len < 0.0 || f64::from(index) >= len {
@@ -344,27 +365,25 @@ pub(crate) extern "C" fn std_json_iter_advance(iter: Json, len: f64) -> f64 {
         return -1.0;
     }
     unsafe { set_word(iter, 12, index + 1) };
-    f64::from(index) * 4.0 + f64::from(subkind)
+    method.position(f64::from(index))
 }
 
-/// Advance a built-in Map or Set iterator. The low two bits of a collection subkind encode
-/// its projection, and higher bits distinguish the Map and Set prototypes.
+/// Advance a built-in Map or Set iterator.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_collection_iter_next(iter: Json, done_key: Json) -> Json {
     if let Some(item) = view::collections::advance_cursor(iter) {
         return iter_result(item.unwrap_or(null_mut()), item.is_none(), done_key);
     }
-    if tag(iter) != ITERATOR || !matches!(unsafe { word(iter, 4) }, 4..=6 | 8..=10) {
+    let Some(IteratorView::Collection(view)) = boxed_iterator(iter) else {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
         return null_mut();
-    }
+    };
     let source = unsafe { pointer(iter, 8) };
     let index = unsafe { word(iter, 12) };
     let (value, done) = if source.is_null() {
         (null_mut(), true)
     } else {
-        match view::collections::next(source, f64::from(index), Some(unsafe { word(iter, 4) } & 3))
-        {
+        match view::collections::next(source, f64::from(index), Some(view)) {
             Some((_, seq, item)) => {
                 unsafe { set_word(iter, 12, seq as u32 + 1) };
                 (item, false)
@@ -382,20 +401,16 @@ pub(crate) extern "C" fn std_json_collection_iter_next(iter: Json, done_key: Jso
 /// installed once at module init when `name` or `length` can be observed.
 static FUNCTION_META: core::sync::atomic::AtomicPtr<u32> =
     core::sync::atomic::AtomicPtr::new(null_mut());
-/// The module's interned `"name"` atom when `name` can be observed, else null.
-static NAME_KEY: core::sync::atomic::AtomicPtr<u8> = core::sync::atomic::AtomicPtr::new(null_mut());
-
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_install_function_meta(table: *mut u32, name_key: Json) {
+pub(crate) extern "C" fn std_json_install_function_meta(table: *mut u32) {
     FUNCTION_META.store(table, core::sync::atomic::Ordering::Relaxed);
-    NAME_KEY.store(name_key, core::sync::atomic::Ordering::Relaxed);
 }
 
 /// Set the `name` property of a computed-key method/accessor (`prefix`: 0 = method, 1 = get, 2 = set).
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_set_function_name(func: Json, key: Json, prefix: u32) {
-    let name_key = NAME_KEY.load(core::sync::atomic::Ordering::Relaxed);
-    if tag(func) != FUNCTION || name_key.is_null() {
+    let name_key = keys::NAME.node();
+    if tag(func) != FUNCTION {
         return;
     }
     let props = function_properties(func, null_mut());
@@ -489,17 +504,97 @@ pub(super) fn own_function_properties(index: u32) -> Json {
     }
     // SAFETY: the table holds a length and a name for every function object's index.
     let entry = unsafe { meta.add(index as usize * 2) };
-    let length = std_json_from_number(f64::from(unsafe { *entry }));
-    let key = NAME_KEY.load(core::sync::atomic::Ordering::Relaxed);
-    for (k, v) in [
-        (keys::LENGTH.node(), length),
-        (key, unsafe { node(*entry.add(1)) }),
-    ] {
-        if !k.is_null() {
-            properties::put_member(object, k, v, member::READ_ONLY);
-        }
-    }
+    let (length, name) = unsafe { (*entry, *entry.add(1)) };
+    install_identity(object, f64::from(length), node(name));
     object
+}
+
+fn install_identity(object: Json, length: f64, name: Json) {
+    properties::put_member(
+        object,
+        keys::LENGTH.node(),
+        std_json_from_number(length),
+        member::READ_ONLY,
+    );
+    if !name.is_null() {
+        properties::put_member(object, keys::NAME.node(), name, member::READ_ONLY);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_function_target(value: Json) -> Json {
+    // SAFETY: a bound function keeps its ultimate target in the traced layout slot.
+    if tag(value) == FUNCTION && unsafe { word(value, function::INDEX) } == function::BOUND {
+        unsafe { pointer(value, function::ARCHETYPE) }
+    } else {
+        value
+    }
+}
+
+fn bound_arguments(value: Json) -> Option<impl ExactSizeIterator<Item = Json>> {
+    (value != std_json_function_target(value)).then(|| {
+        // SAFETY: only a bound function has a different target. Its traced
+        // environment is the immutable argument array passed to bind.
+        arguments(unsafe { &*pointer(value, function::ENVIRONMENT).cast() })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_function_receiver(
+    value: Json,
+    receiver: Json,
+    construct: bool,
+) -> Json {
+    if !construct && let Some(mut prior) = bound_arguments(value) {
+        return prior.next().unwrap_or(null_mut());
+    }
+    receiver
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_function_arguments(value: Json, items: Json) -> Json {
+    if let Some(prior) = bound_arguments(value)
+        && prior.len() > 1
+    {
+        // SAFETY: the dispatcher supplies a packed array of live arguments.
+        return perry_rt_sys::array(prior.skip(1).chain(arguments(unsafe { &*items.cast() })));
+    }
+    items
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_bind(
+    value: Json,
+    items: Json,
+    prototype: Json,
+    length: f64,
+    name: Json,
+) -> Json {
+    let target = std_json_function_target(value);
+    // Rebinding keeps the original receiver, even when it was omitted.
+    let packed = if let Some(mut prior) = bound_arguments(value) {
+        let receiver = prior.next().unwrap_or(null_mut());
+        // SAFETY: bind passes its private packed rest array.
+        let extra = arguments(unsafe { &*items.cast() });
+        perry_rt_sys::array(core::iter::once(receiver).chain(prior).chain(extra.skip(1)))
+    } else {
+        items
+    };
+    let properties = object::new_object(prototype);
+    install_identity(properties, length, name);
+    let bound = std_json_closure(function::BOUND, packed, 0, null_mut());
+    // SAFETY: bind has checked that its receiver is callable. No constructor
+    // prototype is created for the bound function itself.
+    unsafe {
+        set_word(bound, function::PROPERTIES, address(properties));
+        set_word(bound, function::ARCHETYPE, address(target));
+        set_word(
+            bound,
+            function::CONSTRUCTIBLE,
+            word(target, function::CONSTRUCTIBLE),
+        );
+    }
+    bound
 }
 
 /// IsConstructor: whether `value` is a function object that `new` calls.
@@ -509,38 +604,25 @@ pub(crate) extern "C" fn std_json_is_constructor(value: Json) -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_construct_receiver(callee: Json) -> Json {
-    if !std_json_is_constructor(callee) {
+pub(crate) extern "C" fn std_json_construct_receiver(callee: Json, new_target: Json) -> Json {
+    if !std_json_is_constructor(callee) || !std_json_is_constructor(new_target) {
         perry_rt_sys::raise_static!(TYPE_ERROR, "value is not a constructor");
         return null_mut();
     }
-    let properties = properties::storage(callee);
-    let prototype = object_member(properties, b"prototype");
-    let prototype = std_json_construct_result(prototype, null_mut());
-    // SAFETY: a function's archetype is null or a shared layout, and the prototype an object.
-    unsafe { object::building(pointer(callee, function::ARCHETYPE), prototype) }
-}
-
-/// After the outermost constructor of `new callee` returned: the receiver's layout, shared,
-/// becomes the archetype the next instance follows.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_construct_finish(callee: Json, receiver: Json) {
-    if tag(callee) == FUNCTION && tag(receiver) == OBJECT {
-        // SAFETY: a live object begun by `std_json_construct_receiver` and a live function.
-        unsafe {
-            let archetype = object::finish(receiver);
-            set_word(callee, function::ARCHETYPE, address(archetype));
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_construct_result(result: *mut u8, receiver: *mut u8) -> *mut u8 {
-    if super::is_object(result) {
-        result
+    let target = std_json_function_target(callee);
+    let requested = if callee == new_target {
+        target
     } else {
-        receiver
-    }
+        new_target
+    };
+    let prototype = object_member(properties::storage(requested), b"prototype");
+    let prototype = if is_object(prototype) {
+        prototype
+    } else {
+        null_mut()
+    };
+    // SAFETY: a function's archetype is null or a shared layout, and the prototype an object.
+    unsafe { object::building(pointer(target, function::ARCHETYPE), prototype) }
 }
 
 #[unsafe(no_mangle)]
@@ -550,6 +632,9 @@ pub(crate) extern "C" fn std_json_function_index(value: Json, construct: bool) -
         return 0.0;
     }
     let kind = unsafe { word(value, function::CONSTRUCTIBLE) };
+    if construct && kind == 0 {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "value is not a constructor");
+    }
     if !construct && kind == 2 {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Class constructor requires new");
     }
@@ -580,6 +665,7 @@ fn bigint(value: Json) -> Option<&'static Integer> {
 /// ToPrimitive of `value` through the built-in methods, with the string hint when `string`: a
 /// Date under the number hint is its time value, another object its [builtin_string].
 fn primitive(value: Json, string: bool) -> Json {
+    let value = std_json_primitive_value(value);
     if !is_object(value) {
         return value;
     }
@@ -693,14 +779,6 @@ pub(crate) extern "C" fn std_json_is_integer(value: Json) -> bool {
 }
 
 /// The BigInt that `value`, which a `typeof` guard proves to be one, holds.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_bigint(value: Json) -> *const crate::integers::Integer {
-    let Some(integer) = bigint(value) else {
-        panic!("a value of typeof bigint holds a BigInt");
-    };
-    integer
-}
-
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_to_bigint(value: Json) -> *const crate::integers::Integer {
     if let Some(integer) = bigint(value) {
@@ -820,13 +898,9 @@ pub(crate) extern "C" fn std_json_to_exception(value: Json) -> *mut u8 {
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_exception_is(value: Json, statuses: u32) -> u32 {
-    unsafe {
-        if tag(value) != EXCEPTION {
-            return 0;
-        }
-        u32::from(is(statuses, word(pointer(value, 8), 0)))
-    }
+pub(crate) extern "C" fn std_json_exception_is(value: Json, statuses: u32) -> bool {
+    // SAFETY: an exception view holds a live error at offset 8.
+    tag(value) == EXCEPTION && is(statuses, unsafe { word(pointer(value, 8), KIND as usize) })
 }
 
 /// ECMAScript ToString of a dynamic value; an object converts through its built-in methods.
@@ -891,8 +965,9 @@ pub(crate) extern "C" fn std_json_primitive_string(value: Json, primitive: Json)
     json_string(value, || std_json_primitive_display(primitive))
 }
 
-/// ToString of a primitive other than a symbol; `None` for a symbol or an object.
+/// Text of a primitive or its wrapper, except for symbols.
 pub(crate) fn primitive_text(value: Json) -> Option<*mut u8> {
+    let value = std_json_primitive_value(value);
     if let Some(number) = json_number(value) {
         let (tag, bits) = number.into_numeric();
         return Some(crate::number::std_number_to_string(tag, bits));
@@ -913,57 +988,25 @@ pub(crate) fn primitive_text(value: Json) -> Option<*mut u8> {
     }
 }
 
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_native_origin(value: Json, schema: u32) -> *mut u8 {
-    let layout = |descriptor: u32| descriptor & descriptor::SCHEMA_MASK as u32;
-    unsafe {
-        if (word(value, 0) == VIEW) && layout(word(value, 12)) == layout(schema) {
-            pointer(value, 8)
-        } else {
-            null_mut()
-        }
-    }
-}
-
 #[unsafe(export_name = "std_json_box")]
 pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
     let flags = address(desc) & descriptor::ABSENCE_MASK;
-    let desc = node(address(desc) & descriptor::SCHEMA_MASK as u32);
     unsafe {
-        let kind = word(desc, 0);
-        if kind == descriptor::JSON_NUMERIC {
-            use perry_rt_sys::layout::numeric::Tag;
-            return match Tag::try_from(tag) {
-                Ok(Tag::Null) => new_node(NULL),
-                Ok(Tag::Undefined | Tag::Omitted) | Err(_) => null_mut(),
-                Ok(tag) => super::numeric_node(Number::from_numeric(tag, bits)),
+        let (kind, repr) = descriptor::header(address(desc));
+        let desc = node(address(desc) & descriptor::SCHEMA_MASK as u32);
+        let value = descriptor::NativeValue { bits, tag }.normalized(repr);
+        let bits = value.bits;
+        if let Some(absent) = value.absence(repr, flags) {
+            return match absent {
+                descriptor::Absent::Null => new_node(NULL),
+                descriptor::Absent::Undefined | descriptor::Absent::Omitted => null_mut(),
             };
         }
-        if flags != 0 {
-            let undefined = match kind {
-                descriptor::NUMBER => descriptor::UNDEFINED_BITS,
-                descriptor::BOOLEAN => descriptor::UNDEFINED_BOOL as u64,
-                _ => 0,
-            };
-            let absence = bits.wrapping_sub(undefined);
-            if absence == 1 && flags & descriptor::NULL_ALLOWED != 0 {
-                return new_node(NULL);
-            }
-            if absence <= 2 && absence != 1 && flags & descriptor::UNDEFINED_ALLOWED != 0 {
-                return null_mut();
-            }
+        if let Some(value) = value.number(repr) {
+            return numeric_node(value);
         }
         match kind {
-            descriptor::NUMBER => std_json_from_number(f64::from_bits(bits)),
             descriptor::BOOLEAN => scalar_node(BOOLEAN, bits as u32),
-            descriptor::SIGNED_INT | descriptor::UNSIGNED_INT => {
-                let shift = 64 - word(desc, 4);
-                if kind == descriptor::SIGNED_INT {
-                    numeric_node(Number::Signed(((bits << shift) as i64) >> shift))
-                } else {
-                    numeric_node(Number::Unsigned((bits << shift) >> shift))
-                }
-            }
             descriptor::STRING => node(bits as u32),
             descriptor::JSON_READ_RESULT => {
                 let read = &mut *node(bits as u32).cast::<perry_rt_sys::ReadResult>();
@@ -974,8 +1017,8 @@ pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
                         native_view(address(read.value), word(desc, 4))
                     };
                     read.boxed = object::literal([
-                        (keys::DONE.node(), object::boolean(read.done != 0)),
                         (keys::VALUE.node(), value),
+                        (keys::DONE.node(), object::boolean(read.done != 0)),
                     ]);
                 }
                 read.boxed
@@ -985,10 +1028,7 @@ pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
             | descriptor::ARRAY
             | descriptor::JSON_DICTIONARY
             | descriptor::JSON_VARIANT
-            | descriptor::JSON_MAP..=descriptor::JSON_COLLECTION_ENTRIES
-            | descriptor::JSON_WEAK_COLLECTION
-            | descriptor::JSON_INT32_ARRAY
-            | descriptor::JSON_PROMISE
+            | descriptor::JSON_MAP..=descriptor::JSON_PROMISE
             | descriptor::JSON_DATE => native_view(bits as u32, address(desc)),
             descriptor::JSON_VALUE => node(bits as u32),
             descriptor::JSON_BIGINT => scalar_node(BIGINT, bits as u32),

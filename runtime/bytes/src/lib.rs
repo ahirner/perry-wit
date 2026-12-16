@@ -11,7 +11,7 @@ use core::ptr;
 use perry_rt_sys as runtime;
 use perry_rt_sys::{
     ARRAY_DATA, RANGE_ERROR, alloc, bytes as string_bytes,
-    number::{integer, relative},
+    number::{Number, integer, relative},
 };
 
 use perry_rt_sys::{Buffer, Bytes};
@@ -237,7 +237,7 @@ pub(crate) extern "C" fn std_data_view_set_u32(
     little: u32,
     message: *mut u8,
 ) {
-    let word = to_uint32(value);
+    let word = Number::Float(value).to_int32();
     write_bytes(view, offset, little, message, word.to_be_bytes())
 }
 
@@ -252,12 +252,8 @@ pub(crate) extern "C" fn std_data_view_set_f64(
     write_bytes(view, offset, little, message, value.to_be_bytes())
 }
 
-fn to_uint32(value: f64) -> u32 {
-    (libm::trunc(value) % 4_294_967_296.0) as i64 as u32
-}
-
 fn to_uint8(value: f64) -> u8 {
-    to_uint32(value) as u8
+    Number::Float(value).to_int32() as u8
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -295,7 +291,7 @@ impl Element<1> for u8 {
 
 impl Element<4> for i32 {
     fn encode(value: f64) -> [u8; 4] {
-        to_uint32(value).to_le_bytes()
+        Number::Float(value).to_int32().to_le_bytes()
     }
     fn decode(bytes: [u8; 4]) -> f64 {
         f64::from(i32::from_le_bytes(bytes))

@@ -104,7 +104,8 @@ impl Solver {
             | OperationKind::Return
             | OperationKind::Raise
             | OperationKind::Call { asynchronous: true } => 0..operation.get_num_operands(),
-            OperationKind::Intrinsic(Intrinsic::ExceptionSetCause) => 1..2,
+            OperationKind::Intrinsic(Intrinsic::ExceptionSetCause)
+            | OperationKind::PromiseSettle(_) => 1..2,
             OperationKind::Mutate(mutation) => mutation
                 .stored_operand()
                 .map_or(0..0, |index| index..index + 1),
@@ -275,7 +276,7 @@ impl Solver {
                 && matches!((lhs, rhs), (Range::Bounds(a), Range::Bounds(b))
                     if (a.lower < 0 && b.lower <= 0 && b.upper >= 0)
                         || (b.lower < 0 && a.lower <= 0 && a.upper >= 0));
-            if may_produce_negative_zero || (!fits_register && !self.can_specialize(ctx, id)) {
+            if may_produce_negative_zero || (!fits_register && !self.analysis.keys[id].specialize) {
                 if inputs.iter().any(|&input| {
                     let facts = self.analysis.states[id].value(input);
                     facts.domain == Fact::Numeric
@@ -384,7 +385,7 @@ impl Solver {
             }
             BuiltinContract::Predicate => return None,
             BuiltinContract::NumberOnly => {
-                let numeric = if self.can_specialize(ctx, id) {
+                let numeric = if self.analysis.keys[id].specialize {
                     Fact::Numeric
                 } else {
                     Fact::Original
@@ -491,14 +492,6 @@ impl Solver {
         }
     }
 
-    /// Check whether context `id` may assign lossless 64-bit numeric representations to values.
-    /// Async functions retain their promise payload representations.
-    fn can_specialize(&self, ctx: &Context, id: usize) -> bool {
-        let key = &self.analysis.keys[id];
-        key.specialize
-            && !crate::calls::is_async(ctx, &self.analysis.bodies[&key.function].function)
-    }
-
     /// Aliases carry the same requirements back to their sources.
     fn flow(&mut self, id: usize, result: Value, input: Value) {
         self.require(id, input, self.analysis.states[id].usage(result));
@@ -573,9 +566,6 @@ impl Solver {
             for input in operation.operands() {
                 self.require(id, input, Demand::Observed(None));
             }
-        }
-        if kind == OperationKind::PromiseSettle {
-            self.require(id, operation.get_operand(1), Demand::Original);
         }
         if kind == OperationKind::Return {
             let mut changed = false;
@@ -699,6 +689,7 @@ impl Solver {
         }
         for result in operation.results() {
             let mut facts = self.result_facts(ctx, id, op, result, (kind, heap_facts), arithmetic);
+            let absence = crate::optional::literal_absence(&*dynamic);
             facts.regex = if let Some(re) = dynamic.downcast_ref::<crate::RegexConstOp>() {
                 match re.literal(ctx).shape(ctx) {
                     Ok(shape) => RegexOrigin::Pattern(shape),
@@ -725,12 +716,7 @@ impl Solver {
                         RegexOrigin::Bottom => RegexOrigin::Bottom,
                         _ => RegexOrigin::Other,
                     },
-                    _ if dynamic.is::<crate::NullOp>()
-                        || dynamic.is::<crate::UndefinedOp>()
-                        || dynamic.is::<crate::OmittedOp>() =>
-                    {
-                        RegexOrigin::Bottom
-                    }
+                    _ if absence.is_some() => RegexOrigin::Bottom,
                     OperationKind::Read { .. }
                     | OperationKind::Combine(crate::Combinator::Race) => {
                         heap_facts.map_or(RegexOrigin::Other, |facts| facts.regex)
@@ -743,21 +729,15 @@ impl Solver {
                     _ => RegexOrigin::Other,
                 }
             };
-            facts.presence = if dynamic.is::<crate::NullOp>() {
-                Presence::absent(crate::Absence::Null)
-            } else if dynamic.is::<crate::UndefinedOp>() || dynamic.is::<crate::OmittedOp>() {
-                Presence::absent(crate::Absence::Undefined)
+            facts.presence = if let Some(absence) = absence {
+                Presence::absent(absence)
             } else if dynamic.is::<crate::WrapOp>() {
                 Presence::PRESENT
             } else if let Some(cast) = dynamic.downcast_ref::<crate::OptionalCastOp>() {
-                if cast.asserts_presence(ctx) {
-                    Presence::PRESENT
-                } else {
-                    self.analysis.states[id]
-                        .value(cast.get_operand(ctx))
-                        .presence
-                        .intersect(Presence::declared(ctx, result.get_type(ctx)))
-                }
+                self.analysis.states[id]
+                    .value(cast.get_operand(ctx))
+                    .presence
+                    .intersect(Presence::declared(ctx, result.get_type(ctx)))
             } else if dynamic.is::<crate::FieldGetOp>()
                 && let Some(facts) = heap_facts
             {

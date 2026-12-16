@@ -1,7 +1,8 @@
 //! Entry-module declarations that implement the selected world's exports.
 use super::Locations;
+use crate::source::declared_key;
 use crate::wit::{ResourceId, WitValue};
-use perry_contract::types::Input;
+use perry_contract::{WorldFunction, types::Input};
 use perry_hir::types::FuncId;
 use perry_parser::swc_ecma_ast as ast;
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
@@ -10,32 +11,31 @@ use swc_common::{Span, Spanned};
 use wit_parser::{Resolve, WorldId, WorldKey};
 
 pub(crate) enum ExportDeclaration<'r> {
-    Function(perry_contract::WorldFunction<'r>, Vec<Option<Span>>),
-    Destructor,
-}
-
-pub(crate) struct Signature<'r> {
-    pub(crate) declaration: ExportDeclaration<'r>,
-    pub(crate) params: Vec<WitValue<'r>>,
-    pub(crate) result: Option<WitValue<'r>>,
+    Source(String),
+    Function(WorldFunction<'r>, Vec<Option<Span>>),
+    Destructor(String),
 }
 
 pub(crate) type SourceWitness<'r> = Witness<'r, Target<FuncId>>;
 pub(crate) type Witnesses<'r, T> = Vec<Witness<'r, T>>;
 
-pub(crate) struct Witness<'r, T> {
-    pub(crate) name: String,
-    pub(crate) signature: Option<Signature<'r>>,
-    pub(crate) target: Option<T>,
+pub(crate) enum Witness<'r, T> {
+    Command(WorldFunction<'r>),
+    Export(ExportDeclaration<'r>, T),
 }
 
 impl<'r, T> Witness<'r, T> {
-    pub(crate) fn with_target<U>(self, target: Option<U>) -> Witness<'r, U> {
-        Witness {
-            name: self.name,
-            signature: self.signature,
-            target,
-        }
+    pub(crate) fn try_map<U>(
+        self,
+        f: impl FnOnce(&ExportDeclaration<'r>, T) -> Result<U>,
+    ) -> Result<Witness<'r, U>> {
+        Ok(match self {
+            Self::Command(entry) => Witness::Command(entry),
+            Self::Export(decl, target) => {
+                let target = f(&decl, target)?;
+                Witness::Export(decl, target)
+            }
+        })
     }
 }
 
@@ -58,6 +58,13 @@ pub(crate) enum Target<F> {
 }
 
 impl<F> Target<F> {
+    pub(crate) fn result_function(self) -> Option<F> {
+        match self {
+            Self::Function(id) | Self::Method(_, id) | Self::Static(_, id) => Some(id),
+            Self::Constructor(_) | Self::Destructor(..) => None,
+        }
+    }
+
     pub(crate) fn try_map<G>(self, mut f: impl FnMut(F) -> Result<G>) -> Result<Target<G>> {
         Ok(match self {
             Self::Function(id) => Target::Function(f(id)?),
@@ -69,27 +76,7 @@ impl<F> Target<F> {
     }
 }
 
-pub(crate) type ResourceClasses<T> = BTreeMap<ResourceId, ResourceClass<T>>;
-
-pub(crate) struct ResourceClass<T> {
-    pub(crate) class: T,
-    pub(crate) binding: ResourceBinding,
-}
-
-impl<T> ResourceClass<T> {
-    pub(crate) fn with_class<U>(self, class: U) -> ResourceClass<U> {
-        ResourceClass {
-            class,
-            binding: self.binding,
-        }
-    }
-}
-
-pub(crate) struct ResourceBinding {
-    name: String,
-    pub(crate) create: String,
-    pub(crate) representation: String,
-}
+pub(crate) type ResourceClasses<T> = BTreeMap<ResourceId, T>;
 
 pub(crate) struct Exports<'r> {
     pub(crate) functions: Vec<Witness<'r, Target<FuncId>>>,
@@ -105,7 +92,7 @@ pub(super) struct Roots<'r> {
     namespaces: HashSet<u32>,
     async_methods: HashMap<u32, Span>,
     pub(super) witnesses: Vec<Witness<'r, Target<Span>>>,
-    classes: ResourceClasses<Span>,
+    classes: ResourceClasses<(Span, String)>,
 }
 
 impl Declaration<'_> {
@@ -174,9 +161,11 @@ impl<'a> Scope<'a> {
                 };
                 let (name, decl) = match &**p {
                     ast::Prop::Shorthand(id) => (id.sym.as_str(), self.0.get(&id.to_id())?.1),
-                    ast::Prop::KeyValue(kv) => (key(&kv.key)?, Declaration::Value(&kv.value)),
+                    ast::Prop::KeyValue(kv) => {
+                        (declared_key(&kv.key)?, Declaration::Value(&kv.value))
+                    }
                     ast::Prop::Method(m) => (
-                        key(&m.key)?,
+                        declared_key(&m.key)?,
                         if m.function.is_generator {
                             Declaration::GeneratorMethod(m.span())
                         } else {
@@ -239,15 +228,14 @@ pub(super) fn resolve<'a, 'r>(
     let Some((r, w)) = world else {
         for name in exports.keys() {
             if let Some(span) = exported(name).and_then(|(_, d)| d.function_span()) {
-                roots.witnesses.push(Witness {
-                    name: name.clone(),
-                    signature: None,
-                    target: Some(Target::Function(span)),
-                });
+                roots.witnesses.push(Witness::Export(
+                    ExportDeclaration::Source(name.clone()),
+                    Target::Function(span),
+                ));
             }
         }
-        roots.witnesses.sort_by_key(|w| match w.target {
-            Some(Target::Function(span)) => Some(span.lo),
+        roots.witnesses.sort_by_key(|w| match w {
+            Witness::Export(_, Target::Function(span)) => Some(span.lo),
             _ => None,
         });
         return Ok(roots);
@@ -287,29 +275,13 @@ pub(super) fn resolve<'a, 'r>(
                 .ok_or_else(|| Diagnostic::internal("unnamed exported resource"))?;
             let owner = ResourceId::of(resource);
             let destructor = format!("{source_name}::[Symbol.dispose]");
-            roots.classes.insert(
-                owner,
-                ResourceClass {
-                    class: class.span,
-                    binding: ResourceBinding {
-                        name: source_name,
-                        create: format!(
-                            "{module}#{}",
-                            perry_contract::ResourceOperation::New.name(name)
-                        ),
-                        representation: format!(
-                            "{module}#{}",
-                            perry_contract::ResourceOperation::Representation.name(name)
-                        ),
-                    },
-                },
-            );
+            roots.classes.insert(owner, (class.span, source_name));
             let mut member = None;
             for m in &class.body {
                 let ast::ClassMember::Method(m) = m else {
                     continue;
                 };
-                if let Some(name) = key(&m.key) {
+                if let Some(name) = declared_key(&m.key) {
                     methods.entry((owner, m.is_static, name)).or_insert(m.span);
                     continue;
                 }
@@ -324,18 +296,10 @@ pub(super) fn resolve<'a, 'r>(
             disposals.push((
                 member.unwrap_or(class.span),
                 destructor,
-                Witness {
-                    name: format!("{module}#[dtor]{name}"),
-                    signature: Some(Signature {
-                        declaration: ExportDeclaration::Destructor,
-                        params: vec![WitValue {
-                            resolve: r,
-                            ty: wit_parser::Type::U32,
-                        }],
-                        result: None,
-                    }),
-                    target: Some(Target::Destructor(owner, member)),
-                },
+                Witness::Export(
+                    ExportDeclaration::Destructor(format!("{module}#[dtor]{name}")),
+                    Target::Destructor(owner, member),
+                ),
             ));
         }
     }
@@ -343,18 +307,18 @@ pub(super) fn resolve<'a, 'r>(
     let mut legacy_names = BTreeMap::new();
     for entry in perry_contract::world_functions(r, world.exports.iter()) {
         let f = entry.function;
-        let name = entry.implementation_name(r, world);
-        let requirement = entry.core_name(r);
+        let name = entry.implementation_name(world);
+        let requirement = entry.core_name();
         let mut target = None;
         let mut annotations = Vec::new();
         if let Some(owner) = f.kind.resource().map(ResourceId::of)
-            && let Some(class) = roots.classes.get(&owner)
+            && let Some((span, name)) = roots.classes.get(&owner)
         {
             let member = to_camel_case(f.item_name());
             let method = |is_static| methods.get(&(owner, is_static, member.as_str())).copied();
             let declaration = match f.kind {
                 wit_parser::FunctionKind::Constructor(_) => {
-                    Some((class.class, Target::Constructor(owner)))
+                    Some((*span, Target::Constructor(owner)))
                 }
                 wit_parser::FunctionKind::Static(_) | wit_parser::FunctionKind::AsyncStatic(_) => {
                     method(true).map(|s| (s, Target::Static(owner, s)))
@@ -366,7 +330,7 @@ pub(super) fn resolve<'a, 'r>(
                 locations.register_generated(
                     adapter_name(roots.witnesses.len()),
                     span,
-                    format!("{}::{member}", class.binding.name),
+                    format!("{name}::{member}"),
                 );
             }
         } else if let Some(decl) = namespaces
@@ -399,7 +363,7 @@ pub(super) fn resolve<'a, 'r>(
             target = Some(Target::Function(span));
             annotations = decl.annotations();
         }
-        if target.is_none() && !entry.is_command(r) {
+        if target.is_none() && !entry.is_command() {
             let form = entry
                 .interface
                 .and_then(|id| interface_name(entry.key, r, id))
@@ -440,28 +404,19 @@ pub(super) fn resolve<'a, 'r>(
                 None => err.with_fallback_span(locations.offset_span(1, 1)),
             });
         }
-        let ty = |mut ty| {
-            while let wit_parser::Type::Id(id) = ty
-                && let wit_parser::TypeDefKind::Type(inner) = r.types[id].kind
-            {
-                ty = inner;
+        for ty in f.params.iter().map(|p| p.ty).chain(f.result) {
+            let value = WitValue { resolve: r, ty }.canonical();
+            if !crate::wit::supported(r, Input::Reference(value.ty)) {
+                return Err(Diagnostic::unsupported(format!(
+                    "WIT export {requirement} uses an unsupported type"
+                )));
             }
-            crate::wit::supported(r, Input::Reference(ty))
-                .then_some(WitValue { resolve: r, ty })
-                .ok_or_else(|| {
-                    Diagnostic::unsupported(format!(
-                        "WIT export {requirement} uses an unsupported type"
-                    ))
-                })
-        };
-        roots.witnesses.push(Witness {
-            name,
-            target,
-            signature: Some(Signature {
-                declaration: ExportDeclaration::Function(entry, annotations),
-                params: f.params.iter().map(|p| ty(p.ty)).collect::<Result<_>>()?,
-                result: f.result.map(ty).transpose()?,
-            }),
+        }
+        roots.witnesses.push(match target {
+            Some(target) => {
+                Witness::Export(ExportDeclaration::Function(entry, annotations), target)
+            }
+            None => Witness::Command(entry),
         });
     }
     for (span, label, witness) in disposals {
@@ -479,14 +434,6 @@ fn interface_name<'a>(
     match key {
         WorldKey::Name(n) => Some(n),
         WorldKey::Interface(_) => r.interfaces[id].name.as_deref(),
-    }
-}
-
-fn key(prop: &ast::PropName) -> Option<&str> {
-    match prop {
-        ast::PropName::Ident(id) => Some(&id.sym),
-        ast::PropName::Str(s) => s.value.as_str(),
-        _ => None,
     }
 }
 
@@ -528,13 +475,12 @@ impl<'r> Roots<'r> {
             })
             .collect();
         let mut resources = BTreeMap::new();
-        for (owner, resource) in self.classes {
-            let span = resource.class;
+        for (owner, (span, _)) in self.classes {
             let range = span.lo.0.saturating_sub(1) as usize..span.hi.0.saturating_sub(1) as usize;
             let &class = classes
                 .get(&range)
                 .ok_or_else(|| Diagnostic::internal("resource class has no HIR declaration"))?;
-            resources.insert(owner, resource.with_class(class));
+            resources.insert(owner, class);
         }
 
         // Perry keeps the declaration offset on async methods but omits their source text.
@@ -551,22 +497,28 @@ impl<'r> Roots<'r> {
         let mut exported_functions = HashMap::new();
         let mut functions = Vec::with_capacity(self.witnesses.len());
         for w in self.witnesses {
-            let id = |span: Span| {
-                declarations
-                    .get(&(span.lo.0, span.hi.0))
-                    .copied()
-                    .ok_or_else(|| {
-                        Diagnostic::internal(format!("no HIR declaration for export '{}'", w.name))
-                    })
-            };
-            let target = w.target.map(|t| t.try_map(id)).transpose()?;
-            if let Some(Target::Destructor(_, Some(id))) = target {
-                disposals.insert(id);
-            }
-            if let (Some(Target::Function(span)), Some(Target::Function(id))) = (w.target, target) {
-                exported_functions.insert(id, span);
-            }
-            functions.push(w.with_target(target));
+            functions.push(w.try_map(|decl, target| {
+                let function = target.try_map(|span| {
+                    declarations
+                        .get(&(span.lo.0, span.hi.0))
+                        .copied()
+                        .ok_or_else(|| {
+                            let name = match decl {
+                                ExportDeclaration::Function(entry, _) => entry.core_name(),
+                                ExportDeclaration::Source(name)
+                                | ExportDeclaration::Destructor(name) => name.clone(),
+                            };
+                            Diagnostic::internal(format!("no HIR declaration for export '{name}'"))
+                        })
+                })?;
+                if let Target::Destructor(_, Some(id)) = function {
+                    disposals.insert(id);
+                }
+                if let (Target::Function(span), Target::Function(id)) = (target, function) {
+                    exported_functions.insert(id, span);
+                }
+                Ok(function)
+            })?);
         }
         for f in &module.functions {
             if let Some(&span) = exported_functions.get(&f.id) {

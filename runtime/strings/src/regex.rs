@@ -4,7 +4,7 @@ use perry_rt_sys::layout::array;
 use perry_rt_sys::layout::regex::{
     CAPTURE_PROGRAM, DFA_CLASSES, DFA_ROWS, GLOBAL, GROUP_COUNT, LookCode, MAX_CAPTURES,
     MAX_PENDING, MAX_STATES, MAX_THREADS, NAMES_OFFSET, NfaState, NfaTable, PROGRAM_HEADER,
-    REVERSE_OFFSET,
+    REVERSE_OFFSET, Regex,
 };
 
 #[cfg_attr(target_arch = "wasm32", link(wasm_import_module = "__perry_helper"))]
@@ -13,18 +13,9 @@ unsafe extern "C" {
     fn std_json_set(object: *mut u8, key: *mut u8, value: *mut u8);
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct Regex {
-    program: *const u8,
-    source: *mut u8,
-    flags: *mut u8,
-    last_index: f64,
-}
-
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_regex_clone(regex: &Regex) -> *mut Regex {
-    let object = runtime::object!(Regex; source, flags);
+    let object = runtime::object!(Regex; program, source, flags);
     unsafe {
         object.write(Regex {
             last_index: 0.0,
@@ -307,7 +298,10 @@ unsafe fn next_match(text: &[u8], mut pos: usize, program: *const u8) -> Option<
     while pos <= text.len() {
         let end = unsafe { forward.find::<false>(text, pos, text.len()) }?;
         // Only empty matches can split a UTF-8 scalar. Resume at the next boundary.
-        if text.get(end).is_some_and(|b| b & 0xc0 == 0x80) {
+        if text
+            .get(end)
+            .is_some_and(|b| perry_rt_sys::utf8::is_continuation(*b))
+        {
             pos = crate::text::pattern::next_boundary(text, end);
             continue;
         }

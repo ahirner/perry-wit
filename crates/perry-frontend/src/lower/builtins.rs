@@ -4,43 +4,6 @@ use super::*;
 use crate::engine::boundary::{BoxedBuiltin, Builtin};
 
 impl<'s> FunctionBuilder<'s, '_> {
-    /// `object.method(args)` on built-in values.
-    pub(super) fn method(
-        &mut self,
-        ctx: &mut Context,
-        object: &'s Expr,
-        method: Option<&str>,
-        args: &'s [Expr],
-    ) -> Result<Option<Value>> {
-        if let Some(method) = method
-            && let Expr::ClassRef(class_name) = object
-        {
-            bail_diag!(
-                codes::TYPE_MISMATCH,
-                "static method {class_name}.{method} not found"
-            );
-        }
-        let receiver = self.defined_operand(ctx, object)?;
-        let resource = perry_mir::typed::<perry_mir::ResourceType>(ctx, receiver.get_type(ctx));
-        if let Some(member) = resource.and_then(|ty| {
-            self.shapes
-                .specialization
-                .instances
-                .expressions()
-                .receiver(object)?
-                .member(self.shapes.decls.world, ty.deref(ctx).key())
-        }) {
-            return self.resource_call(ctx, member, Some(receiver), args);
-        }
-        let method = method.ok_or_else(|| {
-            unsupported!("computed method or element calls are not supported yet")
-        })?;
-        bail_unsupported!(
-            "method {method} is not supported on {} yet",
-            kind(ctx, receiver)?.label()
-        )
-    }
-
     /// Construct an Error with a supported scalar or reference cause.
     pub(super) fn error_with_cause(
         &mut self,
@@ -111,121 +74,62 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some(binding) = binding {
             let value = self.box_json(ctx, value)?;
             let class = self.dynamic_operand(ctx, binding)?;
-            // A primitive is no object, and an object other than a function no class.
-            let kind = self.intrinsic(ctx, Intrinsic::JsonTypeOf, vec![class]);
-            let function = self.string(ctx, "function");
-            let callable = self.compare(ctx, CompareKind::Eq, kind, function);
-            let not_callable = self.not(ctx, callable);
-            let object = self.string(ctx, "object");
-            let object = self.compare(ctx, CompareKind::Eq, kind, object);
-            let null = self.is_null(ctx, class)?;
-            let present = self.not(ctx, null);
-            let next = self.enter_case(ctx, not_callable);
-            let primitive = self.enter_case(ctx, object);
-            let null = self.enter_case(ctx, present);
-            self.raise_error(
-                ctx,
-                ErrorKind::TypeError,
-                "Right-hand side of 'instanceof' is not callable",
-            );
-            for absent in [null, primitive] {
-                self.switch_to(absent);
-                self.raise_error(
+            return self
+                .runtime_call(
                     ctx,
-                    ErrorKind::TypeError,
-                    "Right-hand side of 'instanceof' is not an object",
-                );
-            }
-            self.switch_to(next);
-            let prototype = self.json_get(ctx, class, "prototype");
-            return Ok(self.intrinsic(ctx, Intrinsic::JsonHasPrototype, vec![value, prototype]));
+                    crate::engine::solve::Runtime::OrdinaryInstanceOf,
+                    &[value, class],
+                )?
+                .ok_or_else(|| internal!("missing instanceof runtime"));
         }
-        if self.is_optional(ctx, value) {
-            let absent = self.is_nullish(ctx, value)?;
-            return self.choose(
-                ctx,
-                absent.get_type(ctx),
-                absent,
-                |b, ctx| Ok(b.boolean(ctx, false)),
-                |b, ctx| {
-                    let value = b.defined(ctx, value)?;
-                    b.instance_of_class(ctx, value, ty)
-                },
-            );
-        }
-        self.instance_of_class(ctx, value, ty)
+        let boolean = IntegerType::get(ctx, 1, Signedness::Signless).into();
+        let absent = |b: &mut Self, ctx: &mut Context| Ok(b.boolean(ctx, false));
+        self.map_present(ctx, value, boolean, absent, absent, |b, ctx, v| {
+            b.instance_of_class(ctx, v, ty)
+        })
     }
 
     fn instance_of_class(&mut self, ctx: &mut Context, value: Value, ty: &str) -> Result<Value> {
-        let classes = &self.shapes.specialization.bodies.classes;
+        let symbol = self
+            .shapes
+            .decls
+            .symbol(crate::shapes::TypeName::new(ctx, ty.to_owned()));
         // A caught value holds what was thrown, such as an instance of a subclass of `Error`,
         // which its dynamic value shows.
         let dynamic = value.get_type(ctx).deref(ctx).is::<JsonType>()
             || Kind::of(ctx, value.get_type(ctx)) == Some(Kind::Exception);
-        if dynamic
-            && let Some(class) = classes
-                .iter()
-                .find(|c| c.reflective && c.declaration.name == ty)
-        {
+        if dynamic && let Some(class) = symbol.and_then(|s| s.reflective) {
             let value = self.box_json(ctx, value)?;
             let class = self.class_object(ctx, class)?;
             let prototype = self.json_get(ctx, class, "prototype");
             return Ok(self.intrinsic(ctx, Intrinsic::JsonHasPrototype, vec![value, prototype]));
         }
-        if classes
-            .iter()
-            .any(|c| c.name == ty || c.declaration.name == ty)
-        {
+        if let Some(id) = symbol.and_then(|s| s.class_id()) {
             let matches = self
                 .shapes
                 .class_of_type(ctx, value.get_type(ctx))
-                .is_some_and(|class| match class {
-                    crate::shapes::ClassShape::Instance(c) => c.declaration.name == ty,
-                    crate::shapes::ClassShape::Source(c) => c.name == ty,
-                });
+                .and_then(crate::shapes::ClassShape::class_id)
+                == Some(id);
             return Ok(self.boolean(ctx, matches));
         }
-        // A declared class that the program never constructs has no instances.
-        if let Some(crate::shapes::generics::Declaration::Class(_)) = self
-            .shapes
-            .decls
-            .declaration(crate::shapes::TypeName::new(ctx, ty.to_owned()))
-        {
-            return Ok(self.boolean(ctx, false));
-        }
-        let Some(statuses) = perry_mir::ErrorStatuses::of(ty) else {
-            if matches!(
-                ty,
-                "Map"
-                    | "Set"
-                    | "WeakMap"
-                    | "WeakSet"
-                    | "Object"
-                    | "Function"
-                    | "Date"
-                    | "Promise"
-                    | "AbortController"
-                    | "AbortSignal"
-                    | "RegExp"
-                    | "Array"
-                    | "Uint8Array"
-                    | "DataView"
-                    | "ArrayBuffer"
-                    | "SharedArrayBuffer"
-            ) {
-                let name = self.string(ctx, ty);
-                return Ok(self.intrinsic(ctx, Intrinsic::JsonInstanceOf, vec![value, name]));
-            }
+        let statuses = perry_mir::error_statuses(ty.as_bytes());
+        if !perry_mir::BuiltinHome::exposed(ty) && ty != "SharedArrayBuffer" && statuses.is_none() {
             bail_unsupported!("instanceof {ty} is not supported yet");
-        };
-        Ok(match kind(ctx, value)? {
-            Kind::Json => {
-                let bits = self.i32(ctx, statuses.0.into());
-                self.intrinsic(ctx, Intrinsic::JsonExceptionIs, vec![value, bits])
-            }
-            Kind::Exception => self.emit_value(ExceptionIsOp::new(ctx, statuses, value), ctx),
-            _ => self.boolean(ctx, false),
-        })
+        }
+        if let Some(statuses) = statuses
+            && !self.shapes.specialization.initializes_builtins()
+        {
+            let test = match kind(ctx, value)? {
+                Kind::Exception => Intrinsic::ExceptionIs,
+                Kind::Json => Intrinsic::JsonExceptionIs,
+                _ => return Ok(self.boolean(ctx, false)),
+            };
+            let bits = self.i32(ctx, statuses.into());
+            return Ok(self.intrinsic(ctx, test, vec![value, bits]));
+        }
+        let value = self.box_json(ctx, value)?;
+        let name = self.string(ctx, ty);
+        Ok(self.intrinsic(ctx, Intrinsic::JsonInstanceOf, vec![value, name]))
     }
 
     /// `BigInt(value)` of a number or bigint.
@@ -247,64 +151,51 @@ impl<'s> FunctionBuilder<'s, '_> {
         conversion: Intrinsic,
     ) -> Result<Value> {
         let value = self.expression(ctx, expr)?;
-        let value = if let Some(json) = self.json_operand(ctx, value) {
-            self.guest_intrinsic(ctx, conversion, vec![json])?
-        } else if crate::lower::value_unions::is_value_union(
-            ctx,
-            present_type(ctx, value.get_type(ctx)),
-        ) {
-            let json = self.box_json(ctx, value)?;
-            self.guest_intrinsic(ctx, conversion, vec![json])?
-        } else {
-            self.arithmetic(ctx, value)?
-        };
-        let value = self.boolean_number(ctx, value)?;
-        Ok(match kind(ctx, value)? {
-            Kind::BigInt if conversion == Intrinsic::JsonNumberCall => {
-                self.intrinsic(ctx, Intrinsic::BigIntToNumber, vec![value])
-            }
-            // ToNumber of a BigInt throws Node's TypeError, which the dynamic conversion raises.
-            Kind::BigInt => {
-                let json = self.box_json(ctx, value)?;
-                self.intrinsic(ctx, Intrinsic::JsonToNumber, vec![json])
-            }
-            Kind::String => self.intrinsic(ctx, Intrinsic::StringToNumber, vec![value]),
-            Kind::Number => value,
-            _ => {
-                bail_unsupported!("Number conversion requires a number, bigint, string or boolean")
-            }
-        })
+        self.convert_number(ctx, value, conversion)
     }
 
-    pub(super) fn data_view(&mut self, ctx: &mut Context, args: &'s [Expr]) -> Result<Value> {
-        let Some((buffer, rest)) = args.split_first() else {
-            bail_diag!(codes::TYPE_MISMATCH, "DataView requires an ArrayBuffer");
-        };
-        let buffer = self.typed_operand(ctx, buffer, Kind::ByteBuffer, "an ArrayBuffer")?;
-        let offset = self.number_or(ctx, rest.first(), 0.0)?;
+    pub(super) fn convert_number(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        conversion: Intrinsic,
+    ) -> Result<Value> {
         let number = FP64Type::get(ctx).into();
-        let optional = perry_mir::OptionalType::get(ctx, number).into();
-        let length = match rest.get(1) {
-            Some(expr) => self.coerced_operand(ctx, expr, optional)?,
-            None => self.emit_value(UndefinedOp::with_type(ctx, optional), ctx),
-        };
-        for extra in rest.iter().skip(2) {
-            self.effect(ctx, extra)?;
+        if optional_value(ctx, value.get_type(ctx)) == Some(number) {
+            return Ok(self.emit_value(ToNumberOp::new(ctx, value), ctx));
         }
-        Ok(self.intrinsic(ctx, Intrinsic::DataViewNew, vec![buffer, offset, length]))
+        self.map_present(
+            ctx,
+            value,
+            number,
+            |b, ctx| Ok(b.number(ctx, f64::NAN)),
+            |b, ctx| Ok(b.number(ctx, 0.0)),
+            |b, ctx, value| match Kind::of(ctx, value.get_type(ctx)) {
+                Some(Kind::Number) => Ok(value),
+                Some(Kind::Boolean) => b.choose(
+                    ctx,
+                    number,
+                    value,
+                    |b, ctx| Ok(b.number(ctx, 1.0)),
+                    |b, ctx| Ok(b.number(ctx, 0.0)),
+                ),
+                Some(Kind::String) => Ok(b.intrinsic(ctx, Intrinsic::StringToNumber, vec![value])),
+                Some(Kind::BigInt) if conversion == Intrinsic::JsonNumberCall => {
+                    Ok(b.intrinsic(ctx, Intrinsic::BigIntToNumber, vec![value]))
+                }
+                _ => {
+                    let json = b.box_json(ctx, value)?;
+                    b.guest_intrinsic(ctx, conversion, vec![json])
+                }
+            },
+        )
     }
 
-    pub(super) fn raise_error(&mut self, ctx: &mut Context, kind: ErrorKind, msg: &str) {
+    pub(super) fn raise_error(&mut self, ctx: &mut Context, kind: ErrorKind, msg: &str) -> Value {
         let message = self.string(ctx, msg);
-        self.raise_message(ctx, kind, message);
-    }
-
-    /// Raise a new error of `kind` with the string `message`.
-    pub(super) fn raise_message(&mut self, ctx: &mut Context, kind: ErrorKind, message: Value) {
         let error = self.emit_value(ErrorNewOp::new(ctx, kind, message), ctx);
-        let status = self.emit_value(RaiseOp::new(ctx, error), ctx);
-        self.propagate(ctx, status);
-        self.after_terminator(ctx);
+        self.raise_reason(ctx, error);
+        self.never_value(ctx)
     }
 
     /// `new TextDecoder(label?, { fatal?, ignoreBOM? })`, UTF-8 only.
@@ -357,18 +248,100 @@ impl<'s> FunctionBuilder<'s, '_> {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
+    /// All argument expressions precede ToNumber, which can run guest code.
+    pub(super) fn numeric_values(
+        &mut self,
+        ctx: &mut Context,
+        op: Intrinsic,
+        mut args: Vec<Value>,
+    ) -> Result<Value> {
+        for (index, arg) in args.iter_mut().enumerate() {
+            *arg = if index == 0 && op.operand_type(ctx, index) == Some(StringType::get(ctx).into())
+            {
+                self.display(ctx, *arg)?
+            } else {
+                self.convert_number(ctx, *arg, Intrinsic::JsonToNumber)?
+            };
+        }
+        if op == Intrinsic::ParseInt && args.len() == 1 {
+            args.push(self.number(ctx, 0.0));
+        }
+        Ok(match op {
+            Intrinsic::MathMin | Intrinsic::MathMax => {
+                let initial = self.extremum_identity(ctx, op);
+                args.into_iter().fold(initial, |previous, item| {
+                    self.intrinsic(ctx, op, vec![previous, item])
+                })
+            }
+            Intrinsic::MathHypot => {
+                let array =
+                    self.emit_value(ArrayNewOp::new(ctx, FP64Type::get(ctx).into(), args), ctx);
+                self.intrinsic(ctx, op, vec![array])
+            }
+            _ => self.intrinsic(ctx, op, args),
+        })
+    }
+
+    fn extremum_identity(&mut self, ctx: &mut Context, op: Intrinsic) -> Value {
+        self.number(
+            ctx,
+            if op == Intrinsic::MathMax {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            },
+        )
+    }
+
+    pub(super) fn numeric_array(
+        &mut self,
+        ctx: &mut Context,
+        op: Intrinsic,
+        array: Value,
+    ) -> Result<Value> {
+        match op {
+            Intrinsic::MathMin | Intrinsic::MathMax => {
+                let initial = self.extremum_identity(ctx, op);
+                let slot = self.entry_slot(ctx, initial.get_type(ctx));
+                self.store(ctx, slot, initial);
+                let zero = self.number(ctx, 0.0);
+                let len = self.array_length(ctx, array);
+                self.index_loop(ctx, "extremum", zero, len, |b, ctx, i, _, _| {
+                    let item = b.element_at(ctx, array, i)?;
+                    let value = b.convert_number(ctx, item, Intrinsic::JsonToNumber)?;
+                    let previous = b.load(ctx, slot)?;
+                    let next = b.intrinsic(ctx, op, vec![previous, value]);
+                    b.store(ctx, slot, next);
+                    Ok(())
+                })?;
+                self.load(ctx, slot)
+            }
+            Intrinsic::MathHypot => {
+                let input = self.iterable_input(ctx, array)?;
+                let numbers = self.collect_items(ctx, input, |b, ctx, item, _, _| {
+                    b.convert_number(ctx, item, Intrinsic::JsonToNumber)
+                        .map(super::control_flow::ArrayOutput::Item)
+                })?;
+                Ok(self.intrinsic(ctx, op, vec![numbers]))
+            }
+            _ => {
+                let args = (0..op.arity())
+                    .map(|i| self.packed_argument(ctx, array, i as f64))
+                    .collect::<Result<_>>()?;
+                self.numeric_values(ctx, op, args)
+            }
+        }
+    }
+
     pub(super) fn boxed_builtin(
         &mut self,
         ctx: &mut Context,
         row: &Builtin,
         receiver: Value,
-        argc: Value,
         packed: Value,
     ) -> Result<Value> {
-        let array = packed.get_type(ctx);
-        let first = self.packed_argument(ctx, packed, 0.0)?;
-        let builtin = row.action;
-        Ok(match builtin {
+        Ok(match row.action {
+            BoxedBuiltin::Numeric(op) => return self.numeric_array(ctx, op, packed),
             BoxedBuiltin::Throws(message) => {
                 self.raise_error(ctx, ErrorKind::TypeError, message);
                 self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])
@@ -379,7 +352,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let receiver = self.defined(ctx, receiver)?;
                 let text = self.display(ctx, receiver)?;
                 let text = self.box_json(ctx, text)?;
-                let subkind = self.i32(ctx, 3);
+                let subkind = self.i32(ctx, u64::from(perry_mir::iteration::STRING_ITERATOR));
                 self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![text, subkind])
             }
             BoxedBuiltin::Resume(kind, mode) => {
@@ -401,29 +374,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.emit(ReturnOp::new(ctx, vec![value]), ctx);
                     self.switch_to(valid);
                 }
+                let first = self.packed_argument(ctx, packed, 0.0)?;
                 let mode = self.number(ctx, f64::from(mode));
                 let args = self.packed_values(ctx, &[mode, first])?;
-                self.dispatch_packed(ctx, frame, None, args, false)?
-            }
-            BoxedBuiltin::Call | BoxedBuiltin::Apply => {
-                let args = if builtin == BoxedBuiltin::Call {
-                    let one = self.number(ctx, 1.0);
-                    self.slice_between(ctx, packed, one, argc, None)?
-                } else {
-                    let list = self.packed_argument(ctx, packed, 1.0)?;
-                    let absent = self.is_nullish(ctx, list)?;
-                    self.choose(
-                        ctx,
-                        array,
-                        absent,
-                        |b, ctx| b.packed_values(ctx, &[]),
-                        |b, ctx| b.argument_list(ctx, receiver, list),
-                    )?
-                };
-                self.dispatch_packed(ctx, receiver, Some(first), args, false)?
+                self.dispatch_packed(ctx, frame, args, Invocation::Call(None))?
             }
             BoxedBuiltin::SetIntegrity(level) => {
-                self.set_integrity(ctx, first, level)?;
+                let first = self.packed_argument(ctx, packed, 0.0)?;
+                self.set_integrity(ctx, first, level);
                 first
             }
         })

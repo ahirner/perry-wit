@@ -15,6 +15,7 @@ wit/deps/
 .perry/
 
 # JavaScript workspace dependencies, static site and generated package contents
+tests/upstream/zod/node_modules/
 js/node_modules/
 js/packages/*/node_modules/
 js/packages/perry-wit/bindings/

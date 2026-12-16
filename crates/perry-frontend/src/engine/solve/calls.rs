@@ -20,6 +20,29 @@ impl CallOrigin<'_> {
     }
 }
 
+impl TemplateView<'_> {
+    /// Array built-ins infer each argument independently. A bound on its type parameter
+    /// relates it to the receiver element, including the list alternative of `T | T[]`.
+    fn argument_bound(&self, position: usize) -> Option<&HirType> {
+        let (_, param) = self
+            .source_params()
+            .enumerate()
+            .find(|(i, param)| param.is_rest || *i == position)?;
+        let ty = match &param.ty {
+            HirType::Array(item) if param.is_rest => item.as_ref(),
+            ty => ty,
+        };
+        let (HirType::TypeVar(name) | HirType::Named(name)) = ty else {
+            return None;
+        };
+        self.type_params
+            .iter()
+            .find(|var| var.name == *name)?
+            .constraint
+            .as_deref()
+    }
+}
+
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn resource_owner(&self, ty: Ty) -> Option<u32> {
         match self.types.kind(ty) {
@@ -32,7 +55,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    pub(super) fn eval_args(&mut self, s: &mut EvalState<'h>, args: &'h [Expr]) -> Result<Vec<Ty>> {
+    pub(super) fn eval_args(&mut self, s: &mut EvalState, args: &'h [Expr]) -> Result<Vec<Ty>> {
         args.iter().map(|a| self.eval_expr(s, a)).collect()
     }
 
@@ -44,17 +67,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         args: &'h [Expr],
         types: &[Ty],
     ) -> Option<Ty> {
-        use crate::collections::Yield;
         use perry_mir::Intrinsic::{
             CollectionSlot, NewCollectionEntry, RetireCollectionEntry, SetCollectionSlot,
         };
+        use perry_mir::iteration::Yield;
         if !matches!(
             op,
             CollectionSlot | SetCollectionSlot | NewCollectionEntry | RetireCollectionEntry
         ) {
             return None;
         }
-        let receiver = self.types.strip_nullish(types[0]).0;
+        let receiver = self.types.strip_nullish(*types.first()?).0;
         let slot = hir_compat::collection_slot(op, args);
         match self.types.kind(receiver) {
             TyKind::Bottom => Some(Ty::BOTTOM),
@@ -62,7 +85,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             TyKind::Tuple(fields) => {
                 let field = *self.types.ty_slice(fields).get(slot?)?;
                 if op == SetCollectionSlot {
-                    self.record_coercion(inst, &args[2], types[2], field);
+                    self.record_coercion(inst, args.get(2)?, *types.get(2)?, field);
                     Some(Ty::VOID)
                 } else {
                     Some(field)
@@ -88,9 +111,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 if op == NewCollectionEntry {
                     let [key, _] = entry.key_value();
-                    self.record_coercion(inst, &args[1], types[1], key);
+                    self.record_coercion(inst, args.get(1)?, *types.get(1)?, key);
                     if let Yield::Pair(_, value) = entry {
-                        self.record_coercion(inst, &args[2], types[2], value);
+                        self.record_coercion(inst, args.get(2)?, *types.get(2)?, value);
                     }
                     Some(row)
                 } else if op == CollectionSlot {
@@ -119,17 +142,32 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_object_fields<'b>(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
+        expr: &'h Expr,
         pairs: impl Iterator<Item = (&'b str, &'h Expr)>,
+        expected: Option<Ty>,
     ) -> Result<Ty> {
+        let fields = expected.and_then(|ty| {
+            shapes::generics::Resolver::new(self.ctx, self.decls, self.types).record(ty, 0)
+        });
         let mut props: Vec<crate::engine::types::ObjectProp> = Vec::new();
-        for (name, expr) in pairs {
-            let ty = self.eval_expr(s, expr)?;
-            self.invalidate_conservative_cell(ty);
+        for (position, (name, expr)) in pairs.enumerate() {
+            let context = fields
+                .and_then(|props| {
+                    self.types
+                        .matching_field(props, position, |id| self.types.name_str(id) == name)
+                })
+                .map(|field| field.ty)
+                .filter(|&ty| self.types.fixes_layout(ty));
+            let ty = self.eval_expected(s, expr, context)?;
+            let ty = context
+                .and_then(|target| self.contextual_array(expr, ty, target))
+                .unwrap_or(ty);
+            self.invalidate_local_array(ty);
             let ty = self.escaping_type(s.inst, ty);
             // An object the runtime module makes, such as an iterator result, holds values the
             // program already reaches.
-            if !self.reads_enumerable_keys(s.inst) {
+            if !self.runs_natively(s.inst) {
                 self.place(ty)?;
             }
             self.site_mut(s.inst, expr)?.erased = self
@@ -146,66 +184,78 @@ impl<'h, 'a> Solver<'h, 'a> {
         if props.iter().any(|p| p.ty == Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
         }
-        Ok(self.closed_object(s.inst, props))
+        Ok(self.closed_object(s.inst, expr, props))
     }
 
-    /// Interns a closed record, subscribing `inst` to any later widening of its nullish fields.
-    pub(super) fn closed_object(
+    pub(super) fn import_result(
         &mut self,
-        inst: InstanceId,
-        mut props: Vec<crate::engine::types::ObjectProp>,
+        member: crate::wit::MemberId,
+        kind: crate::wit::ImportKind,
     ) -> Ty {
-        let mut has_nullish = props.iter().any(|p| self.types.is_nullish_only(p.ty));
-        while has_nullish {
-            let current = self.types.intern_properties(&props);
-            self.subscriptions.read(inst, Fact::WidenedRecord(current));
-            let Some(widened) = self.facts.widened_fields.get(&current) else {
-                break;
-            };
-            let mut changed = false;
-            has_nullish = false;
-            for prop in &mut props {
-                if self.types.is_nullish_only(prop.ty) {
-                    if widened.contains(&prop.name) {
-                        prop.ty = Ty::DYNAMIC;
-                        changed = true;
-                    } else {
-                        has_nullish = true;
-                    }
+        use crate::wit::ImportResult;
+        let result = member.signature(self.decls.world).outcome(kind);
+        let mut reference = |value: Option<crate::wit::WitValue<'_>>| {
+            value.map_or(Ty::VOID, |v| {
+                self.types.wit_type(self.ctx, v, WitView::Reference)
+            })
+        };
+        match result {
+            ImportResult::Value(value) | ImportResult::Resource(_, value) => reference(value),
+            ImportResult::Throws(result) => reference(result.ok),
+            ImportResult::Async(value) => {
+                let ty = reference(value);
+                if matches!(self.types.kind(ty), TyKind::Promise(..)) {
+                    ty
+                } else {
+                    self.types.promise(ty)
                 }
             }
-            if !changed {
-                break;
+        }
+    }
+
+    pub(super) fn resource_call(
+        &mut self,
+        s: &mut EvalState,
+        call: SourceCall<'h>,
+        owner: u32,
+        key: hir_compat::MemberKey<'h>,
+    ) -> Result<Ty> {
+        use hir_compat::MemberKey::*;
+        let member = match key {
+            Named(name, _) => self.decls.world.method(owner, name),
+            Computed(index, _) if self.index.expressions.is_dispose_key(index) => {
+                self.decls.world.destructor(owner)
             }
-        }
-        self.types.object(&props, None)
+            Computed(..) => None,
+        };
+        let (Some(member), Some(args)) = (member, call.args.plain()) else {
+            let error = match key {
+                Named(name, _) => Diagnostic::unsupported(format!(
+                    "method {name} is not supported on WIT resource yet"
+                )),
+                Computed(..) => Diagnostic::unsupported(
+                    "computed method or element calls on WIT resources require a declared member",
+                ),
+            };
+            return Err(self.annotate_expr_error(s, error, key.offset()));
+        };
+        let inputs = self.eval_args(s, args)?;
+        self.observe_promise_rejections(s.inst, &inputs);
+        Ok(self.import_method(s.inst, call.site, member))
     }
 
-    pub(super) fn resource_result(&mut self, member: crate::wit::MemberId) -> Ty {
-        let sig = member.signature(self.decls.world);
-        let ret = sig
-            .result
-            .and_then(|value| {
-                Some(crate::wit::WitValue {
-                    ty: if sig.is_async {
-                        value.ty
-                    } else {
-                        value.result().map_or(Some(value.ty), |r| r.ok)?
-                    },
-                    ..value
-                })
-            })
-            .map_or(Ty::VOID, |value| {
-                self.types.wit_type(self.ctx, value, WitView::Reference)
-            });
-        if sig.is_async && !matches!(self.types.kind(ret), TyKind::Promise(..)) {
-            self.types.promise(ret)
-        } else {
-            ret
-        }
+    pub(super) fn import_method(
+        &mut self,
+        inst: InstanceId,
+        expr: &'h Expr,
+        member: crate::wit::MemberId,
+    ) -> Ty {
+        let kind = crate::wit::ImportKind::Method;
+        self.record_site(inst, expr, SiteResolution::Import(member, kind));
+        self.import_result(member, kind)
     }
 
-    pub(super) fn eval_call(&mut self, s: &mut EvalState<'h>, call: SourceCall<'h>) -> Result<Ty> {
+    pub(super) fn eval_call(&mut self, s: &mut EvalState, call: SourceCall<'h>) -> Result<Ty> {
         let SourceCall {
             site: expr,
             callee,
@@ -214,6 +264,89 @@ impl<'h, 'a> Solver<'h, 'a> {
         } = call;
         let callee = match callee {
             crate::source::Callee::Value(callee) => callee,
+            crate::source::Callee::Apply { function, receiver } => {
+                let mut callee = self.eval_expr(s, function)?;
+                if callee == Ty::BOTTOM {
+                    return Ok(Ty::BOTTOM);
+                }
+                let this = if call.args.plain().is_some() && self.types.is_function_set(callee) {
+                    receiver.map_or(Ok(Ty::VOID), |value| self.eval_expr(s, value))?
+                } else {
+                    self.record_coercion(s.inst, function, callee, Ty::DYNAMIC);
+                    callee = Ty::DYNAMIC;
+                    receiver.map_or(Ok(Ty::VOID), |value| {
+                        self.eval_coerced(s, value, Ty::DYNAMIC)
+                    })?
+                };
+                let (inputs, spread) = self.call_inputs(s, call.args)?;
+                return self.eval_callable(s, call, callee, Some(this), &inputs, spread);
+            }
+            crate::source::Callee::New {
+                constructor,
+                new_target,
+            } => {
+                let ty = self.eval_expr(s, constructor)?;
+                if let Some(args) = call.args.plain() {
+                    let inputs = self.eval_args(s, args)?;
+                    if let Expr::Call { callee, args, .. } = constructor
+                        && let Some(hir_compat::RuntimeCall::Unresolved(name, _)) =
+                            hir_compat::runtime_call(callee, args)
+                        && !self.hir.locations.is_javascript(byte_offset)
+                    {
+                        self.check_host_arguments(s, name, &inputs, byte_offset)?;
+                    }
+                    if ty == Ty::BOTTOM || inputs.contains(&Ty::BOTTOM) {
+                        return Ok(Ty::BOTTOM);
+                    }
+                    if new_target.is_none()
+                        && let TyKind::ClassConstructor(class) = self.types.kind(ty)
+                    {
+                        let id = self.construct_class(
+                            class,
+                            &inputs,
+                            Vec::new(),
+                            byte_offset,
+                            Some(s.inst),
+                        )?;
+                        self.bind_constructor(
+                            id,
+                            &inputs,
+                            classes::Construction::Direct(s.inst, args),
+                        );
+                        self.record_site(s.inst, expr, SiteResolution::ClassNew(id));
+                        return Ok(self.instance_type(s.inst, id));
+                    }
+                    self.coerce_arguments(s.inst, args, &inputs, Ty::DYNAMIC);
+                } else if let Arguments::Packed(list) = call.args {
+                    self.eval_expr(s, list)?;
+                } else {
+                    let Some((inputs, _)) = self.reachable_call_inputs(s, call, None)? else {
+                        return Ok(Ty::NEVER);
+                    };
+                    for ty in inputs {
+                        self.make_dynamic(ty);
+                    }
+                }
+                self.record_coercion(s.inst, constructor, ty, Ty::DYNAMIC);
+                if let Some(target) = new_target {
+                    self.eval_coerced(s, target, Ty::DYNAMIC)?;
+                }
+                self.boxed_dispatcher();
+                self.record_site(s.inst, expr, SiteResolution::Call(CallTarget::Construct));
+                return Ok(Ty::DYNAMIC);
+            }
+            crate::source::Callee::Numeric => {
+                let Some((inputs, spread)) = self.reachable_call_inputs(s, call, None)? else {
+                    return Ok(Ty::NEVER);
+                };
+                for ty in inputs {
+                    if spread.is_some() {
+                        self.make_dynamic(ty);
+                    }
+                    self.convert_to_primitive(s.inst, ty)?;
+                }
+                return Ok(Ty::NUMBER);
+            }
             crate::source::Callee::Builtin(function)
             | crate::source::Callee::Constructor(function) => {
                 let Some((arg_tys, _)) = self.reachable_call_inputs(s, call, None)? else {
@@ -237,19 +370,20 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if arg_tys.contains(&Ty::BOTTOM) {
                     return Ok(Ty::BOTTOM);
                 }
-                if let Some(cid) = self
-                    .index
-                    .expressions
-                    .symbol(self.decls, expr)
-                    .and_then(|s| s.class_id())
-                {
-                    let tid = self.index.static_method(cid, method);
-                    // A static that no class of the heritage defines is the inherited member of
-                    // a built-in constructor, which the constructor's dynamic value calls.
-                    if self.is_constructor_escaped(cid, s.inst)
-                        || tid.is_some_and(|tid| self.index.view(tid).uses_this)
-                        || (tid.is_none() && self.extends_builtin(cid))
-                    {
+                if let Some(cid) = self.referenced_class(expr) {
+                    let member = self.index.static_member(cid, method);
+                    let dynamic = match member {
+                        Some((MemberKind::Method, tid)) => self.index.view(tid).uses_this,
+                        Some(_) => true,
+                        None => {
+                            self.extends_builtin(cid)
+                                || self
+                                    .index
+                                    .builtin_at(self.constructor_homes(cid), method)
+                                    .is_some()
+                        }
+                    };
+                    if self.is_constructor_escaped(cid, s.inst) || dynamic {
                         self.facts.escape_constructor(self.index, cid);
                         self.construct_class(cid, &[], Vec::new(), byte_offset, Some(s.inst))?;
                         let homes = self.constructor_homes(cid);
@@ -261,11 +395,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 self.make_dynamic(ty);
                             }
                         }
-                        let target = self.boxed_dispatcher(byte_offset).call(true);
+                        let target = self.boxed_dispatcher().call(true);
                         self.record_site(s.inst, expr, SiteResolution::Call(target));
                         return Ok(Ty::DYNAMIC);
                     }
-                    if let Some(tid) = tid {
+                    if let Some((_, tid)) = member {
                         return self.class_call(s.inst, call, tid, None, &arg_tys);
                     }
                 }
@@ -301,12 +435,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         if let (Some(builtin), Some(args)) = (builtin, call.args.plain()) {
             match builtin {
-                "queueMicrotask" | "process.nextTick" => {
+                "process.nextTick" => {
                     return Err(self.annotate_expr_error(
                         s,
-                        Diagnostic::unsupported(format!(
-                            "{builtin} is not supported: this runtime has no microtask queue"
-                        )),
+                        Diagnostic::unsupported("process.nextTick is not supported"),
                         byte_offset,
                     ));
                 }
@@ -332,17 +464,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                     None => Ok(Ty::OPEN),
                 };
             }
-            if let Some((local, value)) = hir_compat::checked_local(callee, args) {
-                let result = value.map_or(Ok(Ty::VOID), |value| self.eval_expr(s, value))?;
-                self.eval_local_get(s, local, None)?;
-                return Ok(result);
-            }
             let arg_tys = self.eval_args(s, args)?;
             if let Some(runtime_call) = hir_compat::runtime_call(callee, args) {
                 use hir_compat::RuntimeCall::*;
                 match runtime_call {
-                    AppendArraySlot(_, value) => {
-                        self.push_argument(s.inst, arg_tys[0], value, arg_tys[1], false)?;
+                    ToNumeric(value) => return self.coerce_numeric(s.inst, self.operand(value).ty),
+                    AppendArraySlot(array, value) => {
+                        self.append_slot(s.inst, array, value);
                         return Ok(Ty::VOID);
                     }
                     NativeTypedArray { .. }
@@ -385,14 +513,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.record_site(s.inst, expr, SiteResolution::FoldBool(matches));
                         return Ok(self.types.boolean_literal(matches));
                     }
-                    CopyArraySlots(_, _) => {
-                        return Ok(self.resolve_cell_read(s.inst, arg_tys[0]));
+                    CopyArraySlots(first, _) => {
+                        return Ok(self.resolve_cell_read(s.inst, self.operand(first).ty));
                     }
                     CaptureFree => {
-                        let known = matches!(
-                            self.types.kind(arg_tys[0]),
-                            TyKind::Regex(shape) if matches!(shape.captures, Some((0, _)))
-                        );
+                        let known = arg_tys.first().is_some_and(|&ty| {
+                            matches!(
+                                self.types.kind(ty),
+                                TyKind::Regex(shape) if matches!(shape.captures, Some((0, _)))
+                            )
+                        });
                         self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                         return Ok(self.types.boolean_literal(known));
                     }
@@ -415,8 +545,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                         return Ok(self.types.boolean_literal(known));
                     }
-                    MapStorage(_) => {
-                        let storage = self.resolve_cell_read(s.inst, arg_tys[0]);
+                    MapStorage(source) => {
+                        let input = self.operand(source).ty;
+                        let storage = self.resolve_cell_read(s.inst, input);
                         let row =
                             builtins::iterated_element(self.ctx, self.decls, self.types, storage)
                                 .unwrap_or(Ty::BOTTOM);
@@ -427,7 +558,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 self.types
                                     .tuple(&[Ty::DYNAMIC, values, Ty::BOOLEAN, Ty::NUMBER]);
                             let array = self.types.array(row);
-                            self.constrain_array_element(arg_tys[0], array);
+                            self.constrain_array_element(input, array);
                             row
                         } else {
                             row
@@ -441,23 +572,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let name = shapes::TypeName::new(self.ctx, "Map".into());
                         return Ok(self.types.generic(name, &[key, value]));
                     }
-                    Iterator(_, method, array) => {
-                        let source = self.resolve_cell_read(s.inst, arg_tys[0]);
+                    Iterator(input, view) => {
+                        let source = self.resolve_cell_read(s.inst, self.operand(input).ty);
+                        let home = view.home();
                         if let Some(view) =
-                            builtins::iterator_view(self.ctx, self.types, source, method)
+                            builtins::iterator_view(self.ctx, self.types, source, view)
                         {
                             return Ok(view);
                         }
                         self.facts
                             .observe_dynamic_source(DynamicSource::IteratorProtocol);
-                        if array {
-                            self.read_home(s.inst, Home::ArrayIteratorPrototype);
-                        } else {
-                            self.read_home(s.inst, Home::MapIteratorPrototype);
-                            self.read_home(s.inst, Home::SetIteratorPrototype);
-                        }
-                        self.record_home_read(s.inst, BuiltinRead::Exact, Home::IteratorPrototype);
-                        self.record_coercion(s.inst, &args[0], source, Ty::DYNAMIC);
+                        self.read_home(s.inst, home);
+                        self.record_coercion(s.inst, input, source, Ty::DYNAMIC);
                         return Ok(Ty::DYNAMIC);
                     }
                     Is(class) => {
@@ -474,9 +600,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                             return Ok(result);
                         }
                         if op == perry_mir::Intrinsic::JsonHasBrand
-                            && let [_, Expr::String(class)] = args
+                            && let [input, Expr::String(class)] = args
                             && let Some(known) =
-                                self.types.instance_test(self.ctx, arg_tys[0], class)
+                                self.types
+                                    .instance_test(self.ctx, self.operand(input).ty, class)
                         {
                             self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                             return Ok(self.types.boolean_literal(known));
@@ -522,14 +649,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                         return Ok(result);
                     }
-                    Delegate(_, op) => {
-                        self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
-                        return Ok(if matches!(op, hir_compat::Delegate::Kind(_)) {
-                            self.types.number_literal(2.0)
-                        } else {
-                            Ty::DYNAMIC
-                        });
-                    }
                     Literal(op, _) => {
                         use hir_compat::LiteralOp::*;
                         self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
@@ -553,18 +672,40 @@ impl<'h, 'a> Solver<'h, 'a> {
                         {
                             self.write_local_value(s, local, Ty::DYNAMIC)?;
                         }
+                        if op == Spread {
+                            self.plan_copy(s.inst, false)?;
+                        }
                         if op == Accessor {
-                            let target = self.boxed_dispatcher(byte_offset);
-                            self.record_site(
-                                s.inst,
-                                expr,
-                                SiteResolution::DynamicMember(Some(target)),
-                            );
+                            self.boxed_dispatcher();
+                            self.raise_type(Ty::BOXED_REASON);
                         }
                         return Ok(Ty::VOID);
                     }
-                    Uninitialized(_) => return Ok(Ty::NEVER),
-                    Unresolved(_) | CollectionEpoch | CollectionCursor { .. } | ExitCode(_) => {}
+                    Throw(..) => {
+                        let error = self.types.named(self.ctx, "Error");
+                        self.raise_type(error);
+                        return Ok(Ty::NEVER);
+                    }
+                    Unresolved(name, function)
+                        if self.hir.locations.javascript_binding(
+                            byte_offset,
+                            s.current_span,
+                            &self.index.view(self.instances[s.inst].template).name,
+                        ) =>
+                    {
+                        self.global_binding(s.inst, name)?;
+                        let target = self.runtime_instance(function, Some(s.inst))?;
+                        if function == Runtime::AssignGlobal {
+                            self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
+                        }
+                        self.record_site(
+                            s.inst,
+                            expr,
+                            SiteResolution::Call(FunctionTarget::Direct(target).call(false)),
+                        );
+                        return Ok(Ty::DYNAMIC);
+                    }
+                    Unresolved(..) | CollectionEpoch | CollectionCursor { .. } | ExitCode(_) => {}
                 }
             }
             match binding {
@@ -598,20 +739,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     ));
                 }
                 Some(Imported::WriteFile) => return Ok(self.types.promise(Ty::VOID)),
-                Some(Imported::Foreign(id)) => {
-                    self.observe_promise_rejections(s.inst, &arg_tys);
-                    let sig = id.signature(self.decls.world);
-                    let ret = sig.result.map_or(Ty::VOID, |ty| {
-                        self.types.wit_type(self.ctx, ty, WitView::Reference)
-                    });
-                    return Ok(
-                        if sig.is_async && !matches!(self.types.kind(ret), TyKind::Promise(..)) {
-                            self.types.promise(ret)
-                        } else {
-                            ret
-                        },
-                    );
-                }
                 _ => {}
             }
             if binding.is_none() && hir_compat::is_source_extern(name, byte_offset) {
@@ -626,20 +753,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             Some((object, key @ hir_compat::MemberKey::Computed(index, offset))) => {
                 let receiver = self.eval_object(s, object, key)?;
                 let (stripped, _) = self.types.strip_nullish(receiver);
-                if let Some(args) = call.args.plain()
-                    && let Some(owner) = self.resource_owner(stripped)
-                    && let Some(member) = self
-                        .index
-                        .expressions
-                        .receiver(object)
-                        .and_then(|group| group.member(self.decls.world, owner))
-                {
-                    self.eval_args(s, args)?;
-                    self.record_site(s.inst, expr, SiteResolution::ResourceCall(member));
-                    return Ok(Ty::VOID);
-                }
-                if self.resource_owner(stripped).is_some() {
-                    return Err(self.annotate_expr_error(s, Diagnostic::unsupported("computed method or element calls on WIT resources require a declared member"), offset));
+                if let Some(owner) = self.resource_owner(stripped) {
+                    return self.resource_call(s, call, owner, key);
                 }
                 if matches!(index, Expr::WellKnownSymbol("iterator"))
                     && let Some(template) =
@@ -677,76 +792,50 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// A literal argument list calls a known function with its receiver and argument types.
     /// A dynamic list uses CreateListFromArrayLike before dispatch.
-    pub(super) fn eval_reflect_apply(
-        &mut self,
-        s: &mut EvalState<'h>,
-        expr: &'h Expr,
-        [func, this, args]: [&'h Expr; 3],
-    ) -> Result<Ty> {
-        let callee = self.eval_expr(s, func)?;
-        if callee == Ty::BOTTOM {
-            return Ok(Ty::BOTTOM);
-        }
-        if let Expr::Array(items, _) = args
-            && self.types.is_function_set(callee)
-        {
-            let receiver = self.eval_expr(s, this)?;
-            let inputs = self.eval_args(s, items)?;
-            let call = SourceCall {
-                site: expr,
-                callee: crate::source::Callee::Value(func),
-                args: Arguments::Plain(items),
-                type_args: &[],
-                offset: expr.byte_offset().unwrap_or_default(),
-            };
-            return self.eval_callable(s, call, callee, Some(receiver), &inputs, None);
-        }
-        self.record_coercion(s.inst, func, callee, Ty::DYNAMIC);
-        if self.eval_coerced(s, this, Ty::DYNAMIC)? == Ty::BOTTOM {
-            return Ok(Ty::BOTTOM);
-        }
-        let operands = match args {
-            Expr::Array(items, _) => items.as_slice(),
-            list => {
-                self.demand_runtime(s.inst, Runtime::ArgumentList)?;
-                std::slice::from_ref(list)
-            }
-        };
-        for operand in operands {
-            if self.eval_coerced(s, operand, Ty::DYNAMIC)? == Ty::BOTTOM {
-                return Ok(Ty::BOTTOM);
-            }
-        }
-        let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
-        self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
-        Ok(Ty::DYNAMIC)
-    }
-
-    pub(super) fn boxed_dispatcher(&mut self, offset: u32) -> FunctionTarget {
-        if !self.facts.has_boxed_call {
-            self.facts.has_boxed_call = true;
-            self.facts.mark(Fact::HasBoxedCall);
-        }
-        let args = self.types.array(Ty::DYNAMIC);
-        FunctionTarget::Boxed(self.intern_helper(HelperSpec::BoxedDispatcher(args), offset))
-    }
-
-    pub(super) fn is_dynamic(&mut self, template: TemplateId, reader: InstanceId) -> bool {
-        self.subscriptions.read(reader, Fact::Dynamic(template));
-        self.facts.dynamic.contains(template.index())
+    pub(super) fn boxed_dispatcher(&mut self) -> FunctionTarget {
+        self.facts.observe_dynamic_source(DynamicSource::BoxedCall);
+        FunctionTarget::Boxed
     }
 
     pub(super) fn is_constructor_escaped(&mut self, class: ClassId, reader: InstanceId) -> bool {
-        let mut escaped = false;
-        for ancestor in self.index.ancestry(class) {
-            self.subscriptions
-                .read(reader, Fact::EscapedConstructor(ancestor));
-            escaped |= self
-                .facts
-                .escaped_constructors
-                .contains(ancestor.0 as usize);
-        }
-        escaped
+        self.index
+            .ancestry(class)
+            .any(|ancestor| self.facts.query(reader, Flag::EscapedConstructor(ancestor)))
+    }
+
+    pub(super) fn add_boxed_arm(&mut self, arm: DispatchArm) -> BoxedId {
+        let prototype = self.index.view(arm.identity.template).function_prototype();
+        self.facts.flags.homes.insert(Homes::instance(prototype));
+        self.facts.flags.homes.insert(Homes::instance("Function"));
+        self.boxed.push(arm)
+    }
+
+    fn dispatch_arm(
+        &mut self,
+        identity: FuncIdentity,
+        caller: InstanceId,
+        script: Option<&str>,
+        link: ArmLink,
+    ) -> Result<BoxedId> {
+        let (template, invocation) = match script {
+            Some(name) => (self.index.runtime_template(name)?, Invocation::Builtin),
+            None => (identity.template, Invocation::Boxed),
+        };
+        let function = self.index.view(template);
+        let receiver = function.takes_receiver();
+        let args = vec![Ty::DYNAMIC; function.input_arity()];
+        let target = self.request_instance(InstanceReq {
+            invocation,
+            ..InstanceReq::new(template, &args, Some(caller))
+                .owner(identity.capture_owner)
+                .receiver(receiver.then_some(Receiver::Object(Ty::DYNAMIC)))
+        })?;
+        Ok(self.add_boxed_arm(DispatchArm {
+            link,
+            identity,
+            target,
+            receiver,
+        }))
     }
 
     /// The boxed dispatcher arm calling `identity` with dynamic arguments. Each identity has
@@ -756,55 +845,42 @@ impl<'h, 'a> Solver<'h, 'a> {
         identity: FuncIdentity,
         caller: InstanceId,
     ) -> Result<BoxedId> {
-        let mut link = self.boxed_templates[identity.template];
+        let head = self.template_uses[identity.template].arm;
+        let mut link = head;
         while let Some(index) = link {
-            if self.boxed[index].identity == identity {
+            let arm = self.boxed[index];
+            if arm.identity == identity {
                 return Ok(index);
             }
-            link = self.boxed[index].next;
+            let ArmLink::Capture(next) = arm.link else {
+                break;
+            };
+            link = Some(next);
         }
         let kind = self.index.view(identity.template).kind;
-        // A built-in member that `runtime.ts` implements calls its function there.
-        let (template, invocation) = match kind {
+        let script = match kind {
             TemplateKind::Builtin(Builtin {
                 action: BoxedBuiltin::Script(name),
                 ..
-            })
-            | TemplateKind::BuiltinCall(Builtin {
-                call: Some(name), ..
-            }) => (self.index.runtime_template(name)?, Invocation::Builtin),
-            _ => (identity.template, Invocation::Boxed),
+            }) => Some(*name),
+            _ => None,
         };
-        let function = self.index.view(template);
-        let receiver = function.takes_receiver();
-        let arity = if matches!(
-            function.kind,
-            TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_)
-        ) {
-            1
-        } else {
-            function.params.len()
-        };
-        let args = vec![Ty::DYNAMIC; arity];
-        let target = self.request_instance(InstanceReq {
-            invocation,
-            ..InstanceReq::new(template, &args, Some(caller))
-                .owner(identity.capture_owner)
-                .receiver(receiver.then_some(Receiver::Object(Ty::DYNAMIC)))
-        })?;
-        let index = self.boxed.push(DispatchArm {
-            next: self.boxed_templates[identity.template],
+        let index = self.dispatch_arm(
             identity,
-            target,
-            receiver,
-        });
-        self.boxed_templates[identity.template] = Some(index);
-        // A function object reaches `Function.prototype`.
-        self.facts
-            .homes
-            .insert(Homes::of(&[Home::FunctionPrototype]));
+            caller,
+            script,
+            head.map_or(ArmLink::End, ArmLink::Capture),
+        )?;
+        self.template_uses[identity.template].arm = Some(index);
         // A constructor's prototype is its parent constructor, which holds inherited statics,
         // and a call without `new` may run another function than `new` does.
+        if matches!(
+            kind,
+            TemplateKind::Builtin(_) | TemplateKind::ClassMember(..)
+        ) {
+            self.facts
+                .mark(Fact::Flag(Flag::Dynamic(identity.template)));
+        }
         if let TemplateKind::Builtin(builtin) = kind {
             if let Some(name) = builtin.parent() {
                 let parent = (self.index.global_builtin(name)).ok_or_else(|| {
@@ -812,18 +888,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                 })?;
                 self.boxed_arm(parent.uncaptured(), caller)?;
             }
-            if let Some(call) = self.index.call_template(builtin) {
-                self.boxed_arm(call.uncaptured(), caller)?;
+            if let Some(call) = builtin.call {
+                let body = self.dispatch_arm(identity, caller, Some(call), ArmLink::End)?;
+                self.boxed[index].link = ArmLink::Call(body);
             }
         }
         // A boxed guest function can reach dynamic values as a getter or a method. A built-in
         // one, or a getter or setter `runtime.ts` makes for a built-in prototype, which only a
         // descriptor shows, does so once the program stores dynamic values where conversions
         // look (see [Self::place]).
-        let guest = !matches!(
-            kind,
-            TemplateKind::Builtin(_) | TemplateKind::BuiltinCall(_)
-        ) && !self.index.in_runtime(identity.template);
+        let guest =
+            !matches!(kind, TemplateKind::Builtin(_)) && !self.index.in_runtime(identity.template);
         if guest || self.places_dynamic {
             self.facts
                 .observe_dynamic_source(DynamicSource::CallableProperty);
@@ -833,7 +908,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_callable(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         call: SourceCall<'h>,
         callee: Ty,
         receiver: Option<Ty>,
@@ -847,7 +922,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn resolve_invocation(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         callee: Ty,
         receiver: Option<Ty>,
         inputs: &[Ty],
@@ -870,20 +945,17 @@ impl<'h, 'a> Solver<'h, 'a> {
             );
             if !self.index.in_runtime(identity.template) {
                 for &input in inputs {
-                    self.invalidate_conservative_cell(input);
+                    self.invalidate_local_array(input);
                 }
             }
             let (arm, result) = self.select_call_arm(s, identity, receiver, inputs, invocation)?;
-            let function = if self.is_escaping_env(identity.template, s.inst) {
+            let function = if self.facts.query(s.inst, Flag::Escape(identity.template)) {
                 FunctionTarget::Closure(arm.target)
             } else {
                 FunctionTarget::Direct(arm.target)
             };
             (function.call(arm.receiver), result)
-        } else if matches!(callee, Ty::OPEN | Ty::DYNAMIC)
-            || matches!(self.types.kind(callee), TyKind::Signature { .. })
-            || self.types.has_func(callee)
-        {
+        } else if self.types.may_call(callee) {
             if let CallOrigin::Source(call, _) = invocation
                 && let Some(args) = call.args.plain()
             {
@@ -894,23 +966,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             (
-                self.boxed_dispatcher(invocation.offset())
-                    .call(receiver.is_some()),
+                self.boxed_dispatcher().call(receiver.is_some()),
                 Ty::DYNAMIC,
             )
         } else {
             (CallTarget::ThrowTypeError, Ty::NEVER)
         };
         if let CallOrigin::Source(call, _) = invocation {
-            if let crate::source::Callee::Value(member) = call.callee
-                && hir_compat::member(member).is_some()
-                && (target == CallTarget::ThrowTypeError
-                    || matches!(target.callee(), Some(FunctionTarget::Boxed(_))))
-            {
-                self.site_mut(s.inst, member)?
-                    .resolution
-                    .get_or_insert(SiteResolution::DynamicMember(None));
-            }
             self.record_site(s.inst, call.site, SiteResolution::Call(target));
         }
         Ok((result, Some(target)))
@@ -918,7 +980,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn call_argument_types(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         args: Arguments<'h>,
     ) -> Result<Vec<Ty>> {
         Ok(self.call_inputs(s, args)?.0)
@@ -928,11 +990,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// element type, with the input of the first array spread.
     pub(super) fn call_inputs(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         args: Arguments<'h>,
     ) -> Result<(Vec<Ty>, Option<usize>)> {
         let mut inputs = (Vec::new(), None);
-        for (expr, spread) in args {
+        for (expr, spread) in Arguments::expand(args) {
             self.push_input(s, &mut inputs, expr, spread, None)?;
         }
         Ok(inputs)
@@ -940,13 +1002,13 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn reachable_call_inputs(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         call: SourceCall<'h>,
-        rest_element: Option<Ty>,
+        context: Option<(TemplateId, Ty)>,
     ) -> Result<Option<(Vec<Ty>, Option<usize>)>> {
         let mut inputs = (Vec::new(), None);
-        for (index, (expr, spread)) in call.args.enumerate() {
-            if self.push_input(s, &mut inputs, expr, spread, rest_element)? == Ty::NEVER {
+        for (index, (expr, spread)) in Arguments::expand(call.args).enumerate() {
+            if self.push_input(s, &mut inputs, expr, spread, context)? == Ty::NEVER {
                 self.record_site(s.inst, call.site, SiteResolution::DivergingArgument(index));
                 return Ok(None);
             }
@@ -957,34 +1019,35 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Evaluate an argument into `inputs` and return its type.
     pub(super) fn push_input(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         inputs: &mut (Vec<Ty>, Option<usize>),
         expr: &'h Expr,
         spread: bool,
-        rest_element: Option<Ty>,
+        context: Option<(TemplateId, Ty)>,
     ) -> Result<Ty> {
-        if spread && let Expr::Array(items, _) = expr {
-            let start = inputs.0.len();
-            for item in items {
-                if self.push_input(s, inputs, item, false, rest_element)? == Ty::NEVER {
-                    return Ok(Ty::NEVER);
+        let target = context.and_then(|(template, receiver)| {
+            let bound = self.index.view(template).argument_bound(inputs.0.len())?;
+            let item = self.types.listed(receiver)?;
+            let element = self.array_context(s.inst, receiver, item);
+            match (expr, bound) {
+                (Expr::Array(..), HirType::Union(arms))
+                    if arms.iter().any(|arm| matches!(arm, HirType::Array(_))) =>
+                {
+                    Some(self.types.array(element))
                 }
+                (_, HirType::Named(_) | HirType::TypeVar(_) | HirType::Union(_)) => Some(element),
+                _ => None,
             }
-            return Ok(self.types.tuple(&inputs.0[start..]));
-        }
+        });
         let ty = match self.literal_type(expr) {
-            Some(literal) => literal,
+            Some(literal) => {
+                self.complete_value(s.inst, expr, literal);
+                literal
+            }
+            None if !spread && let Some(target) = target => {
+                self.contextual_literal(s, expr, target)?
+            }
             None => self.eval_expr(s, expr)?,
-        };
-        let ty = if !spread && let Some(target) = rest_element {
-            self.contextual_literal(s.inst, expr, ty, target)
-        } else {
-            ty
-        };
-        let ty = if !spread && s.may_read_missing_element(expr) {
-            self.types.with_absences(ty, Absence::Undefined)
-        } else {
-            ty
         };
         let (expanded, first_spread) = inputs;
         if spread && ty != Ty::BOTTOM {
@@ -997,8 +1060,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let element = self
                         .iterated_element_of(s.inst, present, expr)?
                         .unwrap_or(Ty::OPEN);
-                    let element = if rest_element.is_none_or(|ty| self.types.may_be_undefined(ty)) {
-                        self.element_read(s.inst, present, element)
+                    let element = if target.is_none_or(|ty| self.types.may_be_undefined(ty)) {
+                        self.element_read(s.inst, expr, present, element)
                     } else {
                         element
                     };
@@ -1032,7 +1095,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let mut element = Ty::BOTTOM;
             for ty in self.types.alternatives(actual).to_vec() {
                 let item = match self.types.array_storage_loc(ty) {
-                    Some(loc) => self.read_loc(loc, reader),
+                    Some(loc) => self.facts.read_storage(reader, loc).1,
                     None => match self.types.kind(ty) {
                         TyKind::Dynamic => Ty::DYNAMIC,
                         TyKind::Array(item) => item,
@@ -1065,7 +1128,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn check_host_arguments(
         &self,
-        s: &EvalState<'h>,
+        s: &EvalState,
         name: &str,
         inputs: &[Ty],
         offset: u32,
@@ -1087,8 +1150,22 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<()> {
         let target_view = self.index.view(self.instances[target].template);
         let fn_display = hir_compat::display_name(&target_view.name);
-        for (param, &actual) in target_view.params.iter().zip(arg_tys) {
-            let declared = self.index.locals.rows[self.index.param_local(param)?].declared;
+        let index = self.index;
+        let resolve = target_view.kind.resolve_site().and_then(|_| {
+            self.types
+                .tuple_slice(self.instances[target].args)
+                .first()
+                .copied()
+        });
+        let params = target_view
+            .source_params()
+            .map(|param| {
+                let local = index.param_local(param)?;
+                Ok((param.name.as_str(), index.locals.rows[local].declared))
+            })
+            .chain(resolve.map(|ty| Ok(("value", ty))));
+        for (param, &actual) in params.zip(arg_tys) {
+            let (name, declared) = param?;
             let expected = self
                 .index
                 .substitute(self.types, declared, &self.type_bindings[target]);
@@ -1113,7 +1190,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         diag!(
                             codes::TYPE_MISMATCH,
                             "parameter '{}' of {fn_display} requires a statically known function",
-                            param.name
+                            name
                         ),
                         byte_offset,
                     ));
@@ -1133,15 +1210,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                         diag!(
                             codes::TYPE_MISMATCH,
                             "callback does not match parameter '{}' of {fn_display}",
-                            param.name
+                            name
                         ),
                         byte_offset,
                     )
                 };
                 let required = cb_view
-                    .params
-                    .iter()
-                    .filter(|p| p.default.is_none() && !p.is_rest && Some(p.id) != cb_view.argc)
+                    .source_params()
+                    .filter(|p| p.default.is_none() && !p.is_rest)
                     .count();
                 if (!cb_view.is_async && is_async)
                     || cb_view.is_generator != is_generator
@@ -1150,7 +1226,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Err(mismatch());
                 }
                 let mut inputs = expected_inputs.iter().copied();
-                for cb_p in cb_view.params.iter().filter(|p| Some(p.id) != cb_view.argc) {
+                for cb_p in cb_view.source_params() {
                     let declared = self.types.intern_hir(self.ctx, &cb_p.ty, true);
                     if cb_p.is_rest {
                         for value in inputs.by_ref() {
@@ -1185,11 +1261,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.enqueue(bound_cb);
                     }
                     self.result_contracts.insert(ResultContract {
-                        caller,
-                        parameter: param.id,
                         inst: bound_cb,
                         expected: exp_ret,
-                        param_name: &param.name,
+                        param_name: name,
                         byte_offset,
                     });
                 }

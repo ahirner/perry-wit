@@ -116,12 +116,14 @@ fn section_readers_reject_malformed_and_unsupported_helpers() -> anyhow::Result<
 
 #[test]
 fn library_data_skips_zero_runs_longer_than_a_segment_header() {
-    let mut contents = vec![0, 0, 1, 2, 0, 0, 3];
-    contents.extend([0; 9]);
-    contents.extend([4, 0, 0]);
+    let mut contents = vec![0, 0, 1];
+    contents.extend([0; 13]);
+    contents.push(2);
+    contents.extend([0; 14]);
+    contents.extend([3, 0, 0]);
     assert_eq!(
         super::nonzero_runs(&contents).collect::<Vec<_>>(),
-        [(2, &[1, 2, 0, 0, 3][..]), (16, &[4][..])]
+        [(2, &contents[2..17]), (31, &[3][..])]
     );
     assert!(super::nonzero_runs(&[0; 4]).next().is_none());
 }

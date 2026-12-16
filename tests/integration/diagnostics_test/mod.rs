@@ -313,6 +313,10 @@ fn type_errors_preserve_source_spans_and_field_names() {
             codes::TYPE_MISMATCH,
         ),
         (
+            "function limit(options: {start:number}) {return options.end ?? options.start;} export function run():number {return limit({start:2});}",
+            codes::TYPE_MISMATCH,
+        ),
+        (
             "interface Item { value:number|null } export function run():number { const item:Item={};return 0; }",
             codes::MISSING_REQUIRED_FIELD,
         ),
@@ -375,6 +379,31 @@ fn type_errors_preserve_source_spans_and_field_names() {
         "{record_err}"
     );
 
+    for annotation in [
+        "Pick<Vector, 'x'> & Partial<Vector>",
+        "Partial<Vector> & Pick<Vector, 'x'>",
+        "(Partial<Vector>) & (Pick<Vector, 'x'>)",
+        "X & Partial<Vector>",
+        "Readonly<Partial<Vector> & X>",
+        "Readonly<X> & Partial<Vector>",
+        "Partial<Vector> & { x: number }",
+        "X & { x?: number | undefined, y?: number }",
+    ] {
+        let source = format!(
+            "interface Vector {{ x: number, y: number }}
+             type X = Pick<Vector, 'x'>;
+             type V = {annotation};
+             export function run(): number {{ const v: V = {{ y: 4 }}; return v.x; }}"
+        );
+        let err = perry_wit::compile_core(&source, "record.ts").unwrap_err();
+        assert_eq!(
+            err.primary().code(),
+            codes::MISSING_REQUIRED_FIELD,
+            "{annotation}: {err}"
+        );
+        assert!(err.to_string().contains("fields: x"), "{annotation}: {err}");
+    }
+
     let shape_err = perry_wit::compile_core(
         "interface Bad { count: WeakRef<object> }\nexport function run(x: Bad): number { return 0; }",
         "shape.ts",
@@ -393,6 +422,18 @@ fn type_errors_preserve_source_spans_and_field_names() {
 
 #[test]
 fn regex_errors_preserve_the_underlying_cause() {
+    let invalid = perry_wit::compile_core(
+        r#"const bad = new RegExp("[\\uDE00]"); export function run() { return bad.test("x"); }"#,
+        "regex.ts",
+    )
+    .unwrap_err();
+    assert!(
+        invalid
+            .to_string()
+            .contains("regex.ts:1:13: error[unsupported-regex]"),
+        "{invalid}"
+    );
+
     let regex_err = perry_wit::compile_core(
         "export function run(input: string): boolean { return /(/.test(input); }",
         "regex.ts",
@@ -484,25 +525,23 @@ fn unsupported_forms_have_exact_diagnostics() {
         (regex("/(a)(b)(c)(d)(e)(f)(g)(h)(i)/"), format!("{REGEX_CONST}Regex has 9 capture groups; at most 8 are supported")),
         (regex("/(a{300})/"), format!("{REGEX_CONST}Regex capture program exceeds 256 states")),
         (regex("/\\uD800/u"), format!("{REGEX_CONST}Unpaired surrogate in regex escape")),
-        (regex("new RegExp(input)"), "case.ts:1:55: error[unsupported-construct]: RegExp construction is unsupported; use a bounded regex literal".into()),
         ("export function run(x: number): number { const d: WeakRef<object> = null as any; return x; }".into(), "case.ts:1:48: error[unsupported-type]: unresolved generic type WeakRef is not supported yet".into()),
         ("export function run(s: string): number {\n  return (s as any).byteLength;\n}".into(), "case.ts:2:10: error[unsupported-construct]: property byteLength is not supported on string yet".into()),
         ("export function run(a: bigint, b: bigint): bigint {\n  return a >>> b;\n}".into(), "case.ts:2:10: error[unsupported-operator]: operator UShr on bigint and bigint is not supported yet".into()),
         ("export function f(): string { return Temporal.ZonedDateTime.from('2024-01-01T00:00:00[UTC]').toString(); }".into(), "case.ts:1:38: error[unsupported-construct]: Temporal.ZonedDateTime.from is not supported; use Instant.from, Instant.fromEpochMilliseconds, PlainDate.from, PlainDate.compare, PlainDateTime.from or Temporal.Now".into()),
+        ("class C { #p=1; f(x){ delete x?.#p } }".into(), "case.ts:1:33: error[parse-error]: Cannot delete private name '#p'".into()),
+        ("class C extends (#p in {} ? Object : Object) { #p=1; }".into(), "case.ts:1:18: error[parse-error]: Private name '#p' is not declared".into()),
+        ("class C { set #p(x){} get #p(){return 1} set #p(y){} }".into(), "case.ts:1:46: error[parse-error]: Private name '#p' has already been declared".into()),
+        ("class C { static set #p(x){} get #p(){return 1} }".into(), "case.ts:1:34: error[parse-error]: Private name '#p' has already been declared".into()),
         ("function f(): number { return 1; }\nfunction f(): number { return 2; }\nexport function run(): number { return f(); }".into(), "case.ts:2:10: error[parse-error]: Identifier 'f' has already been declared".into()),
         ("const a = 1;\nlet b = a;\nconst a = 2;\nexport function run(): number { return a + b; }".into(), "case.ts:3:7: error[parse-error]: Identifier 'a' has already been declared".into()),
         ("export function run(): number { { const b = 1; function b(): number { return 2; } } return 1; }".into(), "case.ts:1:57: error[parse-error]: Identifier 'b' has already been declared".into()),
         ("export function f(s: string): number { return Temporal.PlainDate.from(s).hour; }".into(), "case.ts:1:47: error[unsupported-construct]: property hour is not supported on Temporal.PlainDate yet".into()),
         ("export function run(): number { const o: Record<string, unknown> = {}; o.d = Temporal.PlainDate.from(\"2024-02-29\"); return String(o.d).length; }".into(), "case.ts:1:72: error[unsupported-construct]: a Temporal value as a dynamic value is not supported; convert it with toString()".into()),
         ("export function run(): number {\n  return (performance as any).mark();\n}".into(), "case.ts:2:10: error[unsupported-construct]: performance.mark is not supported yet".into()),
-        ("export function run(): unknown { const m = Math; return m; }".into(), "case.ts:1:44: error[unsupported-construct]: global 'Math' is unsupported as a value".into()),
-        ("class N extends Number {}\nexport function run(): number { return new N(5).valueOf(); }".into(), "case.ts:1:17: error[unsupported-construct]: global 'Number' is unsupported as a class parent".into()),
         ("export function run(): number {\n  const d = new Date(0);\n  (d as any).getTime = () => 5;\n  return d.getTime();\n}".into(), "case.ts:3:3: error[unsupported-construct]: own properties of a statically typed Date are not supported".into()),
         ("export function run(): number {\n  const xs = [1];\n  (xs as any).push = () => 8;\n  return xs.push(2);\n}".into(), "case.ts:3:3: error[unsupported-construct]: own properties of a statically typed array are not supported".into()),
         ("enum Color { A }\nexport function run(): number { return 0; }".into(), "case.ts:1:1: error[unsupported-construct]: TypeScript enum declarations are not supported yet; use a union of string or number literals instead".into()),
-        // Each call of `make` defines new private names, which no type tells apart.
-        ("function make() { return class { #x = 7; has(o: any) { return #x in o; } }; }\nexport function run(): boolean { const A = make(); return new A().has(new A()); }".into(), "error[unsupported-construct]: receiver of private name '#x' must be an instance of its declaring class known at compile time, since a function defines the class".into()),
-        ("function make() { return class { #x = 7; read(o: any) { return o.#x; } }; }\nexport function run(): number { const A = make(); return new A().read(new A()); }".into(), "error[unsupported-construct]: receiver of private field '#x' must be an instance of its declaring class known at compile time, since a function defines the class".into()),
     ];
     let timeout_members = [".ref", ".hasRef", ".refresh", "[Symbol.dispose]"].map(|member| {
         (format!("const h = setTimeout(() => {{}}, 1);\nh{member}();"),

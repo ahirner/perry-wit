@@ -23,37 +23,17 @@ impl Shapes<'_, Preparing<'_>> {
 }
 
 impl Shapes<'_> {
-    pub(in crate::lower) fn native_param(
-        &self,
-        param: crate::engine::NativeParam,
-    ) -> Result<(BindingType, bool)> {
-        Ok(match param {
-            crate::engine::NativeParam::Value(ty)
-            | crate::engine::NativeParam::Argument { ty, .. }
-            | crate::engine::NativeParam::Rest { ty, .. } => {
-                (self.resolved_binding(ty)?, ty == Ty::NEVER)
-            }
-            crate::engine::NativeParam::Environment(id) => (
-                BindingType::plain(self.environment(id)?.record.into()),
-                false,
-            ),
-        })
-    }
-
     pub(in crate::lower) fn function_result(
         &self,
         function: &crate::source::InstanceFunction<'_>,
-    ) -> Result<(Option<BindingType>, bool)> {
+    ) -> Result<Option<BindingType>> {
         let declaration = &self.specialization.templates[function.template];
         let ty = match function.result {
             crate::engine::InstanceResult::Value(ty) => ty,
             crate::engine::InstanceResult::ErasedFunction => Ty::VOID,
             crate::engine::InstanceResult::Source => declaration.result,
         };
-        Ok((
-            self.solved_result(ty, declaration.is_async)?,
-            ty == Ty::NEVER,
-        ))
+        self.solved_result(ty, declaration.is_async)
     }
 
     pub(in crate::lower) fn solved_result(
@@ -120,15 +100,17 @@ impl Shapes<'_, Preparing<'_>> {
         let kind = self.types.source.kind(ty);
         let carrier = match kind {
             TyKind::Open | TyKind::Bottom => return Err(missing_type_annotation()),
-            TyKind::Void | TyKind::Never => crate::lower::coerce::void_type(ctx),
-            TyKind::Null => {
-                OptionalType::get_with(ctx, FP64Type::get(ctx).into(), perry_mir::Absence::Null)
-                    .into()
-            }
-            TyKind::Number | TyKind::Int32 => FP64Type::get(ctx).into(),
-            TyKind::Integer(domain) => return Ok(BindingType::integer(ctx, domain)),
+            TyKind::Never => perry_mir::NeverType::get(ctx).into(),
+            TyKind::Void => perry_mir::void_type(ctx),
+            TyKind::Null => OptionalType::get_with(
+                ctx,
+                perry_mir::NeverType::get(ctx).into(),
+                perry_mir::Absence::Null,
+            )
+            .into(),
+            TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 => FP64Type::get(ctx).into(),
             TyKind::BigInt => perry_mir::BigIntType::get(ctx).into(),
-            TyKind::String => StringType::get(ctx).into(),
+            TyKind::String | TyKind::Literal(_) => StringType::get(ctx).into(),
             TyKind::Boolean | TyKind::BooleanLiteral(_) => {
                 IntegerType::get(ctx, 1, Signedness::Signless).into()
             }
@@ -137,7 +119,10 @@ impl Shapes<'_, Preparing<'_>> {
                     "an exception reason summary reached a value layout",
                 ));
             }
-            TyKind::ClassConstructor(_) | TyKind::Dynamic => perry_mir::JsonType::get(ctx).into(),
+            TyKind::Symbol
+            | TyKind::ClassConstructor(_)
+            | TyKind::Signature { .. }
+            | TyKind::Dynamic => perry_mir::JsonType::get(ctx).into(),
             TyKind::Timer => {
                 if let Some(timer) = self.types.timer {
                     timer
@@ -164,24 +149,23 @@ impl Shapes<'_, Preparing<'_>> {
                 let cases = self.types.source.variant_cases(span).to_vec();
                 self.variant_layout(ctx, cases, visiting)?
             }
-            TyKind::Symbol => perry_mir::JsonType::get(ctx).into(),
             TyKind::Named(id) | TyKind::Generic { base: id, .. }
                 if matches!(id.get(ctx).as_str(), "WeakMap" | "WeakSet")
                     && self.decls.symbol(id).is_none() =>
             {
                 perry_mir::WeakCollectionType::get(ctx).into()
             }
-            TyKind::NumberLiteral(_) => FP64Type::get(ctx).into(),
-            TyKind::Literal(_) => StringType::get(ctx).into(),
-            TyKind::Signature { .. } => perry_mir::JsonType::get(ctx).into(),
             TyKind::TypeVar(id) => bail_diag!(
                 codes::UNSUPPORTED_TYPE,
                 "type TypeVar({:?}) is not supported yet",
                 id.get(ctx)
             ),
             TyKind::Named(id) => {
-                if let Some(domain) = self.types.source.integer_domain(ctx, self.decls, ty) {
-                    return Ok(BindingType::integer(ctx, domain));
+                if let Some(domain) = self.decls.integer_spec(ctx, id) {
+                    return Ok(BindingType::integer(
+                        ctx,
+                        perry_mir::integer_type(ctx, domain),
+                    ));
                 }
                 self.named(ctx, id)?
             }
@@ -193,7 +177,7 @@ impl Shapes<'_, Preparing<'_>> {
                 if let Some(loc) = self.types.source.tracked_array(ty).or_else(|| {
                     self.types
                         .source
-                        .tuple_origin(ty)
+                        .tuple_layout(ty)
                         .filter(|&loc| facts.locations[loc] != Ty::BOTTOM)
                 }) =>
             {
@@ -218,7 +202,7 @@ impl Shapes<'_, Preparing<'_>> {
                     .into()
             }
             TyKind::Object { props, index: None }
-                if self.types.source.union_layout(props).is_some() =>
+                if self.types.source.record_layout(props).is_some() =>
             {
                 self.declared_record(ctx, props, None)?
             }
@@ -249,12 +233,7 @@ impl Shapes<'_, Preparing<'_>> {
             }
             TyKind::Cell { loc, kind } => {
                 if visiting.contains(&loc) {
-                    return match kind {
-                        CellKind::Dict => {
-                            Ok(BindingType::plain(self.mir_record(ctx, Vec::new())?.into()))
-                        }
-                        _ => Err(missing_type_annotation()),
-                    };
+                    return Err(missing_type_annotation());
                 }
                 visiting.push(loc);
                 let elem = facts.locations[loc];
@@ -263,15 +242,6 @@ impl Shapes<'_, Preparing<'_>> {
                         ArrayType::get(ctx, slot(self, elem, visiting)?.carrier).into()
                     }
                     CellKind::Promise => promise(self, elem, visiting)?,
-                    CellKind::Dict
-                        if self
-                            .types
-                            .source
-                            .is_valid_dict_value(elem, facts.dict_reads.contains(loc.index())) =>
-                    {
-                        dict(self, elem, visiting)?
-                    }
-                    CellKind::Dict => self.mir_record(ctx, Vec::new())?.into(),
                 };
                 visiting.pop();
                 carrier

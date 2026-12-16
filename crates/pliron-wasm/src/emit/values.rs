@@ -176,6 +176,7 @@ fn memarg(offset: u32, bytes: u32) -> MemArg {
     MemArg {
         offset: offset.into(),
         align: bytes.trailing_zeros(),
-        memory_index: 0,
+        target: wasm_encoder::MemArgTarget::Memory(0),
+        ordering: None,
     }
 }

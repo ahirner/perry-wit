@@ -1,12 +1,12 @@
 use crate::json::tag;
 use core::{ptr, slice};
 use perry_rt_sys::{
-    TYPE_ERROR, alloc_shaped, alloc_zeroed,
-    ephemeron::{Entry, SHAPE},
+    TYPE_ERROR, alloc_zeroed,
+    ephemeron::Entry,
     json::{
         FROZEN, NODE_FLAGS, NON_EXTENSIBLE, SEALED,
         kind::{FUNCTION, OBJECT, SYMBOL},
-        set_word, word,
+        new_node, set_word, word,
     },
     messages::{self, Message},
     object, raise_static,
@@ -74,6 +74,26 @@ impl Collection {
         None
     }
 
+    fn get(&self, key: *mut u8) -> *mut u8 {
+        self.entry(key)
+            .map_or(ptr::null_mut(), |entry| unsafe { (**entry).value })
+    }
+
+    fn insert(&mut self, key: *mut u8, value: *mut u8) {
+        if self.count >= self.capacity {
+            self.resize((self.capacity * 2).max(8));
+        }
+        let bucket = self.bucket(key);
+        unsafe {
+            *bucket = perry_rt_sys::weak_entry(Entry {
+                key,
+                value,
+                next: *bucket,
+            });
+        }
+        self.count += 1;
+    }
+
     fn resize(&mut self, capacity: usize) {
         let previous = if self.capacity == 0 {
             &[]
@@ -137,26 +157,41 @@ impl Integrity {
     }
 }
 
-// The module owns and roots this table for the lifetime of its Wasm instance. An entry's value
-// is the node flag of its key's level, as an address that no allocation has.
-static CLOSED: core::sync::atomic::AtomicPtr<Collection> =
-    core::sync::atomic::AtomicPtr::new(ptr::null_mut());
+/// Native objects without a property slot share a weak table keyed by their
+/// backing allocation. The object held there also carries the integrity flags.
+fn graph(key: *mut u8) -> *mut u8 {
+    // SAFETY: only native object property graphs use this slot.
+    unsafe {
+        (*perry_rt_sys::property_table().cast::<*mut Collection>())
+            .as_ref()
+            .map_or(ptr::null_mut(), |table| table.get(key))
+    }
+}
 
-/// Raises the integrity level of `value` to the one the node flag `level` records, as
-/// `Object.preventExtensions`, `Object.seal` and `Object.freeze` do. An object or function
-/// records it in its flags word, and any other object in the module's table `set`. As in V8, the
-/// level applies to the other properties of a byte view with elements, its elements stay
-/// writable and configurable, and sealing or freezing it then throws.
+pub(crate) fn properties<const CREATE: bool>(value: *mut u8) -> *mut u8 {
+    let key = crate::json::identity(value);
+    let prior = graph(key);
+    if !CREATE || !prior.is_null() {
+        return prior;
+    }
+    // SAFETY: no guest code runs between the lookup and insertion.
+    unsafe {
+        let table = perry_rt_sys::property_table().cast::<*mut Collection>();
+        if (*table).is_null() {
+            *table = std_weak_new();
+        }
+        let graph = new_node(OBJECT);
+        (**table).insert(key, graph);
+        graph
+    }
+}
+
+/// Byte views keep writable indexed elements even after a failed seal or freeze.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_set_integrity(set: &mut Collection, value: *mut u8, level: u32) {
+pub(crate) extern "C" fn std_json_set_integrity(value: *mut u8, level: u32) {
     let level = Integrity::of(level);
-    if !close_node(value, level) && crate::json::is_object(value) && integrity(value) < level {
-        CLOSED.store(set, core::sync::atomic::Ordering::Relaxed);
-        std_weak_set(
-            set,
-            value,
-            ptr::without_provenance_mut(level.flag() as usize),
-        );
+    if !close_node(value, level) && crate::json::is_object(value) {
+        close_node(properties::<true>(value), level);
     }
     let refused =
         level >= Integrity::Sealed && crate::json::typed_array_length(value).is_some_and(|n| n > 0);
@@ -197,19 +232,20 @@ fn close_node(value: *mut u8, level: Integrity) -> bool {
 
 /// The level the module's table records for the object `key`.
 pub(crate) fn closed(key: *mut u8) -> Integrity {
-    unsafe { CLOSED.load(core::sync::atomic::Ordering::Relaxed).as_ref() }
-        .and_then(|set| set.entry(key))
-        // SAFETY: a table entry is live, and its value holds a level's node flag.
-        .map_or(Integrity::Extensible, |entry| {
-            Integrity::of(unsafe { (**entry).value }.addr() as u32)
-        })
+    flags(graph(key))
 }
 
-/// The integrity level of `value`.
+fn flags(value: *mut u8) -> Integrity {
+    if value.is_null() {
+        return Integrity::Extensible;
+    }
+    // SAFETY: an OBJECT or FUNCTION node has a flags word.
+    Integrity::of(unsafe { word(value, NODE_FLAGS) })
+}
+
 pub(crate) fn integrity(value: *mut u8) -> Integrity {
     match tag(value) {
-        // SAFETY: a live `OBJECT` or `FUNCTION` node has a flags word.
-        OBJECT | FUNCTION => Integrity::of(unsafe { word(value, NODE_FLAGS) }),
+        OBJECT | FUNCTION => flags(value),
         _ => identity(value).map_or(Integrity::Extensible, closed),
     }
 }
@@ -241,9 +277,7 @@ pub(crate) extern "C" fn std_weak_has(collection: &Collection, key: *mut u8) -> 
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_weak_get(collection: &Collection, key: *mut u8) -> *mut u8 {
-    identity(key)
-        .and_then(|key| collection.entry(key))
-        .map_or(ptr::null_mut(), |entry| unsafe { (**entry).value })
+    identity(key).map_or(ptr::null_mut(), |key| collection.get(key))
 }
 
 #[unsafe(no_mangle)]
@@ -265,20 +299,7 @@ pub(crate) extern "C" fn std_weak_set(
             (**slot).value = value;
         }
     } else {
-        if collection.count >= collection.capacity {
-            collection.resize((collection.capacity * 2).max(8));
-        }
-        let bucket = collection.bucket(key);
-        let entry = unsafe { alloc_shaped(size_of::<Entry>() as u32, &SHAPE).cast::<Entry>() };
-        unsafe {
-            entry.write(Entry {
-                key,
-                value,
-                next: *bucket,
-            });
-            *bucket = entry;
-        }
-        collection.count += 1;
+        collection.insert(key, value);
     }
     collection
 }

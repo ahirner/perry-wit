@@ -181,6 +181,84 @@ try {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn promise_jobs_run_in_registration_order_between_host_events() -> Result<()> {
+    let run = execute(
+        r#"
+const log = [];
+const ready = Promise.resolve(1);
+setTimeout(() => console.log(log.join(",")), 0);
+queueMicrotask(() => { log.push("micro"); queueMicrotask(() => log.push("nested")); });
+ready.then(() => log.push("reaction"));
+async function step() {
+  log.push("start");
+  await 0;
+  log.push("resume");
+  await ready;
+  log.push("last");
+}
+step();
+async function* sequence() {
+  log.push("yield");
+  yield 1;
+  log.push("again");
+}
+const iterator = sequence();
+iterator.next();
+iterator.next();
+Promise.all([ready]).then(() => log.push("all"));
+Promise.all([ready, 2]).then(values => log.push("mixed:" + JSON.stringify(values)));
+Promise.race([ready]).then(() => log.push("race"));
+Promise.allSettled([ready]).then(() => log.push("settled"));
+const sparse = [ready, ready];
+delete sparse[0];
+Promise.all(sparse).then(values => log.push("all:" + JSON.stringify(values)));
+Promise.race(sparse).then(value => log.push("race:" + String(value)));
+ready.then(() => {}).then(() => log.push("after"));
+try { queueMicrotask(); } catch (e) { log.push(e instanceof TypeError ? "bad" : "wrong"); }
+log.push("end");
+"#,
+    )
+    .await?;
+    assert!(run.ok, "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "start,yield,bad,end,micro,reaction,resume,again,nested,last,all,mixed:[1,2],race,settled,all:[null,1],race:undefined,after\n"
+    );
+
+    let run = execute(
+        r#"
+const log = [];
+let settle, resolve;
+const input = new Promise(send => { settle = send; });
+const outer = new Promise(send => { resolve = send; });
+resolve(input);
+settle(1);
+outer.then(() => log.push("outer"));
+const thenable = {
+  get then() {
+    log.push("get");
+    return send => { log.push("then"); send(2); };
+  }
+};
+Promise.resolve(thenable).then(() => log.push("inner"));
+await 0;
+log.push("one");
+await 0;
+log.push("two");
+await 0;
+console.log(log.join(","));
+const a = Promise.reject("a").catch(value => value);
+const b = Promise.resolve("b").then(value => { throw value; });
+console.log(await Promise.race([a,b]));
+"#,
+    )
+    .await?;
+    assert!(run.ok, "{}", run.stderr);
+    assert_eq!(run.stdout, "get,then,one,inner,two,outer\na\n");
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn nested_exits_and_uncaught_exceptions_decide_the_command_result() -> Result<()> {
     // `process.exitCode` and a top-level `process.exit` are `node.process.exit_status` contracts.
     // `process.exit` unwinds without running `catch` or `finally`.
@@ -250,6 +328,20 @@ export async function double(x: number) {
         ),
         (
             "func",
+            r#"
+let value = 0;
+const enqueue = queueMicrotask;
+export function double(x: number) {
+  Promise.resolve().then(() => { value = value * 10 + x; });
+  enqueue(() => { value = value * 10 + x * 2; });
+  return value;
+}
+"#,
+            (0, 12),
+            "",
+        ),
+        (
+            "func",
             "let total = [1, 2, 3].reduce((a, b) => a + b, 34); export function double(x: number) { total += x; return total; }",
             (41, 42),
             "",
@@ -300,6 +392,14 @@ export async function double(x: number) {
     );
     assert!(
         pending.contains("top-level statements leave asynchronous work pending"),
+        "{pending}"
+    );
+    let pending = error(
+        "func",
+        "import { setTimeout } from 'node:timers/promises'; export function double(x: number) { queueMicrotask(() => { setTimeout(1); }); return x * 2; }",
+    );
+    assert!(
+        pending.contains("double can start asynchronous host work"),
         "{pending}"
     );
     for source in [

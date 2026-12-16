@@ -147,10 +147,6 @@ pub(crate) fn link_helpers_with(
         .iter()
         .any(|(_, (_, name))| name.starts_with("perry_gc_") || name.starts_with("perry_roots_"));
 
-    let weak = helper_imports
-        .iter()
-        .any(|(_, (_, name))| *name == "std_weak_new");
-
     let links = |names: &[&str]| {
         helper_imports
             .iter()
@@ -161,7 +157,7 @@ pub(crate) fn link_helpers_with(
         "std_json_create",
         "std_json_create_with",
         "std_json_link_prototype",
-        "std_json_super_result",
+        "std_json_construct_result",
         "std_json_construct_receiver",
     ]);
     let tags = user_prototypes || links(&["std_json_install_to_string_tag"]);
@@ -184,24 +180,29 @@ pub(crate) fn link_helpers_with(
         helper_calls: Vec<(u32, (LibraryId, &'static str))>,
     }
 
+    // Resolve the core runtime after its clients. Only a reachable weak entry
+    // allocation needs the ephemeron tracer.
+    let schedule = |callee: (LibraryId, _)| (callee.0 == LibraryId::Runtime, callee);
     let mut pending = helper_imports
         .iter()
-        .map(|&(_, callee)| callee)
+        .map(|&(_, callee)| schedule(callee))
         .collect::<BTreeSet<_>>();
     if export_realloc {
-        pending.insert((LibraryId::Runtime, "perry_cabi_realloc"));
+        pending.insert(schedule((LibraryId::Runtime, "perry_cabi_realloc")));
     }
     let mut selected = BTreeMap::new();
-    while let Some((id, entry)) = pending.pop_first() {
+    while let Some((_, (id, entry))) = pending.pop_first() {
         let prep = match selected.entry(id) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::btree_map::Entry::Vacant(entry) => {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                let weak = entry == "perry_ephemeron"
+                    || pending.contains(&schedule((LibraryId::Runtime, "perry_ephemeron")));
                 let mut lib = Library::parse(id.for_memory(collectible, weak))?;
                 if !unpaired {
                     lib.specialize_exports("_utf8")?;
                 }
                 let type_indices = vec![None; lib.module.types.len()];
-                entry.insert(PreparedLibrary {
+                slot.insert(PreparedLibrary {
                     id,
                     lib,
                     type_indices,
@@ -235,13 +236,13 @@ pub(crate) fn link_helpers_with(
             if module == HELPER_MODULE {
                 let name = entry_alias(name, user_prototypes, tags);
                 let callee = (LibraryId::for_entry(name)?, name);
-                pending.insert(callee);
+                pending.insert(schedule(callee));
                 prep.helper_calls.push((orig, callee));
                 continue;
             }
             if !export_realloc && canonical.import(module, name) {
                 export_realloc = true;
-                pending.insert((LibraryId::Runtime, "perry_cabi_realloc"));
+                pending.insert(schedule((LibraryId::Runtime, "perry_cabi_realloc")));
             }
             let (module, name) = if module == CANON_MODULE {
                 let anchor = streams.ok_or_else(|| {
@@ -759,11 +760,11 @@ fn initialized_data(section: &mut wasm_encoder::DataSection, base: u32, contents
     }
 }
 
-/// Zero runs longer than an active segment's header (flags, offset expression and length).
-const ZERO_RUN_SPLIT: usize = 8;
+// An active memory-zero segment encodes flags, i32.const, a signed offset, end and
+// an unsigned length. Both LEB128 operands can occupy five bytes.
+const MAX_SEGMENT_HEADER: usize = 1 + 1 + 5 + 1 + 5;
 
-/// Offsets and bytes of `contents` without its leading and trailing zeros, split at zero runs
-/// longer than [ZERO_RUN_SPLIT]. Data that lands first in fresh linear memory needs no zeros.
+/// Fresh memory starts zeroed. Split only when the gap pays for a full segment header.
 fn nonzero_runs(contents: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
     let mut positions = contents
         .iter()
@@ -773,7 +774,7 @@ fn nonzero_runs(contents: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
     std::iter::from_fn(move || {
         let start = positions.next()?;
         let mut end = start + 1;
-        while let Some(index) = positions.next_if(|&index| index - end <= ZERO_RUN_SPLIT) {
+        while let Some(index) = positions.next_if(|&index| index - end <= MAX_SEGMENT_HEADER) {
             end = index + 1;
         }
         Some((start, &contents[start..end]))

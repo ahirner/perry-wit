@@ -18,7 +18,7 @@ fn format_integer_radix(magnitude: u64, negative: bool, radix: u32) -> *mut u8 {
     ))
 }
 
-fn number(tag: i32, bits: u64) -> Number {
+pub(super) fn number(tag: i32, bits: u64) -> Number {
     Number::from_numeric(
         numeric::Tag::try_from(tag).expect("invalid numeric tag"),
         bits,

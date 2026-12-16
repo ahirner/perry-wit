@@ -1,10 +1,15 @@
 //! Expressions: the dispatch over HIR expressions, and locals, literals and member reads.
 use super::*;
-use crate::lower::json::JSON_CALLBACKS;
+use crate::lower::classes::StaticField;
 
 mod instances;
 mod members;
-pub(super) use members::{Assigned, Member};
+pub(super) use members::Member;
+
+pub(super) enum Store {
+    Initialize,
+    Assign,
+}
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn expression(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
@@ -32,16 +37,21 @@ impl<'s> FunctionBuilder<'s, '_> {
         expected: Option<TypeHandle>,
         required: bool,
     ) -> Result<Option<Value>> {
-        if !required && self.shapes.specialization.instances.locals.is_release(expr) {
+        if let Some((local, name, value)) = hir_compat::checked_local(expr) {
+            let result = match value {
+                Some(value) => self.instance_operand(ctx, value, expected, required)?,
+                None => None,
+            };
+            let slot = self.local(ctx, local)?;
+            let ready = self.emit_value(perry_mir::GlobalInitializedOp::new(ctx, slot), ctx);
+            self.require_initialized(ctx, ready, &hir_compat::tdz_message(name));
+            return Ok(result);
+        }
+        if hir_compat::redundant_brand(expr) {
             return Ok(None);
         }
-        if let Some(value) = hir_compat::non_null_assertion(expr) {
-            let value = self.expression_with(ctx, value, expected)?;
-            return Ok(Some(if self.is_optional(ctx, value) {
-                self.emit_value(OptionalCastOp::assert_present(ctx, value), ctx)
-            } else {
-                value
-            }));
+        if !required && self.shapes.specialization.instances.locals.is_release(expr) {
+            return Ok(None);
         }
         let locals = &self.shapes.specialization.instances.locals;
         if let Expr::Compare {
@@ -66,14 +76,25 @@ impl<'s> FunctionBuilder<'s, '_> {
                 hir_compat::RecordExpr::Payload(payload, expr) => {
                     let value = self.expression(ctx, expr)?;
                     let ty = value.get_type(ctx);
-                    if matches!(
-                        Kind::of(ctx, present_type(ctx, ty)),
-                        Some(Kind::Json | Kind::String)
-                    ) || self.shapes.iterable_record(ctx, ty)
+                    let json = JsonType::get(ctx).into();
+                    let input = if let Some(record) = collections::iterable_record(ctx, ty) {
+                        let source = self.defined(ctx, value)?;
+                        let cursor = collections::LiveCursor::open(self, ctx, source, record)?;
+                        Some(control_flow::DynamicInput::Cursor {
+                            cursor,
+                            output: self.entry_slot(ctx, json),
+                        })
+                    } else if matches!(Kind::of(ctx, present_type(ctx, ty)), Some(Kind::Array))
+                        || perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty))
+                            .is_some_and(|r| r.deref(ctx).kind() == RecordKind::Tuple)
                     {
-                        let json = JsonType::get(ctx).into();
+                        self.defined(ctx, value)?;
+                        None
+                    } else {
                         let source = self.fit(ctx, value, json)?;
-                        let input = self.dynamic_input(ctx, source, false)?;
+                        Some(self.dynamic_input(ctx, source, false)?)
+                    };
+                    if let Some(input) = input {
                         let zero = self.number(ctx, 0.0);
                         let position = self.entry_slot(ctx, zero.get_type(ctx));
                         self.store(ctx, position, zero);
@@ -86,13 +107,16 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Ok(value)
                 }
                 hir_compat::RecordExpr::RequireObject(value) => {
-                    let v = self.expression_with(ctx, value, expected)?;
-                    self.defined(ctx, v)
+                    let v = self.defined_operand(ctx, value)?;
+                    if v.get_type(ctx).deref(ctx).is::<JsonType>() {
+                        self.intrinsic_void(ctx, Intrinsic::JsonRequireCoercible, vec![v]);
+                    }
+                    Ok(v)
                 }
                 hir_compat::RecordExpr::Length(source) => {
                     let source = self.expression(ctx, source)?;
                     // A value that never exists has no length to read.
-                    if self.never_values.contains(&source) {
+                    if source.get_type(ctx).deref(ctx).is::<NeverType>() {
                         return Ok(Some(source));
                     }
                     let source = self.defined(ctx, source)?;
@@ -126,22 +150,30 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.absent_literal(ctx, false, expected)
                 }
                 hir_compat::RecordExpr::RestAppend(array, item) => {
-                    let array = self.expression(ctx, array)?;
+                    let array = self.defined_operand(ctx, array)?;
                     self.append_slot(ctx, array, item)?;
                     Ok(array)
                 }
             }
             .map(Some);
         }
-        if let Some(value) = self.url_expression(ctx, expr)? {
-            return Ok(Some(value));
-        }
-        if let Some(value) = self.collection_expression(ctx, expr, expected)? {
-            return self
-                .narrow_value(ctx, || crate::narrowing::path(expr), value)
-                .map(Some);
-        }
         let value = match expr {
+            Expr::ObjectKeys(obj) if matches!(**obj, Expr::ProcessEnv) => {
+                self.intrinsic(ctx, Intrinsic::EnvKeys, vec![])
+            }
+            Expr::ForInKeys(obj) => {
+                let view = self.dynamic_operand(ctx, obj)?;
+                self.intrinsic(ctx, Intrinsic::JsonForInKeys, vec![view])
+            }
+            Expr::ObjectIs(a, b) => {
+                let lhs = self.expression(ctx, a)?;
+                let rhs = self.expression(ctx, b)?;
+                self.same_value(ctx, lhs, rhs, crate::lower::operators::Equality::SameValue)?
+            }
+            Expr::Delete(inner) => {
+                self.discard_function_operand(ctx, inner)?;
+                self.boolean(ctx, true)
+            }
             expr if let Some((op, inputs)) =
                 crate::engine::builtins::hir_intrinsic(expr, self.shapes.is_builtin(expr)) =>
             {
@@ -163,7 +195,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                         Dynamic(Some(expr)) => self.dynamic_operand(ctx, expr),
                         Dynamic(None) => Ok(self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
                         Length(expr) => self.number_or(ctx, expr, 0.0),
-                        Number(expr) => self.number_operand(ctx, expr),
                         CoerceNumber(expr) => {
                             self.number_coerce(ctx, expr, Intrinsic::JsonToNumber)
                         }
@@ -183,32 +214,16 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 self.guest_intrinsic(ctx, op, values)?
             }
-            Expr::PrivateGuard { kind: 0, .. }
+            Expr::PrivateGuard { .. }
             | Expr::PrivateBrandCheck { .. }
             | Expr::RegisterClassCaptures { .. }
             | Expr::RefreshClassExprCaptures { .. }
             | Expr::ClassCaptureValue { .. }
             | Expr::ClassEnvGet { .. }
-            | Expr::ClassEnvSet { .. } => match self.class_expression(ctx, expr, expected)? {
+            | Expr::ClassEnvSet { .. } => match self.class_expression(ctx, expr)? {
                 Some(value) => value,
                 None => return Ok(None),
             },
-            Expr::LinkGeneratorPrototype {
-                obj,
-                fixed_state: true,
-                ..
-            } => {
-                use crate::engine::builtins::GeneratorKind;
-                let step = self.dynamic_operand(ctx, obj)?;
-                match self.runtime_call(
-                    ctx,
-                    crate::engine::solve::Runtime::AsyncGenerator,
-                    &[step],
-                )? {
-                    Some(resume) => self.generator_object(ctx, resume, GeneratorKind::Async)?,
-                    None => self.generator_object(ctx, step, GeneratorKind::Sync)?,
-                }
-            }
             Expr::ObjectFreeze(value)
             | Expr::ObjectSeal(value)
             | Expr::ObjectPreventExtensions(value) => {
@@ -218,16 +233,28 @@ impl<'s> FunctionBuilder<'s, '_> {
                     _ => perry_mir::integrity::NON_EXTENSIBLE,
                 };
                 let value = self.expression_with(ctx, value, expected)?;
-                self.set_integrity(ctx, value, level)?;
+                self.set_integrity(ctx, value, level);
                 value
             }
-            Expr::ObjectSpread { parts } => self.object_spread(ctx, parts, expected, None)?,
+            Expr::Object(_) | Expr::ObjectSpread { .. } | Expr::New { .. }
+                if let Some(fields) = self.object_literal_pairs(expr) =>
+            {
+                self.record_literal(
+                    ctx,
+                    &fields.collect::<Vec<_>>(),
+                    expected,
+                    RecordKind::Object,
+                )?
+            }
+            Expr::ObjectSpread { parts } => self.object_spread(ctx, parts, expected)?,
             Expr::ObjectRest {
                 object,
                 exclude_keys,
-            } => self.object_rest(ctx, object, exclude_keys, expected)?,
+                computed_keys,
+            } => self.object_rest(ctx, object, exclude_keys, computed_keys, expected)?,
             Expr::BigInt(text) => self.bigint_literal(ctx, text)?,
             Expr::BigIntCoerce(expr) => self.bigint_coerce(ctx, expr)?,
+            Expr::BooleanCoerce(expr) => self.condition(ctx, expr)?,
             Expr::NumberCoerce(expr) => self.number_coerce(ctx, expr, Intrinsic::JsonNumberCall)?,
             Expr::StringCoerce(expr) => {
                 let value = self.expression(ctx, expr)?;
@@ -242,17 +269,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.intern_symbol(ctx, name, true)?
             }
             Expr::WellKnownSymbol(name) => self.well_known_symbol(ctx, name)?,
-            Expr::ReflectApply {
-                func,
-                this_arg,
-                args,
-            } => self.reflect_apply(ctx, func, this_arg, args)?,
-            Expr::GetIterator(input) => {
-                let object = self.dynamic_operand(ctx, input)?;
-                let key = self.well_known_symbol(ctx, "iterator")?;
-                let method = self.dynamic_property(ctx, object, key, None)?;
-                self.iterator_call(ctx, method, object, &[])?
-            }
             Expr::SetFunctionPrototype { func, proto, .. } => {
                 let target = self.dynamic_operand(ctx, func)?;
                 let key = self.string(ctx, "prototype");
@@ -289,11 +305,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                     return Ok(None);
                 };
                 for part in effects {
-                    self.effect(ctx, part)?;
+                    if let Some(value) = self.effect(ctx, part)? {
+                        return Ok(Some(value));
+                    }
                 }
                 return self.instance_operand(ctx, last, expected, required);
             }
-            Expr::Undefined if !required => return Ok(None),
+            Expr::Undefined | Expr::Closure { .. } if !required => return Ok(None),
             Expr::Call {
                 callee,
                 args,
@@ -331,24 +349,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::Null | Expr::Undefined => {
                 self.absent_literal(ctx, matches!(expr, Expr::Null), expected)?
             }
-            // A local that holds one known function, which may be a module binding another
-            // function assigns, stores nothing.
-            Expr::LocalSet(id, value)
-                if [self.frame.owner, crate::engine::BodyOwner::Initializer]
-                    .into_iter()
-                    .any(|owner| {
-                        matches!(
-                            self.shapes.specialization.instances.storage(owner, *id),
-                            Some(crate::engine::Storage::ErasedFunction(_))
-                        )
-                    }) =>
-            {
-                self.discard_function_operand(ctx, value)?;
-                return Ok(None);
+            Expr::LocalSet(id, value) => {
+                return self
+                    .assign_binding(ctx, *id, value)
+                    .map_err(|error| self.shapes.annotate_local(error, *id));
             }
-            Expr::LocalSet(id, value) => self
-                .local_set(ctx, *id, value)
-                .map_err(|error| self.shapes.annotate_local(error, *id))?,
             Expr::Update { id, op, prefix } => {
                 let op = match op {
                     UpdateOp::Increment => BinaryOp::Add,
@@ -359,7 +364,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Expr::Binary {
                 op, left, right, ..
-            } => self.binary_expression(ctx, op, [left, right], [None; 2])?,
+            } => self.binary_expression(
+                ctx,
+                op,
+                [left, right],
+                [None; 2],
+                crate::engine::types::Ty::NUMBER,
+            )?,
             Expr::Compare {
                 op, left, right, ..
             } => self.comparison(ctx, op, [left, right], [None; 2])?,
@@ -394,33 +405,19 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .append_to(self, ctx, array);
                 self.array_length(ctx, array)
             }
-            Expr::CallSpread { callee, args, .. } => self.call_spread(ctx, callee, args)?,
-            Expr::MathHypot(values) => self.math_hypot(ctx, values)?,
-            Expr::MathMin(values) => self.math_extremum(ctx, false, Arguments::Plain(values))?,
-            Expr::MathMax(values) => self.math_extremum(ctx, true, Arguments::Plain(values))?,
-            Expr::MathMinSpread(array) => {
-                self.math_extremum(ctx, false, Arguments::OneSpread(array))?
-            }
-            Expr::MathMaxSpread(array) => {
-                self.math_extremum(ctx, true, Arguments::OneSpread(array))?
+            expr if let Some((op, args)) = crate::engine::boundary::numeric_call(expr) => {
+                if matches!(args, Arguments::OneSpread(_)) {
+                    let packed = self.pack_arguments(ctx, args)?;
+                    return self.numeric_array(ctx, op, packed).map(Some);
+                }
+                let values = args
+                    .map(|(arg, _)| self.expression(ctx, arg))
+                    .collect::<Result<_>>()?;
+                self.numeric_values(ctx, op, values)?
             }
             Expr::StructuredClone { value, .. } => {
                 let val = self.expression_with(ctx, value, expected)?;
                 self.clone_structured_value(ctx, val)?
-            }
-            Expr::ParseInt { string, radix } => {
-                let value = self.expression(ctx, string)?;
-                let text = self.display(ctx, value)?;
-                let radix = self.number_or(ctx, radix.as_deref(), 0.0)?;
-                self.intrinsic(ctx, Intrinsic::ParseInt, vec![text, radix])
-            }
-            Expr::Uint8ArraySet {
-                array,
-                index,
-                value,
-            } => {
-                let bytes = self.typed_operand(ctx, array, Kind::Bytes, "a Uint8Array")?;
-                self.set_typed_index(ctx, bytes, Intrinsic::BytesSet, index, value)?
             }
             Expr::TextDecoderNew {
                 label,
@@ -453,23 +450,17 @@ impl<'s> FunctionBuilder<'s, '_> {
                     decoded
                 }
             }
-            Expr::JsonStringify(value) => {
+            Expr::JsonStringify(value) | Expr::JsonStringifyFull(value, ..) => {
                 let value = self.stringify_operand(ctx, value)?;
-                self.stringify(ctx, value)?
-            }
-            Expr::JsonStringifyFull(value, replacer, space) => {
-                ensure_unsupported!(
-                    matches!(&**space, Expr::Null | Expr::Undefined),
-                    "{JSON_CALLBACKS}"
-                );
-                let value = self.stringify_operand(ctx, value)?;
-                self.effect(ctx, replacer)?;
-                self.stringify(ctx, value)?
+                let [replacer, space] = hir_compat::stringify_options(expr);
+                let replacer = replacer.map(|arg| self.expression(ctx, arg)).transpose()?;
+                let space = space.map(|arg| self.expression(ctx, arg)).transpose()?;
+                self.stringify(ctx, value, replacer, space)?
             }
             Expr::JsonParseWithReviver(text, reviver) => {
                 ensure_unsupported!(
                     matches!(&**reviver, Expr::Null | Expr::Undefined),
-                    "{JSON_CALLBACKS}"
+                    "JSON revivers are not supported; parse into a typed shape and transform it in code"
                 );
                 self.parse_json_text(ctx, text, expected)?
             }
@@ -517,14 +508,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Expr::Await(promise, _) => self.await_(ctx, promise)?,
             Expr::New {
-                class_name,
-                args,
-                byte_offset,
-                ..
-            } if class_name == "DataView" && self.shapes.is_builtin(expr) => self
-                .data_view(ctx, args)
-                .map_err(|error| self.shapes.annotate_call(error, *byte_offset))?,
-            Expr::New {
                 class_name, args, ..
             } if class_name == "AbortController" && self.shapes.is_builtin(expr) => {
                 ensure_diag!(
@@ -554,110 +537,65 @@ impl<'s> FunctionBuilder<'s, '_> {
             } => {
                 bail_unsupported!("{method} is not supported on this receiver");
             }
-            _ if let Some(args) = hir_compat::super_arguments(expr) => {
-                let BodyOwner::Function(id) = self.frame.owner else {
-                    bail_internal!("super outside constructor")
-                };
-                let Body::Constructor(class, _) = self.signature(id)?.body else {
-                    bail_internal!("super outside constructor")
-                };
-                let slot = self
-                    .frame
-                    .this_slot
-                    .ok_or_else(|| internal!("missing super receiver"))?;
-                let env = self.frame.class_env()?;
-                let constructor = self.json_get(ctx, env, "class");
-                let base = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![constructor]);
-                let this = self.load(ctx, slot)?;
-                let packed = self.pack_arguments(ctx, args)?;
-                let instance = self.construct_parent(ctx, base, this, packed)?;
-                self.store(ctx, slot, instance);
-                self.initialize_class_fields(ctx, instance, class)?;
-                instance
-            }
-            _ if let Some((method, args)) = hir_compat::super_method(expr) => {
-                let home = if let Expr::ObjectSuperMethodCall { home, .. } = expr {
-                    self.dynamic_operand(ctx, home)?
-                } else {
-                    let env = self.frame.class_env()?;
-                    let class = self.json_get(ctx, env, "class");
-                    self.json_get(ctx, class, "prototype")
-                };
-                let key = self.string(ctx, method);
-                let base = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![home]);
-                let callee = self.dynamic_property(ctx, base, key, None)?;
-                let receiver = self.class_this(ctx)?;
-                let packed = self.pack_arguments(ctx, Arguments::Plain(args))?;
-                self.dispatch_packed(ctx, callee, Some(receiver), packed, false)?
-            }
             Expr::This => self.class_this(ctx)?,
             Expr::ThisProvenClass(class_name) => {
                 self.boolean(ctx, self.is_proven_this_class(ctx, class_name))
             }
-            Expr::StaticFieldGet { field_name, .. } | Expr::StaticFieldSet { field_name, .. }
-                if let Some(class) = self.value_class(expr) =>
+            Expr::StaticFieldGet { field_name, .. } | Expr::StaticFieldSet { field_name, .. } => {
+                match self.static_field(expr) {
+                    Some(StaticField::Class(class, definition)) => {
+                        let constructor = self.class_object(ctx, class)?;
+                        let assigned = match expr {
+                            Expr::StaticFieldSet { value, .. } => {
+                                Some(self.dynamic_operand(ctx, value)?)
+                            }
+                            _ => None,
+                        };
+                        if let (Some(field), Some(value)) = (definition, assigned) {
+                            self.define_field(
+                                ctx,
+                                class,
+                                constructor,
+                                hir_compat::FieldKey::of(field),
+                                value,
+                            )?;
+                            value
+                        } else {
+                            let key = self.string(ctx, field_name);
+                            let read = self.dynamic_property(ctx, constructor, key, assigned)?;
+                            assigned.unwrap_or(read)
+                        }
+                    }
+                    Some(StaticField::Local(id)) => {
+                        if let Expr::StaticFieldSet { value, .. } = expr {
+                            return self.assign_binding(ctx, id, value);
+                        }
+                        self.load_local(ctx, id)?
+                    }
+                    None => {
+                        let id = self
+                            .shapes
+                            .symbol(expr)
+                            .and_then(|s| s.class_id())
+                            .ok_or_else(|| internal!("missing class for computed field"))?;
+                        let env = self.shared_class_environment(ctx, id.0)?;
+                        self.class_slot(ctx, env, field_name, expr)?
+                    }
+                }
+            }
+            Expr::New { byte_offset, .. }
+                if let Some(class) = self.shapes.symbol(expr).and_then(|s| s.instance()) =>
             {
-                let constructor = self.class_object(ctx, class)?;
-                let key = self.string(ctx, field_name);
-                let assigned = match expr {
-                    Expr::StaticFieldSet { value, .. } => Some(self.dynamic_operand(ctx, value)?),
-                    _ => None,
-                };
-                let read = self.dynamic_property(ctx, constructor, key, assigned)?;
-                assigned.unwrap_or(read)
+                self.class_new(ctx, class, expr)
+                    .map_err(|error| self.shapes.annotate_call(error, *byte_offset))?
             }
-            Expr::StaticFieldGet { field_name, .. } | Expr::StaticFieldSet { field_name, .. }
-                if self
-                    .shapes
-                    .specialization
-                    .instances
-                    .expressions()
-                    .static_field(expr)
-                    .is_none() =>
-            {
-                let id = self
-                    .shapes
-                    .symbol(expr)
-                    .and_then(|s| s.class_id())
-                    .ok_or_else(|| internal!("missing class for computed field"))?;
-                let env = self.shared_class_environment(ctx, id.0)?;
-                self.class_slot(ctx, env, field_name, expr)?
-            }
-            // A field holding one known function stores nothing.
-            Expr::StaticFieldSet { value, .. } if self.shapes.erased_static(expr) => {
-                self.discard_function_operand(ctx, value)?;
-                return Ok(None);
-            }
-            Expr::StaticFieldGet {
-                class_name,
-                field_name,
-            } => self.load_local(ctx, self.shapes.static_field(expr, class_name, field_name)?)?,
-            Expr::StaticFieldSet {
-                class_name,
-                field_name,
-                value,
-                ..
-            } => self.local_set(
-                ctx,
-                self.shapes.static_field(expr, class_name, field_name)?,
-                value,
-            )?,
-            Expr::New {
-                args, byte_offset, ..
-            } if let Some(class) = self.shapes.symbol(expr).and_then(|s| s.instance()) => self
-                .class_new(ctx, class, args)
-                .map_err(|error| self.shapes.annotate_call(error, *byte_offset))?,
             Expr::New {
                 class_name, args, ..
             } if class_name == "Array" && self.shapes.is_builtin(expr) => {
                 self.array_constructor(ctx, args, expected)?
             }
             Expr::New { class_name, .. } => {
-                let fields = self
-                    .object_literal_pairs(expr)
-                    .ok_or_else(|| unsupported!("class {class_name} is not supported yet"))?
-                    .collect::<Vec<_>>();
-                self.record_literal(ctx, &fields, expected, RecordKind::Object)?
+                bail_unsupported!("class {class_name} is not supported yet")
             }
             // `[a, b]` where a tuple is expected: its record `{ _0: a, _1: b }`.
             Expr::Array(items, _)
@@ -673,18 +611,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Expr::Array(items, _) => self.array_literal(ctx, items, expected)?,
             Expr::ArraySpread(items) => self.array_spread(ctx, items, expected)?,
-            Expr::Object(fields) => {
-                let pairs: Vec<(&str, &'s Expr)> =
-                    fields.iter().map(|(k, v)| (k.as_str(), v)).collect();
-                self.record_literal(ctx, &pairs, expected, RecordKind::Object)?
-            }
             _ => return Err(unsupported_expression(expr)),
         };
-        self.narrow_value(ctx, || crate::narrowing::path(expr), value)
-            .map(Some)
+        Ok(Some(value))
     }
 
-    /// A bigint literal (`0x…n`, `1_000n`), independent of WIT transport widths.
     pub(super) fn with_temp<T>(
         &mut self,
         ctx: &mut Context,
@@ -694,23 +625,17 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<T> {
         let value = self.expression(ctx, expr)?;
         let binding = self.initialized_local(ctx, value);
-        let previous = self.locals.replace(id, Some(binding))?;
+        let scope = self.shapes.bindings.scope();
+        self.shapes.bindings.insert(id, binding)?;
         let result = body(self, ctx);
-        self.locals.replace(id, previous)?;
+        self.shapes.bindings.restore(scope);
         result
     }
 
     /// Raises the integrity level of `value` to the one the node flag `level` records.
-    pub(super) fn set_integrity(
-        &mut self,
-        ctx: &mut Context,
-        value: Value,
-        level: u32,
-    ) -> Result<()> {
-        let set = self.weak_table(ctx, "closed")?;
+    pub(super) fn set_integrity(&mut self, ctx: &mut Context, value: Value, level: u32) {
         let level = self.i32(ctx, u64::from(level));
-        self.intrinsic_void(ctx, Intrinsic::JsonSetIntegrity, vec![set, value, level]);
-        Ok(())
+        self.intrinsic_void(ctx, Intrinsic::JsonSetIntegrity, vec![value, level]);
     }
 
     fn intern_symbol(&mut self, ctx: &mut Context, name: Value, registered: bool) -> Result<Value> {
@@ -735,7 +660,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.intern_symbol(ctx, text, false)
     }
 
-    fn bigint_literal(&mut self, ctx: &mut Context, text: &str) -> Result<Value> {
+    pub(super) fn bigint_literal(&mut self, ctx: &mut Context, text: &str) -> Result<Value> {
         use pliron::utils::apint::{APInt, bw};
         let text = text.trim_end_matches('n').replace('_', "");
         let (radix, digits) =
@@ -766,7 +691,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.emit_value(perry_mir::BigIntConstOp::new(ctx, magnitude), ctx))
     }
 
-    /// Emit an absent literal in an optional or unknown type, defaulting to an optional number when unconstrained.
+    /// Without a contextual type, the literal has no present payload.
     pub(super) fn absent_literal(
         &mut self,
         ctx: &mut Context,
@@ -784,13 +709,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         let ty = match expected {
             Some(ty) => ty,
             None => {
-                let number = FP64Type::get(ctx).into();
                 let kind = if null {
                     perry_mir::Absence::Null
                 } else {
                     perry_mir::Absence::Undefined
                 };
-                perry_mir::OptionalType::get_with(ctx, number, kind).into()
+                perry_mir::OptionalType::get_with(ctx, NeverType::get(ctx).into(), kind).into()
             }
         };
         let allowed = absence(ctx, ty).is_some_and(|a| {
@@ -813,14 +737,31 @@ impl<'s> FunctionBuilder<'s, '_> {
         })
     }
 
+    fn assign_binding(
+        &mut self,
+        ctx: &mut Context,
+        id: LocalId,
+        value: &'s Expr,
+    ) -> Result<Option<Value>> {
+        if matches!(
+            self.local_storage(id),
+            Some(crate::engine::Storage::ErasedFunction(_))
+        ) {
+            self.discard_function_operand(ctx, value)?;
+            return Ok(None);
+        }
+        self.local_set(ctx, id, value, Store::Assign).map(Some)
+    }
+
     /// `local = value`, fitted to the local's type.
     pub(super) fn local_set(
         &mut self,
         ctx: &mut Context,
         id: LocalId,
         value: &'s Expr,
+        action: Store,
     ) -> Result<Value> {
-        let local = self.local_binding(id)?;
+        let local = self.local_binding(ctx, id)?;
         let writes = local.writes;
         let assigned = self.expression_with(ctx, value, Some(writes.expected_type(ctx)))?;
         if writes.carrier.deref(ctx).is::<JsonType>()
@@ -830,8 +771,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .specialization
                 .instances
                 .local(id)?
-                .flags
-                .contains(crate::engine::types::LocalFlags::INFERRED_DEFERRED)
+                .infers_assignments()
             && !perry_mir::JsonSchema::supports_boxing(ctx, assigned.get_type(ctx))
         {
             let name = self.shapes.local_name(id).unwrap_or("<unknown>");
@@ -841,9 +781,21 @@ impl<'s> FunctionBuilder<'s, '_> {
                 "local '{name}' cannot store {kind} together with its other assigned types"
             );
         }
-        let result = self.assign_local(ctx, local, assigned)?;
-        self.assignment_narrowing(ctx, id, (value, assigned), writes.carrier);
-        Ok(result)
+        let Some(name) = local.cell.and_then(|layout| layout.guard) else {
+            return self.assign_local(ctx, local, assigned);
+        };
+        match action {
+            Store::Initialize => {
+                let value = self.assign_local(ctx, local, assigned)?;
+                self.initialize_cell(ctx, local)?;
+                Ok(value)
+            }
+            Store::Assign => {
+                let cell = self.load(ctx, local.slot)?;
+                self.check_initialized(ctx, name, cell)?;
+                self.assign_local(ctx, local, assigned)
+            }
+        }
     }
 
     /// `++local`, `local--` and their relatives.
@@ -854,12 +806,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         op: &BinaryOp,
         prefix: bool,
     ) -> Result<Value> {
-        let local = self.local_binding(id)?;
+        let local = self.local_binding(ctx, id)?;
         let old = self.load_local(ctx, id)?;
         let (old, new) = self.numeric_update(ctx, old, op)?;
-        let stored = self.assign_local(ctx, local, new)?;
-        self.variant_guards.assign(id);
-        Ok(if prefix { stored } else { old })
+        self.assign_local(ctx, local, new)?;
+        Ok(if prefix { new } else { old })
     }
 
     pub(super) fn branch_operand(
@@ -894,36 +845,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         let solved = expected
             .ok_or_else(|| Diagnostic::internal("emitter omitted the conditional result type"))?;
         let test = self.condition(ctx, condition)?;
-        let guard = crate::narrowing::DefinedGuard::of(condition);
-        let arm = |b: &mut Self, ctx: &mut Context, truth, expr, opposite: &Expr| {
-            b.variant_guards.condition(condition, truth);
-            let value = b.branch_operand(ctx, expr, solved)?;
-            if guard.as_ref().is_some_and(|g| g.proves(truth, expr))
-                && !matches!(opposite, Expr::Undefined)
-            {
-                b.strip_undefined(ctx, value)
-            } else {
-                Ok(value)
-            }
-        };
-        let branch = self.variant_guards.branch();
-        let mut then_arm = None;
-        let value = self.choose_with(
+        self.choose_with(
             ctx,
             test,
-            |b, ctx| {
-                let value = arm(b, ctx, true, then_expr, else_expr);
-                then_arm = Some(b.variant_guards.other_arm(branch));
-                value
-            },
-            |b, ctx| arm(b, ctx, false, else_expr, then_expr),
+            |b, ctx| b.branch_operand(ctx, then_expr, solved),
+            |b, ctx| b.branch_operand(ctx, else_expr, solved),
             |ctx, values| crate::lower::coerce::result_carrier(ctx, solved, &values),
-        )?;
-        let Some(then_arm) = then_arm else {
-            bail_internal!("a conditional lowered without its then arm");
-        };
-        self.variant_guards.join(branch, then_arm, true, true);
-        Ok(value)
+        )
     }
 
     /// `await promise` in an async function.
@@ -935,11 +863,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             !present.deref(ctx).is::<JsonType>(),
             "await does not support dynamic values yet"
         );
-        if !present.deref(ctx).is::<PromiseType>() {
-            return Ok(promise);
-        }
         let promise = self.as_promise_value(ctx, promise)?;
-        let op = AwaitOp::new(ctx, promise).to_diag(ctx)?;
-        Ok(self.emit_value(op, ctx))
+        self.adopt(ctx, promise)
     }
 }

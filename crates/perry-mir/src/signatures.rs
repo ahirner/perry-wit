@@ -90,7 +90,11 @@ type_kinds! {
     OptStringArray = ArrayType::get(ctx, Ty::OptString.get(ctx)).into();
     JsonArray = ArrayType::get(ctx, Ty::Json.get(ctx)).into();
     StringArray = ArrayType::get(ctx, Ty::String.get(ctx)).into();
-    NumberArray = ArrayType::get(ctx, Ty::Number.get(ctx)).into(),
+    NumberArray = ArrayType::get(ctx, Ty::Number.get(ctx)).into();
+    FloatOrTaggedArray = Ty::NumberArray.get(ctx),
+        accepts Ty::NumberArray.matches(ctx, ty) || ty.deref(ctx).downcast_ref::<ArrayType>()
+            .is_some_and(|array| array.element().deref(ctx).is::<crate::types::NumericType>());
+    NumericArray = Ty::NumberArray.get(ctx),
         accepts ty.deref(ctx).downcast_ref::<ArrayType>()
             .is_some_and(|array| Ty::Numeric.matches(ctx, array.element()));
     Bytes = BytesType::get(ctx).into();
@@ -113,10 +117,8 @@ type_kinds! {
     PromiseJson = PromiseType::get(ctx, Ty::Json.get(ctx)).into();
     PromiseStats = PromiseType::get(ctx, Ty::Stats.get(ctx)).into();
     PromiseStringArray = PromiseType::get(ctx, Ty::StringArray.get(ctx)).into();
-    /// `Promise<void>`: settles `undefined`, admitting any optional-number absence.
-    PromiseVoid = PromiseType::get(ctx, Ty::OptNumber.get(ctx)).into(),
-        accepts crate::typed::<PromiseType>(ctx, ty)
-            .is_some_and(|promise| optional_of(ctx, promise.deref(ctx).value(), Ty::Number));
+    PromiseVoid = PromiseType::get(ctx, crate::void_type(ctx)).into();
+    AnyPromise = Ty::PromiseVoid.get(ctx), accepts ty.deref(ctx).is::<PromiseType>();
     OptPromiseVoid = OptionalType::get_with(ctx, Ty::PromiseVoid.get(ctx), crate::attrs::Absence::Undefined).into();
     OptBytes = OptionalType::get(ctx, Ty::Bytes.get(ctx)).into(),
         accepts optional_of(ctx, ty, Ty::Bytes);

@@ -34,8 +34,7 @@ pub(crate) struct FutureWrite {
     pub(crate) area: *mut u8,
     pub(crate) owners: *mut u8,
     pub(crate) pin: u32,
-    pub(crate) wake_readable: u32,
-    pub(crate) wake_writable: u32,
+    wake: Wake,
     pub(crate) next: *mut FutureWrite,
     pub(crate) observer: Observer,
 }
@@ -146,37 +145,77 @@ fn alloc_write() -> *mut FutureWrite {
     }
 }
 
-/// Fire a waiting [FutureWrite]'s private wakeup reaction future from `promise::settle`.
-///
-/// # Safety
-/// `frame` must point to a live [FutureWrite].
-pub(crate) unsafe fn wake_writer(frame: *mut u8) {
-    let entry = frame.cast::<FutureWrite>();
-    // SAFETY: caller passes a live FutureWrite whose wake future was armed by `wait`.
-    unsafe {
-        let writable = (*entry).wake_writable;
+/// A suspended task needs a host event only when another task makes it runnable.
+#[derive(Default)]
+#[repr(C)]
+pub(crate) struct Wake {
+    readable: u32,
+    writable: u32,
+}
+
+impl Wake {
+    pub(crate) fn armed(&self) -> bool {
+        self.readable != 0
+    }
+
+    pub(crate) fn arm() -> Self {
+        // SAFETY: the pending unit read is registered in the current task's waitable set.
+        unsafe {
+            let pair = host::reaction_new();
+            let readable = pair as u32;
+            let read = host::reaction_read(readable, ptr::null_mut());
+            assert!(read == host::BLOCKED);
+            crate::io::perry_task_join(readable);
+            Self {
+                readable,
+                writable: (pair >> 32) as u32,
+            }
+        }
+    }
+
+    pub(crate) fn fire(&mut self) {
+        let writable = core::mem::take(&mut self.writable);
         if writable != 0 {
-            (*entry).wake_writable = 0;
-            let written = host::reaction_write(writable, ptr::null());
-            debug_assert!(written == 0);
-            host::reaction_drop_writable(writable);
+            // SAFETY: the read started in arm accepts exactly one unit.
+            unsafe {
+                let written = host::reaction_write(writable, ptr::null());
+                assert!(written == 0);
+                host::reaction_drop_writable(writable);
+            }
+        }
+    }
+
+    pub(crate) fn take(&mut self, handle: u32) -> bool {
+        if handle == 0 || self.readable != handle {
+            return false;
+        }
+        // SAFETY: the owner received the completion event for this read.
+        unsafe {
+            host::waitable_join(handle, 0);
+            host::reaction_drop_readable(handle);
+        }
+        self.readable = 0;
+        true
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        if self.armed() {
+            self.fire();
+            // SAFETY: acknowledge the pending read before closing the waitable.
+            unsafe {
+                host::waitable_join(self.readable, 0);
+                host::reaction_cancel_read(self.readable);
+                host::reaction_drop_readable(self.readable);
+            }
+            self.readable = 0;
         }
     }
 }
 
-unsafe fn close_wake(entry: *mut FutureWrite) {
-    // SAFETY: caller holds exclusive access to a live FutureWrite belonging to the current task.
-    unsafe {
-        let readable = (*entry).wake_readable;
-        if readable == 0 {
-            return;
-        }
-        (*entry).wake_readable = 0;
-        wake_writer(entry.cast());
-        host::waitable_join(readable, 0);
-        host::reaction_cancel_read(readable);
-        host::reaction_drop_readable(readable);
-    }
+/// # Safety
+/// `frame` must point to a live [FutureWrite].
+pub(crate) unsafe fn wake_writer(frame: *mut u8) {
+    unsafe { (*frame.cast::<FutureWrite>()).wake.fire() };
 }
 
 /// Whether the current async export has already called `task.return`.
@@ -335,8 +374,7 @@ pub(crate) extern "C" fn perry_future_write_new(
             area: ptr::null_mut(),
             owners: ptr::null_mut(),
             pin: 0,
-            wake_readable: 0,
-            wake_writable: 0,
+            wake: Wake::default(),
             next: futures().writes,
             observer: Observer::default(),
         });
@@ -357,14 +395,7 @@ pub(crate) unsafe extern "C" fn perry_future_write_wait(frame: *mut u8) {
     let entry = frame.cast::<FutureWrite>();
     // SAFETY: guaranteed by the caller.
     unsafe {
-        let pair = host::reaction_new();
-        let readable = pair as u32;
-        let writable = (pair >> 32) as u32;
-        (*entry).wake_readable = readable;
-        (*entry).wake_writable = writable;
-        let read = host::reaction_read(readable, ptr::null_mut());
-        debug_assert!(read == host::BLOCKED);
-        crate::io::perry_task_join(readable);
+        (*entry).wake = Wake::arm();
         crate::promise::attach_observer((*entry).source, frame, &raw mut (*entry).observer);
     }
 }
@@ -376,7 +407,7 @@ pub(crate) unsafe extern "C" fn perry_future_write_unobserve(frame: *mut u8) {
     // SAFETY: the owner has taken the waiting frame from its task list.
     unsafe {
         crate::promise::unlink_external(&raw mut (*entry).observer);
-        close_wake(entry);
+        (*entry).wake.cancel();
     }
 }
 
@@ -411,10 +442,7 @@ pub(crate) extern "C" fn perry_future_write_take_wake(handle: u32) -> *mut u8 {
     // SAFETY: waiting writers remain pinned until the transfer is acknowledged or cancelled.
     unsafe {
         while !entry.is_null() {
-            if (*entry).wake_readable == handle {
-                (*entry).wake_readable = 0;
-                host::waitable_join(handle, 0);
-                host::reaction_drop_readable(handle);
+            if (*entry).wake.take(handle) {
                 return entry.cast();
             }
             entry = (*entry).next;

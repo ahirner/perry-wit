@@ -80,7 +80,8 @@ impl Relation {
             a.downcast_ref::<crate::PromiseType>(),
             b.downcast_ref::<crate::PromiseType>(),
         ) {
-            return self.accepts(ctx, a.value(), b.value(), seen);
+            return self == Self::Widen && a.value().deref(ctx).is::<crate::NeverType>()
+                || self.accepts(ctx, a.value(), b.value(), seen);
         }
         if let (Some(a), Some(b)) = (
             a.downcast_ref::<RecordType>(),

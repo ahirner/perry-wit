@@ -3,17 +3,17 @@
 use crate::{
     function::FunctionLowering,
     module::StaticTable,
-    repr::{Repr, i32_type, optional_inner, repr, slot_kind},
+    repr::{Carriers, Repr, i32_type, optional_inner, repr, slot_kind},
     runtime::Runtime,
 };
 use perry_abi::layout::cell;
 use perry_mir::{
-    ArrayType, AsyncCallOp, AwaitOp, BinaryOp as MirBinaryOp, BrOp as MirBrOp, CallOp as MirCallOp,
+    AsyncCallOp, AwaitOp, BinaryOp as MirBinaryOp, BrOp as MirBrOp, CallOp as MirCallOp,
     Combinator, CompareKind, CompareOp as MirCompareOp, ConcatOp, CondBrOp as MirCondBrOp,
     ErrorKind, IntrinsicOp, JsonStringifyOp, NumericCastOp, PlironResultExt as _,
     PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp, PromiseSettleOp,
-    PromiseType, PromiseValueOp, ReturnOp as MirReturnOp, SettleKind, SettledField, SettledFieldOp,
-    SettledType, StringConstOp, StringLenOp, StringType, TimerOp, UndefOp,
+    PromiseType, PromiseValueOp, ReturnOp as MirReturnOp, SettleKind, StringConstOp, StringLenOp,
+    StringType, TimerOp, UndefOp,
 };
 use perry_wit_diagnostics::{Diagnostic, Result, bail_internal, bail_unsupported, ensure_internal};
 use pliron::{
@@ -21,13 +21,11 @@ use pliron::{
         attributes::{FPDoubleAttr, IntegerAttr},
         op_interfaces::BranchOpInterface,
         ops::ConstantOp,
-        types::{FP64Type, Signedness},
     },
     context::{Context, Ptr},
     op::Op,
     operation::Operation,
     r#type::{Typed, TypedHandle},
-    utils::apint::APInt,
 };
 use pliron_wasm::{
     attrs::{MemKind, NumOpcode},
@@ -63,9 +61,6 @@ impl FunctionLowering<'_, '_> {
                 address
             };
             let cell = self.i32_const(ctx, address as i32);
-            if repr(ctx, ty)? == Repr::Ref {
-                self.runtime_void(ctx, Runtime::GcGlobal, vec![cell]);
-            }
             self.define(ctx, op, cell);
             return Ok(());
         }
@@ -90,10 +85,15 @@ impl FunctionLowering<'_, '_> {
         if Operation::get_op::<perry_mir::StoreOp>(op, ctx).is_some() {
             let slot = self.operand(ctx, op, 0)?;
             let value = self.operand(ctx, op, 1)?;
-            let kind = slot_kind(ctx, op.deref(ctx).get_operand(1).get_type(ctx))?;
-            self.store(ctx, kind, slot, 0, value);
-            let one = self.i32_const(ctx, 1);
-            self.store(ctx, MemKind::I32, slot, cell::INITIALIZED, one);
+            // Local slots have been promoted to SSA. Each remaining store writes a module cell.
+            let repr = repr(ctx, op.deref(ctx).get_operand(1).get_type(ctx))?;
+            if repr == Repr::Ref {
+                self.runtime_void(ctx, Runtime::GcStoreGlobal, vec![slot, value]);
+            } else {
+                self.store(ctx, crate::repr::memory_kind(repr), slot, 0, value);
+                let one = self.i32_const(ctx, 1);
+                self.store(ctx, MemKind::I32, slot, cell::INITIALIZED, one);
+            }
             return Ok(());
         }
         if let Some(constant) = Operation::get_op::<perry_mir::RegexConstOp>(op, ctx) {
@@ -129,9 +129,13 @@ impl FunctionLowering<'_, '_> {
             let attr = constant
                 .get_attr_builtin_constant_value(ctx)
                 .ok_or_else(|| Diagnostic::internal("constant without value"))?;
-            if let Some(&number) = attr.downcast_ref::<perry_mir::NumericConstant>() {
+            if let Some(constant) = attr.downcast_ref::<perry_mir::NumericConstant>() {
+                let (tag, bits) = constant.number().into_numeric();
                 drop(attr);
-                let value = self.numeric_constant(ctx, number);
+                let value = Carriers::Numeric {
+                    tag: self.i32_const(ctx, tag),
+                    payload: self.i64_const(ctx, bits),
+                };
                 self.define_value(ctx, op, value);
                 return Ok(());
             }
@@ -140,21 +144,17 @@ impl FunctionLowering<'_, '_> {
                 drop(attr);
                 self.f64_const(ctx, value)
             } else if let Some(int) = attr.downcast_ref::<IntegerAttr>() {
-                let (width, signed) = {
-                    let ty = int.get_type().deref(ctx);
-                    (ty.width(), ty.signedness() != Signedness::Unsigned)
-                };
-                let bits: APInt = int.clone().into();
-                drop(attr);
-                if width == 64 {
-                    self.i64_const(ctx, bits.to_u64())
+                let domain = perry_mir::integer_domain(ctx, int.get_type().into());
+                let bits = if domain.is_some_and(|d| d.signed()) {
+                    int.value().to_i64() as u64
                 } else {
-                    let value = if signed && width > 1 {
-                        bits.to_i64() as i32
-                    } else {
-                        bits.to_u64() as i32
-                    };
-                    self.i32_const(ctx, value)
+                    int.value().to_u64()
+                };
+                drop(attr);
+                if domain.is_some_and(|d| d.bits() == 64) {
+                    self.i64_const(ctx, bits)
+                } else {
+                    self.i32_const(ctx, bits as i32)
                 }
             } else {
                 bail_internal!("unsupported constant")
@@ -271,19 +271,8 @@ impl FunctionLowering<'_, '_> {
         }
         if Operation::get_op::<NumericCastOp>(op, ctx).is_some() {
             let operand = op.deref(ctx).get_operand(0);
-            let source = operand.get_type(ctx);
             let target = op.deref(ctx).get_result(0).get_type(ctx);
-            let value = self.mapped_value(ctx, operand)?;
-            // A number's proven interval lets its conversion to a narrow integer skip work.
-            if source.deref(ctx).is::<FP64Type>()
-                && let Some((8 | 16 | 32, signed)) = crate::numeric::integer(ctx, target)
-            {
-                let bounds = self.state.program_facts.integral_interval(ctx, operand);
-                let value = self.narrow_number(ctx, value.scalar()?, target, signed, bounds);
-                self.define(ctx, op, value);
-                return Ok(());
-            }
-            let value = self.cast_value(ctx, value, source, target)?;
+            let value = self.cast_operand(ctx, operand, target)?;
             self.define_value(ctx, op, value);
             return Ok(());
         }
@@ -338,6 +327,9 @@ impl FunctionLowering<'_, '_> {
             self.leave_roots(ctx);
             self.ret(ctx, values);
             return Ok(());
+        }
+        if let Some(resource) = Operation::get_op::<perry_mir::ResourceOp>(op, ctx) {
+            return self.resource_helper(ctx, op, resource.action(ctx));
         }
         if let Some(call) = Operation::get_op::<perry_mir::ForeignOp>(op, ctx) {
             match call.phase(ctx) {
@@ -426,48 +418,20 @@ impl FunctionLowering<'_, '_> {
             self.define(ctx, op, value);
             return Ok(());
         }
-        if Operation::get_op::<AwaitOp>(op, ctx).is_some() {
+        if perry_mir::is_any::<(AwaitOp, perry_mir::ForwardOp)>(ctx, op) {
             return self.lower_await(ctx, op);
         }
         if let Some(combinator) = Operation::get_op::<PromiseCombinatorOp>(op, ctx) {
-            self.state.runtime_frames.insert(
-                perry_abi::layout::promise::COMBINATOR_KIND,
-                Runtime::CombinatorStep,
-            );
-            let function = match combinator.combinator(ctx) {
-                Combinator::All => Runtime::PromiseAll,
-                Combinator::Race => Runtime::PromiseRace,
-                Combinator::AllSettled => Runtime::PromiseAllSettled,
-            };
+            let array = op.deref(ctx).get_operand(0);
+            let payload = PromiseCombinatorOp::input_payload(ctx, array)
+                .ok_or_else(|| Diagnostic::internal("expected an array of promises"))?;
             let inputs = self.operand(ctx, op, 0)?;
-            let promise = if self.state.collectible {
-                let array = TypedHandle::<ArrayType>::from_handle(
-                    op.deref(ctx).get_operand(0).get_type(ctx),
-                    ctx,
-                )
-                .to_diag(ctx)?;
-                let element = array.deref(ctx).element();
-                let payload = TypedHandle::<PromiseType>::from_handle(element, ctx)
-                    .to_diag(ctx)?
-                    .deref(ctx)
-                    .value();
-                let references = self.i32_const(ctx, i32::from(repr(ctx, payload)? == Repr::Ref));
-                let mode = self.i32_const(
-                    ctx,
-                    match combinator.combinator(ctx) {
-                        Combinator::All => 0,
-                        Combinator::Race => 1,
-                        Combinator::AllSettled => 2,
-                    },
-                );
-                self.runtime(
-                    ctx,
-                    Runtime::PromiseCombineCollectible,
-                    vec![mode, inputs, references],
-                )
-            } else {
-                self.runtime(ctx, function, vec![inputs])
-            };
+            let all = self.i32_const(
+                ctx,
+                i32::from(combinator.combinator(ctx) == Combinator::All),
+            );
+            let elements = self.i32_const(ctx, repr(ctx, payload)?.elements() as i32);
+            let promise = self.runtime(ctx, Runtime::PromiseCombine, vec![inputs, all, elements]);
             self.define(ctx, op, promise);
             return Ok(());
         }
@@ -478,61 +442,24 @@ impl FunctionLowering<'_, '_> {
             self.define_value(ctx, op, value);
             return Ok(());
         }
-        if Operation::get_op::<PromiseResolvedOp>(op, ctx).is_some() {
-            let value = op.deref(ctx).get_operand(0);
-            let bits = self.promise_value_bits(ctx, value)?;
-            let payload = TypedHandle::<PromiseType>::from_handle(
-                op.deref(ctx).get_result(0).get_type(ctx),
-                ctx,
-            )
-            .to_diag(ctx)?
-            .deref(ctx)
-            .value();
-            let promise = self.new_promise(ctx, payload)?;
-            self.runtime_void(ctx, Runtime::PromiseResolve, vec![promise, bits]);
+        if Operation::is_op::<perry_mir::AsyncResultOp>(op, ctx) {
+            let Some(step) = &self.frame else {
+                bail_internal!("result promise outside an async function")
+            };
+            let promise = self.load(ctx, MemKind::I32, step.frame, crate::async_split::PROMISE);
             self.define(ctx, op, promise);
             return Ok(());
         }
-        if let Some(read) = Operation::get_op::<SettledFieldOp>(op, ctx) {
-            // A settled view is the input promise itself (`perry_promise_all_settled`).
-            use perry_abi::layout::promise::{FULFILLED, STATE, VALUE};
-            let promise = self.operand(ctx, op, 0)?;
-            let state = self.load(ctx, MemKind::I32, promise, STATE);
-            let fulfilled_state = self.i32_const(ctx, FULFILLED as i32);
-            let fulfilled = self.num(ctx, NumOpcode::I32Eq, vec![state, fulfilled_state]);
-            let value = match read.field(ctx) {
-                SettledField::Status => {
-                    let yes = self.state.data.string("fulfilled");
-                    let no = self.state.data.string("rejected");
-                    let yes = self.i32_const(ctx, yes as i32);
-                    let no = self.i32_const(ctx, no as i32);
-                    self.select(ctx, fulfilled, yes, no)
-                }
-                field => {
-                    let ty = op.deref(ctx).get_result(0).get_type(ctx);
-                    let inner = optional_inner(ctx, ty).ok_or_else(|| {
-                        Diagnostic::internal("settled field needs an optional result")
-                    })?;
-                    let loaded = self.load(ctx, slot_kind(ctx, inner)?, promise, VALUE);
-                    let undefined = self.undefined(ctx, ty)?;
-                    if field == SettledField::Value {
-                        let source = TypedHandle::<SettledType>::from_handle(
-                            op.deref(ctx).get_operand(0).get_type(ctx),
-                            ctx,
-                        )
-                        .to_diag(ctx)?
-                        .deref(ctx)
-                        .value();
-                        if optional_inner(ctx, source).is_some() {
-                            self.check_optional_cast(ctx, loaded.into(), source, ty)?;
-                        }
-                        self.select(ctx, fulfilled, loaded, undefined)
-                    } else {
-                        self.select(ctx, fulfilled, undefined, loaded)
-                    }
-                }
-            };
-            self.define(ctx, op, value);
+        if perry_mir::is_any::<(PromiseResolvedOp, PromisePendingOp)>(ctx, op) {
+            let payload = PromiseType::payload(ctx, op.deref(ctx).get_result(0).get_type(ctx))
+                .to_diag(ctx)?;
+            let promise = self.new_promise(ctx, payload)?;
+            if Operation::is_op::<PromiseResolvedOp>(op, ctx) {
+                let value = op.deref(ctx).get_operand(0);
+                let bits = self.promise_value_bits(ctx, value)?;
+                self.runtime_void(ctx, Runtime::PromiseResolve, vec![promise, bits]);
+            }
+            self.define(ctx, op, promise);
             return Ok(());
         }
         if Operation::get_op::<perry_mir::JsonDecodeOp>(op, ctx).is_some()
@@ -552,35 +479,20 @@ impl FunctionLowering<'_, '_> {
         if Operation::get_op::<PromiseRejectedOp>(op, ctx).is_some() {
             let exception = self.thrown(ctx, op)?;
             let status = self.runtime(ctx, Runtime::ExceptionRaise, vec![exception]);
-            let payload = TypedHandle::<PromiseType>::from_handle(
-                op.deref(ctx).get_result(0).get_type(ctx),
-                ctx,
-            )
-            .to_diag(ctx)?
-            .deref(ctx)
-            .value();
-            let promise = self.new_promise(ctx, payload)?;
-            self.runtime_void(ctx, Runtime::PromiseReject, vec![promise, status]);
-            self.define(ctx, op, promise);
-            return Ok(());
-        }
-        if Operation::get_op::<PromisePendingOp>(op, ctx).is_some() {
-            let payload = TypedHandle::<PromiseType>::from_handle(
-                op.deref(ctx).get_result(0).get_type(ctx),
-                ctx,
-            )
-            .to_diag(ctx)?
-            .deref(ctx)
-            .value();
-            let promise = self.new_promise(ctx, payload)?;
+            let promise = self.rejected_promise(ctx, status);
             self.define(ctx, op, promise);
             return Ok(());
         }
         if let Some(settle) = Operation::get_op::<PromiseSettleOp>(op, ctx) {
             let promise = self.operand(ctx, op, 0)?;
+            let destination = op.deref(ctx).get_operand(0);
+            let value = op.deref(ctx).get_operand(1);
             match settle.kind(ctx) {
+                SettleKind::Fulfill if destination.get_type(ctx) == value.get_type(ctx) => {
+                    let input = self.operand(ctx, op, 1)?;
+                    self.runtime_void(ctx, Runtime::PromiseAdopt, vec![promise, input]);
+                }
                 SettleKind::Fulfill => {
-                    let value = op.deref(ctx).get_operand(1);
                     let bits = self.promise_value_bits(ctx, value)?;
                     self.runtime_void(ctx, Runtime::PromiseResolve, vec![promise, bits]);
                 }

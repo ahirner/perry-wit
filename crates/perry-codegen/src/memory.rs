@@ -218,7 +218,6 @@ impl FunctionLowering<'_, '_> {
         let function = crate::module::INITIALIZER;
         let cell = self.i32_const(ctx, address as i32);
         let error_cell = self.i32_const(ctx, (address + 16) as i32);
-        self.runtime_void(ctx, Runtime::GcGlobal, vec![error_cell]);
         let state = self.load(ctx, MemKind::I32, cell, 0);
         let two = self.i32_const(ctx, 2);
         let ready = self.num(ctx, NumOpcode::I32Eq, vec![state, two]);
@@ -265,7 +264,7 @@ impl FunctionLowering<'_, '_> {
             self.cond_br(ctx, status, (rejected, vec![]), (initialized, vec![]));
             self.block = rejected;
             let exception = self.runtime(ctx, Runtime::ExceptionCatch, vec![status]);
-            self.store(ctx, MemKind::I32, error_cell, 0, exception);
+            self.runtime_void(ctx, Runtime::GcStoreGlobal, vec![error_cell, exception]);
             let three = self.i32_const(ctx, 3);
             self.store(ctx, MemKind::I32, cell, 0, three);
             self.runtime(ctx, Runtime::ExceptionRaise, vec![exception]);
@@ -284,7 +283,6 @@ impl FunctionLowering<'_, '_> {
         };
         let function = crate::module::INITIALIZER;
         let cell = self.i32_const(ctx, address as i32);
-        self.runtime_void(ctx, Runtime::GcGlobal, vec![cell]);
         let previous = self.load(ctx, MemKind::I32, cell, 0);
         let i32 = i32_type(ctx);
         let start = self.new_block(ctx, vec![]);
@@ -294,7 +292,7 @@ impl FunctionLowering<'_, '_> {
         let call = CallOp::new(ctx, function, vec![], vec![i32]).get_operation();
         self.insert(ctx, call);
         let promise = call.deref(ctx).get_result(0);
-        self.store(ctx, MemKind::I32, cell, 0, promise);
+        self.runtime_void(ctx, Runtime::GcStoreGlobal, vec![cell, promise]);
         Ok(self.join_value(ctx, done, promise))
     }
 
@@ -588,14 +586,15 @@ impl FunctionLowering<'_, '_> {
     }
 
     pub(super) fn new_promise(&mut self, ctx: &mut Context, payload: TypeHandle) -> Result<Value> {
-        if self.state.collectible {
-            let references =
-                crate::values::is_numeric_type(ctx, payload) || repr(ctx, payload)? == Repr::Ref;
-            let references = self.i32_const(ctx, i32::from(references));
-            Ok(self.runtime(ctx, Runtime::PromiseNewCollectible, vec![references]))
-        } else {
-            Ok(self.runtime(ctx, Runtime::PromiseNew, vec![]))
-        }
+        let payload = self.i32_const(ctx, repr(ctx, payload)?.elements() as i32);
+        Ok(self.runtime(ctx, Runtime::PromiseNew, vec![payload]))
+    }
+
+    pub(super) fn rejected_promise(&mut self, ctx: &mut Context, status: Value) -> Value {
+        let scalar = self.i32_const(ctx, 0);
+        let promise = self.runtime(ctx, Runtime::PromiseNew, vec![scalar]);
+        self.runtime_void(ctx, Runtime::PromiseReject, vec![promise, status]);
+        promise
     }
 
     pub(super) fn record_storage(
@@ -621,7 +620,7 @@ impl FunctionLowering<'_, '_> {
         capacity: Value,
         element: TypeHandle,
     ) -> Result<Value> {
-        let elem_kind = Self::array_element_kind(ctx, element)?;
+        let elem_kind = repr(ctx, element)?.elements();
         if self.state.collectible {
             let references = self.i32_const(ctx, elem_kind as i32);
             Ok(self.runtime(

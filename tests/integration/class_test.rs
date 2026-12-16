@@ -56,6 +56,13 @@ fn optional_instance_checks_preserve_values_and_exceptions() -> anyhow::Result<(
         r#"
 class Box { value = 7; }
 class Other { value = 13; }
+class Credit { score() { return 7; } }
+class Debit { score() { return -13; } }
+export function mixed() {
+    const values: (Credit | Debit)[] = [new Credit()];
+    values.push(new Debit());
+    return values[0].score() === 7 && values[1].score() === -13 ? 1 : 0;
+}
 function read(value) {
     if (value instanceof Box) return value.value;
     if (value instanceof Other) return value.value + 10;
@@ -74,6 +81,7 @@ export function throwing() {
 }
 "#,
         &[
+            ("mixed", &[], 1.0),
             ("boxes", &[0.0], 7.0),
             ("boxes", &[1.0], -2.0),
             ("boxes", &[2.0], -1.0),
@@ -101,6 +109,8 @@ class Keys {
     }
 }
 class Applied { n: number; constructor(f: (x: number) => number) { this.n = f(2); } }
+class Mapped<T> { value; constructor(x: T, f: (v: T) => number) { this.value = f(x); } }
+class Collected { values; constructor(label: string, ...values) { this.values = values; } }
 const sum = (values: Iterable<number>) => { let total = 0; for (const value of values) total += value; return total; };
 class Patch { constructor(view: object) { Object.defineProperty(view, Symbol.iterator, { value() { return [7, 8].values(); } }); } }
 class Held { view; constructor(view) { this.view = view; } total() { return sum(this.view); } }
@@ -120,6 +130,18 @@ export function keys() {
     return new Keys({ a: 1 }, { b: "x", c: [2] }, [3], [{ d: 4 }, "e"]).count + new Keys({}, 5, {}, []).count;
 }
 export function applied() { return new Applied((x) => x * 3).n; }
+export function mapped(): number {
+    const text = new Mapped<string>("abc", s => s.length);
+    const number = new Mapped(17, n => n + 5);
+    return text.value * 100 + number.value;
+}
+export function collected(): number {
+    const pair = new Collected("numbers", 5, 6);
+    const word = new Collected("text", "abc");
+    const empty = new Collected("empty");
+    if (pair.values.length !== 2 || empty.values.length !== 0 || word.values[0] !== "abc") return -1;
+    return pair.values[0] + pair.values[1];
+}
 export function views() {
     const patched = new Int32Array([1, 2]);
     const plain = new Int32Array([3, 4]);
@@ -135,8 +157,8 @@ export function appended() {
 }
 export function defaulted(): number {
     const annotated: Defaulted = new Defaulted(42);
-    const boxed: any[] = [annotated, new Defaulted()];
-    return boxed[0].n + boxed[1].n * 100;
+    const boxed: any[] = [annotated, new Defaulted(), new Defaulted(undefined)];
+    return boxed[0].n + boxed[1].n * 100 + boxed[2].n * 1000;
 }
 export function chained() { return chain(2, new Link(3, { n: 0 })); }
 export function escaped(): number {
@@ -156,9 +178,11 @@ export function arrays() {
             ("run", &[], 42.0),
             ("keys", &[], 6.0),
             ("applied", &[], 6.0),
+            ("mapped", &[], 322.0),
+            ("collected", &[], 11.0),
             ("views", &[], 1515.0),
             ("appended", &[], 2.0),
-            ("defaulted", &[], 342.0),
+            ("defaulted", &[], 3342.0),
             ("chained", &[], 6.0),
             ("escaped", &[], 8.0),
             ("arrays", &[], 12020.0),

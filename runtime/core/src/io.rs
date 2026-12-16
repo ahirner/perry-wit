@@ -174,7 +174,7 @@ impl Output {
                     let status = crate::exception::perry_exception_raise(exception);
                     crate::promise::perry_promise_reject(promise, status as i32);
                 } else {
-                    crate::promise::perry_promise_resolve(promise, crate::UNDEFINED_BITS);
+                    crate::promise::perry_promise_resolve(promise, perry_abi::UNDEFINED_BITS);
                 }
             }
         }
@@ -516,9 +516,6 @@ pub(crate) extern "C" fn perry_command_result(external: u32) -> *mut u8 {
     let (state, _, _) = unsafe { rejection_fields(root) };
     if task.outcome.is_some() || state == crate::promise::REJECTED {
         return root;
-    }
-    if task.signals.ready != 0 {
-        return core::ptr::null_mut();
     }
     if let Some(&rejected) = task.rejections.as_ref().and_then(|r| r.first()) {
         return rejected;

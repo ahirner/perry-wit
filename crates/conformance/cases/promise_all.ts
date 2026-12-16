@@ -30,3 +30,100 @@ const source = {
 const pending = Reflect.apply(source[read], source, []);
 const step = await pending;
 console.log("boxed fulfillment", step.value, step.done, (await pending) === step);
+
+const payload = [2];
+const accepted = Promise.resolve(payload);
+const rejected = Promise.reject("saved");
+rejected.catch(() => {});
+const inputs = [accepted, rejected, accepted];
+const results = await Promise.allSettled(inputs);
+if (results[0].status !== "fulfilled" || results[1].status !== "rejected" || results[2].status !== "fulfilled") {
+  throw new Error("unexpected settlement");
+}
+const saved: (number | undefined)[] = results[0].value;
+saved[0] = undefined;
+console.log("settled", payload[0], results[2].value === payload, results[1].reason);
+console.log("entries", results[0] !== results[2], Object.keys(results[0]).join(), Object.keys(results[1]).join());
+try {
+  await Promise.all(inputs);
+} catch (reason) {
+  console.log("all", reason);
+}
+console.log("race", (await Promise.race(inputs)) === payload, inputs[0] === accepted, inputs[1] === rejected);
+
+const row = [9];
+let finish!: (value: number[]) => void;
+const inner = new Promise<number[]>(resolve => { finish = resolve; });
+const outer = new Promise<number[]>((resolve, reject) => {
+  resolve(inner);
+  reject("too late");
+});
+finish(row);
+const alias: (number | undefined)[] = await outer;
+alias[0] = undefined;
+console.log("adopted", outer !== inner, alias === row, row[0]);
+
+async function rethrow() { return Promise.reject(row); }
+try {
+  await rethrow();
+} catch (reason) {
+  if (Array.isArray(reason)) reason[0] = 42;
+}
+console.log("rejected", row[0]);
+
+function keepPromise(value: Promise<number[]>): Promise<number[]> { return value; }
+const fromThenable = Promise.resolve({ then(resolve: (x: number[]) => void) { resolve(row); } });
+const view: Promise<number[]> = keepPromise(fromThenable);
+console.log("promise view", view === fromThenable, (await view) === row);
+
+const P: any = Promise;
+const target = [4];
+const viaConstructor = new P((resolve: (x: number[]) => void) => resolve(target));
+console.log("constructor", P[Symbol.species] === P, P.resolve(viaConstructor) === viaConstructor);
+const borrowed = viaConstructor.constructor.all;
+const forwarded = await borrowed.call(P, [viaConstructor, viaConstructor]);
+forwarded[0][0] = undefined;
+console.log("borrowed", forwarded[1] === target, target[0]);
+for (const invoke of [() => P(() => {}), () => new P(1)]) {
+  try { invoke(); } catch (error) { console.log("invalid", error instanceof TypeError); }
+}
+
+let order = "";
+function Capability(executor: any) {
+  order += "C";
+  executor((results: any) => {
+    order += "D";
+    console.log("protocol", results[0].value, results[1].reason);
+  }, (reason: any) => { order += reason; });
+}
+Object.defineProperty(Capability, "resolve", {
+  get() {
+    order += "R";
+    return function (this: unknown, value: number) {
+      order += this === Capability ? "T" : "X";
+      return {
+        then(accept: any, reject: any) {
+          if (value) accept(value);
+          reject(42);
+          accept(0);
+        },
+      };
+    };
+  },
+});
+function* items() {
+  order += "S";
+  yield 7;
+  yield 0;
+}
+const aggregate = P.allSettled.call(Capability, items());
+console.log("capability", aggregate instanceof Capability, order);
+
+let before = "";
+try {
+  const invalid = Promise.all(1 as any);
+  before = "returned";
+  await invalid;
+} catch (error) {
+  console.log("invalid input", before, error instanceof TypeError);
+}

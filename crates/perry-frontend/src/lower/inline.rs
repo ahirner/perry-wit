@@ -10,18 +10,6 @@ pub(super) enum InlineResult {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
-    pub(super) fn invalidate_inline_writes(
-        &mut self,
-        body: &'s [Stmt],
-        exprs: impl IntoIterator<Item = &'s Expr>,
-    ) {
-        if self.variant_guards.depth() != 0 {
-            let guards = &mut self.variant_guards;
-            let specialization = &self.shapes.specialization;
-            specialization.written(self.frame.owner, body, exprs, |local| guards.assign(local));
-        }
-    }
-
     pub(super) fn inline_body(
         &mut self,
         ctx: &mut Context,
@@ -76,7 +64,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             .flatten()
         {
             Some(value) => value,
-            None => self.emit_value(UndefinedOp::with_type(ctx, ty), ctx),
+            None => self.absent_literal(ctx, false, Some(ty))?,
         };
         self.fit(ctx, value, ty).map(Some)
     }

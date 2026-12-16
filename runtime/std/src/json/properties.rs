@@ -11,9 +11,7 @@ use perry_rt_sys::json::{
     member::{self, ACCESSOR, ENUMERABLE, NATIVE_FIELD, PERMANENT, PRIVATE, READ_ONLY},
     object::{self, Member},
 };
-pub(super) use prototypes::{
-    ancestors, error_kind, has_null_prototype, inherited_element, object_to_string,
-};
+pub(super) use prototypes::{ancestors, has_null_prototype, inherited_element, object_to_string};
 use prototypes::{builtin_prototype, prototype, prototype_value};
 use view::ArrayValue;
 
@@ -100,8 +98,8 @@ impl Entry {
 /// setter. Reads keep the value; definitions, descriptors and writes through an inheriting
 /// object follow the pair.
 fn is_override(holder: Json, attributes: u32) -> bool {
-    // SAFETY: an `OBJECT` node has a flags word.
-    tag(holder) == OBJECT
+    // SAFETY: an `OBJECT` or `FUNCTION` has a flags word.
+    matches!(tag(holder), OBJECT | FUNCTION)
         && unsafe { word(holder, NODE_FLAGS) } & INTRINSIC != 0
         && attributes & (ACCESSOR | PERMANENT) == 0
 }
@@ -120,13 +118,14 @@ pub(super) fn install_overrides(overrides: Json) {
             perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid built-in override list");
             return;
         };
+        let holder = storage(holder);
         // SAFETY: the list holds each override member's key as `std_json_override_members` read it.
         let Some(member) = own(holder, unsafe { Name::of(key) }) else {
             perry_rt_sys::raise_static!(TYPE_ERROR, "A built-in override names no property");
             return;
         };
         let entry = Entry::member(holder, member);
-        let getter_properties = property_storage(getter, true);
+        let getter_properties = storage(getter);
         put_member(
             getter_properties,
             keys::VALUE.node(),
@@ -135,7 +134,7 @@ pub(super) fn install_overrides(overrides: Json) {
         );
         for function in [getter, setter] {
             // Materialized, a constructible function's properties hold its prototype object.
-            property_storage(function, true);
+            storage(function);
             crate::weak::freeze_node(function);
             prototypes::freeze_members(function, null_mut(), 1);
         }
@@ -159,23 +158,23 @@ pub(super) fn own(object: Json, name: Name) -> Option<Member> {
 }
 
 pub(super) fn storage(value: Json) -> Json {
-    property_storage(value, true)
+    property_storage::<true>(value)
 }
 
 pub(super) fn existing_storage(value: Json) -> Json {
-    property_storage(value, false)
+    property_storage::<false>(value)
 }
 
-fn property_storage(value: Json, create: bool) -> Json {
+fn property_storage<const CREATE: bool>(value: Json) -> Json {
     unsafe {
         match tag(value) {
             OBJECT => value,
-            ARRAY => object::array_properties(value, create),
+            ARRAY => object::array_properties(value, CREATE),
             EXCEPTION => reflection::std_error_view_properties(pointer(value, 8)),
             ITERATOR => pointer(value, 16),
-            FUNCTION if create => reflection::function_properties(value, null_mut()),
+            FUNCTION if CREATE => reflection::function_properties(value, null_mut()),
             FUNCTION => pointer(value, function::PROPERTIES),
-            VIEW => view::storage(value, create),
+            VIEW => view::storage::<CREATE>(value),
             _ => null_mut(),
         }
     }
@@ -268,7 +267,7 @@ fn store_own(
     setter: Json,
     flags: u32,
 ) -> bool {
-    let Some(index) = view::declared_field(owner, key) else {
+    let Some(index) = view::declared_field(owner, unsafe { Name::of(key) }) else {
         store(object, prior, key, value, setter, flags);
         return true;
     };
@@ -341,6 +340,19 @@ pub(super) fn define_key(value: Json, key: Json, data: Json, setter: Json, flags
     };
     let entry = prior.map(|member| Entry::member(object, member));
     let merge = entry.is_some_and(|entry| flags & entry.attributes & ACCESSOR != 0);
+    if private
+        && tag(key) == SYMBOL
+        && let Some(entry) = entry
+        && (!merge
+            || !data.is_null() && !entry.data().is_null()
+            || !setter.is_null() && !entry.setter().is_null())
+    {
+        perry_rt_sys::raise_static!(
+            TYPE_ERROR,
+            "Cannot initialize a private member twice on the same object"
+        );
+        return;
+    }
     let preserve = |value: Json, stored: fn(Entry) -> Json| match entry {
         Some(entry) if merge && value.is_null() => stored(entry),
         _ => value,
@@ -518,7 +530,11 @@ pub(super) fn own_entry(value: Json, name: Name) -> Option<Entry> {
     let native = tag(value) == VIEW;
     let function_field =
         tag(value) == FUNCTION && matches!(name.bytes(), Some(b"length" | b"name" | b"prototype"));
-    let storage = property_storage(value, function_field);
+    let storage = if function_field {
+        reflection::function_properties(value, null_mut())
+    } else {
+        existing_storage(value)
+    };
     let mut attributes = ENUMERABLE;
     if let Some(member) = own(storage, name) {
         let entry = Entry::member(storage, member);
@@ -698,7 +714,7 @@ impl ErrorField {
 /// undefined when absent. Unlike [read] it neither formats a stack nor converts a key, so
 /// formatting an error recurses into no other formatting. `None` after a raise.
 pub(crate) fn error_field(value: Json, field: ErrorField) -> Option<Json> {
-    if tag(value) == EXCEPTION && !prototypes::replaced(value) {
+    if tag(value) == EXCEPTION && prototypes::explicit_prototype(value).is_none() {
         return builtin_chain_field(value, field);
     }
     for holder in ancestors(value) {
@@ -731,7 +747,7 @@ fn builtin_chain_field(view: Json, field: ErrorField) -> Option<Json> {
 /// getter, a typed field and a function's own name raise, since the runtime would have to
 /// compute them. `None` after a raise.
 fn own_error_field(holder: Json, field: ErrorField) -> Option<Option<Json>> {
-    let storage = property_storage(holder, false);
+    let storage = existing_storage(holder);
     let entry = own(storage, Name::from_bytes(field.key()))
         .map(|member| Entry::member(storage, member))
         .filter(|entry| tag(entry.slot) != ABSENT);
@@ -753,6 +769,31 @@ pub(crate) extern "C" fn accessor(pair: Json, write: bool) -> Json {
         return null_mut();
     }
     member_value(if write { setter(pair) } else { data(pair) })
+}
+
+/// A private name is an own symbol. Diagnostics show its lexical spelling.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn std_json_has_private(
+    value: Json,
+    key: Json,
+    text: Json,
+    access: perry_rt_sys::json::PrivateAccess,
+) -> bool {
+    use perry_rt_sys::json::PrivateAccess::*;
+    if is_object(value) {
+        return own_entry(value, unsafe { Name::of(key) }).is_some();
+    }
+    let name = unsafe { Name::of(text) };
+    match access {
+        BrandCheck => raise_in(name, value),
+        Read => {
+            checked(value, Access::Read(name));
+        }
+        Write => {
+            settable(value, name);
+        }
+    }
+    false
 }
 
 #[unsafe(no_mangle)]
@@ -966,7 +1007,14 @@ fn delete(value: Json, key: Json, throw: bool) -> bool {
     }
     let object = storage(value);
     if let Some(member) = own(object, key) {
-        if unsafe { object::attributes(object, member) } & PERMANENT != 0 {
+        let flags = unsafe { object::attributes(object, member) };
+        if flags & PERMANENT != 0 {
+            return undeletable();
+        }
+        if flags & NATIVE_FIELD != 0
+            && let Some(index) = view::declared_field(value, key)
+            && !view::store_field(value, index, object::hole())
+        {
             return undeletable();
         }
         unsafe { object::remove(object, member) };

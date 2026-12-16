@@ -294,13 +294,6 @@ impl InstallCallableMetaOp {
         op.set_attr_perry_callable_meta(ctx, meta);
         op
     }
-
-    pub fn meta<'a>(
-        &self,
-        ctx: &'a Context,
-    ) -> Option<std::cell::Ref<'a, crate::attrs::CallableMeta>> {
-        self.get_attr_perry_callable_meta(ctx)
-    }
 }
 
 op_schema! {

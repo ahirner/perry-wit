@@ -25,7 +25,6 @@
 //! `module` drives the lowering of a whole module and `function` lowers individual functions,
 //! dispatching operations through `ops` to the topical modules. `async_split` transforms async
 //! functions into state machines, and [boundary] binds them to the canonical ABI.
-use perry_abi::layout::descriptor::{OMITTED_BOOL, OMITTED_REF, UNDEFINED_BOOL};
 use perry_mir::PlironResultExt as _;
 use perry_wit_diagnostics::{Result, internal};
 use pliron::{
@@ -55,7 +54,6 @@ mod module;
 mod numeric;
 mod ops;
 mod optional;
-mod regex;
 mod repr;
 mod root_frame;
 mod runtime;
@@ -86,9 +84,9 @@ pub enum Exports {
         /// Test-only forced collection and reclamation poisoning at existing safe points.
         memory_checks: bool,
         exports: Vec<boundary::Export>,
-        imports: Vec<String>,
+        imports: std::collections::HashSet<String>,
         bindings: Vec<boundary::Import>,
-        resources: Vec<boundary::ResourceDefinition>,
+        resources: perry_contract::ResourceDefinitions,
     },
 }
 

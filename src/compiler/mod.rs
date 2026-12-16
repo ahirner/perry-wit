@@ -3,7 +3,6 @@
 mod abi;
 mod bind;
 mod imports;
-mod resources;
 
 use crate::{audit, component, link, strip};
 use perry_codegen::Exports;
@@ -188,11 +187,13 @@ fn compile_resolved(
 ) -> Result<Compiled> {
     let ctx = &mut Context::new();
     let mut layouts = abi::Layouts::for_world(resolve, world)?;
-    let (mut foreign, mut bindings) = imports::bindings(&mut layouts, world);
+    let imports = perry_contract::world_interfaces(&resolve.worlds[world].imports)
+        .map(|(key, _)| resolve.name_world_key(key))
+        .collect();
+    let (mut foreign, bindings) = imports::bindings(&mut layouts, &imports)?;
     if let Some((types_resolve, types_world)) = extra_types {
         foreign.merge_types_from(types_resolve, types_world);
     }
-    let resources = resources::definitions(resolve, world, &mut foreign, &mut bindings)?;
     let perry_frontend::LoweredProgram {
         module: mir,
         exports: targets,
@@ -207,16 +208,15 @@ fn compile_resolved(
     let mut exports = bind::exports(&mut layouts, ctx, targets)?;
     let mut analyses = optimize(ctx, &mir, options.limits)?;
     bind::finalize_exports(ctx, &mir, &mut exports)?;
-    let imports = bind::imports(resolve, world);
     let stdout = uses_stdout(ctx, &mir);
-    let stderr = imports.iter().any(|name| name == "wasi:cli/stderr@0.3.0");
+    let stderr = imports.contains("wasi:cli/stderr@0.3.0");
     let error_views = perry_mir::error_views(ctx, mir.get_operation());
     let exports = Exports::Canonical {
         memory_checks: options.memory_checks,
         exports,
+        resources: foreign.resources,
         imports,
         bindings,
-        resources,
     };
     let mut allocation_report = String::new();
     let core = perry_codegen::compile(
@@ -229,7 +229,7 @@ fn compile_resolved(
     let (core, helpers) = finish(
         core,
         layouts.byte_stream.as_ref(),
-        &link::canonical::Requirements::for_world(resolve, world),
+        &link::canonical::Requirements::for_world(layouts.world),
         |module, name| match module {
             "wasi:cli/stdout@0.3.0" => !stdout,
             "wasi:cli/stderr@0.3.0" => !stderr,

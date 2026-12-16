@@ -186,22 +186,34 @@ fn compile_artifact(
 }
 
 fn compile_json_codecs(runtime: &Path, output: &Path) -> Result<()> {
+    use layout::descriptor::Codec;
     let mut source = fs::read_to_string(runtime.join("json/src/decode.wat"))?;
+    let decoders = Codec::by_kind()
+        .map(|codec| match codec {
+            Codec::Number => "$number",
+            Codec::Signed => "$signed",
+            Codec::Unsigned => "$unsigned",
+            Codec::Boolean => "$boolean",
+            Codec::String => "$string",
+            Codec::Value => "$value",
+            Codec::Aggregate => "$aggregate",
+            Codec::Empty | Codec::Opaque => "$invalid",
+        })
+        .collect::<Vec<_>>();
+    source = source.replace("@descriptor.DECODERS@", &decoders.join(" "));
     macro_rules! constants {
         ($module:ident: $($name:ident),+ $(,)?) => { $(
             source = source.replace(concat!("@", stringify!($module), ".", stringify!($name), "@"),
                 &layout::$module::$name.to_string());
         )+ };
     }
-    constants!(descriptor: NUMBER, BOOLEAN, STRING, RECORD, ARRAY, EXCEPTION, SIGNED_INT,
-        UNSIGNED_INT, JSON_VALUE, JSON_NUMERIC, JSON_TUPLE, JSON_VARIANT, JSON_VALUE_UNION,
-        JSON_DICTIONARY, JSON_DATE, JSON_MAP, BRAND_MISMATCH, UNDEFINED_ALLOWED, NULL_ALLOWED, ABSENCE_MASK, SCHEMA_MASK, UNDEFINED_BITS,
-        UNDEFINED_BOOL, COPY_UNDEFINED, COPY_ABSENT,
-        COPY_NONFINITE, VARIANT_TAG, FIELDS, FIELD_SIZE, FIELD_SCHEMA, FIELD_OFFSET,
+    constants!(descriptor: NUMBER, BOOLEAN, STRING, RECORD, ARRAY, JSON_VALUE, JSON_TUPLE, JSON_VARIANT, JSON_VALUE_UNION,
+        JSON_DICTIONARY, TYPE_MISMATCH, UNDEFINED_ALLOWED, NULL_ALLOWED, ABSENCE_MASK, SCHEMA_MASK, COPY_CHILDREN, COPY_FIELD, COPY_ELEMENT,
+        VALUE_BITS, VALUE_TAG, VARIANT_TAG, FIELDS, FIELD_SIZE, FIELD_SCHEMA, FIELD_OFFSET,
         DICTIONARY_VALUE_SCHEMA, DICTIONARY_VALUE_OFFSET);
-    constants!(numeric: UNDEFINED, NULL, OMITTED, SIGNED, UNSIGNED);
-    constants!(array: NUMERIC_ELEMENTS, SLOT, NUMERIC_SLOT, LEN, CAP, DATA, HOLES);
-    constants!(record: JSON, HEADER, ORDER, PACKED_FIELDS);
+    constants!(numeric: UNDEFINED, NULL, OMITTED);
+    constants!(array: LEN, DATA, NUMERIC_SLOT);
+    constants!(record: JSON, HEADER);
     constants!(variant: TAG, OWNER, VALUE, JSON, RETAINED_SIZE);
     constants!(exception: TAG_STRING, TYPE_ERROR);
     source = source.replace(
@@ -213,7 +225,9 @@ fn compile_json_codecs(runtime: &Path, output: &Path) -> Result<()> {
         ("cursor", "decode_cursor"),
         ("copy", "copy"),
     ] {
-        let mut source = source.replace("@input.NAME@", entry);
+        let mut source = source
+            .replace("@input.NAME@", entry)
+            .replace("@input.MODE@", name);
         for (section, enabled) in [
             ("CURSOR", name == "cursor"),
             ("GRAPH", name == "graph"),

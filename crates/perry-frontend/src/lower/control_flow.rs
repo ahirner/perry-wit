@@ -9,7 +9,7 @@ pub(super) use traversal::{ArrayOutput, Holes, Input, Span};
 #[derive(Default)]
 pub(super) struct LoopUpdate<'s> {
     pub(super) expression: Option<&'s Expr>,
-    pub(super) cells: Vec<LocalId>,
+    pub(super) cells: Vec<(Value, CellLayout)>,
 }
 
 #[derive(Clone, Copy)]
@@ -43,6 +43,10 @@ impl RuntimeIterator {
 #[derive(Clone, Copy)]
 pub(crate) enum DynamicInput {
     Runtime(RuntimeIterator),
+    Cursor {
+        cursor: LiveCursor,
+        output: Value,
+    },
     Native {
         source: Value,
         output: Value,
@@ -56,7 +60,7 @@ pub(super) enum LoopBound {
     Fixed(Value),
     TypedArray(Value, Intrinsic),
     Array(Value),
-    Collection(Value),
+    Cursor(LiveCursor),
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
@@ -74,6 +78,17 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .ok_or_else(|| internal!("stepIterator returned no position"))?;
                 self.fit(ctx, next, position.get_type(ctx))
             }
+            DynamicInput::Cursor { cursor, output } => self.find_item(
+                ctx,
+                Input::Cursor(cursor),
+                |b, ctx| Ok(b.number(ctx, f64::INFINITY)),
+                |b, ctx, _, _| Ok(b.boolean(ctx, true)),
+                |b, ctx, item, index| {
+                    let item = b.box_json(ctx, item)?;
+                    b.store(ctx, output, item);
+                    Ok(index)
+                },
+            ),
             DynamicInput::Native {
                 source,
                 output,
@@ -94,6 +109,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             DynamicInput::Runtime(iterator) => self
                 .call_instance(ctx, iterator.value, &[iterator.state])?
                 .ok_or_else(|| internal!("iteratorValue returned no value")),
+            DynamicInput::Cursor { output, .. } => self.load(ctx, output),
             DynamicInput::Native { output, .. } => {
                 let zero = self.number(ctx, 0.0);
                 self.element_at(ctx, output, zero)
@@ -169,21 +185,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             label,
             break_to: done,
         });
-        let guards = self.variant_guards.depth();
-        let mut fallthrough = false;
         for (index, (case, &block)) in cases.iter().zip(&blocks).enumerate() {
-            self.variant_guards.truncate(guards);
-            if !fallthrough {
-                self.variant_guards.switch_case(discriminant, cases, index);
-            }
             self.switch_to(block);
             if self.reachable(ctx, block) {
                 self.statements(ctx, &case.body)?;
             }
-            fallthrough = self.reachable(ctx, self.block);
             self.jump(ctx, blocks.get(index + 1).copied().unwrap_or(done));
         }
-        self.variant_guards.truncate(guards);
         self.frame.controls.pop();
         self.switch_to(done);
         Ok(())
@@ -253,34 +261,26 @@ impl<'s> FunctionBuilder<'s, '_> {
             .or(rethrow_block)
             .ok_or_else(|| Diagnostic::internal("try without catch or finally"))?;
 
-        let guards = self.variant_guards.depth();
         self.with_handler(ctx, Some(first), finally, |b, ctx| b.statements(ctx, body))?;
-        // Every copy of `finally` starts from the guards before the `try`, as an exception can
-        // leave the body anywhere.
-        self.variant_guards.truncate(guards);
         if !self.terminated(ctx) {
             self.statements(ctx, finally.unwrap_or_default())?;
             self.jump(ctx, join);
         }
-        self.variant_guards.truncate(guards);
 
         if let (Some(clause), Some(block)) = (catch, catch_block) {
             let exception = self.catch_exception(ctx, block);
             if let Some((id, _)) = &clause.param {
                 let binding = self.initialized_local(ctx, exception);
-                self.variant_guards.assign(*id);
-                self.locals.insert(*id, binding)?;
+                self.shapes.bindings.insert(*id, binding)?;
             }
             let handler = rethrow_block.or(self.handler);
             self.with_handler(ctx, handler, finally, |b, ctx| {
                 b.statements(ctx, &clause.body)
             })?;
-            self.variant_guards.truncate(guards);
             if !self.terminated(ctx) {
                 self.statements(ctx, finally.unwrap_or_default())?;
                 self.jump(ctx, join);
             }
-            self.variant_guards.truncate(guards);
         }
 
         if let Some(block) = rethrow_block {
@@ -290,7 +290,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let again = self.emit_value(RaiseOp::new(ctx, exception), ctx);
                 self.propagate(ctx, again);
             }
-            self.variant_guards.truncate(guards);
         }
         self.switch_to(join);
         Ok(())
@@ -337,7 +336,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         label: Option<&'s str>,
     ) -> Result<()> {
         let source = match self.shapes.specialization.instances.locals.for_of(init) {
-            Some((id, expr)) => Some((id, self.iteration_input(ctx, expr)?)),
+            Some(iteration) => Some((iteration.binding, self.iteration_input(ctx, iteration)?)),
             None => {
                 if let Some(init) = init {
                     self.statements(ctx, std::slice::from_ref(init))?;
@@ -345,13 +344,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 None
             }
         };
-        let tested = match condition {
-            LoopCondition::Before(condition) => condition,
-            LoopCondition::After(condition) => Some(condition),
-            LoopCondition::Indices(..) => None,
-        };
-        let guards = self.variant_guards.depth();
-        self.invalidate_inline_writes(body, tested.into_iter().chain(update.expression));
         let emit_body = |b: &mut Self, ctx: &mut Context, next, done| {
             b.frame.controls.push(Control::Loop {
                 label,
@@ -362,27 +354,33 @@ impl<'s> FunctionBuilder<'s, '_> {
             b.frame.controls.pop();
             lowered
         };
-        let lowered = match source {
+        match source {
             Some((id, input)) => self.iterate(ctx, input, |b, ctx, item, _, next, done| {
-                let item = item.into_value(b, ctx)?;
+                let item = b.yield_value(ctx, item)?;
                 let local = b.initialized_local(ctx, item);
-                b.locals.insert(id, local)?;
+                b.shapes.bindings.insert(id, local)?;
                 emit_body(b, ctx, next, done)
             }),
-            None => self.repeat(ctx, "source", condition, update, None, emit_body),
-        };
-        self.variant_guards.truncate(guards);
-        lowered
+            None => self.repeat(ctx, "source", condition, update, emit_body),
+        }
     }
 
-    fn iteration_input(&mut self, ctx: &mut Context, source: &'s Expr) -> Result<Input> {
+    fn iteration_input(
+        &mut self,
+        ctx: &mut Context,
+        iteration: hir_compat::Iteration<'s>,
+    ) -> Result<Input> {
+        let source = iteration.source;
         if matches!(source, Expr::UrlSearchParamsNew(_)) {
             bail_unsupported!(
                 "synchronous for...of requires a dense typed array or string; URLSearchParams iteration is unsupported"
             );
         }
         let value = self.defined_operand(ctx, source)?;
-        self.iterable_input(ctx, value)
+        if matches!(source, Expr::Array(..)) && matches!(kind(ctx, value)?, Kind::Array) {
+            return Ok(Input::Array(value, Holes::Present));
+        }
+        self.with_runtime_site(source, |b| b.iterable_input(ctx, value))
     }
 
     pub(super) fn dynamic_input(
@@ -400,7 +398,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             use crate::engine::solve::Runtime;
             let target = |function| {
                 self.runtime_target(function)
-                    .map(|call| call.target)
                     .ok_or_else(|| internal!("missing {function:?} for open iterator"))
             };
             return Ok(DynamicInput::Runtime(RuntimeIterator {
@@ -426,8 +423,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             kind if let Some(ops) = kind.typed_array() => Input::TypedArray(value, ops),
             Kind::Json => Input::Dynamic(self.dynamic_input(ctx, value, false)?),
             Kind::String => Input::String(value),
-            Kind::Record if self.shapes.iterable_record(ctx, value.get_type(ctx)) => {
-                Input::Collection(value)
+            Kind::Record
+                if let Some(record) = collections::iterable_record(ctx, value.get_type(ctx)) =>
+            {
+                Input::Cursor(LiveCursor::open(self, ctx, value, record)?)
             }
             _ => bail_unsupported!(
                 "synchronous for...of requires a dense typed array or string; this receiver has no supported iterator"
@@ -437,25 +436,36 @@ impl<'s> FunctionBuilder<'s, '_> {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
+    /// CreatePerIterationEnvironment runs before the first test and before each update.
+    fn next_iteration(&mut self, ctx: &mut Context, cells: &[(Value, CellLayout)]) -> Result<()> {
+        for &(slot, layout) in cells {
+            let old = self.load(ctx, slot)?;
+            let value = self.record_field(ctx, old, "v")?;
+            let fresh = self.new_cell(ctx, layout, value, true);
+            self.store(ctx, slot, fresh);
+        }
+        Ok(())
+    }
+
     fn repeat<T>(
         &mut self,
         ctx: &mut Context,
         label: &str,
         condition: LoopCondition<'s>,
         update: LoopUpdate<'s>,
-        cursor: Option<(Value, LiveCursor)>,
         body: impl FnOnce(&mut Self, &mut Context, Ptr<BasicBlock>, Ptr<BasicBlock>) -> Result<T>,
     ) -> Result<T> {
         let header = self.new_block(ctx, &format!("{label}_header"));
         let entered = self.new_block(ctx, &format!("{label}_body"));
         let next = self.new_block(ctx, &format!("{label}_next"));
         let done = self.new_block(ctx, &format!("{label}_done"));
-        let exhausted = if cursor.is_some() {
-            self.new_block(ctx, "loop_exhausted")
-        } else {
-            done
+        let shared = match condition {
+            LoopCondition::Indices(_, LoopBound::Cursor(cursor)) if cursor.shared() => Some(cursor),
+            _ => None,
         };
+        let exhausted = shared.map_or(done, |_| self.new_block(ctx, "loop_exhausted"));
         let body_first = matches!(condition, LoopCondition::After(_));
+        self.next_iteration(ctx, &update.cells)?;
         self.jump(ctx, if body_first { entered } else { header });
         self.switch_to(header);
         let test = match condition {
@@ -465,20 +475,25 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Some(self.condition(ctx, condition)?)
             }
             LoopCondition::Indices(index, bound) => {
-                let mut current = self.load(ctx, index)?;
-                let limit = match bound {
-                    LoopBound::Fixed(limit) => limit,
+                let (current, limit) = match bound {
+                    LoopBound::Cursor(cursor) => {
+                        let (position, limit) = cursor.bounds(self, ctx)?;
+                        self.store(ctx, index, position);
+                        (position, limit)
+                    }
                     LoopBound::Dynamic(input) => {
-                        current = self.dynamic_step(ctx, input, current)?;
+                        let position = self.load(ctx, index)?;
+                        let current = self.dynamic_step(ctx, input, position)?;
                         self.store(ctx, index, current);
-                        self.number(ctx, f64::INFINITY)
+                        (current, self.number(ctx, f64::INFINITY))
                     }
-                    LoopBound::TypedArray(view, checked_length) => {
-                        self.intrinsic(ctx, checked_length, vec![view])
-                    }
-                    LoopBound::Array(array) => self.array_length(ctx, array),
-                    LoopBound::Collection(collection) => {
-                        self.collection_backing_length(ctx, collection)?
+                    LoopBound::Fixed(limit) => (self.load(ctx, index)?, limit),
+                    LoopBound::TypedArray(view, checked_length) => (
+                        self.load(ctx, index)?,
+                        self.intrinsic(ctx, checked_length, vec![view]),
+                    ),
+                    LoopBound::Array(array) => {
+                        (self.load(ctx, index)?, self.array_length(ctx, array))
                     }
                 };
                 Some(self.compare(ctx, CompareKind::Lt, current, limit))
@@ -492,31 +507,22 @@ impl<'s> FunctionBuilder<'s, '_> {
         let output = body(self, ctx, next, done)?;
         self.jump(ctx, next);
         self.switch_to(next);
-        for id in update.cells {
-            let slot = self.local(id)?;
-            let old = self.load(ctx, slot)?;
-            let record = perry_mir::typed::<RecordType>(ctx, old.get_type(ctx))
-                .ok_or_else(|| Diagnostic::internal("loop cell has no record layout"))?;
-            let value = self.record_field(ctx, old, "v")?;
-            let fresh = self.emit_value(AllocOp::new(ctx, record, vec![value]), ctx);
-            self.store(ctx, slot, fresh);
-        }
+        self.next_iteration(ctx, &update.cells)?;
         if let Some(update) = update.expression {
             self.effect(ctx, update)?;
         }
-        if let Some((index, cursor)) = cursor {
-            let position = cursor.position(self, ctx)?;
-            self.store(ctx, index, position);
-        } else if let LoopCondition::Indices(index, _) = condition {
+        if let LoopCondition::Indices(index, bound) = condition
+            && !matches!(bound, LoopBound::Cursor(_))
+        {
             let current = self.load(ctx, index)?;
             let one = self.number(ctx, 1.0);
             let advanced = self.binary(ctx, BinaryKind::Add, current, one);
             self.store(ctx, index, advanced);
         }
         self.jump(ctx, header);
-        if let Some((_, cursor)) = cursor {
+        if let Some(cursor) = shared {
             self.switch_to(exhausted);
-            cursor.exhausted(self, ctx);
+            cursor.exhaust(self, ctx);
             self.jump(ctx, done);
         }
         self.switch_to(done);
@@ -538,7 +544,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             label,
             LoopCondition::Indices(index, LoopBound::Fixed(limit)),
             LoopUpdate::default(),
-            None,
             |b, ctx, next, done| {
                 let current = b.load(ctx, index)?;
                 body(b, ctx, current, next, done)

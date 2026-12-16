@@ -2,29 +2,34 @@
 use super::abi::Layouts;
 use perry_codegen::boundary::Import;
 use perry_frontend::wit::WorldTypes;
-use wit_parser::WorldId;
 
-pub(super) fn bindings<'r>(
-    layouts: &mut Layouts<'r>,
-    world: WorldId,
-) -> (WorldTypes<'r>, Vec<Import>) {
-    WorldTypes::with_imports(layouts.resolve, Some(world), |module, binding, function| {
-        let result = function
-            .result
-            .map(|ty| layouts.value(ty))
-            .transpose()
-            .ok()?;
-        let core = layouts.signature(function, true);
-        let (params, indirect_size) = layouts.parameters(function, &core).ok()?;
-        Some(Import {
-            binding: binding.into(),
-            module: module.into(),
-            name: function.name.clone(),
-            params,
-            indirect_size,
-            result,
-            asynchronous: function.kind.is_async(),
-            kind: perry_codegen::boundary::ImportKind::Function(core),
-        })
-    })
+pub(super) fn bindings<'r, 'w: 'r>(
+    layouts: &mut Layouts<'w>,
+    interfaces: &'r std::collections::HashSet<String>,
+) -> perry_wit_diagnostics::Result<(WorldTypes<'r>, Vec<Import>)> {
+    let abi = layouts.world;
+    WorldTypes::with_imports(
+        abi.resolve,
+        abi.id,
+        interfaces,
+        |module, binding, function| {
+            let result = function
+                .result
+                .map(|ty| layouts.value(ty))
+                .transpose()
+                .ok()?;
+            let core = abi.import_signature(function);
+            let (params, indirect_size) = layouts.parameters(function, &core).ok()?;
+            Some(Import {
+                binding: binding.into(),
+                module: module.into(),
+                name: function.name.clone(),
+                params,
+                indirect_size,
+                result,
+                asynchronous: function.kind.is_async(),
+                signature: core,
+            })
+        },
+    )
 }

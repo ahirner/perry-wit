@@ -110,6 +110,12 @@ pub(super) fn orders(ctx: &Context, branch: &CondBrOp) -> [Option<Order>; 2] {
 /// depth, so each answer is independent of query order and the walk stays polynomial.
 const PRESENCE_DEPTH: u8 = 32;
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Requirement {
+    Boolean(bool),
+    Presence(Presence),
+}
+
 /// Solved facts refined by the branch edges that dominate a use.
 pub(crate) struct GuardedFacts<'a> {
     ctx: &'a Context,
@@ -121,7 +127,7 @@ pub(crate) struct GuardedFacts<'a> {
     /// The condition and the truth holding in each branch successor with a single predecessor.
     branches: HashMap<Ptr<BasicBlock>, (Value, bool)>,
     states: HashMap<(Ptr<BasicBlock>, Value, u8), Presence>,
-    restrictions: HashMap<(Value, bool, Value, u8), Presence>,
+    restrictions: HashMap<(Value, Requirement, Value, u8), Presence>,
 }
 
 impl<'a> GuardedFacts<'a> {
@@ -274,30 +280,47 @@ impl<'a> GuardedFacts<'a> {
         self.through_argument(
             dominance,
             tested,
+            Requirement::Presence(holds),
             value,
             depth,
-            |this, dom, operand, _, next| this.test(dom, operand, holds, value, next),
         )
     }
 
     /// For a block argument, join over its incoming edges the states of `value` at each
-    /// predecessor, narrowed by the edge and by what `allowed` derives from the incoming value;
+    /// predecessor, narrowed by the edge and the requirement on the incoming value.
     /// [`Presence::ANY`] for any other value or once `depth` is spent.
     fn through_argument(
         &mut self,
         dominance: &mut DomInfo,
         argument: Value,
+        required: Requirement,
         value: Value,
         depth: u8,
-        mut allowed: impl FnMut(&mut Self, &mut DomInfo, Value, Ptr<BasicBlock>, u8) -> Presence,
     ) -> Presence {
         let ctx = self.ctx;
+        let key = (argument, required, value, depth);
+        if let Some(&cached) = self.restrictions.get(&key) {
+            return cached;
+        }
         let (Some(next), Some(edges)) = (depth.checked_sub(1), incoming(ctx, argument)) else {
             return Presence::ANY;
         };
         let mut joined = Presence::default();
         for (predecessor, terminator, index, operand) in edges {
-            let allowed = allowed(self, dominance, operand, predecessor, next);
+            let allowed = match required {
+                Requirement::Presence(holds) => self.test(dominance, operand, holds, value, next),
+                Requirement::Boolean(truth) => {
+                    let (tested, required) = predicate(ctx, self.facts, operand, truth);
+                    if self
+                        .dominating(dominance, predecessor)
+                        .into_iter()
+                        .any(|(guard, holds)| guard == tested && holds != required)
+                    {
+                        continue;
+                    }
+                    self.restriction(dominance, operand, truth, value, next)
+                }
+            };
             if allowed.is_empty() {
                 continue;
             }
@@ -305,6 +328,7 @@ impl<'a> GuardedFacts<'a> {
             let edge = self.edge(dominance, terminator, index, value, next);
             joined = joined.join(candidate.intersect(allowed).intersect(edge));
         }
+        self.restrictions.insert(key, joined);
         joined
     }
 
@@ -323,12 +347,7 @@ impl<'a> GuardedFacts<'a> {
         }
         let ctx = self.ctx;
         let (condition, truth) = predicate(ctx, self.facts, condition, truth);
-        let key = (condition, truth, value, depth);
-        if let Some(&cached) = self.restrictions.get(&key) {
-            return cached;
-        }
-        let allowed = if let Range::Bounds(Interval { lower, upper }) =
-            self.facts.range(ctx, condition)
+        if let Range::Bounds(Interval { lower, upper }) = self.facts.range(ctx, condition)
             && lower == upper
         {
             if (lower != 0) == truth {
@@ -346,19 +365,14 @@ impl<'a> GuardedFacts<'a> {
             self.test(dominance, tested, holds, value, depth - 1)
         } else {
             // A boolean block argument (`&&`, `||`): join what each feasible incoming edge allows.
-            let edge = |this: &mut Self, dom: &mut DomInfo, operand, predecessor, next| {
-                let (tested, required) = predicate(ctx, this.facts, operand, truth);
-                if (this.dominating(dom, predecessor).into_iter())
-                    .any(|(guard, holds)| guard == tested && holds != required)
-                {
-                    return Presence::default();
-                }
-                this.restriction(dom, operand, truth, value, next)
-            };
-            self.through_argument(dominance, condition, value, depth, edge)
-        };
-        self.restrictions.insert(key, allowed);
-        allowed
+            self.through_argument(
+                dominance,
+                condition,
+                Requirement::Boolean(truth),
+                value,
+                depth,
+            )
+        }
     }
 
     pub(crate) fn at(

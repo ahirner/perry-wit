@@ -84,6 +84,7 @@ macro_rules! intrinsic_catalog {
                 PlainDateTimePart = "plain_date_time_part" (PlainDateTime, Number) -> (Number), Throws, None;
                 PlainDateTimeString = "plain_date_time_string" (PlainDateTime) -> (String), Pure, Atomic;
 
+                ExceptionIs = "exception_is" (Exception, Index) -> (Bool), Pure, None;
                 ExceptionSetCause = "exception_set_cause" (Exception, Json) -> (), Effectful, None;
                 // Without error views ([crate::error_views]) an error's struct holds all its
                 // properties, which this and the `Plain` reads read.
@@ -109,6 +110,7 @@ macro_rules! intrinsic_catalog {
                 NumberSub = "perry_number_sub" (I32, I64, I32, I64, I32, I32) -> I32;
                 NumberMul = "perry_number_mul" (I32, I64, I32, I64, I32, I32) -> I32;
                 NumberRem = "perry_number_rem" (I32, I64, I32, I64, I32, I32) -> I32;
+                NumberFloat = "perry_number_float" (I32, I64, I32) -> F64;
                 NumberAbs = "perry_number_abs" (I32, I64, I32) -> I32;
                 NumberExtremum = "perry_number_extremum" (I32, I64, I32, I64, I32, I32) -> I32;
                 NumberRelation = "perry_number_relation" (I32, I64, I32, I64) -> I32;
@@ -141,11 +143,11 @@ macro_rules! intrinsic_catalog {
                 FutureWritePopUntil = "perry_future_write_pop_until" (I32) -> I32;
                 FutureWriteBusy = "perry_future_write_busy" () -> I32;
                 PromiseEvent = "perry_promise_event" (I32, I32) -> I32;
-                PromiseNext = "perry_promise_next" (I32) -> I32;
+                PromiseNext = "perry_promise_next" () -> I32;
                 CombinatorStep = "perry_combinator_step" (I32);
                 SubtaskRegister = "perry_subtask_register" (I32, I32, I64);
-                PromiseNew = "perry_promise_new" () -> I32;
-                PromiseYield = "perry_promise_yield" [PromiseYield = "promise_yield" () -> (PromiseVoid), Effectful, Conservative;];
+                PromiseNew = "perry_promise_new_typed" (I32) -> I32;
+                PromiseClaim = "perry_promise_claim" [PromiseClaim = "promise_claim" (AnyPromise) -> (Bool), Effectful, Conservative;];
                 PromiseResolve = "perry_promise_resolve" (I32, I64);
                 PromiseReject = "perry_promise_reject" (I32, I32);
                 PromiseWait = "perry_promise_wait" (I32, I32, I32);
@@ -194,10 +196,9 @@ macro_rules! intrinsic_catalog {
                 JsonGetPrototype = "std_json_get_prototype" [JsonGetPrototype = "json_get_prototype" (Json) -> (Json), Throws, None;];
                 JsonSetPrototype = "std_json_set_prototype" [JsonSetPrototype = "json_set_prototype" (Json, Json) -> (Json), Throws, None;];
                 JsonLinkPrototype = "std_json_link_prototype" [JsonLinkPrototype = "json_link_prototype" (Json, Json) -> (), Throws, None;];
-                JsonSuperResult = "std_json_super_result" [JsonSuperResult = "json_super_result" (Json, Json, Json) -> (Json), Throws, None;];
                 JsonReflectSetPrototype = "std_json_reflect_set_prototype" [JsonReflectSetPrototype = "json_reflect_set_prototype" (Json, Json) -> (Bool), Throws, None;];
                 JsonPropertyKey = "std_json_property_key" [JsonPropertyKey = "json_property_key" (Json) -> (Json), Throws, Conservative;];
-                JsonSetIntegrity = "std_json_set_integrity" [JsonSetIntegrity = "json_set_integrity" (WeakCollection, Json, Index) -> (), Throws, Conservative;];
+                JsonSetIntegrity = "std_json_set_integrity" [JsonSetIntegrity = "json_set_integrity" (Json, Index) -> (), Throws, Conservative;];
                 CheckMutable = "std_check_mutable" [CheckMutable = "check_mutable" (Reference, Bool, Bool) -> (), Throws, Conservative;];
                 CheckTruncate = "std_check_truncate" [CheckTruncate = "check_truncate" (Reference, Index) -> (), Throws, Conservative;];
                 ArraySetLength = "std_array_set_length" [ArraySetLength = "array_set_length" (Reference, Number) -> (Number), Throws, Conservative;];
@@ -208,18 +209,23 @@ macro_rules! intrinsic_catalog {
                 JsonDefineProperty = "std_json_define_property" [JsonDefineProperty = "json_define_property" (Json, Json, Json) -> (Json), Throws, Conservative;];
                 JsonReflectDefineProperty = "std_json_reflect_define_property" [JsonReflectDefineProperty = "json_reflect_define_property" (Json, Json, Json) -> (Bool), Throws, Conservative;];
                 JsonDefine = "std_json_define" [JsonDefine = "json_define" (Json, Json, Json, Json, Index) -> (), Throws, Conservative;];
+                JsonBind = "std_json_bind" [JsonBind = "json_bind" (Json, JsonArray, Json, Number, String) -> (Json), Effectful, Conservative;];
+                JsonFunctionTarget = "std_json_function_target" [JsonFunctionTarget = "json_function_target" (Json) -> (Json), Pure, None;];
+                JsonFunctionReceiver = "std_json_function_receiver" [JsonFunctionReceiver = "json_function_receiver" (Json, Json, Bool) -> (Json), Pure, None;];
+                JsonFunctionArguments = "std_json_function_arguments" [JsonFunctionArguments = "json_function_arguments" (Json, JsonArray) -> (JsonArray), Effectful, Conservative;];
                 JsonFunctionIndex = "std_json_function_index" [JsonFunctionIndex = "json_function_index" (Json, Bool) -> (Number), Throws, None;];
                 JsonClosure = "std_json_closure" [JsonClosure = "json_closure" (Index, Reference, Index, Json) -> (Json), Effectful, Atomic;];
-                JsonInstallFunctionMeta = "std_json_install_function_meta" (I32, I32);
+                JsonInstallFunctionMeta = "std_json_install_function_meta" (I32);
                 JsonSetFunctionName = "std_json_set_function_name" [JsonSetFunctionName = "json_set_function_name" (Json, Json, Index) -> (), Effectful, Conservative;];
                 JsonIsConstructor = "std_json_is_constructor" [JsonIsConstructor = "json_is_constructor" (Json) -> (Bool), Pure, None;];
-                JsonConstructReceiver = "std_json_construct_receiver" [JsonConstructReceiver = "json_construct_receiver" (Json) -> (Json), Throws, Conservative;];
-                JsonConstructResult = "std_json_construct_result" [JsonConstructResult = "json_construct_result" (Json, Json) -> (Json), Pure, None;];
-                JsonConstructFinish = "std_json_construct_finish" [JsonConstructFinish = "json_construct_finish" (Json, Json) -> (), Effectful, Conservative;];
+                JsonConstructReceiver = "std_json_construct_receiver" [JsonConstructReceiver = "json_construct_receiver" (Json, Json) -> (Json), Throws, Conservative;];
+                JsonConstructResult = "std_json_construct_result" [JsonConstructResult = "json_construct_result" (Json, Json, Json, Json) -> (Json), Throws, Conservative;];
+                JsonHasPrivate = "std_json_has_private" [JsonHasPrivate = "json_has_private" (Json, Json, String, Index) -> (Bool), Throws, Conservative;];
                 JsonHasProperty = "std_json_has_property" [JsonHasProperty = "json_has_property" (Json, Json, Bool) -> (Bool), Throws, Conservative;];
                 JsonPropertyWrite = "std_json_property_write" [JsonPropertyWrite = "json_property_write" (Json, Json, Json, Bool) -> (Json), Throws, Conservative;];
                 JsonPropertyRead = "std_json_property_read" [JsonPropertyRead = "json_property_read" (Json, Json, Bool) -> (Json), Throws, Conservative;];
-                JsonEnumerableKeys = "std_json_enumerable_keys" [JsonEnumerableKeys = "json_enumerable_keys" (Json) -> (JsonArray), Throws, Conservative;];
+                JsonCopyKeys = "std_json_copy_keys" [JsonCopyKeys = "json_copy_keys" (Json) -> (JsonArray), Throws, Conservative;];
+                JsonRequireCoercible = "std_json_require_coercible" [JsonRequireCoercible = "json_require_coercible" (Json) -> (), Throws, None;];
                 JsonCheckObject = "std_json_check_object" [JsonCheckObject = "json_check_object" (Json) -> (), Throws, None;];
                 JsonOwnKeys = "std_json_own_keys" [JsonOwnKeys = "json_own_keys" (Json) -> (JsonArray), Throws, Conservative;];
                 JsonDescriptor = "std_json_descriptor" [JsonDescriptor = "json_descriptor" (Json, Json) -> (Json), Throws, Conservative;];
@@ -266,23 +272,22 @@ macro_rules! intrinsic_catalog {
                 GcCheck = "perry_gc_check" ();
                 GcCounter = "perry_gc_counter" (I32) -> I64;
                 GcDebug = "perry_gc_debug" (I32);
-                GcGlobal = "perry_gc_global" (I32);
+                GcStoreGlobal = "perry_gc_store_global" (I32, I32);
                 GcPin = "perry_gc_pin" (I32) -> I32;
                 GcTaskEnd = "perry_gc_task_end" ();
                 GcTaskEnter = "perry_gc_task_enter" ();
                 GcTaskLeave = "perry_gc_task_leave" ();
                 GcUnpin = "perry_gc_unpin" (I32);
                 IoCancel = "perry_io_cancel" ();
-                PromiseAll = "perry_promise_all" (I32) -> I32;
-                PromiseAllSettled = "perry_promise_all_settled" (I32) -> I32;
-                PromiseCombineCollectible = "perry_promise_combine_collectible" (I32, I32, I32) -> I32;
-                PromiseNewCollectible = "perry_promise_new_collectible" (I32) -> I32;
-                PromiseRace = "perry_promise_race" (I32) -> I32;
+                PromiseAdopt = "perry_promise_adopt" (I32, I32);
+                PromiseCombine = "perry_promise_combine" (I32, I32, I32) -> I32;
                 ResourceDrop = "perry_resource_drop" (I32);
                 ResourceDropNext = "perry_resource_drop_next" () -> I64;
                 ResourceBorrowEnter = "perry_resource_borrow_enter" (I32) -> I32;
                 ResourceBorrowLeave = "perry_resource_borrow_leave" (I32);
                 ResourceHandle = "perry_resource_handle" (I32) -> I32;
+                ResourceRetain = "perry_resource_retain" (I32, I32) -> I32;
+                ResourceInstance = "perry_resource_instance" (I32, I32, I32) -> I32;
                 ResourceIsRep = "perry_resource_is_rep" (I32) -> I32;
                 ResourceTake = "perry_resource_take" (I32) -> I32;
                 ResourceRestore = "perry_resource_restore" (I32);
@@ -328,7 +333,7 @@ macro_rules! intrinsic_catalog {
                     Int32ArrayCopy = "int32_array_copy" (Int32Array) -> (Int32Array), Throws, Conservative;];
                 StdBytesFill = "std_bytes_fill" [BytesFill = "bytes_fill" (Bytes, Number, Number, Number) -> (), Throws, Conservative;];
                 StdBytesFillRandom = "std_bytes_fill_random" [BytesFillRandom = "bytes_fill_random" (Bytes) -> (Bytes), Effectful, None;];
-                StdBytesFromArray = "std_bytes_from_array" [BytesFromArray = "bytes_from_array" (NumberArray) -> (Bytes), Effectful, Conservative;];
+                StdBytesFromArray = "std_bytes_from_array" [BytesFromArray = "bytes_from_array" (NumericArray) -> (Bytes), Effectful, Conservative;];
                 StdBytesFromBuffer = "std_bytes_from_buffer" [
                     BytesFromBuffer = "bytes_from_buffer" (ByteBuffer) -> (Bytes), Throws, Conservative;
                     Int32ArrayFromBuffer = "int32_array_from_buffer" (ByteBuffer) -> (Int32Array), Throws, Conservative;
@@ -379,7 +384,6 @@ macro_rules! intrinsic_catalog {
                 StdSuppressedPriorPlain = "std_suppressed_prior_plain" [SuppressedPriorPlain = "suppressed_prior_plain" (Exception) -> (Json), Pure, Conservative;];
                 StdJsonErrorToString = "std_json_error_to_string" [JsonErrorToString = "json_error_to_string" (Json) -> (String), Throws, Conservative;];
                 StdJsonInstallStackAccessors = "std_json_install_stack_accessors" [JsonInstallStackAccessors = "json_install_stack_accessors" (Json) -> (), Effectful, Conservative;];
-                StdJsonAssign = "std_json_assign" [JsonAssign = "json_assign" (Json, Json) -> (), Throws, Conservative;];
                 StdJsonSpreadProperties = "std_json_spread_properties" [JsonSpreadProperties = "json_spread_properties" (Json, Json) -> (), Effectful, Conservative;];
                 StdJsonRecordSpread = "std_json_record_spread" (I32, I32, I32, I32, I32, I32);
                 StdJsonRecordField = "std_json_record_field" (I32, I32, I32, I32, I32);
@@ -399,7 +403,6 @@ macro_rules! intrinsic_catalog {
                 JsonIsInteger = "std_json_is_integer" [JsonIsInteger = "json_is_integer" (Json) -> (Bool), Pure, None;];
                 JsonOrder = "std_json_order" [JsonOrder = "json_order" (Json, Json) -> (Number), Throws, Conservative;];
                 JsonToBigInt = "std_json_to_bigint" [JsonToBigInt = "json_to_bigint" (Json) -> (BigInt), Throws, Conservative;];
-                JsonBigInt = "std_json_bigint" [JsonBigInt = "json_bigint" (Json) -> (BigInt), Pure, None;];
                 StdJsonStrictEqual = "std_json_strict_equal" [JsonStrictEqual = "json_strict_equal" (Json, Json) -> (Bool), Pure, None;];
                 JsonNewError = "std_json_new_error" [JsonNewError = "json_new_error" (Json, Json, String) -> (Json), Throws, Conservative;];
                 StdJsonToException = "std_json_to_exception" [JsonToException = "json_to_exception" (Json) -> (Exception), Throws, Conservative;];
@@ -411,6 +414,7 @@ macro_rules! intrinsic_catalog {
                 StdJsonKeys = "std_json_keys" [JsonKeys = "json_keys" (Json) -> (StringArray), Throws, Conservative;];
                 StdJsonForInKeys = "std_json_for_in_keys" [JsonForInKeys = "json_for_in_keys" (Json) -> (StringArray), Throws, Conservative;];
                 ArrayConstructorLength = "std_array_constructor_length" [ArrayConstructorLength = "array_constructor_length" (Json) -> (Number), Throws, None;];
+                JsonPrimitiveValue = "std_json_primitive_value" [JsonPrimitiveValue = "json_primitive_value" (Json) -> (Json), Pure, None;];
                 JsonToObject = "std_json_to_object" [JsonToObject = "json_to_object" (Json) -> (Json), Effectful, Conservative;];
                 JsonPromiseOrigin = "std_json_promise_origin" [JsonPromiseOrigin = "json_promise_origin" (Json) -> (OptPromiseVoid), Pure, None;];
                 JsonPromiseValue = "std_json_promise_value" [JsonPromiseValue = "json_promise_value" (Json) -> (Json), Effectful, Conservative;];
@@ -445,7 +449,6 @@ macro_rules! intrinsic_catalog {
                 SetCollectionSlot = "std_set_collection_slot" [SetCollectionSlot = "set_collection_slot" (Json, Number, Json) -> (), Throws, None;];
                 JsonHasBrand = "std_json_has_brand" [JsonHasBrand = "json_has_brand" (Json, String) -> (Bool), Pure, None;];
                 JsonInstanceOf = "std_json_instanceof" [JsonInstanceOf = "json_instanceof" (Json, String) -> (Bool), Pure, Conservative;];
-                JsonInstallBuiltin = "std_json_install_builtin" [JsonInstallBuiltin = "json_install_builtin" (Json, String, Json, Json, Index) -> (), Effectful, Conservative;];
                 JsonGenerator = "std_json_generator" [JsonGenerator = "json_generator" (WeakCollection, Json, Json, String) -> (Json), Effectful, Conservative;];
                 JsonGeneratorProperties = "std_json_generator_properties" [JsonGeneratorProperties = "json_generator_properties" (Index, String) -> (Json), Effectful, Atomic;];
                 JsonIterNew = "std_json_iter_new" [JsonIterNew = "json_iter_new" (Json, Index) -> (Json), Effectful, Conservative;];
@@ -454,6 +457,7 @@ macro_rules! intrinsic_catalog {
                 JsonIterNext = "std_json_iter_next" [JsonIterNext = "json_iter_next" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonCollectionIterNext = "std_json_collection_iter_next" [JsonCollectionIterNext = "json_collection_iter_next" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonArrayPush = "std_json_array_push" [JsonArrayPush = "json_array_push" (Json, JsonArray) -> (Number), Throws, Conservative;];
+                JsonArguments = "std_json_arguments" [JsonArguments = "json_arguments" (JsonArray) -> (Json), Effectful, Conservative;];
                 JsonArrayConstruct = "std_json_array_construct" [JsonArrayConstruct = "json_array_construct" (JsonArray) -> (Json), Throws, Conservative;];
                 JsonArrayJoin = "std_json_array_join" [JsonArrayJoin = "json_array_join" (Json, Json) -> (String), Throws, Conservative;];
                 JsonIterationBound = "std_json_iteration_bound" [JsonIterationBound = "json_iteration_bound" (Json, Bool) -> (Number), Throws, Conservative;];
@@ -493,13 +497,15 @@ macro_rules! intrinsic_catalog {
                 StdMathClz32 = "std_math_clz32" [MathClz32 = "math_clz32" (Number) -> (Number), Pure, None;];
                 StdMathF16round = "std_math_f16round" [MathF16round = "math_f16round" (Number) -> (Number), Pure, None;];
                 StdMathFround = "std_math_fround" [MathFround = "math_fround" (Number) -> (Number), Pure, None;];
-                StdMathHypot = "std_math_hypot" [MathHypot = "math_hypot" (NumberArray) -> (Number), Pure, None;];
+                StdMathHypot = "std_math_hypot" [MathHypot = "math_hypot" (FloatOrTaggedArray) -> (Number), Pure, None;];
+                StdMathHypotNumeric = "std_math_hypot_numeric" (I32) -> F64;
                 StdNumberToString = "std_number_to_string" (I32, I64) -> I32;
                 StdNumberInspect = "std_number_inspect" (I32, I64) -> I32;
                 StdNumberToStringRadix = "std_number_to_string_radix" (I32, I64, F64) -> I32;
                 StdParseFloat = "std_parse_float" [ParseFloat = "parse_float" (String) -> (Number), Pure, None => NumberOnly;];
                 StdParseInt = "std_parse_int" (I32, I32, I64, I32) -> I32;
                 StdRandomUuid = "std_random_uuid" [RandomUuid = "random_uuid" () -> (String), Effectful, Conservative;];
+                RegexCompile = "std_regex_compile" [RegexCompile = "regex_compile" (String, String) -> (Regex), Throws, Atomic;];
                 RegexClone = "std_regex_clone" [RegexClone = "regex_clone" (Regex) -> (Regex), Effectful, Atomic;];
                 RegexSource = "std_regex_source" [RegexSource = "regex_source" (Regex) -> (String), Pure, None;];
                 RegexFlags = "std_regex_flags" [RegexFlags = "regex_flags" (Regex) -> (String), Pure, None;];

@@ -61,7 +61,6 @@ pub(crate) fn type_children(ty: &dyn Type) -> Option<impl Iterator<Item = TypeHa
         .or_else(|| ty.downcast_ref::<OptionalType>().map(OptionalType::value))
         .or_else(|| ty.downcast_ref::<ArrayType>().map(ArrayType::element))
         .or_else(|| ty.downcast_ref::<PromiseType>().map(PromiseType::value))
-        .or_else(|| ty.downcast_ref::<SettledType>().map(SettledType::value))
         .or_else(|| ty.downcast_ref::<SlotType>().map(SlotType::value));
     Some(
         fields
@@ -102,39 +101,40 @@ pub(crate) fn reaches_cycle(
     cyclic
 }
 
-macro_rules! record_kinds {
-    ($($kind:ident => $name:literal),+ $(,)?) => {
-        /// Logical record role, preserved when numeric storage is specialized.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-        pub enum RecordKind { $($kind),+ }
+use crate::iteration::IterableRecord;
 
-        impl RecordKind {
-            pub fn name(self) -> &'static str {
-                match self { $(Self::$kind => $name),+ }
-            }
-
-            fn parse(name: &str) -> Option<Self> {
-                match name { $($name => Some(Self::$kind),)+ _ => None }
-            }
-        }
-    };
+/// Logical record role, preserved when numeric storage is specialized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RecordKind {
+    Object,
+    Callable,
+    Tuple,
+    DictionaryEntry,
+    Iterable(IterableRecord),
 }
 
-record_kinds! {
-    Object => "object",
-    Callable => "callable",
-    Tuple => "tuple",
-    DictionaryEntry => "dict_tuple",
-    Map => "map_box",
-    Set => "set_box",
-    ArrayKeys => "array_keys",
-    ArrayValues => "array_values",
-    ArrayEntries => "array_entries",
-    MapKeys => "map_keys_box",
-    MapValues => "map_values_box",
-    MapEntries => "map_entries_box",
-    SetValues => "set_values_box",
-    SetEntries => "set_entries_box",
+impl RecordKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Object => "object",
+            Self::Callable => "callable",
+            Self::Tuple => "tuple",
+            Self::DictionaryEntry => "dict_tuple",
+            Self::Iterable(record) => record.record_name(),
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        [
+            Self::Object,
+            Self::Callable,
+            Self::Tuple,
+            Self::DictionaryEntry,
+        ]
+        .into_iter()
+        .find(|k| k.name() == name)
+        .or_else(|| IterableRecord::from_record_name(name).map(Self::Iterable))
+    }
 }
 
 /// Check whether a value can retain native storage, treating unknown dialect types conservatively.
@@ -434,10 +434,13 @@ payload_type!(
     /// The eventual value of an async call, scoped to its export task.
     PromiseType("perry.promise", value)
 );
-payload_type!(
-    /// The input promise of a `Promise.allSettled` result, read by `perry.settled_field`.
-    SettledType("perry.settled", value)
-);
+impl PromiseType {
+    pub fn payload(ctx: &Context, ty: TypeHandle) -> Result<TypeHandle> {
+        Ok(TypedHandle::<Self>::from_handle(ty, ctx)?
+            .deref(ctx)
+            .value())
+    }
+}
 
 /// A value with one or both absence states (`null`, `undefined`). Single-absence references
 /// use a null pointer, and values admitting both states reserve a second unboxed sentinel.
@@ -503,19 +506,6 @@ pub struct ValueUnionType {
 impl ValueUnionType {
     pub fn variants(&self) -> TypeHandle {
         self.variants
-    }
-
-    /// `number | string`.
-    pub fn number_string(ctx: &Context) -> TypedHandle<Self> {
-        let cases = vec![
-            (
-                "number".into(),
-                Some(pliron::builtin::types::FP64Type::get(ctx).into()),
-            ),
-            ("string".into(), Some(StringType::get(ctx).into())),
-        ];
-        let variants = VariantType::get(ctx, cases).into();
-        Self::get(ctx, variants)
     }
 }
 

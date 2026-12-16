@@ -121,7 +121,7 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
             .function_summary(ctx, mir)
             .to_diag(ctx)?
             .effects;
-        let (mir_params, mir_results) = crate::analysis::function_signature(ctx, mir)?;
+        let (mir_params, mir_results) = crate::analysis::function_signature(ctx, mir);
         let params = values::signature(ctx, mir_params)?;
         let results = values::signature(ctx, mir_results)?;
         let mut signature_results = results.clone();
@@ -205,7 +205,18 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
             let mut next = mir_block.deref(ctx).get_head();
             while let Some(op) = next {
                 next = op.deref(ctx).get_next();
-                if next.is_none() || Operation::is_op::<perry_mir::AwaitOp>(op, ctx) {
+                if Operation::is_op::<perry_mir::ForwardOp>(op, ctx)
+                    && next.is_some_and(|ret| {
+                        Operation::is_op::<perry_mir::ReturnOp>(ret, ctx)
+                            && ret.deref(ctx).operands().eq(op.deref(ctx).results())
+                    })
+                {
+                    self.forward_return(ctx, op)?;
+                    break;
+                }
+                if next.is_none()
+                    || perry_mir::is_any::<(perry_mir::AwaitOp, perry_mir::ForwardOp)>(ctx, op)
+                {
                     self.clear_dead_frame_slots(ctx, live.before(op));
                 }
                 self.safe_point(ctx, op);

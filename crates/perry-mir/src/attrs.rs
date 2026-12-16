@@ -1,19 +1,18 @@
 //! Attributes of the `perry` dialect.
 use crate::types::NumericType;
 use pliron::{
-    attribute::{AttrObj, Attribute},
+    attribute::Attribute,
     builtin::{
         attr_interfaces::{MaterializableAttr, TypedAttrInterface},
         attributes::{FPDoubleAttr, IntegerAttr},
         ops::ConstantOp,
-        types::{IntegerType, Signedness},
+        types::Signedness,
     },
     context::{Context, Ptr},
     derive::{attr_interface_impl, pliron_attr},
     op::Op,
     operation::Operation,
     r#type::TypeHandle,
-    utils::apint::{APInt, bw},
 };
 
 /// Measurements of the numeric solver and convergent cleanup for one compilation.
@@ -145,29 +144,6 @@ pub enum ErrorKind {
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
 pub struct ExceptionSite(pub u32);
 
-/// The exception statuses an `instanceof` test accepts, as bits.
-#[pliron_attr(name = "perry.error_statuses", format = "$0", verifier = "succ")]
-#[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
-pub struct ErrorStatuses(pub u32);
-
-impl ErrorStatuses {
-    /// The statuses of the instances of `constructor`: every native error kind for `Error`,
-    /// those marked as `DOMException`s, or the other kind of that name.
-    pub fn of(constructor: &str) -> Option<Self> {
-        use perry_abi::layout::exception::{DOM_EXCEPTIONS, ERRORS, NATIVE_ERRORS};
-        Some(Self(match constructor {
-            "Error" => ERRORS,
-            "DOMException" => DOM_EXCEPTIONS,
-            _ => {
-                let stem = constructor.strip_suffix("Error")?;
-                let mut rows = NATIVE_ERRORS.iter();
-                let (status, ..) = rows.find(|&&(_, row_stem, dom)| !dom && row_stem == stem)?;
-                1u32.checked_shl(*status)?
-            }
-        }))
-    }
-}
-
 /// Operands whose storage may be consumed after their final observation.
 #[pliron_attr(
     name = "perry.reuse_operands",
@@ -244,24 +220,12 @@ impl NumericConstant {
     }
 
     /// The value as the ABI's number.
-    pub(crate) fn number(self) -> perry_abi::number::Number {
+    pub fn number(self) -> perry_abi::number::Number {
         match self {
             Self::Signed(value) => perry_abi::number::Number::Signed(value),
             Self::Unsigned(value) => perry_abi::number::Number::Unsigned(value),
             Self::Float(bits) => perry_abi::number::Number::Float(f64::from_bits(bits)),
         }
-    }
-
-    pub(crate) fn scalar(self, ctx: &Context) -> AttrObj {
-        let (bits, signedness) = match self {
-            Self::Signed(value) => (value as u64, Signedness::Signed),
-            Self::Unsigned(value) => (value, Signedness::Unsigned),
-            Self::Float(bits) => return Box::new(FPDoubleAttr::from(f64::from_bits(bits))),
-        };
-        Box::new(IntegerAttr::new(
-            IntegerType::get(ctx, 64, signedness),
-            APInt::from_u64(bits, bw(64)),
-        ))
     }
 }
 
@@ -289,15 +253,18 @@ pub(crate) struct FunctionMeta {
     pub(crate) atomic_construction: bool,
 }
 
-/// Static `(length, name)` metadata table for live boxed callable arms, indexed by `function::INDEX`.
-/// When `names` is empty, only `length` is populated and no name strings are emitted.
+#[pliron::derive::format("`(` $length opt($name) `)`")]
+#[derive(PartialEq, Eq, Clone, Debug, Hash)]
+pub struct CallableInfo {
+    pub length: u32,
+    pub name: Option<pliron::builtin::attributes::StringAttr>,
+}
+
+/// Metadata for Function.prototype and each live dispatch arm, in dispatch order.
 #[pliron_attr(
     name = "perry.callable_meta",
-    format = "`[` vec($lengths, CharSpace(`,`)) `] [` vec($names, CharSpace(`,`)) `]`",
+    format = "`[` vec($0, CharSpace(`,`)) `]`",
     verifier = "succ"
 )]
 #[derive(PartialEq, Eq, Clone, Debug, Default, Hash)]
-pub struct CallableMeta {
-    pub lengths: Vec<u32>,
-    pub names: Vec<pliron::builtin::attributes::StringAttr>,
-}
+pub struct CallableMeta(pub Vec<CallableInfo>);

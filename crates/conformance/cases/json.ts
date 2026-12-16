@@ -211,7 +211,7 @@ interface OrderRow {
 const orderRows: OrderRow[] = JSON.parse('[{"Order":1,"Extra":"keep","Components":[{"x":1}]}]');
 // @ts-expect-error `Components` is an undeclared extra of the parsed value.
 const { Components, ...orderRest } = orderRows[0];
-console.log("extras", JSON.stringify({ ...orderRows[0], Components: undefined }), JSON.stringify(orderRest), JSON.stringify({ ...orderRows[0], Order: 2, Components: undefined }));
+console.log("extras", JSON.stringify(Components), JSON.stringify({ ...orderRows[0], Components: undefined }), JSON.stringify(orderRest), JSON.stringify({ ...orderRows[0], Order: 2, Components: undefined }));
 
 // Copied `undefined` stays present; omitted and JSON-missing fields stay absent.
 interface Point {
@@ -397,6 +397,16 @@ class Stamp {
   });
   const plain = { name: "n", list: [1, 2], flags: [true], when: new Date(0), none: undefined as number | undefined };
   console.log("stringify-holder", rooted, holders.join(), JSON.stringify(plain), JSON.stringify({ stamp: new Stamp(1), plain }), [plain.list, [3]].join(";"));
+
+  const row = [7];
+  const entry = { toJSON() { return row; } };
+  let saved: any;
+  const text = JSON.stringify({ entry }, function (this: any, key: string, value: any) {
+    if (key === "0") saved = this;
+    return value;
+  });
+  saved[0] = undefined;
+  console.log("replacer-alias", text, saved === row, row[0]);
 }
 
 // A replacer sees what toJSON returned, a cycle throws before user code runs again, and a toJSON

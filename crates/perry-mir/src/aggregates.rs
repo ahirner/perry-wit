@@ -9,7 +9,7 @@
 use crate::{
     calls::{AsyncCallOp, CallOp, is_async, is_exported},
     control::{BrOp, ReturnOp},
-    exceptions::CaughtOp,
+    exceptions::{CaughtOp, caught},
     heap::{AllocOp, FieldGetOp, FieldSetOp},
     locals::{LoadOp, LocalOp, StoreOp},
     semantics::OperationKind,
@@ -114,7 +114,7 @@ fn is_leaf(ctx: &Context, function: &FuncOp) -> Option<(usize, bool)> {
             | OperationKind::Await
             | OperationKind::Timer
             | OperationKind::PromisePending
-            | OperationKind::PromiseSettle
+            | OperationKind::PromiseSettle(_)
             | OperationKind::Foreign(_) => return None,
             OperationKind::Return => returns = true,
             _ => {}
@@ -172,18 +172,15 @@ pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut Context) -> IRStatus
                 continue;
             }
             let call = call.get_operation();
-            // A caught call of a leaf that may throw enters the call's handler from the copy's
-            // throwing ops; one of a leaf that cannot throw has status 0.
-            let caught = (call.deref(ctx).get_next())
-                .is_some_and(|next| Operation::get_op::<CaughtOp>(next, ctx).is_some());
             let external = is_exported(ctx, &target.function)
                 || crate::calls::is_specialized_entry(ctx, &target.function);
             let single = target.calls == 1 && !external;
             if (size > SMALL && !single) || size > budget {
                 continue;
             }
-            let handler = if caught && throws {
-                let Some(handler) = inline_handler(ctx, call) else {
+            // Only throwing leaves need to route copied operations to the caller's handler.
+            let handler = if let Some(status) = caught(ctx, call).filter(|_| throws) {
+                let Some(handler) = inline_handler(ctx, call, status) else {
                     continue;
                 };
                 Some(handler)
@@ -243,8 +240,11 @@ fn callees_first(
 
 /// Build the exceptional edge for an inlined call. Promoted caller locals travel with
 /// the status to the original handler, including when the handler discards the status.
-fn inline_handler(ctx: &mut Context, call: Ptr<Operation>) -> Option<Ptr<BasicBlock>> {
-    let caught = Operation::get_op::<CaughtOp>(call.deref(ctx).get_next()?, ctx)?;
+fn inline_handler(
+    ctx: &mut Context,
+    call: Ptr<Operation>,
+    caught: CaughtOp,
+) -> Option<Ptr<BasicBlock>> {
     let block = call.deref(ctx).get_parent_block()?;
     let check = block.deref(ctx).get_terminator(ctx)?;
     let branch = Operation::get_op::<crate::control::CondBrOp>(check, ctx)?;
@@ -349,10 +349,7 @@ fn inline_call(
                 .filter(|&op| {
                     crate::intrinsics::may_throw(ctx, op)
                         && Operation::get_op::<crate::exceptions::RaiseOp>(op, ctx).is_none()
-                        && !op
-                            .deref(ctx)
-                            .get_next()
-                            .is_some_and(|next| Operation::get_op::<CaughtOp>(next, ctx).is_some())
+                        && caught(ctx, op).is_none()
                 })
                 .collect();
             for op in throwing {
@@ -481,9 +478,7 @@ fn promote(
         .arguments()
         .map(|argument| argument.get_type(ctx))
         .collect();
-    let results = TypedHandle::<FunctionType>::from_handle(function.get_type(ctx), ctx)?
-        .deref(ctx)
-        .res_types();
+    let results = function.get_type(ctx).deref(ctx).res_types();
     let ty = FunctionType::get(ctx, arguments, results);
     function.set_attr_builtin_func_type(ctx, TypeAttr::new(ty.into()));
     // The callers read the fields at the call.

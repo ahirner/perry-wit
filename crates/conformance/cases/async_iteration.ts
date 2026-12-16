@@ -27,15 +27,23 @@ async function promisedValue(reject: boolean) {
   if (reject) throw "rejected";
   return 7;
 }
+const returnValue = Promise.resolve(42);
 async function* promisedValues(reject: boolean) {
-  yield* {
-    [Symbol.asyncIterator]() { return this; },
-    async next() { return { done: false, value: promisedValue(reject) }; },
-  };
+  try {
+    yield* {
+      [Symbol.asyncIterator]() { return this; },
+      async next() { return { done: false, value: promisedValue(reject) }; },
+      async return() { return { done: true, value: returnValue }; },
+    };
+  } finally { yield 11; }
 }
 for (const reject of [false, true]) {
-  const step: any = await promisedValues(reject).next();
+  const values: AsyncGenerator<unknown, unknown> = promisedValues(reject);
+  const step: any = await values.next();
   console.log("delegated promise", step.value instanceof Promise, await step.value.catch((reason: string) => reason));
+  const pending = await values.return(3);
+  const final = await values.next();
+  console.log("delegated return", pending.value, final.done, final.value === returnValue, Object.keys(final).join(","));
 }
 
 function* values() {
@@ -97,6 +105,22 @@ const dynamicRows: any = rows();
 const row = dynamicRows.next();
 console.log("local row", row instanceof Promise, Object.getPrototypeOf(row) === Promise.prototype,
   await row.then((step: any) => step.value.id));
+
+async function* cells(): AsyncGenerator<number[] | number, void, number[]> {
+  const values = [1];
+  const before = values[0];
+  const sent = yield await Promise.resolve(values);
+  (sent as any)[0] = undefined;
+  yield before;
+  yield values[0];
+}
+const left = cells(), right = cells();
+const saved: any = (await left.next()).value;
+const fresh: any = (await right.next()).value;
+saved[0] = undefined;
+const passed = [2];
+console.log("frame", saved === fresh, fresh[0], (await left.next(passed)).value,
+  passed[0], (await left.next()).value);
 
 async function* recover() {
   try { return Promise.reject("rejected return"); }

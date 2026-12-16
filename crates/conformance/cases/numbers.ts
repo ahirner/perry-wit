@@ -10,6 +10,18 @@ const b1: bigint = 100n;
 const b2: bigint = 35n;
 console.log("bigint", String(b1 - b2), String(b1 + b2), String(b1 * 2n), String(b1 / b2), String(b1 % b2), b1 > b2, b2 < b1);
 
+const integers = [7n];
+for (const value of [integers[0], integers[1]]) {
+  console.log("numeric", String(value + value), String(-value), String(~value));
+}
+try {
+  console.log(integers[1] + (console.log("right operand"), 1n));
+} catch (error) {
+  console.log("mixed operands", error instanceof TypeError);
+}
+const names = ["x"];
+console.log("add", names[0] + 1, typeof (names[1] + 1), names[1] + 1);
+
 for (const x of [0, 1, -0.5, 2.5, -2.5, 7, NaN]) {
   console.log("math", `${x} ${Math.floor(x)} ${Math.ceil(x)} ${Math.trunc(x)} ${Math.abs(x)} ${Math.round(x)} ${Math.min(x, 3)} ${Math.max(x, -1)}`);
   const bytes = new Uint8Array([x, 256 + x, -1, 1.7]);
@@ -21,6 +33,11 @@ for (const x of [0, 1, -0.5, 2.5, -2.5, 7, NaN]) {
   for (let i = 0; i < copy.length; i++) joined += `${copy[i]},`;
   console.log("bytes", joined, bytes[9] === undefined, sub.byteLength, copy.join("-"), `${copy}`, copy + "");
 }
+const view = new Uint8Array(2);
+const input = { valueOf() { console.log("coerce byte"); return 258; } };
+console.log((view["0"] = input as any) === input, view[0]++, view[0],
+  view[1] = "257" as any, view[1], view[1] = undefined as any, view[1]);
+try { view[0] = 1n as any; } catch (error) { console.log(error instanceof TypeError, view[0]); }
 const words = new Int32Array(2);
 words[0] = 2147483648;
 words[1] = -4294967297;
@@ -55,10 +72,27 @@ console.log("custom word iterator", iteratedWords, [...boxedWords].join(","), Ar
 console.log("transcendentals", Math.exp(0), Math.log1p(0), Math.cbrt(-8),
   Math.atan2(-0, -1), Math.pow(2, -3), Math.pow(-1, Infinity), 2 ** (2 ** 3));
 function applyPair(f: (x: number, y: number) => number) { return f(3, 4); }
+function parsedHypot(x: string, y: string) { return Math.hypot(+x, parseInt(y)); }
 const variadicHypot: any = Math.hypot;
 console.log("math-coercion", Math.E === Math.exp(1), Math.PI, (Math.abs as any)("-3"),
   variadicHypot.length, variadicHypot("3", 4), (Math.max as any)(), (Math.min as any)(undefined));
 console.log("math-references", applyPair(Math.hypot), applyPair(Math.pow), Math.abs === Math["abs"]);
+const math = Math;
+const parse = JSON.parse;
+const get = Reflect.get;
+console.log("namespace identity", math === globalThis.Math, math.abs === Math.abs,
+  parse === globalThis.JSON.parse, get === globalThis.Reflect.get, get(math, "PI") === Math.PI,
+  Object.prototype.toString.call(Reflect), Object.isFrozen(math), Object.isFrozen(math.abs));
+const operands: any = parse("[null,5]");
+operands[0] = { valueOf() { operands[1] = 100; return 3; } };
+console.log("argument snapshot", Math.max(...operands), operands[1]);
+let mathOrder = "";
+function argument(n: number) {
+  mathOrder += "read" + n;
+  return { valueOf() { mathOrder += "convert" + n; return n; } };
+}
+console.log("argument order", Math.pow(argument(2) as any, argument(3) as any), mathOrder);
+console.log("math-hypot", parsedHypot("3", "4"));
 const textBytes: any = JSON.parse("[]");
 textBytes.push(new Uint8Array([0, 9, 10, 99, 100, 255]));
 console.log("bytes-text", `${textBytes[0]}`, textBytes[0].join(undefined), textBytes[0].join(null),
@@ -142,6 +176,20 @@ for (const digits of [0.9, NaN, 100, 101, -1]) {
 }
 
 console.log("number-boolean", Number(true), Number(false), Number(true) + Number(false) * 2);
+{
+  let order = "";
+  const value = {
+    valueOf() { order += "v"; return 7; },
+    toString() { order += "s"; return "17"; }
+  };
+  function* inputs() { yield value; order += "a"; yield 0; }
+  const wrapped = new Number(...inputs());
+  // @ts-expect-error Extra arguments run before Number converts its first operand.
+  const n = Number(value, order += "b");
+  // @ts-expect-error parseInt also evaluates arguments beyond its radix.
+  const parsed = Number.parseInt(value as any, 10, order += "c");
+  console.log("coercion-arguments", wrapped.valueOf(), n, parsed, order, parseInt === Number.parseInt);
+}
 
 // ToPrimitive calls valueOf and toString, guest methods included, in the order of the hint: string
 // for String() and templates, number for arithmetic and ordering, default for `+`.
@@ -168,6 +216,13 @@ console.log("number-boolean", Number(true), Number(false), Number(true) + Number
   list.push(both);
   console.log("to-primitive-join", String(list), list + "", list.join("-"), JSON.stringify(list.map(String)),
     JSON.stringify(list.map(Number)));
+  function optional(present: boolean) {
+    const item = present ? { valueOf() { return {}; }, toString() { return "8"; } } : undefined;
+    return Number(item);
+  }
+  const big = { valueOf() { return 2n; } };
+  console.log("to-primitive-record", optional(true), optional(false), Number(big));
+  try { console.log(+big); } catch (error) { console.log("unary-bigint", error instanceof TypeError); }
   const literal: any = { toString() { return "custom"; } };
   class Named { toString() { return "named"; } }
   const instance: any = new Named();

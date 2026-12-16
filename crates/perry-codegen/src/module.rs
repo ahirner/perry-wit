@@ -140,17 +140,16 @@ pub(crate) struct ModuleState<'e> {
     pub(crate) runtime: BTreeSet<Runtime>,
     pub(crate) host: BTreeSet<Host>,
     /// Interfaces imported by the WIT world, or `None` when compiling a standalone core module.
-    imports: Option<HashSet<&'e str>>,
+    imports: Option<&'e HashSet<String>>,
     /// Statically bound WIT imports by binding name.
     pub(crate) bindings: HashMap<&'e str, &'e boundary::Import>,
     /// The WIT resources the reachable functions use, by key.
-    pub(crate) resources: HashMap<u32, &'e boundary::ResourceDefinition>,
+    pub(crate) resources: &'e BTreeMap<u32, &'e perry_contract::ResourceDefinition>,
     /// Async imports with an outstanding transfer, indexed by transfer kind.
     pub(crate) foreign_transfers: Vec<&'e boundary::Import>,
     /// Async functions in dispatch-kind order.
     pub(crate) async_functions: Vec<Identifier>,
-    /// Resume handlers registered by runtime frame constructors during lowering.
-    pub(crate) runtime_frames: BTreeMap<u32, Runtime>,
+    pub(crate) drains_jobs: bool,
     /// Whether any function writes console output (finish and callbacks then drive it).
     pub(crate) uses_io: bool,
     /// Whether any async library export reports uncaught rejections to stderr.
@@ -229,7 +228,7 @@ impl ModuleState<'_> {
         }
         let address = match table {
             StaticTable::Regex(literal) => {
-                let bytes = crate::regex::compile(&mut self.data, ctx, literal)?;
+                let bytes = literal.compile(ctx, |alphabet| self.data.constant(1, alphabet))?;
                 let program = self.data.append(4, &bytes);
                 let source = self.data.string(&literal.source(ctx));
                 let flags = self.data.string(&literal.flags(ctx));
@@ -272,7 +271,6 @@ impl ModuleState<'_> {
     /// Whether the WIT world imports `interface` (always, without a world).
     pub(crate) fn can_import(&self, interface: &str) -> bool {
         self.imports
-            .as_ref()
             .is_none_or(|imports| imports.contains(interface))
     }
 }
@@ -306,7 +304,14 @@ pub(crate) fn lower(
         .try_get_analysis::<perry_mir::LiveValues>(root)
         .ok_or_else(|| Diagnostic::internal("computed liveness is missing"))?;
     let layouts = RecordLayouts::prepare(ctx, &functions)?;
-    let resource_keys = &layouts.resources;
+    let resources = match exports {
+        Exports::Canonical { resources, .. } => resources
+            .iter()
+            .filter(|(key, _)| layouts.resources.contains(*key))
+            .map(|(&key, definition)| (key, definition))
+            .collect(),
+        _ => BTreeMap::new(),
+    };
     let raw = matches!(exports, Exports::Raw | Exports::RawChecked);
     let memory_checks = matches!(
         exports,
@@ -329,9 +334,7 @@ pub(crate) fn lower(
         host: BTreeSet::new(),
         imports: match exports {
             Exports::Raw | Exports::RawChecked => None,
-            Exports::Canonical { imports, .. } => {
-                Some(imports.iter().map(String::as_str).collect())
-            }
+            Exports::Canonical { imports, .. } => Some(imports),
         },
         bindings: match exports {
             Exports::Canonical { bindings, .. } => bindings
@@ -340,17 +343,10 @@ pub(crate) fn lower(
                 .collect(),
             _ => HashMap::new(),
         },
-        resources: match exports {
-            Exports::Canonical { resources, .. } => resources
-                .iter()
-                .filter(|r| resource_keys.contains(&r.key))
-                .map(|r| (r.key, r))
-                .collect(),
-            _ => HashMap::new(),
-        },
+        resources: &resources,
         foreign_transfers: Vec::new(),
         async_functions,
-        runtime_frames: BTreeMap::new(),
+        drains_jobs: false,
         uses_io: false,
         reports_rejection: false,
         uses_fs: false,
@@ -393,7 +389,7 @@ pub(crate) fn lower(
             })
         }),
         leased: HashSet::new(),
-        collectible: !resource_keys.is_empty()
+        collectible: !layouts.resources.is_empty()
             || matches!(exports, Exports::RawChecked)
             || memory_checks
             || memory::needs_collector(ctx, &functions, &effects)?,
@@ -475,9 +471,7 @@ pub(crate) fn lower(
         )?;
     }
     boundary::emit_futures(ctx, &mut state)?;
-    if !state.async_functions.is_empty() {
-        async_split::resume(ctx, &mut state);
-    }
+    async_split::emit_jobs(ctx, &mut state);
     if matches!(exports, Exports::RawChecked) {
         memory::export_checks(ctx, &mut state);
     }
@@ -560,10 +554,8 @@ fn collect_record_field_uses(
     }
 
     for function in functions {
-        if is_exported(ctx, function)
-            && let Ok((_, results)) = crate::analysis::function_signature(ctx, function)
-        {
-            for ty in results {
+        if is_exported(ctx, function) {
+            for ty in function.get_type(ctx).deref(ctx).res_types() {
                 mark_nested(ctx, ty, opaque);
             }
         }
@@ -582,6 +574,7 @@ fn collect_record_field_uses(
                     perry_mir::JsonStringifyOp,
                     perry_mir::AggregateViewOp,
                     perry_mir::IntrinsicOp,
+                    perry_mir::ResourceOp,
                     perry_mir::RaiseOp,
                     perry_mir::PromiseRejectedOp,
                 )>(ctx, op);
@@ -715,8 +708,7 @@ fn bind_exports(
         initialization.is_some_and(|summary| summary.effects.failure.escapes());
     // Entry points wait for an asynchronous initializer, but not for work a synchronous one starts.
     if matches!(state.initializer, Some(Initializer::Sync(_)))
-        && initialization
-            .is_some_and(|summary| summary.effects.may_suspend || summary.effects.host_work)
+        && initialization.is_some_and(|summary| summary.effects.host_work)
     {
         return Err(Diagnostic::new(
             codes::ASYNC_MISMATCH,
@@ -747,16 +739,6 @@ fn bind_exports(
             .function_summary(ctx, &lowered.mir)
             .to_diag(ctx)?
             .effects;
-        if export.is_async()
-            && stderr
-            && ((effects.host_work
-                || initialization.is_some_and(|summary| summary.effects.host_work))
-                && (effects.unhandled_await
-                    || initialization.is_some_and(|summary| summary.effects.unhandled_await)))
-            && export.exception_result().is_none()
-        {
-            state.reports_rejection = true;
-        }
         if !export.is_async() && matches!(state.initializer, Some(Initializer::Async(_))) {
             return Err(diag!(
                 codes::ASYNC_MISMATCH,
@@ -768,11 +750,19 @@ fn bind_exports(
                 "Declare this WIT export async so it can await module initialization and its error channel.",
             ));
         }
-        if !export.is_command()
-            && (initialization_escapes || effects.failure.escapes())
-            && export.exception_result().is_none()
-        {
-            if export.is_async() && !stderr {
+        if !export.is_async() && effects.host_work {
+            return Err(diag!(
+                codes::ASYNC_MISMATCH,
+                "{} can start asynchronous host work from a synchronous export",
+                export.core_name
+            )
+            .with_optional_span(perry_mir::source_span(ctx, &lowered.mir))
+            .with_help("Declare the export async and await the host operations it starts."));
+        }
+        if export.is_async() && export.exception_result().is_none() {
+            let escapes =
+                !export.is_command() && (initialization_escapes || effects.failure.escapes());
+            if escapes && !stderr {
                 return Err(diag!(
                     codes::MISSING_ERROR_CHANNEL,
                     "{} can throw without a compatible WIT error channel",
@@ -783,9 +773,11 @@ fn bind_exports(
                     "Declare a WIT result error, or use an async export with wasi:cli/stderr support.",
                 ));
             }
-            if export.is_async() {
-                state.reports_rejection = true;
-            }
+            // Task completion can reject detached host work even without a suspending await.
+            state.reports_rejection |= stderr
+                && (escapes
+                    || effects.host_work
+                    || initialization.is_some_and(|summary| summary.effects.host_work));
         }
         resolved.push((export, lowered));
     }
@@ -853,7 +845,7 @@ fn export_wrapper(
     inner: &FuncOp,
     name: &Identifier,
 ) -> Result<FuncOp> {
-    let ty = crate::analysis::function_type(ctx, inner)?;
+    let ty = inner.get_type(ctx);
     let (params, results) = (ty.deref(ctx).arg_types(), ty.deref(ctx).res_types());
     let wrapper = FuncOp::new(ctx, ident!("export_") + name.clone(), ty);
     set_export(ctx, &wrapper, name.as_ref());
@@ -869,6 +861,7 @@ fn export_wrapper(
     b.insert(ctx, call);
     let values: Vec<_> = call.deref(ctx).results().collect();
     if scope == boundary::Scope::Task {
+        b.finish_sync_jobs(ctx, name);
         b.task_free(ctx);
     }
     b.ret(ctx, values);
@@ -889,7 +882,7 @@ fn async_export_wrapper(
     mir: &FuncOp,
     name: &Identifier,
 ) -> Result<FuncOp> {
-    let (params, results) = crate::analysis::function_signature(ctx, mir)?;
+    let (params, results) = crate::analysis::function_signature(ctx, mir);
     let &[value_ty] = results.as_slice() else {
         bail_internal!("async function {name} returns {} values", results.len());
     };
@@ -914,6 +907,7 @@ fn async_export_wrapper(
     b.insert(ctx, call);
     let promise = call.deref(ctx).get_result(0);
     b.runtime_void(ctx, Runtime::TaskSetResult, vec![promise]);
+    b.finish_sync_jobs(ctx, name);
     let settled = b.load(
         ctx,
         MemKind::I32,

@@ -1,7 +1,8 @@
 //! Source declarations and executable bodies have separate lifetimes during specialization.
-use crate::engine::{BodyOwner, Storage, solve::SiteResolution, types::LocalFlags};
+use crate::engine::{BodyOwner, Storage, types::LocalFlags};
+use crate::hir_compat::FieldKey;
 use perry_hir::{
-    ir::{Class, Expr, Function, Import, Interface, Module, Param, Stmt, TypeAlias},
+    ir::{Class, Expr, Function, Import, Interface, Module, Stmt, TypeAlias},
     types::{FuncId, LocalId},
 };
 use perry_wit_diagnostics::Result;
@@ -13,45 +14,49 @@ pub(crate) enum Arguments<'s> {
     Triple(&'s Expr, &'s Expr, &'s Expr),
     Spread(&'s [perry_hir::CallArg]),
     OneSpread(&'s Expr),
+    /// The guest implementation already performed CreateListFromArrayLike.
+    Packed(&'s Expr),
 }
 
 impl<'s> Arguments<'s> {
+    fn list(args: &'s Expr) -> Self {
+        match args {
+            Expr::Array(items, _) => Self::Plain(items),
+            _ => Self::Packed(args),
+        }
+    }
+
+    /// A literal spread contributes individual arguments, including on an abrupt path.
+    pub(crate) fn expand(
+        args: impl IntoIterator<Item = (&'s Expr, bool)>,
+    ) -> impl Iterator<Item = (&'s Expr, bool)> {
+        args.into_iter()
+            .flat_map(|(expr, spread)| match (expr, spread) {
+                (Expr::Array(items, _), true) => Self::Plain(items),
+                (_, true) => Self::OneSpread(expr),
+                (_, false) => Self::Plain(std::slice::from_ref(expr)),
+            })
+    }
+
     pub(crate) fn plain(self) -> Option<&'s [Expr]> {
         match self {
             Self::Plain(args) => Some(args),
             _ => None,
         }
     }
-
-    /// The receiver and arguments that `f.call(receiver, ...args)`, or with `apply`
-    /// `f.apply(receiver, args)`, passes to `f`: `None` for a spread receiver, or an `apply`
-    /// list that is neither absent nor one expression.
-    pub(crate) fn forwarded(self, apply: bool) -> Option<(Option<&'s Expr>, Self)> {
-        let (receiver, rest) = match self {
-            Self::Plain([receiver, rest @ ..]) => (Some(receiver), Self::Plain(rest)),
-            Self::Spread([perry_hir::CallArg::Expr(receiver), rest @ ..]) => {
-                (Some(receiver), Self::Spread(rest))
-            }
-            Self::Plain([]) | Self::Spread([]) => (None, Self::Plain(&[])),
-            Self::Pair(..) | Self::Triple(..) | Self::Spread(_) | Self::OneSpread(_) => {
-                return None;
-            }
-        };
-        Some((
-            receiver,
-            match rest {
-                _ if !apply => rest,
-                Self::Plain([] | [Expr::Undefined | Expr::Null]) => Self::Plain(&[]),
-                Self::Plain([list]) => Self::OneSpread(list),
-                _ => return None,
-            },
-        ))
-    }
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Callee<'s> {
     Value(&'s Expr),
+    Apply {
+        function: &'s Expr,
+        receiver: Option<&'s Expr>,
+    },
+    New {
+        constructor: &'s Expr,
+        new_target: Option<&'s Expr>,
+    },
     Static {
         class: &'s str,
         method: &'s str,
@@ -59,12 +64,41 @@ pub(crate) enum Callee<'s> {
     /// A function of `builtins.ts`: a static of a built-in constructor that the global binding
     /// names, or a built-in that perry-hir represents as its own expression.
     Builtin(&'static str),
+    Numeric,
     Constructor(&'static str),
 }
 
 impl<'s> Callee<'s> {
-    fn of(expr: &'s Expr) -> Self {
+    fn of(expr: &'s Expr, types: &[perry_hir::types::Type]) -> Self {
         use crate::hir_compat::MemberKey::Named;
+        if super::constructors::by_value(types) {
+            if let Some(name @ ("URL" | "DataView")) = crate::hir_compat::global_name(expr)
+                && let Some(function) = crate::engine::boundary::script_member(
+                    &[crate::engine::boundary::Home::Global],
+                    crate::engine::boundary::BuiltinKey::Name(name),
+                )
+            {
+                return Self::Constructor(function);
+            }
+            return Self::New {
+                constructor: expr,
+                new_target: None,
+            };
+        }
+        if let Some(function) =
+            crate::hir_compat::global_name(expr).and_then(crate::engine::boundary::host_function)
+        {
+            return Self::Builtin(function);
+        }
+        if let Expr::ExternFuncRef { name, .. } = expr {
+            return match name.as_str() {
+                "js_iterator_delegate_kind" => Self::Builtin("delegateKind"),
+                "js_iterator_delegate_step" => Self::Builtin("delegateStep"),
+                "js_iterator_delegate_return" => Self::Builtin("delegateReturn"),
+                "js_iterator_delegate_throw" => Self::Builtin("delegateThrow"),
+                _ => Self::Value(expr),
+            };
+        }
         match crate::hir_compat::member(expr) {
             Some((Expr::ClassRef(class), Named(method, _))) => Self::Static { class, method },
             Some((object, Named(method, _)))
@@ -99,6 +133,31 @@ pub(crate) struct SourceCall<'s> {
 }
 
 impl<'s> SourceCall<'s> {
+    pub(crate) fn forwarded(self, apply: bool) -> Option<Self> {
+        let Callee::Value(member) = self.callee else {
+            return None;
+        };
+        let (function, _) = crate::hir_compat::member(member)?;
+        let mut args = self.args;
+        let receiver = match args.next() {
+            Some((value, false)) => Some(value),
+            Some((_, true)) => return None,
+            None => None,
+        };
+        if apply {
+            args = match (args.next(), args.next()) {
+                (None | Some((Expr::Undefined | Expr::Null, false)), None) => Arguments::Plain(&[]),
+                (Some((list, false)), None) => Arguments::OneSpread(list),
+                _ => return None,
+            };
+        }
+        Some(Self {
+            callee: Callee::Apply { function, receiver },
+            args,
+            ..self
+        })
+    }
+
     pub(crate) fn of(site: &'s Expr) -> Option<Self> {
         let (callee, args, type_args, offset) = match site {
             Expr::Call {
@@ -108,7 +167,7 @@ impl<'s> SourceCall<'s> {
                 byte_offset,
                 ..
             } => (
-                Callee::of(callee),
+                Callee::of(callee, type_args),
                 Arguments::Plain(args),
                 type_args.as_slice(),
                 *byte_offset,
@@ -120,7 +179,7 @@ impl<'s> SourceCall<'s> {
                 byte_offset,
                 ..
             } => (
-                Callee::of(callee),
+                Callee::of(callee, type_args),
                 Arguments::Spread(args),
                 type_args.as_slice(),
                 *byte_offset,
@@ -134,6 +193,60 @@ impl<'s> SourceCall<'s> {
                 Callee::Static {
                     class: class_name,
                     method: method_name,
+                },
+                Arguments::Plain(args),
+                &[][..],
+                *byte_offset,
+            ),
+            Expr::ReflectApply {
+                func,
+                this_arg,
+                args,
+            } => (
+                Callee::Apply {
+                    function: func,
+                    receiver: Some(this_arg),
+                },
+                Arguments::list(args),
+                &[][..],
+                0,
+            ),
+            Expr::ReflectConstruct {
+                target,
+                args,
+                new_target,
+            } => (
+                Callee::New {
+                    constructor: target,
+                    new_target: Some(new_target),
+                },
+                Arguments::list(args),
+                &[][..],
+                0,
+            ),
+            Expr::NewDynamicSpread {
+                callee,
+                args,
+                byte_offset,
+                ..
+            } => (
+                Callee::New {
+                    constructor: callee,
+                    new_target: None,
+                },
+                Arguments::Spread(args),
+                &[][..],
+                *byte_offset,
+            ),
+            Expr::NewDynamic {
+                callee,
+                args,
+                byte_offset,
+                ..
+            } => (
+                Callee::New {
+                    constructor: callee,
+                    new_target: None,
                 },
                 Arguments::Plain(args),
                 &[][..],
@@ -165,7 +278,7 @@ impl<'s> SourceCall<'s> {
                 &[][..],
                 *byte_offset,
             ),
-            Expr::ArrayFrom(items, _) => (
+            Expr::ArrayFrom(items, _) | Expr::IteratorToArray(items) => (
                 Callee::Builtin("arrayFromItems"),
                 Arguments::Plain(std::slice::from_ref(items)),
                 &[][..],
@@ -181,6 +294,12 @@ impl<'s> SourceCall<'s> {
                     Some(receiver) => Arguments::Triple(iterable, map_fn, receiver),
                     None => Arguments::Pair(iterable, map_fn),
                 },
+                &[][..],
+                0,
+            ),
+            Expr::GetIterator(source) => (
+                Callee::Builtin("getIterator"),
+                Arguments::Plain(std::slice::from_ref(source)),
                 &[][..],
                 0,
             ),
@@ -205,6 +324,18 @@ impl<'s> SourceCall<'s> {
             Expr::ObjectGroupBy { items, key_fn } => (
                 Callee::Builtin("groupBy"),
                 Arguments::Pair(items, key_fn),
+                &[][..],
+                0,
+            ),
+            expr if let Some((_, args)) = crate::engine::boundary::numeric_call(expr) => {
+                (Callee::Numeric, args, &[][..], 0)
+            }
+            Expr::UrlNew { url, base } => (
+                Callee::Constructor("urlNew"),
+                match base.as_deref() {
+                    Some(base) => Arguments::Pair(url, base),
+                    None => Arguments::Plain(std::slice::from_ref(url)),
+                },
                 &[][..],
                 0,
             ),
@@ -252,7 +383,7 @@ impl<'s> Iterator for Arguments<'s> {
                 *self = Self::Plain(std::slice::from_ref(*second));
                 Some((item, false))
             }
-            Self::OneSpread(expr) => {
+            Self::OneSpread(expr) | Self::Packed(expr) => {
                 let arg = (*expr, true);
                 *self = Self::Plain(&[]);
                 Some(arg)
@@ -317,6 +448,8 @@ fn dense<T>(entries: impl IntoIterator<Item = (u32, T)>) -> Vec<Option<T>> {
 }
 
 pub(crate) struct LocalDeclaration {
+    pub(crate) initial: super::InitialValue,
+    pub(crate) iteration: Option<crate::hir_compat::Binding>,
     pub(crate) span: swc_common::Span,
     pub(crate) flags: LocalFlags,
 }
@@ -338,17 +471,45 @@ impl<'s> SourceModule<'s> {
         resources: crate::hir_compat::ResourceClasses<super::ClassId>,
     ) -> Self {
         let dispose_aliases = crate::hir_compat::take_dispose_aliases(&mut module);
+        for class in &mut module.classes {
+            // Only an annotation fixes the field's storage. The solver already evaluates initializers.
+            for field in class.fields.iter_mut().chain(&mut class.static_fields) {
+                if analysis
+                    .bindings
+                    .get(&field.byte_offset)
+                    .is_some_and(|b| b.inferred_end.is_some())
+                {
+                    field.ty = perry_hir::types::Type::Any;
+                }
+            }
+            for field in &mut class.fields {
+                if let FieldKey::Private(name) = FieldKey::of(field) {
+                    field.name = perry_hir::private_names::private_value_key(class.id, name);
+                }
+            }
+        }
         let locals = dense(module.local_source_spans.into_iter().map(|(id, span)| {
             let span = swc_common::Span::new(
                 swc_common::BytePos(span.start),
                 swc_common::BytePos(span.end),
             );
-            let binding = analysis.bindings.get(&span.lo.0);
-            let mut flags = binding.map_or(LocalFlags::default(), |binding| binding.flags);
-            if binding.is_some_and(|binding| binding.inferred_end == Some(span.hi.0)) {
-                flags.insert(LocalFlags::INFERRED);
+            let mut binding = analysis
+                .bindings
+                .get(&span.lo.0)
+                .copied()
+                .unwrap_or_default();
+            if binding.inferred_end == Some(span.hi.0) {
+                binding.flags.insert(LocalFlags::INFERRED);
             }
-            (id, LocalDeclaration { span, flags })
+            (
+                id,
+                LocalDeclaration {
+                    span,
+                    flags: binding.flags,
+                    initial: binding.initial,
+                    iteration: binding.iteration,
+                },
+            )
         }));
         // A function takes its `name` from where it stands (NamedEvaluation), not from the
         // enclosing binding Perry displays: the one at `lo` has none for `Some(None)`, and keeps
@@ -407,38 +568,6 @@ pub(crate) struct Bodies {
     pub(crate) classes: Vec<Class>,
 }
 
-/// Perry also emits default parameter assignments as a prefix of the function body.
-/// Parameter binding owns their evaluation. Match at most one generated assignment per default.
-pub(crate) fn authored_body<'a>(params: &[Param], mut body: &'a [Stmt]) -> &'a [Stmt] {
-    for param in params.iter().filter(|p| !p.is_rest && p.default.is_some()) {
-        let Some((
-            Stmt::If {
-                condition:
-                    Expr::Compare {
-                        op: perry_hir::ir::CompareOp::Eq,
-                        left,
-                        right,
-                        ..
-                    },
-                then_branch,
-                else_branch: None,
-            },
-            rest,
-        )) = body.split_first()
-        else {
-            break;
-        };
-        if !matches!(left.as_ref(), Expr::LocalGet(id) if *id == param.id)
-            || !matches!(right.as_ref(), Expr::Undefined)
-            || !matches!(then_branch.as_slice(), [Stmt::Expr(Expr::LocalSet(id, _))] if *id == param.id)
-        {
-            break;
-        }
-        body = rest;
-    }
-    body
-}
-
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum CallerKind {
     Initializer,
@@ -448,7 +577,6 @@ pub(crate) enum CallerKind {
 }
 
 pub(crate) struct InstanceFunction<'s> {
-    pub(crate) arguments: crate::engine::types::Ty,
     pub(crate) template: crate::engine::types::TemplateId,
     pub(crate) id: FuncId,
     pub(crate) name: std::borrow::Cow<'s, str>,
@@ -457,11 +585,7 @@ pub(crate) struct InstanceFunction<'s> {
     pub(crate) receiver: Option<crate::engine::types::Ty>,
     pub(crate) result: crate::engine::InstanceResult,
     pub(crate) is_exported: bool,
-    /// Whether the function is one of `runtime.ts` or a closure inside one.
-    pub(crate) in_runtime: bool,
-    /// Whether the function is a built-in boxed for dynamic dispatch, which passes it any
-    /// argument shape ([perry_mir::IntrinsicOp] of a dispatched call).
-    pub(crate) dispatched: bool,
+    pub(crate) builtin_arm: Option<crate::engine::types::InstanceId>,
 }
 
 pub(crate) struct InstanceClass<'s> {
@@ -472,15 +596,13 @@ pub(crate) struct InstanceClass<'s> {
         &'s perry_hir::ir::ClassField,
         Option<crate::engine::types::Ty>,
     )>,
-    pub(crate) reflective: bool,
+    pub(crate) mode: crate::engine::solve::ClassMode,
     pub(crate) per_evaluation: bool,
-    pub(crate) boxed: Option<crate::engine::types::BoxedId>,
-    pub(crate) members: Vec<(&'s str, super::MemberKind, crate::engine::types::BoxedId)>,
-    pub(crate) statics: Vec<(&'s str, crate::engine::types::BoxedId)>,
-    /// The prototype methods and static methods that code observes only as installed, which
-    /// the class installs without their values.
-    pub(crate) present_methods: Vec<&'s str>,
-    pub(crate) present_statics: Vec<&'s str>,
+    /// A presence-only read installs the member without constructing its function.
+    pub(crate) members: Vec<(
+        super::NamedMember<'s>,
+        Option<crate::engine::types::BoxedId>,
+    )>,
     pub(crate) initializer: Option<FuncId>,
     pub(crate) parent: Option<crate::engine::types::ClassInstId>,
     pub(crate) constructor: Option<InstanceFunction<'s>>,
@@ -499,7 +621,6 @@ impl InstanceClass<'_> {
 }
 
 pub(crate) struct InstanceBodies<'s> {
-    pub(crate) static_fields: Vec<(LocalId, Option<crate::engine::Storage>)>,
     pub(crate) native: Vec<(FuncId, crate::engine::NativeFunction)>,
     pub(crate) init: &'s [Stmt],
     pub(crate) functions: indexmap::IndexMap<FuncId, InstanceFunction<'s>>,
@@ -516,20 +637,6 @@ impl crate::engine::InstancePlans<'_> {
             },
             Expr::FuncRef(id) => Some(id),
             _ => None,
-        }
-    }
-
-    pub(crate) fn call_target(
-        &self,
-        owner: BodyOwner,
-        call: SourceCall<'_>,
-    ) -> Result<Option<FuncId>> {
-        match (self.site(owner, call.site)?.resolution, call.callee) {
-            (Some(SiteResolution::Call(target) | SiteResolution::Forward { target, .. }), _) => {
-                target.callee().map(|f| self.targets.callee(f)).transpose()
-            }
-            (_, Callee::Value(expr)) => Ok(self.reference(owner, expr)),
-            _ => Ok(None),
         }
     }
 }

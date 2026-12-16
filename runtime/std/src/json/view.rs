@@ -9,14 +9,11 @@ use perry_rt_sys::layout::{array, descriptor as d, record, variant};
 pub(super) mod collections;
 
 fn read_slot(origin: *mut u8, offset: u32, schema: *mut u8) -> *mut u8 {
-    let (bits, tag) = unsafe {
-        let at = origin.add(offset as usize);
-        let numeric = word(node(address(schema) & d::SCHEMA_MASK as u32), 0) == d::JSON_NUMERIC;
-        if numeric {
-            (*at.add(8).cast::<u64>(), word(at, 0) as i32)
-        } else {
-            (*at.cast::<u64>(), 0)
-        }
+    let d::NativeValue { bits, tag } = unsafe {
+        d::NativeValue::read(
+            origin.add(offset as usize),
+            d::header(address(schema)).1.elements(),
+        )
     };
     reflection::box_slot(bits, tag, schema)
 }
@@ -45,12 +42,12 @@ fn field(origin: *mut u8, schema: *mut u8, index: u32) -> *mut u8 {
 }
 
 /// The declared field of a record view named by the property key `key`.
-pub(super) fn declared_field(value: Json, key: Json) -> Option<u32> {
+pub(super) fn declared_field(value: Json, key: properties::Name<'_>) -> Option<u32> {
     unsafe {
         if tag(value) != VIEW || word(pointer(value, 12), 0) != d::RECORD {
             return None;
         }
-        let bytes = properties::Name::of(key).bytes()?;
+        let bytes = key.bytes()?;
         let schema = pointer(value, 12);
         let count = word(schema, 4);
         let index = order::lookup_field(field_table(schema, count), count, bytes);
@@ -64,65 +61,42 @@ pub(super) fn store_field(view: Json, index: u32, value: Json) -> bool {
     // SAFETY: a declared field of a live record view.
     unsafe {
         let entry = field_descriptor(pointer(view, 12), index);
-        let at = pointer(view, 8).add(word(entry, d::FIELD_OFFSET as usize) as usize);
-        let Some(bits) = slot_bits(word(entry, d::FIELD_SCHEMA as usize), value) else {
+        let at = slot_address(pointer(view, 8), pointer(view, 12), index);
+        let schema = word(entry, d::FIELD_SCHEMA as usize);
+        let Some((repr, bits)) = slot_bits(schema, value) else {
             return false;
         };
-        bits.write(at);
+        bits.write(at, repr.elements());
     }
     true
 }
 
-/// What a native slot holds for a value, as compiled writes store it.
-enum SlotBits {
-    /// A numeric tag and its payload.
-    Numeric(i32, u64),
-    Word(u64),
-}
-
-impl SlotBits {
-    /// # Safety
-    /// `at` is a live slot of the representation these bits are for.
-    unsafe fn write(self, at: *mut u8) {
-        unsafe {
-            match self {
-                Self::Numeric(tag, bits) => {
-                    at.cast::<i32>().write(tag);
-                    at.add(8).cast::<u64>().write(bits);
-                }
-                Self::Word(bits) => at.cast::<u64>().write(bits),
-            }
-        }
-    }
-}
-
 /// The bits of `value` in a slot of the schema `desc` describes; none when the slot's
 /// representation cannot hold `value`.
-fn slot_bits(desc: u32, value: Json) -> Option<SlotBits> {
-    use perry_rt_sys::layout::numeric::Tag;
+fn slot_bits(desc: u32, value: Json) -> Option<(d::Repr, d::NativeValue)> {
     let schema = node(desc & d::SCHEMA_MASK as u32);
     // SAFETY: a schema descriptor names a live schema node.
-    let kind = unsafe { word(schema, 0) };
-    if kind == d::JSON_NUMERIC {
-        let (tag, bits) = match tag(value) {
-            NULL => (Tag::Null as i32, 0),
-            UNDEFINED => (Tag::Undefined as i32, 0),
-            _ => json_number(value)?.into_numeric(),
-        };
-        return Some(SlotBits::Numeric(tag, bits));
-    }
-    let base = match kind {
-        d::NUMBER => d::UNDEFINED_BITS,
-        d::BOOLEAN => d::UNDEFINED_BOOL as u64,
-        _ => 0,
+    let (kind, repr) = unsafe { d::header(desc) };
+    let absent = match tag(value) {
+        NULL => Some(d::Absent::Null),
+        UNDEFINED => Some(d::Absent::Undefined),
+        ABSENT => Some(d::Absent::Omitted),
+        _ => None,
     };
-    let bits = match tag(value) {
-        UNDEFINED if desc & d::UNDEFINED_ALLOWED != 0 => Some(base),
-        NULL if desc & d::NULL_ALLOWED != 0 => Some(base + 1),
+    if repr == d::Repr::Numeric {
+        let (tag, bits) = match absent {
+            Some(missing) => (missing.tag(), 0),
+            None => json_number(value)?.into_numeric(),
+        };
+        return Some((repr, d::NativeValue { tag, bits }));
+    }
+    let bits = match absent {
+        Some(missing) if missing.allowed(desc) => missing.bits(repr).map(d::Sentinel::payload),
+        Some(d::Absent::Omitted) if kind == d::JSON_VALUE => Some(0),
         _ if kind == d::JSON_VALUE_UNION => union_slot(schema, value),
         _ => word_bits(schema, value),
     };
-    bits.map(SlotBits::Word)
+    Some((repr, d::NativeValue::word(bits?)))
 }
 
 /// The single-word payload of a concrete native slot or value-union case.
@@ -134,13 +108,24 @@ fn word_bits(schema: *mut u8, value: Json) -> Option<u64> {
         d::BOOLEAN => (tag == BOOLEAN).then(|| u64::from(std_json_truthy(value))),
         d::STRING => (tag == STRING).then(|| u64::from(address(value))),
         d::JSON_VALUE => Some(u64::from(address(value))),
-        // SAFETY: a BigInt node holds its value's address.
-        d::JSON_BIGINT => (tag == BIGINT).then(|| u64::from(unsafe { word(value, 8) })),
-        // SAFETY: a view holds its origin and schema.
-        _ => unsafe {
-            (tag == VIEW && word(value, 12) & d::SCHEMA_MASK as u32 == address(schema))
-                .then(|| u64::from(word(value, 8)))
-        },
+        _ => {
+            let origin = std_json_native_origin(value, address(schema));
+            (!origin.is_null()).then_some(u64::from(address(origin)))
+        }
+    }
+}
+
+/// A boxed reference can be reused only in its own native layout.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_native_origin(value: Json, schema: u32) -> *mut u8 {
+    let schema = schema & d::SCHEMA_MASK as u32;
+    // SAFETY: the decoder supplies a live descriptor. Both node kinds carry their owner at 8.
+    unsafe {
+        match tag(value) {
+            VIEW if word(value, 12) & d::SCHEMA_MASK as u32 == schema => pointer(value, 8),
+            BIGINT if word(node(schema), 0) == d::JSON_BIGINT => pointer(value, 8),
+            _ => null_mut(),
+        }
     }
 }
 
@@ -261,7 +246,7 @@ impl ArrayValue {
         else {
             return false;
         };
-        let Some(bits) = slot_bits(element, value) else {
+        let Some((_, bits)) = slot_bits(element, value) else {
             return false;
         };
         // SAFETY: a live compiled array of the representation `elements`, which the hole
@@ -270,8 +255,11 @@ impl ArrayValue {
             if index >= word(origin, array::LEN as usize) {
                 perry_rt_sys::array_hole(origin, index, elements);
             }
-            let stride = array::Elements::decode(elements).stride();
-            bits.write(pointer(origin, array::DATA as usize).add((index * stride) as usize));
+            let elements = array::Elements::decode(elements);
+            bits.write(
+                pointer(origin, array::DATA as usize).add((index * elements.stride()) as usize),
+                elements,
+            );
             let holes = pointer(origin, array::HOLES as usize);
             if !holes.is_null() {
                 *holes.add((index / 8) as usize) &= !(1 << (index % 8));
@@ -364,8 +352,8 @@ pub(crate) unsafe extern "C" fn std_json_promise_value(value: Json) -> Json {
     unsafe {
         let payload = pointer(pointer(value, 12), 4);
         let slot = pointer(value, 8).add(perry_rt_sys::layout::promise::VALUE as usize);
-        let kind = word(node(address(payload) & d::SCHEMA_MASK as u32), 0);
-        let slot = if kind == d::JSON_NUMERIC {
+        let (_, repr) = d::header(address(payload));
+        let slot = if repr == d::Repr::Numeric {
             pointer(slot, 0)
         } else {
             slot
@@ -408,8 +396,7 @@ pub(crate) unsafe extern "C" fn std_json_array_push(array: *mut u8, args: &array
     let schema = native_schema(array, &[d::ARRAY]);
     let mut length = to_length(array) as f64;
     unsafe {
-        for &item in core::slice::from_raw_parts(args.data, args.len as usize) {
-            let item = node(item as u32);
+        for item in super::arguments(args) {
             if let Some(schema) = schema {
                 if json_array_append(pointer(array, 8), schema, item) != 0 {
                     perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid array element");
@@ -685,8 +672,21 @@ pub(crate) extern "C" fn std_json_iteration_bound(value: Json, array_like: bool)
     0.0
 }
 
+use perry_rt_sys::collections::{IteratorMethod, IteratorView};
+
+fn native_iterator(value: Json) -> Option<(IteratorView, *mut u8)> {
+    if tag(value) != VIEW {
+        return None;
+    }
+    unsafe {
+        let schema = pointer(value, 12);
+        Some((IteratorView::from_descriptor(word(schema, 0))?, schema))
+    }
+}
+
 /// A live, native array cursor that escaped through a boxed reference.
 pub(super) struct ArrayCursor {
+    method: IteratorMethod,
     origin: *mut u8,
     schema: *mut u8,
     index: *mut f64,
@@ -694,17 +694,13 @@ pub(super) struct ArrayCursor {
 
 impl ArrayCursor {
     pub(super) fn of(view: Json) -> Option<Self> {
-        let schema = native_schema(
-            view,
-            &[
-                d::JSON_ARRAY_KEYS,
-                d::JSON_ARRAY_VALUES,
-                d::JSON_ARRAY_ENTRIES,
-            ],
-        )?;
+        let (IteratorView::Array(method), schema) = native_iterator(view)? else {
+            return None;
+        };
         unsafe {
             let origin = pointer(view, 8);
             Some(Self {
+                method,
                 origin,
                 schema,
                 index: slot_address(origin, schema, 0).cast(),
@@ -727,7 +723,7 @@ impl ArrayCursor {
                 return -1.0;
             }
             self.index.write(index + 1.0);
-            index * 4.0 + f64::from(word(self.schema, 0) - d::JSON_ARRAY_VALUES)
+            self.method.position(index)
         }
     }
 }
@@ -793,14 +789,14 @@ fn variant_graph(origin: *mut u8, schema: *mut u8) -> *mut u8 {
     }
 }
 
-/// The property storage of a view: a record's ordered graph, or a byte view's own properties.
-pub(super) unsafe fn storage(value: Json, create: bool) -> *mut u8 {
+/// The property graph shared by all views of a native object.
+pub(super) unsafe fn storage<const CREATE: bool>(value: Json) -> *mut u8 {
     unsafe {
         let (origin, schema) = (pointer(value, 8), pointer(value, 12));
         match word(schema, 0) {
             d::RECORD => {
                 let graph = pointer(origin, record::JSON as usize);
-                if !graph.is_null() || !create {
+                if !graph.is_null() || !CREATE {
                     return graph;
                 }
                 let count = word(schema, 4);
@@ -811,12 +807,13 @@ pub(super) unsafe fn storage(value: Json, create: bool) -> *mut u8 {
             d::JSON_BYTES | d::JSON_INT32_ARRAY | d::JSON_DATA_VIEW => {
                 // SAFETY: a byte view or DataView origin is a live `Bytes`.
                 let view = &mut *origin.cast::<perry_rt_sys::Bytes>();
-                if view.properties.is_null() && create {
+                if view.properties.is_null() && CREATE {
                     view.properties = new_node(OBJECT);
                 }
                 view.properties
             }
-            _ => null_mut(),
+            d::JSON_DICTIONARY | d::JSON_VARIANT | d::JSON_TUPLE | d::JSON_PROMISE => null_mut(),
+            _ => crate::weak::properties::<CREATE>(value),
         }
     }
 }
@@ -825,58 +822,46 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
     unsafe {
         let (origin, schema) = (pointer(value, 8), pointer(value, 12));
         let count = word(schema, 4);
-        // Records, byte views and variants keep their other properties in a member graph.
-        let graph = match word(schema, 0) {
+        match word(schema, 0) {
             d::RECORD => {
                 let index = order::lookup_field(field_table(schema, count), count, name);
-                if index < count {
-                    return order::field_present(origin, count, index, name)
-                        .then(|| field(origin, schema, index));
-                }
-                pointer(origin, record::JSON as usize)
+                (index < count && order::field_present(origin, count, index, name))
+                    .then(|| field(origin, schema, index))
             }
-            kind @ (d::JSON_BYTES | d::JSON_INT32_ARRAY) => {
-                if let Some(i) = array_index(name) {
-                    return elements(origin, kind)?.get(i).map(std_json_from_number);
-                }
-                // SAFETY: a byte view's origin is a live `Bytes`.
-                (*origin.cast::<perry_rt_sys::Bytes>()).properties
-            }
-            d::JSON_DATA_VIEW => {
-                // SAFETY: a DataView's origin is a live `Bytes`.
-                (*origin.cast::<perry_rt_sys::Bytes>()).properties
-            }
+            kind @ (d::JSON_BYTES | d::JSON_INT32_ARRAY) => elements(origin, kind)?
+                .get(array_index(name)?)
+                .map(std_json_from_number),
             d::ARRAY | d::JSON_TUPLE => {
                 let length = array_length(value)?;
                 if name == b"length" {
                     return Some(std_json_from_number(f64::from(length)));
                 }
-                return indexed_slot(origin, schema, array_index(name).filter(|&i| i < length)?);
+                indexed_slot(origin, schema, array_index(name).filter(|&i| i < length)?)
             }
             d::JSON_DICTIONARY => {
                 let schema = node(count);
                 let data = pointer(origin, array::DATA as usize);
-                return (0..word(origin, array::LEN as usize)).rev().find_map(|i| {
+                (0..word(origin, array::LEN as usize)).rev().find_map(|i| {
                     let entry = pointer(data, i as usize * 8);
                     let key = reflection::std_json_display_plain(field(entry, schema, 0));
                     (bytes(key) == name).then(|| field(entry, schema, 1))
-                });
+                })
             }
             d::JSON_VARIANT => {
                 let case = variant_case(origin, schema)?;
                 match name {
-                    b"tag" => return Some(pointer(case, 0)),
+                    b"tag" => Some(pointer(case, 0)),
                     b"val" if word(case, 4) != 0 => {
-                        return Some(read_slot(origin, variant::VALUE, pointer(case, 4)));
+                        Some(read_slot(origin, variant::VALUE, pointer(case, 4)))
                     }
-                    _ => variant_graph(origin, schema),
+                    // The decoder retains the input graph, including superseded payloads.
+                    _ => member_entry(variant_graph(origin, schema), name)
+                        .filter(|entry| tag(entry.data()) != ABSENT)
+                        .map(Entry::value),
                 }
             }
-            _ => return None,
-        };
-        member_entry(graph, name)
-            .filter(|entry| tag(entry.data()) != ABSENT)
-            .map(Entry::value)
+            _ => None,
+        }
     }
 }
 
@@ -905,10 +890,6 @@ pub(super) unsafe fn key_graph(value: Json) -> *mut u8 {
         let count = word(schema, 4);
         match word(schema, 0) {
             d::RECORD => order::order_graph(origin, field_table(schema, count), count),
-            // SAFETY: a byte view or DataView origin is a live `Bytes`.
-            d::JSON_BYTES | d::JSON_INT32_ARRAY | d::JSON_DATA_VIEW => {
-                (*origin.cast::<perry_rt_sys::Bytes>()).properties
-            }
             d::JSON_DICTIONARY => dictionary_graph(origin, node(count), false),
             d::JSON_VARIANT => {
                 let Some(case) = variant_case(origin, schema) else {
@@ -926,7 +907,7 @@ pub(super) unsafe fn key_graph(value: Json) -> *mut u8 {
                 }
                 graph
             }
-            _ => null_mut(),
+            _ => storage::<false>(value),
         }
     }
 }
@@ -1077,12 +1058,9 @@ pub(crate) extern "C" fn std_json_snapshot(value: Json) -> *mut u8 {
 
         snapshot(
             OBJECT,
-            own_keys(value, Keys::Enumerable).values().map(|name| {
-                let Some(item) = property(value, bytes(name)) else {
-                    panic!("an own key without a value");
-                };
-                (item, name)
-            }),
+            own_keys(value, Keys::Enumerable)
+                .values()
+                .map(|name| (properties::read_own(value, Name::of(name)), name)),
         )
     }
 }

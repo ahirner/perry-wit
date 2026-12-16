@@ -2,7 +2,7 @@
 //!
 //! Frontend record identities map to carriers; object construction evaluates fields in source order.
 use crate::lower::{
-    Diagnostic, LocalBinding, Result, bail_diag, codes, diag, ensure_diag, missing_type_annotation,
+    CellLayout, Diagnostic, Result, bail_diag, codes, diag, ensure_diag, missing_type_annotation,
     unsupported,
 };
 use perry_mir::{
@@ -17,7 +17,7 @@ use pliron::{
 use std::collections::HashMap;
 
 mod collection_types;
-use crate::engine::types::{LocId, LocalFlags, ObjectProp, PropertiesId, Ty, TyKind};
+use crate::engine::types::{LocId, ObjectProp, PropertiesId, Ty, TyKind};
 use crate::shapes::{Declarations, TypeName, generics::InstanceKey};
 
 mod generics;
@@ -91,17 +91,13 @@ pub(super) struct Shapes<'h, T = Prepared<'h>> {
     pub(super) types: T,
     pub(super) module: pliron::builtin::ops::ModuleOp,
     pub(super) foreign_wrappers: HashMap<(&'h str, Vec<TypeHandle>), Identifier>,
-    pub(super) promise_coercions: HashMap<(TypeHandle, TypeHandle), Identifier>,
-    /// The module bindings shared through global slots in `LocalId` order, each with its layout
-    /// once declared.
-    globals: Vec<(perry_hir::types::LocalId, Option<LocalBinding<TypeHandle>>)>,
+    pub(super) promise_coercions:
+        HashMap<(TypeHandle, TypeHandle, crate::source::Adoption), Identifier>,
     pub(super) decls: &'h Declarations<'h>,
     callables: crate::engine::BitSet,
     pub(super) class_records: HashMap<TypeHandle, crate::shapes::ClassShape<'h>>,
     pub(super) locations: &'h crate::hir_compat::Locations<'h>,
-    /// The binding table that each function leaves unbound for the next, which takes it
-    /// instead of allocating a slot per module local.
-    pub(super) bindings: Option<super::bindings::Bindings<'h, LocalBinding>>,
+    pub(super) bindings: super::bindings::Bindings<'h>,
 }
 
 pub(super) fn identifier(name: &str) -> Result<Identifier> {
@@ -134,19 +130,11 @@ impl<'h> Shapes<'h, Preparing<'h>> {
             module,
             foreign_wrappers: HashMap::new(),
             promise_coercions: HashMap::new(),
-            globals: {
-                let mut globals: Vec<_> = (specialization.instances.locals.rows.iter())
-                    .filter(|local| local.flags.contains(LocalFlags::GLOBAL_SLOT))
-                    .map(|local| (local.id, None))
-                    .collect();
-                globals.sort_unstable_by_key(|&(id, _)| id);
-                globals
-            },
             decls,
             callables: Default::default(),
             class_records: HashMap::default(),
             locations,
-            bindings: None,
+            bindings: super::bindings::Bindings::new(&specialization.instances.locals),
         }
     }
 
@@ -168,7 +156,6 @@ impl<'h> Shapes<'h, Preparing<'h>> {
             module: self.module,
             foreign_wrappers: self.foreign_wrappers,
             promise_coercions: self.promise_coercions,
-            globals: self.globals,
             decls: self.decls,
             callables: self.callables,
             class_records: self.class_records,
@@ -251,44 +238,6 @@ impl<'h, T> Shapes<'h, T> {
 }
 
 impl<'h, T> Shapes<'h, T> {
-    /// The global slot of module binding `id`: `None` for a function-local binding, and
-    /// `Some(None)` until a function declares its layout.
-    pub(super) fn global(
-        &self,
-        id: perry_hir::types::LocalId,
-    ) -> Option<Option<LocalBinding<TypeHandle>>> {
-        let at = self.globals.binary_search_by_key(&id, |&(id, _)| id).ok()?;
-        self.globals.get(at).map(|&(_, binding)| binding)
-    }
-
-    pub(super) fn global_mut(
-        &mut self,
-        id: perry_hir::types::LocalId,
-    ) -> Option<&mut Option<LocalBinding<TypeHandle>>> {
-        let at = self.globals.binary_search_by_key(&id, |&(id, _)| id).ok()?;
-        self.globals.get_mut(at).map(|(_, binding)| binding)
-    }
-
-    /// The module bindings shared through global slots, in `LocalId` order.
-    pub(super) fn global_bindings(
-        &self,
-    ) -> impl Iterator<Item = (perry_hir::types::LocalId, Option<LocalBinding<TypeHandle>>)> + '_
-    {
-        self.globals.iter().copied()
-    }
-
-    pub(super) fn deferred_storage(
-        &self,
-        ctx: &mut Context,
-        flags: crate::engine::types::LocalFlags,
-        ty: TypeHandle,
-    ) -> Option<TypeHandle> {
-        (flags.contains(crate::engine::types::LocalFlags::DEFERRED)
-            && !perry_mir::admits_undefined(ctx, ty)
-            && !ty.deref(ctx).is::<perry_mir::JsonType>())
-        .then(|| crate::lower::coerce::admitting(ctx, ty, perry_mir::Absence::Undefined))
-    }
-
     pub(super) fn class_of_type(
         &self,
         ctx: &Context,
@@ -296,43 +245,6 @@ impl<'h, T> Shapes<'h, T> {
     ) -> Option<crate::shapes::ClassShape<'h>> {
         let inner = crate::lower::present_type(ctx, ty);
         self.class_records.get(&inner).copied()
-    }
-
-    pub(super) fn static_field(
-        &self,
-        site: &perry_hir::ir::Expr,
-        class: &str,
-        name: &str,
-    ) -> Result<perry_hir::types::LocalId> {
-        self.specialization
-            .instances
-            .expressions()
-            .static_field(site)
-            .map(|local| self.specialization.instances.locals.rows[local].id)
-            .ok_or_else(|| {
-                diag!(
-                    codes::TYPE_MISMATCH,
-                    "static field {class}.{name} not found"
-                )
-            })
-    }
-
-    /// Whether the static field `site` accesses holds one known function, which it stores as
-    /// nothing.
-    pub(super) fn erased_static(&self, site: &perry_hir::ir::Expr) -> bool {
-        let specialization = self.specialization;
-        let local = (specialization.instances.expressions().static_field(site))
-            .and_then(|local| specialization.instances.locals.rows.get(local));
-        local.is_some_and(|local| {
-            specialization
-                .bodies
-                .static_fields
-                .iter()
-                .any(|&(id, storage)| {
-                    id == local.id
-                        && matches!(storage, Some(crate::engine::Storage::ErasedFunction(_)))
-                })
-        })
     }
 
     pub(super) fn is_builtin(&self, constructor: &perry_hir::ir::Expr) -> bool {
@@ -378,9 +290,7 @@ impl<'h> Shapes<'h> {
                     .carrier,
             )
             .into(),
-            Storage::Boxed { ty, init } => {
-                self.box_layout(ctx, ty, init.admits_undefined())?.0.into()
-            }
+            Storage::Boxed { ty, local } => self.box_layout(ctx, ty, local)?.0.record.into(),
         };
         Ok(BindingType::plain(ty))
     }
@@ -389,15 +299,32 @@ impl<'h> Shapes<'h> {
         &mut self,
         ctx: &Context,
         ty: Ty,
-        deferred: bool,
-    ) -> Result<(TypedHandle<RecordType>, TypeHandle)> {
+        id: perry_hir::types::LocalId,
+    ) -> Result<(CellLayout, TypeHandle)> {
         let binding = self.resolved_binding(ty)?;
-        let value = if deferred {
+        let local = self.specialization.instances.local(id)?;
+        let value = if local.starts_undefined() {
             crate::lower::coerce::admitting(ctx, binding.carrier, perry_mir::Absence::Undefined)
         } else {
             binding.expected_type(ctx)
         };
-        Ok((self.mir_record(ctx, vec![("v".into(), value)])?, value))
+        let mut fields = Vec::new();
+        let guard = local.sharing.guard();
+        if guard.is_some() {
+            // A successful declaration can itself store undefined.
+            fields.push((
+                "ready".into(),
+                IntegerType::get(ctx, 1, Signedness::Signless).into(),
+            ));
+        }
+        fields.push(("v".into(), value));
+        Ok((
+            CellLayout {
+                record: self.mir_record(ctx, fields)?,
+                guard,
+            },
+            value,
+        ))
     }
 }
 
@@ -437,11 +364,9 @@ impl Shapes<'_> {
                                     (crate::engine::EnvironmentField::Capture { local, .. }, _) => {
                                         self.annotate_local(error, *local)
                                     }
-                                    (
-                                        _,
-                                        TemplateKind::PromiseResolve(site)
-                                        | TemplateKind::PromiseReject(site),
-                                    ) => self.locations.annotate_call(error, site.offset),
+                                    (_, TemplateKind::Settler { offset, .. }) => {
+                                        self.locations.annotate_call(error, offset)
+                                    }
                                     _ => error,
                                 }
                             })?
@@ -511,7 +436,7 @@ impl<'h> Shapes<'h, Preparing<'_>> {
         class: Option<(InstanceKey, crate::shapes::ClassShape<'h>)>,
     ) -> Result<TypeHandle> {
         let props = if class.is_none() {
-            self.types.source.union_layout(props).unwrap_or(props)
+            self.types.source.record_layout(props).unwrap_or(props)
         } else {
             props
         };

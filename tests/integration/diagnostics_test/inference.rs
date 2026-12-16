@@ -85,7 +85,11 @@ fn named_generic_functions_specialize_through_aliases_and_builtin_callbacks() ->
         assert_eq!(program.call("run", &[]).0[0].unwrap_f64(), 6.0);
     }
     let structural = r#"
+        type Q = number;
+        type Id<X> = X;
+        function keep<Q>(x: Id<Q>): Q { return x; }
         interface Page<Q> { items: Q[] }
+        type Source<P> = { next: number, page: { items: P[] } };
         type Cursor<Q> = { page: Page<Q>, next: number };
         function at<Q>(cursor: Cursor<Q>): Q { return cursor.page.items[cursor.next]; }
         function first<T>(items: T[]): T { return at({ page: { items }, next: 0 }); }
@@ -94,6 +98,8 @@ fn named_generic_functions_specialize_through_aliases_and_builtin_callbacks() ->
         }
         function label(n: number) { return 'n' + n; }
         export function run(): number {
+            const cursor: Source<string> = { next: 1, page: { items: ['a','b'] } };
+            if (keep(at(cursor)) !== 'b') return -1;
             if (first<string>(['a','b']) !== 'a') return 0;
             if (apply<number>([1,2], label) !== 'n1,n2') return 1;
             return apply([3,4], label) === 'n3,n4' ? 2 : 3;
@@ -122,26 +128,6 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
             "export function run(): number { new PerformanceObserver(() => {}); return 1; }",
             "new PerformanceObserver(() => {})",
             "requires the runtime to call a guest function",
-        ),
-        (
-            "export function run(): number { new Promise((resolve) => resolve(Promise.resolve(1))); return 1; }",
-            "resolve(Promise.resolve(1))",
-            "resolving a Promise with another Promise is not supported yet",
-        ),
-        (
-            "const m = new Map(); const alias = m; alias.set('k', () => 2);",
-            "alias.set('k', () => 2)",
-            "storing a function value with Map.set",
-        ),
-        (
-            "export function run(): number { queueMicrotask(() => {}); return 1; }",
-            "queueMicrotask(() => {})",
-            "queueMicrotask is not supported",
-        ),
-        (
-            "export function run(): void { queueMicrotask(); }",
-            "queueMicrotask()",
-            "queueMicrotask is not supported",
         ),
         (
             "export function run(): number { process.nextTick(() => {}); return 1; }",
@@ -184,7 +170,34 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
     let source = format!(
         "{array_callback} export function run() {{return first(n => n > 0 ? [[n]] : [n].map(x => [String(x)]));}}"
     );
-    let err = perry_wit::compile_core(&source, "wrong-result.ts").unwrap_err();
+    for case in [
+        source.as_str(),
+        "export function run():number { new Promise<()=>number>(resolve => resolve(() => 'wrong'));return 1; }",
+    ] {
+        let err = perry_wit::compile_core(case, "wrong-result.ts").unwrap_err();
+        assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
+        assert!(err.primary().message().contains("callback result"), "{err}");
+    }
+    let source = "export function run():number { new Promise<number>(resolve => resolve(Promise.resolve('wrong')));return 1; }";
+    let err = perry_wit::compile_core(source, "adoption.ts").unwrap_err();
+    assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
+    assert_eq!(
+        err.primary().span().context("adopted promise")?.start_byte,
+        source.find("Promise.resolve").unwrap(),
+        "{err}"
+    );
+    let wrong_alias = r#"
+        function keep(x) { return x }
+        function read(get: () => number[]) { return get()[0] }
+        export function run() {
+            const a = [], b = []
+            a.push(1)
+            b.push(2)
+            const x = keep(a), y = keep(b)
+            y.push("wrong")
+            return read(() => x) + read(() => y)
+        }"#;
+    let err = perry_wit::compile_core(wrong_alias, "wrong-alias.ts").unwrap_err();
     assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
     assert!(err.primary().message().contains("callback result"), "{err}");
     let dynamic = r#"function apply(f:(n:number)=>number) {return f(1) + 1;}
@@ -345,6 +358,41 @@ fn unresolved_parameter_patterns_keep_the_source_location() -> anyhow::Result<()
 }
 
 #[test]
+fn nested_layout_widening_preserves_the_declared_element_contract() {
+    for source in [
+        r#"
+        class Holder {
+            #row: number[] = [1]
+            append() { this.#row.push("wrong") }
+        }
+        export function run(): number { new Holder().append(); return 0 }"#,
+        r#"
+        export function run(): number {
+            const xs: number[] = [1]
+            const rows: Array<[number[], string]> = []
+            rows.push([xs, "x"])
+            const wider: (number | undefined)[] = rows[0][0]
+            wider[0] = undefined
+            xs.push("wrong")
+            return xs.length
+        }"#,
+        r#"
+        export function run(): number {
+            const box: {value:unknown} = {value:{xs:[1]}}
+            const typed = box.value as {xs:number[]}
+            const saved:any = box.value
+            saved.xs[0] = undefined
+            typed.xs.push("wrong")
+            return typed.xs.length
+        }"#,
+    ] {
+        let error = perry_wit::compile_core(source, "element.ts").unwrap_err();
+        assert_eq!(error.primary().code(), codes::TYPE_MISMATCH, "{error}");
+        assert!(error.primary().message().contains("string"), "{error}");
+    }
+}
+
+#[test]
 fn generic_specialization_budget_is_per_function() -> anyhow::Result<()> {
     use anyhow::Context;
     use std::fmt::Write;
@@ -385,8 +433,11 @@ fn generic_specialization_budget_is_per_function() -> anyhow::Result<()> {
     for id in 0..255 {
         writeln!(finite, "n += count({{field{id}: 1}});")?;
     }
-    // The same record shape has two alias patterns, bringing the instance count to 257.
-    finite.push_str("const a=[inc], b=[inc]; return n + count({x:a,y:a}) + count({x:a,y:b});}");
+    // Both alias patterns share the 256th body. Only a new logical shape exceeds the budget.
+    finite.push_str("const a=[inc], b=[inc]; n += count({x:a,y:a}) + count({x:a,y:b});");
+    let at_limit = format!("{finite} return n;}}");
+    api::compile_core(&program_with("alias-patterns.ts", &at_limit, &[]))?;
+    finite.push_str("return n + count({field255: 1});}");
     let ignored = finite.replace("count<T>(v:T)", "count(v)");
     api::compile_core(&program_with("unused-parameter.ts", &ignored, &[]))?;
     let forwarded = ignored.replace(
@@ -440,6 +491,18 @@ fn generic_property_reads_require_a_live_argument_guard() -> anyhow::Result<()> 
         "if (message !== null) { message = null; return size(message); } return 0;",
         "if (message === null) { return 0; } else { message = null; } return size(message);",
         "const reset = (): void => { message = null; }; if (message !== null) { reset(); return size(message); } return 0;",
+        "if (message === null) return 0; new Promise(r => { message = null; r(1); }); return size(message);",
+        "if (message === null) return 0; [1].forEach(() => { message = null; }); return size(message);",
+        r#"
+          const later = async () => {
+            if (message === null) return 0;
+            await new Promise(resolve => setTimeout(resolve, 1));
+            return size(message);
+          };
+          later();
+          message = null;
+          return 0;
+        "#,
         "if (message !== undefined) return size(message); return 0;",
         "return [message].map(v => { if (v === null) return 0; v = null; return size(v); })[0];",
         "return ['abc'].map((v, i, group: (string | null)[]) => size(group[0]))[0];",
@@ -465,11 +528,11 @@ fn generic_property_reads_require_a_live_argument_guard() -> anyhow::Result<()> 
 #[test]
 fn deferred_local_reports_incompatible_native_writes_at_its_declaration() -> anyhow::Result<()> {
     let source = r#"export function run(flag: boolean): boolean {
-  const bytes = new Uint8Array([5]);
+  const regex = /[a]/g;
   let storage;
-  if (flag) storage = bytes;
+  if (flag) storage = regex;
   else storage = { marker: 1 };
-  return storage === bytes;
+  return storage === regex;
 }"#;
     let error = perry_wit::compile_core(source, "storage.ts")
         .err()

@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::engine::types::{ObjectProp, PropertiesId};
+use crate::engine::types::{ClassInstId, ObjectProp, PropertiesId};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UnionFamily {
@@ -14,8 +14,6 @@ pub(crate) enum Query {
     Union,
     Keys,
     Record,
-    Property,
-    Dictionary,
 }
 
 impl Query {
@@ -29,6 +27,7 @@ pub(crate) struct Resolver<'a, 'h> {
     decls: &'a Declarations<'h>,
     pub(crate) types: &'a mut TypeTable,
     reads_class_fields: bool,
+    symbolic: bool,
     native_base: Option<perry_mir::ValueKind>,
 }
 
@@ -43,6 +42,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
             decls,
             types,
             reads_class_fields: false,
+            symbolic: false,
             native_base: None,
         }
     }
@@ -55,14 +55,21 @@ impl<'a, 'h> Resolver<'a, 'h> {
     ) -> Result<Application> {
         let (base, args) = written;
         // Inherited fields are resolved recursively. A cached parent must respect the caller's depth budget.
-        let cacheable = depth == 0
-            || !matches!(declaration, Declaration::Interface(i) if !i.extends.is_empty());
+        let cacheable = !self.symbolic
+            && (depth == 0
+                || !matches!(declaration, Declaration::Interface(i) if !i.extends.is_empty()));
         if cacheable && let Some(&app) = self.types.applications.get(&written) {
             self.reads_class_fields |= app.reads_class_fields;
             self.native_base = self.native_base.or(app.native_base);
             return Ok(app);
         }
-        let bindings = declaration.bind(self.ctx, base.get(self.ctx), self.types, args)?;
+        let bindings = declaration.bind(
+            self.ctx,
+            base.get(self.ctx),
+            self.types,
+            args,
+            self.symbolic,
+        )?;
         let key = if bindings.len() == self.types.ty_slice(args).len() {
             written
         } else {
@@ -76,6 +83,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
             app
         } else {
             let mut nested = Resolver::new(self.ctx, self.decls, self.types);
+            nested.symbolic = self.symbolic;
             let ty = nested.expand(declaration, &bindings, depth + 1)?;
             let reads_class_fields =
                 matches!(declaration, Declaration::Class(_)) || nested.reads_class_fields;
@@ -103,25 +111,24 @@ impl<'a, 'h> Resolver<'a, 'h> {
         bindings: &[(TypeName, Ty)],
         depth: usize,
     ) -> Result<Ty> {
-        let mut remaining = ARGUMENT_LIMIT;
+        let mut expansion = Expansion {
+            remaining: ARGUMENT_LIMIT,
+            symbolic: self.symbolic,
+        };
         let interface = match declaration {
             Declaration::Alias(alias) => {
-                return substitute(self.ctx, self.types, &alias.ty, bindings, &mut remaining);
+                return expansion.substitute(self.ctx, self.types, &alias.ty, bindings);
             }
             Declaration::Class(class) => {
-                let mut remaining = usize::MAX;
+                expansion.remaining = usize::MAX;
                 let fields = class
                     .fields()
                     .map(|(field, solved)| {
                         let ty = match solved {
                             Some(ty) => ty,
-                            None => substitute(
-                                self.ctx,
-                                self.types,
-                                &field.ty,
-                                bindings,
-                                &mut remaining,
-                            )?,
+                            None => {
+                                expansion.substitute(self.ctx, self.types, &field.ty, bindings)?
+                            }
                         };
                         Ok(self.types.property(&field.name, ty, false))
                     })
@@ -147,7 +154,8 @@ impl<'a, 'h> Resolver<'a, 'h> {
             )
         };
         for parent in &interface.extends {
-            let parent = substitute(self.ctx, self.types, parent, bindings, &mut remaining)
+            let parent = expansion
+                .substitute(self.ctx, self.types, parent, bindings)
                 .map_err(|_| unresolved())?;
             if let TyKind::Named(name) = self.types.kind(parent)
                 && self.decls.unshadowed(name)
@@ -191,7 +199,8 @@ impl<'a, 'h> Resolver<'a, 'h> {
             }
         }
         for field in &interface.properties {
-            let ty = substitute(self.ctx, self.types, &field.ty, bindings, &mut remaining)
+            let ty = expansion
+                .substitute(self.ctx, self.types, &field.ty, bindings)
                 .map_err(|_| unresolved())?;
             merge(self.types.property(&field.name, ty, field.optional));
         }
@@ -232,7 +241,6 @@ impl<'a, 'h> Resolver<'a, 'h> {
         if query.aliases_only()
             && !(matches!(declaration, Declaration::Alias(_))
                 && (args.is_some() || declaration.parameters().is_empty()))
-            || matches!(declaration, Declaration::Class(_)) && query == Query::Dictionary
         {
             return None;
         }
@@ -257,8 +265,25 @@ impl<'a, 'h> Resolver<'a, 'h> {
         Some((ty, depth))
     }
 
+    /// Free variables belong to the caller. Their expansions cannot enter the concrete cache.
+    pub(crate) fn pattern(mut self, ty: Ty) -> Option<Ty> {
+        self.symbolic = true;
+        self.structure(ty)
+    }
+
     pub(crate) fn structure(&mut self, ty: Ty) -> Option<Ty> {
         Some(self.resolve(ty, Query::Record, 0)?.0)
+    }
+
+    /// Expanding an alias must not erase the identity of a class or native object.
+    pub(crate) fn plain(&mut self, ty: Ty) -> Option<Ty> {
+        let shape = self.structure(ty)?;
+        (!self.reads_class_fields && self.native_base.is_none()).then_some(shape)
+    }
+
+    pub(crate) fn plain_record(mut self, ty: Ty) -> Option<Ty> {
+        let shape = self.plain(ty)?;
+        self.types.closed_record(shape).map(|_| shape)
     }
 
     pub(crate) fn typeof_tag(&mut self, member: Ty) -> Option<&'static str> {
@@ -266,43 +291,76 @@ impl<'a, 'h> Resolver<'a, 'h> {
         self.types.typeof_tag(self.ctx, layout)
     }
 
-    pub(crate) fn union_family(&mut self, members: &[Ty]) -> UnionFamily {
-        let mut scalar = false;
-        let mut array = false;
-        let mut record = false;
-        let mut dictionary = false;
+    pub(crate) fn boxed_member(&self, ty: Ty, reflective: impl Fn(ClassInstId) -> bool) -> bool {
+        match self.types.kind(ty) {
+            TyKind::ClassInst(id) => reflective(id),
+            TyKind::Named(id) => self
+                .decls
+                .symbol(id)
+                .is_some_and(|s| s.reflective.is_some()),
+            TyKind::Generic { .. } => {
+                crate::engine::builtins::generator(self.ctx, self.decls, self.types, ty).is_some()
+            }
+            TyKind::Symbol
+            | TyKind::Dynamic
+            | TyKind::ClassConstructor(_)
+            | TyKind::Signature { .. } => true,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn union_family(
+        &mut self,
+        members: &[Ty],
+        reflective: impl Fn(ClassInstId) -> bool,
+    ) -> UnionFamily {
+        #[derive(PartialEq)]
+        enum Storage {
+            Value,
+            Array,
+            Dictionary,
+            Builtin(TypeName),
+        }
+        let mut storage = None;
+        let mut result = UnionFamily::Aggregate;
         for &member in members {
             let layout = self.structure(member).unwrap_or(member);
-            if self.native_base.is_some() {
+            if self.native_base.is_some()
+                || self.types.caught_reason(member).is_some()
+                || members.len() > 1 && self.types.kind(layout).iterator_view(self.ctx).is_some()
+                || self.boxed_member(member, &reflective)
+                || layout != member && self.boxed_member(layout, &reflective)
+            {
                 return UnionFamily::Boxed;
             }
-            match self.types.kind(layout) {
-                TyKind::Array(_) | TyKind::Tuple(_) => array = true,
-                TyKind::Cell { kind, .. } if kind.is_array() => array = true,
-                TyKind::Cell {
-                    kind: crate::engine::types::CellKind::Dict,
-                    ..
-                } => dictionary = true,
-                TyKind::Object { index, .. } => {
-                    record |= index.is_none();
-                    dictionary |= index.is_some();
+            let next = match self.types.kind(layout) {
+                TyKind::Array(_) | TyKind::Tuple(_) => Storage::Array,
+                TyKind::Cell { kind, .. } if kind.is_array() => Storage::Array,
+                TyKind::Object { index: Some(_), .. } => Storage::Dictionary,
+                TyKind::Object { .. } => Storage::Value,
+                TyKind::Named(name) | TyKind::Generic { base: name, .. }
+                    if self.decls.unshadowed(name)
+                        && perry_mir::ValueKind::builtin(name.get(self.ctx)).is_some() =>
+                {
+                    Storage::Builtin(name)
                 }
-                TyKind::Number | TyKind::BigInt | TyKind::String | TyKind::Boolean => scalar = true,
-                _ => {
-                    scalar |= self
+                kind if kind.scalar().is_some()
+                    || self
                         .types
                         .integer_domain(self.ctx, self.decls, member)
-                        .is_some_and(|domain| domain.deref(self.ctx).width() <= 32)
+                        .is_some_and(|domain| domain.bits() <= 32) =>
+                {
+                    result = UnionFamily::Scalar;
+                    Storage::Value
                 }
+                _ => continue,
+            };
+            if storage.as_ref().is_some_and(|old| *old != next) {
+                return UnionFamily::Boxed;
             }
+            storage = Some(next);
         }
-        if (array || dictionary) && (scalar || record) || array && dictionary {
-            UnionFamily::Boxed
-        } else if scalar {
-            UnionFamily::Scalar
-        } else {
-            UnionFamily::Aggregate
-        }
+        result
     }
 
     pub(crate) fn record(&mut self, ty: Ty, depth: usize) -> Option<PropertiesId> {
@@ -421,16 +479,49 @@ impl<'a, 'h> Resolver<'a, 'h> {
     ) -> Option<(Ty, usize)> {
         if matches!(base, "Exclude" | "Extract" | "NonNullable") {
             let target = self.utility_type(base, arguments, depth)?;
-            return if query == Query::Dictionary {
-                let resolved = self.resolve(target, Query::Record, depth + 1)?;
-                self.types.closed_record(resolved.0)?;
-                Some(resolved)
-            } else {
-                self.resolve(target, query, depth + 1)
-            };
+            return self.resolve(target, query, depth + 1);
         }
         if query.aliases_only() {
             return None;
+        }
+        if base == crate::hir_compat::INTERSECTION {
+            let mut primitive = None;
+            let mut records = Vec::with_capacity(arguments.len());
+            for &arg in arguments {
+                let (ty, _) = self.resolve(arg, Query::Record, depth + 1)?;
+                let kind = self.types.kind(ty);
+                if kind.scalar().is_some() || matches!(kind, TyKind::Symbol) {
+                    primitive = Some(match primitive {
+                        Some(previous) if self.types.covers_alternatives(ty, previous) => previous,
+                        Some(previous) if !self.types.covers_alternatives(previous, ty) => {
+                            return None;
+                        }
+                        _ => ty,
+                    });
+                } else {
+                    records.push(self.types.closed_record(ty)?);
+                }
+            }
+            if let Some(ty) = primitive {
+                return Some((ty, depth));
+            }
+            let mut fields: Vec<ObjectProp> = Vec::new();
+            for props in records {
+                for &field in self.types.object_slice(props) {
+                    if let Some(shared) = fields.iter_mut().find(|f| f.name == field.name) {
+                        if self.types.covers_alternatives(shared.ty, field.ty) {
+                            shared.ty = field.ty;
+                        } else if !self.types.covers_alternatives(field.ty, shared.ty) {
+                            return None;
+                        }
+                        shared.optional &= field.optional;
+                        shared.readonly &= field.readonly;
+                    } else {
+                        fields.push(field);
+                    }
+                }
+            }
+            return Some((self.types.object(&fields, None), depth));
         }
         if base == "Record"
             && let &[key, value] = arguments
@@ -508,7 +599,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
     }
 
     pub(crate) fn property(&mut self, receiver: Ty, property: &str) -> Option<(Ty, bool)> {
-        let (ty, depth) = self.resolve(receiver, Query::Property, 0)?;
+        let (ty, depth) = self.resolve(receiver, Query::Record, 0)?;
         let TyKind::Union(arms) = self.types.kind(ty) else {
             return self.object_property(ty, property);
         };
@@ -519,7 +610,10 @@ impl<'a, 'h> Resolver<'a, 'h> {
             if matches!(arm, Ty::NULL | Ty::VOID) {
                 continue;
             }
-            let (shape, _) = self.resolve(arm, Query::Property, depth)?;
+            let (shape, _) = self.resolve(arm, Query::Record, depth)?;
+            if !matches!(self.types.kind(shape), TyKind::Object { .. }) {
+                return None;
+            }
             if let Some((ty, missing)) = self.object_property(shape, property) {
                 result = self.types.join(result, ty);
                 optional |= missing;
@@ -534,49 +628,21 @@ impl<'a, 'h> Resolver<'a, 'h> {
         let TyKind::Object { props, index } = self.types.kind(ty) else {
             return None;
         };
+        let layout = self.types.record_layout(props).unwrap_or(props);
         self.types
-            .object_slice(props)
+            .object_slice(layout)
             .iter()
             .find(|p| self.types.name_str(p.name) == property)
             .map(|p| (p.ty, p.optional))
             .or_else(|| index.map(|ty| (ty, true)))
     }
 
-    pub(crate) fn dictionary(&mut self, ty: Ty) -> Option<(Ty, Ty)> {
-        let (ty, _) = self.resolve(ty, Query::Dictionary, 0)?;
-        let TyKind::Object { props, index } = self.types.kind(ty) else {
+    pub(crate) fn index_signature(&mut self, ty: Ty) -> Option<Ty> {
+        let shape = self.structure(ty)?;
+        let TyKind::Object { index, .. } = self.types.kind(shape) else {
             return None;
         };
-        if let Some(value) = index {
-            return Some((Ty::STRING, value));
-        }
-        let fields = self.types.object_slice(props).to_vec();
-        let first = fields.first()?.ty;
-        let mut optional = false;
-        let defined = self
-            .types
-            .exclude_absences(first, crate::Absence::Undefined);
-        let mut exact = true;
-        for field in fields {
-            let ty = field.ty;
-            optional |= field.optional;
-            if first != ty {
-                if self.types.exclude_absences(ty, crate::Absence::Undefined) != defined {
-                    return None;
-                }
-                exact = false;
-            }
-        }
-        (exact || optional).then(|| {
-            (
-                Ty::STRING,
-                if optional {
-                    self.types.with_absences(first, crate::Absence::Undefined)
-                } else {
-                    first
-                },
-            )
-        })
+        index
     }
 }
 

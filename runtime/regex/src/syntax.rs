@@ -1,7 +1,7 @@
 //! Maps the supported ECMAScript literal syntax to Rust regex syntax.
 
-use super::{Captures, ParsedRegex, RegexLiteral};
-use perry_wit_diagnostics::{Diagnostic, Result, bail_diag, codes, diag, ensure_diag};
+use super::{Captures, Error, ParsedRegex, Result};
+use alloc::{format, string::String};
 use regex_syntax::{
     ast::{self, Ast, GroupKind},
     hir::translate::Translator,
@@ -10,7 +10,7 @@ use regex_syntax::{
 const SPACE: &str =
     r"\x09-\x0D\x20\u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}";
 
-pub(super) fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
+pub fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
     let mut seen = 0u8;
     for flag in flags.chars() {
         let bit = match flag {
@@ -18,16 +18,13 @@ pub(super) fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
             's' => 2,
             'g' => 4,
             'i' => 8,
-            _ => bail_diag!(
-                codes::UNSUPPORTED_REGEX,
-                "Regex search supports only the u, s, g, and i flags"
-            ),
+            _ => {
+                return Err(Error::Unsupported(
+                    "Regex search supports only the u, s, g, and i flags".into(),
+                ));
+            }
         };
-        ensure_diag!(
-            seen & bit == 0,
-            codes::UNSUPPORTED_REGEX,
-            "Duplicate regex flags"
-        );
+        require!(seen & bit == 0, "Duplicate regex flags");
         seen |= bit;
     }
     let mut output = String::new();
@@ -38,12 +35,8 @@ pub(super) fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
     let mut in_class = false;
     while let Some(character) = chars.next() {
         match character {
+            '[' if in_class => output.push_str(r"\["),
             '[' => {
-                ensure_diag!(
-                    !in_class,
-                    codes::UNSUPPORTED_REGEX,
-                    "Nested regex character classes are unsupported"
-                );
                 if chars.as_str().starts_with(']') {
                     chars.next();
                     output.push_str(r"[^\s\S]");
@@ -63,10 +56,9 @@ pub(super) fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
                 output.push(']');
             }
             '&' | '-' | '~' if in_class && chars.as_str().starts_with(character) => {
-                bail_diag!(
-                    codes::UNSUPPORTED_REGEX,
-                    "Regex character-class set operators are unsupported"
-                )
+                return Err(Error::Unsupported(
+                    "Regex character-class set operators are unsupported".into(),
+                ));
             }
             '(' if !in_class && chars.as_str().starts_with('?') => {
                 output.push('(');
@@ -81,10 +73,9 @@ pub(super) fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
                     output.push_str(header);
                     chars = rest.chars();
                 } else if !prefix.starts_with("?:") {
-                    bail_diag!(
-                        codes::UNSUPPORTED_REGEX,
-                        "Regex lookaround and inline flags are unsupported"
-                    );
+                    return Err(Error::Unsupported(
+                        "Regex lookaround and inline flags are unsupported".into(),
+                    ));
                 }
             }
             '.' if !in_class => output.push_str(if flags.contains('s') {
@@ -93,9 +84,9 @@ pub(super) fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
                 r"[^\n\r\u{2028}\u{2029}]"
             }),
             '\\' => {
-                let escaped = chars.next().ok_or_else(|| {
-                    Diagnostic::new(codes::UNSUPPORTED_REGEX, "Unfinished regex escape")
-                })?;
+                let escaped = chars
+                    .next()
+                    .ok_or_else(|| Error::Unsupported("Unfinished regex escape".into()))?;
                 match escaped {
                     'd' | 'D' | 'w' | 'W' | 's' | 'S' => {
                         let body = match escaped.to_ascii_lowercase() {
@@ -114,13 +105,12 @@ pub(super) fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
                     'b' if !in_class => output.push_str(r"(?-u:\b)"),
                     'B' if !in_class => output.push_str(r"(?-u:\B)"),
                     '0' => {
-                        ensure_diag!(
+                        require!(
                             !chars
                                 .as_str()
                                 .as_bytes()
                                 .first()
                                 .is_some_and(u8::is_ascii_digit),
-                            codes::UNSUPPORTED_REGEX,
                             "Regex octal escapes are unsupported"
                         );
                         output.push_str(r"\x00");
@@ -128,38 +118,51 @@ pub(super) fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
                     'u' => {
                         let braced = chars.as_str().strip_prefix('{');
                         let mut code = if let Some(digits) = braced {
-                            ensure_diag!(
+                            require!(
                                 flags.contains('u'),
-                                codes::UNSUPPORTED_REGEX,
                                 "Braced Unicode regex escapes require the u flag"
                             );
                             let (hex, rest) = digits.split_once('}').ok_or_else(|| {
-                                diag!(codes::UNSUPPORTED_REGEX, "Unfinished regex Unicode escape")
+                                Error::Unsupported("Unfinished regex Unicode escape".into())
                             })?;
                             chars = rest.chars();
                             u32::from_str_radix(hex, 16).map_err(|_| {
-                                diag!(codes::UNSUPPORTED_REGEX, "Invalid regex Unicode escape")
+                                Error::Unsupported("Invalid regex Unicode escape".into())
                             })?
                         } else {
                             read_hex(&mut chars, 4)?
                         };
                         if braced.is_none() && (0xD800..=0xDBFF).contains(&code) {
-                            ensure_diag!(
-                                chars.next() == Some('\\') && chars.next() == Some('u'),
-                                codes::UNSUPPORTED_REGEX,
-                                "Unpaired surrogate in regex escape"
-                            );
-                            let low = read_hex(&mut chars, 4)?;
-                            ensure_diag!(
-                                (0xDC00..=0xDFFF).contains(&low),
-                                codes::UNSUPPORTED_REGEX,
-                                "Unpaired surrogate in regex escape"
-                            );
-                            code = 0x10000 + ((code - 0xD800) << 10) + low - 0xDC00;
+                            if let Some(mut tail) =
+                                chars.as_str().strip_prefix(r"\u").map(str::chars)
+                                && let low = read_hex(&mut tail, 4)?
+                                && (0xDC00..=0xDFFF).contains(&low)
+                            {
+                                chars = tail;
+                                code = 0x10000 + ((code - 0xD800) << 10) + low - 0xDC00;
+                            } else if in_class && !flags.contains('u') {
+                                // An isolated lead unit selects a block of 1024 scalars.
+                                let mut end = code;
+                                if let Some(rest) = chars.as_str().strip_prefix(r"-\u") {
+                                    chars = rest.chars();
+                                    end = read_hex(&mut chars, 4)?;
+                                    require!(
+                                        (code..=0xDBFF).contains(&end),
+                                        "Invalid lead surrogate range"
+                                    );
+                                }
+                                let first = 0x10000 + ((code - 0xD800) << 10);
+                                let last = 0x103FF + ((end - 0xD800) << 10);
+                                output.push_str(&format!(r"[\u{{{first:X}}}-\u{{{last:X}}}]"));
+                                continue;
+                            } else {
+                                return Err(Error::Unsupported(
+                                    "Unpaired surrogate in regex escape".into(),
+                                ));
+                            }
                         }
-                        ensure_diag!(
+                        require!(
                             char::from_u32(code).is_some(),
-                            codes::UNSUPPORTED_REGEX,
                             "Invalid scalar or unpaired surrogate in regex escape"
                         );
                         output.push_str(&format!(r"\u{{{code:X}}}"));
@@ -173,10 +176,11 @@ pub(super) fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
                         output.push('\\');
                         output.push(escaped);
                     }
-                    _ => bail_diag!(
-                        codes::UNSUPPORTED_REGEX,
-                        "Unsupported regex escape: \\{escaped}"
-                    ),
+                    _ => {
+                        return Err(Error::Unsupported(format!(
+                            "Unsupported regex escape: \\{escaped}"
+                        )));
+                    }
                 }
             }
             _ => output.push(character),
@@ -184,17 +188,17 @@ pub(super) fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
     }
     let ast = ast::parse::Parser::new()
         .parse(&output)
-        .map_err(|err| RegexLiteral::build_error(&err))?;
+        .map_err(Error::build)?;
     let captures = ast::visit(&ast, Captures::default())?;
     let hir = Translator::new()
         .translate(&output, &ast)
-        .map_err(|err| RegexLiteral::build_error(&err))?;
+        .map_err(Error::build)?;
     Ok(ParsedRegex { hir, captures })
 }
 
 impl ast::Visitor for Captures {
     type Output = Self;
-    type Err = Diagnostic;
+    type Err = Error;
 
     fn visit_pre(&mut self, ast: &Ast) -> Result<()> {
         if let Ast::Group(group) = ast
@@ -210,9 +214,8 @@ impl ast::Visitor for Captures {
 
     fn finish(self) -> Result<Self> {
         let limit = perry_abi::layout::regex::MAX_CAPTURES;
-        ensure_diag!(
+        require!(
             self.count as usize <= limit,
-            codes::UNSUPPORTED_REGEX,
             "Regex has {} capture groups; at most {limit} are supported",
             self.count
         );
@@ -223,9 +226,10 @@ impl ast::Visitor for Captures {
 fn read_hex(chars: &mut impl Iterator<Item = char>, count: usize) -> Result<u32> {
     let mut code = 0u32;
     for _ in 0..count {
-        let digit = chars.next().and_then(|c| c.to_digit(16)).ok_or_else(|| {
-            Diagnostic::new(codes::UNSUPPORTED_REGEX, "Invalid regex Unicode escape")
-        })?;
+        let digit = chars
+            .next()
+            .and_then(|c| c.to_digit(16))
+            .ok_or_else(|| Error::Unsupported("Invalid regex Unicode escape".into()))?;
         code = code * 16 + digit;
     }
     Ok(code)

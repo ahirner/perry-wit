@@ -1,12 +1,12 @@
 //! Records, arrays and variants: allocation, field and element access.
 use crate::{
     function::FunctionLowering,
-    repr::{Carriers, Repr, optional_inner, repr, slot_kind, slot_size},
+    repr::{Carriers, optional_inner, repr, slot_kind},
     runtime::Runtime,
     values::is_numeric_type,
 };
 use indexmap::IndexMap;
-use perry_abi::layout::{array as layout, record, variant};
+use perry_abi::layout::{array as layout, descriptor, record, variant};
 use perry_mir::{
     AllocOp, ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayLenOp, ArrayNewOp,
     ArrayPresentOp, ArrayPushOp, ArraySetOp, ArrayStoreOp, ArrayTruncateOp, ArrayType,
@@ -95,10 +95,10 @@ impl RecordLayouts {
                         offset: size,
                         ty: *ty,
                     };
-                    size += slot_size(ctx, *ty);
-                    (name.clone(), field)
+                    size += repr(ctx, *ty)?.elements().stride();
+                    Ok((name.clone(), field))
                 })
-                .collect();
+                .collect::<Result<_>>()?;
             native.insert(
                 record,
                 RecordLayout {
@@ -137,20 +137,6 @@ struct HoleBit {
 }
 
 impl FunctionLowering<'_, '_> {
-    /// The runtime's element-kind flag for arrays of `element` (`layout::*_ELEMENTS`).
-    pub(crate) fn array_element_kind(
-        ctx: &Context,
-        element: TypeHandle,
-    ) -> Result<layout::Elements> {
-        if is_numeric_type(ctx, element) {
-            Ok(layout::Elements::Numeric)
-        } else if repr(ctx, element)? == Repr::Ref {
-            Ok(layout::Elements::References)
-        } else {
-            Ok(layout::Elements::Scalar)
-        }
-    }
-
     /// Store `value` into a `ty` slot at `addr + offset`.
     pub(crate) fn store_slot_value(
         &mut self,
@@ -166,8 +152,14 @@ impl FunctionLowering<'_, '_> {
                 self.store(ctx, kind, addr, offset, v);
             }
             Carriers::Numeric { tag, payload } => {
-                self.store(ctx, MemKind::I32, addr, offset, tag);
-                self.store(ctx, MemKind::I64, addr, offset + 8, payload);
+                self.store(ctx, MemKind::I32, addr, offset + descriptor::VALUE_TAG, tag);
+                self.store(
+                    ctx,
+                    MemKind::I64,
+                    addr,
+                    offset + descriptor::VALUE_BITS,
+                    payload,
+                );
             }
         }
         Ok(())
@@ -182,8 +174,8 @@ impl FunctionLowering<'_, '_> {
         ty: TypeHandle,
     ) -> Result<Carriers<Value>> {
         if is_numeric_type(ctx, ty) {
-            let tag = self.load(ctx, MemKind::I32, addr, offset);
-            let payload = self.load(ctx, MemKind::I64, addr, offset + 8);
+            let tag = self.load(ctx, MemKind::I32, addr, offset + descriptor::VALUE_TAG);
+            let payload = self.load(ctx, MemKind::I64, addr, offset + descriptor::VALUE_BITS);
             Ok(Carriers::Numeric { tag, payload })
         } else {
             let kind = slot_kind(ctx, ty)?;
@@ -195,7 +187,7 @@ impl FunctionLowering<'_, '_> {
     pub(crate) fn array_concat(&mut self, ctx: &mut Context, op: Ptr<Operation>) -> Result<()> {
         let element = Self::element_type(ctx, op.deref(ctx).get_result(0))?;
         let operands = self.operands(ctx, op)?;
-        let references = self.i32_const(ctx, Self::array_element_kind(ctx, element)? as i32);
+        let references = self.i32_const(ctx, repr(ctx, element)?.elements() as i32);
         let reuse = Operation::get_op::<perry_mir::ConcatReuseOp>(op, ctx)
             .map_or_else(Vec::new, |concat| concat.candidates(ctx).0);
         let value = if operands.len() == 2 {
@@ -364,7 +356,7 @@ impl FunctionLowering<'_, '_> {
                     slots.push(self.mapped_value(ctx, operand)?);
                 }
                 let data = self.load(ctx, MemKind::I32, array, layout::DATA);
-                let stride = slot_size(ctx, element);
+                let stride = repr(ctx, element)?.elements().stride();
                 for (index, slot) in slots.into_iter().enumerate() {
                     self.store_slot_value(ctx, data, stride * index as u32, element, slot)?;
                 }
@@ -409,36 +401,30 @@ impl FunctionLowering<'_, '_> {
             return Ok(true);
         }
         if let Some(meta_op) = Operation::get_op::<perry_mir::InstallCallableMetaOp>(op, ctx) {
-            let (table, name_key) = {
+            let words: Vec<_> = {
                 let meta = meta_op
-                    .meta(ctx)
+                    .get_attr_perry_callable_meta(ctx)
                     .ok_or_else(|| Diagnostic::internal("missing callable metadata table"))?;
-                let mut words = Vec::with_capacity(meta.lengths.len() * 2);
-                for (index, &length) in meta.lengths.iter().enumerate() {
-                    let name_addr = meta
-                        .names
-                        .get(index)
-                        .map_or(0, |name| self.state.data.string(name.as_str()));
-                    words.push(length);
-                    words.push(name_addr);
-                }
-                let table = self.state.data.words(words);
-                let name_key = if meta.names.is_empty() {
-                    0
-                } else {
-                    self.state.data.string("name")
-                };
-                (table, name_key)
+                meta.0
+                    .iter()
+                    .flat_map(|entry| {
+                        let name = entry
+                            .name
+                            .as_ref()
+                            .map_or(0, |name| self.state.data.string(name.as_str()));
+                        [entry.length, name]
+                    })
+                    .collect()
             };
+            let table = self.state.data.words(words);
             let table = self.i32_const(ctx, table as i32);
-            let name_key = self.i32_const(ctx, name_key as i32);
-            self.runtime_void(ctx, Runtime::JsonInstallFunctionMeta, vec![table, name_key]);
+            self.runtime_void(ctx, Runtime::JsonInstallFunctionMeta, vec![table]);
             return Ok(true);
         }
         if Operation::get_op::<ConcatSegmentsOp>(op, ctx).is_some() {
             let element = Self::element_type(ctx, op.deref(ctx).get_result(0))?;
             let sources = self.operand(ctx, op, 0)?;
-            let references = self.i32_const(ctx, Self::array_element_kind(ctx, element)? as i32);
+            let references = self.i32_const(ctx, repr(ctx, element)?.elements() as i32);
             let value = self.runtime(ctx, Runtime::ArrayConcatSegments, vec![sources, references]);
             self.define(ctx, op, value);
             return Ok(true);
@@ -446,7 +432,7 @@ impl FunctionLowering<'_, '_> {
         if Operation::get_op::<ArrayExtendOp>(op, ctx).is_some() {
             let element = Self::element_type(ctx, op.deref(ctx).get_operand(0))?;
             let operands = self.operands(ctx, op)?;
-            let references = self.i32_const(ctx, Self::array_element_kind(ctx, element)? as i32);
+            let references = self.i32_const(ctx, repr(ctx, element)?.elements() as i32);
             self.runtime_void(
                 ctx,
                 Runtime::ArrayExtend,
@@ -462,7 +448,7 @@ impl FunctionLowering<'_, '_> {
             } else {
                 operands[1]
             };
-            let kind = self.i32_const(ctx, Self::array_element_kind(ctx, element)? as i32);
+            let kind = self.i32_const(ctx, repr(ctx, element)?.elements() as i32);
             self.runtime_void(ctx, Runtime::ArrayHole, vec![operands[0], index, kind]);
             return Ok(true);
         }
@@ -489,7 +475,7 @@ impl FunctionLowering<'_, '_> {
                 self.define(ctx, op, ok);
                 return Ok(true);
             }
-            let address = self.element_address(ctx, array, slot, element);
+            let address = self.element_address(ctx, array, slot, element)?;
             let loaded = self.load_slot_value(ctx, address, 0, element)?;
             let target = op.deref(ctx).get_result(0).get_type(ctx);
             if optional_inner(ctx, element).is_some() {
@@ -503,7 +489,7 @@ impl FunctionLowering<'_, '_> {
         if Operation::get_op::<ArrayAtOp>(op, ctx).is_some() {
             let element = Self::element_type(ctx, op.deref(ctx).get_operand(0))?;
             let operands = self.operands(ctx, op)?;
-            let address = self.element_address(ctx, operands[0], operands[1], element);
+            let address = self.element_address(ctx, operands[0], operands[1], element)?;
             let value = self.load_slot_value(ctx, address, 0, element)?;
             self.define_value(ctx, op, value);
             return Ok(true);
@@ -532,7 +518,7 @@ impl FunctionLowering<'_, '_> {
                     self.throw_if(ctx, invalid, ErrorKind::RangeError);
                     let outside = self.num(ctx, NumOpcode::I32GeU, vec![i, len]);
                     let write = self.enter_if(ctx, outside);
-                    let kind = self.i32_const(ctx, Self::array_element_kind(ctx, element)? as i32);
+                    let kind = self.i32_const(ctx, repr(ctx, element)?.elements() as i32);
                     self.runtime_void(ctx, Runtime::ArrayExtendIndex, vec![array, i, kind]);
                     self.br(ctx, write, vec![]);
                     self.block = write;
@@ -641,10 +627,13 @@ impl FunctionLowering<'_, '_> {
         data: Value,
         index: Value,
         element: TypeHandle,
-    ) -> Value {
-        let shift = self.i32_const(ctx, slot_size(ctx, element).trailing_zeros() as i32);
+    ) -> Result<Value> {
+        let shift = self.i32_const(
+            ctx,
+            repr(ctx, element)?.elements().stride().trailing_zeros() as i32,
+        );
         let offset = self.num(ctx, NumOpcode::I32Shl, vec![index, shift]);
-        self.num(ctx, NumOpcode::I32Add, vec![data, offset])
+        Ok(self.num(ctx, NumOpcode::I32Add, vec![data, offset]))
     }
 
     /// Append `value` to `array`, growing it through the runtime when full.
@@ -660,7 +649,7 @@ impl FunctionLowering<'_, '_> {
         let cap = self.load(ctx, MemKind::I32, array, layout::CAP);
         let full = self.num(ctx, NumOpcode::I32Eq, vec![len, cap]);
         let write = self.enter_if(ctx, full);
-        let elem_kind = Self::array_element_kind(ctx, element)?;
+        let elem_kind = repr(ctx, element)?.elements();
         if self.state.collectible {
             let references = self.i32_const(ctx, elem_kind as i32);
             self.runtime_void(ctx, Runtime::ArrayGrowCollectible, vec![array, references]);
@@ -686,7 +675,7 @@ impl FunctionLowering<'_, '_> {
         array: Value,
         index: Value,
         element: TypeHandle,
-    ) -> Value {
+    ) -> Result<Value> {
         let data = self.load(ctx, MemKind::I32, array, layout::DATA);
         self.slot_address(ctx, data, index, element)
     }
@@ -700,7 +689,7 @@ impl FunctionLowering<'_, '_> {
         value: Carriers<Value>,
         sparse: bool,
     ) -> Result<()> {
-        let address = self.element_address(ctx, array, index, element);
+        let address = self.element_address(ctx, array, index, element)?;
         self.store_slot_value(ctx, address, 0, element, value)?;
         if sparse {
             self.hole_byte(ctx, array, index, None, |b, ctx, bit| {

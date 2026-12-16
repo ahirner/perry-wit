@@ -1,35 +1,34 @@
 //! MIR records of `Map`, `Set`, their live views, dictionaries and pairs.
 use super::*;
-use crate::lower::collections::{CollectionKind, CollectionLayout, CollectionViewKind, EntryTypes};
+use crate::lower::collections::{CollectionKind, CollectionLayout};
+use perry_mir::iteration::{IterableRecord, IteratorView, Yield};
 
 impl<T> Shapes<'_, T> {
     pub(in crate::lower) fn collection_type(
         &mut self,
         ctx: &Context,
-        types: EntryTypes,
+        types: Yield<TypeHandle>,
     ) -> Result<CollectionLayout> {
         let live = IntegerType::get(ctx, 1, Signedness::Signless).into();
         let number = FP64Type::get(ctx).into();
-        let (kind, fields, entry) = match types {
-            EntryTypes::Map(key, value) => (
-                CollectionKind::Map,
-                [key, value],
-                self.positional_record(ctx, RecordKind::Tuple, [key, value, live, number])?,
-            ),
-            EntryTypes::Set(item) => (
-                CollectionKind::Set,
-                [item; 2],
-                self.positional_record(ctx, RecordKind::Tuple, [item, live, number])?,
-            ),
+        let entry = match types {
+            Yield::Pair(key, value) => {
+                self.positional_record(ctx, RecordKind::Tuple, [key, value, live, number])?
+            }
+            Yield::Item(item) => {
+                self.positional_record(ctx, RecordKind::Tuple, [item, live, number])?
+            }
         };
         let entries = ArrayType::get(ctx, entry.into()).into();
-        let boxed =
-            self.positional_record(ctx, kind.box_kind(), [entries, number, number, number])?;
+        let boxed = self.positional_record(
+            ctx,
+            RecordKind::Iterable(IterableRecord::Collection(types.entry_kind())),
+            [entries, number, number, number],
+        )?;
         Ok(CollectionLayout {
-            view: kind.default_view(),
             boxed,
             entry,
-            fields,
+            fields: types,
         })
     }
 
@@ -39,17 +38,20 @@ impl<T> Shapes<'_, T> {
         self.positional_record(ctx, RecordKind::Tuple, [f64_ty; 3])
     }
 
-    pub(in crate::lower) fn collection_view_type(
+    pub(in crate::lower) fn iterator_type(
         &mut self,
         ctx: &Context,
-        layout: CollectionLayout,
-        view: CollectionViewKind,
+        source: TypeHandle,
+        view: IteratorView,
     ) -> Result<TypedHandle<RecordType>> {
-        let cursor = self.cursor_tuple_type(ctx)?;
+        let fields = match view {
+            IteratorView::Array(_) => [FP64Type::get(ctx).into(), source],
+            IteratorView::Collection(_) => [source, self.cursor_tuple_type(ctx)?.into()],
+        };
         self.positional_record(
             ctx,
-            view.record_kind(),
-            [layout.boxed.into(), cursor.into()],
+            RecordKind::Iterable(IterableRecord::Iterator(view)),
+            fields,
         )
     }
 }
@@ -65,37 +67,30 @@ impl Shapes<'_, Preparing<'_>> {
         let arguments = self.types.source.ty_slice(args);
         let mut carrier =
             |this: &mut Self, ty: Ty| this.project_type(ctx, ty, visiting).map(|b| b.carrier);
-        if let Some(method) = crate::collections::IteratorMethod::from_array_name(name)
-            && let &[element] = arguments
-        {
-            let array = ArrayType::get(ctx, carrier(self, element)?).into();
-            let number = FP64Type::get(ctx).into();
-            return Ok(Some(
-                self.positional_record(ctx, method.array_kind(), [number, array])?
-                    .into(),
-            ));
-        }
-        let view = CollectionViewKind::from_type_name(name);
-        let collection =
-            CollectionKind::from_type_name(name).or_else(|| view.map(CollectionViewKind::source));
-        if let Some(collection) = collection {
-            let entry = collection.entry(arguments).ok_or_else(|| {
-                let needed = match collection {
-                    CollectionKind::Map => "key and value type arguments",
-                    CollectionKind::Set => "one element type argument",
-                };
-                diag!(codes::TYPE_MISMATCH, "{name} needs {needed}")
-            })?;
-            let [key, value] = entry.key_value();
-            let key = carrier(self, key)?;
-            let entries = match collection {
-                CollectionKind::Map => EntryTypes::Map(key, carrier(self, value)?),
-                CollectionKind::Set => EntryTypes::Set(key),
+        if let Some(record) = IterableRecord::from_type_name(name) {
+            let source = match record.view() {
+                IteratorView::Array(_) => {
+                    let &[element] = arguments else {
+                        return Ok(None);
+                    };
+                    ArrayType::get(ctx, carrier(self, element)?).into()
+                }
+                IteratorView::Collection(view) => {
+                    let collection = view.source();
+                    let entry = collection.entry(arguments).ok_or_else(|| {
+                        let needed = match collection {
+                            CollectionKind::Map => "key and value type arguments",
+                            CollectionKind::Set => "one element type argument",
+                        };
+                        diag!(codes::TYPE_MISMATCH, "{name} needs {needed}")
+                    })?;
+                    let entries = entry.try_map(|ty| carrier(self, ty))?;
+                    self.collection_type(ctx, entries)?.boxed.into()
+                }
             };
-            let storage = self.collection_type(ctx, entries)?;
-            return Ok(Some(match view {
-                Some(view) => self.collection_view_type(ctx, storage, view)?.into(),
-                None => storage.boxed.into(),
+            return Ok(Some(match record {
+                IterableRecord::Iterator(view) => self.iterator_type(ctx, source, view)?.into(),
+                IterableRecord::Collection(_) => source,
             }));
         }
         Ok(Some(match (name, arguments) {
@@ -106,10 +101,7 @@ impl Shapes<'_, Preparing<'_>> {
                 perry_mir::ReadableType::get(ctx).into()
             }
             ("WitInput", &[arg]) => self.project_view(ctx, arg, visiting, true)?,
-            ("PromiseSettledResult", &[arg]) => {
-                perry_mir::SettledType::get(ctx, self.project_view(ctx, arg, visiting, false)?)
-                    .into()
-            }
+            ("PromiseSettledResult", &[_]) => perry_mir::JsonType::get(ctx).into(),
             ("ReadonlyArray" | "Array", &[arg]) => ArrayType::get(ctx, carrier(self, arg)?).into(),
             ("Readonly", &[arg]) => carrier(self, arg)?,
             ("Record", &[key, _]) if self.types.source.widened(key) != Ty::STRING => {

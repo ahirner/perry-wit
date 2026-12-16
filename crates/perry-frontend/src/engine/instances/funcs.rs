@@ -1,48 +1,38 @@
 //! Closure environments, callback bindings, and finite function dispatch.
 use super::InstancePlanner;
 use crate::engine::EnvironmentField;
-use crate::engine::boundary::{LocalFlags, TemplateKind};
+use crate::engine::boundary::TemplateKind;
 use crate::engine::types::{CaptureOwner, FuncIdentity, Idx, LocalIdx, TemplateId, Ty};
-use perry_hir::types::FuncId;
-use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
+use perry_wit_diagnostics::{Result, codes, diag};
 
 impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
-    pub(super) fn cell_init(&self, local: LocalIdx) -> Option<crate::engine::CellInit> {
-        use crate::engine::CellInit;
-        let flags = self.index.locals.rows[local].flags;
-        self.solved.boxed_locals.contains(local.index()).then(|| {
-            if flags.contains(LocalFlags::FORWARD_CAPTURED) {
-                CellInit::Hoisted
-            } else if flags.contains(LocalFlags::DEFERRED) {
-                CellInit::Deferred
-            } else {
-                CellInit::AtDeclaration
-            }
-        })
-    }
-
-    pub(super) fn local_location(
+    pub(super) fn local_value(
         &self,
         owner: CaptureOwner,
         local: LocalIdx,
-    ) -> Option<super::LocId> {
-        owner.location(
+    ) -> Option<(super::LocId, Ty)> {
+        let binding = self.index.locals.rows[local];
+        let loc = owner.location(
             &self.solved.instances,
-            self.index.locals.rows[local],
+            binding,
             self.solved.collapsed_locals[local],
-        )
+        )?;
+        // A throw can prevent every assignment after a hoisted declaration.
+        let ty = match self.solved.locations[loc] {
+            Ty::BOTTOM if binding.starts_undefined() => Ty::VOID,
+            ty => ty,
+        };
+        Some((loc, ty))
     }
 
     fn capture_fields(&self, ident: FuncIdentity) -> Result<Vec<EnvironmentField>> {
         let caps = self.index.template_captures(ident.template);
         let mut fields = Vec::with_capacity(caps.len());
         for &local in caps {
-            let cap_id = self.index.locals.rows[local].id;
-            let cap_ty = match self
-                .local_location(ident.capture_owner, local)
-                .map(|loc| self.solved.locations[loc])
-            {
-                Some(ty) if !matches!(ty, Ty::BOTTOM | Ty::OPEN) => ty,
+            let binding = self.index.locals.rows[local];
+            let cap_id = binding.id;
+            let cap_ty = match self.local_value(ident.capture_owner, local) {
+                Some((_, ty)) if !matches!(ty, Ty::BOTTOM | Ty::OPEN) => ty,
                 _ => {
                     let err = self.annotate_local(
                         diag!(
@@ -57,14 +47,23 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
                     });
                 }
             };
-            if self.is_zero_sized_func(cap_ty) {
+            let ty = if binding.sharing.guard().is_some()
+                && self
+                    .types
+                    .erased_function(cap_ty, &self.solved.escaping_env_templates)
+                    .is_some()
+            {
+                // A direct call still observes whether the binding has been initialized.
+                Ty::VOID
+            } else if self.is_zero_sized_func(cap_ty) {
                 continue;
-            }
-
+            } else {
+                cap_ty
+            };
             fields.push(EnvironmentField::Capture {
                 local: cap_id,
-                ty: cap_ty,
-                cell: self.cell_init(local),
+                ty,
+                cell: binding.cell(),
             });
         }
         if self.index.view(ident.template).captures_this
@@ -75,6 +74,9 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
                 super::Receiver::Object(ty) => ty,
             };
             fields.push(EnvironmentField::Receiver(ty));
+        }
+        if let Some(id) = self.index.captured_class(ident.template) {
+            fields.push(EnvironmentField::ClassEnvironment(id));
         }
         if let Some(kind) = self.index.view(ident.template).generator_environment() {
             fields.push(EnvironmentField::GeneratorProperties(kind));
@@ -94,12 +96,9 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
             return Ok(*layout);
         }
         let fields = match self.index.view(ident.template).kind {
-            TemplateKind::PromiseResolve(site) | TemplateKind::PromiseReject(site) => {
-                let loc = super::SiteEntry::promise(
-                    &self.solved.inst_sites,
-                    ident.capture_owner,
-                    site.index,
-                )?;
+            TemplateKind::Settler { site, .. } => {
+                let loc =
+                    super::SiteEntry::promise(&self.solved.inst_sites, ident.capture_owner, site)?;
                 let elem = self.solved.locations[loc];
 
                 vec![EnvironmentField::Settler(elem)]
@@ -125,13 +124,5 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
 
     pub(super) fn is_env_template(&self, tid: TemplateId) -> bool {
         self.solved.escaping_env_templates.contains(tid.index())
-    }
-
-    pub(super) fn fresh_func_id(&mut self) -> Result<FuncId> {
-        let next = self.next_func_id;
-        self.next_func_id = next
-            .checked_add(1)
-            .ok_or_else(|| Diagnostic::internal("function identifier limit"))?;
-        Ok(next)
     }
 }

@@ -1,6 +1,8 @@
 //! Logical JSON shapes shared by decoding, serialization and copy normalization.
+use crate::signatures::{ResultType, Ty};
+use perry_abi::layout::numeric::Integer;
 use pliron::{
-    builtin::types::{FP64Type, IntegerType},
+    builtin::types::FP64Type,
     context::Context,
     r#type::{TypeHandle, TypedHandle},
 };
@@ -12,10 +14,7 @@ use crate::{ArrayType, JsonType, OptionalType, RecordKind, RecordType, StringTyp
 pub enum JsonSchema {
     Value,
     Number,
-    Integer {
-        width: u32,
-        signed: bool,
-    },
+    Integer(Integer),
     Boolean,
     String,
     Optional(TypeHandle),
@@ -45,42 +44,38 @@ impl JsonSchema {
         Self::supports_input(ctx, root, Usage::Box)
     }
 
-    pub fn scalar_descriptor(ctx: &Context, ty: TypeHandle) -> Option<u32> {
+    pub fn scalar_descriptor(ctx: &Context, ty: TypeHandle) -> Option<(u32, u32)> {
         use perry_abi::layout::descriptor as d;
-        let definition = ty.deref(ctx);
-        Some(
-            if let Some(integer) = definition.downcast_ref::<IntegerType>() {
-                if integer.width() == 1 {
-                    d::BOOLEAN
-                } else if integer.signedness() == pliron::builtin::types::Signedness::Unsigned {
-                    d::UNSIGNED_INT
-                } else {
-                    d::SIGNED_INT
-                }
-            } else if definition.is::<FP64Type>() {
-                d::NUMBER
-            } else if definition.is::<crate::NumericType>() {
-                d::JSON_NUMERIC
-            } else if definition.is::<crate::PromiseType>() {
-                d::JSON_PROMISE
-            } else {
-                return crate::types::opaque_descriptor(ctx, ty);
-            },
-        )
+        let kind = match Self::of(ctx, ty) {
+            Some(Self::Boolean) => d::BOOLEAN,
+            Some(Self::Number) => d::NUMBER,
+            Some(Self::Integer(domain)) => {
+                return Some((
+                    if domain.signed() {
+                        d::SIGNED_INT
+                    } else {
+                        d::UNSIGNED_INT
+                    },
+                    domain.bits(),
+                ));
+            }
+            _ if ty.deref(ctx).is::<crate::NeverType>() => d::JSON_NEVER,
+            _ if ty.deref(ctx).is::<crate::NumericType>() => d::JSON_NUMERIC,
+            _ if ty.deref(ctx).is::<crate::PromiseType>() => {
+                crate::BuiltinHome::PromisePrototype.descriptor()
+            }
+            _ => crate::types::opaque_descriptor(ctx, ty)?,
+        };
+        Some((kind, 0))
     }
 
     fn supports_input(ctx: &Context, root: TypeHandle, usage: Usage) -> bool {
         crate::nested_types(ctx, [root]).all(|ty| {
-            if Self::scalar_descriptor(ctx, ty)
-                .is_some_and(|k| k >= perry_abi::layout::descriptor::JSON_BYTES)
-            {
-                return usage != Usage::Cursor;
-            }
             if usage == Usage::Graph
                 && crate::typed::<RecordType>(ctx, ty).is_some_and(|r| {
                     matches!(
                         r.deref(ctx).kind(),
-                        RecordKind::Map | RecordKind::Set | RecordKind::Callable
+                        RecordKind::Iterable(_) | RecordKind::Callable
                     )
                 })
             {
@@ -90,9 +85,6 @@ impl JsonSchema {
                 return true;
             }
             let schema = if usage == Usage::Box {
-                if Self::scalar_descriptor(ctx, ty).is_some() {
-                    return true;
-                }
                 crate::typed::<RecordType>(ctx, ty)
                     .map(Self::Record)
                     .or_else(|| Self::of(ctx, ty))
@@ -108,7 +100,7 @@ impl JsonSchema {
                     | Self::Optional(_),
                 ) => true,
                 Some(Self::Value) => true,
-                Some(Self::Integer { width, .. }) => width == 64,
+                Some(Self::Integer(domain)) => usage == Usage::Box || domain.bits() == 64,
                 Some(Self::Dictionary { .. }) => usage != Usage::Cursor,
                 Some(Self::Record(record)) => {
                     let record = record.deref(ctx);
@@ -127,7 +119,15 @@ impl JsonSchema {
                         })
                     })
                 }
-                None => false,
+                None if usage == Usage::Cursor => false,
+                None => {
+                    use perry_abi::layout::descriptor as d;
+                    match Self::scalar_descriptor(ctx, ty) {
+                        Some((d::EXCEPTION | d::JSON_DATE, _)) => usage == Usage::Box,
+                        Some(_) => true,
+                        None => false,
+                    }
+                }
             }
         })
     }
@@ -139,15 +139,10 @@ impl JsonSchema {
             Self::Value
         } else if definition.is::<FP64Type>() {
             Self::Number
-        } else if let Some(integer) = definition.downcast_ref::<IntegerType>() {
-            if integer.width() == 1 {
-                Self::Boolean
-            } else {
-                Self::Integer {
-                    width: integer.width(),
-                    signed: integer.is_signed(),
-                }
-            }
+        } else if Ty::Bool.matches(ctx, ty) {
+            Self::Boolean
+        } else if let Some(domain) = crate::integer_domain(ctx, ty) {
+            Self::Integer(domain)
         } else if definition.is::<StringType>() {
             Self::String
         } else if let Some(optional) = definition.downcast_ref::<OptionalType>() {

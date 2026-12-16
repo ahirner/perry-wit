@@ -27,6 +27,8 @@ mod imports {
         fn perry_operation_pin(owner: *mut u8) -> u32;
         fn perry_operation_unpin(token: u32);
         fn perry_task_current() -> *mut u8;
+        fn perry_property_table() -> *mut *mut u8;
+        fn perry_ephemeron() -> *mut crate::ephemeron::Entry;
     );
     crate::wasm_imports!("__perry_helper" => perry_runtime::string;
         fn perry_string_adopt_counted(data: *mut u8, len: u32, scalars: u32) -> *mut u8;
@@ -391,6 +393,23 @@ pub fn promise_reuse(promise: *mut u8) -> *mut u8 {
 pub fn cancellation_owned(promise: *mut u8) -> bool {
     // SAFETY: runtime services pass null or a live promise of the current task.
     unsafe { imports::perry_promise_cancellation_owned(promise) != 0 }
+}
+
+#[allow(unused_unsafe)]
+pub fn weak_entry(entry: ephemeron::Entry) -> *mut ephemeron::Entry {
+    // SAFETY: fresh storage with the entry's trace descriptor.
+    unsafe {
+        let slot = imports::perry_ephemeron();
+        slot.write(entry);
+        slot
+    }
+}
+
+/// The runtime's root for the weak table of native object properties.
+#[allow(unused_unsafe)]
+pub fn property_table() -> *mut *mut u8 {
+    // SAFETY: the runtime supplies the slot for the active allocation domain.
+    unsafe { imports::perry_property_table() }
 }
 
 /// The current task's identity.
@@ -836,5 +855,31 @@ pub fn reject_native(
         imports::perry_raise_with_cause(kind, message, cause);
         imports::perry_status();
         imports::perry_promise_reject(promise, kind as i32);
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "scratch"))]
+mod scratch {
+    use core::alloc::{GlobalAlloc, Layout};
+
+    #[link(wasm_import_module = "__perry_helper")]
+    unsafe extern "C" {
+        fn perry_scratch_alloc(size: usize, align: usize) -> *mut u8;
+        fn perry_scratch_free(ptr: *mut u8, size: usize, align: usize);
+    }
+
+    struct Scratch;
+    #[global_allocator]
+    static SCRATCH: Scratch = Scratch;
+
+    // Temporary library allocations share the core heap and never escape a guest call.
+    unsafe impl GlobalAlloc for Scratch {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            unsafe { perry_scratch_alloc(layout.size(), layout.align()) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { perry_scratch_free(ptr, layout.size(), layout.align()) }
+        }
     }
 }

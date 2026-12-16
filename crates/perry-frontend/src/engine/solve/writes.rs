@@ -1,231 +1,249 @@
-//! Local writes in lexical regions and their selected callees.
+//! A caller observes a substituted write at the expression that ran it.
+//! One callback summary can be reached from more than one such expression.
+use super::origins::Property;
 use super::*;
-use crate::engine::BodyOwner;
-use crate::engine::types::{ExprIdx, RegionId, WriteSpan};
-use std::collections::HashSet;
+use crate::engine::types::{ExprIdx, InvocationId, OriginId};
+use std::collections::BTreeMap;
 
-type Site = (Option<InstanceId>, RegionId);
-
-/// Locals that the code of each region assigns, directly or in a selected callee, by the body
-/// that runs it.
-#[derive(Default)]
-pub(crate) struct WriteEffects {
-    regions: IdxVec<RegionId, WriteSpan>,
-    writes: Pool<WriteSpan, (BodyOwner, LocalId)>,
-    /// The callee bodies that each call site runs, by the body that makes the call.
-    calls: Vec<((BodyOwner, ExprIdx), (RegionId, BodyOwner))>,
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Point {
+    Expression(ExprIdx),
+    Invocation(InvocationId),
 }
 
-impl WriteEffects {
-    pub(crate) fn locals(
-        &self,
-        region: RegionId,
-        owner: BodyOwner,
-    ) -> impl Iterator<Item = LocalId> + '_ {
-        let rows = &self.writes[self.regions[region]];
-        let start = rows.partition_point(|row| row.0 < owner);
-        rows.iter()
-            .skip(start)
-            .take_while(move |row| row.0 == owner)
-            .map(|row| row.1)
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Write {
+    Property(Option<OriginId>, Property),
+    Reentry,
+    Local(LocalId),
+    Call(InvocationId),
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Delivery {
+    #[default]
+    Never,
+    Queued,
+    Immediate,
+}
+
+impl Delivery {
+    pub(super) fn can_change(self, execution: Execution) -> bool {
+        match self {
+            Delivery::Never => false,
+            Delivery::Immediate => true,
+            Delivery::Queued => execution != Execution::Initial,
+        }
     }
 
-    /// The locals that the calls at `site` in `owner` may assign.
-    pub(crate) fn call_locals(
-        &self,
-        owner: BodyOwner,
-        site: ExprIdx,
-    ) -> impl Iterator<Item = LocalId> + '_ {
-        let key = (owner, site);
-        let start = self.calls.partition_point(|row| row.0 < key);
-        self.calls[start..]
-            .iter()
-            .take_while(move |row| row.0 == key)
-            .flat_map(|&(_, (region, callee))| self.locals(region, callee))
+    fn include(&mut self, execution: Execution) -> bool {
+        let next = match execution {
+            Execution::Initial => Self::Immediate,
+            Execution::Resumed | Execution::Deferred => Self::Queued,
+        };
+        if *self == Self::Immediate || *self == next {
+            return false;
+        }
+        *self = next;
+        true
     }
 }
+
+pub(super) type Writes = BTreeMap<(InstanceId, Point), Vec<Write>>;
 
 impl<'h> Solver<'h, '_> {
-    pub(super) fn invalidate_writes(
-        &self,
-        s: &mut EvalState<'h>,
-        body: &'h [Stmt],
-        expressions: impl IntoIterator<Item = &'h Expr>,
+    pub(super) fn record_write(&mut self, inst: InstanceId, point: Point, write: Write) {
+        let entries = self.writes.entry((inst, point)).or_default();
+        if !entries.contains(&write) {
+            entries.push(write);
+            let fact = match point {
+                Point::Expression(_) => Fact::Effects(inst),
+                Point::Invocation(call) => self.facts.callback_effect(call),
+            };
+            self.facts.mark(fact);
+        }
+    }
+
+    pub(super) fn record_effect(&mut self, inst: InstanceId, write: Write) {
+        if self.guards.execution == Execution::Deferred {
+            return;
+        }
+        self.facts.subscriptions.check_reader(inst);
+        if let Some((_, Some(point))) = self.facts.subscriptions.active_site {
+            self.record_write(inst, point, write);
+        } else if !self.guards.is_empty() {
+            // Generated code without an expression site executes in the current body.
+            self.apply_writes(inst, [write].into_iter().collect());
+        }
+    }
+
+    pub(super) fn record_timing(&mut self, fact: Fact) {
+        let row = self.facts.subscriptions.row(fact);
+        if row.delivery.include(self.guards.execution) {
+            self.facts.mark(fact);
+        }
+    }
+
+    pub(super) fn import_effect<R>(
+        &mut self,
+        delivery: Delivery,
+        apply: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        if delivery == Delivery::Immediate {
+            apply(self)
+        } else {
+            self.defer_effects(apply)
+        }
+    }
+
+    pub(super) fn defer_effects<R>(&mut self, apply: impl FnOnce(&mut Self) -> R) -> R {
+        let saved = std::mem::replace(&mut self.guards.execution, Execution::Deferred);
+        let result = apply(self);
+        self.guards.execution = saved;
+        result
+    }
+
+    fn invalidate_at(
+        &mut self,
+        inst: InstanceId,
+        range: impl std::ops::RangeBounds<(InstanceId, Point)>,
     ) {
-        if s.guards.depth() == 0 {
+        if self.guards.is_empty() {
             return;
         }
-        let index = self.index;
-        let mut pending = Vec::new();
-        index
-            .regions
-            .of(&index.expressions, body, expressions, &mut |region| {
-                pending.push((Some(s.inst), region))
-            });
-        self.kill_writes(s, pending);
-    }
-
-    /// After `expr` evaluates, end the guards on the locals its calls may assign.
-    pub(super) fn invalidate_call(&self, s: &mut EvalState<'h>, expr: &Expr) {
-        if s.guards.depth() == 0 {
-            return;
+        let mut pending = indexmap::IndexSet::<_, rustc_hash::FxBuildHasher>::default();
+        for (_, writes) in self.writes.range(range) {
+            pending.extend(writes.iter().copied());
         }
-        let Some(site) = self.index.expressions.index(expr) else {
-            return;
-        };
-        let mut pending = Vec::new();
-        self.called(s.inst, site, |callee| {
-            self.body_regions(callee, |region| pending.push((Some(callee), region)));
-        });
-        self.kill_writes(s, pending);
+        self.apply_writes(inst, pending);
     }
 
-    /// The instances that the operation at `site` runs before it completes. Creating a
-    /// closure or a class value calls nothing, and promise reactions and timers run later.
-    fn called(&self, inst: InstanceId, site: ExprIdx, mut callee: impl FnMut(InstanceId)) {
-        let Some(&entry) = self.inst_sites[inst].get(site) else {
-            return;
-        };
-        let resolution = entry.resolution.filter(|resolution| {
-            !matches!(
-                resolution,
-                SiteResolution::Boxed { .. }
-                    | SiteResolution::ClassValue(..)
-                    | SiteResolution::PromiseReaction { .. }
-                    | SiteResolution::TimerStart { .. }
-            )
-        });
-        let entry = SiteEntry {
-            resolution,
-            ..entry
-        };
-        self.for_each_site_target(&entry, &mut callee, |_| {});
-    }
-
-    fn body_regions(&self, callee: InstanceId, mut found: impl FnMut(RegionId)) {
-        let index = self.index;
-        let body = index.view(self.instances[callee].template).body;
-        index.regions.of(&index.expressions, body, [], &mut found);
-    }
-
-    fn kill_writes(&self, s: &mut EvalState<'h>, mut pending: Vec<Site>) {
-        let mut visited = HashSet::new();
-        while let Some(site) = pending.pop() {
-            if visited.insert(site) {
-                self.visit_writes(
-                    site,
-                    |id| s.guards.assign(id),
-                    |callee| pending.push(callee),
-                );
-            }
-        }
-    }
-
-    fn visit_writes(
-        &self,
-        (owner, region): Site,
-        mut write: impl FnMut(LocalId),
-        mut call: impl FnMut(Site),
+    fn apply_writes(
+        &mut self,
+        inst: InstanceId,
+        mut pending: indexmap::IndexSet<Write, rustc_hash::FxBuildHasher>,
     ) {
-        let index = self.index;
-        let indexed = &index.source_regions[region];
-        let mut callee = |instance, template| {
-            let body = index.view(template).body;
-            let found = &mut |region| call((instance, region));
-            index.regions.of(&index.expressions, body, [], found);
-        };
-        let events = &index.events;
-        let boundary = |site| events.partition_point(|&(key, _)| key < (indexed.template, site));
-        for &(_, expr) in &events[boundary(indexed.sites.start)..boundary(indexed.sites.end)] {
-            match expr {
-                Expr::LocalSet(id, _) | Expr::Update { id, .. } => write(*id),
-                Expr::Closure { func_id, .. } | Expr::FuncRef(func_id) => {
-                    if let Some(t) = index.template_of_func(*func_id) {
-                        callee(None, t);
+        if pending.is_empty() {
+            return;
+        }
+        let mut guards = std::mem::take(&mut self.guards);
+        self.guards.execution = guards.execution;
+        for index in 0.. {
+            let Some(&write) = pending.get_index(index) else {
+                break;
+            };
+            match write {
+                Write::Call(call) => {
+                    self.facts
+                        .subscriptions
+                        .read(inst, self.facts.callback_effect(call));
+                    if let Some(writes) = self.writes.get(&(inst, Point::Invocation(call))) {
+                        pending.extend(writes.iter().copied());
                     }
                 }
-                _ => {}
+                Write::Local(id) => guards.invalidate_binding(id),
+                Write::Reentry | Write::Property(..) => {
+                    guards.invalidate_writes(|id, path, tag| {
+                        let rebinding = write == Write::Reentry
+                            && self.index.locals.row(id).is_some_and(|info| {
+                                info.can_change_during_reentry(self.instances[inst].template)
+                            });
+                        rebinding
+                            || (!path.is_empty() || tag.is_some())
+                                && self.overwrites_path(
+                                    inst,
+                                    id,
+                                    path.iter().copied().chain(tag),
+                                    write,
+                                )
+                    })
+                }
             }
         }
-        if let Some(inst) = owner {
-            for (_, entry) in self.inst_sites[inst].range(indexed.sites.clone()) {
-                self.for_each_site_target(
-                    entry,
-                    |id| callee(Some(id), self.instances[id].template),
-                    |_| {},
-                );
-            }
-        }
+        self.guards = guards;
     }
 
-    pub(super) fn write_effects(&self, init: InstanceId, live: &BitSet) -> WriteEffects {
-        let mut owners = self.index.views.filled(vec![None]);
-        for (id, inst) in self.instances.iter_enumerated() {
-            if live.contains(id.index()) {
-                owners[inst.template].push(Some(id));
-            }
+    pub(super) fn invalidate_writes(&mut self, inst: InstanceId, stmt: &'h Stmt) {
+        if self.guards.is_empty() {
+            return;
         }
-        let regions = &self.index.source_regions;
-        let mut callers = HashMap::<_, Vec<_>>::new();
-        let mut pending = Vec::new();
-        for (region, indexed) in regions.iter_enumerated() {
-            for &id in &owners[indexed.template] {
-                let site = (id, region);
-                self.visit_writes(
-                    site,
-                    |local| pending.push((site, local)),
-                    |callee| callers.entry(callee).or_default().push(site),
-                );
-            }
-        }
-        let mut seen = HashSet::new();
-        while let Some((site, local)) = pending.pop() {
-            if seen.insert((site, local))
-                && let Some(parents) = callers.get(&site)
-            {
-                pending.extend(parents.iter().map(|&parent| (parent, local)));
-            }
-        }
-        let instance_owner = |id: InstanceId| match id == init {
-            true => BodyOwner::Initializer,
-            false => BodyOwner::Function(self.instances[id].emitted_func_id),
+        let Some(sites) = self
+            .index
+            .expressions
+            .write_ranges
+            .get(&std::ptr::from_ref(stmt))
+        else {
+            return;
         };
-        let mut rows: Vec<_> = seen
-            .into_iter()
-            .map(|((id, region), local)| {
-                let owner = match id {
-                    Some(id) => instance_owner(id),
-                    None => BodyOwner::Function(self.index.view(regions[region].template).func_id),
-                };
-                (region, owner, local)
-            })
-            .collect();
-        rows.sort_unstable();
-        rows.dedup();
-        let mut rows = rows.into_iter().peekable();
-        let mut effects = WriteEffects::default();
-        for region in regions.ids() {
-            let span = effects.writes.extend(std::iter::from_fn(|| {
-                let (_, owner, local) = rows.next_if(|row| row.0 == region)?;
-                Some((owner, local))
-            }));
-            effects.regions.push(span);
-        }
-        for (id, sites) in self.inst_sites.iter_enumerated() {
-            if !live.contains(id.index()) {
-                continue;
+        // A loop back edge or exceptional exit can bypass the guards at a write.
+        self.facts.subscriptions.read(inst, Fact::Effects(inst));
+        self.invalidate_at(
+            inst,
+            (inst, Point::Expression(sites.start))..(inst, Point::Expression(sites.end)),
+        );
+    }
+
+    pub(super) fn finish_writes(&mut self, inst: InstanceId, site: ExprIdx, expr: &'h Expr) {
+        let write = match expr {
+            Expr::LocalSet(..) if self.index.locals.is_release(expr) => return,
+            Expr::LocalSet(id, _) | Expr::Update { id, .. } => Some(Write::Local(*id)),
+            Expr::StaticFieldSet { .. } => {
+                if let Some((local, _)) = self.index.expressions.static_field(expr) {
+                    self.guards.mark_assigned(self.index.locals.rows[local].id);
+                }
+                Some(Write::Property(None, Property::Any))
             }
-            for &(site, _) in &sites.0 {
-                self.called(id, site, |callee| {
-                    self.body_regions(callee, |region| {
-                        let key = (instance_owner(id), site);
-                        effects.calls.push((key, (region, instance_owner(callee))));
-                    });
-                });
+            Expr::Await(..) => {
+                self.guards.execution = Execution::Resumed;
+                Some(Write::Reentry)
+            }
+            _ => None,
+        };
+        if let Some(write) = write {
+            self.record_write(inst, Point::Expression(site), write);
+        }
+        let point = (inst, Point::Expression(site));
+        let replacement = match hir_compat::Reference::of(expr) {
+            Some(hir_compat::Reference {
+                object: Expr::LocalGet(id),
+                key: hir_compat::MemberKey::Named(name, _),
+                access: hir_compat::Access::Assign(value),
+            }) if self.guards.stored(*id, name).is_some() => self
+                .index
+                .expressions
+                .index(value)
+                .map(|source| (*id, name, source)),
+            _ => None,
+        };
+        self.invalidate_at(inst, point..=point);
+        if let Some((id, name, source)) = replacement {
+            self.guards.store(id, name, source);
+        }
+        if let Expr::LocalSet(id, value) = expr {
+            let ty = self.operand(value).ty;
+            // An unresolved assignment contributes no value yet. Replaying
+            // the body reconstructs these guards when its operand grows.
+            for state in [Absence::Null, Absence::Undefined] {
+                if ty == Ty::BOTTOM || !self.types.may_be_absent(ty, state) {
+                    self.guards
+                        .exclude(crate::narrowing::Path::local(*id), state);
+                }
+            }
+            let tag = self.types.typeof_tag(self.ctx, ty);
+            self.guards.assigned(
+                *id,
+                value,
+                || self.index.expressions.literal(value),
+                tag.filter(|tag| *tag != "object"),
+            );
+            if self
+                .index
+                .locals
+                .row(*id)
+                .is_some_and(|info| info.infers_assignments())
+            {
+                self.guards.mark_assigned(*id);
             }
         }
-        effects.calls.sort_unstable();
-        effects.calls.dedup();
-        effects
     }
 }

@@ -7,16 +7,14 @@
 //! - The **step** `step_f(frame)` executes the function body, dispatching on the frame's
 //!   state at entry (0 starts the body and `k` resumes after the `k`-th `await`).
 //!
-//! An `await` of a settled promise continues inline. Otherwise the step stores its state,
-//! registers its frame on a shared P3 future, and returns. Settling the promise completes
-//! that future, and its host event dispatches the registered frames in order. Values live
-//! across an `await` (determined by backward liveness over the MIR CFG) reside in frame
+//! Every await saves the state and queues its continuation at settlement. A settled
+//! input queues it immediately. Values live across the suspension reside in frame
 //! slots, where definitions store them and uses load them.
 //! `return v` fulfils the frame's promise, and an exception rejects it with its status.
 use crate::{
     function::FunctionLowering,
     module::ModuleState,
-    repr::{Repr, i32_type, repr, slot_kind, slot_size},
+    repr::{Repr, i32_type, repr, slot_kind},
     runtime::Runtime,
     values::{self, Carriers},
 };
@@ -63,7 +61,7 @@ pub(crate) fn step_name(name: &Identifier) -> Identifier {
     pliron::ident!("step_") + name.clone()
 }
 
-pub(super) const RESUME: Identifier = pliron::ident!("resume");
+const DRAIN: Identifier = pliron::ident!("drain_jobs");
 
 /// MIR values live across some `await` of `function`, in a deterministic order.
 fn live_across_awaits(
@@ -74,7 +72,7 @@ fn live_across_awaits(
     let mut across: Vec<Value> = Vec::new();
     let mut seen = HashSet::new();
     for op in perry_mir::operations(ctx, function) {
-        if Operation::get_op::<AwaitOp>(op, ctx).is_none() {
+        if !perry_mir::is_any::<(AwaitOp, perry_mir::ForwardOp)>(ctx, op) {
             continue;
         }
         let result = op.deref(ctx).get_result(0);
@@ -97,7 +95,7 @@ pub(crate) fn lower(
     kind: i32,
 ) -> Result<FuncOp> {
     let name = mir.get_symbol_name(ctx);
-    let (mir_params, mir_results) = crate::analysis::function_signature(ctx, mir)?;
+    let (mir_params, mir_results) = crate::analysis::function_signature(ctx, mir);
     let &[result_ty] = mir_results.as_slice() else {
         bail_internal!("async function {name} returns {} values", mir_results.len());
     };
@@ -226,24 +224,34 @@ pub(crate) fn lower(
     Ok(ramp)
 }
 
-/// Resume one frame from the fan-out selected by a native P3 completion event.
-pub(crate) fn resume(ctx: &mut Context, state: &mut ModuleState) {
-    let runtime_frames = std::mem::take(&mut state.runtime_frames);
-    let i32 = i32_type(ctx);
-    let ty = FunctionType::get(ctx, vec![i32], vec![]);
-    let function = FuncOp::new(ctx, RESUME, ty);
-    let frame = function.get_entry_block(ctx).deref(ctx).get_argument(0);
+/// Run each continuation to its next suspension before taking another job.
+pub(crate) fn emit_jobs(ctx: &mut Context, state: &mut ModuleState) {
+    if !state.drains_jobs {
+        return;
+    }
+    let native = state.runtime.contains(&Runtime::PromiseCombine);
+    let ty = FunctionType::get(ctx, vec![], vec![]);
+    let function = FuncOp::new(ctx, DRAIN, ty);
     let mut b = FunctionLowering::glue(state, ctx, &function);
+    let next = b.new_block(ctx, vec![]);
+    let dispatch = b.new_block(ctx, vec![]);
     let done = b.new_block(ctx, vec![]);
-    b.in_block(done, |b| b.ret(ctx, vec![]));
+    b.br(ctx, next, vec![]);
+    b.block = next;
+    let job = b.runtime(ctx, Runtime::PromiseNext, vec![]);
+    b.cond_br(ctx, job, (dispatch, vec![]), (done, vec![]));
+    b.block = done;
+    b.ret(ctx, vec![]);
+    b.block = dispatch;
+    let frame = b.load(ctx, MemKind::I32, job, promises::OBSERVER_FRAME);
     let kind = b.load(ctx, MemKind::I32, frame, KIND);
-    for (frame_kind, handler) in runtime_frames {
-        let frame_kind = b.i32_const(ctx, frame_kind as i32);
-        let matches = b.num(ctx, NumOpcode::I32Eq, vec![kind, frame_kind]);
-        let next = b.enter_if(ctx, matches);
-        b.runtime_void(ctx, handler, vec![frame]);
-        b.br(ctx, done, vec![]);
-        b.block = next;
+    if native {
+        let native = b.i32_const(ctx, promises::COMBINATOR_KIND as i32);
+        let matches = b.num(ctx, NumOpcode::I32Eq, vec![kind, native]);
+        let guest = b.enter_if(ctx, matches);
+        b.runtime_void(ctx, Runtime::CombinatorStep, vec![job]);
+        b.br(ctx, next, vec![]);
+        b.block = guest;
     }
     let mut calls = Vec::new();
     for index in 0..b.state.async_functions.len() {
@@ -252,7 +260,7 @@ pub(crate) fn resume(ctx: &mut Context, state: &mut ModuleState) {
         b.in_block(call_block, |b| {
             let call = CallOp::new(ctx, step, vec![frame], vec![]).get_operation();
             b.insert(ctx, call);
-            b.br(ctx, done, vec![]);
+            b.br(ctx, next, vec![]);
         });
         calls.push(call_block);
     }
@@ -266,6 +274,27 @@ pub(crate) fn resume(ctx: &mut Context, state: &mut ModuleState) {
 }
 
 impl FunctionLowering<'_, '_> {
+    pub(crate) fn drain_jobs(&mut self, ctx: &mut Context) {
+        self.state.drains_jobs = true;
+        let call = CallOp::new(ctx, DRAIN, vec![], vec![]);
+        self.insert(ctx, call.get_operation());
+    }
+
+    pub(crate) fn finish_sync_jobs(&mut self, ctx: &mut Context, name: &Identifier) {
+        if [name, &Identifier::new(perry_mir::INITIALIZER)]
+            .into_iter()
+            .any(|id| {
+                self.state
+                    .program_facts
+                    .effects(id)
+                    .is_some_and(|f| f.effects.may_suspend)
+            })
+        {
+            self.drain_jobs(ctx);
+            self.runtime_void(ctx, Runtime::TaskCloseSet, vec![]);
+        }
+    }
+
     /// Pack a MIR value into the promise's eight-byte slot, boxing register pairs.
     pub(crate) fn promise_value_bits(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         let ty = value.get_type(ctx);
@@ -282,7 +311,7 @@ impl FunctionLowering<'_, '_> {
         let slot = match value {
             Carriers::Scalar(value) => value,
             Carriers::Numeric { .. } => {
-                let size = self.i32_const(ctx, slot_size(ctx, ty) as i32);
+                let size = self.i32_const(ctx, perry_abi::layout::array::NUMERIC_SLOT as i32);
                 let boxed = self.alloc(ctx, size);
                 self.store_slot_value(ctx, boxed, 0, ty, value)?;
                 boxed
@@ -318,23 +347,14 @@ impl FunctionLowering<'_, '_> {
         let state = step.resumes.len() as i32;
 
         let awaited = op.deref(ctx).get_operand(0);
-        if self.state.program_facts.is_fulfilled(&mir, awaited) {
-            self.br(ctx, take, vec![promise]);
-        } else {
-            let suspend = self.new_block(ctx, vec![]);
-            let settled = self.load(ctx, MemKind::I32, promise, promises::STATE);
-            self.cond_br(ctx, settled, (take, vec![promise]), (suspend, vec![]));
-
-            self.block = suspend;
-            let state = self.i32_const(ctx, state);
-            self.store(ctx, MemKind::I32, frame, STATE, state);
-            self.store(ctx, MemKind::I32, frame, AWAITED, promise);
-            let offset = self.i32_const(ctx, OBSERVER as i32);
-            let observer = self.num(ctx, NumOpcode::I32Add, vec![frame, offset]);
-            self.runtime_void(ctx, Runtime::PromiseWait, vec![promise, frame, observer]);
-            self.leave_roots(ctx);
-            self.ret(ctx, vec![]);
-        }
+        let state = self.i32_const(ctx, state);
+        self.store(ctx, MemKind::I32, frame, STATE, state);
+        self.store(ctx, MemKind::I32, frame, AWAITED, promise);
+        let offset = self.i32_const(ctx, OBSERVER as i32);
+        let observer = self.num(ctx, NumOpcode::I32Add, vec![frame, offset]);
+        self.runtime_void(ctx, Runtime::PromiseWait, vec![promise, frame, observer]);
+        self.leave_roots(ctx);
+        self.ret(ctx, vec![]);
 
         self.block = take;
         let promise = take.deref(ctx).get_argument(0);
@@ -354,6 +374,19 @@ impl FunctionLowering<'_, '_> {
         let ty = op.deref(ctx).get_result(0).get_type(ctx);
         let value = self.load_promise_value(ctx, promise, ty)?;
         self.define_value(ctx, op, value);
+        Ok(())
+    }
+
+    pub(crate) fn forward_return(&mut self, ctx: &mut Context, op: Ptr<Operation>) -> Result<()> {
+        let job = self.operand(ctx, op, 0)?;
+        let Some(frame) = self.frame.as_deref().map(|f| f.frame) else {
+            bail_internal!("forward outside an async function")
+        };
+        let promise = self.load(ctx, MemKind::I32, frame, PROMISE);
+        self.runtime(ctx, Runtime::PromiseClaim, vec![promise]);
+        self.runtime_void(ctx, Runtime::PromiseAdopt, vec![promise, job]);
+        self.finish_frame(ctx, frame);
+        self.ret(ctx, vec![]);
         Ok(())
     }
 

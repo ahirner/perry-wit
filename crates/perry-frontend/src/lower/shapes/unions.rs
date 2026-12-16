@@ -23,16 +23,20 @@ impl Shapes<'_, Preparing<'_>> {
         let mut members = Resolver::new(ctx, self.decls, self.types.source).flatten(types, 0);
         let mut absence = None;
         members.retain(|ty| {
-            let state = match *ty {
-                Ty::VOID => perry_mir::Absence::Undefined,
-                Ty::NULL => perry_mir::Absence::Null,
-                _ => return true,
+            let Some(state) = ty.absence() else {
+                return true;
             };
             absence = perry_mir::Absence::join_optional(absence, Some(state));
             false
         });
+        let classes = &self.specialization.bodies.classes;
+        let family = Resolver::new(ctx, self.decls, self.types.source)
+            .union_family(&members, |id| classes[id].mode.reflective());
+        if family == UnionFamily::Boxed {
+            return Ok(perry_mir::JsonType::get(ctx).into());
+        }
         let inner = match (members.as_slice(), absence) {
-            ([], Some(_)) => FP64Type::get(ctx).into(),
+            ([], Some(_)) => perry_mir::NeverType::get(ctx).into(),
             ([one], Some(_)) => self.project_type(ctx, *one, visiting)?.carrier,
             (members, _)
                 if members
@@ -41,10 +45,10 @@ impl Shapes<'_, Preparing<'_>> {
             {
                 StringType::get(ctx).into()
             }
-            (members, _) => self.union_layout(ctx, members, visiting)?,
+            (members, _) => self.union_layout(ctx, members, family, visiting)?,
         };
         Ok(absence.map_or(inner, |states| {
-            OptionalType::get_with(ctx, inner, states).into()
+            super::super::coerce::admitting(ctx, inner, states)
         }))
     }
 
@@ -52,20 +56,9 @@ impl Shapes<'_, Preparing<'_>> {
         &mut self,
         ctx: &Context,
         members: &[Ty],
+        family: UnionFamily,
         visiting: &mut Vec<LocId>,
     ) -> Result<TypeHandle> {
-        let types = &self.types.source;
-        if members.iter().any(|&ty| match types.kind(ty) {
-            TyKind::ClassInst(id) => self.specialization.bodies.classes[id].reflective,
-            TyKind::Named(id) => self.decls.symbol(id).is_some_and(|s| s.reflective),
-            _ => ty == Ty::SYMBOL,
-        }) {
-            return Ok(perry_mir::JsonType::get(ctx).into());
-        }
-        let family = Resolver::new(ctx, self.decls, self.types.source).union_family(members);
-        if family == UnionFamily::Boxed {
-            return Ok(perry_mir::JsonType::get(ctx).into());
-        }
         let types = &self.types.source;
         if family == UnionFamily::Scalar {
             let mut cases = Vec::with_capacity(members.len());
@@ -90,7 +83,6 @@ impl Shapes<'_, Preparing<'_>> {
             let variants = perry_mir::VariantType::get(ctx, cases).into();
             return Ok(perry_mir::ValueUnionType::get(ctx, variants).into());
         }
-        let has_catch = members.iter().any(|&ty| types.caught_reason(ty).is_some());
         if members.iter().all(|&member| {
             matches!(
                 self.types.source.kind(member),
@@ -98,22 +90,30 @@ impl Shapes<'_, Preparing<'_>> {
                     | TyKind::Array(_)
                     | TyKind::Promise(..)
                     | TyKind::Generic { .. }
-                    | TyKind::Caught(_)
-            ) || matches!(types.kind(member), TyKind::Named(name) if has_catch
-                || self.decls.unshadowed(name) && perry_mir::ValueKind::builtin(name.get(ctx)).is_some())
+            ) || matches!(types.kind(member), TyKind::Named(name) if self.decls.unshadowed(name) && perry_mir::ValueKind::builtin(name.get(ctx)).is_some())
         }) && !members.is_empty()
         {
             let carriers = members
                 .iter()
                 .map(|&member| self.project_type(ctx, member, visiting).map(|b| b.carrier))
                 .collect::<Result<Vec<_>>>()?;
-            if let Some((&first, rest)) = carriers.split_first()
-                && rest.iter().all(|&ty| ty == first)
+            let accepts = |to: TypeHandle, from| {
+                from == to
+                    || to.deref(ctx).is::<PromiseType>() && perry_mir::can_widen(ctx, from, to)
+            };
+            let common = carriers
+                .iter()
+                .copied()
+                .reduce(|a, b| if accepts(a, b) { a } else { b });
+            if let Some(common) = common
+                && carriers.iter().all(|&from| accepts(common, from))
             {
-                return Ok(first);
+                return Ok(common);
             }
             if carriers.iter().all(|&ty| {
-                ty.deref(ctx).is::<ArrayType>() || self.collection_box(ctx, ty).is_some()
+                ty.deref(ctx).is::<ArrayType>()
+                    || ty.deref(ctx).is::<PromiseType>()
+                    || self.collection_box(ctx, ty).is_some()
             }) {
                 return Ok(perry_mir::JsonType::get(ctx).into());
             }
@@ -139,9 +139,11 @@ impl Shapes<'_, Preparing<'_>> {
             let record = self.types.source.result_record(payloads);
             return Ok(self.project_type(ctx, record, visiting)?.carrier);
         }
-        if let Some(props) =
-            common_layout(records.iter().map(|&id| self.types.source.union_layout(id)))
-        {
+        if let Some(props) = common_layout(
+            records
+                .iter()
+                .map(|&id| self.types.source.record_layout(id)),
+        ) {
             return self.declared_record(ctx, props, None);
         }
         let mut cases = indexmap::IndexMap::with_capacity(records.len());
@@ -164,7 +166,7 @@ impl Shapes<'_, Preparing<'_>> {
         let mut resolver = Resolver::new(ctx, self.decls, self.types.source);
         common_layout(members.iter().map(|&arm| {
             let record = resolver.record(arm, 0)?;
-            resolver.types.union_layout(record)
+            resolver.types.record_layout(record)
         }))
     }
 
@@ -195,13 +197,13 @@ impl Shapes<'_, Preparing<'_>> {
             }
         }
         for first in roots {
-            if self.types.source.union_layout(first).is_some() {
+            if self.types.source.record_layout(first).is_some() {
                 continue;
             }
             let arms = groups.set_members(first);
             let layout = self.merge_fields(arms);
             for &arm in arms {
-                self.types.source.set_union_layout(arm, layout);
+                self.types.source.set_record_layout(arm, layout);
             }
         }
     }

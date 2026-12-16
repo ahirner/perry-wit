@@ -1,12 +1,11 @@
 //! Recognize Perry's compiler-owned dense-array iterator records.
 use super::*;
-use std::collections::HashMap;
 
 use crate::engine::types::{IdxVec, LocalFlags, LocalIdx, LocalInfo, TemplateId};
 
 #[derive(Default)]
 pub(crate) struct Locals<'h> {
-    pub(crate) rows: IdxVec<LocalIdx, LocalInfo<'h>>,
+    pub(crate) rows: IdxVec<LocalIdx, LocalInfo>,
     ids: Vec<LocalSlot>,
     elements: Vec<Element<'h>>,
 }
@@ -15,13 +14,21 @@ pub(crate) struct Locals<'h> {
 enum LocalSlot {
     #[default]
     Vacant,
-    Reserved(TemplateId),
+    Reserved {
+        owner: TemplateId,
+        guarded: bool,
+    },
     Bound(LocalIdx),
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Binding<'h> {
-    Guard(Option<&'h Expr>),
+pub(crate) enum Binding {
+    ClassCell(crate::engine::types::NameId),
+    PerIteration,
+    Element,
+    Step,
+    Guard,
+    Expanded,
     Temporary,
     YieldedValue,
 }
@@ -66,7 +73,9 @@ pub(crate) fn selected_operand(expr: &Expr, arm: usize) -> Option<(Option<&Expr>
             Some(condition),
             if arm == 1 { then_expr } else { else_expr },
         )),
-        Expr::Logical { left, right, .. } => Some(if arm == 1 {
+        Expr::Logical { left, right, .. }
+        | Expr::Binary { left, right, .. }
+        | Expr::Compare { left, right, .. } => Some(if arm == 1 {
             (Some(left), right)
         } else {
             (None, left)
@@ -89,6 +98,27 @@ fn runtime(expr: &Expr) -> Option<(&str, &[Expr])> {
     }
 }
 
+impl MemberKey<'_> {
+    /// Perry emits indexed reads for both [x] = iterator and iterator[0].
+    pub(crate) fn iterated(self) -> bool {
+        matches!(self, Self::Computed(expr, _) if matches!(runtime(expr), Some(("arrayRecordIndex", _))))
+    }
+}
+
+pub(crate) fn tuple_position(index: &Expr) -> Option<usize> {
+    let position = match runtime(index) {
+        Some(("arrayRecordIndex", [_, position])) => position,
+        _ => index,
+    };
+    match position {
+        Expr::String(name) => perry_mir::array_index(name.as_bytes()),
+        Expr::Number(n) => perry_mir::numeric_index(*n),
+        Expr::Integer(n) => perry_mir::numeric_index(*n as f64),
+        _ => None,
+    }
+    .map(|i| i as usize)
+}
+
 fn compared_bool(expr: &Expr) -> Option<(&Expr, bool)> {
     match expr {
         Expr::Compare {
@@ -101,8 +131,25 @@ fn compared_bool(expr: &Expr) -> Option<(&Expr, bool)> {
     }
 }
 
+fn definition(stmt: &Stmt) -> Option<(LocalId, &Expr)> {
+    match stmt {
+        Stmt::Let {
+            id,
+            init: Some(value),
+            ..
+        } => Some((*id, value)),
+        Stmt::Expr(Expr::LocalSet(id, value)) => Some((*id, value)),
+        _ => None,
+    }
+}
+
+pub(crate) struct Iteration<'a> {
+    pub(crate) binding: LocalId,
+    pub(crate) source: &'a Expr,
+}
+
 impl<'h> Locals<'h> {
-    pub(crate) fn for_of<'a>(&self, init: Option<&'a Stmt>) -> Option<(LocalId, &'a Expr)> {
+    pub(crate) fn for_of<'a>(&self, init: Option<&'a Stmt>) -> Option<Iteration<'a>> {
         let Stmt::Let {
             id,
             init: Some(source),
@@ -111,10 +158,10 @@ impl<'h> Locals<'h> {
         else {
             return None;
         };
-        self.row(*id)?
-            .flags
-            .contains(LocalFlags::FOR_OF)
-            .then_some((*id, source))
+        matches!(self.binding(*id), Some(Binding::Element)).then_some(Iteration {
+            binding: *id,
+            source,
+        })
     }
 
     pub(crate) fn index(&self, id: LocalId) -> Option<LocalIdx> {
@@ -134,25 +181,28 @@ impl<'h> Locals<'h> {
         self.ids.len() as LocalId
     }
 
-    pub(crate) fn reserve(&mut self, id: LocalId, owner: TemplateId) {
+    pub(crate) fn reserve(&mut self, id: LocalId, owner: TemplateId, guarded: bool) {
         self.reserve_ids(id as usize + 1);
-        if let Some(slot @ (LocalSlot::Vacant | LocalSlot::Reserved(_))) =
-            self.ids.get_mut(id as usize)
-        {
-            *slot = LocalSlot::Reserved(owner);
+        match self.ids.get_mut(id as usize) {
+            Some(slot @ LocalSlot::Vacant) => *slot = LocalSlot::Reserved { owner, guarded },
+            Some(LocalSlot::Reserved {
+                guarded: checked, ..
+            }) => *checked |= guarded,
+            _ => {}
         }
     }
 
-    pub(crate) fn declaration_owner(&self, id: LocalId, current: TemplateId) -> TemplateId {
+    pub(crate) fn declaration(&self, id: LocalId, current: TemplateId) -> (TemplateId, bool) {
         match self.ids.get(id as usize) {
-            Some(LocalSlot::Reserved(owner)) => *owner,
-            _ => current,
+            Some(LocalSlot::Reserved { owner, guarded }) => (*owner, *guarded),
+            _ => (current, false),
         }
     }
-    pub(crate) fn row(&self, id: LocalId) -> Option<&LocalInfo<'h>> {
+
+    pub(crate) fn row(&self, id: LocalId) -> Option<&LocalInfo> {
         Some(&self.rows[self.index(id)?])
     }
-    pub(crate) fn insert(&mut self, row: LocalInfo<'h>) -> LocalIdx {
+    pub(crate) fn insert(&mut self, row: LocalInfo) -> LocalIdx {
         let id = row.id as usize;
         let index = self.rows.push(row);
         self.reserve_ids(id + 1);
@@ -160,36 +210,91 @@ impl<'h> Locals<'h> {
         index
     }
 
-    pub(crate) fn bind(&mut self, local: LocalIdx, name: &str, init: Option<&'h Expr>) {
-        let call = init.and_then(runtime);
-        self.rows[local].iteration = match call {
-            Some(("arrayRecordNeedsIterator", [])) => Some(Binding::Guard(None)),
+    pub(crate) fn index_definition(
+        &mut self,
+        stmt: &'h Stmt,
+        classes: &mut super::ClassCaptures<'h>,
+    ) {
+        let Some((id, init)) = definition(stmt) else {
+            return;
+        };
+        let Some(local) = self.index(id) else { return };
+        classes.alias(id, init);
+        let binding = match runtime(init) {
+            Some(("arrayRecordNeedsIterator", [])) => Binding::Guard,
             Some(("arrayRecordNeedsIterator", [Expr::LocalSet(local, source), ..])) if matches!(&**source, Expr::LocalGet(other) if other == local) => {
-                Some(Binding::Guard(Some(source)))
+                Binding::Guard
+            }
+            Some(("arrayRecordPayload", _)) => Binding::Temporary,
+            _ if let Expr::Conditional { then_expr, .. } = init
+                && let Some(("arrayRecordLiteral", values)) = runtime(then_expr) =>
+            {
+                for value in values {
+                    if let Expr::LocalGet(id) = value
+                        && let Some(value) = self.index(*id)
+                    {
+                        self.rows[value].role = Some(Binding::Temporary);
+                    }
+                }
+                Binding::Expanded
             }
             _ if self.rows[local].flags.contains(LocalFlags::GENERATED)
-                && (name.starts_with("__iterator_record_")
-                    || name.starts_with("__iterator_literal_")
-                    || matches!(call, Some(("arrayRecordPayload", _)))
-                    || init.and_then(|expr| self.dense_branch(expr)).is_some()) =>
+                && self.dense_branch(init).is_some() =>
             {
-                Some(Binding::Temporary)
+                Binding::Temporary
             }
-            _ => None,
+            _ => return,
         };
+        self.rows[local].role = Some(binding);
     }
 
-    pub(crate) fn guard(&self, id: LocalId) -> Option<Option<&'h Expr>> {
-        match self.row(id)?.iteration? {
-            Binding::Guard(source) => Some(source),
-            _ => None,
+    pub(crate) fn binding(&self, id: LocalId) -> Option<Binding> {
+        self.row(id)?.role
+    }
+
+    pub(crate) fn iterator_result<'a>(&self, stmts: &'a [Stmt]) -> Option<(&'a Expr, bool)> {
+        let [Stmt::Expr(Expr::LocalSet(id, kind)), result, ..] = stmts else {
+            return None;
+        };
+        if !matches!(self.binding(*id), Some(Binding::Step)) {
+            return None;
         }
+        let done = match kind.as_ref() {
+            Expr::Number(0.0) => false,
+            Expr::Number(1.0) => true,
+            _ => return None,
+        };
+        let value = match result {
+            Stmt::Return(Some(value), _) => value,
+            // A private frame saves the result across its redundant brand pop.
+            Stmt::If {
+                condition: Expr::Bool(true),
+                then_branch,
+                else_branch: None,
+            } if let [
+                Stmt::Let {
+                    id,
+                    init: Some(value),
+                    ..
+                },
+                Stmt::Expr(Expr::PrivateLexicalBrandPop),
+                Stmt::Return(Some(Expr::LocalGet(result)), _),
+            ] = then_branch.as_slice()
+                && id == result =>
+            {
+                value
+            }
+            _ => return None,
+        };
+        Some((value, done))
     }
 
     fn dense_test(&self, expr: &Expr) -> Option<bool> {
         match expr {
             Expr::ArrayIterationPatched => Some(false),
-            Expr::LocalGet(id) => self.guard(*id).map(|_| false),
+            Expr::LocalGet(id) => {
+                matches!(self.binding(*id), Some(Binding::Guard)).then_some(false)
+            }
             Expr::Unary {
                 op: perry_hir::UnaryOp::Not,
                 operand,
@@ -208,8 +313,13 @@ impl<'h> Locals<'h> {
         }
     }
 
-    pub(crate) fn dense_statements<'a>(&self, stmt: &'a Stmt) -> Option<&'a [Stmt]> {
+    pub(crate) fn normalized_statements<'a>(&self, stmt: &'a Stmt) -> Option<&'a [Stmt]> {
         match stmt {
+            Stmt::Let { id, .. } | Stmt::Expr(Expr::LocalSet(id, _))
+                if matches!(self.binding(*id), Some(Binding::Guard | Binding::Step)) =>
+            {
+                Some(&[])
+            }
             // The builtin array iterator has no observable close operation.
             Stmt::Try {
                 forof_completion: Some(_),
@@ -247,7 +357,7 @@ impl<'h> Locals<'h> {
         };
         let available = self.bound_element(*id)?.available;
         (matches!(available, Availability::Known(false))
-            && crate::narrowing::DefinedGuard::of(condition)?.proves(false, else_expr))
+            && crate::narrowing::tests_undefined(condition, *id))
         .then_some(then_expr)
     }
 
@@ -260,14 +370,18 @@ impl<'h> Locals<'h> {
             | ("arrayRecordForValue", [guard, _, value])
                 if self.dense_test(guard) == Some(false) =>
             {
-                RecordExpr::Value(value)
+                self.expression(value).unwrap_or(RecordExpr::Value(value))
             }
-            ("arrayRecordIndex", [value]) => RecordExpr::Value(value),
+            ("arrayRecordIndex", [value] | [value, Expr::Integer(_)]) => RecordExpr::Value(value),
             ("requireObjectCoercible", [value, ..]) => RecordExpr::RequireObject(value),
             ("arrayRecordLength", [source]) => RecordExpr::Length(source),
             ("iteratorRestAppend", [array, value]) => RecordExpr::RestAppend(array, value),
-            ("arrayRecordPayload", [_, Expr::LocalSet(id, value), _]) => {
-                RecordExpr::Payload(*id, value)
+            ("arrayRecordPayload", [Expr::LocalGet(source), Expr::LocalSet(id, value), _]) => {
+                if matches!(self.binding(*source), Some(Binding::Expanded)) {
+                    RecordExpr::Value(value)
+                } else {
+                    RecordExpr::Payload(*id, value)
+                }
             }
             ("arrayRecordClose", [source, _, done, _, Expr::Bool(abrupt)]) => RecordExpr::Close {
                 source,
@@ -279,11 +393,11 @@ impl<'h> Locals<'h> {
     }
 
     pub(crate) fn is_release(&self, expr: &Expr) -> bool {
-        matches!(expr, Expr::LocalSet(id, value) if self.row(*id).and_then(|r| r.iteration).is_some() && matches!(&**value, Expr::Undefined))
+        matches!(expr, Expr::LocalSet(id, value) if self.binding(*id).is_some() && matches!(&**value, Expr::Undefined))
     }
 
     pub(crate) fn initializer<'a>(&self, id: LocalId, init: Option<&'a Expr>) -> Option<&'a Expr> {
-        match (self.row(id).and_then(|row| row.iteration), init) {
+        match (self.binding(id), init) {
             (Some(Binding::YieldedValue), Some(Expr::Undefined)) => None,
             (_, init) => init,
         }
@@ -299,32 +413,14 @@ impl<'h> Locals<'h> {
             && self.rows[local].flags.contains(LocalFlags::GENERATED)
         {
             // Initialization and release write undefined outside the yielded value's lifetime.
-            self.rows[local].iteration = Some(Binding::YieldedValue);
+            self.rows[local].role = Some(Binding::YieldedValue);
         }
     }
 
-    pub(crate) fn index_elements(
-        &mut self,
-        statements: &'h [Stmt],
-        mut position: impl FnMut(&Expr, usize),
-    ) {
-        let mut ordinals = HashMap::<LocalId, usize>::new();
+    pub(crate) fn index_elements(&mut self, statements: &'h [Stmt]) {
         for [previous, statement] in statements.array_windows() {
-            let Some((element, binds)) = self.recognize_element(statement) else {
-                continue;
-            };
-            if let Expr::IndexGet { index, .. } = element.value
-                && matches!(
-                    runtime(index),
-                    Some(("arrayRecordIndex", [Expr::LocalGet(_)]))
-                )
-            {
-                let next = ordinals.entry(element.done).or_default();
-                position(index, *next);
-                *next += 1;
-            }
-            if binds
-                && matches!(previous, Stmt::Let {id, init: Some(Expr::Undefined), ..} if *id == element.id)
+            if let Some(element) = self.recognize_element(statement)
+                && matches!(definition(previous), Some((id, Expr::Undefined)) if id == element.id)
                 && let Some(local) = self.index(element.id)
             {
                 self.rows[local].element = Some(self.elements.len());
@@ -334,10 +430,10 @@ impl<'h> Locals<'h> {
     }
 
     pub(crate) fn element<'a>(&self, statements: &'a [Stmt]) -> Option<(Element<'h>, &'a [Stmt])> {
-        let [Stmt::Let { id, .. }, Stmt::If { condition, .. }, rest @ ..] = statements else {
+        let [previous, Stmt::If { condition, .. }, rest @ ..] = statements else {
             return None;
         };
-        let element = self.bound_element(*id)?;
+        let element = self.bound_element(definition(previous)?.0)?;
         std::ptr::eq(condition, element.condition).then_some((*element, rest))
     }
 
@@ -345,7 +441,7 @@ impl<'h> Locals<'h> {
         self.elements.get(self.row(id)?.element?)
     }
 
-    fn recognize_element(&self, stmt: &'h Stmt) -> Option<(Element<'h>, bool)> {
+    fn recognize_element(&self, stmt: &'h Stmt) -> Option<Element<'h>> {
         let Stmt::If {
             condition,
             then_branch,
@@ -363,12 +459,9 @@ impl<'h> Locals<'h> {
         if !matches!(&**missing, Expr::Undefined) {
             return None;
         }
-        let indexed = pull.iter().find_map(|stmt| match stmt {
-            Stmt::Let {
-                init: Some(init), ..
-            } => self.dense_branch(init),
-            _ => None,
-        })?;
+        let indexed = pull
+            .iter()
+            .find_map(|stmt| self.dense_branch(definition(stmt)?.1))?;
         let (success, test) = match indexed {
             Expr::Conditional {
                 condition,
@@ -380,12 +473,12 @@ impl<'h> Locals<'h> {
         let Expr::Sequence(steps) = success else {
             return None;
         };
-        let (first, remaining) = steps.split_first()?;
-        let (value, binds) = match first {
-            Expr::LocalSet(target, value) if target == id => (value.as_ref(), true),
-            elision @ Expr::IndexGet { .. } => (elision, false),
-            _ => return None,
+        let [Expr::LocalSet(target, value), remaining @ ..] = steps.as_slice() else {
+            return None;
         };
+        if target != id {
+            return None;
+        }
         let advance = remaining
             .first()
             .filter(|expr| !matches!(expr, Expr::Bool(_)));
@@ -393,16 +486,13 @@ impl<'h> Locals<'h> {
             Some(test) => Availability::Test(test),
             None => Availability::Known(matches!(steps.last(), Some(Expr::Bool(false)))),
         };
-        Some((
-            Element {
-                id: *id,
-                value,
-                advance,
-                done: *done,
-                condition,
-                available,
-            },
-            binds,
-        ))
+        Some(Element {
+            id: *id,
+            value,
+            advance,
+            done: *done,
+            condition,
+            available,
+        })
     }
 }

@@ -166,9 +166,6 @@ fn intrinsic_operand_types(
     };
     let res_ty = || op.deref(ctx).get_result(0).get_type(ctx);
     match intrinsic {
-        crate::intrinsics::Intrinsic::BytesFromArray => {
-            expected[0] = op.deref(ctx).get_operand(0).get_type(ctx);
-        }
         _ if intrinsic.int32_operands() => {
             for (expected, arg) in expected.iter_mut().zip(op.deref(ctx).operands()) {
                 let ty = arg.get_type(ctx);
@@ -251,7 +248,7 @@ fn operand_types(
                 .deref(ctx)
                 .value();
         }
-    } else if Operation::get_op::<AwaitOp>(original, ctx).is_some() {
+    } else if kind == crate::semantics::OperationKind::Await {
         let promise = operand_ty(ctx, 0);
         let payload = TypedHandle::<PromiseType>::from_handle(promise, ctx)?
             .deref(ctx)

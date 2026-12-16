@@ -8,6 +8,13 @@ pub(crate) enum ClassShape<'s> {
 }
 
 impl<'s> ClassShape<'s> {
+    pub(crate) fn class_id(self) -> Option<crate::source::ClassId> {
+        crate::source::ClassId::of(match self {
+            Self::Source(c) => c,
+            Self::Instance(c) => c.declaration,
+        })
+    }
+
     pub(crate) fn name(self) -> &'s str {
         match self {
             Self::Source(c) => &c.name,

@@ -45,21 +45,14 @@ impl Shapes<'_, Preparing<'_>> {
         let types = &*self.types.source;
         let mut cases = Vec::new();
         let mut absent = None;
-        let members = match types.kind(ty) {
-            TyKind::Union(span) => types.ty_slice(span),
-            _ => std::slice::from_ref(&ty),
-        };
-        for &member in members {
-            let state = match types.kind(member) {
-                TyKind::Func(identity) => {
-                    cases.push((func_tag(identity), self.callable_environment(identity)));
-                    continue;
-                }
-                TyKind::Void => perry_mir::Absence::Undefined,
-                TyKind::Null => perry_mir::Absence::Null,
-                _ => return Ok(None),
-            };
-            absent = perry_mir::Absence::join_optional(absent, Some(state));
+        for &member in types.alternatives(&ty) {
+            if let TyKind::Func(identity) = types.kind(member) {
+                cases.push((func_tag(identity), self.callable_environment(identity)));
+            } else if let Some(state) = member.absence() {
+                absent = perry_mir::Absence::join_optional(absent, Some(state));
+            } else {
+                return Ok(None);
+            }
         }
         if cases.is_empty() {
             return Ok(None);

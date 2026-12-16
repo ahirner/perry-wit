@@ -1,5 +1,14 @@
 //! Compiler-generated synthetic calls recognized during HIR lowering.
 use super::*;
+use crate::engine::solve::Runtime;
+
+pub(crate) fn stringify_options(expr: &Expr) -> [Option<&Expr>; 2] {
+    match expr {
+        Expr::JsonStringifyFull(_, replacer, space) => [replacer, space]
+            .map(|arg| (!matches!(**arg, Expr::Null | Expr::Undefined)).then_some(arg.as_ref())),
+        _ => [None, None],
+    }
+}
 
 /// The operand of `util.types.isUint8Array(value)`.
 pub(crate) fn is_uint8_array(expr: &Expr) -> Option<&Expr> {
@@ -29,7 +38,8 @@ pub(crate) fn is_source_extern(name: &str, offset: u32) -> bool {
 }
 
 pub(crate) fn global_receiver(expr: &Expr) -> bool {
-    matches!(expr, Expr::GlobalGet(0)) || global_name(expr) == Some("globalThis")
+    matches!(expr, Expr::GlobalGet(0) | Expr::GlobalThisExpr)
+        || global_name(expr) == Some("globalThis")
 }
 
 /// The name of a global binding that `expr` reads: a named property of the global object, which
@@ -45,9 +55,9 @@ pub(crate) fn global_name(expr: &Expr) -> Option<&str> {
 
 /// A realm lookup that HIR leaves to the guest. A bare binding throws on absence,
 /// while the lookup HIR emits for `typeof` returns undefined.
-pub(crate) enum GlobalLookup<'a> {
-    Required(&'a str),
-    Optional(&'a str),
+pub(crate) struct GlobalLookup<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) required: bool,
 }
 
 impl<'a> GlobalLookup<'a> {
@@ -56,15 +66,22 @@ impl<'a> GlobalLookup<'a> {
             Expr::PropertyGet {
                 object, property, ..
             } if matches!(object.as_ref(), Expr::GlobalGet(0))
-                && !perry_hir::analysis::is_global_intrinsic_value_name(property) =>
+                && property != "globalThis"
+                && crate::engine::boundary::Home::namespace(property).is_none() =>
             {
-                Some(Self::Required(property))
+                Some(Self {
+                    name: property,
+                    required: true,
+                })
             }
             Expr::Call { callee, args, .. }
                 if matches!(callee.as_ref(), Expr::ExternFuncRef { name, .. } if name == "js_global_get_optional")
                     && let [Expr::String(name)] = args.as_slice() =>
             {
-                Some(Self::Optional(name))
+                Some(Self {
+                    name,
+                    required: false,
+                })
             }
             _ => None,
         }
@@ -102,6 +119,15 @@ pub(crate) enum MemberKey<'h> {
 }
 
 impl<'h> MemberKey<'h> {
+    pub(crate) fn computed(expr: &'h Expr, offset: u32) -> Self {
+        match expr {
+            Expr::String(name) if perry_mir::array_index(name.as_bytes()).is_none() => {
+                Self::Named(name, offset)
+            }
+            _ => Self::Computed(expr, offset),
+        }
+    }
+
     pub(crate) fn offset(self) -> u32 {
         match self {
             Self::Named(_, offset) | Self::Computed(_, offset) => offset,
@@ -131,59 +157,145 @@ pub(crate) fn member(callee: &Expr) -> Option<(&Expr, MemberKey<'_>)> {
             index,
             byte_offset,
             ..
-        } => match index.as_ref() {
-            Expr::String(name) if crate::engine::boundary::prototype_method(name) => {
-                Some((object, MemberKey::Named(name, *byte_offset)))
+        } => Some((object, MemberKey::computed(index, *byte_offset))),
+        Expr::Uint8ArrayGet { array, index } => Some((array, MemberKey::computed(index, 0))),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Access<'h> {
+    Read,
+    Assign(&'h Expr),
+    Update {
+        op: &'h perry_hir::ir::BinaryOp,
+        prefix: bool,
+        strict: bool,
+    },
+    Delete,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Reference<'h> {
+    pub(crate) object: &'h Expr,
+    pub(crate) key: MemberKey<'h>,
+    pub(crate) access: Access<'h>,
+}
+
+impl<'h> Reference<'h> {
+    pub(crate) fn of(expr: &'h Expr) -> Option<Self> {
+        use Access::*;
+        use MemberKey::*;
+        let (object, key, access): (&Expr, _, _) = match expr {
+            Expr::UrlSetPathname { url, value } => (url, Named("pathname", 0), Assign(value)),
+            Expr::PropertySet {
+                object,
+                property,
+                value,
+                byte_offset,
+                ..
+            } => (object, Named(property, *byte_offset), Assign(value)),
+            Expr::IndexSet {
+                object,
+                index,
+                value,
+                byte_offset,
+                ..
+            } => (
+                object,
+                MemberKey::computed(index, *byte_offset),
+                Assign(value),
+            ),
+            Expr::PutValueSet {
+                target,
+                key,
+                value,
+                byte_offset,
+                ..
+            } => (
+                target,
+                MemberKey::computed(key, *byte_offset),
+                Assign(value),
+            ),
+            Expr::Uint8ArraySet {
+                array,
+                index,
+                value,
+            } => (array, MemberKey::computed(index, 0), Assign(value)),
+            Expr::PropertyUpdate {
+                object,
+                property,
+                byte_offset,
+                op,
+                prefix,
+                strict,
+                ..
+            } => (
+                object,
+                Named(property, *byte_offset),
+                Update {
+                    op,
+                    prefix: *prefix,
+                    strict: *strict,
+                },
+            ),
+            Expr::IndexUpdate {
+                object,
+                index,
+                byte_offset,
+                op,
+                prefix,
+                strict,
+                ..
+            } => (
+                object,
+                MemberKey::computed(index, *byte_offset),
+                Update {
+                    op,
+                    prefix: *prefix,
+                    strict: *strict,
+                },
+            ),
+            Expr::Delete(target) => {
+                let (object, key) = member(target)?;
+                (object, key, Delete)
             }
-            _ => Some((object, MemberKey::Computed(index, *byte_offset))),
-        },
-        Expr::Uint8ArrayGet { array, index } => Some((array, MemberKey::Computed(index, 0))),
-        _ => None,
-    }
-}
-
-pub(crate) fn member_assignment(expr: &Expr) -> Option<(&Expr, MemberKey<'_>, &Expr)> {
-    use MemberKey::{Computed, Named};
-    match expr {
-        Expr::PropertySet {
+            _ => {
+                let (object, key) = member(expr)?;
+                (object, key, Read)
+            }
+        };
+        Some(Self {
             object,
-            property,
-            value,
-            byte_offset,
-            ..
-        } => Some((object, Named(property, *byte_offset), value)),
-        Expr::IndexSet {
-            object,
-            index,
-            value,
-            byte_offset,
-            ..
-        } => Some((object, Computed(index, *byte_offset), value)),
-        Expr::PutValueSet {
-            target,
             key,
-            value,
-            byte_offset,
-            ..
-        } => {
-            let key = match key.as_ref() {
-                Expr::String(name) => Named(name, *byte_offset),
-                expr => Computed(expr, *byte_offset),
-            };
-            Some((target, key, value))
-        }
-        _ => None,
+            access,
+        })
+    }
+
+    pub(crate) fn writes(self) -> bool {
+        !matches!(self.access, Access::Read)
+    }
+
+    pub(crate) fn operands(self) -> impl Iterator<Item = &'h Expr> {
+        let index = match self.key {
+            MemberKey::Computed(index, _) => Some(index),
+            MemberKey::Named(..) => None,
+        };
+        let rhs = match self.access {
+            Access::Assign(value) => Some(value),
+            _ => None,
+        };
+        std::iter::once(self.object).chain(index).chain(rhs)
     }
 }
 
-pub(crate) fn call_arguments(expr: &Expr) -> Option<(&[Expr], u32)> {
-    let args = match expr {
+pub(crate) fn call_arguments(expr: &Expr) -> Option<&[Expr]> {
+    match expr {
         Expr::New { args, .. } | Expr::Call { args, .. } | Expr::StaticMethodCall { args, .. } => {
-            args
+            Some(args)
         }
-        _ => return None,
-    };
-    Some((args, expr.byte_offset()?))
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -210,21 +322,15 @@ impl LiteralOp {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Delegate<'a> {
-    Step(&'a Expr, &'a Expr),
-    Kind(&'a Expr),
-    Return(&'a Expr),
-    Throw(&'a Expr),
-}
+pub(crate) const THIS_BEFORE_SUPER: &str = "Must call super constructor in derived class before accessing 'this' or returning from derived constructor";
 
 pub(crate) enum RuntimeCall<'a> {
-    Delegate(&'a Expr, Delegate<'a>),
+    ToNumeric(&'a Expr),
     MapStorage(&'a Expr),
     Literal(LiteralOp, &'a [Expr]),
-    Unresolved(&'a str),
-    Uninitialized(&'a str),
-    Iterator(&'a Expr, crate::collections::IteratorMethod, bool),
+    Unresolved(&'a str, Runtime),
+    Throw(perry_mir::ErrorKind, std::borrow::Cow<'a, str>),
+    Iterator(&'a Expr, perry_mir::iteration::IteratorView),
     CollectionEpoch,
     CollectionCursor {
         collection: &'a Expr,
@@ -262,35 +368,30 @@ pub(crate) fn collection_slot(op: perry_mir::Intrinsic, args: &[Expr]) -> Option
     (slot == slot.trunc() && (0.0..4.0).contains(&slot)).then_some(slot as usize)
 }
 
-pub(crate) fn checked_local<'a>(
-    callee: &Expr,
-    args: &'a [Expr],
-) -> Option<(LocalId, Option<&'a Expr>)> {
-    use perry_hir::tdz_check::{TDZ_CHECK, TDZ_CHECK_THEN};
-    let Expr::ExternFuncRef { name, .. } = callee else {
+pub(crate) fn checked_local(expr: &Expr) -> Option<(LocalId, &str, Option<&Expr>)> {
+    let local = perry_hir::tdz_check::checked_binding(expr)?;
+    let [_, Expr::String(name), value @ ..] = call_arguments(expr)? else {
         return None;
     };
-    match (name.as_str(), args) {
-        (TDZ_CHECK, [Expr::LocalGet(id), Expr::String(_)]) => Some((*id, None)),
-        (TDZ_CHECK_THEN, [Expr::LocalGet(id), Expr::String(_), value]) => Some((*id, Some(value))),
-        _ => None,
-    }
+    Some((local, super::strip_module_prefix(name), value.first()))
 }
 
 pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<RuntimeCall<'a>> {
+    use RuntimeCall::Throw;
     use perry_hir::tdz_check::TDZ_THROW;
+    use perry_mir::ErrorKind::{ReferenceError, SyntaxError, TypeError};
     let Expr::ExternFuncRef { name, .. } = callee else {
         return None;
     };
-    if let Some(member) = crate::modules::runtime_member(name) {
+    let member = crate::modules::runtime_member(name);
+    if let (TDZ_THROW, [Expr::String(name)]) = (member.unwrap_or(name), args) {
+        return Some(Throw(ReferenceError, tdz_message(name).into()));
+    }
+    if let Some(member) = member {
         return Some(match (member, args) {
             ("mapWithStorage", [rows]) => RuntimeCall::MapStorage(rows),
-            ("makeIterator", [source, Expr::String(method), Expr::Bool(array)]) => {
-                RuntimeCall::Iterator(
-                    source,
-                    crate::collections::IteratorMethod::named(method)?,
-                    *array,
-                )
+            ("makeIterator", [source, Expr::String(view)]) => {
+                RuntimeCall::Iterator(source, perry_mir::iteration::IteratorView::from_name(view)?)
             }
             ("appendArraySlot", [array, value]) => RuntimeCall::AppendArraySlot(array, value),
             ("nativeTypedArray", [_]) => RuntimeCall::NativeTypedArray { iterator: false },
@@ -307,25 +408,60 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
         return Some(RuntimeCall::Literal(op, args));
     }
     Some(match (name.as_str(), args) {
-        ("js_iterator_delegate_kind", [iter, kind]) => {
-            RuntimeCall::Delegate(iter, Delegate::Kind(kind))
+        ("js_to_numeric", [value]) => RuntimeCall::ToNumeric(value),
+        ("js_global_get_or_throw_unresolved", [Expr::String(name)]) => {
+            RuntimeCall::Unresolved(name, Runtime::GlobalBinding)
         }
-        ("js_iterator_delegate_step", [iter, method, value]) => {
-            RuntimeCall::Delegate(iter, Delegate::Step(method, value))
+        ("js_global_assign_existing_or_throw", [Expr::String(name), _]) => {
+            RuntimeCall::Unresolved(name, Runtime::AssignGlobal)
         }
-        ("js_iterator_delegate_return", [iter, value]) => {
-            RuntimeCall::Delegate(iter, Delegate::Return(value))
+        ("js_global_update", [Expr::String(name), _, _]) => {
+            RuntimeCall::Unresolved(name, Runtime::UpdateGlobal)
         }
-        ("js_iterator_delegate_throw", [iter, value]) => {
-            RuntimeCall::Delegate(iter, Delegate::Throw(value))
+        // HIR folds both references of an unbound x = x into this call.
+        ("js_throw_reference_error_unresolvable_assignment", [Expr::String(name)]) => {
+            RuntimeCall::Unresolved(name, Runtime::ReassignGlobal)
+        }
+        ("js_throw_reference_error_this_before_super", []) => {
+            Throw(ReferenceError, THIS_BEFORE_SUPER.into())
         }
         (
-            "js_global_get_or_throw_unresolved"
-            | "js_global_assign_existing_or_throw"
-            | "js_global_update",
-            [Expr::String(name), ..],
-        ) => RuntimeCall::Unresolved(name),
-        (TDZ_THROW, [Expr::String(name)]) => RuntimeCall::Uninitialized(name),
+            "js_throw_reference_error_unresolved_get"
+            | "js_throw_reference_error_unresolved_assignment",
+            [],
+        ) => Throw(
+            ReferenceError,
+            "Cannot access uninitialized binding before initialization".into(),
+        ),
+        ("js_throw_reference_error_super_delete", []) => {
+            Throw(ReferenceError, "Unsupported reference to 'super'".into())
+        }
+        ("js_throw_eval_syntax_error", [Expr::String(message)]) => {
+            Throw(SyntaxError, message.as_str().into())
+        }
+        ("js_throw_strict_eval_arguments_syntax_error", []) => Throw(
+            SyntaxError,
+            "Unexpected eval or arguments in strict mode".into(),
+        ),
+        ("js_throw_type_error_const_assignment", [Expr::String(_)]) => {
+            Throw(TypeError, "Assignment to constant variable.".into())
+        }
+        ("js_throw_restricted_function_property_assignment", []) => {
+            Throw(TypeError, "Restricted function property assignment".into())
+        }
+        ("js_throw_symbol_constructor_type_error", []) => {
+            Throw(TypeError, "Symbol is not a constructor".into())
+        }
+        ("js_throw_bigint_constructor_type_error", []) => {
+            Throw(TypeError, "BigInt is not a constructor".into())
+        }
+        ("js_throw_json_constructor_type_error", []) => {
+            Throw(TypeError, "JSON is not a constructor".into())
+        }
+        ("js_throw_math_constructor_type_error", []) => {
+            Throw(TypeError, "Math is not a constructor".into())
+        }
+        ("js_throw_not_a_constructor", []) => Throw(TypeError, "value is not a constructor".into()),
         ("js_map_compaction_epoch" | "js_set_compaction_epoch", _) => RuntimeCall::CollectionEpoch,
         ("js_map_cursor_next" | "js_set_cursor_next", [collection, index, _]) => {
             RuntimeCall::CollectionCursor { collection, index }

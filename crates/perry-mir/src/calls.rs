@@ -6,17 +6,14 @@ use crate::operation_schema::op_schema;
 use crate::signatures::{OutputContract, ResultType, Signature, Ty};
 use crate::types::PromiseType;
 use pliron::{
-    builtin::{
-        attributes::IdentifierAttr, ops::FuncOp, type_interfaces::FunctionTypeInterface,
-        types::FunctionType,
-    },
+    builtin::{attributes::IdentifierAttr, ops::FuncOp, type_interfaces::FunctionTypeInterface},
     common_traits::Verify,
     context::{Context, Ptr},
     identifier::Identifier,
     op::Op,
     operation::Operation,
     result::Result,
-    r#type::{TypeHandle, Typed, TypedHandle},
+    r#type::{TypeHandle, Typed},
     value::Value,
     verify_err,
 };
@@ -46,8 +43,7 @@ fn callee_signature(
         .lookup_symbol_in_nearest_table(ctx, op, callee)
         .and_then(|symbol| Operation::get_op::<FuncOp>(symbol.get_operation(), ctx))
     {
-        let ty = TypedHandle::<FunctionType>::from_handle(function.get_type(ctx), ctx)?;
-        let ty = ty.deref(ctx);
+        let ty = function.get_type(ctx).deref(ctx);
         return Ok((ty.arg_types(), ty.res_types()));
     }
     let loc = Operation::get_op_dyn(op, ctx).loc(ctx);
@@ -108,17 +104,23 @@ op_schema! {
 }
 
 op_schema! {
-    /// Wait for a promise. Async splitting lowers each `await` into a state-machine suspension
-    /// point that continues inline when the promise is already settled.
+    /// Suspend until the next reaction job even if the input is already fulfilled.
     pub AwaitOp(promise) -> fallible;
     name = "perry.await";
     format = "$0 ` : ` type($0)";
     constructors { pub new(promise: Value) => infer(promise); }
-    result(ctx, promise: Value): TypeHandle = Ok(
-        TypedHandle::<PromiseType>::from_handle(promise.get_type(ctx), ctx)?
-            .deref(ctx)
-            .value(),
-    );
+    result(ctx, promise: Value): TypeHandle = PromiseType::payload(ctx, promise.get_type(ctx));
+    error = CallErr::Await;
+    invalid_source = CallErr::Await;
+}
+
+op_schema! {
+    /// Pass a private resolution job directly to the async return without a second reaction.
+    pub ForwardOp(promise) -> fallible;
+    name = "perry.forward";
+    format = "$0 ` : ` type($0)";
+    constructors { pub new(promise: Value) => infer(promise); }
+    result(ctx, promise: Value): TypeHandle = PromiseType::payload(ctx, promise.get_type(ctx));
     error = CallErr::Await;
     invalid_source = CallErr::Await;
 }

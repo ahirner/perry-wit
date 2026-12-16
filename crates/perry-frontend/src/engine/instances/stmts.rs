@@ -1,59 +1,73 @@
 //! Local storage and statement contexts for each solved instance.
 use super::*;
+use crate::engine::{Storage, boundary::Binding, types::LocalIdx};
+
+impl Storage {
+    pub(in crate::engine) fn local(ty: Ty, cell: Option<LocalId>) -> Self {
+        match cell {
+            Some(local) => Self::Boxed { ty, local },
+            None => Self::Value(ty),
+        }
+    }
+}
 
 impl<'h> InstancePlanner<'h, '_, '_> {
-    pub(super) fn prepare_local(
-        &mut self,
+    fn value_storage(&self, ty: Ty, cell: Option<LocalId>, flags: LocalFlags) -> Option<Storage> {
+        if let Some(ident) = self
+            .types
+            .erased_function(ty, &self.solved.escaping_env_templates)
+        {
+            return Some(Storage::ErasedFunction(
+                flags
+                    .contains(LocalFlags::PARAM)
+                    .then(|| self.index.view(ident.template).func_id),
+            ));
+        }
+        if !self.is_resolved(ty) {
+            return None;
+        }
+        Some(Storage::local(ty, cell))
+    }
+
+    pub(super) fn binding_storage(
+        &self,
         inst_id: InstanceId,
-        binding: &crate::engine::boundary::SourceLocal<'_>,
-    ) -> Result<()> {
-        use crate::engine::Storage;
-        let local = self.index.locals.rows[binding.local];
+        index: LocalIdx,
+        binding: Binding<'_>,
+    ) -> Result<Option<Storage>> {
+        let local = self.index.locals.rows[index];
         let id = local.id;
-        let name = binding.name;
-        let loc = self.local_location(CaptureOwner::Instance(inst_id), binding.local);
-        let resolved = loc.map(|loc| self.solved.locations[loc]);
-        let is_inferred = !local.flags.is_explicit();
-        let solved = match resolved {
-            // A function declaration boxed at its creation holds a dynamic value.
-            Some(Ty::DYNAMIC) => Some(Ty::DYNAMIC),
-            Some(t)
-                if let TyKind::Func(identity) = self.types.kind(t)
-                    && !self.is_env_template(identity.template) =>
-            {
-                self.locals[inst_id].push((binding.local, Storage::ErasedFunction(None)));
-                return Ok(());
+        let inst = &self.solved.instances[inst_id];
+        if let Binding::Parameter(param) = binding
+            && !inst.is_witness
+            && self.index.parameter_use(inst.template, param)
+                == crate::engine::boundary::ParameterUse::Unused
+        {
+            return Ok(Some(Storage::UnusedArgument));
+        }
+        let (loc, resolved) = self
+            .local_value(CaptureOwner::Instance(inst_id), index)
+            .unzip();
+        let cell = local.cell().then_some(id);
+        if let Some(storage) = resolved.and_then(|ty| self.value_storage(ty, cell, local.flags)) {
+            return Ok(Some(storage));
+        }
+        let name = match binding {
+            Binding::Parameter(param) => {
+                if !inst.is_witness && local.implicit_parameter() {
+                    let view = self.index.view(inst.template);
+                    let err=diag!(codes::MISSING_TYPE_ANNOTATION, "cannot infer the type of parameter '{}' of '{}'", param.name, view.display_name(self.locations))
+                    .with_help("Add a concrete type annotation to this binding, parameter, or function return.");
+                    return Err(self.attach_inst_chain(self.annotate_local(err, id), inst_id));
+                }
+                return Ok(Some(Storage::local(local.declared, cell)));
             }
-            // An annotation with `any` anywhere in it or a function takes the solved type.
-            Some(t)
-                if self.is_resolved(t)
-                    && (is_inferred
-                        || local.declared == Ty::DYNAMIC
-                        || !self.types.fixes_layout(local.declared)
-                        || matches!(
-                            self.types.kind(local.declared),
-                            TyKind::Array(Ty::DYNAMIC)
-                        )
-                        || self.types.has_tracked_array(t)
-                        || matches!(self.types.kind(t), TyKind::ClassInst(_))) =>
-            {
-                Some(t)
-            }
-            Some(t)
-                if matches!(
-                    self.types.kind(t),
-                    TyKind::Cell {
-                        kind: CellKind::Dict,
-                        ..
-                    }
-                ) =>
-            {
-                Some(t)
-            }
+            Binding::Local(name) => name,
+        };
+        match resolved {
             Some(t)
                 if let TyKind::Cell { loc, kind } = self.types.kind(t)
-                    && kind.is_array()
-                    && !self.is_resolved(t) =>
+                    && kind.is_array() =>
             {
                 let mut err = diag!(
                     codes::MISSING_TYPE_ANNOTATION,
@@ -66,10 +80,10 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     err = err.with_note("its inferred element type nests itself");
                 }
                 let err = self.annotate_local(err, id);
-                return Err(self.attach_inst_chain(err, inst_id));
+                Err(self.attach_inst_chain(err, inst_id))
             }
             Some(Ty::OPEN)
-                if is_inferred
+                if !local.flags.is_explicit()
                     && loc
                         .is_some_and(|loc| self.solved.self_nested_locs.contains(loc.index())) =>
             {
@@ -79,21 +93,12 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 )
                 .with_help("Add a concrete type annotation to this binding.");
                 let err = self.annotate_local(err, id);
-                return Err(self.attach_inst_chain(err, inst_id));
+                Err(self.attach_inst_chain(err, inst_id))
             }
-            _ => None,
-        };
-        let storage = match self.cell_init(binding.local) {
-            Some(init) => Storage::Boxed {
-                ty: solved.unwrap_or(local.declared),
-                init,
-            },
-            None => match solved {
-                Some(ty) => Storage::Value(ty),
-                None => return Ok(()),
-            },
-        };
-        self.locals[inst_id].push((binding.local, storage));
-        Ok(())
+            _ => Ok(cell.map(|id| Storage::Boxed {
+                ty: local.declared,
+                local: id,
+            })),
+        }
     }
 }

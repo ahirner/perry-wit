@@ -4,7 +4,10 @@ use crate::runtime;
 
 pub(crate) fn next_boundary(text: &[u8], pos: usize) -> usize {
     let mut next = pos + 1;
-    while text.get(next).is_some_and(|b| b & 0xc0 == 0x80) {
+    while text
+        .get(next)
+        .is_some_and(|b| perry_rt_sys::utf8::is_continuation(*b))
+    {
         next += 1;
     }
     next

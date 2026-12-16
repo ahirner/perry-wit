@@ -55,23 +55,69 @@ A WIT resolver and declaration ID identify one type across SDK paths, re-exports
 
 ## Type inference
 
-A worklist solver iterates over templates, locals, storage cells, and call sites until their types stabilize. Writes through aliases constrain empty arrays, non-reassigned `{}` initializers, and promises across branches and loops. Arrays can widen to unions, inferred dictionaries require a single value type, and `any` containers stay dynamic.
+The solver prioritizes new specializations over readers awaiting another evaluation. Each body or callback subscribes to the facts it reads, including absent slots. A new reference, write, exposure or earlier delivery wakes its readers even when result types stay the same. The solver checks reachability after creating instances and before convergence. It removes subscriptions for retired instances and schedules their bodies and callbacks if they become reachable again.
+
+An evaluation shares prototype walks, property inventories and slot reads. If an input changes during the evaluation, the solver discards these cached reads immediately and keeps listening for further changes. Already evaluated operands retain their values. After the worklist drains, empty elements settle to `never`. An observed reference with a type but no remaining evidence becomes open.
+
+### Bindings
+
+The frontend records each declaration’s initializer, assignments and captures in `LocalInfo`. It consults the source where HIR represents a missing initializer and an explicit `undefined` alike. A generator frame slot reserves space without contributing a value to inference.
+
+Lowering chooses a local, a module slot or a shared cell. A [binding](docs/src/semantics.md#bindings) that code can access before initialization carries a readiness bit and its source name. If no path reaches the declaration, its payload type settles to `never`. A captured loop variable gets a fresh cell before the first test and before each update.
 
 ### Storage origins
 
-A logical type determines which operations a reference permits. Its storage origin tracks the layout required by writes through any alias. A branch can require compatible layouts for several origins while writing to only the selected object. Incompatible references in an open slot share a boxed representation.
+**Possible aliases constrain layout. Sharing a layout supplies no evidence of aliasing.** A logical type determines which operations a value permits. A specialization key keeps logical structure, independent of which arguments refer to the same object. A value location in `Facts` holds a logical type and its provenance. A scalar can depend on a field without referencing the object that owns it. Only physical layout locations can merge.
 
-A specialization uses formal origins so independent allocations can share code. Writes propagate to the caller's storage, and results substitute the caller's origins back into nested fields and slots.
+An origin names an allocation, an input, a deferred read or a call outcome. An open set retains its known members. Empty sets and singletons fit in the value. Larger sets share interned slices of occupied bitmap words. Each object has slots for fields, tuple positions, array elements and other projections. Stores join the evaluated value into every possible destination. Replacing a field preserves references previously read from it. An unknown key overlaps future keys. A read subscribes to the object even before the first matching store.
 
-Array literals are growable by default. Tuple annotations and `as const` supply positional context. A tuple can use a record layout in isolation or share an array layout with a mutable alias.
+An array can share its element layout with another array and still have different holes. Deletions, elisions and writes that can extend the length contribute possible absences to the array's origin. Iteration queries those absences through the same call substitutions as a field read.
 
-### Generic inference
+A local that saves an unknown object gives it a stable name without proving freshness. Reads project known members and keep an open result for unknown ones. Exposure follows stored references, including later additions. Every exposed object sees the same residual writes in its scope. Looking up one method on an unknown receiver therefore needs no scan of unrelated exposed objects.
 
-The solver matches parameter patterns against arguments. A free type parameter binds the whole argument, including nested origins. Structured patterns project fields, tuple slots, elements, promise results, and callable signatures. Alias expansion is bounded. Callback checks use the resolved substitution.
+A closure refers to the bindings it captures, including module bindings. An unknown call can retain the callee, receiver and arguments. Following their references exposes the captured values and any later replacements. A sibling closure can still keep other bindings private.
+
+At each executing call, one substitution binds parameters, receiver and captured bindings, then imports reachable writes, escapes, returns and throws. Requesting a witness alone executes no call. A deferred read or callback uses the references supplied by its caller. The loop header subscribes to writes on its back edge.
+
+An allocation travels with the return, throw or store that reaches it. A fresh result keeps its allocation site and up to two call edges. A callback keeps the outer caller and the edge that distinguishes allocations inside the callback. Deeper contexts can merge. A cycle needs a persistent image, which grows on the same worklist.
+
+For `rows.push([a, "x"])`, the element slot of `rows` receives the tuple, and its first position holds a reference to `a`. A write through a wider view of `rows[0][0]` requires the allocator, call signatures, stores and reads to agree on the representation of `undefined`. Another list using that representation retains its own contents. Lowering receives the resolved layouts. The origin graph ends at inference.
+
+A structural annotation can describe a view of an existing record. Arguments and results keep the original object, including any extra fields. If a conditional selects between two records, both allocations must support the shared field layout. The compiler checks the actual allocations after substitution. A fresh literal can take its destination layout at construction.
+
+### Property access
+
+A property read can select a data slot or call a getter. The solver tracks both possibilities and keeps the lookup base separate from the receiver. In `super.x` the getter comes from the prototype and runs with the original `this`. Its result carries the references returned by that call. A setter receives the original argument. Lowering uses the selected access at the source site.
+
+A named read checks its indexed slot and any overlapping computed writes or deletions. When a loop iterates a known set of names, the solver keeps each name paired with the values derived from that iteration. Copying a descriptor under the same name preserves that association. Two properties can still refer to the same function. A reassigned key or an unknown set of names requires the union of possible values.
+
+Checking presence, inspecting a descriptor and deleting a key do not read the property value. Copying takes a snapshot of own keys, checks each key’s current enumerability and then reads it. A getter can delete a later key. `Object.assign` writes through a target setter. Object spread creates an own data property.
+
+### Narrowing
+
+The solver invalidates guards on a binding when an assignment replaces it. A property write invalidates guards on overlapping paths through any alias. Accessors contribute the writes of the functions they invoke. For a fresh, unexposed object, a read can reuse a previous store while the physical slot accommodates all reachable writes.
+
+Calls project writes at the earliest job in which they can occur. A queued write constrains storage immediately and affects guards after suspension. A guard must hold on every incoming path. A write after a conditional `await` can still be synchronous along a path that skipped the suspension.
+
+At an opaque call or suspension, the solver checks which bindings other code can reassign and which properties it can reach and write. A saved scalar retains its own type. Lowering uses the surviving guards to select a tagged payload or unwrap a present value before adapting it to the caller’s expected layout.
+
+### Structural inference
+
+The frontend retains intersection operands through alias expansion and type argument substitution. The resolver recovers the underlying scalar for branded primitives and combines [record fields](docs/src/semantics.md#objects) by name. A shared record layout must preserve the slots visible through each alias. A WIT result can project away extra fields and supply omitted optional fields.
+
+`ChildPairs` matches fields by name, tuple slots and parameters by position, arrays by element and promises by fulfillment. Rebuilding the left type preserves its unmatched positions. A record index or callable result has its own slot. Record joins preserve field flags and JavaScript enumeration order.
+
+`require_layout` aligns corresponding mutable positions on assignment, joins and calls. Both sides subscribe to their layout roots. Equal elements inferred from writes can remain independent until their requirements diverge. A nullish-only leaf has no embedded layout to align with a parent. Recursive records reuse their declaration's field layouts. Tuple annotations and `as const` supply positional context. A compatible list view overlaps all tuple positions. Checking an annotation or pairing a formal with an argument creates no write.
+
+A free type parameter binds the original argument shape. Matching generic declarations pair their arguments directly. Other aliases expand under their own bindings with a bounded budget. Caller variables remain symbolic until substitution. Record fields and array method parameters give fresh literals context before conversion. A concrete element type constrains the layout of an empty literal. A callable signature leaves the layout to the functions stored there.
 
 ### Classes
 
-Each ordinary class evaluation owns one constructor and prototype. Direct construction, `super`, dynamic construction, and WIT resource signatures constrain the same open parameter slots. Only class type arguments specialize a generic class.
+Each ordinary class evaluation owns one constructor and prototype. Direct construction, `super`, dynamic construction, and WIT resource signatures constrain the same open parameter slots, including the element cell of an open rest parameter. Only class type arguments specialize a generic class.
+
+For `constructor(x) { this.stored = x }`, inference records a direct argument store. The executing call supplies the actual value. A method returning `this.stored` can carry that dependency through a recursive wrapper. The caller substitutes the receiver set and subscribes to each allocation and its matching slot. A narrower read requires a common primitive tag, direct construction and an ordinary prototype on every unexposed receiver. Exposure, an overlapping wildcard or inconsistent stores keep the shared representation. The proof preserves the accessor call and its effects.
+
+The HIR boundary separates constructor captures from source parameters and arguments so they never contribute to `length`, `arguments.length` or rest values.
 
 ### Export adaptation
 
@@ -85,7 +131,11 @@ Each specialization tracks thrown values in a storage cell. Synchronous calls pr
 
 A function identity names its template and capture owner. Static calls specialize directly. A finite set of callees stores one environment per identity. Strict equality compares both identity and environment, so closures used in comparisons get a distinct environment for each evaluation.
 
-Functions that escape into dynamic storage become callable JSON nodes with a dispatch arm and captured environment. A shared dispatcher preserves the receiver and argument count for calls, reflective construction, and generator methods. Mutable captures share cells across invocations.
+Reading or writing a function as an object, or storing it in a dynamic value, gives it a callable JSON node. A dispatch arm selects code. The receiver and captured environment come from the actual object. Two closures that share code can still have different captured cells. Each live arm contributes one row with its length and optional name.
+
+`SourceCall` describes calls, forwarded calls and construction for inference, effect substitution and lowering. All three expand literal spreads in the same order. A bound function retains the target, original receiver and argument prefix. Construction supplies its own receiver. The callee initializes parameters from the supplied arguments and allocates an `arguments` object only when observing the count alone is insufficient.
+
+A built-in’s home identifies the namespace, constructor or prototype that owns it. The ABI registry supplies its global visibility, prototype chain, display tag and native descriptor. Direct calls and calls through a saved function use the same member identity. Borrowed calls keep the supplied receiver.
 
 ### Composite layouts
 
@@ -102,9 +152,17 @@ Dictionaries lower to arrays of key-value entry records, allowing MIR heap analy
 `ProgramFacts` computes interprocedural numeric refinements (integer domains and intervals with two-step loop widening), purity and allocation effects, parameter escape provenance, receiver presence, regex origins, promise outcomes, and heap summaries across recursive call cycles. The numeric analysis propagates ranges forward and bitwidth demand backward [[3]](#ref-3).
 Refinements select native `i32`, `i64`, `f64`, or lossless tagged 64-bit `perry.numeric` representations and specialize synchronous and asynchronous callees for known integer arguments. Numeric ranges and heap facts eliminate redundant access checks.
 
-The MIR pipeline runs four sequential phases. Preparation promotes slots, specializes callees, inlines small leaves, and promotes read-only record parameters. Fixed-point simplification and closed-record SROA then run to convergence, guarded in debug and test builds by a lexicographical IR complexity measure. JSON round-trip normalization, unwrap reuse, and bounds elision run next, followed by a second cleanup fixed point. Finally, ownership lowering reuses uniquely owned appends in place, lowers single characters to Unicode scalars, splits oversized functions into parts the Wasm engine compiles separately (dominator subtrees and groups of branch-table arms with one entry and returning or scalar-selected exits), and assigns synchronous frame lifetimes.
+A MIR heap cell shares layout constraints with cells that can hold the same value. Object references travel forward along value flow. Sharing a layout never adds the other cell’s objects to the source. This also applies to the fulfillment slot of a promise.
 
-Shared WAT codecs use static layout descriptors for `JSON.parse` on known shapes, while `JSON.stringify` boxes a value into a dynamic node and serializes it in the standard library. A single-use stringify/parse pair lowers to a descriptor-driven deep copy when a compatible copy plan preserves observable fields and intervening effects preserve the snapshot.
+MIR preparation promotes slots, specializes callees, inlines small leaves, and promotes read-only record parameters.
+
+Each cleanup round runs one pliron canonicalization worklist. Local rules implement `CanonicalizeInterface` and notify the rewriter of changes so it can revisit users. The outer loop coordinates SCCP, block arguments, closed-record SROA and dead-code elimination. Debug and test builds check that each changing round decreases the IR complexity measure.
+
+JSON round-trip normalization, unwrap reuse, and bounds elision run next, followed by a second cleanup fixed point. Finally, ownership lowering reuses uniquely owned appends in place, lowers single characters to Unicode scalars, splits oversized functions into parts the Wasm engine compiles separately (dominator subtrees and groups of branch-table arms with one entry and returning or scalar-selected exits), and assigns synchronous frame lifetimes.
+
+A native descriptor selects a physical representation and a JSON conversion independently. For example, an absence-only field and a number share the same 64-bit carrier. Only the number accepts a numeric token. The ABI defines both decisions, slot access and absence encoding. The WAT decoder traverses fields and elements using dispatch generated from that table.
+
+`JSON.stringify` normally serializes a boxed value. MIR can replace a single-use stringify/parse pair with a native copy when the schemas preserve observable fields and intervening effects preserve the snapshot. The copy converts an undefined array element to `null` and omits an undefined object property.
 
 ## Code generation
 
@@ -114,7 +172,9 @@ Throwing functions return a WebAssembly multi-value exception status. `try`/`cat
 
 In `pliron-wasm`, irreducible CFGs receive guard dispatch before Ramsey's dominator-tree structuring [[1]](#ref-1). Constants rematerialize at use sites, single-use expressions in the same basic block stay on the WebAssembly operand stack when effect and trap ordering permits, and remaining values share WebAssembly locals across non-overlapping live ranges via interference-graph coloring with branch-argument coalescing.
 
-Canonical ABI boundary lowering emits core export wrappers directly in code generation: `<export>` (plus `cabi_post_<export>` for task-scoped synchronous exports) and, for each async export, the callback ABI entry points `[async-lift]<export>` and `[callback][async-lift]<export>` backed by an internal completion function. The linker re-exports `cabi_realloc` from the runtime whenever the world's boundary requires host-initiated guest allocation.
+The compiler and linker query `wit-parser` with the same selected world. Layout caches belong to that world. A borrow of a resource defined by an exported interface flattens to a pointer, even through an alias. Imported borrows and owned handles flatten to `i32`. The distinction matters before wasm32 lowering.
+
+Code generation emits core export wrappers for `<export>` (plus `cabi_post_<export>` for task-scoped synchronous exports) and, for each async export, the callback ABI entry points `[async-lift]<export>` and `[callback][async-lift]<export>` backed by an internal completion function. The linker re-exports `cabi_realloc` from the runtime whenever the world's boundary requires host-initiated guest allocation.
 
 ## Memory
 
@@ -133,17 +193,21 @@ Static data starts at address `16` above the reference sentinels, relocated libr
 
 ## Async
 
-Code generation splits each `async` function into a ramp function and a resume-state step function. Backward liveness spills values whose live ranges cross an `await` into the heap-allocated coroutine frame. Awaiting an already-settled promise continues inline.
+Code generation splits an `async` function into an entry point and a resume step. Backward liveness identifies values that must survive each `await` in the frame. MIR can project a fulfillment directly when a WIT import accepts a ready future.
 
-Each pending promise holds a task record with its settlement state, outcome, and an intrusive observer list whose nodes live directly inside suspended coroutine frames or combinator records. Settled outcomes stay retained for repeated observation [[4]](#ref-4), §3, so later observers borrow them directly.
-Guest-settled promises (`new Promise`) allocate pending task records settled through synthesized `resolve` and `reject` handles. `.then`, `.catch`, and `.finally` register reaction tasks on the input promise, and timers (`setTimeout`, `setInterval`, `setImmediate`) suspend on WASI monotonic clocks.
-Observers awaiting the same promise share one embedded WASI 0.3 unit-future signal handle and resume in FIFO registration order. `Promise.all`, `allSettled`, and `race` register as observers of their inputs and count settlements, advancing deep dependency chains through host events with bounded guest stack depth.
+The compiler uses one settlement decision for awaits, returns, resolvers and combinators. A native promise carries separate fulfillment and rejection projections. The resolving functions created by `new Promise<T>` share a claim on the result. The first call takes the claim before a getter can reenter either function. A pending input holds the claim until it settles.
 
-Commands (`wasi:cli/run`) drain pending timers, filesystem transfers, fetch requests, and stream I/O before exiting. Async library exports cancel detached work at return. An existing rejection takes precedence, and cancellation turns an otherwise successful return into an error reported through a compatible WIT error channel or a trap. Losing combinator branches cancel silently.
+The runtime retains the outcome for later observers [[4]](#ref-4). Settlement moves waiting observers to the [task queue](docs/src/semantics.md#async). The task drains ready jobs after entry and between host events. A suspended task uses a WASI signal to wake when another task settles a promise it observes. Cancellation detaches its observers and closes the signal.
 
-Async generators queue requests against a single resumable frame. The frame handles completion through `catch` and `finally`, including when a delegate suspends in a cleanup block. Both `for await` and `yield*` await iterator steps. Only the synchronous fallback awaits the value inside each step. Already-settled promises can complete inline while requests retain their queue order.
+The TypeScript runtime collects results for `Promise.all` and `Promise.allSettled` by input index. Each callback pair shares a completion check for its index. Dense arrays can use native combinator steps for `all` and `race`. Timers suspend on WASI monotonic clocks.
 
-Web streams support default and BYOB readable stream readers (`ReadableStreamBYOBReader`) as well as writable streams over standard output and error (`Writable.toWeb`). Readable readers decouple public read promises from native transfer completion: releasing a reader lock rejects pending reads (requeuing in-flight bytes onto the stream for BYOB readers), explicit cancellation retains native transfer owners and pinned buffers until host acknowledgement, and `for await` specializes native byte streams to reader operations so a chunk can be consumed in place. Other sources use `Symbol.asyncIterator` with a `Symbol.iterator` fallback. Both paths close the iterator on early exit. Async generators serialize requests to Perry’s resume closure, which yields an iterator result or a value to await.
+A synchronous export pins its result or exception while jobs run. It then allocates the Canonical ABI return area and lowers the value. Code generation emits the queue drain only for modules that call it.
+
+Generator calls initialize parameters before returning a frame. Each request supplies a value and a completion kind. The frame keeps pending returns and exceptions across `catch`, `finally` and delegation. Inference projects the input, step result and rejection on that frame. At a call site only the demand to resume flows back to the producer. Substitution binds the caller’s argument. Heap reads and captured bindings can change across a suspension.
+
+A normal step creates a fresh `{value, done}` record. Synchronous `yield*` can forward the delegate’s record intact. An async generator queues requests on one frame. Both `for await` and async delegation await the iterator result. Only the synchronous fallback also awaits the value inside each step.
+
+A stream read can outlive its public promise. Releasing a reader lock rejects pending reads and returns in-flight bytes to the stream. Cancellation retains native transfer owners and pinned buffers until host acknowledgement. A `for await` loop over a native byte stream can consume chunks in place. Other sources use `Symbol.asyncIterator` with a `Symbol.iterator` fallback. Both paths close the iterator on early exit.
 
 ## Runtime
 

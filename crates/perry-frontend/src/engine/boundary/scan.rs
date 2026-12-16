@@ -24,25 +24,12 @@ impl<'h> ModuleIndex<'h> {
             };
             flags.insert(LocalFlags::PARAM);
             let local = self.ensure_local(param.id, owner, declared, flags);
+            scan.bindings
+                .slot(owner)
+                .push((local, Binding::Parameter(param)));
             self.locals.rows[local].annotation = annotation;
-        }
-        for param in params {
             scan.defined_locals.insert(param.id as usize);
-            if let Some(default) = &param.default {
-                self.scan_expr(scan, default, owner);
-                if let Expr::Closure { func_id, .. } = default
-                    && let Some(tid) = self.template_of_func(*func_id)
-                    && self.views[tid].js_name.is_empty()
-                {
-                    self.views[tid].js_name = param.name.as_str().into();
-                }
-            }
         }
-    }
-
-    fn record_region(&mut self, template: TemplateId, start: ExprIdx) -> RegionId {
-        let sites = start..self.expressions.end();
-        self.source_regions.push(SourceRegion { template, sites })
     }
 
     pub(super) fn scan_stmts(
@@ -51,67 +38,92 @@ impl<'h> ModuleIndex<'h> {
         stmts: &'h [Stmt],
         owner: TemplateId,
     ) {
-        let start = self.expressions.end();
         let module_root = owner == TemplateId::INIT && std::ptr::eq(stmts, self.view(owner).body);
         for stmt in stmts {
             match stmt {
                 Stmt::PreallocateBoxes(ids) | Stmt::PreallocateTdzBoxes(ids) => {
                     for &id in ids {
-                        self.locals.reserve(id, owner);
+                        self.locals.reserve(
+                            id,
+                            owner,
+                            matches!(stmt, Stmt::PreallocateTdzBoxes(_)),
+                        );
                     }
                 }
                 Stmt::Let {
                     id,
                     ty,
                     init,
-                    mutable,
                     name,
+                    lexical,
+                    mutable,
                     ..
                 } => {
-                    let mut flags = hir_compat::declaration_flags(scan.declarations, *id);
-                    if init.is_none() {
-                        flags.insert(LocalFlags::DEFERRED);
-                    }
-                    if module_root {
-                        flags.insert(LocalFlags::MODULE);
-                    }
-                    let declared = scan.types.intern_hir(scan.ctx, ty, flags.is_explicit());
-                    let declared = if flags.is_explicit() {
-                        scan.types.local_annotation(declared)
+                    let existing = self.local_idx(*id);
+                    let local = existing.unwrap_or_else(|| {
+                        let mut flags = hir_compat::declaration_flags(scan.declarations, *id);
+                        let iteration = scan.declarations.local(*id).and_then(|d| d.iteration);
+                        if module_root && iteration.is_none() {
+                            flags.insert(LocalFlags::MODULE);
+                        }
+                        let ty_id = scan.types.intern_hir(scan.ctx, ty, flags.is_explicit());
+                        let declared = if flags.is_explicit() {
+                            scan.types.local_annotation(ty_id)
+                        } else {
+                            ty_id
+                        };
+                        let (activation, guarded) = self.locals.declaration(*id, owner);
+                        let local = self.ensure_local(*id, activation, declared, flags);
+                        if guarded {
+                            self.locals.rows[local].sharing = Sharing::Guarded(
+                                scan.types.intern_name(hir_compat::display_name(name)),
+                            );
+                        }
+                        if !flags.is_explicit() {
+                            self.locals.rows[local].annotation =
+                                scan.types.intern_hir(scan.ctx, ty, true);
+                        }
+                        self.locals.rows[local].role = iteration;
+                        if !matches!(iteration, Some(hir_compat::Binding::Element)) {
+                            scan.bindings
+                                .slot(activation)
+                                .push((local, Binding::Local(name)));
+                        }
+                        local
+                    });
+                    if existing.is_some() && !lexical {
+                        // Only a repeated var initializer writes the existing binding.
+                        if init.is_some() {
+                            self.record_local_use(scan, *id, owner, Access::Assign);
+                        }
                     } else {
-                        declared
-                    };
-                    let activation = self.locals.declaration_owner(*id, owner);
-                    if activation != owner {
-                        flags.insert(LocalFlags::FORWARD_CAPTURED);
-                        flags.insert(LocalFlags::DEFERRED);
-                    }
-                    let local = self.ensure_local(*id, activation, declared, flags);
-                    let own = self.locals.rows[local].owner == owner;
-                    if !own && init.is_some() {
-                        self.record_local_use(*id, owner, true);
-                    }
-                    self.locals.bind(local, name, init.as_ref());
-                    self.locals.rows[local].annotation = if flags.is_explicit() {
-                        declared
-                    } else {
-                        scan.types.intern_hir(scan.ctx, ty, true)
-                    };
-                    if self.locals.rows[local].owner == activation
-                        && !flags.contains(LocalFlags::FOR_OF)
-                    {
-                        scan.bindings
-                            .push((activation, SourceLocal { local, name }));
+                        // A generator reserves the slot in its outer activation. The
+                        // lexical declaration in the resume state supplies its value.
+                        let binding = &mut self.locals.rows[local];
+                        binding.initial = match init {
+                            None => InitialValue::Undefined,
+                            Some(Expr::Undefined) if *mutable && !lexical => {
+                                InitialValue::Undefined
+                            }
+                            // HIR uses undefined for both `let x;` and `let x = undefined;`.
+                            // A synthesized capture array is itself initialized in either case.
+                            Some(Expr::Undefined) => scan
+                                .declarations
+                                .local(*id)
+                                .map_or(InitialValue::Supplied, |d| d.initial),
+                            Some(_) => InitialValue::Supplied,
+                        };
+                        if binding.owner != owner {
+                            binding.capture = Capture::BeforeDeclaration;
+                            self.record_local_use(
+                                scan,
+                                *id,
+                                owner,
+                                Access::Read(LocalFlags::default()),
+                            );
+                        }
                     }
                     if let Some(init) = init {
-                        if matches!(init, Expr::Null | Expr::Undefined) {
-                            self.locals.rows[local]
-                                .flags
-                                .insert(LocalFlags::NULLISH_INIT);
-                        }
-                        if !mutable {
-                            scan.strings.bind(local, init);
-                        }
                         self.scan_expr(scan, init, owner);
                     }
                     scan.defined_locals.insert(*id as usize);
@@ -125,7 +137,7 @@ impl<'h> ModuleIndex<'h> {
                     }
                     self.scan_expr(scan, val, owner);
                 }
-                _ if let Some(branch) = self.locals.dense_statements(stmt) => {
+                _ if let Some(branch) = self.locals.normalized_statements(stmt) => {
                     self.scan_stmts(scan, branch, owner)
                 }
                 Stmt::If {
@@ -134,15 +146,14 @@ impl<'h> ModuleIndex<'h> {
                     else_branch,
                 } => {
                     self.expressions.control(condition);
-                    self.scan_test(scan, condition, owner);
+                    self.scan_expr(scan, condition, owner);
                     self.scan_stmts(scan, then_branch, owner);
                     if let Some(else_branch) = else_branch {
                         self.scan_stmts(scan, else_branch, owner);
                     }
                 }
                 Stmt::While { condition, body } | Stmt::DoWhile { condition, body } => {
-                    self.scan_test(scan, condition, owner);
-                    self.scan_stmts(scan, body, owner);
+                    self.scan_loop(scan, owner, stmt, body, [condition]);
                 }
                 Stmt::For {
                     init,
@@ -153,10 +164,7 @@ impl<'h> ModuleIndex<'h> {
                     if let Some(init) = init {
                         self.scan_stmts(scan, std::slice::from_ref(init), owner);
                     }
-                    for test in condition.iter().chain(update) {
-                        self.scan_test(scan, test, owner);
-                    }
-                    self.scan_stmts(scan, body, owner);
+                    self.scan_loop(scan, owner, stmt, body, condition.iter().chain(update));
                 }
                 Stmt::Try {
                     body,
@@ -164,7 +172,9 @@ impl<'h> ModuleIndex<'h> {
                     finally,
                     ..
                 } => {
+                    let start = self.expressions.end();
                     self.scan_stmts(scan, body, owner);
+                    let end = self.expressions.end();
                     if let Some(catch) = catch {
                         if let Some((id, _)) = &catch.param {
                             let err_ty = scan.types.named(scan.ctx, "Error");
@@ -178,7 +188,11 @@ impl<'h> ModuleIndex<'h> {
                         self.scan_stmts(scan, &catch.body, owner);
                     }
                     if let Some(finally) = finally {
+                        self.expressions
+                            .write_range(stmt, start, self.expressions.end());
                         self.scan_stmts(scan, finally, owner);
+                    } else {
+                        self.expressions.write_range(stmt, start, end);
                     }
                 }
                 Stmt::Switch {
@@ -207,7 +221,9 @@ impl<'h> ModuleIndex<'h> {
                     self.scan_stmts(scan, std::slice::from_ref(body), owner)
                 }
                 Stmt::ReleaseBoxes(ids) => {
-                    self.external_uses.extend(ids.iter().map(|&id| (owner, id)));
+                    for &id in ids {
+                        self.record_local_use(scan, id, owner, Access::Read(LocalFlags::default()));
+                    }
                 }
                 other => {
                     stmt_any_expr(other, &mut |e| {
@@ -216,25 +232,26 @@ impl<'h> ModuleIndex<'h> {
                     });
                 }
             }
+            self.locals.index_definition(stmt, &mut scan.class_captures);
         }
-        if !stmts.is_empty() {
-            self.locals.index_elements(stmts, |index, position| {
-                let site = self.expressions.register(index);
-                self.expressions.tuple_positions.set(site, position);
-            });
-            let region = self.record_region(owner, start);
-            self.regions
-                .bodies
-                .push(((stmts.as_ptr(), stmts.len()), region));
-        }
+        self.locals.index_elements(stmts);
     }
 
-    fn scan_test(&mut self, scan: &mut ScanCtx<'h, '_>, expr: &'h Expr, owner: TemplateId) {
+    fn scan_loop(
+        &mut self,
+        scan: &mut ScanCtx<'h, '_>,
+        owner: TemplateId,
+        stmt: &'h Stmt,
+        body: &'h [Stmt],
+        header: impl IntoIterator<Item = &'h Expr>,
+    ) {
         let start = self.expressions.end();
-        self.scan_expr(scan, expr, owner);
-        let region = self.record_region(owner, start);
-        let site = self.expressions.register(expr);
-        self.regions.tests.set(site, region);
+        for expr in header {
+            self.scan_expr(scan, expr, owner);
+        }
+        self.scan_stmts(scan, body, owner);
+        self.expressions
+            .write_range(stmt, start, self.expressions.end());
     }
 
     pub(super) fn scan_expr(
@@ -267,31 +284,24 @@ impl<'h> ModuleIndex<'h> {
                 .get_or_insert(crate::engine::builtins::GeneratorKind::Sync);
             view.constructible = false;
         }
+        let super_member = hir_compat::super_member(expr);
         view.uses_class_environment |= matches!(
             expr,
             Expr::ClassEnvGet { .. }
                 | Expr::ClassEnvSet { .. }
                 | Expr::ClassCaptureValue { fallback: None, .. }
-        ) || hir_compat::super_method(expr).is_some();
+        ) || super_member.is_some()
+            || hir_compat::PrivateName::of(expr).is_some();
         // Any use of the `arguments` value other than its length needs the full object.
-        let counted = view.argc.filter(|&arguments| {
+        let counted = view.arguments.filter(|&use_| {
+            let ArgumentsUse::Count(arguments) = use_ else { return false; };
             matches!(expr, Expr::PropertyGet { object, property, .. }
                 if property == "length" && matches!(**object, Expr::LocalGet(id) if id == arguments))
         });
-        if let Some(arguments) = view.argc
-            && match expr {
-                Expr::LocalGet(id) | Expr::LocalSet(id, _) | Expr::Update { id, .. } => {
-                    *id == arguments
-                }
-                Expr::Closure {
-                    captures,
-                    mutable_captures,
-                    ..
-                } => captures.contains(&arguments) || mutable_captures.contains(&arguments),
-                _ => false,
-            }
+        if let Some(ArgumentsUse::Count(arguments)) = view.arguments
+            && matches!(expr,Expr::LocalGet(id) | Expr::LocalSet(id, _) | Expr::Update{id,..} if *id==arguments)
         {
-            view.argc = None;
+            view.arguments = Some(ArgumentsUse::Object(arguments));
         }
         if let Expr::LocalGet(id)
         | Expr::LocalSet(id, _)
@@ -305,13 +315,11 @@ impl<'h> ModuleIndex<'h> {
         | Expr::ArrayShift(id)
         | Expr::SetAdd { set_id: id, .. } = expr
         {
-            match self.local_idx(*id) {
-                Some(local) if self.locals.rows[local].owner == owner => {
-                    self.locals.rows[local].flags.insert(use_kind);
-                }
-                _ if owner != TemplateId::INIT => self.external_uses.push((owner, *id)),
-                _ => {}
-            }
+            let access = match expr {
+                Expr::LocalSet(..) | Expr::Update { .. } => Access::Assign,
+                _ => Access::Read(use_kind),
+            };
+            self.record_local_use(scan, *id, owner, access);
         }
         let site = self.expressions.register(expr);
         let name = match expr {
@@ -329,6 +337,7 @@ impl<'h> ModuleIndex<'h> {
                 class_name: name, ..
             } => Some(name.as_str()),
             expr if let Some((name, _)) = hir_compat::class_op(expr) => Some(name),
+            _ if super_member.is_some_and(|member| member.home.is_none()) => scan.static_home,
             _ => crate::source::SourceCall::of(expr).and_then(|call| match call.callee {
                 crate::source::Callee::Static { class, .. } => Some(class),
                 _ => None,
@@ -372,11 +381,10 @@ impl<'h> ModuleIndex<'h> {
                     .iter()
                     .map(|ty| scan.types.intern_hir(scan.ctx, ty, true))
                     .collect();
-                let base = crate::shapes::TypeName::new(scan.ctx, constructor.kind.name().into());
-                self.expressions.declare(
-                    site,
-                    SiteResolution::CollectionNew(scan.types.generic(base, &args)),
-                );
+                let base = crate::shapes::TypeName::new(scan.ctx, constructor.name.into());
+                self.expressions
+                    .annotations
+                    .set(site, scan.types.generic(base, &args));
             }
             Expr::NativeMethodCall { .. } => self.locals.index_iterator_value(expr),
             _ => {}
@@ -389,70 +397,57 @@ impl<'h> ModuleIndex<'h> {
             let literal = perry_mir::RegexLiteral::intern(scan.ctx, pattern.clone(), flags.clone());
             self.expressions
                 .declare(site, SiteResolution::Regex(Some(literal)));
-        } else if let Some(args) = constructors::regexp(expr) {
-            scan.regex_constructors.push((site, args));
+        } else if constructors::regexp(expr).is_some() {
+            self.expressions.declare(site, SiteResolution::Regex(None));
         }
         match expr {
-            Expr::Call { .. }
-            | Expr::CallSpread { .. }
-            | Expr::StaticMethodCall { .. }
-            | Expr::FuncRef(_)
-            | Expr::Closure { .. }
-            | Expr::LocalSet(..)
-            | Expr::Update { .. } => {
-                self.events.push(((owner, site), expr));
-            }
-            Expr::New {
-                class_name,
-                byte_offset,
-                ..
-            } if class_name == "Promise" => {
-                scan.promise_sites.push((
-                    owner,
-                    PromiseSite {
-                        index: site,
-                        offset: *byte_offset,
-                        kind: PromiseSiteKind::New,
-                    },
-                ));
-            }
-            Expr::Await(_, byte_offset) => {
-                scan.promise_sites.push((
-                    owner,
-                    PromiseSite {
-                        index: site,
-                        offset: *byte_offset,
-                        kind: PromiseSiteKind::Await,
-                    },
-                ));
+            Expr::Call { byte_offset, .. }
+            | Expr::CallSpread { byte_offset, .. }
+            | Expr::StaticMethodCall { byte_offset, .. } => {
+                if let Some((id, name, _)) = hir_compat::checked_local(expr) {
+                    if let Some(local) = self.local_idx(id) {
+                        self.locals.rows[local].sharing =
+                            Sharing::Guarded(scan.types.intern_name(name));
+                    } else {
+                        self.locals.reserve(id, TemplateId::INIT, true);
+                    }
+                }
+                if scan.locations.has_imports() {
+                    self.call_offsets.set(site, *byte_offset);
+                }
             }
             _ => {}
         }
+        if let Expr::New {
+            class_name,
+            byte_offset,
+            type_args,
+            ..
+        } = expr
+            && class_name == "Promise"
+            && self.settlers.get(site).is_none()
+        {
+            if let Some(ty) = type_args.first() {
+                self.expressions
+                    .annotations
+                    .set(site, scan.types.intern_hir(scan.ctx, ty, true));
+            }
+            let offset = *byte_offset;
+            use perry_mir::SettleKind;
+            let pair = [
+                (SettleKind::Fulfill, "resolve"),
+                (SettleKind::Reject, "reject"),
+            ]
+            .map(|(kind, name)| {
+                self.add_template(TemplateView::synthetic(
+                    TemplateKind::Settler { kind, site, offset },
+                    name,
+                ))
+            });
+            self.settlers.set(site, pair);
+        }
         match expr {
-            Expr::Logical { left, right, .. } => {
-                self.scan_test(scan, left, owner);
-                self.scan_expr(scan, right, owner);
-                return;
-            }
-            Expr::Conditional {
-                condition,
-                then_expr,
-                else_expr,
-                ..
-            } => {
-                self.scan_test(scan, condition, owner);
-                self.scan_expr(scan, then_expr, owner);
-                self.scan_expr(scan, else_expr, owner);
-                return;
-            }
             Expr::This | Expr::SuperMethodCall { .. } => self.views[owner].uses_this = true,
-            Expr::LocalGet(id) => self.record_local_use(*id, owner, false),
-            Expr::LocalSet(id, _) => {
-                self.record_local_use(*id, owner, true);
-            }
-            Expr::Update { id, .. } => {
-                self.record_local_use(*id, owner, true);
-            }
             Expr::ScopedTemp { id, .. } => {
                 self.ensure_local(
                     *id,
@@ -461,12 +456,31 @@ impl<'h> ModuleIndex<'h> {
                     hir_compat::declaration_flags(scan.declarations, *id),
                 );
             }
+            Expr::LinkGeneratorPrototype {
+                obj,
+                fixed_state: true,
+                ..
+            } if let Expr::Closure {
+                func_id, captures, ..
+            } = obj.as_ref()
+                && let &[state, done, sent, executing, step, ..] = captures.as_slice()
+                && let Some(local) = self.local_idx(step) =>
+            {
+                self.locals.rows[local].role = Some(hir_compat::Binding::Step);
+                self.scan_expr(scan, obj, owner);
+                if let Some(tid) = self.template_of_func(*func_id) {
+                    let controls = [state, done, sent, executing];
+                    self.views[tid].generator_controls = Some(controls);
+                    for id in controls {
+                        self.record_local_use(scan, id, tid, Access::Assign);
+                    }
+                }
+                return;
+            }
             Expr::Closure {
                 func_id,
                 params,
                 body,
-                captures,
-                mutable_captures,
                 is_async,
                 is_generator,
                 is_arrow,
@@ -475,7 +489,6 @@ impl<'h> ModuleIndex<'h> {
                 ..
             } if let Some(signature) = hir_compat::Signature::closure(expr) => {
                 self.max_func_id = self.max_func_id.max(*func_id);
-                let body = crate::source::authored_body(params, body);
                 let name = scan.declarations.closure_name(*func_id);
                 let tid = self.add_template(TemplateView {
                     name: name.into(),
@@ -484,7 +497,6 @@ impl<'h> ModuleIndex<'h> {
                     params,
                     result: scan.types.intern_hir(scan.ctx, signature.result, true),
                     body,
-                    captures,
                     type_params: signature.type_params,
                     generator: signature.generator,
                     is_async: *is_async,
@@ -502,14 +514,9 @@ impl<'h> ModuleIndex<'h> {
                 });
                 self.layouts[tid].closure_owner = Some(owner);
                 self.set_func_template(*func_id, tid);
-                for (captures, mutable) in [(captures, false), (mutable_captures, true)] {
-                    for &cap in captures {
-                        let forward = !scan.defined_locals.contains(cap as usize);
-                        scan.pending_captures.push((cap, mutable, forward));
-                    }
-                }
                 self.scan_params(scan, params, tid);
                 self.scan_stmts(scan, body, tid);
+                self.views[owner].uses_class_environment |= self.views[tid].uses_class_environment;
                 let lexical_this = *captures_this || (*is_arrow && self.views[tid].uses_this);
                 self.views[tid].captures_this = lexical_this;
                 if lexical_this {
@@ -557,98 +564,68 @@ impl<'h> ModuleIndex<'h> {
             && self.expressions.is_dispose_key(index)
         {
             self.scan_expr(scan, object, owner);
+        } else if let Some(reference) = hir_compat::Reference::of(expr) {
+            // The HIR of an ordinary assignment also contains a clone of its receiver.
+            for operand in reference.operands() {
+                self.scan_expr(scan, operand, owner);
+            }
         } else if let Expr::StringCoerce(value) | Expr::TemplateStringCoerce(value) = expr
             && matches!(value.as_ref(), Expr::LocalGet(_))
         {
             self.scan_operand(scan, value, owner, LocalFlags::TYPED_USE);
         } else {
+            let outer = scan.static_home;
+            if let Expr::StaticFieldSet { class_name, .. }
+            | Expr::ClassExprFresh {
+                template: class_name,
+                ..
+            } = expr
+            {
+                scan.static_home = Some(class_name);
+            }
             walk_expr_children(expr, &mut |child| self.scan_expr(scan, child, owner));
+            scan.static_home = outer;
         }
         if counted.is_some() {
-            self.views[owner].argc = counted;
+            self.views[owner].arguments = counted;
         }
-        if let Expr::LinkGeneratorPrototype {
-            obj,
-            fixed_state: true,
-            ..
-        } = expr
-            && let Expr::Closure {
-                func_id, captures, ..
-            } = obj.as_ref()
-            && let Some(tid) = self.template_of_func(*func_id)
-            && let Some(controls) = captures.get(..5).and_then(|c| c.try_into().ok())
-        {
-            self.views[tid].generator_controls = Some(controls);
-            scan.pending_captures
-                .extend(controls.map(|id| (id, true, false)));
+        scan.class_captures.register(expr);
+        if let Expr::ClassExprFresh { template, .. } = expr {
+            scan.per_evaluation.push(template);
         }
-        if let Some((Expr::LocalGet(id), hir_compat::MemberKey::Computed(..), _)) =
-            hir_compat::member_assignment(expr)
+        if let Some((object, class, field, _)) = hir_compat::static_slot(expr) {
+            scan.static_uses
+                .push((self.expressions.register(object), class, field));
+        } else if let Some(reference) = hir_compat::Reference::of(expr)
+            && reference.writes()
+            && matches!(reference.key, hir_compat::MemberKey::Computed(..))
+            && let Expr::LocalGet(id) = reference.object
             && let Some(local) = self.local_idx(*id)
         {
             self.locals.rows[local]
                 .flags
                 .insert(LocalFlags::ELEMENT_WRITTEN);
         }
-        if let Expr::ClassExprFresh { template, .. } = expr {
-            scan.per_evaluation.push(template);
-        }
-        match expr {
-            Expr::StaticFieldGet {
-                class_name,
-                field_name,
-            }
-            | Expr::StaticFieldSet {
-                class_name,
-                field_name,
-                ..
-            } => {
-                scan.static_uses.push((site, class_name, field_name));
-            }
-            _ => {
-                let member = match expr {
-                    Expr::PropertyUpdate {
-                        object, property, ..
-                    } => Some((object.as_ref(), property.as_str())),
-                    _ => hir_compat::member(expr)
-                        .or_else(|| hir_compat::member_assignment(expr).map(|(o, k, _)| (o, k)))
-                        .and_then(|(o, k)| Some((o, k.name()?))),
-                };
-                if let Some((object @ Expr::ClassRef(class), field)) = member {
-                    scan.static_uses
-                        .push((self.expressions.register(object), class, field));
-                }
-            }
-        }
-        if let Some(binding) = crate::wit::BoundMember::at(scan.ctx, expr, scan.decls, |key| {
-            self.expressions.is_dispose_key(key)
-        }) {
-            match binding {
-                crate::wit::BoundMember::Static(id) => self
-                    .expressions
-                    .declare(site, SiteResolution::ResourceCall(id)),
-                crate::wit::BoundMember::Receiver(object, group) => {
-                    let id = self.expressions.register(object);
-                    self.expressions.receivers.set(id, group);
-                }
-            }
+        if let Some((id, kind)) = crate::wit::MemberId::direct(scan.ctx, expr, scan.decls) {
+            self.expressions
+                .declare(site, SiteResolution::Import(id, kind));
         }
     }
 
-    fn record_local_use(&mut self, id: LocalId, user_template: TemplateId, is_write: bool) {
-        if let Some(lidx) = self.local_idx(id) {
-            let user_is_closure =
-                is_write && matches!(self.view(user_template).kind, TemplateKind::Closure(_));
-            let local = &mut self.locals.rows[lidx];
-            if is_write {
-                local.flags.insert(LocalFlags::REASSIGNED);
-            }
-            if local.owner != user_template {
-                local.flags.insert(LocalFlags::CAPTURED);
-                if user_is_closure {
-                    local.flags.insert(LocalFlags::WRITTEN_FROM_CLOSURE);
-                }
-            }
+    fn record_local_use(
+        &mut self,
+        scan: &mut ScanCtx<'h, '_>,
+        id: LocalId,
+        owner: TemplateId,
+        access: Access,
+    ) {
+        if let Some(local) = self.local_idx(id)
+            && self.locals.rows[local].owner == owner
+        {
+            self.locals.rows[local].record_access(owner, access);
+        } else if owner != TemplateId::INIT {
+            let forward = !scan.defined_locals.contains(id as usize);
+            scan.external_uses.push((owner, id, access, forward));
         }
     }
 }

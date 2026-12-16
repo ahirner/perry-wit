@@ -191,6 +191,11 @@ try {
       assert.match(await page.locator('#world-description').textContent(), /merge-task/);
       assert(!await page.locator('#wit').inputValue().then(value => value.includes('world merge-docs')));
       assert(!requests.some(path => /\.wasm$|\/assets\//.test(path)), 'Compiler must load on first compilation');
+      const openFolder = async directory => {
+        const [picker] = await Promise.all([page.waitForEvent('filechooser'), page.locator('#open-folder').click()]);
+        await picker.setFiles(directory);
+        await page.waitForFunction(() => document.getElementById('status').textContent === 'Folder loaded');
+      };
       const run = async () => {
         await page.locator('#run').click();
         await page.waitForFunction(() => ['complete', 'error'].includes(document.getElementById('status').dataset.state), undefined, { timeout: 40_000 });
@@ -316,8 +321,7 @@ try {
       assert.match(await page.locator('#output').textContent(), /Warning: unknown identifier 'Missing'/, 'Upstream compiler stderr reaches diagnostics through WASI');
       await page.locator('#tab-result').click();
       await page.locator('#reset').click();
-      await page.locator('#folder-input').setInputFiles(join(repoRoot, 'examples'));
-      await page.waitForFunction(() => document.getElementById('status').textContent === 'Folder loaded');
+      await openFolder(join(repoRoot, 'examples'));
       assert.equal(await page.locator('#entry').inputValue(), 'merge_task/index.ts');
       const taskPackage = JSON.parse(await readFile(join(repoRoot, 'examples/merge_task/package.json'), 'utf8'));
       assert.equal(await page.locator('#folder-description').textContent(), taskPackage.description);
@@ -326,8 +330,7 @@ try {
       await page.locator('#entry').selectOption('merge_docs/index.ts');
       assert.equal(await page.locator('#world').inputValue(), 'merge-docs');
       assert.deepEqual(JSON.parse(await run()), mergedDocuments);
-      await page.locator('#folder-input').setInputFiles(join(repoRoot, 'examples/merge_task'));
-      await page.waitForFunction(() => document.getElementById('status').textContent === 'Folder loaded');
+      await openFolder(join(repoRoot, 'examples/merge_task'));
       assert.equal(await page.locator('#entry-picker').isVisible(), false);
       assert.deepEqual(JSON.parse(await run()), markdownExample);
       await page.locator('#function').selectOption('countCodePoints');
@@ -336,15 +339,13 @@ try {
       assert.equal(await page.locator('#function').isDisabled(), true);
       assert.match(await page.locator('#args-help').textContent(), /A title and an array/);
       assert.deepEqual(JSON.parse(await run()), markdownExample, 'Reset restores matching arguments and the default function for an imported package');
-      await page.locator('#folder-input').setInputFiles(join(fixtures, 'source-only'));
-      await page.waitForFunction(() => document.getElementById('status').textContent === 'Folder loaded');
+      await openFolder(join(fixtures, 'source-only'));
       assert.equal(await page.locator('#wit').inputValue(), '');
       assert.match(await page.locator('#folder-description').textContent(), /No WIT contract was included/);
       await page.locator('#wit').fill('package test:source; world app { export run: func(n: f64) -> f64; }');
       await page.locator('#args').fill('[21]');
       assert.equal(await run(), '42');
-      await page.locator('#folder-input').setInputFiles(fixtures);
-      await page.waitForFunction(() => document.getElementById('status').textContent === 'Folder loaded');
+      await openFolder(fixtures);
       assert.equal(await page.locator('#source-file-picker').isVisible(), true);
       assert.equal(await page.locator('#entry-picker').isVisible(), true);
       assert.equal(await page.locator('#wit-file-picker').isVisible(), false);

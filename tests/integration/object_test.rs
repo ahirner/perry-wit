@@ -87,15 +87,18 @@ export function run() {
     // @ts-expect-error surplus argument
     const text = 'abc'.toString(step(3));
     // @ts-expect-error surplus argument
-    const href = new URL('https://a.example/').toString(step(4));
+    const href = new URL('https://a.example/', undefined, step(4)).toString(step(5));
     const bytes = new Uint8Array(2);
     // @ts-expect-error surplus argument
-    bytes.set([7], step(5), step(6));
+    bytes.set([7], step(6), step(7));
+    // @ts-expect-error surplus arguments
+    const decoded = atob(btoa("a", step(8)), step(9));
+    if (decoded !== "a") return -2;
     if (code !== 97 || text !== 'abc' || href !== 'https://a.example/' || bytes[0] !== 7) return -1;
     return trace;
 }
 "#;
-    assert_numbers(source, &[("run", &[], 123456.0)])
+    assert_numbers(source, &[("run", &[], 123456789.0)])
 }
 
 #[test]
@@ -159,6 +162,21 @@ export function run() {
     const handlers = {read: () => 23};
     const copied = {...handlers};
     if (Object.keys(copied).join(',') !== 'read' || copied.read() !== 23) return 23;
+    if (JSON.stringify(Object.entries("ab")) !== '[["0","a"],["1","b"]]' || Object.values("ab").join("") !== "ab") return 24;
+    let order = "";
+    const entry = {
+        get "0"() { order += "k"; return { toString() { order += "s"; return "id"; } }; },
+        get "1"() { order += "v"; return 5; },
+    };
+    const rebuilt = Object.fromEntries([entry]);
+    if (rebuilt.id !== 5 || order !== "kvs") return 25;
+    let calls = 0;
+    const key = { toString() { return calls++ === 0 ? "id" : "alias"; } };
+    try { Object.getOwnPropertyDescriptor(null, key); return 26; } catch {}
+    const descriptors = Object.getOwnPropertyDescriptors(rebuilt);
+    const field = Object.getOwnPropertyDescriptor(rebuilt, key);
+    descriptors[key] = field;
+    if (calls !== 2 || Object.create(null, descriptors).alias !== 5) return 27;
     return 0;
 }
 "#;
@@ -180,4 +198,45 @@ export function run() {
         .replace("/*NAMES*/", &names.join(","))
         .replace("/*VALUES*/", &values.join(","));
     assert_numbers(&source, &[("run", &[], 0.0)])
+}
+
+#[test]
+fn reusing_a_captured_descriptor_keeps_each_installed_value() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+const descriptor = {value: undefined, enumerable: false};
+function install(target, n) {
+    descriptor.value = {n};
+    try { Object.defineProperty(target, "field", descriptor); }
+    finally { descriptor.value = undefined; }
+}
+export function run(n: number): number {
+    const a = {}, b = {};
+    install(a, n);
+    install(b, n + 1);
+    return descriptor.value === undefined ? Number(a.field.n) + Number(b.field.n) : -1;
+}
+"#,
+        &[("run", &[7.0], 15.0)],
+    )
+}
+
+#[test]
+fn replacing_a_returned_field_with_a_getter_preserves_other_instances() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+function make(n) { return {n}; }
+function install(o) {
+    const n = o.n;
+    Object.defineProperty(o, "n", {get: () => n + 4, configurable: true});
+}
+export function run(n: number): number {
+    const a = make(n), b = make(2 * n);
+    const alias = a;
+    install(alias);
+    return Number(a.n) + Number(b.n);
+}
+"#,
+        &[("run", &[7.0], 25.0)],
+    )
 }
