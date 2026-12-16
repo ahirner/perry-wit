@@ -146,7 +146,6 @@ fn definition(stmt: &Stmt) -> Option<(LocalId, &Expr)> {
 pub(crate) struct Iteration<'a> {
     pub(crate) binding: LocalId,
     pub(crate) source: &'a Expr,
-    pub(crate) dense: bool,
 }
 
 impl<'h> Locals<'h> {
@@ -162,8 +161,6 @@ impl<'h> Locals<'h> {
         matches!(self.binding(*id), Some(Binding::Element)).then_some(Iteration {
             binding: *id,
             source,
-            // A fresh literal has no earlier aliases. Holes lower to ArraySpread.
-            dense: matches!(source, Expr::Array(..)),
         })
     }
 

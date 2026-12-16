@@ -16,7 +16,7 @@ pub(in crate::lower) enum Visibility<'a> {
 
 pub(in crate::lower) enum Member<'a> {
     Field(Cow<'a, str>, Visibility<'a>, TypeHandle),
-    Dictionary(Value, TypeHandle, TypeHandle),
+    Dictionary(Value, TypeHandle),
     Element(Value, TypeHandle),
     Typed(Value, &'static perry_mir::TypedArrayOps),
     Length,
@@ -47,7 +47,7 @@ impl<'a> Member<'a> {
         expr: &'a Expr,
     ) -> Result<Value> {
         match *self {
-            Self::Field(_, _, ty) | Self::Dictionary(_, _, ty) | Self::Element(_, ty) => {
+            Self::Field(_, _, ty) | Self::Dictionary(_, ty) | Self::Element(_, ty) => {
                 b.expression_with(ctx, expr, Some(ty))
             }
             _ => b.expression(ctx, expr),
@@ -86,7 +86,7 @@ impl<'a> Member<'a> {
                 Some(get) => b.read_accessor(ctx, object, get)?,
                 None => b.absent_literal(ctx, false, None)?,
             },
-            Self::Dictionary(key, k, v) => b.kv_get(ctx, object, key, k, v)?,
+            Self::Dictionary(key, v) => b.kv_get(ctx, object, key, v)?,
             Self::Element(index, _) => {
                 let op = ArrayGetOp::new(ctx, object, index).to_diag(ctx)?;
                 b.emit_value(op, ctx)
@@ -135,7 +135,7 @@ impl<'a> Member<'a> {
                     );
                 }
             }
-            Self::Dictionary(key, _, _) => {
+            Self::Dictionary(key, _) => {
                 b.kv_set(ctx, object, key, value)?;
             }
             Self::Element(index, ty) => {
@@ -185,12 +185,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             return Ok(Member::Dynamic(self.member_key(ctx, key)?));
         }
-        if let Some((k, v, _)) = dict_entry_types(ctx, ty) {
+        if let Some((_, v, _)) = dict_entry_types(ctx, ty) {
             let key = match key {
                 MemberKey::Named(name, _) => self.string(ctx, name),
-                MemberKey::Computed(expr, _) => self.expression_with(ctx, expr, Some(k))?,
+                MemberKey::Computed(expr, _) => self.expression(ctx, expr)?,
             };
-            return Ok(Member::Dictionary(key, k, v));
+            return Ok(Member::Dictionary(key, v));
         }
         let field_slot = |ctx: &Context, record: TypedHandle<RecordType>, name: Cow<'s, str>| {
             let (index, ty) = record.deref(ctx).field(&name).ok_or_else(|| {
@@ -528,9 +528,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.intrinsic(ctx, ops.length, vec![value])
             }
             (Kind::String, "length") => self.string_length(ctx, value),
-            (Kind::Array, field) if let Some((k_ty, v_ty, _)) = dict_entry_types(ctx, ty) => {
+            (Kind::Array, field) if let Some((_, v_ty, _)) = dict_entry_types(ctx, ty) => {
                 let key = self.string(ctx, field);
-                self.kv_get(ctx, value, key, k_ty, v_ty)?
+                self.kv_get(ctx, value, key, v_ty)?
             }
             (Kind::Array, "length") => self.array_length(ctx, value),
             (Kind::Variant, field) => self.variant_member(ctx, site, value, field)?,

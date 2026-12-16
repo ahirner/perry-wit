@@ -213,7 +213,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     builtins::iterated_element(self.ctx, self.decls, self.types, source)
             {
                 match (kind, self.types.kind(elem)) {
-                    (Set, _) => parameters[0] = self.element_read(s.inst, source, elem),
+                    (Set, _) => parameters[0] = self.element_read(s.inst, init, source, elem),
                     (Map, TyKind::Array(value)) => {
                         parameters.fill(self.types.with_absences(value, Absence::Undefined))
                     }
@@ -366,16 +366,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         use perry_mir::ValueKind::*;
         let kind = self.types.kind(receiver);
         kind.is_array()
+            || self.iterable_record(kind).is_some()
             || kind.nominal().is_some_and(|(name, _)| {
                 self.decls.unshadowed(name)
-                    && (perry_mir::iteration::IterableRecord::from_type_name(name.get(self.ctx))
-                        .is_some()
-                        || matches!(
-                            perry_mir::ValueKind::builtin(name.get(self.ctx)),
-                            Some(
-                                Bytes | Int32Array | Date | ByteBuffer | DataView | WeakCollection
-                            )
-                        ))
+                    && matches!(
+                        perry_mir::ValueKind::builtin(name.get(self.ctx)),
+                        Some(Bytes | Int32Array | Date | ByteBuffer | DataView | WeakCollection)
+                    )
             })
     }
 

@@ -135,20 +135,6 @@ async function runMicrotask(callback) {
   callback();
 }
 
-async function settlement(value: unknown): Promise<unknown> {
-  try {
-    return { status: "fulfilled", value: await value };
-  } catch (reason) {
-    return { status: "rejected", reason };
-  }
-}
-
-export async function promiseAllSettled(values: unknown) {
-  const pending = [];
-  for (const value of values) pending.push(settlement(value));
-  return Promise.all(pending);
-}
-
 export function numberCall(...values: unknown[]): number { return values.length === 0 ? 0 : Number(values[0]); }
 export function stringNew(...values: unknown[]): string { return values.length === 0 ? "" : text(values[0], []); }
 export function booleanCall(value: unknown): boolean { return !!value; }

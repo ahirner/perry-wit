@@ -501,8 +501,13 @@ impl Solver<'_, '_> {
                 Member(Data, self.symbol_key(&Expr::WellKnownSymbol("iterator"))),
                 false,
             ),
+            Probe::Holes => (Selector::Absent(Property::Element), true),
         };
-        let objects = self.lookup_chain(reader, objects);
+        let objects = if probe == Probe::Holes {
+            objects
+        } else {
+            self.lookup_chain(reader, objects)
+        };
         let mut present = opaque && (objects.is_open() || objects == Provenance::EMPTY);
         self.for_origins(objects, |solver, base| {
             if present {
@@ -511,9 +516,20 @@ impl Solver<'_, '_> {
             let object = &solver.facts.origins.objects[base];
             let delivery = solver.facts.subscriptions.read(reader, Fact::Origin(base));
             present = opaque && object.visibility.exposed()
-                || solver.facts.origins.entries(object.slots).any(|(candidate, _)| {
-                    matches!(candidate, Member(_, k) if key.overlaps(Member(Data, k), solver.types) && (opaque || k != Property::Any))
-                });
+                || solver
+                    .facts
+                    .origins
+                    .entries(object.slots)
+                    .any(|(candidate, _)| match (key, candidate) {
+                        (Selector::Absent(k), Selector::Absent(other)) => {
+                            k.overlaps(other, solver.types)
+                        }
+                        (Member(..), Member(_, k)) => {
+                            key.overlaps(Member(Data, k), solver.types)
+                                && (opaque || k != Property::Any)
+                        }
+                        _ => false,
+                    });
             if !present && object.accepts_caller_properties(delivery) {
                 let slot = solver
                     .facts
@@ -521,7 +537,7 @@ impl Solver<'_, '_> {
                 present = solver.facts.read_storage(reader, slot).1 != Ty::BOTTOM;
             }
         });
-        if !present {
+        if !present && probe != Probe::Holes {
             self.inherited_methods(reader, objects, key, |_, _| present = true);
         }
         present
@@ -767,7 +783,22 @@ impl Solver<'_, '_> {
                 return Provenance::EMPTY;
             }
         };
+        if self.type_may_be_array(base.ty)
+            && (key.overlaps(Property::Element, self.types)
+                || matches!(key, Property::Field(name) if self.types.name_str(name) == "length"))
+        {
+            self.record_holes(site.owner, base.origin);
+        }
         self.property_access(site, base.origin, base, key, PropertyOp::Set(value))
+    }
+
+    pub(super) fn record_holes(&mut self, owner: InstanceId, array: Provenance) {
+        self.store(
+            owner,
+            array,
+            Selector::Absent(Property::Element),
+            Value::scalar(Ty::VOID),
+        );
     }
 
     pub(super) fn remove_member(&mut self, owner: InstanceId, base: Value, key: Property) {

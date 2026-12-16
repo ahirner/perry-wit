@@ -177,16 +177,12 @@ function callable<F>(callback: F): F {
   if (typeof callback !== "function") { throw notFunction(callback); }
   return callback;
 }
-function sortedElements<A, F>(array: A, compare: F, length: number, readHoles: boolean) {
-  const values = [];
-  for (let i = 0; i < length; i++) {
-    if (readHoles || i in array) { values.push(array[i]); }
-  }
+function sortValues<T, F>(values: T[], compare: F): void {
   for (let i = 1; i < values.length; i++) {
-    const value = values[i];
+    const value: T = values[i];
     let j = i;
     while (j > 0) {
-      const previous = values[j - 1];
+      const previous: T = values[j - 1];
       if (value === undefined || (previous !== undefined && !(typeof compare === "function"
         ? toNumber(compare(previous, value)) > 0
         : text(previous, []) > text(value, [])))) { break; }
@@ -195,7 +191,6 @@ function sortedElements<A, F>(array: A, compare: F, length: number, readHoles: b
     }
     values[j] = value;
   }
-  return values;
 }
 function sortReceiver<A, F>(receiver: A, compare: F, name: string) {
   if (typeof compare !== "function" && compare !== undefined) {
@@ -206,15 +201,35 @@ function sortReceiver<A, F>(receiver: A, compare: F, name: string) {
 export function arraySort<F>(this: unknown, compare: F) {
   const array = sortReceiver(this, compare, "sort");
   const length = lengthOf(array);
-  const values = sortedElements(array, compare, length, false);
+  const values = [];
+  for (let i = 0; i < length; i++) {
+    if (i in array) {
+      const value = array[i];
+      values.push(value);
+    }
+  }
+  sortValues(values, compare);
   let i = 0;
-  for (; i < values.length; i++) { array[i] = values[i]; }
+  for (; i < values.length; i++) {
+    if (i in values) {
+      const value = values[i];
+      array[i] = value;
+    }
+  }
   for (; i < length; i++) { delete array[i]; }
   return array;
 }
 export function arrayToSorted<F>(this: unknown, compare: F) {
   const array = sortReceiver(this, compare, "toSorted");
-  return sortedElements(array, compare, lengthOf(array), true);
+  const values = [];
+  if (matchingArrayLayouts(array)) {
+    for (const value of array) { values.push(value); }
+  } else {
+    const length = lengthOf(array);
+    for (let i = 0; i < length; i++) { values.push(array[i]); }
+  }
+  sortValues(values, compare);
+  return values;
 }
 export function arrayFind<F, S>(this: unknown, predicate: F, self: S) {
   const array = objectThis(this, "find");

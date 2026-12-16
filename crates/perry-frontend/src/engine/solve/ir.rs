@@ -463,10 +463,6 @@ impl SiteResolution {
             | Self::Settle(Settler::Resolve(crate::source::Settlement::Thenable(target)))
             | Self::Static(crate::source::StaticMethod::Resolve(
                 crate::source::Settlement::Thenable(target),
-            ))
-            | Self::Static(crate::source::StaticMethod::Combine(
-                _,
-                crate::source::Settlement::Thenable(target),
             )) => [Some(direct(target)), None],
             Self::CollectionNew(_, CollectionInit::Populate(target)) => [
                 Some(CallTarget::Method(FunctionTarget::Direct(target))),

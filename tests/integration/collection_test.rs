@@ -296,8 +296,20 @@ export function iteratorBrands() {
   if (Reflect.apply(advance, boxed, []).value[0] !== 8) return 10;
   return 0;
 }
+
+export function changeView() {
+  const source = new Set([8, 9]);
+  let current = source.values();
+  const saved = current;
+  if (current.next().value !== 8) return 1;
+  current = source.entries();
+  const pair = current.next().value;
+  if (pair[0] !== 8 || pair[1] !== 8) return 2;
+  current = source.keys();
+  return current.next().value === 8 && saved.next().value === 9 ? 0 : 3;
+}
 "#,
-        &[("iteratorBrands", &[], 0.0)],
+        &[("iteratorBrands", &[], 0.0), ("changeView", &[], 0.0)],
     )
 }
 
@@ -625,6 +637,18 @@ export function lateDictionaryWrite() {
  return +delayed['field_'+1].tags.push(2);
 }
 
+export function dictionaryKeysAfterIteration() {
+ const rows:Record<string,number[]>={};
+ for(var key of [] as string[]) {}
+ rows[key]=[1];
+ if(JSON.stringify(rows)!=='{"undefined":[1]}' || rows[key]!==rows.undefined)return 1;
+ delete rows[key];
+ if(rows.undefined!==undefined)return 2;
+ for(var key of ['x']) {}
+ rows[key]=[2];
+ return rows.x[0];
+}
+
 export function dictionaryKeyPrefixes() {
  const keys=['','\0','a','a\0','a\0\0','abcdefgh','abcdefgha','abcdefghb','ABCDABCD','EFGHEFGH','é','雪','😀','abcdé雪a','abcdé雪b'];
  for(let n=1;n<12;n++)keys.push('x'.repeat(n));
@@ -784,6 +808,7 @@ export function tupleJoinAliases() {
             ("unknownAbsence", &[], 0.0),
             ("tupleCallbacks", &[], 0.0),
             ("dictionaryKeyPrefixes", &[], 0.0),
+            ("dictionaryKeysAfterIteration", &[], 2.0),
             ("tupleJoinAliases", &[], 0.0),
             ("lateDictionaryWrite", &[], 2.0),
             ("mixedValues", &[0.0], 0.0),
@@ -828,6 +853,18 @@ export function run() {
     return shared[0]() * 100 + distinct[0]() * 10 + last;
 }
 
+export function cleared() {
+    const box: {item?: string} = {item: "present"};
+    const source: any = {
+        [Symbol.iterator]() { return this; },
+        next() { box.item = undefined; return {value: 7, done: false}; }
+    };
+    if (box.item !== undefined) {
+        for (const n of source) return n === 7 && (box.item ?? "missing") === "missing" ? 7 : 0;
+    }
+    return -1;
+}
+
 export function projected() {
     const row = [1];
     const source: any = {};
@@ -867,12 +904,31 @@ export function saved() {
             ("closed", &[], 1.0),
             ("saved", &[], 7.0),
             ("projected", &[], 1.0),
+            ("cleared", &[], 7.0),
         ],
     )
 }
 
 #[test]
 fn sparse_arrays_preserve_presence_and_iteration() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+        function sparse() {
+            const values: number[] = [3, 1, 2];
+            delete values[1];
+            return values.slice().concat([]);
+        }
+        export function sorted() {
+            const values = sparse();
+            if (!new Set(values).has(undefined)) return 1;
+            const copy = values.toSorted();
+            values.sort();
+            if (values[0] !== 2 || values[1] !== 3 || 2 in values) return 2;
+            if (copy[0] !== 2 || copy[1] !== 3 || !(2 in copy) || copy[2] !== undefined) return 3;
+            return 0;
+        }"#,
+        &[("sorted", &[], 0.0)],
+    )?;
     assert_numbers(
         r#"
         export function grow() {

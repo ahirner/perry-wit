@@ -536,7 +536,8 @@ impl TypeTable {
             self.caught_value(reason)
         } else if let (TyKind::Promise(value, left), TyKind::Promise(other, right)) =
             (self.kind(a), self.kind(b))
-            && self.same_shape(a, b, false)
+            // A rejected-only promise has no fulfillment layout to convert.
+            && (value == Ty::NEVER || other == Ty::NEVER || self.same_shape(a, b, false))
         {
             let value = self.join(value, other);
             let reason = self.join_reasons(left, right);

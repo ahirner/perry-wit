@@ -265,7 +265,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             || (!flags.is_explicit()
                 && (local.starts_undefined()
                     || self.types.strip_nullish(existing).1.is_some()
-                    || self.collection_kind(existing).is_some()
+                    || self
+                        .types
+                        .alternatives(&existing)
+                        .iter()
+                        .all(|&ty| self.iterable_record(self.types.kind(ty)).is_some())
                     || !self.types.may_reference(existing)
                         && (val_ty == Ty::DYNAMIC || !self.types.may_reference(val_ty))))
             || (flags.contains(LocalFlags::PARAM) && !flags.contains(LocalFlags::PARAM_ANNOTATED))

@@ -773,7 +773,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         inputs: &'s Expr,
-        plan: crate::source::Settlement,
+        plan: crate::source::CombinatorInput,
     ) -> Result<Value> {
         use crate::lower::control_flow::{ArrayOutput, Holes, Input};
         use crate::source::Settlement;
@@ -784,18 +784,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let array = self.expression(ctx, inputs)?;
         let input = match perry_mir::typed::<ArrayType>(ctx, array.get_type(ctx)) {
-            Some(ty)
-                if !self.shapes.specialization.flags.sparse_arrays()
-                    && ty.deref(ctx).element() == promise =>
-            {
-                return Ok(array);
-            }
+            Some(ty) if ty.deref(ctx).element() == promise => return Ok(array),
             Some(_) => Input::Array(array, Holes::Dense),
             None => self.iterable_input(ctx, array)?,
         };
         self.collect_items(ctx, input, |b, ctx, item, _, _| {
             let value = match plan {
-                Settlement::Thenable(target) => b.assimilate(ctx, target, item, None)?,
                 Settlement::Native(_) => b.coerce_promise(ctx, item, settled, Adoption::Observe)?,
                 Settlement::Direct(_) => {
                     let item = b.fit(ctx, item, settled)?;

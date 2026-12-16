@@ -206,7 +206,14 @@ const iterator = sequence();
 iterator.next();
 iterator.next();
 Promise.all([ready]).then(() => log.push("all"));
+Promise.all([ready, 2]).then(values => log.push("mixed:" + JSON.stringify(values)));
 Promise.race([ready]).then(() => log.push("race"));
+Promise.allSettled([ready]).then(() => log.push("settled"));
+const sparse = [ready, ready];
+delete sparse[0];
+Promise.all(sparse).then(values => log.push("all:" + JSON.stringify(values)));
+Promise.race(sparse).then(value => log.push("race:" + String(value)));
+ready.then(() => {}).then(() => log.push("after"));
 try { queueMicrotask(); } catch (e) { log.push(e instanceof TypeError ? "bad" : "wrong"); }
 log.push("end");
 "#,
@@ -215,7 +222,7 @@ log.push("end");
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "start,yield,bad,end,micro,reaction,resume,again,nested,last,all,race\n"
+        "start,yield,bad,end,micro,reaction,resume,again,nested,last,all,mixed:[1,2],race,settled,all:[null,1],race:undefined,after\n"
     );
 
     let run = execute(

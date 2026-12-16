@@ -377,10 +377,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             );
         }
         let value = self.defined_operand(ctx, source)?;
-        if iteration.dense && matches!(kind(ctx, value)?, Kind::Array) {
+        if matches!(source, Expr::Array(..)) && matches!(kind(ctx, value)?, Kind::Array) {
             return Ok(Input::Array(value, Holes::Present));
         }
-        self.iterable_input(ctx, value)
+        self.with_runtime_site(source, |b| b.iterable_input(ctx, value))
     }
 
     pub(super) fn dynamic_input(

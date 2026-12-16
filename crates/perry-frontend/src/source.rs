@@ -15,7 +15,7 @@ pub(crate) use program::{
     Arguments, Bodies, Callee, CallerKind, InstanceBodies, InstanceClass, InstanceFunction,
     ModuleDeclarations, SourceCall, SourceModule,
 };
-pub(crate) use statics::{Adoption, Settlement, StaticMethod};
+pub(crate) use statics::{Adoption, CombinatorInput, Settlement, StaticMethod};
 use std::collections::{HashMap, HashSet};
 use swc_common::{Span, Spanned};
 use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};

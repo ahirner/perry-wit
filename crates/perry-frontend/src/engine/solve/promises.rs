@@ -1,6 +1,6 @@
 //! Resolve guest promise handlers and timer callbacks.
 use super::*;
-use crate::source::{Adoption, Settlement};
+use crate::source::{Adoption, CombinatorInput, Settlement};
 use perry_mir::Combinator;
 
 impl<'h, 'a> Solver<'h, 'a> {
@@ -22,7 +22,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         declared: Ty,
         value: Ty,
     ) -> Option<Ty> {
-        let TyKind::Promise(fulfilled, _) = self.types.kind(declared) else {
+        let (present, absence) = self.types.strip_nullish(declared);
+        let TyKind::Promise(fulfilled, _) = self.types.kind(present) else {
             return None;
         };
         if value == Ty::DYNAMIC {
@@ -31,7 +32,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.types.is_open(fulfilled) || !self.types.is_promise_ty(value) {
             return None;
         }
-        Some(self.promise_layout(reader, fulfilled, value))
+        let (value, _) = self.types.strip_nullish(value);
+        let layout = self.promise_layout(reader, fulfilled, value);
+        Some(self.types.with_absences(layout, absence))
     }
 
     pub(super) fn promise_layout(&mut self, reader: InstanceId, declared: Ty, promise: Ty) -> Ty {
@@ -137,13 +140,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         let first = args_ty.first().copied().unwrap_or(Ty::VOID);
         let (settled, reason) = match method {
             Resolve(_) if first == Ty::DYNAMIC => {
-                let target = self.runtime_instance(Runtime::PromiseResolve, Some(s.inst))?;
-                self.record_site(
-                    s.inst,
-                    expr,
-                    SiteResolution::Call(CallTarget::Function(FunctionTarget::Direct(target))),
-                );
-                return Ok(Ty::DYNAMIC);
+                let template = self
+                    .index
+                    .runtime_template(Runtime::PromiseResolve.name())?;
+                return self.member_call(s.inst, expr, template, None, args_ty);
             }
             Resolve(_) => {
                 let (plan, reason) = self.adoption(s.inst, first, 0, Adoption::Observe)?;
@@ -162,24 +162,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if source == Ty::BOTTOM {
                     return Ok(Ty::BOTTOM);
                 }
-                let Some((settlement, reason)) =
-                    self.combinator_input(s.inst, combinator, source, &args[0])?
-                else {
+                let native = match args {
+                    [input] => self.combinator_input(s.inst, combinator, source, input)?,
+                    _ => None,
+                };
+                let Some((settlement, reason)) = native else {
                     let helper = match combinator {
                         Combinator::All => Runtime::PromiseAll,
                         Combinator::Race => Runtime::PromiseRace,
                     };
-                    let target = self.runtime_instance(helper, Some(s.inst))?;
-                    self.record_coercion(s.inst, &args[0], first, Ty::DYNAMIC);
-                    self.record_site(
-                        s.inst,
-                        expr,
-                        SiteResolution::Call(CallTarget::Function(FunctionTarget::Direct(target))),
-                    );
-                    return Ok(self
-                        .facts
-                        .read_storage(s.inst, self.instances[target].return_loc)
-                        .1);
+                    let template = self.index.runtime_template(helper.name())?;
+                    return self.member_call(s.inst, expr, template, None, args_ty);
                 };
                 if settlement.value() == Ty::BOTTOM {
                     return Ok(Ty::BOTTOM);
@@ -209,7 +202,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         combinator: Combinator,
         source: Ty,
         operand: &Expr,
-    ) -> Result<Option<(Settlement, Ty)>> {
+    ) -> Result<Option<(CombinatorInput, Ty)>> {
         if matches!(operand, Expr::Array(items, _) if items.is_empty()) {
             return Ok(Some((Settlement::Direct(Ty::VOID), Ty::BOTTOM)));
         }
@@ -224,11 +217,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(None);
         }
-        let Some(mut item) = builtins::iterated_element(self.ctx, self.decls, self.types, source)
+        let Some(item) = builtins::iterated_element(self.ctx, self.decls, self.types, source)
         else {
             return Ok(None);
         };
+        let mut item = self.element_read(reader, operand, source, item);
         if self.types.is_promise_ty(item) {
+            // Coercing a promise to a wider payload adds an observable reaction.
+            if self.types.strip_nullish(item).1.is_some() {
+                return Ok(None);
+            }
             // Collection cursors deliver boxed promises.
             item = if collection {
                 Ty::DYNAMIC
@@ -240,12 +238,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Combinator::All => Adoption::Observe,
             Combinator::Race => Adoption::Resolve,
         };
-        let plan = self.adoption(reader, item, 0, action)?;
-        // Racing a wrapped promise against an unwrapped value can invert settlement order.
-        if combinator == Combinator::Race && matches!(plan.0, Settlement::Thenable(_)) {
-            return Ok(None);
-        }
-        Ok(Some(plan))
+        self.typed_input(reader, item, 0, action)
     }
 
     fn resolve_callback_call(
@@ -420,23 +413,36 @@ impl<'h, 'a> Solver<'h, 'a> {
         offset: u32,
         action: Adoption,
     ) -> Result<(Settlement, Ty)> {
-        if self.types.is_promise_ty(input) {
-            let payload = self.awaited_type(reader, input);
-            if action == Adoption::Observe || !self.may_have_then(reader, payload, offset)? {
-                return Ok((
-                    Settlement::Native(payload),
-                    self.promise_reason(reader, input),
-                ));
-            }
-        } else {
-            let ty = self.resolve_cell_read(reader, input);
-            if !self.may_have_then(reader, ty, offset)? {
-                return Ok((Settlement::Direct(input), Ty::BOTTOM));
-            }
+        if let Some((plan, reason)) = self.typed_input(reader, input, offset, action)? {
+            return Ok((plan.into(), reason));
         }
         self.make_dynamic(input);
         let target = self.runtime_instance(Runtime::AssimilateThenable, Some(reader))?;
         Ok((Settlement::Thenable(target), Ty::BOXED_REASON))
+    }
+
+    fn typed_input(
+        &mut self,
+        reader: InstanceId,
+        input: Ty,
+        offset: u32,
+        action: Adoption,
+    ) -> Result<Option<(CombinatorInput, Ty)>> {
+        if self.types.is_promise_ty(input) {
+            let payload = self.awaited_type(reader, input);
+            if action == Adoption::Observe || !self.may_have_then(reader, payload, offset)? {
+                return Ok(Some((
+                    Settlement::Native(payload),
+                    self.promise_reason(reader, input),
+                )));
+            }
+        } else {
+            let ty = self.resolve_cell_read(reader, input);
+            if !self.may_have_then(reader, ty, offset)? {
+                return Ok(Some((Settlement::Direct(input), Ty::BOTTOM)));
+            }
+        }
+        Ok(None)
     }
 
     pub(super) fn async_result(

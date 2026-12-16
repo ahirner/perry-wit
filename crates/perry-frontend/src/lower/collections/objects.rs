@@ -37,8 +37,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let obj = self.defined(ctx, object)?;
         let ty = obj.get_type(ctx);
-        if let Some((key_ty, _, _)) = dict_entry_types(ctx, ty) {
-            self.kv_delete(ctx, obj, key, key_ty)?;
+        if dict_entry_types(ctx, ty).is_some() {
+            self.kv_delete(ctx, obj, key)?;
             return Ok(self.boolean(ctx, true));
         }
         let key = self.primitive_operand(ctx, key, "string")?;

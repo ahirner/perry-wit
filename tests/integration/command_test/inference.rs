@@ -1635,6 +1635,7 @@ let combined: Promise<unknown[]> | undefined;
 try { combined = Promise.all(input); console.log("returned"); }
 catch { console.log("threw"); }
 await combined?.catch(e => console.log(e instanceof TypeError));
+await Promise.race(false).catch(e => console.log(e instanceof TypeError));
 function* broken() { yield Promise.resolve(1); throw new Error("step"); }
 const outcome = Promise.all(broken());
 console.log("opened");
@@ -1645,7 +1646,7 @@ console.log((await all).join(","), String(await Promise.race([Promise.resolve(1)
 function fail() { throw new Error("argument"); }
 try { Promise.race(fail()); } catch (e) { console.log(e.message); }
 "#,
-            "returned\ntrue\nopened\nstep\n1,2 1\nargument\n",
+            "returned\ntrue\ntrue\nopened\nstep\n1,2 1\nargument\n",
         ),
         (
             "promise_handles_keep_their_constructor_instance",

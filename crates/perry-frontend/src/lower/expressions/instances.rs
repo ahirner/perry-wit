@@ -35,6 +35,23 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.site(expr)?.erased)
     }
 
+    pub(in crate::lower) fn with_runtime_site<T>(
+        &mut self,
+        expr: &Expr,
+        apply: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let site = self
+            .shapes
+            .specialization
+            .instances
+            .expressions()
+            .index(expr);
+        let previous = std::mem::replace(&mut self.runtime_site, site);
+        let value = apply(self);
+        self.runtime_site = previous;
+        value
+    }
+
     pub(in crate::lower) fn instance_operand(
         &mut self,
         ctx: &mut Context,
@@ -43,14 +60,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         required: bool,
     ) -> Result<Option<Value>> {
         let site = self.site(expr)?;
-        let previous = std::mem::replace(
-            &mut self.runtime_site,
-            self.shapes
-                .specialization
-                .instances
-                .expressions()
-                .index(expr),
-        );
         let read = |b: &mut Self, ctx: &mut Context, input, required| -> Result<Option<Value>> {
             let value = b.instance_value(ctx, expr, input, site.resolution, required)?;
             let (Some(value), Some(ty)) = (value, site.narrowed) else {
@@ -67,21 +76,22 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Ok(Some(value))
             }
         };
-        let result = if let Some(conversion) = site.conversion {
-            if !conversion.reads_operand() {
-                self.discard_function_operand(ctx, expr)?;
+        self.with_runtime_site(expr, |builder| {
+            if let Some(conversion) = site.conversion {
+                if !conversion.reads_operand() {
+                    builder.discard_function_operand(ctx, expr)?;
+                }
+                conversion
+                    .emit(builder, ctx, |b, ctx, input| {
+                        read(b, ctx, input, true)?
+                            .ok_or_else(|| internal!("missing value operand for conversion"))
+                    })
+                    .map(Some)
+            } else {
+                read(builder, ctx, expected, required)
             }
-            conversion
-                .emit(self, ctx, |b, ctx, input| {
-                    read(b, ctx, input, true)?
-                        .ok_or_else(|| internal!("missing value operand for conversion"))
-                })
-                .map(Some)
-        } else {
-            read(self, ctx, expected, required)
-        };
-        self.runtime_site = previous;
-        result.map_err(|e| self.shapes.locations.annotate_expression(e, expr))
+        })
+        .map_err(|e| self.shapes.locations.annotate_expression(e, expr))
     }
 
     pub(in crate::lower) fn instance_value(

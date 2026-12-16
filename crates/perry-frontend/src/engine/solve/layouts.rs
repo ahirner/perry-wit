@@ -1,6 +1,7 @@
 //! Signature shapes and structural constraints for mutable storage.
 use super::*;
 use crate::engine::types::{ChildPairs, PropertiesId, TypeContext};
+use perry_mir::iteration::IterableRecord;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct ArgumentKey(pub(super) Ty);
@@ -81,14 +82,20 @@ impl Solver<'_, '_> {
         }
     }
 
+    pub(super) fn iterable_record(&self, kind: TyKind) -> Option<IterableRecord> {
+        let (name, _) = kind.nominal()?;
+        if !self.decls.unshadowed(name) {
+            return None;
+        }
+        IterableRecord::from_type_name(name.get(self.ctx))
+    }
+
     pub(super) fn collection_kind(&self, ty: Ty) -> Option<crate::source::CollectionKind> {
-        self.types.common(ty, |kind| {
-            let (name, _) = kind.nominal()?;
-            if !self.decls.unshadowed(name) {
-                return None;
-            }
-            crate::source::CollectionKind::from_type_name(name.get(self.ctx))
-        })
+        self.types
+            .common(ty, |kind| match self.iterable_record(kind)? {
+                IterableRecord::Collection(collection) => Some(collection),
+                IterableRecord::Iterator(_) => None,
+            })
     }
 
     /// Passing an existing object through a structural annotation preserves its identity.

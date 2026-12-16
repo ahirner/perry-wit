@@ -1096,6 +1096,10 @@ impl<'h> Solver<'h, '_> {
                 CopyArraySlots(first, rest) => {
                     let dest = self.facts.allocation(site);
                     for item in std::iter::once(first).chain(rest) {
+                        if self.has_property(reader, self.input_at(site, item).origin, Probe::Holes)
+                        {
+                            self.record_holes(reader, dest);
+                        }
                         let value = self.spread_element(site, item);
                         self.store(reader, dest, Member(Data, Property::Element), value);
                     }
@@ -1294,7 +1298,10 @@ impl<'h> Solver<'h, '_> {
                 for item in items {
                     let value = match item {
                         ArrayElement::Expr(e) => self.input_at(site, e),
-                        ArrayElement::Hole => Value::scalar(Ty::VOID),
+                        ArrayElement::Hole => {
+                            self.record_holes(reader, base);
+                            continue;
+                        }
                         ArrayElement::Spread(e) => self.spread_element(site, e),
                     };
                     self.store(reader, base, Member(Data, Property::Element), value);
@@ -1335,8 +1342,10 @@ impl<'h> Solver<'h, '_> {
             }
             Expr::New { args, .. } if self.types.array_storage_loc(ty).is_some() => {
                 let base = self.facts.allocation(site);
-                if !matches!(args.as_slice(), [item] if matches!(self.types.widened(self.input_at(site,item).ty), Ty::NUMBER | Ty::INT32))
+                if matches!(args.as_slice(), [item] if matches!(self.types.widened(self.input_at(site,item).ty), Ty::NUMBER | Ty::INT32))
                 {
+                    self.record_holes(reader, base);
+                } else {
                     self.stored_items(site, base, args, false);
                 }
                 base

@@ -230,7 +230,7 @@ impl<'h> Solver<'h, '_> {
                 let source = hir_compat::call_arguments(expr)?.first()?;
                 let item = self.spread_element(site, source);
                 let result = self.facts.builtin(owner, index, Home::PromisePrototype);
-                let mut value = self.adopted(site, item.origin, result, plan);
+                let mut value = self.adopted(site, item.origin, result, plan.into());
                 let output = Site::new(owner, Operation::Results(index));
                 if kind == perry_mir::Combinator::All {
                     let array = self.facts.allocation(output);

@@ -211,8 +211,11 @@ fn unbound_exports_do_not_require_async_hosts() -> Result<()> {
         "package test:reachability; world boundary {export run:func()->result<u32>;}",
         r#"
         function initial(n:number):number { if(n <= 0) return 7; return initial(n - 1) + 1; }
-        let count = initial(3);
-        export function run() { return ++count; }
+        const state = { ...{ count: initial(3) } };
+        export function run() {
+            const ready: any = Promise.resolve(1);
+            return typeof ready.then === "function" ? ++state.count : 0;
+        }
         export async function unused() { console.log('not in this world'); }
         "#,
     )?;
@@ -319,65 +322,40 @@ struct Instance {
 }
 
 #[test]
-fn map_writes_preserve_the_original_reader_and_saved_entries() -> Result<()> {
-    let mut guest = Instance::compile(
-        "package test:maps; world boundary { export run: func() -> string; }",
-        r#"
-        interface Entry { key: string }
-        interface Lookup { index: Map<string, Entry> }
-        function index(rows: Entry[]) { return new Map(rows.map(row => [row.key, row] as const)); }
-        function make(rows: Entry[]): Lookup { return { index: index(rows) }; }
-        function read(value: Lookup) { return value.index.get("x")?.key ?? "none"; }
-        export function run() {
-            const rows: Entry[] = [{key: "x"}];
-            const lookup = make(rows);
-            const other: Entry[] = [{key: "changed"}];
-            index(other).set("x", other[0]);
-            const before = read(lookup);
-            const saved = lookup.index.get("x");
-            lookup.index.set("x", other[0]);
-            if (saved !== rows[0] || lookup.index.get("x") !== other[0]) return "wrong identity";
-            return before + ":" + read(lookup) + ":" + saved?.key;
-        }
-        "#,
-    )?;
-    guest.check("run", (), &"x:changed:x".to_owned())
-}
-
-#[test]
-fn mapped_records_fit_a_nullable_list_field() -> Result<()> {
-    boundary!(
-        "package test:rows; world boundary {
-            record entry { name: option<string> }
-            export run: func() -> list<entry>;
-        }"
-    );
-    let mut guest = Instance::compile(
-        WIT,
-        r#"
-        interface Entry { name: string | null }
-        interface Present { name: string }
-        function make(name: string): Present { return { name }; }
-        export function run(): Entry[] { return ["x"].map(make); }
-        "#,
-    )?;
-    guest.check(
-        "run",
-        (),
-        &vec![Entry {
-            name: Some("x".into()),
-        }],
-    )
-}
-
-#[test]
-fn sparse_lists_lower_holes_to_options_and_reject_required_elements() -> Result<()> {
+fn list_views_preserve_density_and_stored_values() -> Result<()> {
     let mut component = Instance::compile(
-        "package test:sparse; world boundary { export optional:func()->list<option<f64>>; export required:func()->list<f64>; export strings:func()->list<option<string>>; }",
+        "package test:lists; world boundary {
+            export optional: func() -> list<option<f64>>;
+            export required: func() -> list<f64>;
+            export strings: func() -> list<option<string>>;
+            export sorted: func(values: list<f64>) -> list<f64>;
+            export contains: func(values: list<string>) -> bool;
+            export snapshot: func(values: list<string>) -> bool;
+        }",
         r#"
         export function optional() { return [, 3, undefined, , 1]; }
         export function required():number[] { return [, 3]; }
         export function strings() { return [, 'a', undefined]; }
+        export function sorted(values: number[]): number[] {
+            const copy = [...values];
+            copy.sort();
+            return copy.concat(values.toSorted((a, b) => b - a));
+        }
+        export function contains(values: string[]): boolean {
+            const item = values.length ? "x" : null;
+            delete values[0];
+            const dense = [item];
+            const sets = new Map<number, Set<string | null>>();
+            sets.set(0, new Set(dense));
+            return sets.get(0)?.has(item) ?? false;
+        }
+        function hasKey(values: string[]): boolean { return new Set(values).has("x"); }
+        export function snapshot(values: string[]): boolean {
+            const keys = [...new Map<string, number>().keys()];
+            const before = new Set(keys);
+            keys.push(JSON.parse('"x"'));
+            return !before.has("x") && hasKey(values);
+        }
         "#,
     )?;
     component.check(
@@ -386,6 +364,15 @@ fn sparse_lists_lower_holes_to_options_and_reject_required_elements() -> Result<
         &vec![None, Some(3.0f64), None, None, Some(1.0)],
     )?;
     component.check("strings", (), &vec![None, Some("a".to_owned()), None])?;
+    component.check(
+        "sorted",
+        (vec![3.0f64, 1., 2.],),
+        &vec![1.0f64, 2., 3., 3., 2., 1.],
+    )?;
+    component.check("contains", (vec!["x"],), &true)?;
+    component.check("contains", (Vec::<String>::new(),), &true)?;
+    component.check("snapshot", (vec!["x"],), &true)?;
+    component.check("snapshot", (vec!["y"],), &false)?;
     let required = component
         .instance
         .get_typed_func::<(), (Vec<f64>,)>(&mut component.store, "required")?;

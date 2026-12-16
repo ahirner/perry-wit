@@ -48,11 +48,11 @@ export function promiseNew(executor: any) {
 function promiseCapability(ctor: any) {
   let resolve: any;
   let reject: any;
-  const promise = Reflect.construct(ctor, [(ok: any, fail: any) => {
+  const promise = new ctor((ok: any, fail: any) => {
     if (resolve !== undefined || reject !== undefined) throw new TypeError("Promise capability already initialized");
     resolve = ok;
     reject = fail;
-  }], ctor);
+  });
   if (typeof resolve !== "function" || typeof reject !== "function") throw new TypeError("Invalid promise capability");
   return { promise, resolve, reject };
 }
@@ -71,36 +71,28 @@ export function promiseRejectCall(this: any, reason: any) {
   return promise;
 }
 
-export function promiseAllCall(this: any, values: any) {
+export function promiseAllCall(this: any, values: unknown) {
   return collectPromises(this, values, false);
 }
 
-export function promiseRaceCall(this: any, values: any) {
-  const { promise, resolve, reject } = promiseCapability(this);
-  race(this, values, resolve, reject);
-  return promise;
+export function promiseRaceCall(this: any, values: unknown) {
+  return race(this, values);
 }
 
-export function promiseAllSettledCall(this: any, values: any) {
+export function promiseAllSettledCall(this: any, values: unknown) {
   return collectPromises(this, values, true);
 }
 
-export function promiseAll(values: any) {
-  return new Promise<unknown[]>((resolve, reject) => {
-    collectAll(Promise, values, false, resolve, reject);
-  });
+export function promiseAll(values: unknown) {
+  return collectPromises(Promise, values, false);
 }
 
-export function promiseRace(values: any) {
-  return new Promise<unknown>((resolve, reject) => {
-    race(Promise, values, resolve, reject);
-  });
+export function promiseRace(values: unknown) {
+  return race(Promise, values);
 }
 
-function collectPromises(ctor: any, values: any, settled: boolean) {
-  const { promise, resolve, reject } = promiseCapability(ctor);
-  collectAll(ctor, values, settled, resolve, reject);
-  return promise;
+export function promiseAllSettled(values: unknown) {
+  return collectPromises(Promise, values, true);
 }
 
 function resolveMethod(ctor: any) {
@@ -109,7 +101,8 @@ function resolveMethod(ctor: any) {
   return adopt;
 }
 
-function race(ctor: any, values: any, resolve: any, reject: any) {
+function race(ctor: any, values: any) {
+  const { promise, resolve, reject } = promiseCapability(ctor);
   try {
     const adopt = resolveMethod(ctor);
     for (const value of values) {
@@ -118,9 +111,11 @@ function race(ctor: any, values: any, resolve: any, reject: any) {
   } catch (error) {
     reject(error);
   }
+  return promise;
 }
 
-function collectAll(ctor: any, values: any, settled: boolean, resolve: any, reject: any) {
+function collectPromises(ctor: any, values: any, settled: boolean) {
+  const { promise, resolve, reject } = promiseCapability(ctor);
   try {
     const adopt = resolveMethod(ctor);
     let remaining = 1;
@@ -147,6 +142,7 @@ function collectAll(ctor: any, values: any, settled: boolean, resolve: any, reje
   } catch (error) {
     reject(error);
   }
+  return promise;
 }
 
 export function promiseResolve(value: any): any {

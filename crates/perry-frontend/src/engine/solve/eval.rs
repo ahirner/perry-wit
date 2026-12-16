@@ -162,7 +162,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Settler::Reject(payload)
                 }
                 perry_mir::SettleKind::Fulfill => {
-                    // The private resolution job has already performed Get(value, "then").
+                    // assimilateThenable has already performed Get(value, "then").
                     let (plan, reason) = if let Some(owner) = inst.capture_owner.instance()
                         && self.runs_natively(owner)
                         && self.instances[owner].template
@@ -820,20 +820,19 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let init = self.index.locals.initializer(*id, init.as_ref());
                 if let Some(iteration) = self.index.locals.for_of(Some(stmt)) {
                     let source = iteration.source;
-                    let value = self.eval_expr(s, source)?;
-                    let value = self.tuple_elements(s.inst, source, value);
-                    let ty = self.resolve_cell_read(s.inst, value);
-                    let elem = self
-                        .iterated_element_of(s.inst, ty, source)?
-                        .unwrap_or(Ty::OPEN);
-                    let item = if iteration.dense {
-                        elem
-                    } else {
-                        self.element_read(s.inst, ty, elem)
-                    };
-                    let origin = self.iterated_origin(s.inst, lidx, source);
-                    self.bind_value(s.inst, lidx, Value { ty: item, origin });
-                    self.write_local_value(s, lidx, item)?;
+                    let inst = s.inst;
+                    let item = self.eval_with(s, source, None, |solver, value| {
+                        let value = solver.tuple_elements(inst, source, value.ty);
+                        let ty = solver.resolve_cell_read(inst, value);
+                        let elem = solver
+                            .iterated_element_of(inst, ty, source)?
+                            .unwrap_or(Ty::OPEN);
+                        let ty = solver.element_read(inst, source, ty, elem);
+                        let origin = solver.iterated_origin(inst, lidx, source);
+                        Ok(Value { ty, origin })
+                    })?;
+                    self.bind_value(inst, lidx, item);
+                    self.write_local_value(s, lidx, item.ty)?;
                     return Ok(FALLTHROUGH);
                 }
                 self.initialize_binding(s, lidx, init)?;
@@ -1237,8 +1236,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// Records a write of an element or of the length of `receiver`, which can leave holes in an
-    /// array: a compiled one it may be, or one a dynamic value shows.
+    /// Reserve presence bits if a write can leave a hole in a compiled array.
     pub(super) fn note_element_write(&mut self, receiver: Ty) {
         if self.type_may_be_array(receiver) {
             self.facts
@@ -1249,15 +1247,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// The element `elem` that a read of `ty` at an index gives: a hole reads as `undefined`
-    /// once the program writes one to an array.
-    pub(super) fn element_read(&mut self, inst: InstanceId, ty: Ty, elem: Ty) -> Ty {
-        if !self.type_may_be_array(ty) || matches!(elem, Ty::DYNAMIC | Ty::OPEN) {
-            return elem;
-        }
-        if self
-            .facts
-            .query(inst, Flag::Source(DynamicSource::SparseArrays))
+    /// Iteration reads a hole as `undefined` only on arrays that can have holes.
+    pub(super) fn element_read(&mut self, inst: InstanceId, source: &Expr, ty: Ty, elem: Ty) -> Ty {
+        if !matches!(elem, Ty::DYNAMIC | Ty::OPEN)
+            && self.type_may_be_array(ty)
+            && self
+                .facts
+                .query(inst, Flag::Source(DynamicSource::SparseArrays))
+            && self.has_property(inst, self.operand(source).origin, origins::Probe::Holes)
         {
             self.types.with_absences(elem, Absence::Undefined)
         } else {

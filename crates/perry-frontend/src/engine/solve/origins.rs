@@ -115,6 +115,7 @@ pub(super) enum Probe {
     Call(CallProbe),
     Field(NameId),
     Iterator,
+    Holes,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
