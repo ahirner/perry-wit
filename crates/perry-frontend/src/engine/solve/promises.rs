@@ -397,18 +397,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .find(|prop| self.types.name_str(prop.name) == "then")
                 .map(|p| p.ty)
         } else {
+            let kind = self.types.kind(ty);
             return Ok(written
-                && matches!(
-                    self.types.kind(ty),
-                    TyKind::Func(_)
-                        | TyKind::Array(_)
-                        | TyKind::Tuple(_)
-                        | TyKind::ClassConstructor(_)
-                        | TyKind::Cell {
-                            kind: CellKind::Array | CellKind::LocalArray,
-                            ..
-                        }
-                ));
+                && (kind.is_array()
+                    || matches!(
+                        kind,
+                        TyKind::Func(_) | TyKind::Tuple(_) | TyKind::ClassConstructor(_)
+                    )));
         };
         Ok(written
             || field.is_some_and(|ty| {

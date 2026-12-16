@@ -308,7 +308,10 @@ impl<'h> Solver<'h, '_> {
             };
             let origin = if self.types.may_reference(ty) {
                 let port = if param.is_rest {
-                    Port::Pack(ArgumentPack::Rest(i))
+                    Port::Pack(ArgumentPack::Rest {
+                        first: i,
+                        slot: loc,
+                    })
                 } else {
                     Port::Parameter(i)
                 };
@@ -798,7 +801,15 @@ impl<'h> Solver<'h, '_> {
         self.inst_sites[site.owner].get(index)?.resolution
     }
 
-    pub(super) fn allocation_layout(&self, id: OriginId) -> Option<Ty> {
+    pub(super) fn allocation_layout(&mut self, id: OriginId) -> Option<Ty> {
+        if let Origin::Alloc(Site {
+            operation: Operation::Pack(ArgumentPack::Rest { slot, .. }),
+            ..
+        }) = self.facts.origins.objects[id].name
+        {
+            let (_, ty) = self.facts.read_layout(slot);
+            return Some(self.types.strip_nullish(ty).0);
+        }
         match self.allocation_site(id)? {
             SiteResolution::TypedArray(ty) => Some(ty),
             _ => None,
@@ -859,6 +870,11 @@ impl<'h> Solver<'h, '_> {
         let source = self.input_at(site, base);
         let object = source.origin;
         Some(match op {
+            JsonArrayPush => {
+                let item = self.spread_element(site, args.next()?);
+                self.mutate(reader, source, Member(Data, Property::Element), item);
+                Provenance::EMPTY
+            }
             JsonSetIntegrity => {
                 self.store(reader, object, Selector::Integrity, Value::scalar(Ty::VOID));
                 Provenance::EMPTY

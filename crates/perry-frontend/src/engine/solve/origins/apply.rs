@@ -30,6 +30,45 @@ struct Application<'a> {
 }
 
 impl Solver<'_, '_> {
+    pub(in crate::engine::solve) fn request_call(
+        &mut self,
+        req: InstanceReq<'_>,
+    ) -> Result<(InstanceId, Ty)> {
+        let (caller, args, receiver) = (req.caller, req.args, req.receiver);
+        let target = self.request_instance(req)?;
+        let Some(reader) = caller else {
+            return Ok((target, Ty::BOTTOM));
+        };
+        let (result, _) = self.subscribed_value(reader, self.instances[target].return_loc);
+        // A shared specialization constrains the layout of all its inputs. An
+        // array it returns unchanged still has this caller's element storage.
+        if self.types.kind(result.ty).is_array_cell()
+            && let Provenance::Known(Members::One(id)) = result.origin
+            && let Origin::Input(owner, port) = self.facts.origins.objects[id].name
+            && owner == target
+        {
+            let callee = &self.instances[target];
+            let actual = match (port, receiver) {
+                (Port::Parameter(i), _) if callee.invocation != Invocation::VariableArity => {
+                    args.get(i as usize).copied()
+                }
+                (Port::Receiver, Some(Receiver::Object(ty)))
+                    if !self.index.view(callee.template).captures_this =>
+                {
+                    Some(ty)
+                }
+                _ => None,
+            };
+            if let Some(ty) = actual
+                && self.types.kind(ty).is_array_cell()
+            {
+                self.require_layout(result.ty, ty);
+                return Ok((target, ty));
+            }
+        }
+        Ok((target, result.ty))
+    }
+
     pub(in crate::engine::solve) fn apply_generated(
         &mut self,
         caller: InstanceId,
@@ -166,7 +205,7 @@ impl Solver<'_, '_> {
                 Port::Pack(pack) => {
                     let i = match pack {
                         ArgumentPack::All => 0,
-                        ArgumentPack::Rest(i) => i,
+                        ArgumentPack::Rest { first, .. } => first,
                     };
                     let site = Site::new(instance, Operation::Pack(pack))
                         .allocate_at(app.edge, actuals.site);

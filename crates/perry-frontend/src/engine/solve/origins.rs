@@ -242,7 +242,7 @@ impl Selector {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ArgumentPack {
     All,
-    Rest(u32),
+    Rest { first: u32, slot: LocId },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

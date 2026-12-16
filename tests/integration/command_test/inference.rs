@@ -209,6 +209,42 @@ let current = ({item: undefined}).item
 if (current === undefined) current = {first: mixed(object)[1]}
 console.log(numbers[0], current.first === object)
 
+function sameArray(values) { return values }
+const separate = []
+sameArray(separate)[0] = 4
+function track() {
+    const rows = []
+    let label
+    return () => {
+        const first = sameArray(rows)[0]
+        if (first?.label) label = first.label
+        rows.push({label: "ok"})
+        return label
+    }
+}
+const readLabel = track()
+console.log(separate[0], readLabel(), readLabel())
+
+function selectList(flag, a, b) { return flag ? a : b }
+function insert(flag) {
+    const a = [1], b = ["a"]
+    const values = selectList(flag, a, b)
+    values.push(5)
+    console.log(values === a, values === b, JSON.stringify([a, b]))
+}
+insert(true)
+insert(false)
+
+function collect(...values) {
+    const saved = values
+    values = null
+    return saved
+}
+const firstGroup = collect([]), nextGroup = collect([])
+firstGroup.push(7)
+nextGroup.push("s")
+console.log(firstGroup === nextGroup, JSON.stringify([firstGroup, nextGroup]))
+
 function wrap(value) { return {value} }
 function wrapFields(source) {
     const first = {}, second = {}
@@ -230,7 +266,7 @@ console.log(wrapped.first.a.value, wrapped.first.b.value === sharedRow,
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "2 9\n1 hello true true\ntrue true\nundefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\ntrue undefined\ntrue undefined\nundefined undefined changed true\nundefined undefined\nundefined true true undefined\n1 1\nk 2\n0\n1,2\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\nnew true true true\n"
+        "2 9\n1 hello true true\ntrue true\nundefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\ntrue undefined\ntrue undefined\nundefined undefined changed true\nundefined undefined\nundefined true true undefined\n1 1\nk 2\n0\n1,2\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n4 undefined ok\ntrue false [[1,5],[\"a\"]]\nfalse true [[1],[\"a\",5]]\nfalse [[[],7],[[],\"s\"]]\nnew true true true\n"
     );
     Ok(())
 }

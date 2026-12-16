@@ -823,9 +823,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(inst, site, SiteResolution::DynamicMember(plan));
             return Ok(Some(Ty::DYNAMIC));
         }
-        if ty.is_none() && !boxed && matches!(self.types.kind(stripped), TyKind::Union(_)) {
-            self.make_dynamic(stripped);
-            self.record_site(inst, site, SiteResolution::DynamicMember(None));
+        if ty.is_none() && matches!(self.types.kind(stripped), TyKind::Union(_)) {
+            if !boxed {
+                self.make_dynamic(stripped);
+            }
+            let homes = self.member_homes(stripped);
+            self.dynamic_property_plan(inst, site, homes, property)?;
             return Ok(Some(Ty::DYNAMIC));
         }
         Ok(ty.or_else(|| boxed.then_some(Ty::DYNAMIC)))

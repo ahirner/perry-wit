@@ -222,10 +222,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     TyKind::Cell { loc, kind } => {
                         if !visited.contains(&loc) {
                             visited.push(loc);
-                            let (_, stored) = self.read_storage(loc);
+                            let (_, stored) = self.facts.read_layout(loc);
                             if kind.is_promise() {
                                 let rejected = self.rejection_location(loc);
-                                let (_, reason) = self.read_storage(rejected);
+                                let (_, reason) = self.facts.read_layout(rejected);
                                 self.observe_exception(reason);
                             }
                             if kind.is_array() {
@@ -247,7 +247,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         for field in instance.field_locs.locations() {
                             if !visited.contains(&field) {
                                 visited.push(field);
-                                let (_, stored) = self.read_storage(field);
+                                let (_, stored) = self.facts.read_layout(field);
                                 pending.push(stored);
                             }
                         }
@@ -492,7 +492,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let TyKind::Array(dest_elem) = self.types.kind(destination)
                     && !self.types.is_open(dest_elem)
                 {
-                    let (root, existing) = self.read_storage(loc);
+                    let (root, existing) = self.facts.read_layout(loc);
                     if self
                         .facts
                         .can_share_elements(self.types, existing, dest_elem)

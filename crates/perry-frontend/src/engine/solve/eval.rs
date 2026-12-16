@@ -387,7 +387,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if val_ty == Ty::BOTTOM {
             return;
         }
-        let (root, stored) = self.read_storage(elem_loc);
+        let (root, stored) = self.facts.read_layout(elem_loc);
         if self.facts.declared_arrays.contains(root.index()) {
             self.require_layout(self.facts[root], val_ty);
             return;
@@ -398,7 +398,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let self_nested = self
             .types
-            .contains_cell(val_ty, root, |loc| self.facts.resolve(loc));
+            .contains_cell(val_ty, root, |loc| self.facts.read_layout(loc));
         if self_nested {
             self.facts.self_nested.insert(root.index());
         }

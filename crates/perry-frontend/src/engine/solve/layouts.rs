@@ -347,8 +347,7 @@ impl Solver<'_, '_> {
     }
 
     fn inferred_array(&self, ty: Ty, root: LocId) -> bool {
-        matches!(self.types.kind(ty), TyKind::Cell { kind, .. } if kind.is_array())
-            && !self.facts.declared_arrays.contains(root.index())
+        self.types.kind(ty).is_array_cell() && !self.facts.declared_arrays.contains(root.index())
     }
 
     pub(super) fn argument_key(&mut self, inputs: Ty, caller: Option<InstanceId>) -> ArgumentKey {
@@ -461,16 +460,12 @@ impl Solver<'_, '_> {
         let TyKind::Union(members) = self.types.kind(shared) else {
             return shared;
         };
-        if self.types.ty_slice(members).iter().all(|&member| {
-            matches!(
-                self.types.kind(member),
-                TyKind::Array(_)
-                    | TyKind::Cell {
-                        kind: CellKind::Array | CellKind::LocalArray,
-                        ..
-                    }
-            )
-        }) {
+        if self
+            .types
+            .ty_slice(members)
+            .iter()
+            .all(|&member| self.types.kind(member).is_array())
+        {
             let layout = self.resolve_cell_read(reader, shared);
             match self.types.kind(layout) {
                 TyKind::Array(_) => return layout,
@@ -586,8 +581,8 @@ impl Solver<'_, '_> {
             self.types.array_storage_loc(left),
             self.types.array_storage_loc(right),
         ) {
-            let (a, x) = self.read_storage(a);
-            let (b, y) = self.read_storage(b);
+            let (a, x) = self.facts.read_layout(a);
+            let (b, y) = self.facts.read_layout(b);
             // Equal inferred elements agree for now. If a projected write
             // changes one side, both reads above will be reconsidered before
             // fixing a common layout. Either call may need a new signature.

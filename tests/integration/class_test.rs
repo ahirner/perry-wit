@@ -56,6 +56,13 @@ fn optional_instance_checks_preserve_values_and_exceptions() -> anyhow::Result<(
         r#"
 class Box { value = 7; }
 class Other { value = 13; }
+class Credit { score() { return 7; } }
+class Debit { score() { return -13; } }
+export function mixed() {
+    const values: (Credit | Debit)[] = [new Credit()];
+    values.push(new Debit());
+    return values[0].score() === 7 && values[1].score() === -13 ? 1 : 0;
+}
 function read(value) {
     if (value instanceof Box) return value.value;
     if (value instanceof Other) return value.value + 10;
@@ -74,6 +81,7 @@ export function throwing() {
 }
 "#,
         &[
+            ("mixed", &[], 1.0),
             ("boxes", &[0.0], 7.0),
             ("boxes", &[1.0], -2.0),
             ("boxes", &[2.0], -1.0),

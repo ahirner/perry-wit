@@ -599,7 +599,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let value = if param.is_rest() {
                     let element = Self::rest_element_type(ctx, param.binding.carrier)?;
                     let pos = self.number(ctx, index as f64);
-                    self.slice_between(ctx, packed, pos, argc, Some(element))?
+                    let items = self.slice_between(ctx, packed, pos, argc, Some(element))?;
+                    self.fit(ctx, items, param.binding.carrier)?
                 } else {
                     while arguments.len() <= index {
                         let arm = self.block;

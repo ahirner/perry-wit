@@ -249,6 +249,10 @@ impl Facts {
         loc
     }
 
+    pub(super) fn read_layout(&mut self, loc: LocId) -> (LocId, Ty) {
+        self.read_storage(self.subscriptions.active_site.map(|(owner, _)| owner), loc)
+    }
+
     pub(super) fn read_storage(
         &mut self,
         reader: impl Into<Option<InstanceId>>,
@@ -311,7 +315,7 @@ impl Facts {
 
     /// Whether two array element layouts can share one backing array storage (same shape or
     /// compatible nullish/dynamic widening, without unifying unrelated representations).
-    pub(super) fn can_share_elements(&self, types: &mut TypeTable, a: Ty, b: Ty) -> bool {
+    pub(super) fn can_share_elements(&mut self, types: &mut TypeTable, a: Ty, b: Ty) -> bool {
         if a == b
             || matches!(a, Ty::BOTTOM | Ty::NEVER | Ty::DYNAMIC)
             || matches!(b, Ty::BOTTOM | Ty::NEVER | Ty::DYNAMIC)
@@ -326,20 +330,15 @@ impl Facts {
         if pa == pb {
             return true;
         }
-        let array_elem = |ty| match types.array_storage_loc(ty) {
-            Some(loc) => Some(self.resolve(loc).1),
+        let mut element = |ty| match types.array_storage_loc(ty) {
+            Some(loc) => Some(self.read_layout(loc).1),
             None => match types.kind(ty) {
-                TyKind::Array(elem) => Some(elem),
+                TyKind::Array(item) => Some(item),
                 _ => None,
             },
         };
-        if let (Some(la), Some(lb)) = (types.array_storage_loc(pa), types.array_storage_loc(pb))
-            && self.resolve(la).0 == self.resolve(lb).0
-        {
-            return true;
-        }
-        if let (Some(la), Some(lb)) = (array_elem(pa), array_elem(pb)) {
-            return self.can_share_elements(types, la, lb);
+        if let (Some(a), Some(b)) = (element(pa), element(pb)) {
+            return self.can_share_elements(types, a, b);
         }
         let Some(mut pairs) = types.paired_tuples(types.kind(pa), types.kind(pb)) else {
             return types.same_shape(pa, pb, true);
@@ -354,9 +353,14 @@ impl Facts {
 
     /// Whether two storage locations can be unified into one backing array layout without
     /// widening a declared array into `Ty::DYNAMIC`.
-    pub(super) fn can_share_locations(&self, types: &mut TypeTable, a: LocId, b: LocId) -> bool {
-        let (ra, va) = self.resolve(a);
-        let (rb, vb) = self.resolve(b);
+    pub(super) fn can_share_locations(
+        &mut self,
+        types: &mut TypeTable,
+        a: LocId,
+        b: LocId,
+    ) -> bool {
+        let (ra, va) = self.read_layout(a);
+        let (rb, vb) = self.read_layout(b);
         if ra == rb {
             return true;
         }
@@ -367,8 +371,8 @@ impl Facts {
             || !self.can_widen(rb, va)
             || types.is_nullish_only(va) && types.has_layout(vb)
             || types.is_nullish_only(vb) && types.has_layout(va)
-            || types.contains_cell(va, rb, |l| self.resolve(l))
-            || types.contains_cell(vb, ra, |l| self.resolve(l))
+            || types.contains_cell(va, rb, |l| self.read_layout(l))
+            || types.contains_cell(vb, ra, |l| self.read_layout(l))
         {
             return false;
         }
@@ -395,12 +399,18 @@ impl Facts {
         incoming != Ty::DYNAMIC || !self.declared_arrays.contains(root.index())
     }
 
-    fn accepts_context(&self, types: &mut TypeTable, root: LocId, stored: Ty, element: Ty) -> bool {
+    fn accepts_context(
+        &mut self,
+        types: &mut TypeTable,
+        root: LocId,
+        stored: Ty,
+        element: Ty,
+    ) -> bool {
         self.can_widen(root, element)
             && (stored == Ty::BOTTOM
                 || self.can_share_elements(types, stored, element)
                     && types.accepts(element, stored))
-            && !types.contains_cell(element, root, |l| self.resolve(l))
+            && !types.contains_cell(element, root, |l| self.read_layout(l))
     }
 
     /// Rebase the logical alternatives without taking a snapshot of the mutable layout.
@@ -464,12 +474,13 @@ impl Facts {
                 if members.clone().any(|id| {
                     let other = types[id];
                     if let Some(array) = types.array_storage_loc(other) {
-                        let (root, stored) = self.resolve(array);
+                        let (root, stored) = self.read_layout(array);
                         self.can_widen(root, element)
                             && self.can_share_elements(types, stored, element)
-                            && !types.contains_cell(element, root, |l| self.resolve(l))
+                            && !types.contains_cell(element, root, |l| self.read_layout(l))
                     } else if let TyKind::Array(target) = types.kind(other) {
-                        self.accepts_context(types, self.resolve(loc).0, element, target)
+                        let root = self.read_layout(loc).0;
+                        self.accepts_context(types, root, element, target)
                     } else {
                         false
                     }
@@ -478,7 +489,6 @@ impl Facts {
                     member = types.tracked_array_ty(element, loc);
                 }
             }
-            let root = self.root(loc);
             let positional = types.tuple_layout(member).is_some();
             let group = groups.iter_mut().find(|(other, peer)| {
                 if (positional || types.tuple_layout(*peer).is_some())
@@ -488,14 +498,15 @@ impl Facts {
                 {
                     return false;
                 }
-                self.can_share_locations(types, root, *other)
+                self.can_share_locations(types, loc, *other)
             });
             if let Some((rep, ty)) = group {
-                self.merge_layouts(types, *rep, root);
-                *rep = self.root(*rep);
+                self.merge_layouts(types, *rep, loc);
+                // This view must stay stable if an unrelated join moves the storage root.
+                *rep = (*rep).min(loc);
                 *ty = self.join_list_views(types, *ty, member, *rep);
             } else {
-                groups.push((root, member));
+                groups.push((loc, member));
             }
         }
         let mut kept = Vec::new();
@@ -506,8 +517,9 @@ impl Facts {
             }
             if let TyKind::Array(element) = types.kind(member)
                 && let Some((rep, ty)) = groups.iter_mut().find(|(rep, ty)| {
+                    let (root, stored) = self.read_layout(*rep);
                     types.array_storage_loc(*ty).is_some()
-                        && self.accepts_context(types, *rep, self.values[*rep].ty, element)
+                        && self.accepts_context(types, root, stored, element)
                 })
             {
                 self.write(types, *rep, element);
@@ -544,8 +556,8 @@ impl Facts {
         debug_assert_eq!(self.values[alias].origin, Provenance::Pending);
         debug_assert_eq!(self.values[root].origin, Provenance::Pending);
         let merged = self.values[alias].ty;
-        let self_nested = types.contains_cell(merged, root, |loc| self.resolve(loc))
-            || types.contains_cell(self.values[root].ty, alias, |loc| self.resolve(loc));
+        let self_nested = types.contains_cell(merged, root, |loc| self.read_layout(loc))
+            || types.contains_cell(self.values[root].ty, alias, |loc| self.read_layout(loc));
         self.parents[alias] = root;
         // Readers of the retired location must resubscribe even when its type matched.
         self.mark(Fact::Storage(alias));
@@ -680,6 +692,7 @@ fn incompatible_array_alternatives_leave_storage_unchanged() {
 fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
     let mut types = TypeTable::new();
     let mut facts = Facts::new(IdxVec::default());
+    let earlier = facts.alloc(Ty::NUMBER);
     let left = facts.alloc(Ty::NUMBER);
     let right = facts.alloc(Ty::NUMBER);
 
@@ -695,6 +708,14 @@ fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
     facts.write(&mut types, left, Ty::VOID);
     assert_eq!(facts.pending.drain().next(), Some(Reader::Body(reader)));
     assert!(types.may_be_undefined(facts[right]));
+
+    let call = IdxVec::<InvocationId, ()>::default().next_id();
+    facts.subscriptions.active_site = Some((reader, Some(Point::Invocation(call))));
+    assert_eq!(facts.join_layouts(&mut types, choices), view);
+    facts.subscriptions.active_site = None;
+    facts.merge_layouts(&mut types, earlier, left);
+    assert_eq!(facts.pending.drain().next(), Some(Reader::Callback(call)));
+    assert_eq!(facts.resolve(right).0, earlier);
     assert_eq!(facts.join_layouts(&mut types, choices), view);
 }
 

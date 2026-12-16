@@ -493,14 +493,11 @@ pub(crate) enum TyKind {
 
 impl TyKind {
     pub(in crate::engine) fn is_array(self) -> bool {
-        matches!(
-            self,
-            Self::Array(_)
-                | Self::Cell {
-                    kind: CellKind::Array | CellKind::LocalArray,
-                    ..
-                }
-        )
+        matches!(self, Self::Array(_)) || self.is_array_cell()
+    }
+
+    pub(in crate::engine) fn is_array_cell(self) -> bool {
+        matches!(self, Self::Cell { kind, .. } if kind.is_array())
     }
 
     pub(in crate::engine) fn is_promise(self) -> bool {

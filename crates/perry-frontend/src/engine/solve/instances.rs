@@ -185,18 +185,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn request_instance(&mut self, req: InstanceReq<'_>) -> Result<InstanceId> {
-        self.request_instance_inner(req, false).map(|(id, _)| id)
-    }
-
-    pub(super) fn request_call(&mut self, req: InstanceReq<'_>) -> Result<(InstanceId, Ty)> {
-        self.request_instance_inner(req, true)
-    }
-
-    fn request_instance_inner(
-        &mut self,
-        req: InstanceReq<'_>,
-        read_result: bool,
-    ) -> Result<(InstanceId, Ty)> {
         let InstanceReq {
             witness,
             template,
@@ -426,12 +414,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.require_layout(actual, original);
             }
             self.instances[id].is_witness |= witness.is_some();
-            let result = caller.filter(|_| read_result).map_or(Ty::BOTTOM, |reader| {
-                self.facts
-                    .read_storage(reader, self.instances[id].return_loc)
-                    .1
-            });
-            return Ok((id, result));
+            return Ok(id);
         }
 
         if self.template_counts[template] >= INSTANCE_BUDGET {
@@ -569,7 +552,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else {
                 bound_ty
             };
-            let bound_ty = if invocation.boxed() || param.is_rest {
+            let bound_ty = if param.is_rest
+                && !self.types.fixes_layout(declared)
+                && let TyKind::Array(element) = self.types.kind(bound_ty)
+            {
+                self.types.cell(self.facts.alloc(element), CellKind::Array)
+            } else if invocation.boxed() || param.is_rest {
                 self.declaration_layout(bound_ty)
             } else {
                 bound_ty
@@ -674,12 +662,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.generated_calls.push(GeneratedCalls::default());
         self.facts.origins.scopes.push(Default::default());
         self.enqueue(inst_id);
-        let result = caller.filter(|_| read_result).map_or(Ty::BOTTOM, |reader| {
-            self.facts
-                .read_storage(reader, self.instances[inst_id].return_loc)
-                .1
-        });
-        Ok((inst_id, result))
+        Ok(inst_id)
     }
 
     fn budget_error(

@@ -522,16 +522,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(cell)
     }
 
-    fn read_storage(&mut self, loc: LocId) -> (LocId, Ty) {
-        self.facts.read_storage(
-            self.facts
-                .subscriptions
-                .active_site
-                .map(|(instance, _)| instance),
-            loc,
-        )
-    }
-
     fn write_loc(&mut self, loc: LocId, value: Ty) {
         self.facts.write(self.types, loc, value);
         if self.facts[loc] == Ty::DYNAMIC {

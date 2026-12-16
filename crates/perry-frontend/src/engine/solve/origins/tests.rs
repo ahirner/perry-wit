@@ -791,7 +791,7 @@ console.log(result);
                 s.facts
                     .origins
                     .ids(origin)
-                    .any(|id| s.allocation_layout(id).is_some()),
+                    .any(|id| matches!(s.allocation_site(id), Some(SiteResolution::TypedArray(_)))),
                 "{origin:?}"
             );
         },

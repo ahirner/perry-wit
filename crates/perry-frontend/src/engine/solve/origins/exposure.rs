@@ -135,12 +135,15 @@ impl Solver<'_, '_> {
         }
         self.for_origins(bases, |solver, base| {
             let slot = solver.facts.slot(Target::Named(base), key);
-            if write.is_some() || !matches!(solver.facts.origins.objects[base].name, Origin::Alloc(_)) {
+            if write.is_some()
+                || !matches!(solver.facts.origins.objects[base].name, Origin::Alloc(_))
+            {
                 solver.record_timing(Fact::Storage(slot));
             }
             // Escaping closures and exports can write a capture without a call in the
             // allocating body. Constrain its physical field without importing a foreign port.
-            if let Origin::Load(_, Selector::Capture(local), _) = solver.facts.origins.objects[base].name
+            if let Origin::Load(_, Selector::Capture(local), _) =
+                solver.facts.origins.objects[base].name
                 && matches!(key, Member(Data, Property::Field(_)) | Selector::Absent(_))
                 && let Some(binding) = solver.local_location(owner, local)
             {
@@ -168,12 +171,15 @@ impl Solver<'_, '_> {
                 && let Some(loc) = solver.types.array_storage_loc(array)
             {
                 let recursive = matches!(solver.types.kind(array), TyKind::Cell { .. })
-                    && matches!(solver.types.kind(value.ty), TyKind::Cell { kind, .. } if kind.is_array())
+                    && solver.types.kind(value.ty).is_array_cell()
                     && value.origin == Provenance::one(base);
                 solver.write_cell(loc, if recursive { array } else { value.ty });
             }
             let aliases_field = match key {
-                Member(Data, Property::Index) | Member(Data, Property::Element) | Member(Data, Property::Item(_)) | Selector::Absent(_) => true,
+                Member(Data, Property::Index)
+                | Member(Data, Property::Element)
+                | Member(Data, Property::Item(_))
+                | Selector::Absent(_) => true,
                 Member(Data, Property::Field(_)) => value.ty == Ty::VOID,
                 _ => false,
             };

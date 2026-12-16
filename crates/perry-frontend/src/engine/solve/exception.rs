@@ -17,7 +17,7 @@ impl<'h> Solver<'h, '_> {
             match self.types.kind(ty) {
                 TyKind::Cell { loc, kind } if kind.is_array() => {
                     self.mark_exception_observed(ty);
-                    let (_, element) = self.facts.resolve(loc);
+                    let (_, element) = self.facts.read_layout(loc);
                     let receiver = self.types.array(element);
                     self.mark_exception_observed(receiver);
                 }
