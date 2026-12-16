@@ -106,7 +106,8 @@ pub use attrs::{
     NumericConstant, Tier,
 };
 pub use calls::{
-    AsyncCallOp, AwaitOp, CallOp, TimerOp, is_async, is_exported, set_async, set_exported,
+    AsyncCallOp, AwaitOp, CallOp, ForwardOp, TimerOp, is_async, is_exported, set_async,
+    set_exported,
 };
 pub use collections::{
     ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayIsDenseOp, ArrayLenOp, ArrayNewOp,
@@ -133,9 +134,9 @@ pub use globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp, INITIALIZER};
 pub use heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp};
 pub use integers::{BigIntConstOp, integer_domain, integer_type};
 pub use intrinsics::{
-    Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp, JsonStringifyOp, MONOTONIC_CLOCK,
-    PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp, PromiseSettleOp,
-    PromiseValueOp, SYSTEM_CLOCK, SettleKind, TypedArrayOps, may_throw,
+    AsyncResultOp, Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp, JsonStringifyOp,
+    MONOTONIC_CLOCK, PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp,
+    PromiseSettleOp, PromiseValueOp, SYSTEM_CLOCK, SettleKind, TypedArrayOps, may_throw,
 };
 pub use json_copy::{CopySlot, JsonCopyPlan};
 pub use json_schema::JsonSchema;

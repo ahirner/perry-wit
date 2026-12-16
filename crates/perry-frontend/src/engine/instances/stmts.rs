@@ -3,21 +3,16 @@ use super::*;
 use crate::engine::{Storage, boundary::Binding, types::LocalIdx};
 
 impl Storage {
-    fn local(ty: Ty, init: Option<crate::engine::CellInit>) -> Self {
-        match init {
-            Some(init) => Self::Boxed { ty, init },
+    pub(in crate::engine) fn local(ty: Ty, cell: Option<LocalId>) -> Self {
+        match cell {
+            Some(local) => Self::Boxed { ty, local },
             None => Self::Value(ty),
         }
     }
 }
 
 impl<'h> InstancePlanner<'h, '_, '_> {
-    fn value_storage(
-        &self,
-        ty: Ty,
-        init: Option<crate::engine::CellInit>,
-        flags: LocalFlags,
-    ) -> Option<Storage> {
+    fn value_storage(&self, ty: Ty, cell: Option<LocalId>, flags: LocalFlags) -> Option<Storage> {
         if let Some(ident) = self
             .types
             .erased_function(ty, &self.solved.escaping_env_templates)
@@ -31,7 +26,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         if !self.is_resolved(ty) {
             return None;
         }
-        Some(Storage::local(ty, init))
+        Some(Storage::local(ty, cell))
     }
 
     pub(super) fn binding_storage(
@@ -53,19 +48,19 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         let (loc, resolved) = self
             .local_value(CaptureOwner::Instance(inst_id), index)
             .unzip();
-        let init = self.cell_init(index);
-        if let Some(storage) = resolved.and_then(|ty| self.value_storage(ty, init, local.flags)) {
+        let cell = local.cell().then_some(id);
+        if let Some(storage) = resolved.and_then(|ty| self.value_storage(ty, cell, local.flags)) {
             return Ok(Some(storage));
         }
         let name = match binding {
             Binding::Parameter(param) => {
-                if !inst.is_witness && local.flags.implicit_parameter(param) {
+                if !inst.is_witness && local.implicit_parameter() {
                     let view = self.index.view(inst.template);
                     let err=diag!(codes::MISSING_TYPE_ANNOTATION, "cannot infer the type of parameter '{}' of '{}'", param.name, view.display_name(self.locations))
                     .with_help("Add a concrete type annotation to this binding, parameter, or function return.");
                     return Err(self.attach_inst_chain(self.annotate_local(err, id), inst_id));
                 }
-                return Ok(Some(Storage::local(local.declared, init)));
+                return Ok(Some(Storage::local(local.declared, cell)));
             }
             Binding::Local(name) => name,
         };
@@ -100,9 +95,9 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 let err = self.annotate_local(err, id);
                 Err(self.attach_inst_chain(err, inst_id))
             }
-            _ => Ok(init.map(|init| Storage::Boxed {
+            _ => Ok(cell.map(|id| Storage::Boxed {
                 ty: local.declared,
-                init,
+                local: id,
             })),
         }
     }

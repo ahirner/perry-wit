@@ -31,7 +31,10 @@ runtime_functions! {
     /// `toPrimitive(value, hint)`, ToPrimitive with hint `"default"`, `"number"` or `"string"`.
     ToPrimitive = "toPrimitive",
     AssimilateThenable = "assimilateThenable",
+    ReadPromise = "readPromise",
     PromiseResolve = "promiseResolve",
+    PromiseAll = "promiseAll",
+    PromiseRace = "promiseRace",
     AsyncGenerator = "asyncGenerator",
     /// `join(array, separator)`, Array.prototype.join.
     Join = "join",
@@ -67,6 +70,7 @@ runtime_functions! {
     /// `parent` inherits, after ClassDefinitionEvaluation's checks.
     Heritage = "heritage",
     HasProperty = "hasProperty",
+    GetOwnPropertyDescriptor = "objectGetOwnPropertyDescriptor",
     OrdinaryGet = "ordinaryGet",
     OrdinaryInstanceOf = "ordinaryInstanceOf",
     AssignProperty = "assignProperty",
@@ -84,6 +88,8 @@ impl Runtime {
     pub(crate) const fn implementation(op: perry_mir::Intrinsic) -> Option<Self> {
         use perry_mir::Intrinsic::*;
         match op {
+            JsonHasProperty => Some(Self::HasProperty),
+            JsonDescriptor => Some(Self::GetOwnPropertyDescriptor),
             JsonDefineProperty => Some(Self::DefineProperty),
             JsonDefineProperties => Some(Self::DefineProperties),
             JsonCreateWith => Some(Self::Create),
@@ -145,9 +151,10 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn generated_site(&self, caller: InstanceId) -> Option<ExprIdx> {
-        self.active_site
-            .filter(|&(owner, _)| owner == caller)
-            .and_then(|(_, site)| site)
+        match self.facts.subscriptions.active_site {
+            Some((owner, Some(Point::Expression(expr)))) if owner == caller => Some(expr),
+            _ => None,
+        }
     }
 
     pub(super) fn plan_runtime_call(
@@ -187,7 +194,11 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn plan_copy(&mut self, caller: InstanceId, excludes: bool) -> Result<()> {
-        if excludes || self.dynamic_source(caller, DynamicSource::BoxedCall) {
+        if excludes
+            || self
+                .facts
+                .query(caller, Flag::Source(DynamicSource::BoxedCall))
+        {
             self.plan_runtime_call(caller, Runtime::CopyProperties)?;
         }
         Ok(())
@@ -203,11 +214,20 @@ impl<'h> Solver<'h, '_> {
             return Ok(());
         }
         let date = function.needs_date_conversion();
-        let hooks = match operands {
-            Some(operands) => operands
+        let hooks = match (function, operands) {
+            (
+                Runtime::HasProperty | Runtime::GetOwnPropertyDescriptor,
+                Some([_, (index, key), ..]),
+            ) => {
+                if self.may_be_object(*key) {
+                    self.make_dynamic(*key);
+                }
+                self.operand_may_call(caller, index, *key, true)
+            }
+            (_, Some(operands)) => operands
                 .iter()
                 .any(|&(expr, ty)| self.operand_may_call(caller, expr, ty, date)),
-            None => self.reflective_sources(caller, date),
+            (_, None) => self.reflective_sources(caller, date),
         };
         if !hooks {
             return Ok(());
@@ -245,8 +265,7 @@ impl<'h> Solver<'h, '_> {
                 return false;
             };
             let write = if let Some(properties) = self.types.view_properties(ty) {
-                self.subscriptions.read(caller, Fact::Storage(properties));
-                if self.facts[properties] != Ty::NEVER {
+                if self.facts.read_storage(caller, properties).1 != Ty::NEVER {
                     return true;
                 }
                 DynamicSource::UnknownIteratorWrite(kind)
@@ -258,7 +277,7 @@ impl<'h> Solver<'h, '_> {
                 DynamicSource::UnknownIteratorWrite(perry_mir::ValueKind::Json),
             ]
             .into_iter()
-            .any(|write| self.subscriptions.read_source(caller, write, &self.facts))
+            .any(|write| self.facts.query(caller, Flag::Source(write)))
         })
     }
 
@@ -269,6 +288,9 @@ impl<'h> Solver<'h, '_> {
         source: Ty,
         operand: &Expr,
     ) -> Result<Option<Ty>> {
+        if matches!(source, Ty::BOTTOM | Ty::NEVER) {
+            return Ok(Some(source));
+        }
         let element = builtins::iterated_element(self.ctx, self.decls, self.types, source);
         let mut overridden = self.iterator_overridden(caller, source);
         if let TyKind::Union(arms) = self.types.kind(source) {
@@ -286,8 +308,12 @@ impl<'h> Solver<'h, '_> {
         if overridden
             || generator
             || matches!(source, Ty::DYNAMIC | Ty::OPEN)
-                && (self.dynamic_source(caller, DynamicSource::CallableProperty)
-                    || self.dynamic_source(caller, DynamicSource::IteratorProtocol))
+                && (self
+                    .facts
+                    .query(caller, Flag::Source(DynamicSource::CallableProperty))
+                    || self
+                        .facts
+                        .query(caller, Flag::Source(DynamicSource::IteratorProtocol)))
         {
             for function in [
                 Runtime::OpenIterator,
@@ -346,12 +372,12 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn reflective_sources(&mut self, caller: InstanceId, date: bool) -> bool {
-        self.dynamic_source(caller, DynamicSource::CallableProperty)
-            || date && self.dynamic_source(caller, DynamicSource::DateValue)
-    }
-
-    pub(super) fn dynamic_source(&mut self, caller: InstanceId, source: DynamicSource) -> bool {
-        self.subscriptions.read_source(caller, source, &self.facts)
+        self.facts
+            .query(caller, Flag::Source(DynamicSource::CallableProperty))
+            || date
+                && self
+                    .facts
+                    .query(caller, Flag::Source(DynamicSource::DateValue))
     }
 
     pub(super) fn may_be_object(&self, ty: Ty) -> bool {
@@ -392,7 +418,7 @@ impl<'h> Solver<'h, '_> {
     /// demanded.
     pub(super) fn eval_bridged_intrinsic(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         op: perry_mir::Intrinsic,
         args: &'h [Expr],
         arg_tys: &[Ty],
@@ -413,6 +439,11 @@ impl<'h> Solver<'h, '_> {
             }
         }
         self.observe_reflectively(s.inst, op, Some(&operands))?;
+        if self.instances[s.inst].invocation == Invocation::Builtin
+            && self.decls.world.missing_service(op).is_some()
+        {
+            return Ok(Ty::NEVER);
+        }
         Ok(builtins::intrinsic_result(self.ctx, self.types, op))
     }
 
@@ -440,7 +471,10 @@ impl<'h> Solver<'h, '_> {
             if let Some(domain) = self.types.integer_domain(self.ctx, self.decls, *operand) {
                 *operand = Ty::integer_value(domain);
             } else if let Some(target) = self.primitive_member(reader, *operand, hint)? {
-                *operand = self.read_loc(self.instances[target].return_loc, reader);
+                *operand = self
+                    .facts
+                    .read_storage(reader, self.instances[target].return_loc)
+                    .1;
                 *conversion = Some(target);
             } else {
                 self.convert_to_primitive(reader, *operand)?;

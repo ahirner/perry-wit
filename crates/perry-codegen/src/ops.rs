@@ -33,13 +33,6 @@ use pliron_wasm::{
 };
 
 impl FunctionLowering<'_, '_> {
-    fn use_combinators(&mut self) {
-        self.state.runtime_frames.insert(
-            perry_abi::layout::promise::COMBINATOR_KIND,
-            Runtime::CombinatorStep,
-        );
-    }
-
     pub(super) fn op(&mut self, ctx: &mut Context, op: Ptr<Operation>) -> Result<()> {
         if self.aggregate_op(ctx, op)?
             || self.optional_op(ctx, op)?
@@ -425,11 +418,10 @@ impl FunctionLowering<'_, '_> {
             self.define(ctx, op, value);
             return Ok(());
         }
-        if Operation::get_op::<AwaitOp>(op, ctx).is_some() {
+        if perry_mir::is_any::<(AwaitOp, perry_mir::ForwardOp)>(ctx, op) {
             return self.lower_await(ctx, op);
         }
         if let Some(combinator) = Operation::get_op::<PromiseCombinatorOp>(op, ctx) {
-            self.use_combinators();
             let array = op.deref(ctx).get_operand(0);
             let payload = PromiseCombinatorOp::input_payload(ctx, array)
                 .ok_or_else(|| Diagnostic::internal("expected an array of promises"))?;
@@ -448,6 +440,14 @@ impl FunctionLowering<'_, '_> {
             let ty = op.deref(ctx).get_result(0).get_type(ctx);
             let value = self.load_promise_value(ctx, promise, ty)?;
             self.define_value(ctx, op, value);
+            return Ok(());
+        }
+        if Operation::is_op::<perry_mir::AsyncResultOp>(op, ctx) {
+            let Some(step) = &self.frame else {
+                bail_internal!("result promise outside an async function")
+            };
+            let promise = self.load(ctx, MemKind::I32, step.frame, crate::async_split::PROMISE);
+            self.define(ctx, op, promise);
             return Ok(());
         }
         if perry_mir::is_any::<(PromiseResolvedOp, PromisePendingOp)>(ctx, op) {
@@ -489,7 +489,6 @@ impl FunctionLowering<'_, '_> {
             let value = op.deref(ctx).get_operand(1);
             match settle.kind(ctx) {
                 SettleKind::Fulfill if destination.get_type(ctx) == value.get_type(ctx) => {
-                    self.use_combinators();
                     let input = self.operand(ctx, op, 1)?;
                     self.runtime_void(ctx, Runtime::PromiseAdopt, vec![promise, input]);
                 }

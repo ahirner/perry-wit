@@ -270,20 +270,16 @@ pub(crate) fn builtin_prototype(expr: &perry_hir::ir::Expr) -> Option<&str> {
     Home::exposed(name).then_some(name)
 }
 
-/// Whether evaluating `expr` has no effect: a read of a built-in global binding, a data
-/// property, such as a bundler leaves of a declaration it removed.
+/// Bundlers leave reads of built-in globals after removing their uses.
 pub(crate) fn inert(expr: &perry_hir::ir::Expr) -> bool {
     crate::hir_compat::global_name(expr).is_some_and(|name| {
-        global_property(name) || Home::exposed(name) || Home::namespace(name).is_some()
+        Home::exposed(name)
+            || Home::namespace(name).is_some()
+            || BUILTINS.iter().any(|row| {
+                row.keys_at(Homes::of(&[Home::Global]))
+                    .any(|key| key.named(name))
+            })
     })
-}
-
-/// Whether the global object holds a built-in function under `name`.
-pub(crate) fn global_property(name: &str) -> bool {
-    let global = Homes::of(&[Home::Global]);
-    BUILTINS
-        .iter()
-        .any(|row| row.keys_at(global).any(|key| key.named(name)))
 }
 
 /// Perry HIR keeps only the declared operands of these coercions and number operations.
@@ -297,6 +293,13 @@ pub(crate) fn drops_arguments(home: Home, name: &str, supplied: usize) -> bool {
                         .is_some_and(|p| p == ObjectPrototype || p.wraps_primitive()))
                 && row.member(home, Name(name))
         })
+}
+
+pub(crate) fn host_function(name: &str) -> Option<&'static str> {
+    match name {
+        "atob" | "btoa" | "encodeURIComponent" | "fetch" => script_member(&[Global], Name(name)),
+        _ => None,
+    }
 }
 
 /// The `builtins.ts` function of the member `key` of the first of `homes` that holds one.
@@ -514,6 +517,12 @@ builtins! {
     // Not a global binding: the constructor of `%TypedArray%.prototype`.
     Global, Class(TypedArrayPrototype), 0, Throws("Abstract class TypedArray not directly constructable");
     Global, Class(Uint8ArrayPrototype), 3, Script("uint8ArrayNew"), call "uint8ArrayCall";
+    Global, Class(DataViewPrototype), 1, Script("dataViewNew"), call "dataViewCall";
+    Global, Class(URLPrototype), 1, Script("urlNew"), call "urlCall";
+    Global, Name("atob"), 1, Script("decodeBase64");
+    Global, Name("fetch"), 1, Script("fetchRequest");
+    Global, Name("btoa"), 1, Script("encodeBase64");
+    Global, Name("encodeURIComponent"), 1, Script("encodeUriComponent");
     Global, Class(DatePrototype), 7, Script("dateNew"), call "dateCall";
     // The statics of each constructor, in Node's order.
     NumberConstructor, Name("isFinite"), 1, Script("numberIsFinite");
@@ -659,6 +668,7 @@ builtins! {
     DatePrototype, Name("setUTCMilliseconds"), 1, Script("dateSetMilliseconds");
     DatePrototype, Name("setMilliseconds"), 1, Script("dateSetMilliseconds");
     DatePrototype, Name("setTime"), 1, Script("dateSetTime");
+    Global, Name("queueMicrotask"), 1, Script("enqueueMicrotask");
     Global, Class(PromisePrototype), 1, Script("promiseNew"), call "promiseCall";
     Global, Class(ArrayPrototype), 1, Script("arrayCall");
     ArrayConstructor, Name("isArray"), 1, Script("arrayIsArray");
@@ -699,6 +709,7 @@ builtins! {
     ArrayPrototype, Name("with"), 2, Script("arrayWith");
     ArrayPrototype, Name("pop"), 0, Script("arrayPop");
     ArrayPrototype, Name("shift"), 0, Script("arrayShift");
+    ArrayPrototype, Name("unshift"), 1, Script("arrayUnshift");
     ArrayPrototype, Name("splice"), 2, Script("arraySplice");
     ArrayPrototype, Name("map"), 1, Script("arrayMap");
     ArrayPrototype, Name("filter"), 1, Script("arrayFilter");
@@ -759,7 +770,7 @@ builtins! {
     StringPrototype, Name("replaceAll"), 2, Script("replaceAll");
     StringPrototype, Name("match"), 1, Script("stringMatch");
     StringPrototype, Name("search"), 1, Script("stringSearch");
-    StringPrototype, Name("valueOf"), 0, Script("stringToString");
+    StringPrototype, Name("valueOf"), 0, Script("stringValueOf");
     StringPrototype, Name("toString"), 0, Script("stringToString");
     StringPrototype, Symbol("iterator"), 0, BoxedBuiltin::StringIterator;
     MapConstructor, Name("groupBy"), 2, Script("mapGroupBy");
@@ -801,7 +812,7 @@ builtins! {
     MapIteratorPrototype, Name("next"), 0, Script("mapIteratorNext");
     SetIteratorPrototype, Name("next"), 0, Script("setIteratorNext");
     Json, Name("parse"), 2, Script("jsonParse");
-    Json, Name("stringify"), 3, Script("jsonStringify");
+    Json, Name("stringify"), 3, Script("stringify");
     Math, Name("E"), 0, number(consts::E);
     Math, Name("LN10"), 0, number(consts::LN_10);
     Math, Name("LN2"), 0, number(consts::LN_2);

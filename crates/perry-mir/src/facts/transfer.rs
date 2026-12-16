@@ -104,7 +104,8 @@ impl Solver {
             | OperationKind::Return
             | OperationKind::Raise
             | OperationKind::Call { asynchronous: true } => 0..operation.get_num_operands(),
-            OperationKind::Intrinsic(Intrinsic::ExceptionSetCause) => 1..2,
+            OperationKind::Intrinsic(Intrinsic::ExceptionSetCause)
+            | OperationKind::PromiseSettle(_) => 1..2,
             OperationKind::Mutate(mutation) => mutation
                 .stored_operand()
                 .map_or(0..0, |index| index..index + 1),

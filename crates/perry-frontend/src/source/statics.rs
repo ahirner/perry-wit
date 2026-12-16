@@ -4,33 +4,41 @@ use crate::hir_compat::{MemberKey, member};
 use perry_hir::ir::Expr;
 use perry_mir::Combinator;
 
-pub(crate) enum Adoption<T> {
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Adoption {
     Observe,
     Resolve,
-    Settle(T),
-}
-
-impl<T> Adoption<T> {
-    pub(crate) fn resolves(&self) -> bool {
-        !matches!(self, Self::Observe)
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) enum Settlement {
+pub(crate) enum Settlement<T = InstanceId> {
     Direct(Ty),
     Native(Ty),
-    Thenable(InstanceId),
+    Thenable(T),
 }
 
-impl Settlement {
+/// Native combinators consume values or promises. A thenable needs guest iteration.
+pub(crate) type CombinatorInput = Settlement<std::convert::Infallible>;
+
+impl CombinatorInput {
     pub(crate) fn element(self) -> Ty {
         match self.value() {
             Ty::NEVER => Ty::VOID,
             value => value,
         }
     }
+}
 
+impl From<CombinatorInput> for Settlement {
+    fn from(input: CombinatorInput) -> Self {
+        match input {
+            Settlement::Native(ty) => Self::Native(ty),
+            Settlement::Direct(ty) => Self::Direct(ty),
+        }
+    }
+}
+
+impl<T> Settlement<T> {
     pub(crate) fn value(self) -> Ty {
         match self {
             Self::Direct(t) | Self::Native(t) => t,
@@ -44,7 +52,7 @@ pub(crate) enum StaticMethod {
     PerformanceNow,
     Resolve(Settlement),
     Reject,
-    Combine(Combinator, Settlement),
+    Combine(Combinator, CombinatorInput),
     Unsupported(NameId),
 }
 

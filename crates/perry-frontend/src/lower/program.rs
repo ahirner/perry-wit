@@ -410,7 +410,7 @@ pub(crate) fn build_module<'r>(
         let name = signature.name.as_ref();
         let exported = match signature.body {
             Body::Source(f) | Body::Constructor(_, f) => f.is_exported,
-            Body::Native(body) => matches!(body, crate::engine::NativeBody::Export(_)),
+            Body::Native(body) => matches!(body, crate::engine::NativeBody::Export { .. }),
             Body::Inline(_) | Body::Initializer(_) | Body::Command => continue,
         };
         let func =

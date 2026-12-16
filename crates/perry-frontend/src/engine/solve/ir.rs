@@ -318,6 +318,12 @@ pub(crate) struct PromiseExecutor {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(crate) enum CollectionStorage {
+    Entries(Ty),
+    Weak(crate::source::CollectionKind),
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum CollectionInit {
     Contextual,
     Empty,
@@ -407,7 +413,7 @@ pub(crate) enum SiteResolution {
     Literal(&'static perry_hir::ir::Expr),
     Local(perry_hir::types::LocalId),
     UsingCheck,
-    CollectionNew(Ty, CollectionInit),
+    CollectionNew(CollectionStorage, CollectionInit),
     ReadFile {
         text: bool,
     },
@@ -456,10 +462,6 @@ impl SiteResolution {
             | Self::DynamicAwait(target)
             | Self::Settle(Settler::Resolve(crate::source::Settlement::Thenable(target)))
             | Self::Static(crate::source::StaticMethod::Resolve(
-                crate::source::Settlement::Thenable(target),
-            ))
-            | Self::Static(crate::source::StaticMethod::Combine(
-                _,
                 crate::source::Settlement::Thenable(target),
             )) => [Some(direct(target)), None],
             Self::CollectionNew(_, CollectionInit::Populate(target)) => [
@@ -550,8 +552,6 @@ pub(crate) struct Solved {
     pub(crate) live_instances: BitSet,
     pub(in crate::engine) live_helpers: std::collections::BTreeSet<HelperId>,
     pub(crate) escaping_env_templates: BitSet,
-
-    pub(crate) boxed_locals: BitSet,
 
     pub(crate) self_nested_locs: BitSet,
     pub(crate) flags: super::ProgramFlags,

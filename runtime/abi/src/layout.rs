@@ -190,6 +190,7 @@ pub mod promise {
     pub const VALUE: u32 = 8;
     pub const FULFILLED: u32 = 1;
     pub const REJECTED: u32 = 2;
+    pub const OBSERVER_FRAME: u32 = 0;
     pub const COMBINATOR_KIND: u32 = u32::MAX;
     pub const FUTURE_WRITER_KIND: u32 = u32::MAX - 1;
 }

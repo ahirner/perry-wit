@@ -3,6 +3,7 @@
 // does, so its conversions call guest methods, while the `runtime.ts` functions it calls run as
 // that module's do. Each ambient `json_` function is the perry-std intrinsic of that name.
 
+declare function js_throw_reference_error_tdz(name: string): never;
 declare function json_new_error(message: unknown, options: unknown, name: string): unknown;
 declare function json_error_to_string(error: unknown): string;
 declare function json_primitive_value(value: unknown): any;
@@ -31,6 +32,7 @@ declare function bytes_to_base64(bytes: Uint8Array, url: boolean, omitPadding: b
 declare function bytes_from_base64(text: string, url: boolean, tail: string): Uint8Array;
 declare function bytes_set_from_base64(bytes: Uint8Array, text: string, url: boolean, tail: string, counts: number[]): void;
 declare function buffer_length(buffer: ArrayBuffer): number;
+declare function data_view_new(buffer: ArrayBuffer, offset: number, length: number | undefined): DataView;
 declare function data_view_buffer(view: DataView): ArrayBuffer;
 declare function data_view_offset(view: DataView): number;
 declare function data_view_length(view: DataView): number;
@@ -123,23 +125,14 @@ export function jsonParse(text: any, reviver: any): any {
   return JSON.parse(String(text));
 }
 
-export function jsonStringify(value: any, replacer: any, space: any): any {
-  if (space != null) throw new TypeError("JSON indentation is not supported");
-  return JSON.stringify(value, replacer);
+export function enqueueMicrotask(callback) {
+  if (typeof callback !== "function") throw new TypeError("The callback must be a function");
+  runMicrotask(callback);
 }
 
-async function settlement(value: unknown): Promise<unknown> {
-  try {
-    return { status: "fulfilled", value: await value };
-  } catch (reason) {
-    return { status: "rejected", reason };
-  }
-}
-
-export async function promiseAllSettled(values: unknown) {
-  const pending = [];
-  for (const value of values) pending.push(settlement(value));
-  return Promise.all(pending);
+async function runMicrotask(callback) {
+  await 0;
+  callback();
 }
 
 export function numberCall(...values: unknown[]): number { return values.length === 0 ? 0 : Number(values[0]); }
@@ -201,7 +194,9 @@ export function arrayOfCall(this: unknown, ...items: unknown[]): unknown { retur
 export function typedArrayFromCall(this: unknown, source: unknown, map: unknown, self: unknown): unknown { return typedArrayFrom(this, json_is_constructor(this), source, map, self); }
 export function typedArrayOfCall(this: unknown, ...items: unknown[]): unknown { return typedArrayOf(this, json_is_constructor(this), items); }
 export function objectAssign(target: unknown, ...sources: unknown[]): unknown { return assign(target, sources); }
-export function objectGetOwnPropertyDescriptor(object: unknown, key: unknown): unknown { return json_descriptor(object, key); }
+export function objectGetOwnPropertyDescriptor(object: unknown, key: unknown): unknown {
+  return json_descriptor(object, object === null || object === undefined ? key : propertyKey(key));
+}
 export function objectGetOwnPropertyDescriptors(object: unknown): unknown { return json_descriptors(object); }
 export function objectGetOwnPropertyNames(object: unknown): unknown { return json_names(object); }
 export function objectGetOwnPropertySymbols(object: unknown): unknown { return json_symbols(object); }
@@ -259,8 +254,7 @@ export function keys<T>(object: T): string[] { return json_keys(object); }
 
 export function entries<T>(object: T) {
   const result: [string, T[keyof T]][] = [];
-  const names: string[] = json_names(object);
-  for (const key of names) {
+  for (const key of Object.getOwnPropertyNames(object)) {
     if (json_enumerable_property(object, key)) { result.push([key, object[key]]); }
   }
   return result;
@@ -268,8 +262,7 @@ export function entries<T>(object: T) {
 
 export function values<T>(object: T) {
   const result = [];
-  const names: string[] = json_names(object);
-  for (const key of names) {
+  for (const key of Object.getOwnPropertyNames(object)) {
     if (json_enumerable_property(object, key)) { result.push(object[key]); }
   }
   return result;
@@ -459,7 +452,12 @@ function bufferThis<T>(receiver: T): ArrayBuffer {
 
 export function bufferByteLength(this: unknown): number { return buffer_length(bufferThis(this)); }
 
-/** The view a `DataView.prototype` member `name` is called on. */
+export function dataViewNew<B, O, L>(buffer: B, offset: O, length: L): DataView {
+  if (!(buffer instanceof ArrayBuffer)) throw new TypeError("First argument to DataView constructor must be an ArrayBuffer");
+  return data_view_new(buffer, numberOr(offset, 0), length === undefined ? undefined : toNumber(length));
+}
+export function dataViewCall(): never { throw new TypeError("Constructor DataView requires 'new'"); }
+
 function viewThis<T>(receiver: T, name: string): DataView {
   if (!(receiver instanceof DataView)) {
     throw new TypeError("Method " + name + " called on incompatible receiver " + shown(receiver));
@@ -497,15 +495,18 @@ export function viewSetFloat64<O, V, L>(this: unknown, offset: O, value: V, litt
   data_view_set_f64(view, viewIndex(offset, value), toNumber(value), !!little, "Offset is outside the bounds of the DataView");
 }
 
-export function booleanValueOf(this: unknown): boolean {
-  const value = json_primitive_value(this);
-  if (typeof value !== "boolean") throw new TypeError("Expected a Boolean receiver");
-  return value;
+function wrongReceiver(type: string, method: string): never {
+  throw new TypeError(type + ".prototype." + method + " requires that 'this' be a " + type);
 }
 
-export function booleanToString(this: unknown): string {
-  return booleanValueOf.call(this) ? "true" : "false";
+function booleanThis(receiver: unknown, name: string): boolean {
+  const value = json_primitive_value(receiver);
+  if (typeof value === "boolean") return value;
+  return wrongReceiver("Boolean", name);
 }
+
+export function booleanValueOf(this: unknown): boolean { return booleanThis(this, "valueOf"); }
+export function booleanToString(this: unknown): string { return booleanThis(this, "toString") ? "true" : "false"; }
 
 export function numberValueOf(this: unknown): number {
   return numberThis(this, "valueOf");
@@ -513,8 +514,8 @@ export function numberValueOf(this: unknown): number {
 
 function numberThis<T>(receiver: T, name: string): number {
   const value = json_primitive_value(receiver);
-  if (typeof value === "number") { return value; }
-  throw new TypeError("Number.prototype." + name + " requires that 'this' be a Number");
+  if (typeof value === "number") return value;
+  return wrongReceiver("Number", name);
 }
 
 /** The radix of a `toString` call: an integer from 2 to 36. */
@@ -533,14 +534,16 @@ export function numberToFixed<D>(this: unknown, digits: D): string {
   return number_to_fixed(numberThis(this, "toFixed"), toNumber(digits));
 }
 
-export function bigintValueOf(this: unknown): bigint {
-  const value = json_primitive_value(this);
-  if (typeof value !== "bigint") throw new TypeError("Expected a BigInt receiver");
-  return value;
+function bigintThis(receiver: unknown, name: string): bigint {
+  const value = json_primitive_value(receiver);
+  if (typeof value === "bigint") return value;
+  return wrongReceiver("BigInt", name);
 }
 
+export function bigintValueOf(this: unknown): bigint { return bigintThis(this, "valueOf"); }
+
 export function bigintToString<R>(this: unknown, radix: R): string {
-  const value = bigintValueOf.call(this);
+  const value = bigintThis(this, "toString");
   return radix === undefined ? bigint_display(value) : bigint_to_string(value, radixOf(radix));
 }
 
@@ -719,11 +722,14 @@ export function concat<T = string>(this: unknown, ...values: T[]): string {
   return result;
 }
 
-export function stringToString(this: unknown): string {
-  const value = json_primitive_value(this);
-  if (typeof value !== "string") throw new TypeError("Expected a String receiver");
-  return value;
+function stringPrimitive(receiver: unknown, name: string): string {
+  const value = json_primitive_value(receiver);
+  if (typeof value === "string") return value;
+  return wrongReceiver("String", name);
 }
+
+export function stringValueOf(this: unknown): string { return stringPrimitive(this, "valueOf"); }
+export function stringToString(this: unknown): string { return stringPrimitive(this, "toString"); }
 
 // Temporal in the ISO calendar. Parts, units and overflow are the codes of
 // `perry_abi::layout::time`: overflow reject 0 and constrain 1, units day 0 to year 3.

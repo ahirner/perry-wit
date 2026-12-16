@@ -243,6 +243,13 @@ impl<I: Idx, T, S> std::ops::Index<I> for Interned<I, T, S> {
 }
 
 impl<I: sealed::MintIdx, T: Eq + std::hash::Hash, S: std::hash::BuildHasher> Interned<I, T, S> {
+    pub(in crate::engine) fn lookup<Q: ?Sized + Eq + std::hash::Hash>(&self, key: &Q) -> Option<&T>
+    where
+        T: std::borrow::Borrow<Q>,
+    {
+        self.items.get(key)
+    }
+
     pub(in crate::engine) fn insert(&mut self, value: T) -> I {
         I::from_usize(self.items.insert_full(value).0)
     }
@@ -288,6 +295,10 @@ impl<S, T> Default for Pool<S, T> {
 
 #[allow(private_bounds)]
 impl<S: sealed::MintSpan, T> Pool<S, T> {
+    pub(in crate::engine) fn clear(&mut self) {
+        self.data.clear();
+    }
+
     pub(crate) fn extend(&mut self, items: impl IntoIterator<Item = T>) -> S {
         let start = self.data.len();
         self.data.extend(items);
@@ -338,6 +349,8 @@ span_type!(
     CaptureConversionSpan,
     CaptureSpan,
     LocationSpan,
+    KeySpan,
+    PropertySpan,
 );
 
 impl<T> IdxVec<LocId, T> {
@@ -480,14 +493,11 @@ pub(crate) enum TyKind {
 
 impl TyKind {
     pub(in crate::engine) fn is_array(self) -> bool {
-        matches!(
-            self,
-            Self::Array(_)
-                | Self::Cell {
-                    kind: CellKind::Array | CellKind::LocalArray,
-                    ..
-                }
-        )
+        matches!(self, Self::Array(_)) || self.is_array_cell()
+    }
+
+    pub(in crate::engine) fn is_array_cell(self) -> bool {
+        matches!(self, Self::Cell { kind, .. } if kind.is_array())
     }
 
     pub(in crate::engine) fn is_promise(self) -> bool {
@@ -564,57 +574,28 @@ impl Ty {
 }
 
 #[derive(Clone, Copy, Default, Debug)]
-pub(crate) struct LocalFlags(u32);
+pub(crate) struct LocalFlags(u16);
 
 impl LocalFlags {
-    pub(in crate::engine) const ELEMENT_WRITTEN: Self = Self(1 << 23);
-    pub(in crate::engine) const INSPECT: Self = Self(1 << 22);
-    pub(in crate::engine) const INSPECT_TYPED: Self = Self(Self::INSPECT.0 | Self::TYPED_USE.0);
-    pub(in crate::engine) const OBSERVES_EXCEPTION: Self =
-        Self(Self::INSPECT.0 | Self::DYNAMIC_USE.0 | Self::CAPTURED.0);
     pub(crate) const INFERRED: Self = Self(1 << 0);
-    pub(crate) const DEFERRED: Self = Self(1 << 1);
-    pub(in crate::engine) const SWITCH_PARAMETER: Self = Self(1 << 17);
-    pub(in crate::engine) const TYPED_USE: Self = Self(1 << 18);
-    pub(in crate::engine) const DYNAMIC_USE: Self = Self(1 << 19);
-    pub(crate) const FOR_HEAD: Self = Self(1 << 2);
-    pub(crate) const REASSIGNED: Self = Self(1 << 4);
-    pub(crate) const PARAM: Self = Self(1 << 5);
-    pub(crate) const PARAM_ANNOTATED: Self = Self(1 << 6);
-    pub(crate) const MODULE: Self = Self(1 << 7);
-    pub(crate) const CAPTURED: Self = Self(1 << 8);
-    pub(crate) const WRITTEN_FROM_CLOSURE: Self = Self(1 << 9);
-    pub(crate) const FORWARD_CAPTURED: Self = Self(1 << 10);
-    pub(crate) const FOR_OF: Self = Self(1 << 11);
-    pub(crate) const GLOBAL_SLOT: Self = Self(1 << 13);
-    pub(in crate::engine) const STATIC_FIELD: Self = Self(
-        (1 << 14)
-            | Self::INFERRED_DEFERRED.0
-            | Self::GLOBAL_SLOT.0
-            | Self::GENERATED.0
-            | Self::MODULE.0
-            | Self::CAPTURED.0,
-    );
-    pub(crate) const CHECKED_GLOBAL: Self = Self((1 << 16) | Self::GLOBAL_SLOT.0);
-    pub(crate) const NON_NULL_ASSERTION: Self = Self(1 << 3);
-    pub(crate) const ASSERTED: Self = Self(1 << 15);
-    pub(crate) const GENERATED: Self = Self(1 << 12);
-    pub(crate) fn implicit_parameter(self, param: &perry_hir::ir::Param) -> bool {
-        !self.contains(Self::PARAM_ANNOTATED)
-            && matches!(
-                param.ty,
-                perry_hir::types::Type::Any | perry_hir::types::Type::Unknown
-            )
-    }
+    pub(crate) const ASSERTED: Self = Self(1 << 1);
+    pub(crate) const NON_NULL_ASSERTION: Self = Self(1 << 2);
+    pub(crate) const GENERATED: Self = Self(1 << 3);
+    pub(crate) const PARAM: Self = Self(1 << 4);
+    pub(crate) const PARAM_ANNOTATED: Self = Self(1 << 5);
+    pub(crate) const MODULE: Self = Self(1 << 6);
+    pub(in crate::engine) const STATIC_FIELD: Self =
+        Self((1 << 8) | Self::INFERRED.0 | Self::GENERATED.0 | Self::MODULE.0);
+    pub(in crate::engine) const ELEMENT_WRITTEN: Self = Self(1 << 9);
+    pub(in crate::engine) const INSPECT: Self = Self(1 << 10);
+    pub(in crate::engine) const TYPED_USE: Self = Self(1 << 11);
+    pub(in crate::engine) const DYNAMIC_USE: Self = Self(1 << 12);
+    pub(in crate::engine) const INSPECT_TYPED: Self = Self(Self::INSPECT.0 | Self::TYPED_USE.0);
+    pub(in crate::engine) const SWITCH_PARAMETER: Self = Self(1 << 13);
     pub(crate) fn is_explicit(self) -> bool {
         !self.intersects(Self(Self::GENERATED.0 | Self::INFERRED.0))
     }
-    pub(crate) const INFERRED_DEFERRED: Self = Self(Self::INFERRED.0 | Self::DEFERRED.0);
     pub(crate) const MODULE_OR_PARAM: Self = Self(Self::MODULE.0 | Self::PARAM.0);
-    pub(in crate::engine) const SHARED: Self = Self(Self::MODULE_OR_PARAM.0 | Self::CAPTURED.0);
-    pub(crate) const BOXED_TRIGGER: Self =
-        Self(Self::REASSIGNED.0 | Self::DEFERRED.0 | Self::FOR_HEAD.0 | Self::FORWARD_CAPTURED.0);
-
     pub(crate) fn insert(&mut self, other: Self) {
         self.0 |= other.0;
     }
@@ -632,9 +613,55 @@ pub(crate) enum LocalStorage {
     Activation(u32),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum InitialValue {
+    #[default]
+    Supplied,
+    Undefined,
+}
+
+/// HIR rewrites illegal const assignments to throws. Property writes never
+/// rebind the root, even when the value is shared with another activation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rebinding {
+    Never,
+    Owner,
+    External,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Capture {
+    None,
+    AfterDeclaration,
+    BeforeDeclaration,
+}
+
+/// Shared module bindings use globals. Shared activation bindings use cells.
+/// A guarded binding must also distinguish an uninitialized slot from undefined.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Sharing {
+    #[default]
+    Direct,
+    Shared,
+    Guarded(NameId),
+}
+
+impl Sharing {
+    pub(crate) fn guard(self) -> Option<NameId> {
+        match self {
+            Self::Guarded(name) => Some(name),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LocalInfo {
-    pub(crate) iteration: Option<crate::hir_compat::Binding>,
+    pub(crate) sharing: Sharing,
+    pub(crate) rebinding: Rebinding,
+    pub(crate) capture: Capture,
+    pub(crate) initial: InitialValue,
+    pub(crate) role: Option<crate::hir_compat::Binding>,
     pub(crate) element: Option<usize>,
     pub(crate) span: Option<swc_common::Span>,
     pub(crate) id: LocalId,
@@ -643,4 +670,67 @@ pub(crate) struct LocalInfo {
     pub(crate) annotation: Ty,
     pub(crate) storage: LocalStorage,
     pub(crate) flags: LocalFlags,
+}
+
+impl LocalInfo {
+    pub(in crate::engine) fn share(&mut self) {
+        if self.sharing == Sharing::Direct {
+            self.sharing = Sharing::Shared;
+        }
+    }
+
+    pub(crate) fn global(&self) -> bool {
+        self.sharing != Sharing::Direct && matches!(self.storage, LocalStorage::Module(_))
+    }
+
+    pub(crate) fn cell(&self) -> bool {
+        self.sharing != Sharing::Direct && matches!(self.storage, LocalStorage::Activation(_))
+    }
+
+    pub(crate) fn cell_guard(&self) -> Option<NameId> {
+        self.sharing.guard().filter(|_| self.cell())
+    }
+
+    pub(crate) fn reassigned(&self) -> bool {
+        self.rebinding != Rebinding::Never
+    }
+
+    pub(crate) fn captured(&self) -> bool {
+        self.capture != Capture::None
+    }
+
+    pub(in crate::engine) fn shared(&self) -> bool {
+        self.captured() || self.flags.intersects(LocalFlags::MODULE_OR_PARAM)
+    }
+
+    pub(in crate::engine) fn observes_exception(&self) -> bool {
+        self.captured()
+            || self.flags.contains(LocalFlags::INSPECT)
+            || self.flags.contains(LocalFlags::DYNAMIC_USE)
+    }
+
+    pub(in crate::engine) fn can_change_during_reentry(&self, reader: TemplateId) -> bool {
+        self.rebinding == Rebinding::External || self.owner != reader && self.reassigned()
+    }
+
+    pub(in crate::engine) fn implicit_parameter(&self) -> bool {
+        self.flags.contains(LocalFlags::PARAM)
+            && !self.flags.contains(LocalFlags::PARAM_ANNOTATED)
+            && self.declared == Ty::OPEN
+    }
+
+    pub(in crate::engine) fn declared_dynamic(&self) -> bool {
+        self.flags.is_explicit()
+            && (!self.flags.contains(LocalFlags::PARAM)
+                || self.flags.contains(LocalFlags::PARAM_ANNOTATED))
+            && matches!(self.declared, Ty::OPEN | Ty::DYNAMIC)
+    }
+
+    pub(crate) fn starts_undefined(&self) -> bool {
+        self.initial == InitialValue::Undefined
+    }
+
+    pub(crate) fn infers_assignments(&self) -> bool {
+        self.starts_undefined() && self.flags.contains(LocalFlags::INFERRED)
+    }
 }

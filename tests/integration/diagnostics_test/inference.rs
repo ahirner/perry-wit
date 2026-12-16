@@ -130,16 +130,6 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
             "requires the runtime to call a guest function",
         ),
         (
-            "export function run(): number { queueMicrotask(() => {}); return 1; }",
-            "queueMicrotask(() => {})",
-            "queueMicrotask is not supported",
-        ),
-        (
-            "export function run(): void { queueMicrotask(); }",
-            "queueMicrotask()",
-            "queueMicrotask is not supported",
-        ),
-        (
             "export function run(): number { process.nextTick(() => {}); return 1; }",
             "process.nextTick(() => {})",
             "process.nextTick is not supported",
@@ -501,6 +491,18 @@ fn generic_property_reads_require_a_live_argument_guard() -> anyhow::Result<()> 
         "if (message !== null) { message = null; return size(message); } return 0;",
         "if (message === null) { return 0; } else { message = null; } return size(message);",
         "const reset = (): void => { message = null; }; if (message !== null) { reset(); return size(message); } return 0;",
+        "if (message === null) return 0; new Promise(r => { message = null; r(1); }); return size(message);",
+        "if (message === null) return 0; [1].forEach(() => { message = null; }); return size(message);",
+        r#"
+          const later = async () => {
+            if (message === null) return 0;
+            await new Promise(resolve => setTimeout(resolve, 1));
+            return size(message);
+          };
+          later();
+          message = null;
+          return 0;
+        "#,
         "if (message !== undefined) return size(message); return 0;",
         "return [message].map(v => { if (v === null) return 0; v = null; return size(v); })[0];",
         "return ['abc'].map((v, i, group: (string | null)[]) => size(group[0]))[0];",
@@ -526,11 +528,11 @@ fn generic_property_reads_require_a_live_argument_guard() -> anyhow::Result<()> 
 #[test]
 fn deferred_local_reports_incompatible_native_writes_at_its_declaration() -> anyhow::Result<()> {
     let source = r#"export function run(flag: boolean): boolean {
-  const bytes = new Uint8Array([5]);
+  const regex = /[a]/g;
   let storage;
-  if (flag) storage = bytes;
+  if (flag) storage = regex;
   else storage = { marker: 1 };
-  return storage === bytes;
+  return storage === regex;
 }"#;
     let error = perry_wit::compile_core(source, "storage.ts")
         .err()

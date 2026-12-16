@@ -13,16 +13,43 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         target: crate::engine::types::InstanceId,
         input: Value,
-        action: Adoption<Value>,
+        destination: Option<Value>,
     ) -> Result<Value> {
-        let resolve = self.boolean(ctx, action.resolves());
-        let result = match action {
-            Adoption::Settle(promise) => {
-                self.call_instance(ctx, target, &[input, resolve, promise])
-            }
-            _ => self.call_instance(ctx, target, &[input, resolve]),
+        let result = match destination {
+            Some(promise) => self.call_instance(ctx, target, &[input, promise]),
+            None => self.call_instance(ctx, target, &[input]),
         };
         result?.ok_or_else(|| internal!("missing assimilation promise"))
+    }
+
+    pub(super) fn check_resolution(
+        &mut self,
+        ctx: &mut Context,
+        target: Value,
+        value: Value,
+    ) -> Result<()> {
+        if target.get_type(ctx) != present_type(ctx, value.get_type(ctx)) {
+            return Ok(());
+        }
+        let no = |b: &mut Self, ctx: &mut Context| Ok(b.boolean(ctx, false));
+        let ty = IntegerType::get(ctx, 1, Signedness::Signless).into();
+        let same = self.map_present(ctx, value, ty, no, no, |b, ctx, v| {
+            Ok(b.compare(ctx, CompareKind::Eq, target, v))
+        })?;
+        let next = self.enter_case(ctx, same);
+        let message = self.string(ctx, "Promise cannot resolve to itself");
+        let reason = self.emit_value(ErrorNewOp::new(ctx, ErrorKind::TypeError, message), ctx);
+        if self.is_async {
+            self.raise_reason(ctx, reason);
+        } else {
+            self.emit(
+                PromiseSettleOp::new(ctx, perry_mir::SettleKind::Reject, target, reason),
+                ctx,
+            );
+            self.emit(ReturnOp::new(ctx, Vec::new()), ctx);
+        }
+        self.switch_to(next);
+        Ok(())
     }
 
     pub(super) fn settle_body(
@@ -55,6 +82,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 (SettleKind::Fulfill, self.fit(ctx, value, settled)?)
             }
             Settler::Resolve(plan) => {
+                self.check_resolution(ctx, promise, value)?;
                 let claimed = self.intrinsic(ctx, Intrinsic::PromiseClaim, vec![promise]);
                 let resolve = self.new_block(ctx, "resolve");
                 let done = self.new_block(ctx, "already_resolved");
@@ -63,14 +91,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.emit(ReturnOp::new(ctx, Vec::new()), ctx);
                 self.switch_to(resolve);
                 let input = if let Settlement::Thenable(target) = plan {
-                    self.assimilate(ctx, target, value, Adoption::Settle(promise))?
+                    let source = self.assimilate(ctx, target, value, Some(promise))?;
+                    self.coerce_promise(ctx, source, settled, Adoption::Observe)?
                 } else {
-                    value
+                    self.coerce_promise(ctx, value, settled, Adoption::Resolve)?
                 };
-                (
-                    SettleKind::Fulfill,
-                    self.coerce_promise(ctx, input, settled)?,
-                )
+                (SettleKind::Fulfill, input)
             }
         };
         self.emit(PromiseSettleOp::new(ctx, kind, promise, value), ctx);
@@ -175,14 +201,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         promise: Value,
         target: TypeHandle,
+        action: Adoption,
     ) -> Result<Value> {
         let promise = self.as_promise_value(ctx, promise)?;
         let source = promise.get_type(ctx);
         let desired: TypeHandle = PromiseType::get(ctx, target).into();
-        if source == desired {
+        if source == desired && action == Adoption::Observe {
             return Ok(promise);
         }
-        let key = (source, target);
+        let key = (source, target, action);
         let name = if let Some(name) = self.shapes.promise_coercions.get(&key) {
             name.clone()
         } else {
@@ -207,6 +234,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let mut b =
                     FunctionBuilder::new(ctx, &func, None, true, self.signatures, self.shapes);
                 let arg = func.get_entry_block(ctx).deref(ctx).get_argument(0);
+                if action == Adoption::Resolve {
+                    b.defer_observation(ctx)?;
+                }
                 let awaited = b.emit_value(AwaitOp::new(ctx, arg).to_diag(ctx)?, ctx);
                 let fitted = b.fit(ctx, awaited, target)?;
                 b.emit(ReturnOp::new(ctx, vec![fitted]), ctx);
@@ -219,6 +249,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let op = AsyncCallOp::new(ctx, name, vec![promise], target);
         Ok(self.emit_value(op, ctx))
+    }
+
+    /// The thenable job registers a reaction even when the thenable is a native promise.
+    pub(super) fn defer_observation(&mut self, ctx: &mut Context) -> Result<()> {
+        let zero = self.boolean(ctx, false);
+        let ready = self.emit_value(PromiseResolvedOp::new(ctx, zero), ctx);
+        self.adopt(ctx, ready)?;
+        Ok(())
     }
 
     pub(super) fn as_promise_value(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {

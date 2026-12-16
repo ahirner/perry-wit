@@ -72,10 +72,23 @@ impl<'s> Callee<'s> {
     fn of(expr: &'s Expr, types: &[perry_hir::types::Type]) -> Self {
         use crate::hir_compat::MemberKey::Named;
         if super::constructors::by_value(types) {
+            if let Some(name @ ("URL" | "DataView")) = crate::hir_compat::global_name(expr)
+                && let Some(function) = crate::engine::boundary::script_member(
+                    &[crate::engine::boundary::Home::Global],
+                    crate::engine::boundary::BuiltinKey::Name(name),
+                )
+            {
+                return Self::Constructor(function);
+            }
             return Self::New {
                 constructor: expr,
                 new_target: None,
             };
+        }
+        if let Some(function) =
+            crate::hir_compat::global_name(expr).and_then(crate::engine::boundary::host_function)
+        {
+            return Self::Builtin(function);
         }
         if let Expr::ExternFuncRef { name, .. } = expr {
             return match name.as_str() {
@@ -317,6 +330,15 @@ impl<'s> SourceCall<'s> {
             expr if let Some((_, args)) = crate::engine::boundary::numeric_call(expr) => {
                 (Callee::Numeric, args, &[][..], 0)
             }
+            Expr::UrlNew { url, base } => (
+                Callee::Constructor("urlNew"),
+                match base.as_deref() {
+                    Some(base) => Arguments::Pair(url, base),
+                    None => Arguments::Plain(std::slice::from_ref(url)),
+                },
+                &[][..],
+                0,
+            ),
             Expr::DateNew(args) => (
                 Callee::Constructor("dateNew"),
                 Arguments::Plain(args),
@@ -426,6 +448,8 @@ fn dense<T>(entries: impl IntoIterator<Item = (u32, T)>) -> Vec<Option<T>> {
 }
 
 pub(crate) struct LocalDeclaration {
+    pub(crate) initial: super::InitialValue,
+    pub(crate) iteration: Option<crate::hir_compat::Binding>,
     pub(crate) span: swc_common::Span,
     pub(crate) flags: LocalFlags,
 }
@@ -469,12 +493,23 @@ impl<'s> SourceModule<'s> {
                 swc_common::BytePos(span.start),
                 swc_common::BytePos(span.end),
             );
-            let binding = analysis.bindings.get(&span.lo.0);
-            let mut flags = binding.map_or(LocalFlags::default(), |binding| binding.flags);
-            if binding.is_some_and(|binding| binding.inferred_end == Some(span.hi.0)) {
-                flags.insert(LocalFlags::INFERRED);
+            let mut binding = analysis
+                .bindings
+                .get(&span.lo.0)
+                .copied()
+                .unwrap_or_default();
+            if binding.inferred_end == Some(span.hi.0) {
+                binding.flags.insert(LocalFlags::INFERRED);
             }
-            (id, LocalDeclaration { span, flags })
+            (
+                id,
+                LocalDeclaration {
+                    span,
+                    flags: binding.flags,
+                    initial: binding.initial,
+                    iteration: binding.iteration,
+                },
+            )
         }));
         // A function takes its `name` from where it stands (NamedEvaluation), not from the
         // enclosing binding Perry displays: the one at `lo` has none for `Some(None)`, and keeps
@@ -550,9 +585,7 @@ pub(crate) struct InstanceFunction<'s> {
     pub(crate) receiver: Option<crate::engine::types::Ty>,
     pub(crate) result: crate::engine::InstanceResult,
     pub(crate) is_exported: bool,
-    /// Whether the function is a built-in boxed for dynamic dispatch, which passes it any
-    /// argument shape ([perry_mir::IntrinsicOp] of a dispatched call).
-    pub(crate) dispatched: bool,
+    pub(crate) builtin_arm: Option<crate::engine::types::InstanceId>,
 }
 
 pub(crate) struct InstanceClass<'s> {

@@ -5,10 +5,10 @@ use crate::{
     collections::{ArrayAtOp, ArrayGetOp},
     heap::FieldGetOp,
     intrinsics::Combinator,
-    optional::{OptionalCastOp, UnwrapOp, WrapOp},
+    optional::{OptionalCastOp, UnwrapOp, WrapOp, present_type},
     types::{ArrayType, RecordType},
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Bound::{Excluded, Unbounded};
 
 mod operations;
@@ -79,6 +79,7 @@ pub(super) struct Object {
 
 enum Contents {
     Record(Slots),
+    Promise(CellId),
     Array {
         element: CellId,
         length: Range,
@@ -91,7 +92,7 @@ impl Contents {
     fn slots(&self) -> Slots {
         match self {
             Self::Record(slots) => *slots,
-            Self::Array { element, .. } => Slots {
+            Self::Array { element, .. } | Self::Promise(element) => Slots {
                 start: *element,
                 end: element.0 + 1,
             },
@@ -119,7 +120,7 @@ pub(super) struct HeapFacts {
 /// that reaches itself, or one whose fields are not yet resolved.
 fn reaches_recursive_layout(ctx: &Context, ty: TypeHandle) -> bool {
     let leaf = |ty| {
-        let ty = payload(ctx, ty);
+        let ty = present_type(ctx, ty);
         (ty, (!aggregate(ctx, ty)).then_some(false))
     };
     crate::types::reaches_cycle(ctx, ty, &leaf, &mut Vec::new(), &mut HashSet::new())
@@ -278,6 +279,8 @@ impl Solver {
                 start,
                 end: self.analysis.heap.cells.len(),
             }))
+        } else if let Some(promise) = ty.deref(ctx).downcast_ref::<PromiseType>() {
+            Ok(Contents::Promise(self.heap_cell(promise.value())))
         } else {
             let array = TypedHandle::<ArrayType>::from_handle(ty, ctx)?;
             Ok(Contents::Array {
@@ -291,7 +294,7 @@ impl Solver {
 
     /// Recursive references have one finite set of positions. Allocations keep their own facts.
     fn recursive_layout(&mut self, ctx: &Context, ty: TypeHandle) -> Result<Option<Slots>> {
-        let ty = payload(ctx, ty);
+        let ty = present_type(ctx, ty);
         if let Some(fields) = self.analysis.heap.recursive_layouts.get(&ty) {
             return Ok(Some(*fields));
         }
@@ -309,7 +312,7 @@ impl Solver {
     }
 
     fn heap_object(&mut self, ctx: &Context, ty: TypeHandle, open: bool) -> Result<ObjectId> {
-        let ty = payload(ctx, ty);
+        let ty = present_type(ctx, ty);
         let contents = self.contents(ctx, ty, open)?;
         if let Some(layout) = self.recursive_layout(ctx, ty)? {
             self.share_fields(contents.slots(), layout);
@@ -324,7 +327,7 @@ impl Solver {
     }
 
     fn heap_summary(&mut self, ctx: &Context, ty: TypeHandle) -> Result<ObjectId> {
-        let ty = payload(ctx, ty);
+        let ty = present_type(ctx, ty);
         match self.analysis.heap.summaries.get(&ty) {
             Some(&id) => Ok(id),
             None => self.heap_object(ctx, ty, true),
@@ -340,15 +343,16 @@ impl Solver {
         let Some(cell) = self.heap_value(ctx, id, value) else {
             return Ok(None);
         };
-        let object = match self.analysis.heap[cell].objects.first() {
-            Some(&object) => object,
-            None => {
-                let object = self.heap_object(ctx, value.get_type(ctx), false)?;
-                self.add_object(ctx, cell, object)?;
-                object
-            }
-        };
-        Ok(Some(object))
+        self.allocated_object(ctx, cell).map(Some)
+    }
+
+    fn allocated_object(&mut self, ctx: &Context, cell: CellId) -> Result<ObjectId> {
+        if let Some(&object) = self.analysis.heap[cell].objects.first() {
+            return Ok(object);
+        }
+        let object = self.heap_object(ctx, self.analysis.heap[cell].ty, false)?;
+        self.add_object(ctx, cell, object)?;
+        Ok(object)
     }
 
     fn heap_changed(&mut self, cell: CellId) {
@@ -422,7 +426,7 @@ impl Solver {
         if let Layout::Slots(fields) = self.analysis.heap[root].layout {
             return Ok(fields);
         }
-        let ty = payload(ctx, self.analysis.heap[cell].ty);
+        let ty = present_type(ctx, self.analysis.heap[cell].ty);
         let fields = match self.recursive_layout(ctx, ty)? {
             Some(fields) => fields,
             None => self.contents(ctx, ty, false)?.slots(),

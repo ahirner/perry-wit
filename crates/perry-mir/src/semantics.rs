@@ -1,7 +1,7 @@
 //! Primitive semantics shared by runtime capabilities and value/heap transfer.
 use crate::{
     attrs::ErrorKind,
-    calls::{AsyncCallOp, AwaitOp, CallOp, TimerOp},
+    calls::{AsyncCallOp, AwaitOp, CallOp, ForwardOp, TimerOp},
     collections::{
         ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayIsDenseOp, ArrayLenOp, ArrayNewOp,
         ArrayPresentOp, ArrayPushOp, ArraySetOp, ArrayStoreOp, ArrayTruncateOp,
@@ -19,9 +19,9 @@ use crate::{
     heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp},
     integers::BigIntConstOp,
     intrinsics::{
-        Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp, JsonStringifyOp,
-        PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp,
-        PromiseSettleOp, PromiseValueOp,
+        AsyncResultOp, Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp,
+        JsonStringifyOp, PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp,
+        PromiseResolvedOp, PromiseSettleOp, PromiseValueOp,
     },
     locals::{LoadOp, StoreOp, UndefOp},
     optional::{
@@ -49,7 +49,7 @@ use pliron::{
 pub(crate) struct Slot(usize);
 
 impl Slot {
-    pub(crate) const ELEMENT: Self = Self(0);
+    pub(crate) const FIRST: Self = Self(0);
     pub(crate) fn index(self) -> usize {
         self.0
     }
@@ -165,6 +165,7 @@ primitive_semantics! { _ctx, _this;
     (Allocation::None, Some(ErrorKind::Any), true) {
         CallOp => OperationKind::Call { asynchronous: false };
         AwaitOp => OperationKind::Await;
+        ForwardOp => OperationKind::Await;
         RethrowOp => OperationKind::Unknown;
     }
     (Allocation::None, None, true) {
@@ -191,12 +192,13 @@ primitive_semantics! { _ctx, _this;
         CatchOp => OperationKind::Unknown;
     }
     (Allocation::None, None, false) {
+        AsyncResultOp => OperationKind::Unknown;
         PromiseValueOp => OperationKind::PromiseValue;
         WrapOp, AggregateViewOp => OperationKind::Alias;
         ToNumberOp => OperationKind::ToNumber;
         FieldGetOp => field_slot(_ctx, _this.get_operation().deref(_ctx).get_operand(0), _this.get_attr_perry_get_field(_ctx).as_deref())
             .map_or(OperationKind::Unknown, |slot| OperationKind::Read { slot });
-        ArrayGetOp, ArrayAtOp => OperationKind::Read { slot: Slot::ELEMENT };
+        ArrayGetOp, ArrayAtOp => OperationKind::Read { slot: Slot::FIRST };
         ArrayLenOp, StringLenOp => OperationKind::Length;
         UndefinedOp, OmittedOp, NullOp, FieldPresentOp, ArrayPresentOp, ArrayIsDenseOp, IsNullOp, IsUndefinedOp => OperationKind::None;
         BigIntConstOp, CompareOp, ExceptionReceiverOp, GlobalInitializedOp, GlobalOp,

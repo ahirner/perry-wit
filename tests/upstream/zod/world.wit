@@ -1,0 +1,5 @@
+package integration:zod;
+
+world probe {
+    export check: async func(x: string) -> result<string, string>;
+}

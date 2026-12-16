@@ -16,11 +16,12 @@ pub(in crate::lower) enum Visibility<'a> {
 
 pub(in crate::lower) enum Member<'a> {
     Field(Cow<'a, str>, Visibility<'a>, TypeHandle),
-    Dictionary(Value, TypeHandle, TypeHandle),
+    Dictionary(Value, TypeHandle),
     Element(Value, TypeHandle),
     Typed(Value, &'static perry_mir::TypedArrayOps),
     Length,
     LastIndex,
+    UrlPathname,
     Accessors { call: MemberCall, strict: bool },
     Dynamic(Value),
     Private(Value, hir_compat::PrivateName<'a>),
@@ -37,6 +38,20 @@ impl<'a> Member<'a> {
             Visibility::Public
         };
         Self::Field(field.name.as_str().into(), visibility, ty)
+    }
+
+    fn assigned(
+        &self,
+        b: &mut FunctionBuilder<'a, '_>,
+        ctx: &mut Context,
+        expr: &'a Expr,
+    ) -> Result<Value> {
+        match *self {
+            Self::Field(_, _, ty) | Self::Dictionary(_, ty) | Self::Element(_, ty) => {
+                b.expression_with(ctx, expr, Some(ty))
+            }
+            _ => b.expression(ctx, expr),
+        }
     }
 
     fn check(
@@ -71,13 +86,14 @@ impl<'a> Member<'a> {
                 Some(get) => b.read_accessor(ctx, object, get)?,
                 None => b.absent_literal(ctx, false, None)?,
             },
-            Self::Dictionary(key, k, v) => b.kv_get(ctx, object, key, k, v)?,
+            Self::Dictionary(key, v) => b.kv_get(ctx, object, key, v)?,
             Self::Element(index, _) => {
                 let op = ArrayGetOp::new(ctx, object, index).to_diag(ctx)?;
                 b.emit_value(op, ctx)
             }
             Self::Typed(index, ops) => b.intrinsic(ctx, ops.get, vec![object, index]),
             Self::Length => b.array_length(ctx, object),
+            Self::UrlPathname => b.url_field(ctx, object, "pathname")?,
             Self::LastIndex => b.intrinsic(ctx, Intrinsic::RegexLastIndex, vec![object]),
             Self::Private(key, _) | Self::Dynamic(key) => {
                 b.dynamic_property(ctx, object, key, None)?
@@ -119,7 +135,7 @@ impl<'a> Member<'a> {
                     );
                 }
             }
-            Self::Dictionary(key, _, _) => {
+            Self::Dictionary(key, _) => {
                 b.kv_set(ctx, object, key, value)?;
             }
             Self::Element(index, ty) => {
@@ -132,6 +148,10 @@ impl<'a> Member<'a> {
                 b.intrinsic_void(ctx, ops.set, vec![object, index, stored]);
             }
             Self::Length => b.set_array_length(ctx, object, value)?,
+            Self::UrlPathname => {
+                let stored = b.display(ctx, value)?;
+                b.intrinsic_void(ctx, Intrinsic::UrlSetPathname, vec![object, stored])
+            }
             Self::LastIndex => {
                 let stored = b.require_number(ctx, value)?;
                 b.intrinsic_void(ctx, Intrinsic::RegexSetLastIndex, vec![object, stored])
@@ -165,12 +185,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             return Ok(Member::Dynamic(self.member_key(ctx, key)?));
         }
-        if let Some((k, v, _)) = dict_entry_types(ctx, ty) {
+        if let Some((_, v, _)) = dict_entry_types(ctx, ty) {
             let key = match key {
                 MemberKey::Named(name, _) => self.string(ctx, name),
-                MemberKey::Computed(expr, _) => self.expression_with(ctx, expr, Some(k))?,
+                MemberKey::Computed(expr, _) => self.expression(ctx, expr)?,
             };
-            return Ok(Member::Dictionary(key, k, v));
+            return Ok(Member::Dictionary(key, v));
         }
         let field_slot = |ctx: &Context, record: TypedHandle<RecordType>, name: Cow<'s, str>| {
             let (index, ty) = record.deref(ctx).field(&name).ok_or_else(|| {
@@ -217,6 +237,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             MemberKey::Named(field, _) => {
                 if kind == Kind::Array && field == "length" {
                     return Ok(Member::Length);
+                }
+                if kind == Kind::Url && field == "pathname" {
+                    return Ok(Member::UrlPathname);
                 }
                 if kind == Kind::Regex && field == "lastIndex" {
                     return Ok(Member::LastIndex);
@@ -265,6 +288,19 @@ impl<'s> FunctionBuilder<'s, '_> {
             access,
         } = reference;
         let dynamic = matches!(resolution, Some(SiteResolution::DynamicMember(_)));
+        let locals = &self.shapes.specialization.instances.locals;
+        if let Some((id, expr)) = locals.checked_class_write(reference) {
+            let ty = self.local_binding(ctx, id)?.writes.carrier;
+            let ty = if dynamic {
+                JsonType::get(ctx).into()
+            } else {
+                present_type(ctx, ty)
+            };
+            let slot = self.member_slot(ctx, site, ty, key)?;
+            let value = slot.assigned(self, ctx, expr)?;
+            let object = self.defined_operand(ctx, object)?;
+            return slot.write(self, ctx, object, value).map(Some);
+        }
         let receiver = if matches!(object, Expr::ClassRef(_))
             && let Some(field) = self.static_field(object)
         {
@@ -326,12 +362,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     None
                 };
                 let slot = self.member_slot(ctx, site, payload.unwrap_or(ty), key)?;
-                let value = match slot {
-                    Member::Field(_, _, ty)
-                    | Member::Dictionary(_, _, ty)
-                    | Member::Element(_, ty) => self.expression_with(ctx, expr, Some(ty))?,
-                    _ => self.expression(ctx, expr)?,
-                };
+                let value = slot.assigned(self, ctx, expr)?;
                 // PutValue checks the base and private brand after evaluating the RHS.
                 let mut object = self.defined(ctx, receiver)?;
                 if let Some(payload) = payload {
@@ -465,6 +496,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.dynamic_property(ctx, value, key, None)
     }
 
+    fn url_field(&mut self, ctx: &mut Context, value: Value, field: &str) -> Result<Value> {
+        if field == "searchParams" {
+            return Ok(self.intrinsic(ctx, Intrinsic::UrlSearchParams, vec![value]));
+        }
+        let index = crate::engine::builtins::URL_STRING_FIELDS
+            .iter()
+            .position(|&name| name == field)
+            .ok_or_else(|| unsupported!("unsupported URL field {field}"))?;
+        let index = self.number(ctx, index as f64);
+        Ok(self.intrinsic(ctx, Intrinsic::UrlGet, vec![value, index]))
+    }
+
     pub(in crate::lower) fn property_of_value(
         &mut self,
         ctx: &mut Context,
@@ -485,9 +528,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.intrinsic(ctx, ops.length, vec![value])
             }
             (Kind::String, "length") => self.string_length(ctx, value),
-            (Kind::Array, field) if let Some((k_ty, v_ty, _)) = dict_entry_types(ctx, ty) => {
+            (Kind::Array, field) if let Some((_, v_ty, _)) = dict_entry_types(ctx, ty) => {
                 let key = self.string(ctx, field);
-                self.kv_get(ctx, value, key, k_ty, v_ty)?
+                self.kv_get(ctx, value, key, v_ty)?
             }
             (Kind::Array, "length") => self.array_length(ctx, value),
             (Kind::Variant, field) => self.variant_member(ctx, site, value, field)?,

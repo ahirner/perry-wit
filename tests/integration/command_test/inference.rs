@@ -51,6 +51,14 @@ buffer = 2
 retained.push(9)
 console.log(buffer, retained[0])
 
+const oldList = [], newList = []
+const holder = {list: oldList}
+const previous = holder.list
+holder.list = newList
+previous.push(1)
+holder.list.push("hello")
+console.log(oldList.join(), newList.join(), previous === oldList, holder.list === newList)
+
 const leaf = {x: 2}, parent = {child: leaf}
 const siblings = []
 siblings.push(leaf)
@@ -200,13 +208,65 @@ const object: any = JSON.parse('{"x":42}')
 let current = ({item: undefined}).item
 if (current === undefined) current = {first: mixed(object)[1]}
 console.log(numbers[0], current.first === object)
+
+function sameArray(values) { return values }
+const separate = []
+sameArray(separate)[0] = 4
+function track() {
+    const rows = []
+    let label
+    return () => {
+        const first = sameArray(rows)[0]
+        if (first?.label) label = first.label
+        rows.push({label: "ok"})
+        return label
+    }
+}
+const readLabel = track()
+console.log(separate[0], readLabel(), readLabel())
+
+function selectList(flag, a, b) { return flag ? a : b }
+function insert(flag) {
+    const a = [1], b = ["a"]
+    const values = selectList(flag, a, b)
+    values.push(5)
+    console.log(values === a, values === b, JSON.stringify([a, b]))
+}
+insert(true)
+insert(false)
+
+function collect(...values) {
+    const saved = values
+    values = null
+    return saved
+}
+const firstGroup = collect([]), nextGroup = collect([])
+firstGroup.push(7)
+nextGroup.push("s")
+console.log(firstGroup === nextGroup, JSON.stringify([firstGroup, nextGroup]))
+
+function wrap(value) { return {value} }
+function wrapFields(source) {
+    const first = {}, second = {}
+    for (const key of ["a", "b"]) {
+        first[key] = wrap(source[key])
+        second[key] = wrap(source[key])
+    }
+    return {first, second}
+}
+const sharedRow = {id: 7}
+const wrapped = wrapFields({a: sharedRow, b: sharedRow})
+const retainedField = wrapped.first.a
+Object.defineProperty(retainedField, "value", {get() { return "new" }})
+console.log(wrapped.first.a.value, wrapped.first.b.value === sharedRow,
+  wrapped.second.a.value === sharedRow, wrapped.second.b !== wrapped.first.b)
 "#,
     )
     .await?;
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "2 9\ntrue true\nundefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\ntrue undefined\ntrue undefined\nundefined undefined changed true\nundefined undefined\nundefined true true undefined\n1 1\nk 2\n0\n1,2\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n"
+        "2 9\n1 hello true true\ntrue true\nundefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\ntrue undefined\ntrue undefined\nundefined undefined changed true\nundefined undefined\nundefined true true undefined\n1 1\nk 2\n0\n1,2\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n4 undefined ok\ntrue false [[1,5],[\"a\"]]\nfalse true [[1],[\"a\",5]]\nfalse [[[],7],[[],\"s\"]]\nnew true true true\n"
     );
     Ok(())
 }
@@ -330,6 +390,29 @@ function project(item) {
 }
 function forward(value) { return project((++visits, value)); }
 console.log(forward(), forward(null), forward({value: 9}), visits);
+let sequence = 0;
+const callbacks = JSON.parse("{}"), state = {item: left};
+function capture(value) {
+    return () => ({index: sequence++, captured: value, item: state.item});
+}
+function call(fn) { return fn(); }
+callbacks.one = capture(left);
+callbacks.two = capture(right);
+const a = call(callbacks.one);
+callbacks.change = () => { state.item = right; return a; };
+if (call(callbacks.change) !== a) throw new Error("changed result");
+const b = call(callbacks.one), c = call(callbacks.two);
+console.log(a.index, b.index, c.index, a === b, a.item === left, b.item === right,
+    b.captured === left, c.captured === right);
+let marks = 0;
+const holder = { get f() { marks++; return () => marks++; } };
+void (holder.f, () => ++marks);
+let select = x => (select = typeof x === "number" ? v => v + 2 : v => v, select(x));
+console.log(select(3), select(4), marks);
+function optional(n, value) { return n === 1 ? value : n === 2 ? null : undefined; }
+const nil = optional(2, select), missing = optional(3, select);
+console.log(nil == missing, nil === missing, optional(1, select) == select);
+console.log(optional(1, 4) != 4, optional(2, 4) == optional(3, 4));
 function unobserved() {}
 unobserved.check = check
 "#,
@@ -338,7 +421,7 @@ unobserved.check = check
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\nundefined true false 2 true\n4 present\ntrue\ntrue\n[object Arguments] 0,1 true true\ntrue\nundefined\n4 4\n7 5\n7 7 9 3\n"
+        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\nundefined true false 2 true\n4 present\ntrue\ntrue\n[object Arguments] 0,1 true true\ntrue\nundefined\n4 4\n7 5\n7 7 9 3\n0 1 2 false true true true true\n5 6 1\ntrue false true\nfalse true\n"
     );
     Ok(())
 }
@@ -538,6 +621,15 @@ function check(o: { v: number | string }) {
     if (typeof o.v === "number" && (o.v = "x", true)) console.log(typeof o.v, o.v)
 }
 check({v: 1})
+const box: { v: string | number } = { v: "a" }
+function poke(o: any) { return o.x }
+function relay(o: any) { return poke(o) }
+const obj: any = {}
+Object.defineProperty(obj, "x", { get() { box.v = 5; return 0 } })
+if (typeof box.v === "string") {
+    relay(obj)
+    console.log(typeof box.v, String((box.v as any).length))
+}
 function read(flag) { let x; if (flag) x = 1; return x }
 console.log(read(false), read(true))
 function redeclare() {
@@ -568,7 +660,7 @@ function recover(fail) {
 }
 console.log(recover(true), recover(false))
 "#,
-            "9 bigint 10 4 number 5\nstring ok number 3\nstring x\nundefined 1\nfalse\ntrue\nreset\ntrue\ntrue\nfalse\nundefined ok\n",
+            "9 bigint 10 4 number 5\nstring ok number 3\nstring x\nnumber undefined\nundefined 1\nfalse\ntrue\nreset\ntrue\ntrue\nfalse\nundefined ok\n",
         ),
         (
             "static_accessor_without_construction",
@@ -709,11 +801,46 @@ async function recoverDirectly() {
   try { return await Promise.reject(1); } catch { return "recovered"; }
 }
 console.log(await recoverDirectly());
+async function sequence(x) {
+  const values = [];
+  let pending;
+  for (const step of [() => x, () => Promise.resolve(x + x), () => x]) {
+    const result = step();
+    if (pending || result instanceof Promise) {
+      pending = (pending ?? Promise.resolve()).then(async () => { values.push(await result); });
+    } else values.push(result);
+  }
+  if (pending) await pending;
+  return values.join(",");
+}
+console.log(await sequence("5"));
+let pending = null, stored = null;
+async function readCached() {
+    if (!pending) pending = Promise.resolve({n: 7}).then(v => { stored = v; return v; });
+    return stored ? Promise.resolve(stored) : pending;
+}
+const item = await readCached();
+console.log(item.n, item === await readCached());
+async function choose(flag: boolean) {
+    const reason = {code: 1};
+    const failed = new Promise((_, reject) => { if (flag) reject(reason); });
+    let selected = null;
+    if (flag) selected = failed;
+    else selected = new Promise(resolve => resolve({n: 7}));
+    let order = "";
+    selected.then(v => { order += v.n; }, e => { order += e === reason ? "R" : "?"; });
+    queueMicrotask(() => { order += "Q"; });
+    let result;
+    try { result = (await selected).n; } catch (e) { result = e === reason; }
+    console.log(selected === failed, order, result);
+}
+await choose(true);
+await choose(false);
 function stop(n) { throw n; }
 try { [1].find(() => stop(1)); } catch (e) { console.log(e); }
 try { console.log(stop(2) < stop(3)); } catch (e) { console.log(e); }
 "#,
-            "true\nn1\ngo\nnull 7\n1\n2\ncaught 1\n3\ncaught:x\n3,5\nrecovered\n1\n2\n",
+            "true\nn1\ngo\nnull 7\n1\n2\ncaught 1\n3\ncaught:x\n3,5\nrecovered\n5,55,5\n7 true\ntrue RQ true\nfalse 7Q 7\n1\n2\n",
         ),
         (
             "capture_owners_and_mutual_recursion",
@@ -785,6 +912,54 @@ console.log(before, c1[0], c2[0], f1[0] + f2[0], state.items[0], outer[0][0], ba
         (
             "write_order_and_late_dependencies",
             r#"
+function lexical() {
+  let count = 0;
+  const read = () => x;
+  const write = () => x = ++count;
+  try { write(); } catch (e) { console.log(e instanceof ReferenceError, count); }
+  const Later = class { defer() { return () => x; } };
+  const later = new Later().defer();
+  try { later(); } catch (e) { console.log(e instanceof ReferenceError); }
+  class Field { value = x; }
+  let x;
+  console.log(read(), write(), read(), later(), new Field().value);
+  const captures = [];
+  for (let i = 0; i < 2; i++) {
+    const current = () => value;
+    captures.push(current);
+    try { current(); } catch (e) { console.log(e instanceof ReferenceError); }
+    const value = i;
+  }
+  console.log(captures.map(f => f()).join(","));
+  let n = 5;
+  try { for (let n = n; n < 1; n++) {} } catch (e) { console.log(e.message); }
+  try { n = ++count; const n = 4; } catch (e) { console.log(e instanceof ReferenceError, n, count); }
+}
+lexical();
+const original = {item: "abc"};
+function replace(value) { current = value; }
+try { replace(original); } catch (e) { console.log(e.message); }
+let current = {item: "old"};
+replace(original);
+function change() { current.item = 2; }
+if (typeof original.item === "string") {
+  change();
+  console.log(typeof original.item, original.item.length, original === current);
+}
+const history = [];
+for (let [i, j] = [0, 10], first = () => i; i < 3; ++i, ++j) {
+  history.push(() => first() * 100 + i + j);
+}
+console.log(history.map(f => f()).join(","));
+let conversions = 0;
+try {
+  outer: for (const n = {valueOf(){ conversions++; return 0 }}; ; n++) { continue outer; }
+} catch (e) { console.log(conversions, e instanceof TypeError); }
+function escape() {
+  return () => hidden;
+  let hidden = 1;
+}
+try { escape()(); } catch (e) { console.log(e instanceof ReferenceError); }
 class LateField {
   constructor() { this.items = []; }
   size() { return this.items.length; }
@@ -828,7 +1003,7 @@ mixed = [1];
 const ordered = { b: 1, a: "x" };
 console.log(beforeSize, lf.size(), lf.first().toUpperCase(), readCap(), typeof a, a, typeof b, b, typeof c, typeof mixed, JSON.stringify(mixed), JSON.stringify(ordered));
 "#,
-            "4 5\nundefined\n0\ntrue\n0 1 A 2 number 2 number 2 number object [1] {\"b\":1,\"a\":\"x\"}\n",
+            "true 1\ntrue\nundefined 2 2 2 2\ntrue\ntrue\n0,1\nCannot access 'n' before initialization\ntrue 5 3\nCannot access 'current' before initialization\nnumber undefined true\n10,12,14\n1 true\ntrue\n4 5\nundefined\n0\ntrue\n0 1 A 2 number 2 number 2 number object [1] {\"b\":1,\"a\":\"x\"}\n",
         ),
         (
             "annotated_fields_keep_declared_types",
@@ -846,11 +1021,17 @@ console.log(new Mode("b").mode, late.n);
             r#"
 function show(x: unknown): string { return typeof x + ":" + JSON.stringify(x); }
 function count(items: unknown[]): number { items.push(1); return items.length; }
+function hasDefaults(options?: any) {
+  return !options || (options.size === undefined && options.parse === undefined);
+}
+console.log(hasDefaults({ size: 1 }), hasDefaults({ parse: 1 }), hasDefaults({}));
+function limit(options) { return options.end ?? options.start; }
+console.log(limit({ start: 2 }), limit({ start: 2, end: 0 }));
 const empty = [];
 console.log(show({ a: 1 }), show([1, 2]), show("s"), show(3), show({ f: () => 1 }));
 console.log(count([]), count(empty), count(empty), empty.length);
 "#,
-            "object:{\"a\":1} object:[1,2] string:\"s\" number:3 object:{}\n1 1 2 2\n",
+            "false false true\n2 0\nobject:{\"a\":1} object:[1,2] string:\"s\" number:3 object:{}\n1 1 2 2\n",
         ),
         (
             "closed_record_reads_follow_the_actual_receiver",
@@ -1447,6 +1628,27 @@ console.log(new Bucket<number>(42).selected[0], new Bucket<string>("ok").selecte
             "19 4\n6 2\n20 2\n7 3\nfalse 3\ntrue 4\nundefined undefined 0 3 undefined 4 undefined missing undefined\n7 0 0 3 1 0 0 0 0\n7 1 6 6 1 6 6 6 ok\n42 ok\n",
         ),
         (
+            "promise_combinators_reject_abrupt_iteration_after_evaluating_arguments",
+            r#"
+const input: any = JSON.parse("1");
+let combined: Promise<unknown[]> | undefined;
+try { combined = Promise.all(input); console.log("returned"); }
+catch { console.log("threw"); }
+await combined?.catch(e => console.log(e instanceof TypeError));
+await Promise.race(false).catch(e => console.log(e instanceof TypeError));
+function* broken() { yield Promise.resolve(1); throw new Error("step"); }
+const outcome = Promise.all(broken());
+console.log("opened");
+await outcome.catch(e => console.log(e.message));
+function* items() { yield 1; yield Promise.resolve(2); }
+const all: Promise<unknown[]> = Promise.all(items());
+console.log((await all).join(","), String(await Promise.race([Promise.resolve(1), JSON.parse("2")])));
+function fail() { throw new Error("argument"); }
+try { Promise.race(fail()); } catch (e) { console.log(e.message); }
+"#,
+            "returned\ntrue\ntrue\nopened\nstep\n1,2 1\nargument\n",
+        ),
+        (
             "promise_handles_keep_their_constructor_instance",
             r#"
 function job(value) {
@@ -1487,8 +1689,42 @@ let send: any;
 const cycle = new Promise(resolve => { send = resolve; });
 send(cycle);
 try { await cycle; } catch (e) { console.log(e.name); }
+let release;
+const pending = new Promise<number>(resolve => { release = resolve; });
+const reaction: Promise<number> = pending.then(() => reaction);
+release(1);
+try { await reaction; } catch (e) { console.log(e instanceof TypeError); }
+let recovered;
+recovered = Promise.reject("reason").then(undefined, () => recovered);
+try { await recovered; } catch (e) { console.log(e instanceof TypeError); }
+async function loop(): Promise<number> { await 0; return recursive; }
+const recursive = loop();
+try { await recursive; } catch (e) { console.log(e instanceof TypeError); }
 "#,
-            "42 ok\ntrue 42\ntrue undefined stored\n7\n9\ntrue true 2\nTypeError\n",
+            "42 ok\ntrue 42\ntrue undefined stored\n7\n9\ntrue true 2\nTypeError\ntrue\ntrue\ntrue\n",
+        ),
+        (
+            "settlement_preserves_bound_and_density_dependencies",
+            r#"
+async function aliases() {
+  const values = [1, 2, 3];
+  const pending = new Promise<number[]>(resolve => setTimeout(() => resolve(values), 1));
+  const delivered = await pending;
+  delivered.pop();
+  console.log(values[2] ?? -1);
+  const sparse = [1, 2, 3];
+  const [picked] = await Promise.all([new Promise<number[]>(resolve => resolve(sparse))]);
+  picked[10] = 4;
+  console.log(sparse.length, 5 in sparse);
+  const key = { index: 1 };
+  const lookup = [10, 20];
+  const alias = await new Promise<{ index: number }>(resolve => resolve(Promise.resolve(key)));
+  alias.index = 5;
+  console.log(lookup[key.index] ?? -1);
+}
+await aliases();
+"#,
+            "-1\n11 false\n-1\n",
         ),
         (
             "guest_settled_promises_and_global_timers",

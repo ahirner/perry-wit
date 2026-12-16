@@ -17,7 +17,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             && self.type_bindings[owner].is_empty()
             && view.generator_environment().is_none()
             && self.index.captured_class(template).is_none()
-            && !self.is_identified(template, owner)
+            && !self.facts.query(owner, Flag::Identity(template))
         {
             CaptureOwner::None
         } else {
@@ -80,16 +80,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    pub(super) fn is_escaping_env(&mut self, tid: TemplateId, reader: InstanceId) -> bool {
-        self.subscriptions.read(reader, Fact::Escape(tid));
-        self.facts.escaping.contains(tid.index())
-    }
-
-    pub(super) fn is_identified(&mut self, template: TemplateId, reader: InstanceId) -> bool {
-        self.subscriptions.read(reader, Fact::Identity(template));
-        self.facts.identified.contains(template.index())
-    }
-
     pub(super) fn escape_thrown(&mut self, thrown: Ty) {
         for i in 0..self.types.alternatives(&thrown).len() {
             let alternative = self.types.alternatives(&thrown)[i];
@@ -106,13 +96,15 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Give each evaluation of the closure `template` an environment that identifies it.
     pub(super) fn identify(&mut self, template: TemplateId) {
         if self.facts.identified.insert(template.index()) {
-            self.facts.mark(Fact::Identity(template));
+            self.facts.mark(Fact::Flag(Flag::Identity(template)));
         }
     }
 
     fn track_function_escapes(&mut self, ty: Ty, reader: InstanceId) {
         for id in self.types.func_members(&ty) {
-            self.subscriptions.read(reader, Fact::Escape(id.template));
+            self.facts
+                .subscriptions
+                .read(reader, Fact::Flag(Flag::Escape(id.template)));
         }
     }
 
@@ -201,6 +193,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                     kind if let Some((name, _)) = kind.nominal()
                         && let Some(class) = self.decls.symbol(name).and_then(|s| s.class_id()) =>
                     {
+                        if let Some((reader, _)) = self.facts.subscriptions.active_site {
+                            self.facts
+                                .subscriptions
+                                .read(reader, Fact::ClassInstances(class));
+                        }
                         for (id, instance) in self.class_insts.iter_enumerated() {
                             if instance.class == class {
                                 pending.push(self.types.class_inst(id));
@@ -225,10 +222,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     TyKind::Cell { loc, kind } => {
                         if !visited.contains(&loc) {
                             visited.push(loc);
-                            let (_, stored) = self.read_storage(loc);
+                            let (_, stored) = self.facts.read_layout(loc);
                             if kind.is_promise() {
                                 let rejected = self.rejection_location(loc);
-                                let (_, reason) = self.read_storage(rejected);
+                                let (_, reason) = self.facts.read_layout(rejected);
                                 self.observe_exception(reason);
                             }
                             if kind.is_array() {
@@ -250,7 +247,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         for field in instance.field_locs.locations() {
                             if !visited.contains(&field) {
                                 visited.push(field);
-                                let (_, stored) = self.read_storage(field);
+                                let (_, stored) = self.facts.read_layout(field);
                                 pending.push(stored);
                             }
                         }
@@ -316,7 +313,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// A property reference needs the function object, even for a write with no later read.
     pub(super) fn eval_object(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         object: &'h Expr,
         key: hir_compat::MemberKey<'h>,
     ) -> Result<Ty> {
@@ -328,14 +325,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ty)
     }
 
-    pub(super) fn global_binding(&mut self, reader: InstanceId, name: &str) {
+    pub(super) fn global_binding(&mut self, reader: InstanceId, name: &str) -> Result<()> {
         self.facts.flags.uses_global_this = true;
         self.facts.flags.homes.insert(Homes::binding(name));
-        if crate::engine::boundary::global_property(name) {
-            let global = Homes::of(&[Home::Global]);
-            self.facts.flags.homes.insert(global);
-            self.read_builtins_at(reader, global, name);
+        if let Some(template) = self.index.builtin_at(Homes::of(&[Home::Global]), name) {
+            self.boxed_arm(template.uncaptured(), reader)?;
         }
+        Ok(())
     }
 
     /// The object of a member access under `key`. The global object there does not escape: it
@@ -343,7 +339,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// does, and every home only under a key that may name any.
     pub(super) fn eval_receiver(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         object: &'h Expr,
         key: hir_compat::MemberKey<'h>,
     ) -> Result<Ty> {
@@ -376,7 +372,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         for alternative in self.types.alternatives(&key).to_vec() {
             match self.types.kind(alternative) {
-                TyKind::Literal(name) => self.global_binding(s.inst, name.get(self.ctx)),
+                TyKind::Literal(name) => self.global_binding(s.inst, name.get(self.ctx))?,
                 _ if self.is_index(alternative) => {}
                 _ => self.facts.flags.homes.insert(Homes::GLOBAL),
             }
@@ -496,7 +492,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let TyKind::Array(dest_elem) = self.types.kind(destination)
                     && !self.types.is_open(dest_elem)
                 {
-                    let (root, existing) = self.read_storage(loc);
+                    let (root, existing) = self.facts.read_layout(loc);
                     if self
                         .facts
                         .can_share_elements(self.types, existing, dest_elem)
@@ -641,7 +637,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.clear_value_use(inst, expr);
         if ty != Ty::BOTTOM {
             self.track_function_escapes(ty, inst);
-            self.expose(self.operand(expr).origin);
+            if ty != Ty::DYNAMIC && !self.types.is_function_set(ty) {
+                self.expose(self.operand(expr).origin);
+            }
             self.make_dynamic(ty);
         }
     }
@@ -683,7 +681,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn annotate_expr_error(
         &self,
-        s: &EvalState<'h>,
+        s: &EvalState,
         err: Diagnostic,
         byte_offset: u32,
     ) -> Diagnostic {
@@ -726,14 +724,6 @@ impl Facts {
         {
             return;
         }
-        self.mark(Fact::Escape(template));
-        for &local in index.template_captures(template) {
-            if index.locals.rows[local]
-                .flags
-                .intersects(LocalFlags::BOXED_TRIGGER)
-            {
-                self.boxed_locals.insert(local.index());
-            }
-        }
+        self.mark(Fact::Flag(Flag::Escape(template)));
     }
 }

@@ -55,7 +55,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_presence(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         site: &'h Expr,
         object: &'h Expr,
         key: &'h Expr,
@@ -108,10 +108,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Some(Ty::DYNAMIC);
         }
         let kind = self.types.kind(receiver);
-        (self.native_properties(receiver)
+        let string = matches!(kind, TyKind::String | TyKind::Literal(_));
+        let sequence = string
+            || kind.is_array()
+            || builtins::typed_array(self.ctx, self.decls, kind).is_some();
+        ((string || self.native_properties(receiver))
             && key != Ty::BOTTOM
-            && (!kind.is_array() && builtins::typed_array(self.ctx, self.decls, kind).is_none()
-                || position.is_none() && !matches!(self.key(key), Key::Number)))
+            && (!sequence || position.is_none() && !matches!(self.key(key), Key::Number)))
         .then_some(Ty::DYNAMIC)
     }
 
@@ -549,17 +552,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.note_dynamic_mutation(reader);
             }
             self.place(Ty::DYNAMIC)?;
-        }
-        if op == JsonHasProperty
-            && let Some(&[(target, _), (index, key)]) = operands
-            && !self.runs_natively(reader)
-            && self.may_be_object(key)
-        {
-            self.make_dynamic(key);
-            if self.operand_may_call(reader, index, key, true) {
-                let args = [target, index].map(|expr| Value::dynamic(self.operand(expr).origin));
-                self.record_runtime_call(reader, Runtime::HasProperty, &args)?;
-            }
         }
         if let Some(function) = Runtime::for_intrinsic(op) {
             self.reflective_call(reader, function, operands)?;

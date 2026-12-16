@@ -313,6 +313,10 @@ fn type_errors_preserve_source_spans_and_field_names() {
             codes::TYPE_MISMATCH,
         ),
         (
+            "function limit(options: {start:number}) {return options.end ?? options.start;} export function run():number {return limit({start:2});}",
+            codes::TYPE_MISMATCH,
+        ),
+        (
             "interface Item { value:number|null } export function run():number { const item:Item={};return 0; }",
             codes::MISSING_REQUIRED_FIELD,
         ),
@@ -375,6 +379,31 @@ fn type_errors_preserve_source_spans_and_field_names() {
         "{record_err}"
     );
 
+    for annotation in [
+        "Pick<Vector, 'x'> & Partial<Vector>",
+        "Partial<Vector> & Pick<Vector, 'x'>",
+        "(Partial<Vector>) & (Pick<Vector, 'x'>)",
+        "X & Partial<Vector>",
+        "Readonly<Partial<Vector> & X>",
+        "Readonly<X> & Partial<Vector>",
+        "Partial<Vector> & { x: number }",
+        "X & { x?: number | undefined, y?: number }",
+    ] {
+        let source = format!(
+            "interface Vector {{ x: number, y: number }}
+             type X = Pick<Vector, 'x'>;
+             type V = {annotation};
+             export function run(): number {{ const v: V = {{ y: 4 }}; return v.x; }}"
+        );
+        let err = perry_wit::compile_core(&source, "record.ts").unwrap_err();
+        assert_eq!(
+            err.primary().code(),
+            codes::MISSING_REQUIRED_FIELD,
+            "{annotation}: {err}"
+        );
+        assert!(err.to_string().contains("fields: x"), "{annotation}: {err}");
+    }
+
     let shape_err = perry_wit::compile_core(
         "interface Bad { count: WeakRef<object> }\nexport function run(x: Bad): number { return 0; }",
         "shape.ts",
@@ -393,6 +422,18 @@ fn type_errors_preserve_source_spans_and_field_names() {
 
 #[test]
 fn regex_errors_preserve_the_underlying_cause() {
+    let invalid = perry_wit::compile_core(
+        r#"const bad = new RegExp("[\\uDE00]"); export function run() { return bad.test("x"); }"#,
+        "regex.ts",
+    )
+    .unwrap_err();
+    assert!(
+        invalid
+            .to_string()
+            .contains("regex.ts:1:13: error[unsupported-regex]"),
+        "{invalid}"
+    );
+
     let regex_err = perry_wit::compile_core(
         "export function run(input: string): boolean { return /(/.test(input); }",
         "regex.ts",
@@ -484,7 +525,6 @@ fn unsupported_forms_have_exact_diagnostics() {
         (regex("/(a)(b)(c)(d)(e)(f)(g)(h)(i)/"), format!("{REGEX_CONST}Regex has 9 capture groups; at most 8 are supported")),
         (regex("/(a{300})/"), format!("{REGEX_CONST}Regex capture program exceeds 256 states")),
         (regex("/\\uD800/u"), format!("{REGEX_CONST}Unpaired surrogate in regex escape")),
-        (regex("new RegExp(input)"), "case.ts:1:55: error[unsupported-construct]: RegExp construction is unsupported; use a bounded regex literal".into()),
         ("export function run(x: number): number { const d: WeakRef<object> = null as any; return x; }".into(), "case.ts:1:48: error[unsupported-type]: unresolved generic type WeakRef is not supported yet".into()),
         ("export function run(s: string): number {\n  return (s as any).byteLength;\n}".into(), "case.ts:2:10: error[unsupported-construct]: property byteLength is not supported on string yet".into()),
         ("export function run(a: bigint, b: bigint): bigint {\n  return a >>> b;\n}".into(), "case.ts:2:10: error[unsupported-operator]: operator UShr on bigint and bigint is not supported yet".into()),

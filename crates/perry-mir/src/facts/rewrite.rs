@@ -115,7 +115,14 @@ pub(in crate::facts) fn can_specialize_value(
         return true;
     };
     // Projections keep the representation of what they read.
-    if crate::is_any::<(FieldGetOp, ArrayGetOp, ArrayAtOp, LoadOp, AwaitOp)>(ctx, op)
+    if crate::is_any::<(
+        FieldGetOp,
+        ArrayGetOp,
+        ArrayAtOp,
+        LoadOp,
+        AwaitOp,
+        crate::ForwardOp,
+    )>(ctx, op)
         || crate::is_any::<(WrapOp, UnwrapOp, OptionalCastOp, ToNumberOp)>(ctx, op)
     {
         return false;
@@ -510,7 +517,7 @@ fn verify_lossless_context(
             state
                 .heap_values
                 .keys()
-                .filter(|value| !state.values.contains_key(value)),
+                .filter(|value| !state.values.contains_key(*value)),
         );
         for &orig_val in values {
             if body.parameters.contains(&orig_val) {

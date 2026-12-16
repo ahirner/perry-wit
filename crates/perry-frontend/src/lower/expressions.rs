@@ -1,10 +1,15 @@
 //! Expressions: the dispatch over HIR expressions, and locals, literals and member reads.
 use super::*;
-use crate::lower::{classes::StaticField, json::JSON_CALLBACKS};
+use crate::lower::classes::StaticField;
 
 mod instances;
 mod members;
 pub(super) use members::Member;
+
+pub(super) enum Store {
+    Initialize,
+    Assign,
+}
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn expression(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
@@ -32,6 +37,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         expected: Option<TypeHandle>,
         required: bool,
     ) -> Result<Option<Value>> {
+        if let Some((local, name, value)) = hir_compat::checked_local(expr) {
+            let result = match value {
+                Some(value) => self.instance_operand(ctx, value, expected, required)?,
+                None => None,
+            };
+            let slot = self.local(ctx, local)?;
+            let ready = self.emit_value(perry_mir::GlobalInitializedOp::new(ctx, slot), ctx);
+            self.require_initialized(ctx, ready, &hir_compat::tdz_message(name));
+            return Ok(result);
+        }
         if hir_compat::redundant_brand(expr) {
             return Ok(None);
         }
@@ -141,9 +156,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             }
             .map(Some);
-        }
-        if let Some(value) = self.url_expression(ctx, expr)? {
-            return Ok(Some(value));
         }
         let value = match expr {
             Expr::ObjectKeys(obj) if matches!(**obj, Expr::ProcessEnv) => {
@@ -299,7 +311,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 return self.instance_operand(ctx, last, expected, required);
             }
-            Expr::Undefined if !required => return Ok(None),
+            Expr::Undefined | Expr::Closure { .. } if !required => return Ok(None),
             Expr::Call {
                 callee,
                 args,
@@ -440,21 +452,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Expr::JsonStringify(value) | Expr::JsonStringifyFull(value, ..) => {
                 let value = self.stringify_operand(ctx, value)?;
-                if let Expr::JsonStringifyFull(_, _, space) = expr {
-                    ensure_unsupported!(
-                        matches!(**space, Expr::Null | Expr::Undefined),
-                        "{JSON_CALLBACKS}"
-                    );
-                }
-                let replacer = hir_compat::stringify_replacer(expr)
-                    .map(|arg| self.expression(ctx, arg))
-                    .transpose()?;
-                self.stringify(ctx, value, replacer)?
+                let [replacer, space] = hir_compat::stringify_options(expr);
+                let replacer = replacer.map(|arg| self.expression(ctx, arg)).transpose()?;
+                let space = space.map(|arg| self.expression(ctx, arg)).transpose()?;
+                self.stringify(ctx, value, replacer, space)?
             }
             Expr::JsonParseWithReviver(text, reviver) => {
                 ensure_unsupported!(
                     matches!(&**reviver, Expr::Null | Expr::Undefined),
-                    "{JSON_CALLBACKS}"
+                    "JSON revivers are not supported; parse into a typed shape and transform it in code"
                 );
                 self.parse_json_text(ctx, text, expected)?
             }
@@ -501,14 +507,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.instance_of(ctx, value, class, binding)?
             }
             Expr::Await(promise, _) => self.await_(ctx, promise)?,
-            Expr::New {
-                class_name,
-                args,
-                byte_offset,
-                ..
-            } if class_name == "DataView" && self.shapes.is_builtin(expr) => self
-                .data_view(ctx, args)
-                .map_err(|error| self.shapes.annotate_call(error, *byte_offset))?,
             Expr::New {
                 class_name, args, ..
             } if class_name == "AbortController" && self.shapes.is_builtin(expr) => {
@@ -752,7 +750,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.discard_function_operand(ctx, value)?;
             return Ok(None);
         }
-        self.local_set(ctx, id, value).map(Some)
+        self.local_set(ctx, id, value, Store::Assign).map(Some)
     }
 
     /// `local = value`, fitted to the local's type.
@@ -761,19 +759,19 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         id: LocalId,
         value: &'s Expr,
+        action: Store,
     ) -> Result<Value> {
         let local = self.local_binding(ctx, id)?;
         let writes = local.writes;
         let assigned = self.expression_with(ctx, value, Some(writes.expected_type(ctx)))?;
         if writes.carrier.deref(ctx).is::<JsonType>()
-            && !local.cell
+            && local.cell.is_none()
             && self
                 .shapes
                 .specialization
                 .instances
                 .local(id)?
-                .flags
-                .contains(crate::engine::types::LocalFlags::INFERRED_DEFERRED)
+                .infers_assignments()
             && !perry_mir::JsonSchema::supports_boxing(ctx, assigned.get_type(ctx))
         {
             let name = self.shapes.local_name(id).unwrap_or("<unknown>");
@@ -783,7 +781,21 @@ impl<'s> FunctionBuilder<'s, '_> {
                 "local '{name}' cannot store {kind} together with its other assigned types"
             );
         }
-        self.assign_local(ctx, local, assigned)
+        let Some(name) = local.cell.and_then(|layout| layout.guard) else {
+            return self.assign_local(ctx, local, assigned);
+        };
+        match action {
+            Store::Initialize => {
+                let value = self.assign_local(ctx, local, assigned)?;
+                self.initialize_cell(ctx, local)?;
+                Ok(value)
+            }
+            Store::Assign => {
+                let cell = self.load(ctx, local.slot)?;
+                self.check_initialized(ctx, name, cell)?;
+                self.assign_local(ctx, local, assigned)
+            }
+        }
     }
 
     /// `++local`, `local--` and their relatives.
@@ -851,6 +863,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             !present.deref(ctx).is::<JsonType>(),
             "await does not support dynamic values yet"
         );
+        let promise = self.as_promise_value(ctx, promise)?;
         self.adopt(ctx, promise)
     }
 }

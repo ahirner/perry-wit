@@ -29,13 +29,13 @@ impl TemplateView<'_> {
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_stringify(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         input: &'h Expr,
     ) -> Result<Ty> {
         let value = self.eval_operand(s, input, None)?;
         self.read_dynamic(s.inst, input, value.ty);
-        let replacer = hir_compat::stringify_replacer(expr);
+        let [replacer, space] = hir_compat::stringify_options(expr);
         let list = if let Some(arg) = replacer {
             let item = self.eval_operand(s, arg, None)?;
             self.record_coercion(s.inst, arg, item.ty, Ty::DYNAMIC);
@@ -50,18 +50,23 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             Value::scalar(Ty::VOID)
         };
-        if let Expr::JsonStringifyFull(_, _, space) = expr {
-            self.eval_expr(s, space)?;
-        }
+        let gap = if let Some(arg) = space {
+            let item = self.eval_operand(s, arg, None)?;
+            self.record_coercion(s.inst, arg, item.ty, Ty::DYNAMIC);
+            item
+        } else {
+            Value::scalar(Ty::VOID)
+        };
         if !self.runs_natively(s.inst)
-            && value.ty != Ty::BOTTOM
-            && list.ty != Ty::BOTTOM
-            && (list.ty != Ty::VOID || self.operand_may_call(s.inst, input, value.ty, true))
+            && ![value.ty, list.ty, gap.ty].contains(&Ty::BOTTOM)
+            && (list.ty != Ty::VOID
+                || gap.ty != Ty::VOID
+                || self.operand_may_call(s.inst, input, value.ty, true))
         {
             self.record_runtime_call(
                 s.inst,
                 Runtime::Stringify,
-                &[Value::dynamic(value.origin), list],
+                &[Value::dynamic(value.origin), list, gap],
             )?;
         }
         let silent = replacer.is_some()
@@ -80,7 +85,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn select_call_arm(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         identity: FuncIdentity,
         recv_ty: Option<Ty>,
         arg_tys: &[Ty],
@@ -113,7 +118,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             && !self.types.is_promise_ty(ty)
         {
             let loc = SiteEntry::promise(&self.inst_sites, identity.capture_owner, site)?;
-            let target = self.read_loc(loc, s.inst);
+            let target = self.facts.read_storage(s.inst, loc).1;
             self.record_coercion(s.inst, value, ty, target);
         }
         if recv_ty.is_none()
@@ -172,7 +177,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn callback_dispatcher(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         callee_ty: Ty,
         identities: &[FuncIdentity],
         inputs: &[Ty],

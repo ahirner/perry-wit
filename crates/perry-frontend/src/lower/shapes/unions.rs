@@ -97,13 +97,23 @@ impl Shapes<'_, Preparing<'_>> {
                 .iter()
                 .map(|&member| self.project_type(ctx, member, visiting).map(|b| b.carrier))
                 .collect::<Result<Vec<_>>>()?;
-            if let Some((&first, rest)) = carriers.split_first()
-                && rest.iter().all(|&ty| ty == first)
+            let accepts = |to: TypeHandle, from| {
+                from == to
+                    || to.deref(ctx).is::<PromiseType>() && perry_mir::can_widen(ctx, from, to)
+            };
+            let common = carriers
+                .iter()
+                .copied()
+                .reduce(|a, b| if accepts(a, b) { a } else { b });
+            if let Some(common) = common
+                && carriers.iter().all(|&from| accepts(common, from))
             {
-                return Ok(first);
+                return Ok(common);
             }
             if carriers.iter().all(|&ty| {
-                ty.deref(ctx).is::<ArrayType>() || self.collection_box(ctx, ty).is_some()
+                ty.deref(ctx).is::<ArrayType>()
+                    || ty.deref(ctx).is::<PromiseType>()
+                    || self.collection_box(ctx, ty).is_some()
             }) {
                 return Ok(perry_mir::JsonType::get(ctx).into());
             }

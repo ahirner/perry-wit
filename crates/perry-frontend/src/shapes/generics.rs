@@ -8,6 +8,19 @@ use pliron::utils::vec_exns::VecExtns;
 mod resolution;
 pub(crate) use resolution::{Query, Resolver, UnionFamily};
 
+pub(crate) fn record_utility(name: &str) -> bool {
+    matches!(
+        name,
+        "Readonly"
+            | "Partial"
+            | "Required"
+            | "Pick"
+            | "Omit"
+            | "Record"
+            | crate::hir_compat::INTERSECTION
+    )
+}
+
 const RESOLUTION_DEPTH: usize = 32;
 pub(crate) const ARGUMENT_LIMIT: usize = 4096;
 

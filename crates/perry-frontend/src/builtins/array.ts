@@ -177,16 +177,12 @@ function callable<F>(callback: F): F {
   if (typeof callback !== "function") { throw notFunction(callback); }
   return callback;
 }
-function sortedElements<A, F>(array: A, compare: F, length: number, readHoles: boolean) {
-  const values = [];
-  for (let i = 0; i < length; i++) {
-    if (readHoles || i in array) { values.push(array[i]); }
-  }
+function sortValues<T, F>(values: T[], compare: F): void {
   for (let i = 1; i < values.length; i++) {
-    const value = values[i];
+    const value: T = values[i];
     let j = i;
     while (j > 0) {
-      const previous = values[j - 1];
+      const previous: T = values[j - 1];
       if (value === undefined || (previous !== undefined && !(typeof compare === "function"
         ? toNumber(compare(previous, value)) > 0
         : text(previous, []) > text(value, [])))) { break; }
@@ -195,7 +191,6 @@ function sortedElements<A, F>(array: A, compare: F, length: number, readHoles: b
     }
     values[j] = value;
   }
-  return values;
 }
 function sortReceiver<A, F>(receiver: A, compare: F, name: string) {
   if (typeof compare !== "function" && compare !== undefined) {
@@ -206,15 +201,35 @@ function sortReceiver<A, F>(receiver: A, compare: F, name: string) {
 export function arraySort<F>(this: unknown, compare: F) {
   const array = sortReceiver(this, compare, "sort");
   const length = lengthOf(array);
-  const values = sortedElements(array, compare, length, false);
+  const values = [];
+  for (let i = 0; i < length; i++) {
+    if (i in array) {
+      const value = array[i];
+      values.push(value);
+    }
+  }
+  sortValues(values, compare);
   let i = 0;
-  for (; i < values.length; i++) { array[i] = values[i]; }
+  for (; i < values.length; i++) {
+    if (i in values) {
+      const value = values[i];
+      array[i] = value;
+    }
+  }
   for (; i < length; i++) { delete array[i]; }
   return array;
 }
 export function arrayToSorted<F>(this: unknown, compare: F) {
   const array = sortReceiver(this, compare, "toSorted");
-  return sortedElements(array, compare, lengthOf(array), true);
+  const values = [];
+  if (matchingArrayLayouts(array)) {
+    for (const value of array) { values.push(value); }
+  } else {
+    const length = lengthOf(array);
+    for (let i = 0; i < length; i++) { values.push(array[i]); }
+  }
+  sortValues(values, compare);
+  return values;
 }
 export function arrayFind<F, S>(this: unknown, predicate: F, self: S) {
   const array = objectThis(this, "find");
@@ -397,8 +412,7 @@ export function arrayShift(this: unknown) {
   const length = lengthOf(array);
   if (length === 0) { array.length = 0; return undefined; }
   const first = array[0];
-  for (let i = 1; i < length; i++) { moveIndex(array, i, i - 1); }
-  delete array[length - 1];
+  moveSuffix(array, 1, length, -1);
   array.length = length - 1;
   return first;
 }
@@ -410,20 +424,32 @@ function moveSuffix<A>(array: A, first: number, length: number, delta: number): 
     for (let i = length - 1; i >= first; i--) { moveIndex(array, i, i + delta); }
   }
 }
+function replacementLength(length: number, removed: number, count: number): number {
+  const size = length - removed + count;
+  if (size > 9007199254740991) { throw new TypeError("Invalid array length"); }
+  return size;
+}
+function replaceRange<A, V>(array: A, length: number, from: number, removed: number, items: V[], size: number): void {
+  moveSuffix(array, from + removed, length, size - length);
+  for (let i = 0; i < items.length; i++) { array[from + i] = items[i]; }
+  array.length = size;
+}
+export function arrayUnshift<T = unknown, V extends T = never>(this: T[], ...items: V[]): number {
+  const array = objectThis(this, "unshift");
+  const length = lengthOf(array);
+  const size = replacementLength(length, 0, items.length);
+  replaceRange(array, length, 0, 0, items, size);
+  return size;
+}
 export function arraySplice<S, D, T = unknown, V extends T = never>(this: T[], start: S, deleteCount: D, ...items: V[]) {
   const array = objectThis(this, "splice");
   const length = lengthOf(array);
   const from = sliceBound(start, length);
   const removed = arguments.length === 0 ? 0 : arguments.length === 1 ? length - from
     : Math.min(Math.max(integerOf(deleteCount), 0), length - from);
-  const delta = items.length - removed;
-  if (length + delta > 9007199254740991) { throw new TypeError("Invalid array length"); }
+  const size = replacementLength(length, removed, items.length);
   const result = copyRange(array, from, from + removed);
-  moveSuffix(array, from + removed, length, delta);
-  if (arguments.length > 2) {
-    for (let i = 0; i < items.length; i++) { array[from + i] = items[i]; }
-  }
-  array.length = length + delta;
+  replaceRange(array, length, from, removed, items, size);
   return result;
 }
 function flattenInto<A, R>(array: A, length: number, result: R, depth: number): void {

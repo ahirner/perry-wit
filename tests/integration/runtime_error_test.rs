@@ -209,8 +209,19 @@ export async function run() {
 #[test]
 fn javascript_names_observe_the_global_object_when_evaluated() {
     let source = r#"
+const moduleReceiver = this;
+const read = () => this;
+function receiver() { return this; }
+function encode(f) { return f("a/b"); }
 export function run() {
-  if (typeof missing !== "undefined") return 1;
+  const obj = { read, receiver };
+  if (moduleReceiver !== undefined || obj.read() !== undefined) return 13;
+  if (receiver() !== undefined || obj.receiver() !== obj) return 14;
+  if (encode(encodeURIComponent) !== "a%2Fb" || encodeURIComponent !== globalThis.encodeURIComponent) return 15;
+  const host = typeof Buffer === "function" ? Buffer : undefined;
+  if (host !== undefined || typeof missing !== "undefined") return 1;
+  try { Buffer; return 11; }
+  catch (e) { if (!(e instanceof ReferenceError)) return 12; }
   let effects = 0;
   try { missing = ++effects; return 2; }
   catch (e) { if (!(e instanceof ReferenceError) || effects !== 1) return 3; }
@@ -256,7 +267,11 @@ export function run() {
   function stop() { throw 42; }
   try { new Math(stop(), ++n); return 7; }
   catch (e) { if (e !== 42 || n !== 4) return 8; }
-  try { eval("'use strict'; arguments = 1;"); return 9; }
+  function parse() {
+    eval("'use strict'; arguments = 1;");
+    class Unreached {}
+  }
+  try { parse(); return 9; }
   catch (e) { if (!(e instanceof SyntaxError)) return 10; }
   function initialize(x = (++n, later), later = 1) { return x; }
   try { initialize(); return 11; }
@@ -340,6 +355,11 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
             if (which === 12) { const { a, b: [c], ...rest } = boom(); return `${a}${c}${rest}`; }
             if (which === 13) new DataView(new ArrayBuffer(4)).getUint32(2);
             if (which === 14) new Uint8Array(2).set([1, 2, 3]);
+            if (which === 15) {
+                const error = new Error("before");
+                Promise.resolve("after").then(message => { error.message = message; });
+                throw error;
+            }
             return 'unexpected success';
         }
     "#;
@@ -391,6 +411,7 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
             "Offset is outside the bounds of the DataView",
         ),
         (14.0, "RangeError", "offset is out of bounds"),
+        (15.0, "Error", "after"),
     ] {
         assert_eq!(
             run.call(&mut store, (which,))?.0,

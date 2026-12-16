@@ -143,12 +143,11 @@ macro_rules! intrinsic_catalog {
                 FutureWritePopUntil = "perry_future_write_pop_until" (I32) -> I32;
                 FutureWriteBusy = "perry_future_write_busy" () -> I32;
                 PromiseEvent = "perry_promise_event" (I32, I32) -> I32;
-                PromiseNext = "perry_promise_next" (I32) -> I32;
+                PromiseNext = "perry_promise_next" () -> I32;
                 CombinatorStep = "perry_combinator_step" (I32);
                 SubtaskRegister = "perry_subtask_register" (I32, I32, I64);
                 PromiseNew = "perry_promise_new_typed" (I32) -> I32;
                 PromiseClaim = "perry_promise_claim" [PromiseClaim = "promise_claim" (AnyPromise) -> (Bool), Effectful, Conservative;];
-                PromiseYield = "perry_promise_yield" [PromiseYield = "promise_yield" () -> (PromiseVoid), Effectful, Conservative;];
                 PromiseResolve = "perry_promise_resolve" (I32, I64);
                 PromiseReject = "perry_promise_reject" (I32, I32);
                 PromiseWait = "perry_promise_wait" (I32, I32, I32);
@@ -506,6 +505,7 @@ macro_rules! intrinsic_catalog {
                 StdParseFloat = "std_parse_float" [ParseFloat = "parse_float" (String) -> (Number), Pure, None => NumberOnly;];
                 StdParseInt = "std_parse_int" (I32, I32, I64, I32) -> I32;
                 StdRandomUuid = "std_random_uuid" [RandomUuid = "random_uuid" () -> (String), Effectful, Conservative;];
+                RegexCompile = "std_regex_compile" [RegexCompile = "regex_compile" (String, String) -> (Regex), Throws, Atomic;];
                 RegexClone = "std_regex_clone" [RegexClone = "regex_clone" (Regex) -> (Regex), Effectful, Atomic;];
                 RegexSource = "std_regex_source" [RegexSource = "regex_source" (Regex) -> (String), Pure, None;];
                 RegexFlags = "std_regex_flags" [RegexFlags = "regex_flags" (Regex) -> (String), Pure, None;];

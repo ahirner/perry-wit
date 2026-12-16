@@ -5,7 +5,7 @@ use crate::{
     repr::{Repr, repr},
     runtime::{Runtime, W},
 };
-use perry_mir::{ErrorKind, Intrinsic, IntrinsicOp, NumericType, absence};
+use perry_mir::{Intrinsic, NumericType, absence};
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::{codes, ensure_diag, internal};
 use pliron::{
@@ -46,29 +46,6 @@ impl FunctionLowering<'_, '_> {
             codes::CONTRACT_MISMATCH,
             "{what} needs the WIT world to import {interface}"
         );
-        Ok(())
-    }
-
-    /// `op`, whose service needs `interface` that the world does not import: a dispatched one
-    /// throws a `TypeError` and gives zero results, another fails the compilation.
-    fn throw_missing_import(
-        &mut self,
-        ctx: &mut Context,
-        op: Ptr<Operation>,
-        interface: &str,
-        what: &str,
-    ) -> Result<()> {
-        let dispatched =
-            Operation::get_op::<IntrinsicOp>(op, ctx).is_some_and(|op| op.dispatched(ctx));
-        if !dispatched {
-            return self.needs_import(interface, what);
-        }
-        let message = format!("{what} needs the WIT world to import {interface}");
-        let message = self.state.data.string(&message);
-        self.throw_error(ctx, ErrorKind::TypeError, message);
-        let ty = op.deref(ctx).get_result(0).get_type(ctx);
-        let value = crate::values::carriers(ctx, ty)?.try_map(|ty| Ok(self.zero(ctx, ty)))?;
-        self.define_value(ctx, op, value);
         Ok(())
     }
 
@@ -421,14 +398,11 @@ impl FunctionLowering<'_, '_> {
                 Some(self.runtime(ctx, Runtime::WebReaderRead, vec![args[0], leased]))
             }
             other => {
-                if let Some((interface, what)) = other.import()
-                    && !self.state.can_import(interface)
-                {
-                    return self.throw_missing_import(ctx, op, interface, what);
+                if let Some((interface, what)) = other.import() {
+                    self.needs_import(interface, what)?;
                 }
                 match other {
                     Intrinsic::Fetch => {
-                        self.needs_import("wasi:http/client@0.3.0", "fetch")?;
                         self.needs_import("wasi:http/types@0.3.0", "fetch")?;
                         self.state.uses_fetch = true;
                         self.state.uses_streams = true;

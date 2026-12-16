@@ -54,7 +54,6 @@ mod module;
 mod numeric;
 mod ops;
 mod optional;
-mod regex;
 mod repr;
 mod root_frame;
 mod runtime;
@@ -85,7 +84,7 @@ pub enum Exports {
         /// Test-only forced collection and reclamation poisoning at existing safe points.
         memory_checks: bool,
         exports: Vec<boundary::Export>,
-        imports: Vec<String>,
+        imports: std::collections::HashSet<String>,
         bindings: Vec<boundary::Import>,
         resources: perry_contract::ResourceDefinitions,
     },

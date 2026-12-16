@@ -1,6 +1,7 @@
 //! Signature shapes and structural constraints for mutable storage.
 use super::*;
 use crate::engine::types::{ChildPairs, PropertiesId, TypeContext};
+use perry_mir::iteration::IterableRecord;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct ArgumentKey(pub(super) Ty);
@@ -69,7 +70,7 @@ impl Solver<'_, '_> {
             matches!(
                 self.decls.declaration(name),
                 Some(Declaration::Alias(_) | Declaration::Interface(_))
-            ) || name.get(self.ctx) == "Record" && self.decls.unshadowed(name)
+            ) || self.decls.unshadowed(name) && shapes::generics::record_utility(name.get(self.ctx))
         })
     }
 
@@ -81,14 +82,20 @@ impl Solver<'_, '_> {
         }
     }
 
+    pub(super) fn iterable_record(&self, kind: TyKind) -> Option<IterableRecord> {
+        let (name, _) = kind.nominal()?;
+        if !self.decls.unshadowed(name) {
+            return None;
+        }
+        IterableRecord::from_type_name(name.get(self.ctx))
+    }
+
     pub(super) fn collection_kind(&self, ty: Ty) -> Option<crate::source::CollectionKind> {
-        self.types.common(ty, |kind| {
-            let (name, _) = kind.nominal()?;
-            if !self.decls.unshadowed(name) {
-                return None;
-            }
-            crate::source::CollectionKind::from_type_name(name.get(self.ctx))
-        })
+        self.types
+            .common(ty, |kind| match self.iterable_record(kind)? {
+                IterableRecord::Collection(collection) => Some(collection),
+                IterableRecord::Iterator(_) => None,
+            })
     }
 
     /// Passing an existing object through a structural annotation preserves its identity.
@@ -142,6 +149,9 @@ impl Solver<'_, '_> {
         let mut fields = ChildPairs::fields(view, props);
         while let Some((wanted, found)) = fields.next_left(self.types) {
             let Some(found) = found else {
+                if wanted.optional {
+                    continue;
+                }
                 return false;
             };
             let (ty, _) = self.types.strip_nullish(found.ty);
@@ -196,6 +206,12 @@ impl Solver<'_, '_> {
                 projected
             };
         }
+        if let Some(record) = self
+            .types
+            .shared_record(self.ctx, self.decls, declared, value)
+        {
+            return record;
+        }
         self.annotated_layout(Annotation::Local(inst), declared, value, current)
     }
 
@@ -222,7 +238,7 @@ impl Solver<'_, '_> {
                 Annotation::View(reader) => reader,
                 Annotation::Local(reader) => Some(reader),
             };
-            let (root, stored) = self.subscriptions.read_storage(&self.facts, reader, loc);
+            let (root, stored) = self.facts.read_storage(reader, loc);
             match annotation {
                 Annotation::View(_) => {
                     let TyKind::Array(source) = self.types.kind(value) else {
@@ -246,7 +262,12 @@ impl Solver<'_, '_> {
                     }
                     let (present, absence) = self.types.strip_nullish(stored);
                     let (expected, _) = self.types.strip_nullish(element);
-                    if self.types.kind(expected).nominal().is_some()
+                    if let Some(record) = self
+                        .types
+                        .shared_record(self.ctx, self.decls, stored, element)
+                    {
+                        self.facts.set(root, record);
+                    } else if self.types.kind(expected).nominal().is_some()
                         && (stored == Ty::BOTTOM || self.types.closed_record(present).is_some())
                     {
                         let target =
@@ -347,8 +368,7 @@ impl Solver<'_, '_> {
     }
 
     fn inferred_array(&self, ty: Ty, root: LocId) -> bool {
-        matches!(self.types.kind(ty), TyKind::Cell { kind, .. } if kind.is_array())
-            && !self.facts.declared_arrays.contains(root.index())
+        self.types.kind(ty).is_array_cell() && !self.facts.declared_arrays.contains(root.index())
     }
 
     pub(super) fn argument_key(&mut self, inputs: Ty, caller: Option<InstanceId>) -> ArgumentKey {
@@ -394,7 +414,7 @@ impl Solver<'_, '_> {
         if let Some(loc) = self.types.view_properties(ty)
             && let TyKind::Named(name) = self.types.kind(ty)
         {
-            let (_, state) = self.subscriptions.read_storage(&self.facts, reader, loc);
+            let (_, state) = self.facts.read_storage(reader, loc);
             return match mode {
                 Input::Key => self.types.iterator_view_key(name, state),
                 Input::Formal => self.types.array_at(ty, self.facts.alloc(state)),
@@ -417,7 +437,7 @@ impl Solver<'_, '_> {
                 solver.input_shape(child, reader, mode, stack)
             });
         };
-        let (root, stored) = self.subscriptions.read_storage(&self.facts, reader, loc);
+        let (root, stored) = self.facts.read_storage(reader, loc);
         if stack.contains(&root) {
             return Ty::OPEN;
         }
@@ -445,11 +465,8 @@ impl Solver<'_, '_> {
             }
             _ => {
                 let item = if item == Ty::BOTTOM { Ty::OPEN } else { item };
-                if self.inferred_array(ty, root) {
-                    self.types.inferred_array_key(item)
-                } else {
-                    self.types.array(item)
-                }
+                self.types
+                    .array_storage_key(item, self.inferred_array(ty, root))
             }
         }
     }
@@ -464,16 +481,12 @@ impl Solver<'_, '_> {
         let TyKind::Union(members) = self.types.kind(shared) else {
             return shared;
         };
-        if self.types.ty_slice(members).iter().all(|&member| {
-            matches!(
-                self.types.kind(member),
-                TyKind::Array(_)
-                    | TyKind::Cell {
-                        kind: CellKind::Array | CellKind::LocalArray,
-                        ..
-                    }
-            )
-        }) {
+        if self
+            .types
+            .ty_slice(members)
+            .iter()
+            .all(|&member| self.types.kind(member).is_array())
+        {
             let layout = self.resolve_cell_read(reader, shared);
             match self.types.kind(layout) {
                 TyKind::Array(_) => return layout,
@@ -497,7 +510,7 @@ impl Solver<'_, '_> {
     }
 
     pub(super) fn constrain_slot_layout(&mut self, reader: InstanceId, slot: LocId, source: Ty) {
-        let target = self.read_loc(slot, reader);
+        let target = self.facts.read_storage(reader, slot).1;
         if self.types.array_storage_loc(target).is_some() {
             return self.require_layout(target, source);
         }
@@ -505,7 +518,7 @@ impl Solver<'_, '_> {
             return self.require_layout(target, source);
         };
         let incoming = match self.types.array_storage_loc(source) {
-            Some(loc) => self.read_loc(loc, reader),
+            Some(loc) => self.facts.read_storage(reader, loc).1,
             None => match self.types.kind(source) {
                 TyKind::Array(element) => element,
                 _ => return,
@@ -589,8 +602,8 @@ impl Solver<'_, '_> {
             self.types.array_storage_loc(left),
             self.types.array_storage_loc(right),
         ) {
-            let (a, x) = self.read_storage(a);
-            let (b, y) = self.read_storage(b);
+            let (a, x) = self.facts.read_layout(a);
+            let (b, y) = self.facts.read_layout(b);
             // Equal inferred elements agree for now. If a projected write
             // changes one side, both reads above will be reconsidered before
             // fixing a common layout. Either call may need a new signature.

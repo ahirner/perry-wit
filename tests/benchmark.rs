@@ -79,6 +79,8 @@ fn engine(fuel: bool) -> Result<Engine> {
 fn store(engine: &Engine, root: Option<&std::path::Path>, metered: bool) -> Result<Store<Host>> {
     let mut ctx = WasiCtx::builder();
     if let Some(root) = root {
+        // A worker can finish before the first poll, changing how many times the guest wakes.
+        ctx.allow_blocking_current_thread(metered);
         ctx.preopened_dir(root, "/", FsPerms::ReadWrite)?;
     }
     let host = wasi_host::Host::new(ctx.build()).with_hooks(FixedHttp);
@@ -201,7 +203,15 @@ async fn measure<P: ComponentNamedList + Lower, R: ComponentNamedList + Lift>(
         let instance = linker.instantiate_async(&mut store, &component).await?;
         let initialization = spent(&store, before);
         let run = instance.get_typed_func(&mut store, export)?;
-        let (mut times, warm, first) = timed!(store, SAMPLES, call(&mut store, run).await?);
+        let (mut times, warm, first) = timed!(store, SAMPLES, {
+            let invocation = call(&mut store, run);
+            if metered {
+                // Earlier calls can leave a different cooperative polling budget.
+                tokio::task::unconstrained(invocation).await?;
+            } else {
+                invocation.await?;
+            }
+        });
         if metered {
             row.initialization_fuel = Some(initialization);
             row.invocation_fuel = Some(first);

@@ -3,6 +3,7 @@ use super::*;
 use crate::engine::builtins::Binary;
 use crate::engine::types::{InstanceId, Ty};
 use crate::lower::coerce::result_carrier;
+use perry_mir::Absence;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Equality {
@@ -191,8 +192,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         })
     }
 
-    /// Lower `left op right` for strict equality between functions of the set `ty`, of which
-    /// both operands can hold those in `shared`.
+    /// Only common tags can compare equal. Fresh closures have distinct environments.
     pub(super) fn function_comparison(
         &mut self,
         ctx: &mut Context,
@@ -201,11 +201,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         [ty, shared]: [Ty; 2],
     ) -> Result<Value> {
         let kind = match op {
-            CompareOp::Eq => CompareKind::Eq,
-            CompareOp::Ne => CompareKind::Ne,
-            CompareOp::LooseEq | CompareOp::LooseNe => {
-                bail_unsupported!("loose equality is not supported; use === or !==")
-            }
+            CompareOp::Eq | CompareOp::LooseEq => CompareKind::Eq,
+            CompareOp::Ne | CompareOp::LooseNe => CompareKind::Ne,
             _ => bail_internal!("ordered comparison of functions"),
         };
         let callable = self
@@ -230,32 +227,21 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let lhs = self.fit(ctx, lhs, target)?;
         let rhs = self.fit(ctx, rhs, target)?;
-        let equal = self.function_equality(ctx, [lhs, rhs], &cases, &shared)?;
-        Ok(self.equality_result(ctx, kind, equal))
-    }
-
-    /// Whether the function values `lhs` and `rhs`, callables with `cases`, hold the same
-    /// function with the same environment, which only the cases tagged in `shared` can. Each
-    /// evaluation of a closure allocates its own environment.
-    fn function_equality(
-        &mut self,
-        ctx: &mut Context,
-        [lhs, rhs]: [Value; 2],
-        cases: &[(String, TypeHandle)],
-        shared: &[String],
-    ) -> Result<Value> {
         let boolean = IntegerType::get(ctx, 1, Signedness::Signless).into();
         let done = self.result_block(ctx, boolean);
-        for null in [true, false] {
-            if let Some(absent) = self.sentinel_test(ctx, lhs, null) {
-                let same = self
-                    .sentinel_test(ctx, rhs, null)
-                    .ok_or_else(|| internal!("function values of one type differ in absence"))?;
-                self.yield_if(ctx, done, absent, [same]);
-            }
-            if let Some(absent) = self.sentinel_test(ctx, rhs, null) {
+        if let Some(states) = absence(ctx, target) {
+            let tests = match op {
+                CompareOp::Eq | CompareOp::Ne if states == Absence::Both => {
+                    &[Absence::Null, Absence::Undefined][..]
+                }
+                _ => std::slice::from_ref(&states),
+            };
+            for &state in tests {
+                let left = self.absence_match(ctx, lhs, state)?;
+                let right = self.absence_match(ctx, rhs, state)?;
+                self.yield_if(ctx, done, left, [right]);
                 let differ = self.boolean(ctx, false);
-                self.yield_if(ctx, done, absent, [differ]);
+                self.yield_if(ctx, done, right, [differ]);
             }
         }
         let (lhs, rhs) = (self.defined(ctx, lhs)?, self.defined(ctx, rhs)?);
@@ -289,7 +275,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.emit(BrOp::new(ctx, done, vec![differ]), ctx);
         }
         self.switch_to(done);
-        Ok(done.deref(ctx).get_argument(0))
+        let same = done.deref(ctx).get_argument(0);
+        Ok(self.equality_result(ctx, kind, same))
     }
 
     /// Enter the case `tag` of `callable`, a callable with several cases, returning the block
@@ -324,17 +311,17 @@ impl<'s> FunctionBuilder<'s, '_> {
             CompareOp::Ge => CompareKind::Ge,
         };
         let equality = matches!(kind, CompareKind::Eq | CompareKind::Ne);
+        let loose = matches!(op, CompareOp::LooseEq | CompareOp::LooseNe);
         if equality {
-            use perry_mir::Absence;
-            let loose = matches!(op, CompareOp::LooseEq | CompareOp::LooseNe);
             for (value, other) in [(lhs, rhs), (rhs, lhs)] {
                 if let Some((inner, states)) = optional_parts(ctx, value.get_type(ctx))
                     && inner.deref(ctx).is::<NeverType>()
                 {
                     let equal = match states {
                         _ if loose => self.is_nullish(ctx, other)?,
-                        Absence::Null => self.is_null(ctx, other)?,
-                        Absence::Undefined => self.is_undefined(ctx, other)?,
+                        Absence::Null | Absence::Undefined => {
+                            self.absence_match(ctx, other, states)?
+                        }
                         Absence::Both => {
                             let test = self.is_null(ctx, value)?;
                             self.choose(
@@ -349,19 +336,25 @@ impl<'s> FunctionBuilder<'s, '_> {
                     return Ok(self.equality_result(ctx, kind, equal));
                 }
             }
-            if loose {
-                bail_unsupported!("loose equality is not supported; use === or !==");
-            }
         }
         let types = [lhs, rhs].map(|v| present_type(ctx, v.get_type(ctx)));
         let [left, right] = types.map(|ty| Kind::of(ctx, ty));
         let boxed = [left, right]
             .iter()
             .any(|kind| matches!(kind, Some(Kind::Json | Kind::Exception | Kind::ValueUnion)));
-        let optional_order = !equality
-            && left != Some(Kind::Number)
-            && (self.is_optional(ctx, lhs) || self.is_optional(ctx, rhs));
-        if boxed || types[0] != types[1] || optional_order {
+        if loose {
+            ensure_unsupported!(
+                !boxed && left.is_some() && left == right,
+                "loose equality requiring coercion is not supported"
+            );
+        }
+        let optional = [lhs, rhs].map(|v| self.is_optional(ctx, v));
+        let check_absence = if equality {
+            loose && optional == [true, true]
+        } else {
+            left != Some(Kind::Number) && optional.contains(&true)
+        };
+        if boxed || types[0] != types[1] || check_absence {
             let primitive = |kind| {
                 matches!(
                     kind,
@@ -388,15 +381,23 @@ impl<'s> FunctionBuilder<'s, '_> {
             if equality {
                 for (optional, other) in [(lhs, rhs), (rhs, lhs)] {
                     if self.is_optional(ctx, optional)
-                        && !self.is_optional(ctx, other)
-                        && !matches!(self::kind(ctx, other)?, Kind::Json | Kind::Exception)
+                        && (loose
+                            || !self.is_optional(ctx, other)
+                                && !matches!(self::kind(ctx, other)?, Kind::Json | Kind::Exception))
                     {
                         let absent = self.is_nullish(ctx, optional)?;
                         return self.choose(
                             ctx,
                             absent.get_type(ctx),
                             absent,
-                            |b, ctx| Ok(b.boolean(ctx, kind == CompareKind::Ne)),
+                            |b, ctx| {
+                                let equal = if loose {
+                                    b.is_nullish(ctx, other)?
+                                } else {
+                                    b.boolean(ctx, false)
+                                };
+                                Ok(b.equality_result(ctx, kind, equal))
+                            },
                             |b, ctx| {
                                 let value = b.defined(ctx, optional)?;
                                 b.comparison_values(ctx, op, value, other)
@@ -414,7 +415,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(self.compare(ctx, kind, order, zero));
         }
         if equality {
-            let states = perry_mir::Absence::join_optional(
+            let states = Absence::join_optional(
                 absence(ctx, lhs.get_type(ctx)),
                 absence(ctx, rhs.get_type(ctx)),
             );
@@ -444,27 +445,21 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     /// Whether `value` is `null`.
     pub(super) fn is_null(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        self.absence_match(ctx, value, Some(true))
+        self.absence_match(ctx, value, Absence::Null)
     }
 
     /// Whether `value` is `undefined`: the test of a destructuring default, which a `NaN` does
     /// not pass.
     pub(super) fn is_undefined(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        self.absence_match(ctx, value, Some(false))
+        self.absence_match(ctx, value, Absence::Undefined)
     }
 
     /// Whether `value` is `null` or `undefined`.
     pub(super) fn is_nullish(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        self.absence_match(ctx, value, None)
+        self.absence_match(ctx, value, Absence::Both)
     }
 
-    /// Test `value` for `null` (`Some(true)`), `undefined` (`Some(false)`), or either (`None`).
-    fn absence_match(
-        &mut self,
-        ctx: &mut Context,
-        value: Value,
-        null_only: Option<bool>,
-    ) -> Result<Value> {
+    fn absence_match(&mut self, ctx: &mut Context, value: Value, states: Absence) -> Result<Value> {
         let json = if value.get_type(ctx).deref(ctx).is::<ExceptionType>() {
             Some(self.box_json(ctx, value)?)
         } else {
@@ -486,8 +481,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             None if b.is_optional(ctx, value) => b.emit_value(IsUndefinedOp::new(ctx, value), ctx),
             None => b.boolean(ctx, false),
         };
-        if let Some(null) = null_only {
-            return Ok(check(self, ctx, null));
+        if states != Absence::Both {
+            return Ok(check(self, ctx, states == Absence::Null));
         }
         if json.is_none() && !self.is_optional(ctx, value) {
             return Ok(self.boolean(ctx, false));

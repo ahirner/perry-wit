@@ -49,7 +49,7 @@ impl ProgramFacts {
                     return Ok(None);
                 }
             }
-            if crate::is_any::<(crate::locals::LoadOp, AwaitOp)>(ctx, op) {
+            if crate::is_any::<(crate::locals::LoadOp, AwaitOp, crate::ForwardOp)>(ctx, op) {
                 return Ok(None);
             }
             if let Some(intrinsic) = crate::intrinsics::intrinsic_of(ctx, op) {
@@ -364,7 +364,7 @@ impl LayoutPlanner<'_> {
             })
         } else if let Some(promise) = crate::typed::<PromiseType>(self.ctx, ty) {
             Some(LayoutNode::Promise(
-                self.visit(promise.deref(self.ctx).value(), cell),
+                self.visit(promise.deref(self.ctx).value(), slots.start),
             ))
         } else if let Some(array) = crate::typed::<ArrayType>(self.ctx, ty) {
             let element = array.deref(self.ctx).element();

@@ -242,6 +242,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "perry-regex"
+version = "0.1.0"
+dependencies = [
+ "perry-abi",
+ "perry-rt-sys",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "perry-rt-sys"
 version = "0.1.0"
 dependencies = [
@@ -327,6 +337,21 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
+
+[[package]]
+name = "regex-automata"
+version = "0.4.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158"
+dependencies = [
+ "regex-syntax",
+]
+
+[[package]]
+name = "regex-syntax"
+version = "0.8.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "ryu-js"

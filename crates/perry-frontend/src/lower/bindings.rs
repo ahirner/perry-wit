@@ -1,5 +1,5 @@
 use super::*;
-use crate::engine::types::{IdxVec, LocalFlags, LocalIdx};
+use crate::engine::types::{IdxVec, LocalIdx};
 
 #[derive(Clone, Copy)]
 pub(super) enum Binding {
@@ -25,12 +25,6 @@ impl<'s> Bindings<'s> {
             values: locals.rows.filled(None),
             saved: Vec::new(),
         }
-    }
-
-    pub(super) fn is_global(&self, id: LocalId) -> bool {
-        self.locals
-            .row(id)
-            .is_some_and(|row| row.flags.contains(LocalFlags::GLOBAL_SLOT))
     }
 
     pub(super) fn get(&self, id: LocalId) -> Option<Binding> {

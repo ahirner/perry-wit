@@ -30,7 +30,6 @@ use crate::source::Arguments;
 mod spread;
 mod statements;
 mod timers;
-mod url;
 mod value_unions;
 mod variants;
 use perry_hir::{
@@ -40,8 +39,8 @@ use perry_hir::{
 use perry_mir::{
     AllocOp, ArrayGetOp, ArrayLenOp, ArrayNewOp, ArrayPushOp, ArraySetOp, ArrayTruncateOp,
     ArrayType, AsyncCallOp, AwaitOp, BigIntType, BinaryKind, BinaryOp as MirBinary, BrOp,
-    BytesType, CallOp, CatchOp, Combinator, CompareKind, CompareOp as MirCompare, ConcatOp,
-    CondBrOp, ErrorKind, ErrorNewOp, ExceptionType, ExitOp, FieldGetOp, FieldPresentOp, FieldSetOp,
+    BytesType, CallOp, CatchOp, CompareKind, CompareOp as MirCompare, ConcatOp, CondBrOp,
+    ErrorKind, ErrorNewOp, ExceptionType, ExitOp, FieldGetOp, FieldPresentOp, FieldSetOp,
     Intrinsic, IsNullOp, IsUndefinedOp, JsonStringifyOp, JsonType, LoadOp, NeverType, NullOp,
     NumericCastOp, OmittedOp, OptionalCastOp, PlironResultExt as _, PromiseCombinatorOp,
     PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp, PromiseSettleOp, PromiseType, RaiseOp,
@@ -77,7 +76,7 @@ use shapes::{BindingType, Shapes, identifier};
 use std::collections::{HashMap, HashSet};
 
 use crate::shapes::Imported;
-use builder::{EXIT_STATUS, FunctionBuilder, LocalBinding};
+use builder::{CellLayout, EXIT_STATUS, FunctionBuilder, LocalBinding};
 use coerce::{Kind, is_integer64, kind};
 use frame::{Control, Handler, Jump, This};
 use perry_mir::void_type;

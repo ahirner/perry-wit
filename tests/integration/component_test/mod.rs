@@ -211,8 +211,11 @@ fn unbound_exports_do_not_require_async_hosts() -> Result<()> {
         "package test:reachability; world boundary {export run:func()->result<u32>;}",
         r#"
         function initial(n:number):number { if(n <= 0) return 7; return initial(n - 1) + 1; }
-        let count = initial(3);
-        export function run() { return ++count; }
+        const state = { ...{ count: initial(3) } };
+        export function run() {
+            const ready: any = Promise.resolve(1);
+            return typeof ready.then === "function" ? ++state.count : 0;
+        }
         export async function unused() { console.log('not in this world'); }
         "#,
     )?;
@@ -319,13 +322,40 @@ struct Instance {
 }
 
 #[test]
-fn sparse_lists_lower_holes_to_options_and_reject_required_elements() -> Result<()> {
+fn list_views_preserve_density_and_stored_values() -> Result<()> {
     let mut component = Instance::compile(
-        "package test:sparse; world boundary { export optional:func()->list<option<f64>>; export required:func()->list<f64>; export strings:func()->list<option<string>>; }",
+        "package test:lists; world boundary {
+            export optional: func() -> list<option<f64>>;
+            export required: func() -> list<f64>;
+            export strings: func() -> list<option<string>>;
+            export sorted: func(values: list<f64>) -> list<f64>;
+            export contains: func(values: list<string>) -> bool;
+            export snapshot: func(values: list<string>) -> bool;
+        }",
         r#"
         export function optional() { return [, 3, undefined, , 1]; }
         export function required():number[] { return [, 3]; }
         export function strings() { return [, 'a', undefined]; }
+        export function sorted(values: number[]): number[] {
+            const copy = [...values];
+            copy.sort();
+            return copy.concat(values.toSorted((a, b) => b - a));
+        }
+        export function contains(values: string[]): boolean {
+            const item = values.length ? "x" : null;
+            delete values[0];
+            const dense = [item];
+            const sets = new Map<number, Set<string | null>>();
+            sets.set(0, new Set(dense));
+            return sets.get(0)?.has(item) ?? false;
+        }
+        function hasKey(values: string[]): boolean { return new Set(values).has("x"); }
+        export function snapshot(values: string[]): boolean {
+            const keys = [...new Map<string, number>().keys()];
+            const before = new Set(keys);
+            keys.push(JSON.parse('"x"'));
+            return !before.has("x") && hasKey(values);
+        }
         "#,
     )?;
     component.check(
@@ -334,6 +364,15 @@ fn sparse_lists_lower_holes_to_options_and_reject_required_elements() -> Result<
         &vec![None, Some(3.0f64), None, None, Some(1.0)],
     )?;
     component.check("strings", (), &vec![None, Some("a".to_owned()), None])?;
+    component.check(
+        "sorted",
+        (vec![3.0f64, 1., 2.],),
+        &vec![1.0f64, 2., 3., 3., 2., 1.],
+    )?;
+    component.check("contains", (vec!["x"],), &true)?;
+    component.check("contains", (Vec::<String>::new(),), &true)?;
+    component.check("snapshot", (vec!["x"],), &true)?;
+    component.check("snapshot", (vec!["y"],), &false)?;
     let required = component
         .instance
         .get_typed_func::<(), (Vec<f64>,)>(&mut component.store, "required")?;
@@ -364,13 +403,15 @@ fn persistent_aliases_share_one_layout_across_specialized_exports() -> Result<()
 }
 
 #[test]
-fn interface_inherits_generated_record_fields() -> Result<()> {
+fn record_fields_survive_inheritance_and_intersections() -> Result<()> {
     boundary!(
         r#"package test:geometry;
         world boundary {
             record point { x: f64 }
             type position = point;
             export describe: func(p: position) -> string;
+            export squared-lengths: func() -> list<f64>;
+            export label: func() -> string;
         }"#
     );
     let mut component = Instance::compile(
@@ -382,8 +423,35 @@ fn interface_inherits_generated_record_fields() -> Result<()> {
             const named: NamedPoint = { x: p.x, name: 'origin' };
             return named.name + ':' + named.x;
         }
+
+        type Id = string;
+        type User = Id & { __brand: "user" };
+        type Brand<T, B> = { readonly kind: B } & T;
+        function format(user: User, cents: Brand<number, "cents">) {
+            return user.toUpperCase() + (cents + 1);
+        }
+        export function label() { return format("x" as User, 41 as Brand<number, "cents">); }
+
+        interface Vector { x: number; y: number }
+        type X = Pick<Vector, "x">;
+        function squared<T extends Vector>(v: Readonly<Partial<T> & X>) {
+            const y = v.y ?? 0;
+            return v.x * v.x + y * y;
+        }
+        function move(v: X & Partial<Vector>) {
+            v.x += 2;
+            v.y = 4;
+        }
+        export function squaredLengths() {
+            const point = { x: 3 };
+            const before = squared<Vector>(point);
+            move(point);
+            return [before, squared<Vector>({ x: 3, y: 4 }), point.x, squared<Vector>(point)];
+        }
         "#,
     )?;
+    component.check("label", (), &String::from("X42"))?;
+    component.check("squared-lengths", (), &vec![9.0f64, 25.0, 5.0, 41.0])?;
     component.check("describe", (&Point { x: 2.5 },), &"origin:2.5".to_owned())
 }
 
@@ -391,14 +459,42 @@ fn interface_inherits_generated_record_fields() -> Result<()> {
 fn named_list_callbacks_preserve_wit_record_fields() -> Result<()> {
     boundary!(
         r#"package test:tracks;
-world boundary {
+interface types {
   record track { title: string, artist: string }
+  record entry { name: option<string>, tracks: list<track> }
+}
+world boundary {
+  use types.{track, entry};
   type playlist = list<track>;
+  export entries: func() -> list<entry>;
+  export replace: func() -> string;
   export describe: func(tracks: playlist, rename: bool) -> string;
 }"#
     );
     let source = r#"
 import type { Playlist } from './types/world';
+import type { Entry } from 'test:tracks/types';
+interface Row { key: string }
+interface Lookup { index: Map<string, Row> }
+function index(rows: Row[]) { return new Map(rows.map(row => [row.key, row] as const)); }
+function lookupFor(rows: Row[]): Lookup { return { index: index(rows) }; }
+function read(value: Lookup) { return value.index.get("x")?.key ?? "none"; }
+export function replace() {
+    const rows: Row[] = [{key: "x"}];
+    const lookup = lookupFor(rows);
+    const other: Row[] = [{key: "changed"}];
+    index(other).set("x", other[0]);
+    const before = read(lookup);
+    const saved = lookup.index.get("x");
+    lookup.index.set("x", other[0]);
+    if (saved !== rows[0] || lookup.index.get("x") !== other[0]) return "wrong identity";
+    return before + ":" + read(lookup) + ":" + saved?.key;
+}
+
+interface Song { title: string; artist: string }
+interface Present { name: string; tracks: Song[] }
+function make(name: string): Present { return { name, tracks: [{title: name, artist: 'quartet'}] }; }
+export function entries(): Entry[] { return ['dawn'].map(make); }
 export function describe(tracks: Playlist, rename: boolean): string {
   const first = tracks.find(track => track.title.length > 0);
   if (first === undefined) return "";
@@ -410,6 +506,15 @@ export function describe(tracks: Playlist, rename: boolean): string {
         title: "dawn".into(),
         artist: "quartet".into(),
     }];
+    component.check("replace", (), &"x:changed:x".to_owned())?;
+    component.check(
+        "entries",
+        (),
+        &vec![Entry {
+            name: Some("dawn".into()),
+            tracks: tracks.clone(),
+        }],
+    )?;
     for (rename, expected) in [(false, "dawn/quartet"), (true, "remix/quartet")] {
         component.check("describe", (&tracks, rename), &expected.to_owned())?;
     }
@@ -693,17 +798,46 @@ package test:completion;
 world boundary {
     export run: func(fail: bool) -> result<string, string>;
     export nothing: func(fail: bool) -> result;
+    export queued: func(fail: bool) -> result<list<string>, string>;
+    export dynamic: func(text: string) -> result<string, string>;
 }
 "#,
         r#"
 export function run(fail: boolean) { if (fail) throw "failed"; return "done"; }
 export function nothing(fail: boolean) { if (fail) throw 3; }
+export function queued(fail: boolean) {
+    const values = ["start"];
+    Promise.resolve("done").then(value => {
+        values.push(value);
+        try { throw "other"; } catch {}
+    });
+    if (fail) throw "before " + values[0];
+    return values;
+}
+export function dynamic(text: string) { return JSON.parse(text); }
 "#,
     )?;
     component.check("run", (false,), &Ok::<_, String>("done".to_owned()))?;
     component.check("run", (true,), &Err::<String, _>("failed".to_owned()))?;
+    component.check(
+        "queued",
+        (false,),
+        &Ok::<Vec<String>, String>(vec!["start".into(), "done".into()]),
+    )?;
+    component.check(
+        "queued",
+        (true,),
+        &Err::<Vec<String>, String>("before start".into()),
+    )?;
     component.check("nothing", (false,), &Ok::<(), ()>(()))?;
     component.check("nothing", (true,), &Err::<(), ()>(()))?;
+    for (text, expected) in [
+        (r#""done""#, Ok("done".to_owned())),
+        (r#"{"ok":true,"value":"done"}"#, Ok("done".to_owned())),
+        (r#"{"ok":false,"error":"failed"}"#, Err("failed".to_owned())),
+    ] {
+        component.check("dynamic", (text,), &expected)?;
+    }
     Ok(())
 }
 
@@ -1274,6 +1408,9 @@ fn static_modules_evaluate_only_for_value_imports() -> Result<()> {
 #[test]
 fn static_modules_preserve_pattern_bindings_and_property_keys() -> Result<()> {
     let declarations = r#"
+        function peek() { return calls; }
+        let message = '';
+        try { peek(); } catch (error) { message = error.message; }
         let calls = 0;
         function mark(n: number): number { calls += 1; return n; }
         let items: (number | undefined)[] = [undefined, 2, , 4];
@@ -1285,6 +1422,7 @@ fn static_modules_preserve_pattern_bindings_and_property_keys() -> Result<()> {
         const row: Row = { zero: 0, nest: { key: 4 } };
         const {zero = mark(9), absent = mark(8), nest: {key: renamed}} = row;
         function score(first: number): number {
+            if (message !== "Cannot access 'calls' before initialization") return -2;
             if (!(0 in rest) || rest[0] !== undefined || rest[1] !== 4 || items[0] !== 9) return -1;
             return calls * 1000 + zero * 100 + absent * 10 + renamed + first + rest.length;
         }

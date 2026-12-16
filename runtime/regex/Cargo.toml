@@ -1,0 +1,26 @@
+[package]
+workspace = ".."
+name = "perry-regex"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Bounded regular expression compiler for literals and guest constructors"
+
+[features]
+guest = ["dep:perry-rt-sys"]
+
+[dependencies]
+perry-abi.workspace = true
+regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "syntax", "unicode-case", "unicode-perl"] }
+regex-syntax = { version = "0.8", default-features = false }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+perry-rt-sys = { workspace = true, features = ["scratch"], optional = true }
+
+[lints]
+workspace = true
+
+[package.metadata.perry]
+artifacts = [
+  { name = "regex", profile = "compact", features = ["guest"] },
+]

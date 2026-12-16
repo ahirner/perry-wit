@@ -1,6 +1,6 @@
 //! Resolve guest promise handlers and timer callbacks.
 use super::*;
-use crate::source::{Adoption, Settlement};
+use crate::source::{Adoption, CombinatorInput, Settlement};
 use perry_mir::Combinator;
 
 impl<'h, 'a> Solver<'h, 'a> {
@@ -22,7 +22,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         declared: Ty,
         value: Ty,
     ) -> Option<Ty> {
-        let TyKind::Promise(fulfilled, _) = self.types.kind(declared) else {
+        let (present, absence) = self.types.strip_nullish(declared);
+        let TyKind::Promise(fulfilled, _) = self.types.kind(present) else {
             return None;
         };
         if value == Ty::DYNAMIC {
@@ -31,7 +32,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.types.is_open(fulfilled) || !self.types.is_promise_ty(value) {
             return None;
         }
-        Some(self.promise_layout(reader, fulfilled, value))
+        let (value, _) = self.types.strip_nullish(value);
+        let layout = self.promise_layout(reader, fulfilled, value);
+        Some(self.types.with_absences(layout, absence))
     }
 
     pub(super) fn promise_layout(&mut self, reader: InstanceId, declared: Ty, promise: Ty) -> Ty {
@@ -55,7 +58,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 kind: CellKind::Promise,
             } => {
                 let rejected = self.rejection_location(loc);
-                self.read_loc(rejected, reader)
+                self.facts.read_storage(reader, rejected).1
             }
             TyKind::Union(_) => {
                 let mut reason = Ty::BOTTOM;
@@ -106,7 +109,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let reason = self.promise_reason(reader, ty);
                         self.observe_exception(reason);
                     }
-                    pending.push(self.read_loc(loc, reader));
+                    pending.push(self.facts.read_storage(reader, loc).1);
                 }
                 TyKind::Promise(value, reason) => {
                     self.observe_exception(reason);
@@ -127,7 +130,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_static_call(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         method: crate::source::StaticMethod,
         args: &'h [Expr],
@@ -137,13 +140,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         let first = args_ty.first().copied().unwrap_or(Ty::VOID);
         let (settled, reason) = match method {
             Resolve(_) if first == Ty::DYNAMIC => {
-                let target = self.runtime_instance(Runtime::PromiseResolve, Some(s.inst))?;
-                self.record_site(
-                    s.inst,
-                    expr,
-                    SiteResolution::Call(CallTarget::Function(FunctionTarget::Direct(target))),
-                );
-                return Ok(Ty::DYNAMIC);
+                let template = self
+                    .index
+                    .runtime_template(Runtime::PromiseResolve.name())?;
+                return self.member_call(s.inst, expr, template, None, args_ty);
             }
             Resolve(_) => {
                 let (plan, reason) = self.adoption(s.inst, first, 0, Adoption::Observe)?;
@@ -159,43 +159,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             Combine(combinator, _) => {
                 let source = self.resolve_cell_read(s.inst, first);
-                let element = match args {
-                    [Expr::Array(items, _)] if items.is_empty() => Some(Ty::VOID),
-                    [_] if source == Ty::BOTTOM => return Ok(Ty::BOTTOM),
-                    [operand] => self.iterated_element_of(s.inst, source, operand)?,
+                if source == Ty::BOTTOM {
+                    return Ok(Ty::BOTTOM);
+                }
+                let native = match args {
+                    [input] => self.combinator_input(s.inst, combinator, source, input)?,
                     _ => None,
                 };
-                let Some(element) = element else {
-                    // The guest implementation rejects its promise if opening the iterator throws.
-                    let Some(
-                        call @ SourceCall {
-                            callee: crate::source::Callee::Value(callee),
-                            ..
-                        },
-                    ) = SourceCall::of(expr)
-                    else {
-                        return Err(Diagnostic::internal("missing promise combinator"));
+                let Some((settlement, reason)) = native else {
+                    let helper = match combinator {
+                        Combinator::All => Runtime::PromiseAll,
+                        Combinator::Race => Runtime::PromiseRace,
                     };
-                    let ty = self.eval_expr(s, callee)?;
-                    return self.eval_callable(s, call, ty, Some(Ty::DYNAMIC), &args_ty, None);
+                    let template = self.index.runtime_template(helper.name())?;
+                    return self.member_call(s.inst, expr, template, None, args_ty);
                 };
-                // Collection cursors deliver boxed promises. Their payload is available only after adoption.
-                let element = if !self.types.is_promise_ty(element) {
-                    element
-                } else if self.collection_kind(source).is_some() {
-                    Ty::DYNAMIC
-                } else {
-                    self.resolve_cell_read(s.inst, element)
-                };
-                let (settlement, reason) = self.adoption(
-                    s.inst,
-                    element,
-                    0,
-                    match combinator {
-                        Combinator::All => Adoption::Observe,
-                        Combinator::Race => Adoption::Resolve,
-                    },
-                )?;
                 if settlement.value() == Ty::BOTTOM {
                     return Ok(Ty::BOTTOM);
                 }
@@ -216,9 +194,56 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(self.types.promise_rejecting(settled, reason))
     }
 
+    /// Native collection registers all inputs at once. An iterator that can run guest
+    /// code must instead open, step and register reactions inside the rejection boundary.
+    fn combinator_input(
+        &mut self,
+        reader: InstanceId,
+        combinator: Combinator,
+        source: Ty,
+        operand: &Expr,
+    ) -> Result<Option<(CombinatorInput, Ty)>> {
+        if matches!(operand, Expr::Array(items, _) if items.is_empty()) {
+            return Ok(Some((Settlement::Direct(Ty::VOID), Ty::BOTTOM)));
+        }
+        let kind = self.types.kind(source);
+        let collection = self.collection_kind(source).is_some();
+        if !(matches!(
+            kind,
+            TyKind::Array(_) | TyKind::Tuple(_) | TyKind::String | TyKind::Literal(_)
+        ) || collection
+            || builtins::typed_array(self.ctx, self.decls, kind).is_some())
+            || self.iterator_overridden(reader, source)
+        {
+            return Ok(None);
+        }
+        let Some(item) = builtins::iterated_element(self.ctx, self.decls, self.types, source)
+        else {
+            return Ok(None);
+        };
+        let mut item = self.element_read(reader, operand, source, item);
+        if self.types.is_promise_ty(item) {
+            // Coercing a promise to a wider payload adds an observable reaction.
+            if self.types.strip_nullish(item).1.is_some() {
+                return Ok(None);
+            }
+            // Collection cursors deliver boxed promises.
+            item = if collection {
+                Ty::DYNAMIC
+            } else {
+                self.resolve_cell_read(reader, item)
+            };
+        }
+        let action = match combinator {
+            Combinator::All => Adoption::Observe,
+            Combinator::Race => Adoption::Resolve,
+        };
+        self.typed_input(reader, item, 0, action)
+    }
+
     fn resolve_callback_call(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         cb_ty: Ty,
         recv_ty: Option<Ty>,
         arg_tys: &[Ty],
@@ -236,7 +261,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_new_promise(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         args: &'h [Expr],
         byte_offset: u32,
@@ -346,7 +371,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(true);
         }
-        let written = self.dynamic_source(reader, DynamicSource::ThenWrite);
+        let written = self
+            .facts
+            .query(reader, Flag::Source(DynamicSource::ThenWrite));
         let field = if let Some(class) = self.resolve_class_inst(reader, ty, offset)? {
             let cid = self.class_insts[class].class;
             if [MemberKind::Getter, MemberKind::Method]
@@ -356,25 +383,20 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(true);
             }
             self.class_field_loc(class, "then")
-                .map(|loc| self.read_loc(loc, reader))
+                .map(|loc| self.facts.read_storage(reader, loc).1)
         } else if let Some(props) = self.object_props_of(ty) {
             props
                 .into_iter()
                 .find(|prop| self.types.name_str(prop.name) == "then")
                 .map(|p| p.ty)
         } else {
+            let kind = self.types.kind(ty);
             return Ok(written
-                && matches!(
-                    self.types.kind(ty),
-                    TyKind::Func(_)
-                        | TyKind::Array(_)
-                        | TyKind::Tuple(_)
-                        | TyKind::ClassConstructor(_)
-                        | TyKind::Cell {
-                            kind: CellKind::Array | CellKind::LocalArray,
-                            ..
-                        }
-                ));
+                && (kind.is_array()
+                    || matches!(
+                        kind,
+                        TyKind::Func(_) | TyKind::Tuple(_) | TyKind::ClassConstructor(_)
+                    )));
         };
         Ok(written
             || field.is_some_and(|ty| {
@@ -389,40 +411,38 @@ impl<'h, 'a> Solver<'h, 'a> {
         reader: InstanceId,
         input: Ty,
         offset: u32,
-        action: Adoption<CaptureOwner>,
+        action: Adoption,
     ) -> Result<(Settlement, Ty)> {
-        // The helper's own resolver and return feed its loop with the raw value.
-        let owner = match action {
-            Adoption::Observe => None,
-            Adoption::Resolve => Some(reader),
-            Adoption::Settle(owner) => owner.instance(),
-        };
-        if let Some(owner) = owner
-            && self.runs_natively(owner)
-            && self.instances[owner].template
-                == self
-                    .index
-                    .runtime_template(Runtime::AssimilateThenable.name())?
-        {
-            return Ok((Settlement::Direct(input), Ty::BOTTOM));
-        }
-        if self.types.is_promise_ty(input) {
-            let payload = self.awaited_type(reader, input);
-            if !action.resolves() || !self.may_have_then(reader, payload, offset)? {
-                return Ok((
-                    Settlement::Native(payload),
-                    self.promise_reason(reader, input),
-                ));
-            }
-        } else {
-            let ty = self.resolve_cell_read(reader, input);
-            if !self.may_have_then(reader, ty, offset)? {
-                return Ok((Settlement::Direct(input), Ty::BOTTOM));
-            }
+        if let Some((plan, reason)) = self.typed_input(reader, input, offset, action)? {
+            return Ok((plan.into(), reason));
         }
         self.make_dynamic(input);
         let target = self.runtime_instance(Runtime::AssimilateThenable, Some(reader))?;
         Ok((Settlement::Thenable(target), Ty::BOXED_REASON))
+    }
+
+    fn typed_input(
+        &mut self,
+        reader: InstanceId,
+        input: Ty,
+        offset: u32,
+        action: Adoption,
+    ) -> Result<Option<(CombinatorInput, Ty)>> {
+        if self.types.is_promise_ty(input) {
+            let payload = self.awaited_type(reader, input);
+            if action == Adoption::Observe || !self.may_have_then(reader, payload, offset)? {
+                return Ok(Some((
+                    Settlement::Native(payload),
+                    self.promise_reason(reader, input),
+                )));
+            }
+        } else {
+            let ty = self.resolve_cell_read(reader, input);
+            if !self.may_have_then(reader, ty, offset)? {
+                return Ok(Some((Settlement::Direct(input), Ty::BOTTOM)));
+            }
+        }
+        Ok(None)
     }
 
     pub(super) fn async_result(
@@ -432,9 +452,20 @@ impl<'h, 'a> Solver<'h, 'a> {
         input: Value,
         offset: u32,
     ) -> Result<(Ty, Provenance)> {
-        let (plan, reason) = self.adoption(reader, input.ty, offset, Adoption::Resolve)?;
         let site = self.index.expressions.index(expr);
         let key = (site, Runtime::AssimilateThenable);
+        let primitive = matches!(
+            site.and_then(|index| self.inst_sites[reader].get(index)?.resolution),
+            Some(SiteResolution::Primitive { .. })
+        );
+        let payload = self.runs_natively(reader)
+            && self.instances[reader].template
+                == self.index.runtime_template(Runtime::ReadPromise.name())?;
+        let (plan, reason) = if primitive || payload {
+            (Settlement::Direct(input.ty), Ty::BOTTOM)
+        } else {
+            self.adoption(reader, input.ty, offset, Adoption::Resolve)?
+        };
         let promise = match plan {
             Settlement::Thenable(target) => {
                 self.generated_calls[reader].insert(key, target);
@@ -460,7 +491,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_await(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         operand: &'h Expr,
         byte_offset: u32,
@@ -479,7 +510,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_timer_start(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         name: &str,
         args: &'h [Expr],
@@ -525,7 +556,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_timer_clear(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         args: &'h [Expr],
     ) -> Result<Ty> {
@@ -547,7 +578,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 loc,
                 kind: CellKind::Promise,
             } => {
-                let value = self.read_loc(loc, inst);
+                let value = self.facts.read_storage(inst, loc).1;
                 self.awaited_type(inst, value)
             }
             TyKind::Union(_) => self

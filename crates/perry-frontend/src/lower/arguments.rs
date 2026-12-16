@@ -65,8 +65,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         let argc = matches!(arguments, Some(ArgumentsUse::Count(_)));
         let record = matches!(arguments, Some(ArgumentsUse::Object(_)))
             .then(|| self.emit_value(ArrayNewOp::new(ctx, JsonType::get(ctx).into(), vec![]), ctx));
-        let rest_element = rest
-            .map(|p| Self::rest_element_type(ctx, p.binding.carrier))
+        let rest = rest
+            .map(|p| Self::rest_element_type(ctx, p.binding.carrier).map(|element| (p, element)))
             .transpose()?;
         let mut values = Vec::with_capacity(signature.params.len());
         let mut fixed = fixed.iter().skip(reserved).peekable();
@@ -90,7 +90,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mut rest_array = None;
         let mut args = Arguments::expand(args).peekable();
         loop {
-            let hint = rest_element.or_else(|| fixed.peek().map(|param| param.binding.carrier));
+            let hint = rest
+                .map(|(_, element)| element)
+                .or_else(|| fixed.peek().map(|param| param.binding.carrier));
             let operand = if let Some((position, value)) = implicit.next() {
                 argument_index = position;
                 Operand::Value(value)
@@ -115,7 +117,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Operand::Tuple(_, count) => count,
                 Operand::Items(source) => {
                     let source = if fixed.len() > 0 && args.peek().is_some() {
-                        let element = rest_element.unwrap_or_else(|| JsonType::get(ctx).into());
+                        let element = rest
+                            .map(|(_, element)| element)
+                            .unwrap_or_else(|| JsonType::get(ctx).into());
                         let packed = self.emit_value(ArrayNewOp::new(ctx, element, vec![]), ctx);
                         let head = self.array_of(ctx, source, element)?;
                         self.emit(perry_mir::ArrayExtendOp::new(ctx, packed, head), ctx);
@@ -146,7 +150,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                             },
                         )?);
                     }
-                    if let (Some(element), Some(rest)) = (rest_element, rest) {
+                    if let Some((rest, element)) = rest {
                         let array = *rest_array.get_or_insert_with(|| {
                             self.emit_value(
                                 ArrayNewOp::new(ctx, element, std::mem::take(&mut rest_values)),
@@ -186,13 +190,17 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let index = argument_index;
                 argument_index += 1;
                 let param = fixed.peek().copied();
-                if record.is_none() && param.or(rest).is_none_or(|next| index < next.position) {
+                if record.is_none()
+                    && param
+                        .or(rest.map(|(p, _)| p))
+                        .is_none_or(|next| index < next.position)
+                {
                     if let Operand::Expr(expr) = operand {
                         self.discard_function_operand(ctx, expr)?;
                     }
                     continue;
                 }
-                let hint = param.map_or(rest_element, |p| {
+                let hint = param.map_or(rest.map(|(_, element)| element), |p| {
                     (!p.binding.carrier.deref(ctx).is::<NeverType>()).then_some(p.binding.carrier)
                 });
                 let value = match operand {
@@ -212,7 +220,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 };
                 if let Some(param) = fixed.next() {
                     values.push(self.fit(ctx, value, param.binding.carrier).map_err(note)?);
-                } else if let Some(element) = rest_element {
+                } else if let Some((_, element)) = rest {
                     let value = self.fit(ctx, value, element).map_err(note)?;
                     match rest_array {
                         Some(array) => {
@@ -229,10 +237,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 error.with_note(format!("in argument {position} of '{callee_name}'"))
             })?);
         }
-        if let Some(element) = rest_element {
-            values.push(rest_array.unwrap_or_else(|| {
+        if let Some((rest, element)) = rest {
+            let array = rest_array.unwrap_or_else(|| {
                 self.emit_value(ArrayNewOp::new(ctx, element, rest_values), ctx)
-            }));
+            });
+            values.push(self.fit(ctx, array, rest.binding.carrier)?);
         }
         if argc {
             let fixed = self.number(ctx, known_count as f64);
@@ -251,6 +260,10 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn rest_element_type(ctx: &Context, carrier: TypeHandle) -> Result<TypeHandle> {
+        let carrier = present_type(ctx, carrier);
+        if carrier.deref(ctx).is::<JsonType>() {
+            return Ok(carrier);
+        }
         let array = TypedHandle::<ArrayType>::from_handle(carrier, ctx).map_err(|_| {
             Diagnostic::new(
                 codes::TYPE_MISMATCH,

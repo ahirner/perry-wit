@@ -1005,6 +1005,10 @@ export function run() {
 export function run() {
     const n = Reflect.apply(Number, undefined, [{ valueOf() { return 4; } }]);
     const s = Reflect.apply(String.prototype.trim, { toString() { return " a "; } }, []);
+    try { String.prototype.toString.call(1); return 0; }
+    catch (e) { if (e.message !== "String.prototype.toString requires that 'this' be a String") return 0; }
+    try { Boolean.prototype.valueOf.call(1); return 0; }
+    catch (e) { if (e.message !== "Boolean.prototype.valueOf requires that 'this' be a Boolean") return 0; }
     return n === 4 && s === "a" ? 1 : 0;
 }
 "#,

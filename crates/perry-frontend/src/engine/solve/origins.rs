@@ -1,8 +1,8 @@
 //! A value carries aliases or a scalar dependency. Layout representatives never identify objects.
 use super::*;
 use crate::engine::types::{
-    EdgeId, ExprIdx, Interned, InvocationId, NameId, OriginId, OriginSetId, OriginUnion,
-    OriginWord, ProjectionId,
+    EdgeId, ExprIdx, Interned, InvocationId, KeySpan, NameId, OriginId, OriginSetId, OriginUnion,
+    OriginWord, ProjectionId, PropertySpan,
 };
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
@@ -46,7 +46,7 @@ impl Value {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) enum Provenance {
     #[default]
     Pending,
@@ -105,10 +105,17 @@ impl Provenance {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum CallProbe {
+    Known,
+    Opaque,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Probe {
-    Callable,
+    Call(CallProbe),
     Field(NameId),
     Iterator,
+    Holes,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -150,8 +157,7 @@ impl Property {
             | (Field(_) | Item(_) | Element, Index)
             | (Index, Field(_) | Item(_) | Element) => true,
             (Field(name), Item(position)) | (Item(position), Field(name)) => {
-                perry_mir::array_index(types.name_str(name).as_bytes())
-                    .is_some_and(|i| i as usize == position)
+                matches!(perry_mir::array_index(types.name_str(name).as_bytes()), Some(i) if i as usize == position)
             }
             (Field(name), Element) | (Element, Field(name)) => {
                 activation::numeric_name(types.name_str(name))
@@ -164,6 +170,7 @@ impl Property {
 #[derive(Clone, Copy)]
 enum PropertyOp {
     Get,
+    Own,
     Copy { getter: bool },
     Set(Value),
 }
@@ -174,6 +181,7 @@ pub(super) enum Selector {
     Own(Part, Property),
     Enumerated(Part, Property),
     Prototype,
+    Integrity,
     /// A deletion needs absence storage on fixed fields. Arrays track holes separately.
     Absent(Property),
     /// Only the caller can establish whether a symbolic input has this property.
@@ -188,7 +196,7 @@ pub(super) enum Selector {
     Fulfilled,
     Rejected,
     Capture(LocalIdx),
-    Environment(TemplateId),
+    Binding(LocalIdx),
     This,
     BoundTarget,
     Prefix,
@@ -223,11 +231,6 @@ impl Selector {
         use Selector::*;
         match (self, other) {
             (Member(x, a) | Own(x, a), Member(y, b)) => x == y && a.overlaps(b, types),
-            // Each enumerated key contributes once. A caller's parameter has no
-            // name in this body, so its slot travels with the unknown keys.
-            (Enumerated(x, a), Member(y, b)) => {
-                x == y && (a == b || matches!((a, b), (Property::Any, Property::Argument(_))))
-            }
             (Absent(key), Member(Data, Property::Field(name)))
             | (Member(Data, Property::Field(name)), Absent(key)) => {
                 key.overlaps(Property::Field(name), types)
@@ -240,7 +243,7 @@ impl Selector {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ArgumentPack {
     All,
-    Rest(u32),
+    Rest { first: u32, slot: LocId },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -248,7 +251,7 @@ enum Port {
     Parameter(u32),
     Pack(ArgumentPack),
     Receiver,
-    Environment(TemplateId),
+    Binding(LocalIdx),
     Global,
     Class(ClassId, ClassHome),
     Function(BoxedId),
@@ -259,14 +262,14 @@ enum Operation {
     Expression(ExprIdx),
     Pair(ExprIdx),
     Results(ExprIdx),
-    Descriptor(ExprIdx, Property),
+    Keyed(ExprIdx, Property),
     Invocation(InvocationId),
     Settler(BoxedId),
     Bound(ExprIdx),
     Binding(LocalIdx),
+    External(LocalIdx),
     Generated(Option<ExprIdx>, Runtime),
     Recursive,
-    Frame,
     Step(ExprIdx),
     Pack(ArgumentPack),
     Builtin(Home, Option<ExprIdx>),
@@ -312,9 +315,21 @@ impl Site {
     }
 
     fn import(self, edge: EdgeId) -> Self {
+        let context = match self.context {
+            None => (edge, None),
+            Some((parent, _)) => (edge, Some(parent)),
+        };
         Self {
-            context: Some((edge, self.context.map(|(parent, _)| parent))),
+            context: Some(context),
             ..self
+        }
+    }
+
+    fn allocate_at(self, edge: EdgeId, call: Site) -> Self {
+        match (call.context, self.context) {
+            (None, _) => self.import(edge),
+            (Some((outer, _)), None) => self.import(edge).import(outer),
+            (Some((outer, _)), Some(_)) => self.import(outer),
         }
     }
 }
@@ -345,7 +360,7 @@ enum Origin<B = Provenance> {
     Invoke(InvocationId),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Target {
     Named(OriginId),
     Residual(InstanceId),
@@ -362,16 +377,35 @@ impl Target {
 
 #[derive(Clone, Copy)]
 struct Projection {
-    key: Selector,
+    address: (Target, Selector),
     slot: LocId,
     next: Option<ProjectionId>,
+    indirect: Option<ProjectionId>,
 }
 
-#[derive(Clone, Copy, Default)]
+impl std::borrow::Borrow<(Target, Selector)> for Projection {
+    fn borrow(&self) -> &(Target, Selector) {
+        &self.address
+    }
+}
+
+impl std::hash::Hash for Projection {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.address.hash(state);
+    }
+}
+
+impl PartialEq for Projection {
+    fn eq(&self, other: &Self) -> bool {
+        self.address == other.address
+    }
+}
+impl Eq for Projection {}
+
+#[derive(Default)]
 pub(super) struct Scope {
     outputs: Option<OriginId>,
     residual: Option<ProjectionId>,
-    escapes_inputs: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -382,57 +416,132 @@ enum Visibility {
 }
 
 impl Visibility {
+    fn exposed(self) -> bool {
+        matches!(self, Self::Exposed(_))
+    }
+
     fn next(self) -> Option<OriginId> {
         match self {
             Self::Private => None,
             Self::Output(next) | Self::Exposed(next) => next,
         }
     }
-
-    fn exposed(self) -> bool {
-        matches!(self, Self::Exposed(_))
-    }
 }
 
 struct Object {
     name: Origin,
     visibility: Visibility,
-    callback_input: bool,
     slots: Option<ProjectionId>,
 }
 
 impl Object {
-    fn local_properties(&self) -> bool {
-        matches!(self.name, Origin::Alloc(_)) && !self.callback_input
+    fn accepts_caller_properties(&self, delivery: Delivery) -> bool {
+        !matches!(self.name, Origin::Alloc(_)) || delivery != Delivery::Never
     }
 
     fn new(name: Origin) -> Self {
         Self {
             name,
             visibility: Visibility::Private,
-            callback_input: false,
             slots: None,
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Iteration {
+    source: ExprIdx,
+    binding: LocalIdx,
+    names: KeySpan,
+}
+
+/// Evaluated operands retain their values when a later write invalidates a projection.
+#[derive(Default)]
+pub(super) struct Observations {
+    enumeration: FxHashMap<Operation, Iteration>,
+    names: Pool<KeySpan, NameId>,
+    properties: Pool<PropertySpan, (Part, Property)>,
+    operands: FxHashMap<Operation, Value>,
+}
+
+impl Observations {
+    pub(super) fn clear(&mut self) {
+        self.names.clear();
+        self.properties.clear();
+        self.enumeration.clear();
+        self.operands.clear();
+    }
+
+    fn bind_keys(
+        &mut self,
+        binding: LocalIdx,
+        source: ExprIdx,
+        entries: impl IntoIterator<Item = (NameId, Value)>,
+    ) {
+        let names = self.names.extend(entries.into_iter().map(|(key, value)| {
+            self.operands
+                .insert(Operation::Keyed(source, Property::Field(key)), value);
+            key
+        }));
+        self.enumeration.insert(
+            Operation::Binding(binding),
+            Iteration {
+                source,
+                binding,
+                names,
+            },
+        );
+    }
+}
+
+#[derive(Default)]
+struct ShapeReads {
+    chain: Option<Provenance>,
+    missing: Option<(Provenance, Provenance)>,
+    own: Option<PropertySpan>,
+    accessors: Option<PropertySpan>,
+}
+
+impl ShapeReads {
+    fn inventory(&mut self, kind: Inventory) -> &mut Option<PropertySpan> {
+        match kind {
+            Inventory::Own => &mut self.own,
+            Inventory::Accessors => &mut self.accessors,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ReadCache {
+    shapes: FxHashMap<Provenance, ShapeReads>,
+    projections: FxHashMap<(Provenance, Selector), (Provenance, Provenance)>,
+}
+
+impl ReadCache {
+    pub(super) fn clear(&mut self) {
+        self.shapes.clear();
+        self.projections.clear();
     }
 }
 
 #[derive(Default)]
 pub(super) struct Origins {
     #[cfg(test)]
-    import_requests: usize,
+    work: tests::Work,
     pub(super) module: Option<InstanceId>,
     index: FxHashMap<Origin<()>, OriginId>,
     objects: IdxVec<OriginId, Object>,
-    slots: IdxVec<ProjectionId, Projection>,
+    slots: Interned<ProjectionId, Projection, FxBuildHasher>,
     pub(super) scopes: IdxVec<InstanceId, Scope>,
     sets: OriginSets,
     scratch: OriginUnion,
     edges: Interned<EdgeId, Edge, FxBuildHasher>,
     images: FxHashMap<(EdgeId, OriginId), LocId>,
     candidates: FxHashMap<LocId, PropertySet>,
+    reconfigured: BitSet,
+    escaped_accessors: rustc_hash::FxHashSet<Option<NameId>>,
     calls: IdxVec<InvocationId, InvocationInputs>,
     requests: FxHashMap<InvocationKey, InvocationId>,
-    invoked: indexmap::IndexSet<InvocationId, FxBuildHasher>,
 }
 
 impl Origins {
@@ -456,18 +565,57 @@ impl Origins {
         }
     }
 
-    fn entries(&self, mut head: Option<ProjectionId>) -> impl Iterator<Item = Projection> + '_ {
-        std::iter::from_fn(move || {
-            let item = self.slots[head?];
-            head = item.next;
-            Some(item)
-        })
+    fn next_entry(&self, head: &mut Option<ProjectionId>) -> Option<(Selector, LocId)> {
+        let row = self.slots[(*head)?];
+        *head = row.next;
+        Some((row.address.1, row.slot))
+    }
+
+    fn entries(
+        &self,
+        mut head: Option<ProjectionId>,
+    ) -> impl Iterator<Item = (Selector, LocId)> + '_ {
+        std::iter::from_fn(move || self.next_entry(&mut head))
     }
 
     fn lookup(&self, base: OriginId, key: Selector) -> Option<LocId> {
-        self.entries(self.objects[base].slots)
-            .find(|row| row.key == key)
+        self.slots
+            .lookup(&(Target::Named(base), key))
             .map(|row| row.slot)
+    }
+
+    // Named reads also see computed keys, array positions and deletions.
+    fn indirect(&self, head: Option<ProjectionId>) -> Option<ProjectionId> {
+        let row = self.slots[head?];
+        match row.address.1 {
+            Member(_, Property::Field(_)) => row.indirect,
+            Member(..) | Selector::Absent(_) => head,
+            _ => row.indirect,
+        }
+    }
+
+    fn candidates(
+        &self,
+        target: Target,
+        key: Selector,
+    ) -> impl Iterator<Item = (Selector, LocId)> + '_ {
+        let (exact, mut rows) = match key {
+            Member(part, name @ Property::Field(_))
+            | Selector::Own(part, name @ Property::Field(_)) => {
+                (Some(Member(part, name)), self.head(target))
+            }
+            Member(..) | Selector::Own(..) | Selector::Enumerated(..) | Selector::Absent(_) => {
+                (None, self.head(target))
+            }
+            _ => (Some(key), None),
+        };
+        let direct = exact.and_then(|k| self.slots.lookup(&(target, k)).map(|row| (k, row.slot)));
+        direct.into_iter().chain(std::iter::from_fn(move || {
+            if exact.is_some() {
+                rows = self.indirect(rows);
+            }
+            self.next_entry(&mut rows)
+        }))
     }
 
     fn head(&self, target: Target) -> Option<ProjectionId> {
@@ -551,7 +699,42 @@ impl Origins {
     }
 }
 
+impl Reader {
+    pub(super) fn site(self, origins: &Origins) -> (InstanceId, Option<Point>) {
+        match self {
+            Self::Body(id) => (id, None),
+            Self::Callback(call) => (
+                origins.calls[call].key.site.owner,
+                Some(Point::Invocation(call)),
+            ),
+        }
+    }
+}
+
 impl Facts {
+    fn read_cache(&mut self, reader: InstanceId) -> &mut ReadCache {
+        self.subscriptions.check_reader(reader);
+        &mut self.cache
+    }
+
+    pub(super) fn include_callbacks(&self, work: &mut Worklist) {
+        if work.is_empty() {
+            return;
+        }
+        for id in self.origins.calls.ids() {
+            let inputs = &self.origins.calls[id];
+            if work.contains(Reader::Body(inputs.key.site.owner))
+                && self.values[inputs.known].origin != Provenance::Pending
+            {
+                work.insert(Reader::Callback(id));
+            }
+        }
+    }
+
+    pub(super) fn callback_effect(&self, call: InvocationId) -> Fact {
+        Fact::Origin(self.origins.calls[call].outcome)
+    }
+
     fn invocation(&mut self, key: InvocationKey) -> InvocationId {
         if let Some(&call) = self.origins.requests.get(&key) {
             return call;
@@ -624,16 +807,14 @@ impl Facts {
                     let Provenance::Known(Members::One(base)) = bases else {
                         return None;
                     };
-                    if !matches!(
-                        origins.objects[base].name,
-                        Origin::Input(_, Port::Environment(TemplateId::INIT))
-                    ) {
+                    let Origin::Input(_, Port::Binding(local)) = origins.objects[base].name else {
                         return None;
-                    }
-                    let frame = origins
-                        .index
-                        .get(&Origin::Alloc(Site::new(origins.module?, Operation::Frame)))?;
-                    self.values[origins.lookup(*frame, key)?].origin
+                    };
+                    let binding = origins.index.get(&Origin::Alloc(Site::new(
+                        origins.module?,
+                        Operation::Binding(local),
+                    )))?;
+                    self.values[origins.lookup(*binding, key)?].origin
                 }
                 Origin::Input(..) | Origin::Invoke(_) => return None,
             };
@@ -645,7 +826,7 @@ impl Facts {
                     return None;
                 }
                 let owner = origins.owner(origins.objects[object].name);
-                for Projection { key, slot, .. } in origins
+                for (key, slot) in origins
                     .targets(owner, Provenance::one(object))
                     .flat_map(|target| origins.entries(origins.head(target)))
                 {
@@ -659,12 +840,19 @@ impl Facts {
     }
 
     fn slot(&mut self, target: Target, key: Selector) -> LocId {
-        let next = self.origins.head(target);
-        if let Some(row) = self.origins.entries(next).find(|r| r.key == key) {
+        if let Some(row) = self.origins.slots.lookup(&(target, key)) {
             return row.slot;
         }
+        let next = self.origins.head(target);
         let slot = self.alloc(Ty::BOTTOM);
-        let head = Some(self.origins.slots.push(Projection { key, slot, next }));
+        let indirect = self.origins.indirect(next);
+        let id = self.origins.slots.insert(Projection {
+            address: (target, key),
+            slot,
+            next,
+            indirect,
+        });
+        let head = Some(id);
         self.mark(target.fact());
         match target {
             Target::Named(id) => {
@@ -685,8 +873,8 @@ impl Facts {
             && matches!(object.visibility, Visibility::Private)
         {
             let owner = self.origins.owner(object.name);
-            let next = self.origins.scopes[owner].outputs.replace(id);
-            self.origins.objects[id].visibility = Visibility::Output(next);
+            let previous = self.origins.scopes[owner].outputs.replace(id);
+            self.origins.objects[id].visibility = Visibility::Output(previous);
             self.mark(Fact::Effects(owner));
         }
     }
@@ -707,26 +895,39 @@ impl Facts {
         self.write_origin(slot, value.origin);
         old != self.values[slot]
     }
+}
 
+impl Origins {
     fn projections<'a>(
         &'a self,
+        values: &'a IdxVec<LocId, Value>,
         types: &'a TypeTable,
         subscriptions: &'a mut Subscriptions,
         reader: InstanceId,
         target: Target,
         key: Selector,
-    ) -> impl Iterator<Item = (Selector, Value)> + 'a {
-        subscriptions.read(reader, target.fact());
-        self.origins
-            .entries(self.origins.head(target))
-            .filter(move |row| key.overlaps(row.key, types))
-            .map(move |row| {
-                subscriptions.read(reader, Fact::Storage(row.slot));
-                let value = match target {
-                    Target::Named(_) => self.values[row.slot],
-                    Target::Residual(_) => key.residual(self.values[row.slot]),
+    ) -> (Delivery, impl Iterator<Item = (Selector, Value)> + 'a) {
+        let delivery = subscriptions.read(reader, target.fact());
+        let rows = self
+            .candidates(target, key)
+            .filter_map(move |(field, slot)| {
+                #[cfg(test)]
+                self.work.visit_projection();
+                let (selected, read) = match (key, field) {
+                    (Selector::Enumerated(..), Member(part, name)) => {
+                        let own = Selector::Enumerated(part, name);
+                        (own, own)
+                    }
+                    _ if key.overlaps(field, types) => (field, key),
+                    _ => return None,
                 };
-                (row.key, value)
-            })
+                subscriptions.read(reader, Fact::Storage(slot));
+                let value = match target {
+                    Target::Named(_) => values[slot],
+                    Target::Residual(_) => read.residual(values[slot]),
+                };
+                Some((selected, value))
+            });
+        (delivery, rows)
     }
 }

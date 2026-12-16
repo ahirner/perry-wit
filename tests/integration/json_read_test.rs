@@ -760,6 +760,11 @@ export function run() {
  try { JSON.stringify(cycle,(key,value) => value); return 21; } catch(e) { if(!(e instanceof TypeError)) return 22; }
  const choice:Choice = {tag:"ok",val:{n:1}};
  if(JSON.stringify(choice,(key,value) => value)!=='{"tag":"ok","val":{"n":1}}') return 23;
+ const pretty = JSON.stringify({a:[{},[],null], b:0}, (k,v) => k === 'b' ? undefined : v, 2);
+ if (pretty !== '{\n  "a": [\n    {},\n    [],\n    null\n  ]\n}') return 26;
+ const stringify = JSON.stringify;
+ if (stringify({a:1,b:2}, ["a"], 12) !== '{\n          "a": 1\n}') return 27;
+ if (JSON.stringify([1], null, "ABCDEFGHIJK") !== '[\nABCDEFGHIJ1\n]') return 28;
  return 0;
 }
 export function retained() {

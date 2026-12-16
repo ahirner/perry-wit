@@ -25,6 +25,19 @@ function* countdown(input: number) {
         yield* walk(2);
     }
 }
+function* paths(path: (string | number)[]): Generator<number> {
+    if (path.length > 1) return;
+    for (let i = 0; i < 2; i++) {
+        const next = [...path, i];
+        yield next.length;
+        yield* paths(next);
+    }
+}
+export function depth() {
+    let total = 0;
+    for (const n of paths([])) total += n;
+    return total;
+}
 function sum(input: number, make: (n: number) => Generator<number, void, undefined>) {
     let total = 0;
     for (const n of make(input)) total += n;
@@ -121,6 +134,7 @@ export function recursive(n: number) { return sum(n, x => countdown(x)); }
         &[
             ("run", &[7.0], 60.0),
             ("recursive", &[7.0], 30.0),
+            ("depth", &[], 10.0),
             ("parameters", &[7.0], 11.0),
             ("delegated", &[], 1.0),
             ("checkBrand", &[], 1.0),
@@ -169,6 +183,13 @@ fn typed_record_fields_constrain_empty_arrays_through_aliases() -> anyhow::Resul
         r#"
 interface Field { value: number; }
 interface Row { data: { base: number; fields: Field[] }; }
+export function nullable() {
+    const saved: Field = { value: 7 };
+    const source: Field[] = [saved];
+    const view: { value: number | null }[] = source;
+    view[0].value = null;
+    return saved === view[0] && saved.value === null && source[0].value === null ? 1 : 0;
+}
 function set(row: Row, value: number) { row.data.fields.push({value}); }
 function put(rows: {list: number[]}[], list: number[]) { rows.push({list}); }
 function write(target: any[][], data: any) { target[0] = data; }
@@ -202,6 +223,7 @@ export function run(value: number) {
         &[
             ("run", &[19.0], 20.0),
             ("stored", &[], 1.0),
+            ("nullable", &[], 1.0),
             ("indexed", &[2.0], 2.0),
         ],
     )
@@ -274,8 +296,20 @@ export function iteratorBrands() {
   if (Reflect.apply(advance, boxed, []).value[0] !== 8) return 10;
   return 0;
 }
+
+export function changeView() {
+  const source = new Set([8, 9]);
+  let current = source.values();
+  const saved = current;
+  if (current.next().value !== 8) return 1;
+  current = source.entries();
+  const pair = current.next().value;
+  if (pair[0] !== 8 || pair[1] !== 8) return 2;
+  current = source.keys();
+  return current.next().value === 8 && saved.next().value === 9 ? 0 : 3;
+}
 "#,
-        &[("iteratorBrands", &[], 0.0)],
+        &[("iteratorBrands", &[], 0.0), ("changeView", &[], 0.0)],
     )
 }
 
@@ -385,7 +419,15 @@ nullable[3]!==undefined)return 4;
  return 0;
 }
 
+function mixed(flag) {
+ const bytes = new Uint8Array([5]);
+ let storage;
+ if (flag) storage = bytes;
+ else storage = { marker: 1 };
+ return storage === bytes;
+}
 export function weakKeys() {
+ if (!mixed(true) || mixed(false)) return 9;
  const map = new WeakMap();
  const set = new WeakSet();
  const a = { id: 1 }, b = { id: 1 };
@@ -395,6 +437,11 @@ export function weakKeys() {
  if (map.get(a) !== a || map.has(b) || !map.has(symbol) || !set.has(b) || set.has(a)) return 1;
  if (!map.delete(symbol) || map.delete(symbol) || set.delete(1)) return 2;
  try { map.set(Symbol.for("key"), 1); return 3; } catch (e) { if (!(e instanceof TypeError)) return 4; }
+ const initial = new WeakMap<object, {id:number}>([[a,b]]);
+ if (initial.get(a) !== b || initial.has(b)) return 5;
+ const seen = a && new WeakSet([Object.prototype, Error.prototype, a]);
+ if (!seen.has(Object.prototype) || !seen.has(Error.prototype) || !seen.has(a) || seen.has(b)) return 6;
+ try { new WeakSet([a,1]); return 7; } catch (e) { if (!(e instanceof TypeError)) return 8; }
  return 0;
 }
 export function canonicalKeys() {
@@ -590,6 +637,18 @@ export function lateDictionaryWrite() {
  return +delayed['field_'+1].tags.push(2);
 }
 
+export function dictionaryKeysAfterIteration() {
+ const rows:Record<string,number[]>={};
+ for(var key of [] as string[]) {}
+ rows[key]=[1];
+ if(JSON.stringify(rows)!=='{"undefined":[1]}' || rows[key]!==rows.undefined)return 1;
+ delete rows[key];
+ if(rows.undefined!==undefined)return 2;
+ for(var key of ['x']) {}
+ rows[key]=[2];
+ return rows.x[0];
+}
+
 export function dictionaryKeyPrefixes() {
  const keys=['','\0','a','a\0','a\0\0','abcdefgh','abcdefgha','abcdefghb','ABCDABCD','EFGHEFGH','é','雪','😀','abcdé雪a','abcdé雪b'];
  for(let n=1;n<12;n++)keys.push('x'.repeat(n));
@@ -749,6 +808,7 @@ export function tupleJoinAliases() {
             ("unknownAbsence", &[], 0.0),
             ("tupleCallbacks", &[], 0.0),
             ("dictionaryKeyPrefixes", &[], 0.0),
+            ("dictionaryKeysAfterIteration", &[], 2.0),
             ("tupleJoinAliases", &[], 0.0),
             ("lateDictionaryWrite", &[], 2.0),
             ("mixedValues", &[0.0], 0.0),
@@ -793,6 +853,18 @@ export function run() {
     return shared[0]() * 100 + distinct[0]() * 10 + last;
 }
 
+export function cleared() {
+    const box: {item?: string} = {item: "present"};
+    const source: any = {
+        [Symbol.iterator]() { return this; },
+        next() { box.item = undefined; return {value: 7, done: false}; }
+    };
+    if (box.item !== undefined) {
+        for (const n of source) return n === 7 && (box.item ?? "missing") === "missing" ? 7 : 0;
+    }
+    return -1;
+}
+
 export function projected() {
     const row = [1];
     const source: any = {};
@@ -802,6 +874,17 @@ export function projected() {
     }
     mutate(source);
     return row[0] === undefined ? 1 : 0;
+}
+
+export function closed() {
+    let calls = 0;
+    const source = {};
+    source[Symbol.iterator] = () => ({
+        next() { return { done: false, value: 7 }; },
+        return() { calls++; return {}; }
+    });
+    const [item] = source;
+    return item === 7 ? calls : 0;
 }
 
 export function saved() {
@@ -818,14 +901,34 @@ export function saved() {
 "#,
         &[
             ("run", &[], 314.0),
+            ("closed", &[], 1.0),
             ("saved", &[], 7.0),
             ("projected", &[], 1.0),
+            ("cleared", &[], 7.0),
         ],
     )
 }
 
 #[test]
 fn sparse_arrays_preserve_presence_and_iteration() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+        function sparse() {
+            const values: number[] = [3, 1, 2];
+            delete values[1];
+            return values.slice().concat([]);
+        }
+        export function sorted() {
+            const values = sparse();
+            if (!new Set(values).has(undefined)) return 1;
+            const copy = values.toSorted();
+            values.sort();
+            if (values[0] !== 2 || values[1] !== 3 || 2 in values) return 2;
+            if (copy[0] !== 2 || copy[1] !== 3 || !(2 in copy) || copy[2] !== undefined) return 3;
+            return 0;
+        }"#,
+        &[("sorted", &[], 0.0)],
+    )?;
     assert_numbers(
         r#"
         export function grow() {
@@ -908,6 +1011,10 @@ export function mutation() {
  if(calls!==2 || mapped.length!==3 || 1 in mapped)return 8;
  try { delete a['length']; return 9; } catch(e) { if(!(e instanceof TypeError))return 10; }
  if(false in a || null in a)return 11;
+ if(b.unshift(7,8)!==6 || 2 in b || 4 in b || b[3]!==4 || b[5]!==2)return 12;
+ if(b.unshift()!==6 || b.shift()!==7 || b[0]!==8 || 1 in b)return 13;
+ const obj:any={0:"a",2:"c",length:3};
+ if(Array.prototype.unshift.call(obj,"x","y")!==5 || obj[2]!=="a" || 3 in obj || obj[4]!=="c")return 14;
  return 0;
 }
 export function materialization() {
@@ -1005,7 +1112,17 @@ function erase(values:Values) { delete values[1]; }
 export function run() {
  const values:Values=[10,20,30];
  const alias=values;
- erase(values);
+ let index=1;
+ if(index in alias) {
+   const before:number=alias[index];
+   erase(values);
+   if(before!==20 || alias[index]!==undefined)return 8;
+ }
+ index=0;
+ if(index in alias) {
+   index=1;
+   if(alias[index]!==undefined)return 9;
+ }
  if(values.length!==3 || 1 in alias || alias[1]!==undefined)return 1;
  if(values.map(x=>x+1).length!==3 || 1 in values.map(x=>x+1))return 2;
  const reversed=values.toReversed();

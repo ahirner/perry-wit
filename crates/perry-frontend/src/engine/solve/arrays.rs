@@ -41,7 +41,7 @@ impl<'h> Solver<'h, '_> {
     pub(super) fn array_context(&mut self, reader: InstanceId, array: Ty, element: Ty) -> Ty {
         if self.types.annotates_function(element)
             && let Some(loc) = self.types.array_storage_loc(array)
-            && let stored = self.read_loc(loc, reader)
+            && let stored = self.facts.read_storage(reader, loc).1
             && self.types.contains_func(stored)
         {
             stored
@@ -54,7 +54,7 @@ impl<'h> Solver<'h, '_> {
     /// homogeneous array.
     fn eval_tuple_literal(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         elements: &'h [Expr],
         expected: crate::engine::types::TypeListId,
     ) -> Result<Ty> {
@@ -85,7 +85,7 @@ impl<'h> Solver<'h, '_> {
 
     pub(super) fn array_literal(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         elements: &'h [Expr],
         expected: Option<Ty>,
@@ -156,7 +156,7 @@ impl<'h> Solver<'h, '_> {
 
     pub(super) fn eval_array_spread(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         items: &'h [perry_hir::ir::ArrayElement],
     ) -> Result<Ty> {
@@ -169,7 +169,6 @@ impl<'h> Solver<'h, '_> {
                     if self.types.has_func(v) {
                         functions.push((e, v, false));
                     }
-                    has_bottom |= v == Ty::BOTTOM;
                     v
                 }
                 perry_hir::ir::ArrayElement::Hole => Ty::VOID,
@@ -180,20 +179,16 @@ impl<'h> Solver<'h, '_> {
                     let input = self.eval_expr(s, e)?;
                     let input = self.tuple_elements(s.inst, e, input);
                     let src = self.resolve_cell_read(s.inst, input);
-                    if src == Ty::BOTTOM {
-                        has_bottom = true;
-                        Ty::BOTTOM
-                    } else {
-                        let element = self
-                            .iterated_element_of(s.inst, src, e)?
-                            .unwrap_or(Ty::OPEN);
-                        if self.types.has_func(element) {
-                            functions.push((e, input, true));
-                        }
-                        element
+                    let element = self
+                        .iterated_element_of(s.inst, src, e)?
+                        .unwrap_or(Ty::OPEN);
+                    if self.types.has_func(element) {
+                        functions.push((e, input, true));
                     }
+                    element
                 }
             };
+            has_bottom |= t == Ty::BOTTOM;
             joined = self.join_values(joined, t);
         }
         if has_bottom {

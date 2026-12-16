@@ -10,7 +10,7 @@ pub(crate) mod types;
 
 use crate::source::SourceModule;
 use boundary::ModuleIndex;
-use perry_hir::types::FuncId;
+use perry_hir::types::{FuncId, LocalId};
 use perry_wit_diagnostics::Result;
 pub(crate) use plans::BodyOwner;
 use pliron::context::Context;
@@ -23,19 +23,12 @@ fn fresh_func_id(last: &mut FuncId) -> Result<FuncId> {
     Ok(*last)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CellInit {
-    AtDeclaration,
-    Deferred,
-    Hoisted,
-}
-
 #[derive(Clone, Copy)]
 pub(crate) enum Storage {
     UnusedArgument,
     ErasedFunction(Option<FuncId>),
     Value(types::Ty),
-    Boxed { ty: types::Ty, init: CellInit },
+    Boxed { ty: types::Ty, local: LocalId },
     Promise(types::Ty),
 }
 
@@ -69,7 +62,10 @@ pub(crate) struct TimerSchedule {
 
 pub(crate) enum NativeBody {
     /// An export adapter: converts resource handles and the WIT result around a call.
-    Export(crate::hir_compat::Target<types::InstanceId>),
+    Export {
+        target: crate::hir_compat::Target<types::InstanceId>,
+        wit_result: bool,
+    },
     Settle(solve::Settler),
     BoxedDispatcher,
     Dispatcher(solve::Dispatcher),
@@ -89,7 +85,7 @@ pub(crate) enum EnvironmentField {
     Capture {
         local: perry_hir::types::LocalId,
         ty: types::Ty,
-        cell: Option<CellInit>,
+        cell: bool,
     },
     Receiver(types::Ty),
     ClassEnvironment(types::ClassId),
@@ -103,9 +99,7 @@ pub(crate) enum EnvironmentField {
 impl EnvironmentField {
     pub(crate) fn storage(&self) -> Storage {
         match *self {
-            Self::Capture { ty, cell, .. } => {
-                cell.map_or(Storage::Value(ty), |init| Storage::Boxed { ty, init })
-            }
+            Self::Capture { local, ty, cell } => Storage::local(ty, cell.then_some(local)),
             Self::Receiver(ty) => Storage::Value(ty),
             Self::Settler(ty) => Storage::Promise(ty),
             Self::ClassEnvironment(_) | Self::GeneratorProperties(_) => {
@@ -480,6 +474,13 @@ mod tests {
         let o1 = table.object(&[b, a], None);
         let o2 = table.object(&[a, b], None);
         assert_ne!(o1, o2);
+
+        let nullable = table.union(&[Ty::NULL, o1]);
+        let pending = table.promise_rejecting(Ty::NULL, Ty::NUMBER);
+        let resolved = table.promise_rejecting(nullable, Ty::STRING);
+        let joined = table.promise_rejecting(nullable, u1);
+        assert_eq!(table.join(pending, resolved), joined);
+        assert_eq!(table.join(resolved, pending), joined);
 
         let hir_u = HirType::Union(vec![HirType::String, HirType::Number, HirType::Void]);
         let interned = table.intern_hir(&ctx, &hir_u, true);

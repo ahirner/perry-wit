@@ -30,9 +30,9 @@ struct TypeInfo {
 enum TypeKey {
     Kind(TyKind),
     Layout(TyKind, LocId),
-    // The element of a growable cell is inferred from writes. A typed
-    // input with the same current element checks writes against its seed.
-    InferredArray(Ty),
+    // Mutable inputs retain their storage obligations when the current element equals
+    // that of a fixed array. Only inferred inputs can grow from later writes.
+    ArrayInput { element: Ty, inferred: bool },
     IteratorView(shapes::TypeName, Ty),
 }
 
@@ -104,7 +104,7 @@ impl TypeTable {
             TypeKey::Kind(kind) => (kind, None),
             TypeKey::Layout(kind, loc) => (kind, Some(loc)),
             TypeKey::IteratorView(name, _) => (TyKind::Named(name), None),
-            TypeKey::InferredArray(element) => (TyKind::Array(element), None),
+            TypeKey::ArrayInput { element, .. } => (TyKind::Array(element), None),
         };
         let mut open = matches!(kind, TyKind::Bottom | TyKind::Open | TyKind::TypeVar(_));
         let mut may_store_promise = matches!(
@@ -330,8 +330,8 @@ impl TypeTable {
     pub(crate) fn array(&mut self, element: Ty) -> Ty {
         self.intern_kind(TyKind::Array(element))
     }
-    pub(super) fn inferred_array_key(&mut self, element: Ty) -> Ty {
-        self.intern(TypeKey::InferredArray(element))
+    pub(super) fn array_storage_key(&mut self, element: Ty, inferred: bool) -> Ty {
+        self.intern(TypeKey::ArrayInput { element, inferred })
     }
 
     pub(super) fn iterator_view_key(&mut self, name: shapes::TypeName, properties: Ty) -> Ty {
@@ -536,7 +536,8 @@ impl TypeTable {
             self.caught_value(reason)
         } else if let (TyKind::Promise(value, left), TyKind::Promise(other, right)) =
             (self.kind(a), self.kind(b))
-            && self.same_shape(a, b, false)
+            // A rejected-only promise has no fulfillment layout to convert.
+            && (value == Ty::NEVER || other == Ty::NEVER || self.same_shape(a, b, false))
         {
             let value = self.join(value, other);
             let reason = self.join_reasons(left, right);
@@ -670,8 +671,10 @@ impl TypeTable {
                 });
             }
             (TyKind::Promise(l, _), TyKind::Promise(r, _)) => {
-                let records = self.closed_record(l).is_some() && self.closed_record(r).is_some();
-                return self.same_shape(l, r, records);
+                let can_widen = self.is_nullish_only(l)
+                    || self.is_nullish_only(r)
+                    || self.closed_record(l).is_some() && self.closed_record(r).is_some();
+                return self.same_shape(l, r, can_widen);
             }
             (TyKind::Array(l), TyKind::Array(r)) => {
                 if self.tracked_array(a).is_some() || self.tracked_array(b).is_some() {
@@ -709,12 +712,19 @@ impl TypeTable {
             if self.same_shape(l.ty, r.ty, widen_fields) {
                 continue;
             }
-            if !widen_fields
-                || self.may_reference(l.ty)
-                || self.may_reference(r.ty)
-                || !(self.alternatives(&l.ty).contains(&r.ty)
-                    || self.alternatives(&r.ty).contains(&l.ty))
-            {
+            // A projection can grow from one instantiation to a set of them.
+            // Pair the enclosing records when one field already covers both.
+            let covers = |wide, narrow| {
+                self.covers_alternatives(wide, narrow)
+                    && (!self.may_reference(wide)
+                        || self
+                            .common(wide, |kind| match kind {
+                                TyKind::Generic { base, .. } => Some(base),
+                                _ => None,
+                            })
+                            .is_some())
+            };
+            if !widen_fields || !(covers(l.ty, r.ty) || covers(r.ty, l.ty)) {
                 return None;
             }
         }

@@ -2,7 +2,8 @@
 //!
 //! Frontend record identities map to carriers; object construction evaluates fields in source order.
 use crate::lower::{
-    Diagnostic, Result, bail_diag, codes, diag, ensure_diag, missing_type_annotation, unsupported,
+    CellLayout, Diagnostic, Result, bail_diag, codes, diag, ensure_diag, missing_type_annotation,
+    unsupported,
 };
 use perry_mir::{
     ArrayType, OptionalType, PlironResultExt as _, PromiseType, RecordKind, RecordType, StringType,
@@ -90,7 +91,8 @@ pub(super) struct Shapes<'h, T = Prepared<'h>> {
     pub(super) types: T,
     pub(super) module: pliron::builtin::ops::ModuleOp,
     pub(super) foreign_wrappers: HashMap<(&'h str, Vec<TypeHandle>), Identifier>,
-    pub(super) promise_coercions: HashMap<(TypeHandle, TypeHandle), Identifier>,
+    pub(super) promise_coercions:
+        HashMap<(TypeHandle, TypeHandle, crate::source::Adoption), Identifier>,
     pub(super) decls: &'h Declarations<'h>,
     callables: crate::engine::BitSet,
     pub(super) class_records: HashMap<TypeHandle, crate::shapes::ClassShape<'h>>,
@@ -288,7 +290,7 @@ impl<'h> Shapes<'h> {
                     .carrier,
             )
             .into(),
-            Storage::Boxed { ty, init } => self.box_layout(ctx, ty, init)?.0.into(),
+            Storage::Boxed { ty, local } => self.box_layout(ctx, ty, local)?.0.record.into(),
         };
         Ok(BindingType::plain(ty))
     }
@@ -297,15 +299,32 @@ impl<'h> Shapes<'h> {
         &mut self,
         ctx: &Context,
         ty: Ty,
-        init: crate::engine::CellInit,
-    ) -> Result<(TypedHandle<RecordType>, TypeHandle)> {
+        id: perry_hir::types::LocalId,
+    ) -> Result<(CellLayout, TypeHandle)> {
         let binding = self.resolved_binding(ty)?;
-        let value = if init != crate::engine::CellInit::AtDeclaration {
+        let local = self.specialization.instances.local(id)?;
+        let value = if local.starts_undefined() {
             crate::lower::coerce::admitting(ctx, binding.carrier, perry_mir::Absence::Undefined)
         } else {
             binding.expected_type(ctx)
         };
-        Ok((self.mir_record(ctx, vec![("v".into(), value)])?, value))
+        let mut fields = Vec::new();
+        let guard = local.sharing.guard();
+        if guard.is_some() {
+            // A successful declaration can itself store undefined.
+            fields.push((
+                "ready".into(),
+                IntegerType::get(ctx, 1, Signedness::Signless).into(),
+            ));
+        }
+        fields.push(("v".into(), value));
+        Ok((
+            CellLayout {
+                record: self.mir_record(ctx, fields)?,
+                guard,
+            },
+            value,
+        ))
     }
 }
 

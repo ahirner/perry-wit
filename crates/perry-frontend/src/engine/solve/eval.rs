@@ -48,7 +48,9 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn callee_throws(&mut self, reader: InstanceId, target: InstanceId) -> Ty {
-        self.read_loc(self.instances[target].throw_loc, reader)
+        self.facts
+            .read_storage(reader, self.instances[target].throw_loc)
+            .1
     }
 
     fn sync_throws(&mut self, reader: InstanceId, target: InstanceId) -> Ty {
@@ -115,9 +117,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn evaluate_instance(&mut self, inst_id: InstanceId) -> Result<()> {
         debug_assert_eq!(self.raised, Value::pending(Ty::BOTTOM));
-        self.active_site = Some((inst_id, None));
         self.evaluate_body(inst_id)?;
-        self.invoke_pending();
         let reason = std::mem::replace(&mut self.raised, Value::pending(Ty::BOTTOM));
         let throw = self.instances[inst_id].throw_loc;
         self.write_reason(throw, reason.ty);
@@ -132,12 +132,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             let escaping = self.facts[self.instances[inst_id].throw_loc];
             self.observe_exception(escaping);
         }
-        self.active_site = None;
         Ok(())
     }
 
     fn evaluate_body(&mut self, inst_id: InstanceId) -> Result<()> {
-        self.operands.clear();
         let inst = &self.instances[inst_id];
         let is_witness = inst.is_witness;
         let (template, receiver, return_loc, declared_result, args_ty) = (
@@ -164,12 +162,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Settler::Reject(payload)
                 }
                 perry_mir::SettleKind::Fulfill => {
-                    let (plan, reason) = self.adoption(
-                        inst_id,
-                        arg,
-                        offset,
-                        crate::source::Adoption::Settle(inst.capture_owner),
-                    )?;
+                    // assimilateThenable has already performed Get(value, "then").
+                    let (plan, reason) = if let Some(owner) = inst.capture_owner.instance()
+                        && self.runs_natively(owner)
+                        && self.instances[owner].template
+                            == self
+                                .index
+                                .runtime_template(Runtime::AssimilateThenable.name())?
+                    {
+                        (crate::source::Settlement::Direct(arg), Ty::BOTTOM)
+                    } else {
+                        self.adoption(inst_id, arg, offset, crate::source::Adoption::Resolve)?
+                    };
                     self.reject_cell(loc, reason);
                     let payload = plan.value();
                     let value = self.escaping_type(inst_id, payload);
@@ -190,7 +194,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         // A generator resumes at its yield with the argument to Generator.throw.
         self.facts.flags.throws_symbol |= view.generator_controls.is_some();
         if let TemplateKind::Builtin(builtin) = view.kind {
-            if !self.dynamic_source(inst_id, DynamicSource::BoxedCall) {
+            if !self
+                .facts
+                .query(inst_id, Flag::Source(DynamicSource::BoxedCall))
+            {
                 return Ok(());
             }
             if matches!(
@@ -208,9 +215,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
         for (p_idx, param) in view.params.iter().enumerate() {
             if let Some(local) = self.index.local_idx(param.id)
-                && self.index.locals.rows[local]
-                    .flags
-                    .intersects(LocalFlags::OBSERVES_EXCEPTION)
+                && self.index.locals.rows[local].observes_exception()
                 && let Some(&ty) = self.types.tuple_slice(args_ty).get(p_idx)
                 && let Some(reason) = self.caught_reason(ty)
             {
@@ -336,40 +341,27 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn read_local_value(&mut self, inst: InstanceId, local: LocalIdx) -> Option<Ty> {
         let loc = self.local_location(inst, local)?;
-        Some(
-            if self.index.locals.rows[local]
-                .flags
-                .intersects(LocalFlags::SHARED)
-            {
-                self.read_loc(loc, inst)
-            } else {
-                self.facts[loc]
-            },
-        )
+        Some(if self.index.locals.rows[local].shared() {
+            self.facts.read_storage(inst, loc).1
+        } else {
+            self.facts[loc]
+        })
     }
 
     pub(super) fn write_local_value(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         local: LocalIdx,
         value: Ty,
     ) -> Result<()> {
         let info = self.index.locals.rows[local];
-        let value = if info.flags.contains(LocalFlags::DEFERRED)
-            && info.flags.contains(LocalFlags::WRITTEN_FROM_CLOSURE)
-            && self.types.has_func(value)
-        {
-            self.types.with_absences(value, Absence::Undefined)
-        } else {
-            value
-        };
         if let Some(loc) = self.collapsed_locals[local] {
             self.write_loc(loc, value);
         }
         let loc = self.local_location(s.inst, local).ok_or_else(|| {
             perry_wit_diagnostics::internal!("missing storage for local {}", info.id)
         })?;
-        if info.flags.intersects(LocalFlags::SHARED) {
+        if info.shared() {
             self.write_loc(loc, value);
         } else {
             s.local_changed |= self.facts.join(self.types, loc, value);
@@ -395,7 +387,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if val_ty == Ty::BOTTOM {
             return;
         }
-        let (root, stored) = self.read_storage(elem_loc);
+        let (root, stored) = self.facts.read_layout(elem_loc);
         if self.facts.declared_arrays.contains(root.index()) {
             self.require_layout(self.facts[root], val_ty);
             return;
@@ -406,7 +398,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let self_nested = self
             .types
-            .contains_cell(val_ty, root, |loc| self.facts.resolve(loc));
+            .contains_cell(val_ty, root, |loc| self.facts.read_layout(loc));
         if self_nested {
             self.facts.self_nested.insert(root.index());
         }
@@ -416,9 +408,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.types
                 .normalize_for_storage(self.ctx, self.decls, val_ty)
         };
-        if !self.is_shaped_as(next, stored) && !self.is_shaped_as(stored, next) {
-            self.write_loc(elem_loc, next);
+        if self.is_shaped_as(next, stored) || self.is_shaped_as(stored, next) {
+            return;
         }
+        if let Some(element) = self.types.shared_record(self.ctx, self.decls, stored, next) {
+            self.facts.set(root, element);
+            return;
+        }
+        self.write_loc(elem_loc, next);
     }
 
     pub(super) fn push_values(
@@ -453,7 +450,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let base = self.operand(array);
         let value = self.operand(item);
         self.push_values(inst, base.ty, std::slice::from_ref(item), &[value.ty]);
-        self.store_member(
+        self.mutate(
             inst,
             base,
             Selector::Member(origins::Part::Data, origins::Property::Element),
@@ -484,7 +481,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn resolve_cell_read(&mut self, inst_id: InstanceId, ty: Ty) -> Ty {
         let (stripped, abs) = self.types.strip_nullish(ty);
         if let Some(loc) = self.types.array_storage_loc(stripped) {
-            let elem = self.read_loc(loc, inst_id);
+            let elem = self.facts.read_storage(inst_id, loc).1;
             if elem == Ty::BOTTOM {
                 return Ty::BOTTOM;
             }
@@ -496,7 +493,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 loc,
                 kind: CellKind::Promise,
             } => {
-                let elem = self.read_loc(loc, inst_id);
+                let elem = self.facts.read_storage(inst_id, loc).1;
                 let reason = self.promise_reason(inst_id, stripped);
                 let promise = self.types.promise_rejecting(elem, reason);
                 self.types.with_absences(promise, abs)
@@ -579,13 +576,12 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn initialize_binding(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         lidx: LocalIdx,
         init: Option<&'h Expr>,
     ) -> Result<()> {
         let local = self.index.locals.rows[lidx];
         let is_inferred = !local.flags.is_explicit();
-        let is_deferred = local.flags.contains(LocalFlags::DEFERRED);
         let declared = local.declared;
         let declared = if !is_inferred {
             let declared = self
@@ -679,8 +675,23 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             let initial = self.eval_operand(s, init_expr, (!is_inferred).then_some(declared))?;
             self.bind_value(s.inst, lidx, initial);
+            if !local.reassigned() || matches!(local.role, Some(hir_compat::Binding::Temporary)) {
+                self.bind_keys(lidx, init_expr);
+            }
+            if !local.reassigned()
+                && local.owner == self.instances[s.inst].template
+                && let Some(fields) = self.index.expressions.object_fields(init_expr)
+            {
+                for (name, value) in fields {
+                    if self.operand(value).origin != Provenance::EMPTY
+                        && let Some(index) = self.index.expressions.index(value)
+                    {
+                        self.guards.store(local.id, name, index);
+                    }
+                }
+            }
             let init_ty = initial.ty;
-            let init_ty = if is_inferred && !local.flags.contains(LocalFlags::REASSIGNED) {
+            let init_ty = if is_inferred && !local.reassigned() {
                 self.literal_type(init_expr).unwrap_or(init_ty)
             } else {
                 init_ty
@@ -705,7 +716,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 self.write_local_value(s, lidx, promise)?;
             } else if (defer_storage || local.flags.contains(LocalFlags::ASSERTED))
-                && !local.flags.contains(LocalFlags::REASSIGNED)
+                && !local.reassigned()
                 && !matches!(init_expr, Expr::JsonParse(_))
                 && self.index.expressions.object_fields(init_expr).is_none()
                 && self.identity_view(declared, init_ty)
@@ -728,11 +739,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 self.write_local_value(s, lidx, stored)?;
             } else if !is_i64_cast && needs_context {
-                let stored = if self.types.widened(init_ty) != init_ty
-                    && !local.flags.contains(LocalFlags::REASSIGNED)
-                {
+                let stored = if self.types.widened(init_ty) != init_ty && !local.reassigned() {
                     init_ty
-                } else if matches!(init_expr, Expr::Undefined) && is_deferred {
+                } else if matches!(init_expr, Expr::Undefined) && local.starts_undefined() {
                     Ty::BOTTOM
                 } else {
                     self.types
@@ -747,7 +756,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(())
     }
 
-    fn eval_stmts(&mut self, s: &mut EvalState<'h>, stmts: &'h [Stmt]) -> Result<u8> {
+    fn eval_stmts(&mut self, s: &mut EvalState, stmts: &'h [Stmt]) -> Result<u8> {
         use crate::completion::*;
         let mut exits = FALLTHROUGH;
         let mut remaining = stmts;
@@ -775,6 +784,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 if let Some(local) = self.index.local_idx(element.id) {
                     self.bind_value(s.inst, local, self.operand(element.value));
+                    self.bind_keys(local, element.value);
                     self.write_local_value(s, local, ty)?;
                 }
                 remaining = tail;
@@ -792,7 +802,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         ty == Ty::BOTTOM && self.index.in_runtime(self.instances[inst].template)
     }
 
-    fn eval_stmt(&mut self, s: &mut EvalState<'h>, stmt: &'h Stmt) -> Result<u8> {
+    fn eval_stmt(&mut self, s: &mut EvalState, stmt: &'h Stmt) -> Result<u8> {
         use crate::completion::*;
         if let Some(body) = self.index.locals.normalized_statements(stmt) {
             return self.eval_stmts(s, body);
@@ -810,36 +820,29 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let init = self.index.locals.initializer(*id, init.as_ref());
                 if let Some(iteration) = self.index.locals.for_of(Some(stmt)) {
                     let source = iteration.source;
-                    let value = self.eval_expr(s, source)?;
-                    let value = self.tuple_elements(s.inst, source, value);
-                    let ty = self.resolve_cell_read(s.inst, value);
-                    let item = if ty == Ty::BOTTOM {
-                        ty
-                    } else {
-                        let elem = self
-                            .iterated_element_of(s.inst, ty, source)?
+                    let inst = s.inst;
+                    let item = self.eval_with(s, source, None, |solver, value| {
+                        let value = solver.tuple_elements(inst, source, value.ty);
+                        let ty = solver.resolve_cell_read(inst, value);
+                        let elem = solver
+                            .iterated_element_of(inst, ty, source)?
                             .unwrap_or(Ty::OPEN);
-                        if iteration.dense {
-                            elem
-                        } else {
-                            self.element_read(s.inst, ty, elem)
-                        }
-                    };
-                    let origin = self.iterated_origin(s.inst, source);
-                    self.bind_value(s.inst, lidx, Value { ty: item, origin });
-                    self.write_local_value(s, lidx, item)?;
+                        let ty = solver.element_read(inst, source, ty, elem);
+                        let origin = solver.iterated_origin(inst, lidx, source);
+                        Ok(Value { ty, origin })
+                    })?;
+                    self.bind_value(inst, lidx, item);
+                    self.write_local_value(s, lidx, item.ty)?;
                     return Ok(FALLTHROUGH);
                 }
                 self.initialize_binding(s, lidx, init)?;
                 // Repeated var declarations write the existing binding, including across a loop or catch.
                 if !lexical
-                    && self.index.locals.rows[lidx]
-                        .flags
-                        .contains(LocalFlags::REASSIGNED)
+                    && self.index.locals.rows[lidx].reassigned()
                     && let Some(site) = init.and_then(|e| self.index.expressions.index(e))
                 {
-                    self.record_write(s.inst, site, writes::Write::Local(*id));
-                    s.guards.assign(*id);
+                    self.record_write(s.inst, Point::Expression(site), Write::Local(*id));
+                    self.guards.invalidate_binding(*id);
                 }
             }
             Stmt::Throw(e) => {
@@ -947,7 +950,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             .unwrap_or(declared),
                         _ => {
                             let async_result = self.index.view(inst.template).is_async;
-                            let previous = self.read_loc(inst.return_loc, s.inst);
+                            let previous = self.facts.read_storage(s.inst, inst.return_loc).1;
                             let previous = if async_result {
                                 self.awaited_type(s.inst, previous)
                             } else {
@@ -976,36 +979,34 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Some(truth) = known {
                     return self.eval_stmts(s, if truth { then_branch } else { otherwise });
                 }
-                let branch = s.guards.branch();
-                s.guards.condition(condition, true);
-                let previous = s.present_element;
-                s.present_element = crate::narrowing::present_element(condition, then_branch);
+                let branch = self.guards.branch();
+                self.guards.condition(condition, true);
                 let then_flow = self.eval_stmts(s, then_branch)?;
-                s.present_element = previous;
-                let then_arm = s.guards.other_arm(branch);
-                s.guards.condition(condition, false);
+                let then_arm = self.guards.other_arm(branch);
+                self.guards.condition(condition, false);
                 let else_flow = self.eval_stmts(s, otherwise)?;
                 let [then_reaches, else_reaches] =
                     [then_flow, else_flow].map(|flow| flow & FALLTHROUGH != 0);
-                s.guards.join(branch, then_arm, then_reaches, else_reaches);
+                self.guards
+                    .join(branch, then_arm, then_reaches, else_reaches);
                 return Ok(then_flow | else_flow);
             }
             Stmt::While { condition, body } => {
-                self.invalidate_writes(s, stmt);
-                let depth = s.guards.depth();
+                self.invalidate_writes(s.inst, stmt);
                 self.eval_expr(s, condition)?;
-                s.guards.condition(condition, true);
+                let mark = self.guards.branch();
+                self.guards.condition(condition, true);
                 let flow = self.eval_stmts(s, body)?;
-                s.guards.truncate(depth);
+                self.guards.truncate(mark);
                 return Ok(loop_exits(flow, matches!(condition, Expr::Bool(true))));
             }
             Stmt::DoWhile { condition, body } => {
-                self.invalidate_writes(s, stmt);
-                let depth = s.guards.depth();
+                self.invalidate_writes(s.inst, stmt);
+                let mark = self.guards.branch();
                 let flow = self.eval_stmts(s, body)?;
-                s.guards.truncate(depth);
+                self.guards.truncate(mark);
                 self.eval_expr(s, condition)?;
-                s.guards.truncate(depth);
+                self.guards.truncate(mark);
                 return Ok(loop_exits(flow, matches!(condition, Expr::Bool(true))));
             }
             Stmt::For {
@@ -1017,17 +1018,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Some(init) = init {
                     self.eval_stmt(s, init)?;
                 }
-                self.invalidate_writes(s, stmt);
-                let depth = s.guards.depth();
+                self.invalidate_writes(s.inst, stmt);
+                let mark = self.guards.branch();
                 if let Some(cond) = condition {
                     self.eval_expr(s, cond)?;
-                    s.guards.condition(cond, true);
+                    self.guards.condition(cond, true);
                 }
                 let flow = self.eval_stmts(s, body)?;
-                s.guards.truncate(depth);
+                self.guards.truncate(mark);
                 if let Some(upd) = update {
                     self.eval_expr(s, upd)?;
-                    s.guards.truncate(depth);
+                    self.guards.truncate(mark);
                 }
                 let infinite = self.index.locals.for_of(init.as_deref()).is_none()
                     && condition
@@ -1042,24 +1043,46 @@ impl<'h, 'a> Solver<'h, 'a> {
                 byte_offset,
                 ..
             } => {
-                let branch = s.guards.branch();
-                let depth = s.guards.depth();
+                let branch = self.guards.branch();
                 let before = std::mem::replace(&mut self.raised, Value::pending(Ty::BOTTOM));
+                let start = self.guards.execution;
                 let mut exits = self.eval_stmts(s, body)?;
+                // Reading an initialized binding or a literal cannot throw before
+                // the await. Otherwise catch or finally may run in the entry job.
+                let abrupt = match body.first().and_then(awaited_operand) {
+                    Some(Expr::LocalGet(id))
+                        if self
+                            .index
+                            .locals
+                            .row(*id)
+                            .is_some_and(|row| row.sharing.guard().is_none()) =>
+                    {
+                        Execution::Resumed
+                    }
+                    Some(
+                        Expr::Null
+                        | Expr::Undefined
+                        | Expr::Bool(_)
+                        | Expr::String(_)
+                        | Expr::WtfString(_)
+                        | Expr::Number(_)
+                        | Expr::Integer(_)
+                        | Expr::BigInt(_),
+                    ) => Execution::Resumed,
+                    _ => start,
+                };
                 if let Some(catch) = catch {
-                    let normal = s.guards.other_arm(branch);
-                    self.invalidate_writes(s, stmt);
+                    let normal = self.guards.other_arm(branch);
+                    self.guards.execution = abrupt;
+                    self.invalidate_writes(s.inst, stmt);
                     let thrown = std::mem::replace(&mut self.raised, Value::pending(Ty::BOTTOM));
                     // Native operations can throw without an explicit HIR call.
                     let native = self.types.named(self.ctx, "Error");
                     let reason = self.types.join_reasons(thrown.ty, native);
                     if let Some((id, _)) = &catch.param {
-                        s.guards.assign(*id);
+                        self.guards.invalidate_binding(*id);
                         if let Some(lidx) = self.index.local_idx(*id) {
-                            if self.index.locals.rows[lidx]
-                                .flags
-                                .intersects(LocalFlags::OBSERVES_EXCEPTION)
-                            {
+                            if self.index.locals.rows[lidx].observes_exception() {
                                 self.observe_exception(reason);
                             }
                             let value = self.types.caught_value(reason);
@@ -1075,7 +1098,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                     }
                     let caught = self.eval_stmts(s, &catch.body)?;
-                    s.guards.join(
+                    self.guards.join(
                         branch,
                         normal,
                         exits & FALLTHROUGH != 0,
@@ -1090,8 +1113,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let protected = std::mem::replace(&mut self.raised, Value::pending(Ty::BOTTOM));
                 let cleanup = match finally {
                     Some(finally) => {
-                        s.guards.truncate(depth);
-                        self.invalidate_writes(s, stmt);
+                        self.guards.truncate(branch);
+                        self.guards.execution = abrupt;
+                        self.invalidate_writes(s.inst, stmt);
                         self.eval_stmts(s, finally)?
                     }
                     None => FALLTHROUGH,
@@ -1108,6 +1132,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ..
             } => {
                 let value = self.eval_expr(s, discriminant)?;
+                let start = self.guards.execution;
                 let mut searching = true;
                 let mut entries = Vec::with_capacity(cases.len());
                 for case in cases {
@@ -1132,11 +1157,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     } else {
                         None
                     };
+                    self.guards.execution = start;
                     entries.push(matched != Some(false));
                 }
                 let mut exits = 0;
                 let mut default = false;
-                let depth = s.guards.depth();
+                let mark = self.guards.branch();
                 for (index, (case, entry)) in cases.iter().zip(entries).enumerate() {
                     let reachable = if case.test.is_none() {
                         default = true;
@@ -1145,14 +1171,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                         entry
                     };
                     if reachable || exits & FALLTHROUGH != 0 {
-                        s.guards.truncate(depth);
+                        self.guards.truncate(mark);
                         if exits & FALLTHROUGH == 0 {
-                            s.guards.switch_case(discriminant, cases, index);
+                            self.guards.switch_case(discriminant, cases, index);
                         }
                         exits = sequence(exits | FALLTHROUGH, self.eval_stmts(s, &case.body)?);
                     }
                 }
-                s.guards.truncate(depth);
+                self.guards.truncate(mark);
                 if searching && !default || exits & BREAK != 0 {
                     exits |= FALLTHROUGH;
                 }
@@ -1160,9 +1186,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             Stmt::Labeled { body, .. } => {
                 // A `break` reaches the end of the label before the guards that follow it.
-                let depth = s.guards.depth();
+                let mark = self.guards.branch();
                 self.eval_stmt(s, body)?;
-                s.guards.truncate(depth);
+                self.guards.truncate(mark);
             }
             _ => {}
         }
@@ -1202,7 +1228,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             live_instances,
             live_helpers,
             escaping_env_templates: facts.escaping_env_templates,
-            boxed_locals: facts.boxed_locals,
             self_nested_locs: facts.self_nested_locs,
             flags: facts.flags,
             builtins,
@@ -1211,8 +1236,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// Records a write of an element or of the length of `receiver`, which can leave holes in an
-    /// array: a compiled one it may be, or one a dynamic value shows.
+    /// Reserve presence bits if a write can leave a hole in a compiled array.
     pub(super) fn note_element_write(&mut self, receiver: Ty) {
         if self.type_may_be_array(receiver) {
             self.facts
@@ -1223,13 +1247,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// The element `elem` that a read of `ty` at an index gives: a hole reads as `undefined`
-    /// once the program writes one to an array.
-    pub(super) fn element_read(&mut self, inst: InstanceId, ty: Ty, elem: Ty) -> Ty {
-        if !self.type_may_be_array(ty) || matches!(elem, Ty::DYNAMIC | Ty::OPEN) {
-            return elem;
-        }
-        if self.dynamic_source(inst, DynamicSource::SparseArrays) {
+    /// Iteration reads a hole as `undefined` only on arrays that can have holes.
+    pub(super) fn element_read(&mut self, inst: InstanceId, source: &Expr, ty: Ty, elem: Ty) -> Ty {
+        if !matches!(elem, Ty::DYNAMIC | Ty::OPEN)
+            && self.type_may_be_array(ty)
+            && self
+                .facts
+                .query(inst, Flag::Source(DynamicSource::SparseArrays))
+            && self.has_property(inst, self.operand(source).origin, origins::Probe::Holes)
+        {
             self.types.with_absences(elem, Absence::Undefined)
         } else {
             elem
@@ -1242,29 +1268,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             .iter()
             .any(|&member| self.types.instance_test(self.ctx, member, "Array") == Some(true))
     }
-
-    /// The rejection of the global binding `property`, which HIR reads at `byte_offset`, as
-    /// `role`.
-    pub(super) fn unsupported_global(
-        &self,
-        s: &EvalState<'h>,
-        property: &str,
-        byte_offset: u32,
-        role: &str,
-    ) -> Diagnostic {
-        let (name, span) = match self.hir.locations.member_text(byte_offset) {
-            Some(text) => (text, self.hir.locations.member_span(byte_offset)),
-            None => (
-                property,
-                self.hir
-                    .locations
-                    .offset_span(byte_offset, property.len() as u32),
-            ),
-        };
-        let error = Diagnostic::unsupported(format!("global '{name}' is unsupported as {role}"))
-            .with_fallback_span(span);
-        self.annotate_expr_error(s, error, byte_offset)
-    }
 }
 
 pub(super) fn first_type_var_name(ty: &HirType) -> Option<&str> {
@@ -1273,6 +1276,21 @@ pub(super) fn first_type_var_name(ty: &HirType) -> Option<&str> {
         HirType::Array(inner) | HirType::Promise(inner) => first_type_var_name(inner),
         HirType::Tuple(items) | HirType::Union(items) => items.iter().find_map(first_type_var_name),
         HirType::Generic { type_args, .. } => type_args.iter().find_map(first_type_var_name),
+        _ => None,
+    }
+}
+
+fn awaited_operand(stmt: &Stmt) -> Option<&Expr> {
+    let value = match stmt {
+        Stmt::Expr(Expr::LocalSet(_, value)) => value.as_ref(),
+        Stmt::Expr(value)
+        | Stmt::Let {
+            init: Some(value), ..
+        } => value,
+        _ => return None,
+    };
+    match value {
+        Expr::Await(operand, _) => Some(operand),
         _ => None,
     }
 }

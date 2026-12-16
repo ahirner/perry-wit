@@ -170,7 +170,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let capture = captures
                     .get(index as usize)
                     .ok_or_else(|| internal!("missing constructor capture {index}"))?;
-                let value = self.expression_with(ctx, capture, Some(param.binding.carrier))?;
+                let value = match self.capture_cell(ctx, capture)? {
+                    Some(cell) => cell,
+                    None => self.expression_with(ctx, capture, Some(param.binding.carrier))?,
+                };
                 values.insert(position, self.fit(ctx, value, param.binding.carrier)?);
             }
         }
@@ -322,7 +325,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::ClassCaptureValue {
                 fallback: Some(value),
                 ..
-            } => self.expression(ctx, value)?,
+            } => match self.capture_cell(ctx, value)? {
+                Some(cell) => cell,
+                None => self.expression(ctx, value)?,
+            },
             // A static initializer reads a variable of the defining function from the class
             // environment.
             Expr::ClassCaptureValue {
@@ -339,6 +345,28 @@ impl<'s> FunctionBuilder<'s, '_> {
         }))
     }
 
+    fn capture_cell(&mut self, ctx: &mut Context, expr: &Expr) -> Result<Option<Value>> {
+        let Expr::LocalGet(id) = expr else {
+            return Ok(None);
+        };
+        let locals = &self.shapes.specialization.instances.locals;
+        if locals.checked_class_capture(*id).is_some() {
+            if matches!(locals.binding(*id), Some(hir_compat::Binding::ClassCell(_))) {
+                return self.load_binding(ctx, *id).map(Some);
+            }
+            let slot = self.local(ctx, *id)?;
+            return self.load(ctx, slot).map(Some);
+        }
+        Ok(None)
+    }
+
+    fn class_capture(&mut self, ctx: &mut Context, value: &'s Expr) -> Result<Value> {
+        match self.capture_cell(ctx, value)? {
+            Some(cell) => self.box_json(ctx, cell),
+            None => self.dynamic_operand(ctx, value),
+        }
+    }
+
     pub(super) fn write_class_captures(
         &mut self,
         ctx: &mut Context,
@@ -346,7 +374,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         captures: &'s [Expr],
     ) -> Result<()> {
         for (index, value) in captures.iter().enumerate() {
-            let value = self.dynamic_operand(ctx, value)?;
+            let value = self.class_capture(ctx, value)?;
             self.json_put(ctx, env, &index.to_string(), value);
         }
         Ok(())
@@ -360,7 +388,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         op: &'s Expr,
     ) -> Result<Value> {
         if let Expr::ClassEnvSet { value, .. } | Expr::StaticFieldSet { value, .. } = op {
-            let value = self.dynamic_operand(ctx, value)?;
+            let value = if matches!(op, Expr::ClassEnvSet { publish: true, .. }) {
+                self.class_capture(ctx, value)?
+            } else {
+                self.dynamic_operand(ctx, value)?
+            };
             let value = if matches!(op, Expr::StaticFieldSet { .. }) {
                 self.property_key(ctx, value)?
             } else {
@@ -625,9 +657,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.switch_to(next);
                 Ok(value)
             }
-            This::Unbound => bail_unsupported!(
-                "'this' is only supported inside class constructors, methods, and accessors"
-            ),
+            This::Unbound => self.absent_literal(ctx, false, None),
         }
     }
 

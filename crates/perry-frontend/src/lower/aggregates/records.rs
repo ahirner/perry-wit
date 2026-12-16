@@ -169,18 +169,16 @@ impl<'s> FunctionBuilder<'s, '_> {
                     bail_internal!("promise settlement handle in a source closure")
                 }
                 EnvironmentField::Capture {
-                    local,
-                    cell: Some(_),
-                    ..
+                    local, cell: true, ..
                 } => {
                     let slot = self.local(ctx, local)?;
                     self.load(ctx, slot)?
                 }
                 EnvironmentField::Capture { local, .. } => {
                     if let Some((_, conversion)) = conversions.next_if(|&(id, _)| id == local) {
-                        conversion.emit(self, ctx, |b, ctx, _| b.load_local(ctx, local))?
+                        conversion.emit(self, ctx, |b, ctx, _| b.load_binding(ctx, local))?
                     } else {
-                        self.load_local(ctx, local)?
+                        self.load_binding(ctx, local)?
                     }
                 }
             };
@@ -209,8 +207,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             expected
         };
         if kind == RecordKind::Object {
-            if fields.is_empty() && expected.is_some_and(|ty| ty.deref(ctx).is::<JsonType>()) {
-                return Ok(self.intrinsic(ctx, Intrinsic::JsonObject, vec![]));
+            if expected.is_some_and(|ty| ty.deref(ctx).is::<JsonType>()) {
+                let object = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
+                for &(name, expr) in fields {
+                    let value = self.expression_with(ctx, expr, expected)?;
+                    self.json_put(ctx, object, name, value);
+                }
+                return Ok(object);
             }
             if let Some(ty) = expected
                 && ty.deref(ctx).is::<perry_mir::VariantType>()

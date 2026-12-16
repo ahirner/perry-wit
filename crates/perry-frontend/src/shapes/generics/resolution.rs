@@ -275,6 +275,17 @@ impl<'a, 'h> Resolver<'a, 'h> {
         Some(self.resolve(ty, Query::Record, 0)?.0)
     }
 
+    /// Expanding an alias must not erase the identity of a class or native object.
+    pub(crate) fn plain(&mut self, ty: Ty) -> Option<Ty> {
+        let shape = self.structure(ty)?;
+        (!self.reads_class_fields && self.native_base.is_none()).then_some(shape)
+    }
+
+    pub(crate) fn plain_record(mut self, ty: Ty) -> Option<Ty> {
+        let shape = self.plain(ty)?;
+        self.types.closed_record(shape).map(|_| shape)
+    }
+
     pub(crate) fn typeof_tag(&mut self, member: Ty) -> Option<&'static str> {
         let layout = self.structure(member).unwrap_or(member);
         self.types.typeof_tag(self.ctx, layout)
@@ -303,10 +314,15 @@ impl<'a, 'h> Resolver<'a, 'h> {
         members: &[Ty],
         reflective: impl Fn(ClassInstId) -> bool,
     ) -> UnionFamily {
-        let mut scalar = false;
-        let mut array = false;
-        let mut record = false;
-        let mut dictionary = false;
+        #[derive(PartialEq)]
+        enum Storage {
+            Value,
+            Array,
+            Dictionary,
+            Builtin(TypeName),
+        }
+        let mut storage = None;
+        let mut result = UnionFamily::Aggregate;
         for &member in members {
             let layout = self.structure(member).unwrap_or(member);
             if self.native_base.is_some()
@@ -317,29 +333,34 @@ impl<'a, 'h> Resolver<'a, 'h> {
             {
                 return UnionFamily::Boxed;
             }
-            match self.types.kind(layout) {
-                TyKind::Array(_) | TyKind::Tuple(_) => array = true,
-                TyKind::Cell { kind, .. } if kind.is_array() => array = true,
-                TyKind::Object { index, .. } => {
-                    record |= index.is_none();
-                    dictionary |= index.is_some();
+            let next = match self.types.kind(layout) {
+                TyKind::Array(_) | TyKind::Tuple(_) => Storage::Array,
+                TyKind::Cell { kind, .. } if kind.is_array() => Storage::Array,
+                TyKind::Object { index: Some(_), .. } => Storage::Dictionary,
+                TyKind::Object { .. } => Storage::Value,
+                TyKind::Named(name) | TyKind::Generic { base: name, .. }
+                    if self.decls.unshadowed(name)
+                        && perry_mir::ValueKind::builtin(name.get(self.ctx)).is_some() =>
+                {
+                    Storage::Builtin(name)
                 }
-                kind if kind.scalar().is_some() => scalar = true,
-                _ => {
-                    scalar |= self
+                kind if kind.scalar().is_some()
+                    || self
                         .types
                         .integer_domain(self.ctx, self.decls, member)
-                        .is_some_and(|domain| domain.bits() <= 32)
+                        .is_some_and(|domain| domain.bits() <= 32) =>
+                {
+                    result = UnionFamily::Scalar;
+                    Storage::Value
                 }
+                _ => continue,
+            };
+            if storage.as_ref().is_some_and(|old| *old != next) {
+                return UnionFamily::Boxed;
             }
+            storage = Some(next);
         }
-        if (array || dictionary) && (scalar || record) || array && dictionary {
-            UnionFamily::Boxed
-        } else if scalar {
-            UnionFamily::Scalar
-        } else {
-            UnionFamily::Aggregate
-        }
+        result
     }
 
     pub(crate) fn record(&mut self, ty: Ty, depth: usize) -> Option<PropertiesId> {
@@ -462,6 +483,45 @@ impl<'a, 'h> Resolver<'a, 'h> {
         }
         if query.aliases_only() {
             return None;
+        }
+        if base == crate::hir_compat::INTERSECTION {
+            let mut primitive = None;
+            let mut records = Vec::with_capacity(arguments.len());
+            for &arg in arguments {
+                let (ty, _) = self.resolve(arg, Query::Record, depth + 1)?;
+                let kind = self.types.kind(ty);
+                if kind.scalar().is_some() || matches!(kind, TyKind::Symbol) {
+                    primitive = Some(match primitive {
+                        Some(previous) if self.types.covers_alternatives(ty, previous) => previous,
+                        Some(previous) if !self.types.covers_alternatives(previous, ty) => {
+                            return None;
+                        }
+                        _ => ty,
+                    });
+                } else {
+                    records.push(self.types.closed_record(ty)?);
+                }
+            }
+            if let Some(ty) = primitive {
+                return Some((ty, depth));
+            }
+            let mut fields: Vec<ObjectProp> = Vec::new();
+            for props in records {
+                for &field in self.types.object_slice(props) {
+                    if let Some(shared) = fields.iter_mut().find(|f| f.name == field.name) {
+                        if self.types.covers_alternatives(shared.ty, field.ty) {
+                            shared.ty = field.ty;
+                        } else if !self.types.covers_alternatives(field.ty, shared.ty) {
+                            return None;
+                        }
+                        shared.optional &= field.optional;
+                        shared.readonly &= field.readonly;
+                    } else {
+                        fields.push(field);
+                    }
+                }
+            }
+            return Some((self.types.object(&fields, None), depth));
         }
         if base == "Record"
             && let &[key, value] = arguments

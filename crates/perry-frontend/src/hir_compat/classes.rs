@@ -1,8 +1,100 @@
 //! Class field declarations and constructor assignments preserved by Perry.
-use super::{Access, Expr, MemberKey, Reference, Stmt};
+use super::{Access, Binding, Expr, LocalId, Locals, MemberKey, Reference, Stmt};
 use perry_hir::ir::{Class, ClassField};
 use perry_parser::swc_ecma_ast as ast;
 use swc_common::util::take::Take;
+
+impl Locals<'_> {
+    pub(crate) fn checked_class_capture(
+        &self,
+        id: LocalId,
+    ) -> Option<crate::engine::types::NameId> {
+        if let Some(Binding::ClassCell(name)) = self.binding(id) {
+            return Some(name);
+        }
+        self.row(id)?.cell_guard()
+    }
+
+    /// HIR represents a mutable class capture with a synthetic one-element array.
+    /// Its generated store is PutValue on the binding, so the TDZ check follows the RHS.
+    pub(crate) fn checked_class_write<'a>(
+        &self,
+        reference: Reference<'a>,
+    ) -> Option<(LocalId, &'a Expr)> {
+        let Reference {
+            object: Expr::LocalGet(id),
+            key: MemberKey::Computed(Expr::Integer(0), 0),
+            access: Access::Assign(value),
+        } = reference
+        else {
+            return None;
+        };
+        self.checked_class_capture(*id).map(|_| (*id, value))
+    }
+}
+
+/// HIR gives each class member a fresh parameter or prologue local for
+/// the same capture. Connect these by the environment slot, independent of
+/// whether the definition or its method bodies were indexed first.
+#[derive(Default)]
+pub(crate) struct ClassCaptures<'h> {
+    inputs: rustc_hash::FxHashMap<&'h str, &'h [Expr]>,
+    aliases: Vec<(LocalId, &'h str, u32)>,
+}
+
+impl<'h> ClassCaptures<'h> {
+    pub(crate) fn register(&mut self, expr: &'h Expr) {
+        if let Expr::RegisterClassCaptures {
+            class_name,
+            captures,
+        }
+        | Expr::ClassExprFresh {
+            template: class_name,
+            captured_args: captures,
+            ..
+        } = expr
+        {
+            self.inputs.insert(class_name, captures);
+        }
+    }
+
+    pub(super) fn alias(&mut self, id: LocalId, value: &'h Expr) {
+        if let Expr::ClassEnvGet {
+            class_name, index, ..
+        }
+        | Expr::ClassCaptureValue {
+            class_name, index, ..
+        } = value
+        {
+            self.aliases.push((id, class_name, *index));
+        }
+    }
+
+    pub(crate) fn bind(mut self, locals: &mut Locals<'_>) {
+        loop {
+            let count = self.aliases.len();
+            self.aliases.retain(|&(alias, name, slot)| {
+                let Some(Expr::LocalGet(id)) = self
+                    .inputs
+                    .get(name)
+                    .and_then(|values| values.get(slot as usize))
+                else {
+                    return false;
+                };
+                let Some(name) = locals.checked_class_capture(*id) else {
+                    return true;
+                };
+                if let Some(local) = locals.index(alias) {
+                    locals.rows[local].role = Some(Binding::ClassCell(name));
+                }
+                false
+            });
+            if count == self.aliases.len() {
+                break;
+            }
+        }
+    }
+}
 
 pub(crate) fn super_arguments(expr: &Expr) -> Option<crate::source::Arguments<'_>> {
     use crate::source::Arguments;
@@ -34,7 +126,7 @@ pub(crate) enum ClassOp<'a> {
 pub(crate) struct FreshStatics<'a> {
     /// The binding through which the class's own code reads the class: itself, or the first
     /// element of it when that code captures it.
-    pub(crate) owner: Option<super::LocalId>,
+    pub(crate) owner: Option<LocalId>,
     pub(crate) definition_steps: &'a [Expr],
     named: &'a [(String, Expr)],
     computed: &'a [(String, Expr)],
@@ -419,7 +511,7 @@ pub(crate) fn direct_constructor(class: &Class) -> bool {
         })
 }
 
-fn assigned_parameter(class: &Class, stmt: &Stmt, field: &ClassField) -> Option<super::LocalId> {
+fn assigned_parameter(class: &Class, stmt: &Stmt, field: &ClassField) -> Option<LocalId> {
     let Stmt::Expr(expr) = stmt else { return None };
     if matches!(expr, Expr::PutValueSet { receiver, .. } if !matches!(receiver.as_ref(), Expr::This))
     {

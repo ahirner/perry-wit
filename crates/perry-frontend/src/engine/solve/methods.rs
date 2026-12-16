@@ -73,7 +73,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// with `receiver`, as a call of `f` would.
     fn eval_forwarded_call(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         call: SourceCall<'h>,
         function: &'h Expr,
         callee: Ty,
@@ -124,7 +124,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn eval_dynamic_method(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         call: SourceCall<'h>,
         object: &'h Expr,
         obj_ty: Ty,
@@ -142,7 +142,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn eval_method_call(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         call: SourceCall<'h>,
         callee: &'h Expr,
         object: &'h Expr,
@@ -155,21 +155,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         } = call;
 
         if let Some(args) = call.args.plain() {
-            if matches!(object, Expr::GlobalGet(_)) {
-                match name {
-                    "log" | "info" | "debug" | "error" | "warn"
-                        if matches!(object, Expr::GlobalGet(0)) =>
-                    {
-                        self.eval_args(s, args)?;
-                        return Ok(Ty::VOID);
-                    }
-                    "fetch" => {
-                        self.eval_args(s, args)?;
-                        let resp = self.types.named(self.ctx, "Response");
-                        return Ok(self.types.promise(resp));
-                    }
-                    _ => {}
-                }
+            if matches!(object, Expr::GlobalGet(0))
+                && matches!(name, "log" | "info" | "debug" | "error" | "warn")
+            {
+                self.eval_args(s, args)?;
+                return Ok(Ty::VOID);
             }
             if name == "toWeb"
                 && matches!(

@@ -135,7 +135,7 @@ jobs:
         path: dist/perry-wit-*.tgz
         if-no-files-found: error
 
-  test-jq-ts:
+  test-upstream:
     needs: flake-build
     runs-on: ubuntu-latest
     permissions:
@@ -156,13 +156,15 @@ jobs:
         name: perry-wit-x86_64-unknown-linux-musl
         path: dist
     - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
-    - name: Run upstream jq-ts tests against the release compiler
+    - name: Run upstream jq-ts and Zod tests against the release compiler
       run: |
         tar -xzf dist/perry-wit-x86_64-unknown-linux-musl.tar.gz -C dist
         export PERRY_WIT="$PWD/dist/perry-wit"
         nix shell --inputs-from . .#wasmtime nixpkgs#nodejs_26 nixpkgs#pnpm 'nixpkgs#jq^bin' -c bash -eu <<'EOF'
           pnpm --dir target/jq-ts install --frozen-lockfile --ignore-scripts
           node tests/upstream/jq-ts/run.mjs target/jq-ts --maxWorkers=3
+          npm ci --prefix tests/upstream/zod --ignore-scripts --no-audit --no-fund
+          node --frozen-intrinsics tests/upstream/zod/run.mjs
         EOF
 
   bench-perry:
@@ -209,7 +211,7 @@ jobs:
         cat artifacts/bench-perry/summary.md >> "$GITHUB_STEP_SUMMARY"
 
   release:
-    needs: [flake-build, site, test-jq-ts]
+    needs: [flake-build, site, test-upstream]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

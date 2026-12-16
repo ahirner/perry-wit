@@ -33,15 +33,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
-    pub(crate) fn kv_get(
+    pub(in crate::lower) fn kv_get(
         &mut self,
         ctx: &mut Context,
         coll: Value,
         key: Value,
-        k_ty: TypeHandle,
         v_ty: TypeHandle,
     ) -> Result<Value> {
-        let key = self.fit(ctx, key, k_ty)?;
+        let key = self.display(ctx, key)?;
         let opt_v_ty = admitting(ctx, v_ty, perry_mir::Absence::Undefined);
         self.lookup_entry(
             ctx,
@@ -55,16 +54,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
-    pub(crate) fn kv_set(
+    pub(in crate::lower) fn kv_set(
         &mut self,
         ctx: &mut Context,
         coll: Value,
         key: Value,
         val: Value,
     ) -> Result<Value> {
-        let (k_ty, v_ty, record) = dict_entry_types(ctx, coll.get_type(ctx))
+        let (_, v_ty, record) = dict_entry_types(ctx, coll.get_type(ctx))
             .ok_or_else(|| internal!("expected dictionary storage"))?;
-        let key = self.fit(ctx, key, k_ty)?;
+        let key = self.display(ctx, key)?;
         let val = self.fit(ctx, val, v_ty)?;
         self.lookup_entry(
             ctx,
@@ -82,14 +81,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
-    pub(crate) fn kv_delete(
+    pub(in crate::lower) fn kv_delete(
         &mut self,
         ctx: &mut Context,
         coll: Value,
         key: Value,
-        k_ty: TypeHandle,
     ) -> Result<Value> {
-        let key = self.fit(ctx, key, k_ty)?;
+        let key = self.display(ctx, key)?;
         self.retain_array(ctx, coll, |b, ctx, entry| {
             let matched = b.matches_key(ctx, entry, key)?;
             Ok(b.not(ctx, matched))

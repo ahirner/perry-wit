@@ -185,18 +185,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn request_instance(&mut self, req: InstanceReq<'_>) -> Result<InstanceId> {
-        self.request_instance_inner(req, false).map(|(id, _)| id)
-    }
-
-    pub(super) fn request_call(&mut self, req: InstanceReq<'_>) -> Result<(InstanceId, Ty)> {
-        self.request_instance_inner(req, true)
-    }
-
-    fn request_instance_inner(
-        &mut self,
-        req: InstanceReq<'_>,
-        read_result: bool,
-    ) -> Result<(InstanceId, Ty)> {
         let InstanceReq {
             witness,
             template,
@@ -426,18 +414,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.require_layout(actual, original);
             }
             self.instances[id].is_witness |= witness.is_some();
-            if self.inst_superseded.remove(id.index()) {
-                bump_count(&mut self.template_counts, template);
-                self.enqueue(id);
-            }
-            let result = caller.filter(|_| read_result).map_or(Ty::BOTTOM, |reader| {
-                self.read_loc(self.instances[id].return_loc, reader)
-            });
-            return Ok((id, result));
+            return Ok(id);
         }
 
         if self.template_counts[template] >= INSTANCE_BUDGET {
-            self.prune_unreachable();
+            self.refresh_reachability();
             if self.template_counts[template] >= INSTANCE_BUDGET {
                 return Err(self.budget_error(template, args_key, caller, call_byte_offset));
             }
@@ -542,10 +523,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             } else {
                 let incoming = supplied.unwrap_or(Ty::VOID);
-                let incoming = if self.index.locals.rows[local]
-                    .flags
-                    .contains(LocalFlags::REASSIGNED)
-                {
+                let incoming = if self.index.locals.rows[local].reassigned() {
                     self.types.widened(incoming)
                 } else {
                     incoming
@@ -574,7 +552,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else {
                 bound_ty
             };
-            let bound_ty = if invocation.boxed() || param.is_rest {
+            let bound_ty = if param.is_rest
+                && !self.types.fixes_layout(declared)
+                && let TyKind::Array(element) = self.types.kind(bound_ty)
+            {
+                self.types.cell(self.facts.alloc(element), CellKind::Array)
+            } else if invocation.boxed() || param.is_rest {
                 self.declaration_layout(bound_ty)
             } else {
                 bound_ty
@@ -677,13 +660,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.instance_index.insert(key, inst_id);
         self.inst_sites.push(InstanceSites::default());
         self.generated_calls.push(GeneratedCalls::default());
-        self.subscriptions.inputs.push(Vec::new());
         self.facts.origins.scopes.push(Default::default());
         self.enqueue(inst_id);
-        let result = caller.filter(|_| read_result).map_or(Ty::BOTTOM, |reader| {
-            self.read_loc(self.instances[inst_id].return_loc, reader)
-        });
-        Ok((inst_id, result))
+        Ok(inst_id)
     }
 
     fn budget_error(

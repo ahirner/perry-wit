@@ -207,10 +207,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             program::Parameter::Source(source)
             | program::Parameter::Arguments(source, _)
             | program::Parameter::Capture(source, _) => {
-                if let Some(crate::engine::Storage::Boxed { ty, init }) =
+                if let Some(crate::engine::Storage::Boxed { ty, local }) =
                     self.local_storage(source.id)
                 {
-                    let layout = self.shapes.box_layout(ctx, ty, init)?;
+                    let layout = self.shapes.box_layout(ctx, ty, local)?;
                     return self.declare_cell(ctx, source.id, layout, value);
                 }
                 let binding = param.binding;
@@ -252,9 +252,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                         EnvironmentField::Capture { local, ty, cell } => {
                             let captured = self.capture_field(ctx, value, slot)?;
                             let mut binding = self.initialized_local(ctx, captured);
-                            if let Some(init) = cell {
-                                let (_, payload) = self.shapes.box_layout(ctx, ty, init)?;
-                                binding = binding.captured(payload);
+                            if cell {
+                                binding = binding.captured(self.shapes.box_layout(ctx, ty, local)?);
                             }
                             self.shapes.bindings.insert(local, binding)?;
                         }
@@ -402,14 +401,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         args: &'s [Expr],
         byte_offset: u32,
     ) -> Result<Option<Value>> {
-        if let Some((local, value)) = hir_compat::checked_local(callee, args) {
-            let value = value.map(|value| self.expression(ctx, value)).transpose()?;
-            let slot = self.local(ctx, local)?;
-            self.load(ctx, slot)?;
-            return Ok(value);
-        }
         if let Some(call) = hir_compat::runtime_call(callee, args) {
             return match call {
+                RuntimeCall::ToNumeric(expr) => {
+                    let value = self.expression(ctx, expr)?;
+                    let [number] = self.map_numeric(ctx, value, |_, _, value, _| Ok([value]))?;
+                    Ok(Some(number))
+                }
                 RuntimeCall::AppendArraySlot(array, value) => {
                     let array = self.defined_operand(ctx, array)?;
                     self.append_slot(ctx, array, value)?;
@@ -503,16 +501,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         } = callee
             && matches!(**object, Expr::GlobalGet(0))
         {
-            if property == "fetch" {
-                return self.fetch(ctx, args).map(Some);
-            }
             let intrinsic = match property.as_str() {
                 "log" | "info" | "debug" => Intrinsic::PrintOut,
                 "error" | "warn" => Intrinsic::PrintErr,
                 other => bail_unsupported!("console.{other} is not supported yet"),
             };
             let line = self.console_line(ctx, args)?;
-            self.call_intrinsic(ctx, intrinsic, vec![line]);
+            self.intrinsic_void(ctx, intrinsic, vec![line]);
             return Ok(None);
         }
         if let Some((object, property)) = hir_compat::member(callee)
@@ -729,7 +724,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             (Resolve(Settlement::Thenable(target)), [value]) => {
                 let value = self.expression(ctx, value)?;
-                self.assimilate(ctx, target, value, Adoption::Observe)
+                self.assimilate(ctx, target, value, None)
             }
             (Resolve(_), []) => {
                 let undef = self.absent_literal(ctx, false, expected_settled)?;
@@ -765,13 +760,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let op = PromiseCombinatorOp::new(ctx, combinator, inputs).ok_or_else(|| {
                     unsupported!("Promise combinators take an array of promises of one type")
                 })?;
-                let result = self.emit_value(op, ctx);
-                match (combinator, value) {
-                    (Combinator::Race, Settlement::Thenable(target)) => {
-                        self.assimilate(ctx, target, result, Adoption::Resolve)
-                    }
-                    _ => Ok(result),
-                }
+                Ok(self.emit_value(op, ctx))
             }
             (Unsupported(id), _) => Err(Diagnostic::unsupported(
                 self.shapes.types.source.name_str(id).to_owned(),
@@ -784,7 +773,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         inputs: &'s Expr,
-        plan: crate::source::Settlement,
+        plan: crate::source::CombinatorInput,
     ) -> Result<Value> {
         use crate::lower::control_flow::{ArrayOutput, Holes, Input};
         use crate::source::Settlement;
@@ -795,21 +784,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let array = self.expression(ctx, inputs)?;
         let input = match perry_mir::typed::<ArrayType>(ctx, array.get_type(ctx)) {
-            Some(ty)
-                if !self.shapes.specialization.flags.sparse_arrays()
-                    && ty.deref(ctx).element() == promise =>
-            {
-                return Ok(array);
-            }
+            Some(ty) if ty.deref(ctx).element() == promise => return Ok(array),
             Some(_) => Input::Array(array, Holes::Dense),
             None => self.iterable_input(ctx, array)?,
         };
         self.collect_items(ctx, input, |b, ctx, item, _, _| {
             let value = match plan {
-                Settlement::Thenable(target) => {
-                    b.assimilate(ctx, target, item, Adoption::Observe)?
-                }
-                Settlement::Native(_) => b.coerce_promise(ctx, item, settled)?,
+                Settlement::Native(_) => b.coerce_promise(ctx, item, settled, Adoption::Observe)?,
                 Settlement::Direct(_) => {
                     let item = b.fit(ctx, item, settled)?;
                     b.emit_value(PromiseResolvedOp::new(ctx, item), ctx)

@@ -4,7 +4,7 @@ use super::*;
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_member_assignment(
         &mut self,
-        s: &mut EvalState<'h>,
+        s: &mut EvalState,
         expr: &'h Expr,
         receiver: Ty,
         key: hir_compat::MemberKey<'h>,
@@ -89,6 +89,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ty)
     }
 
+    pub(super) fn coerce_numeric(&mut self, reader: InstanceId, ty: Ty) -> Result<Ty> {
+        self.convert_to_primitive(reader, ty)?;
+        Ok(self.numeric_result(ty))
+    }
+
     pub(super) fn numeric_result(&mut self, ty: Ty) -> Ty {
         match ty {
             Ty::BIGINT | Ty::DYNAMIC | Ty::BOTTOM => ty,
@@ -111,7 +116,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn assign_property(
         &mut self,
-        s: &EvalState<'h>,
+        s: &EvalState,
         site: &'h Expr,
         obj_def: Ty,
         property: &str,
@@ -220,11 +225,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             .index
             .class(self.class_insts[class].class)
             .identity_template()
-            .is_some_and(|template| self.is_dynamic(template, inst_id))
+            .is_some_and(|template| self.facts.query(inst_id, Flag::Dynamic(template)))
         {
             self.record_coercion(inst_id, value, ty, Ty::DYNAMIC);
         }
-        self.read_loc(loc, inst_id)
+        self.facts.read_storage(inst_id, loc).1
     }
 
     pub(super) fn request_accessor(

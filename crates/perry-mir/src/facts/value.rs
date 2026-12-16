@@ -3,7 +3,7 @@ use crate::Absence;
 use pliron::{context::Context, r#type::TypeHandle};
 
 /// Possible present, null and undefined states; the empty set is an unreachable value.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Presence(u8);
 
 impl Presence {

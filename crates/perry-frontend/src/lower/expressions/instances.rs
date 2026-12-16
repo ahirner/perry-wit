@@ -8,6 +8,22 @@ use crate::lower::classes::Heritage;
 use crate::source::constructors;
 
 impl<'s> FunctionBuilder<'s, '_> {
+    fn regex_text(&mut self, ctx: &mut Context, value: Option<Value>) -> Result<Value> {
+        let Some(value) = value else {
+            return Ok(self.string(ctx, ""));
+        };
+        if Kind::of(ctx, value.get_type(ctx)) == Some(Kind::String) {
+            return Ok(value);
+        }
+        let undefined = self.is_undefined(ctx, value)?;
+        self.choose_string(
+            ctx,
+            undefined,
+            |b, ctx| Ok(b.string(ctx, "")),
+            |b, ctx| b.display(ctx, value),
+        )
+    }
+
     pub(in crate::lower) fn site(&self, expr: &Expr) -> Result<SiteEntry> {
         self.shapes
             .specialization
@@ -19,6 +35,23 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.site(expr)?.erased)
     }
 
+    pub(in crate::lower) fn with_runtime_site<T>(
+        &mut self,
+        expr: &Expr,
+        apply: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let site = self
+            .shapes
+            .specialization
+            .instances
+            .expressions()
+            .index(expr);
+        let previous = std::mem::replace(&mut self.runtime_site, site);
+        let value = apply(self);
+        self.runtime_site = previous;
+        value
+    }
+
     pub(in crate::lower) fn instance_operand(
         &mut self,
         ctx: &mut Context,
@@ -27,14 +60,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         required: bool,
     ) -> Result<Option<Value>> {
         let site = self.site(expr)?;
-        let previous = std::mem::replace(
-            &mut self.runtime_site,
-            self.shapes
-                .specialization
-                .instances
-                .expressions()
-                .index(expr),
-        );
         let read = |b: &mut Self, ctx: &mut Context, input, required| -> Result<Option<Value>> {
             let value = b.instance_value(ctx, expr, input, site.resolution, required)?;
             let (Some(value), Some(ty)) = (value, site.narrowed) else {
@@ -51,21 +76,22 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Ok(Some(value))
             }
         };
-        let result = if let Some(conversion) = site.conversion {
-            if !conversion.reads_operand() {
-                self.discard_function_operand(ctx, expr)?;
+        self.with_runtime_site(expr, |builder| {
+            if let Some(conversion) = site.conversion {
+                if !conversion.reads_operand() {
+                    builder.discard_function_operand(ctx, expr)?;
+                }
+                conversion
+                    .emit(builder, ctx, |b, ctx, input| {
+                        read(b, ctx, input, true)?
+                            .ok_or_else(|| internal!("missing value operand for conversion"))
+                    })
+                    .map(Some)
+            } else {
+                read(builder, ctx, expected, required)
             }
-            conversion
-                .emit(self, ctx, |b, ctx, input| {
-                    read(b, ctx, input, true)?
-                        .ok_or_else(|| internal!("missing value operand for conversion"))
-                })
-                .map(Some)
-        } else {
-            read(self, ctx, expected, required)
-        };
-        self.runtime_site = previous;
-        result.map_err(|e| self.shapes.locations.annotate_expression(e, expr))
+        })
+        .map_err(|e| self.shapes.locations.annotate_expression(e, expr))
     }
 
     pub(in crate::lower) fn instance_value(
@@ -316,28 +342,39 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.generator_object(ctx, resume, kind)?
             }
             (Literal(value), _) => return self.source_operand(ctx, value, expected, required),
-            (Regex(literal), _) => {
-                let args = constructors::regexp(expr);
-                if literal.is_none()
-                    && let Some(args) = args
-                    && args.flags.is_none()
-                    && let Some(pattern) = args.pattern
+            (Regex(None), _) => {
+                let args = constructors::regexp(expr)
+                    .ok_or_else(|| internal!("missing RegExp operands"))?;
+                let pattern = args
+                    .pattern
+                    .map(|expr| self.expression(ctx, expr))
+                    .transpose()?;
+                let flags = args
+                    .flags
+                    .map(|expr| self.expression(ctx, expr))
+                    .transpose()?;
+                for extra in args.extra {
+                    self.effect(ctx, extra)?;
+                }
+                let pattern = if let Some(value) = pattern
+                    && kind(ctx, value)? == Kind::Regex
                 {
-                    let value = self.expression(ctx, pattern)?;
-                    if kind(ctx, value)? == Kind::Regex {
-                        for extra in args.extra {
-                            self.effect(ctx, extra)?;
-                        }
+                    if flags.is_none() {
                         return Ok(Some(if args.construct {
                             self.intrinsic(ctx, Intrinsic::RegexClone, vec![value])
                         } else {
                             value
                         }));
                     }
-                }
-                let literal = literal.ok_or_else(|| {
-                    unsupported!("RegExp construction is unsupported; use a bounded regex literal")
-                })?;
+                    self.intrinsic(ctx, Intrinsic::RegexSource, vec![value])
+                } else {
+                    self.regex_text(ctx, pattern)?
+                };
+                let flags = self.regex_text(ctx, flags)?;
+                self.intrinsic(ctx, Intrinsic::RegexCompile, vec![pattern, flags])
+            }
+            (Regex(Some(literal)), _) => {
+                let args = constructors::regexp(expr);
                 for arg in args.into_iter().flat_map(|args| args.operands()) {
                     self.effect(ctx, arg)?;
                 }
@@ -456,7 +493,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                         )
                     }
                     Some(context)
-                        if !(spread && ty == crate::engine::types::Ty::DYNAMIC)
+                        if !(spread && ty == crate::engine::types::Ty::DYNAMIC
+                            || self.shapes.types.source.is_promise_ty(ty))
                             && matches!(
                                 Kind::of(ctx, present_type(ctx, context)),
                                 Some(Kind::Record | Kind::Variant | Kind::ValueUnion | Kind::Array)
@@ -524,25 +562,54 @@ impl<'s> FunctionBuilder<'s, '_> {
             ) => self.new_promise(ctx, value_loc, executor, args)?,
             (DynamicAwait(target), Expr::Await(operand, _)) => {
                 let value = self.expression(ctx, operand)?;
-                let promise = self.assimilate(ctx, target, value, Adoption::Observe)?;
-                self.emit_value(AwaitOp::new(ctx, promise).to_diag(ctx)?, ctx)
+                let value = self.box_json(ctx, value)?;
+                let input = self.intrinsic(ctx, Intrinsic::JsonPromiseOrigin, vec![value]);
+                let plain = self.is_nullish(ctx, input)?;
+                let ty = JsonType::get(ctx).into();
+                self.choose(
+                    ctx,
+                    ty,
+                    plain,
+                    |b, ctx| {
+                        let promise = b.assimilate(ctx, target, value, None)?;
+                        b.adopt(ctx, promise)
+                    },
+                    |b, ctx| {
+                        let native = b.defined(ctx, input)?;
+                        b.adopt(ctx, native)?;
+                        Ok(b.intrinsic(ctx, Intrinsic::JsonPromiseValue, vec![value]))
+                    },
+                )?
             }
             (ReadFile { text }, Expr::Call { args, .. }) => self.read_file(ctx, args, text)?,
-            (CollectionNew(ty, init), Expr::Call { args, .. }) => {
-                use crate::engine::solve::CollectionInit;
-                let carrier = self.shapes.resolved_binding(ty)?.carrier;
-                let layout = self
-                    .shapes
-                    .collection_box(ctx, carrier)
-                    .ok_or_else(|| internal!("expected a collection layout"))?;
-                let layout = expected
-                    .filter(|_| matches!(init, CollectionInit::Contextual))
-                    .and_then(|ty| {
-                        self.shapes
-                            .boxed_collection(ctx, ty, layout.fields.entry_kind())
-                    })
-                    .unwrap_or(layout);
-                let out = self.alloc_collection_box(ctx, layout);
+            (CollectionNew(storage, init), Expr::Call { args, .. }) => {
+                use crate::engine::solve::{CollectionInit, CollectionStorage};
+                use crate::source::CollectionKind;
+                let out = match storage {
+                    CollectionStorage::Weak(kind) => self.intrinsic(
+                        ctx,
+                        match kind {
+                            CollectionKind::Map => Intrinsic::WeakNew,
+                            CollectionKind::Set => Intrinsic::WeakSetNew,
+                        },
+                        vec![],
+                    ),
+                    CollectionStorage::Entries(ty) => {
+                        let carrier = self.shapes.resolved_binding(ty)?.carrier;
+                        let layout = self
+                            .shapes
+                            .collection_box(ctx, carrier)
+                            .ok_or_else(|| internal!("expected a collection layout"))?;
+                        let layout = expected
+                            .filter(|_| matches!(init, CollectionInit::Contextual))
+                            .and_then(|ty| {
+                                self.shapes
+                                    .boxed_collection(ctx, ty, layout.fields.entry_kind())
+                            })
+                            .unwrap_or(layout);
+                        self.alloc_collection_box(ctx, layout)
+                    }
+                };
                 if let CollectionInit::Populate(target) = init {
                     CallTarget::Method(FunctionTarget::Direct(target)).invoke(
                         self,

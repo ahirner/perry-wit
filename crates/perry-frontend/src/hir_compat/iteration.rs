@@ -14,12 +14,18 @@ pub(crate) struct Locals<'h> {
 enum LocalSlot {
     #[default]
     Vacant,
-    Reserved(TemplateId),
+    Reserved {
+        owner: TemplateId,
+        guarded: bool,
+    },
     Bound(LocalIdx),
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Binding {
+    ClassCell(crate::engine::types::NameId),
+    PerIteration,
+    Element,
     Step,
     Guard,
     Expanded,
@@ -140,7 +146,6 @@ fn definition(stmt: &Stmt) -> Option<(LocalId, &Expr)> {
 pub(crate) struct Iteration<'a> {
     pub(crate) binding: LocalId,
     pub(crate) source: &'a Expr,
-    pub(crate) dense: bool,
 }
 
 impl<'h> Locals<'h> {
@@ -153,15 +158,10 @@ impl<'h> Locals<'h> {
         else {
             return None;
         };
-        self.row(*id)?
-            .flags
-            .contains(LocalFlags::FOR_OF)
-            .then_some(Iteration {
-                binding: *id,
-                source,
-                // A fresh literal has no earlier aliases. Holes lower to ArraySpread.
-                dense: matches!(source, Expr::Array(..)),
-            })
+        matches!(self.binding(*id), Some(Binding::Element)).then_some(Iteration {
+            binding: *id,
+            source,
+        })
     }
 
     pub(crate) fn index(&self, id: LocalId) -> Option<LocalIdx> {
@@ -181,21 +181,24 @@ impl<'h> Locals<'h> {
         self.ids.len() as LocalId
     }
 
-    pub(crate) fn reserve(&mut self, id: LocalId, owner: TemplateId) {
+    pub(crate) fn reserve(&mut self, id: LocalId, owner: TemplateId, guarded: bool) {
         self.reserve_ids(id as usize + 1);
-        if let Some(slot @ (LocalSlot::Vacant | LocalSlot::Reserved(_))) =
-            self.ids.get_mut(id as usize)
-        {
-            *slot = LocalSlot::Reserved(owner);
+        match self.ids.get_mut(id as usize) {
+            Some(slot @ LocalSlot::Vacant) => *slot = LocalSlot::Reserved { owner, guarded },
+            Some(LocalSlot::Reserved {
+                guarded: checked, ..
+            }) => *checked |= guarded,
+            _ => {}
         }
     }
 
-    pub(crate) fn declaration_owner(&self, id: LocalId, current: TemplateId) -> TemplateId {
+    pub(crate) fn declaration(&self, id: LocalId, current: TemplateId) -> (TemplateId, bool) {
         match self.ids.get(id as usize) {
-            Some(LocalSlot::Reserved(owner)) => *owner,
-            _ => current,
+            Some(LocalSlot::Reserved { owner, guarded }) => (*owner, *guarded),
+            _ => (current, false),
         }
     }
+
     pub(crate) fn row(&self, id: LocalId) -> Option<&LocalInfo> {
         Some(&self.rows[self.index(id)?])
     }
@@ -207,11 +210,16 @@ impl<'h> Locals<'h> {
         index
     }
 
-    pub(crate) fn index_definition(&mut self, stmt: &Stmt) {
+    pub(crate) fn index_definition(
+        &mut self,
+        stmt: &'h Stmt,
+        classes: &mut super::ClassCaptures<'h>,
+    ) {
         let Some((id, init)) = definition(stmt) else {
             return;
         };
         let Some(local) = self.index(id) else { return };
+        classes.alias(id, init);
         let binding = match runtime(init) {
             Some(("arrayRecordNeedsIterator", [])) => Binding::Guard,
             Some(("arrayRecordNeedsIterator", [Expr::LocalSet(local, source), ..])) if matches!(&**source, Expr::LocalGet(other) if other == local) => {
@@ -225,7 +233,7 @@ impl<'h> Locals<'h> {
                     if let Expr::LocalGet(id) = value
                         && let Some(value) = self.index(*id)
                     {
-                        self.rows[value].iteration = Some(Binding::Temporary);
+                        self.rows[value].role = Some(Binding::Temporary);
                     }
                 }
                 Binding::Expanded
@@ -237,11 +245,11 @@ impl<'h> Locals<'h> {
             }
             _ => return,
         };
-        self.rows[local].iteration = Some(binding);
+        self.rows[local].role = Some(binding);
     }
 
-    fn binding(&self, id: LocalId) -> Option<Binding> {
-        self.row(id)?.iteration
+    pub(crate) fn binding(&self, id: LocalId) -> Option<Binding> {
+        self.row(id)?.role
     }
 
     pub(crate) fn iterator_result<'a>(&self, stmts: &'a [Stmt]) -> Option<(&'a Expr, bool)> {
@@ -405,7 +413,7 @@ impl<'h> Locals<'h> {
             && self.rows[local].flags.contains(LocalFlags::GENERATED)
         {
             // Initialization and release write undefined outside the yielded value's lifetime.
-            self.rows[local].iteration = Some(Binding::YieldedValue);
+            self.rows[local].role = Some(Binding::YieldedValue);
         }
     }
 

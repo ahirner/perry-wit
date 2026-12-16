@@ -29,7 +29,6 @@ pub(crate) fn normalize_json_copy(
     ctx: &mut Context,
     analyses: &mut AnalysisManager,
 ) -> Result<PassResult> {
-    let facts = analyses.get_analysis::<crate::ProgramFacts>(root, ctx)?;
     let mut rewrites = Vec::new();
     let mut missed = 0;
 
@@ -38,6 +37,7 @@ pub(crate) fn normalize_json_copy(
             let Some(site) = ParseStringifySite::at(ctx, op) else {
                 continue;
             };
+            let facts = analyses.get_analysis::<crate::ProgramFacts>(root, ctx)?;
             if can_rewrite_parse_stringify(ctx, &facts, func, &site)? {
                 rewrites.push(site);
             } else {
