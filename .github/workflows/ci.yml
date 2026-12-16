@@ -21,14 +21,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
     steps:
-    - uses: endersonmenezes/free-disk-space@8b8cd4e2277836962939a8f3b4ea0ee4bc006156 # v4.0.1
-      with:
-        rm_cmd: "rmz"
-        remove_android: true
-        remove_dotnet: true
-        remove_haskell: true
-        remove_tool_cache: true
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
@@ -40,25 +36,43 @@ jobs:
         name: 'cybertreiber'
         authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      id: rust
       with:
         cmd-format: nix develop -c {0}
-        key: ${{ hashFiles('flake.lock') }}
+        key: ${{ hashFiles('flake.nix', 'flake.lock') }}
+        cache-directories: ${{ runner.temp }}/cargo-git-deps
         workspaces: |
           . -> target
           runtime -> target
-        cache-workspace-crates: true
+    - name: Use the compiler build's vendored Git dependencies
+      env:
+        CACHE_HIT: ${{ steps.rust.outputs.cache-hit }}
+      run: |
+        # Evaluating the flake would fetch Git histories even on a cache hit.
+        path="$RUNNER_TEMP/cargo-git-deps"
+        if [[ "$CACHE_HIT" != true ]] || ! read -r vendor < "$path" ||
+           ! nix build --no-link "$vendor"; then
+          vendor=$(nix build --no-link --print-out-paths .#cargo-git-deps)
+          echo "$vendor" > "$path"
+        fi
+        ln -s "$vendor/config.toml" "$HOME/.cargo/config.toml"
     - name: Run tests, benchmarks, conformance, and clippy
       run: |
-        nix develop -c bash -euo pipefail -c '
+        nix develop -c bash -euo pipefail <<'EOF'
           cargo fetch --manifest-path runtime/Cargo.toml --locked
           cargo test --workspace --locked
-          cargo test --locked --test benchmark -- --ignored --nocapture
+          cargo test --workspace --locked --test benchmark -- --ignored --nocapture
+          # Cargo builds this binary for the conformance integration tests.
+          "$CARGO_TARGET_DIR/debug/perry-conformance" check
           cargo test --manifest-path runtime/Cargo.toml --target-dir runtime/target --workspace --locked
           cargo test --manifest-path runtime/Cargo.toml --target-dir runtime/target -p perry-runtime --all-features --locked
           cargo clippy --manifest-path runtime/Cargo.toml --target-dir runtime/target --workspace --all-targets --all-features --locked -- -D warnings
-          cargo run --locked -p perry-conformance -- check
           cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-        '
+        EOF
+    - name: Report build size and free space before caching
+      run: |
+        du -sh target runtime/target
+        df -h .
 
   flake-build:
     strategy:
