@@ -373,6 +373,10 @@ const holder = { get f() { marks++; return () => marks++; } };
 void (holder.f, () => ++marks);
 let select = x => (select = typeof x === "number" ? v => v + 2 : v => v, select(x));
 console.log(select(3), select(4), marks);
+function optional(n, value) { return n === 1 ? value : n === 2 ? null : undefined; }
+const nil = optional(2, select), missing = optional(3, select);
+console.log(nil == missing, nil === missing, optional(1, select) == select);
+console.log(optional(1, 4) != 4, optional(2, 4) == optional(3, 4));
 function unobserved() {}
 unobserved.check = check
 "#,
@@ -381,7 +385,7 @@ unobserved.check = check
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\nundefined true false 2 true\n4 present\ntrue\ntrue\n[object Arguments] 0,1 true true\ntrue\nundefined\n4 4\n7 5\n7 7 9 3\n0 1 2 false true true true true\n5 6 1\n"
+        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\nundefined true false 2 true\n4 present\ntrue\ntrue\n[object Arguments] 0,1 true true\ntrue\nundefined\n4 4\n7 5\n7 7 9 3\n0 1 2 false true true true true\n5 6 1\ntrue false true\nfalse true\n"
     );
     Ok(())
 }

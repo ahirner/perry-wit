@@ -687,12 +687,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 },
             ),
         };
-        for null in [true, false] {
-            if let Some(test) = self.sentinel_test(ctx, callee, null) {
-                let next = self.enter_case(ctx, test);
-                self.raise_non_callable(ctx);
-                self.switch_to(next);
-            }
+        if self.is_optional(ctx, callee) {
+            let absent = self.is_nullish(ctx, callee)?;
+            let next = self.enter_case(ctx, absent);
+            self.raise_non_callable(ctx);
+            self.switch_to(next);
         }
         let callee = self.defined(ctx, callee)?;
         let mut arms = arms.iter().peekable();
@@ -758,10 +757,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let result = StringType::get(ctx).into();
         let done = self.result_block(ctx, result);
-        for (null, label) in [(true, "object"), (false, "undefined")] {
-            if let Some(test) = self.sentinel_test(ctx, value, null) {
-                let label = self.string(ctx, label);
-                self.yield_if(ctx, done, test, [label]);
+        if let Some(states) = absence(ctx, value.get_type(ctx)) {
+            if states.admits_null() {
+                let null = self.is_null(ctx, value)?;
+                let label = self.string(ctx, "object");
+                self.yield_if(ctx, done, null, [label]);
+            }
+            if states.admits_undefined() {
+                let undefined = self.is_undefined(ctx, value)?;
+                let label = self.string(ctx, "undefined");
+                self.yield_if(ctx, done, undefined, [label]);
             }
         }
         let label = self.string(ctx, "function");
@@ -793,24 +798,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         }) {
             Some(target) => self.fit(ctx, value, target),
             None => Ok(value),
-        }
-    }
-
-    pub(super) fn sentinel_test(
-        &mut self,
-        ctx: &mut Context,
-        value: Value,
-        null: bool,
-    ) -> Option<Value> {
-        let state = absence(ctx, value.get_type(ctx))?;
-        if null {
-            state
-                .admits_null()
-                .then(|| self.emit_value(IsNullOp::new(ctx, value), ctx))
-        } else {
-            state
-                .admits_undefined()
-                .then(|| self.emit_value(IsUndefinedOp::new(ctx, value), ctx))
         }
     }
 }
