@@ -64,7 +64,8 @@ enum Fact<'s> {
     Present(LocalId, Presence),
     Assigned,
     Stored(&'s str, ExprIdx),
-    Excludes(Absence),
+    NotNull,
+    Defined,
 }
 
 /// The `tag` of a variant literal: an object literal or a constructor call whose literal fields
@@ -201,11 +202,23 @@ impl<'s> Guards<'s> {
         })
     }
 
+    // Branch joins intersect individual facts. For example, both
+    // `if (x)` and `if (x !== null)` rule out null.
+    pub(crate) fn exclude(&mut self, path: Path<'s>, states: Absence) {
+        if states.admits_null() {
+            self.push(path.clone(), Fact::NotNull);
+        }
+        if states.admits_undefined() {
+            self.push(path, Fact::Defined);
+        }
+    }
+
     /// The absence states the guards exclude for the value `path` reads.
     pub(crate) fn excluded(&self, path: &Path<'s>) -> Option<Absence> {
         self.facts(path)
             .filter_map(|fact| match fact {
-                Fact::Excludes(state) => Some(state),
+                Fact::NotNull => Some(Absence::Null),
+                Fact::Defined => Some(Absence::Undefined),
                 Fact::Array(true) => Some(Absence::Both),
                 _ => None,
             })
@@ -316,7 +329,7 @@ impl<'s> Guards<'s> {
                 return;
             }
             Expr::LocalGet(local) if truth => {
-                self.push(Path::local(*local), Fact::Excludes(Absence::Both));
+                self.exclude(Path::local(*local), Absence::Both);
                 return;
             }
             _ => return,
@@ -330,7 +343,7 @@ impl<'s> Guards<'s> {
             && truth == excluded_when
             && let Some(path) = path(tested)
         {
-            self.push(path, Fact::Excludes(absence));
+            self.exclude(path, absence);
         }
     }
 

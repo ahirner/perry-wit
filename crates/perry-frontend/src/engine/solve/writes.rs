@@ -220,7 +220,16 @@ impl<'h> Solver<'h, '_> {
             self.guards.store(id, name, source);
         }
         if let Expr::LocalSet(id, value) = expr {
-            let tag = self.types.typeof_tag(self.ctx, self.operand(value).ty);
+            let ty = self.operand(value).ty;
+            // An unresolved assignment contributes no value yet. Replaying
+            // the body reconstructs these guards when its operand grows.
+            for state in [Absence::Null, Absence::Undefined] {
+                if ty == Ty::BOTTOM || !self.types.may_be_absent(ty, state) {
+                    self.guards
+                        .exclude(crate::narrowing::Path::local(*id), state);
+                }
+            }
+            let tag = self.types.typeof_tag(self.ctx, ty);
             self.guards.assigned(
                 *id,
                 value,

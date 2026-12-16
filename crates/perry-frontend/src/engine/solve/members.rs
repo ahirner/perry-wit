@@ -92,7 +92,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let present = self.types.strip_nullish(narrowed).0;
         if !matches!(
             self.types.kind(present),
-            TyKind::Void | TyKind::Bottom | TyKind::Never | TyKind::Union(_)
+            TyKind::Void | TyKind::Bottom | TyKind::Never
         ) {
             self.site_mut(inst, expr)?.narrowed = Some(narrowed);
         }

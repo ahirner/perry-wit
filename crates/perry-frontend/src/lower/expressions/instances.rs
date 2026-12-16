@@ -483,7 +483,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                         )
                     }
                     Some(context)
-                        if !(spread && ty == crate::engine::types::Ty::DYNAMIC)
+                        if !(spread && ty == crate::engine::types::Ty::DYNAMIC
+                            || self.shapes.types.source.is_promise_ty(ty))
                             && matches!(
                                 Kind::of(ctx, present_type(ctx, context)),
                                 Some(Kind::Record | Kind::Variant | Kind::ValueUnion | Kind::Array)

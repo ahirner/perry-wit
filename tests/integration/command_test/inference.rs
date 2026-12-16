@@ -769,11 +769,33 @@ async function sequence(x) {
   return values.join(",");
 }
 console.log(await sequence("5"));
+let pending = null, stored = null;
+async function readCached() {
+    if (!pending) pending = Promise.resolve({n: 7}).then(v => { stored = v; return v; });
+    return stored ? Promise.resolve(stored) : pending;
+}
+const item = await readCached();
+console.log(item.n, item === await readCached());
+async function choose(flag: boolean) {
+    const reason = {code: 1};
+    const failed = new Promise((_, reject) => { if (flag) reject(reason); });
+    let selected = null;
+    if (flag) selected = failed;
+    else selected = new Promise(resolve => resolve({n: 7}));
+    let order = "";
+    selected.then(v => { order += v.n; }, e => { order += e === reason ? "R" : "?"; });
+    queueMicrotask(() => { order += "Q"; });
+    let result;
+    try { result = (await selected).n; } catch (e) { result = e === reason; }
+    console.log(selected === failed, order, result);
+}
+await choose(true);
+await choose(false);
 function stop(n) { throw n; }
 try { [1].find(() => stop(1)); } catch (e) { console.log(e); }
 try { console.log(stop(2) < stop(3)); } catch (e) { console.log(e); }
 "#,
-            "true\nn1\ngo\nnull 7\n1\n2\ncaught 1\n3\ncaught:x\n3,5\nrecovered\n5,55,5\n1\n2\n",
+            "true\nn1\ngo\nnull 7\n1\n2\ncaught 1\n3\ncaught:x\n3,5\nrecovered\n5,55,5\n7 true\ntrue RQ true\nfalse 7Q 7\n1\n2\n",
         ),
         (
             "capture_owners_and_mutual_recursion",
