@@ -22,7 +22,6 @@ jobs:
     permissions:
       contents: read
     env:
-      CARGO_NET_OFFLINE: "true"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_DEV_OPT_LEVEL: "1"
     steps:
@@ -36,21 +35,31 @@ jobs:
       with:
         name: 'cybertreiber'
         authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
-    - name: Use the compiler build's vendored Cargo dependencies
-      run: |
-        vendor=$(nix build --no-link --print-out-paths .#perry-wit.cargoVendorDir)
-        install -Dm644 "$vendor/config.toml" "$RUNNER_TEMP/cargo/config.toml"
-        echo "CARGO_HOME=$RUNNER_TEMP/cargo" >> "$GITHUB_ENV"
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      id: rust
       with:
         cmd-format: nix develop -c {0}
-        key: ${{ hashFiles('flake.lock') }}
+        key: ${{ hashFiles('flake.nix', 'flake.lock') }}
+        cache-directories: ${{ runner.temp }}/cargo-git-deps
         workspaces: |
           . -> target
           runtime -> target
+    - name: Use the compiler build's vendored Git dependencies
+      env:
+        CACHE_HIT: ${{ steps.rust.outputs.cache-hit }}
+      run: |
+        # Evaluating the flake would fetch Git histories even on a cache hit.
+        path="$RUNNER_TEMP/cargo-git-deps"
+        if [[ "$CACHE_HIT" != true ]] || ! read -r vendor < "$path" ||
+           ! nix build --no-link "$vendor"; then
+          vendor=$(nix build --no-link --print-out-paths .#cargo-git-deps)
+          echo "$vendor" > "$path"
+        fi
+        ln -s "$vendor/config.toml" "$HOME/.cargo/config.toml"
     - name: Run tests, benchmarks, conformance, and clippy
       run: |
         nix develop -c bash -euo pipefail <<'EOF'
+          cargo fetch --manifest-path runtime/Cargo.toml --locked
           cargo test --workspace --locked
           cargo test --workspace --locked --test benchmark -- --ignored --nocapture
           # Cargo builds this binary for the conformance integration tests.

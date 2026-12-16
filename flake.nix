@@ -65,9 +65,10 @@
 
         toolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
         craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
-        cargoLock = builtins.fromTOML (builtins.readFile ./Cargo.lock);
+        compilerLock = builtins.fromTOML (builtins.readFile ./Cargo.lock);
+        runtimeLock = builtins.fromTOML (builtins.readFile ./runtime/Cargo.lock);
         perryLock = pkgs.lib.findFirst (package: package.name == "perry-hir")
-          (throw "Cargo.lock must contain perry-hir") cargoLock.package;
+          (throw "Cargo.lock must contain perry-hir") compilerLock.package;
         perryRevision = pkgs.lib.last (pkgs.lib.splitString "#" perryLock.source);
         perrySource = (craneLib.downloadCargoPackageFromGit {
           git = builtins.head (pkgs.lib.splitString "?" (pkgs.lib.removePrefix "git+" perryLock.source));
@@ -141,8 +142,9 @@
           src = repoSource;
           filter = commonFilter;
         };
-        cargoVendorDir = craneLib.vendorMultipleCargoDeps {
-          cargoLockList = [ ./Cargo.lock ./runtime/Cargo.lock ];
+        cargoLocks = [ compilerLock runtimeLock ];
+        vendorCargo = cargoLockParsedList: craneLib.vendorMultipleCargoDeps {
+          inherit cargoLockParsedList;
           overrideVendorGitCheckout = packages: drv:
             if builtins.any (package: package.name == "perry-hir") packages then
               drv.overrideAttrs (old: {
@@ -160,7 +162,8 @@
             else drv;
         };
         compilerArgs = {
-          inherit src cargoVendorDir;
+          inherit src;
+          cargoVendorDir = vendorCargo cargoLocks;
           pname = "perry-wit";
           version = cargoManifest.package.version;
           strictDeps = true;
@@ -463,6 +466,9 @@
           template-component = templateComponent;
           wasi-wit = wasiP3Wit;
           wasmtime = wasmtimeCli;
+          cargo-git-deps = vendorCargo (map (lock: {
+            package = builtins.filter (p: pkgs.lib.hasPrefix "git+" (p.source or "")) lock.package;
+          }) cargoLocks);
         } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           perry-wit-static = perryWitStatic;
         };
