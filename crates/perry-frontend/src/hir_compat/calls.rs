@@ -368,19 +368,12 @@ pub(crate) fn collection_slot(op: perry_mir::Intrinsic, args: &[Expr]) -> Option
     (slot == slot.trunc() && (0.0..4.0).contains(&slot)).then_some(slot as usize)
 }
 
-pub(crate) fn checked_local<'a>(
-    callee: &Expr,
-    args: &'a [Expr],
-) -> Option<(LocalId, Option<&'a Expr>)> {
-    use perry_hir::tdz_check::{TDZ_CHECK, TDZ_CHECK_THEN};
-    let Expr::ExternFuncRef { name, .. } = callee else {
+pub(crate) fn checked_local(expr: &Expr) -> Option<(LocalId, &str, Option<&Expr>)> {
+    let local = perry_hir::tdz_check::checked_binding(expr)?;
+    let [_, Expr::String(name), value @ ..] = call_arguments(expr)? else {
         return None;
     };
-    match (name.as_str(), args) {
-        (TDZ_CHECK, [Expr::LocalGet(id), Expr::String(_)]) => Some((*id, None)),
-        (TDZ_CHECK_THEN, [Expr::LocalGet(id), Expr::String(_), value]) => Some((*id, Some(value))),
-        _ => None,
-    }
+    Some((local, super::strip_module_prefix(name), value.first()))
 }
 
 pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<RuntimeCall<'a>> {

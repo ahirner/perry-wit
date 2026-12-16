@@ -587,10 +587,8 @@ impl LocalFlags {
     pub(crate) const PARAM: Self = Self(1 << 4);
     pub(crate) const PARAM_ANNOTATED: Self = Self(1 << 5);
     pub(crate) const MODULE: Self = Self(1 << 6);
-    pub(crate) const GLOBAL_SLOT: Self = Self(1 << 7);
-    pub(in crate::engine) const STATIC_FIELD: Self = Self(
-        (1 << 8) | Self::INFERRED.0 | Self::GLOBAL_SLOT.0 | Self::GENERATED.0 | Self::MODULE.0,
-    );
+    pub(in crate::engine) const STATIC_FIELD: Self =
+        Self((1 << 8) | Self::INFERRED.0 | Self::GENERATED.0 | Self::MODULE.0);
     pub(in crate::engine) const ELEMENT_WRITTEN: Self = Self(1 << 9);
     pub(in crate::engine) const INSPECT: Self = Self(1 << 10);
     pub(in crate::engine) const TYPED_USE: Self = Self(1 << 11);
@@ -648,8 +646,28 @@ pub(crate) enum Capture {
     BeforeDeclaration,
 }
 
+/// Shared module bindings use globals. Shared activation bindings use cells.
+/// A guarded binding must also distinguish an uninitialized slot from undefined.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Sharing {
+    #[default]
+    Direct,
+    Shared,
+    Guarded(NameId),
+}
+
+impl Sharing {
+    pub(crate) fn guard(self) -> Option<NameId> {
+        match self {
+            Self::Guarded(name) => Some(name),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LocalInfo {
+    pub(crate) sharing: Sharing,
     pub(crate) rebinding: Rebinding,
     pub(crate) capture: Capture,
     pub(crate) initial: InitialValue,
@@ -665,6 +683,24 @@ pub(crate) struct LocalInfo {
 }
 
 impl LocalInfo {
+    pub(in crate::engine) fn share(&mut self) {
+        if self.sharing == Sharing::Direct {
+            self.sharing = Sharing::Shared;
+        }
+    }
+
+    pub(crate) fn global(&self) -> bool {
+        self.sharing != Sharing::Direct && matches!(self.storage, LocalStorage::Module(_))
+    }
+
+    pub(crate) fn cell(&self) -> bool {
+        self.sharing != Sharing::Direct && matches!(self.storage, LocalStorage::Activation(_))
+    }
+
+    pub(crate) fn cell_guard(&self) -> Option<NameId> {
+        self.sharing.guard().filter(|_| self.cell())
+    }
+
     pub(crate) fn reassigned(&self) -> bool {
         self.rebinding != Rebinding::Never
     }

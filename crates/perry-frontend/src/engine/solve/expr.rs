@@ -437,6 +437,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.demand_runtime(s.inst, Runtime::GlobalBinding)?;
             return Ok(Ty::DYNAMIC);
         }
+        if let Some((local, _, value)) = hir_compat::checked_local(expr) {
+            let result = value.map_or(Ok(Ty::VOID), |value| self.eval_expr(s, value))?;
+            self.eval_local_get(s, local, None)?;
+            return Ok(result);
+        }
         if let Some(call) = SourceCall::of(expr)
             && !(matches!(expr, Expr::New { .. }) && self.referenced_class(expr).is_some())
         {

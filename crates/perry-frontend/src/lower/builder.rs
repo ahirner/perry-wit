@@ -7,10 +7,16 @@ use pliron::builtin::attributes::FPDoubleAttr;
 pub(super) const EXIT_STATUS: u64 = 5;
 
 #[derive(Clone, Copy)]
+pub(super) struct CellLayout {
+    pub(super) record: TypedHandle<RecordType>,
+    pub(super) guard: Option<crate::engine::types::NameId>,
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct LocalBinding<S = Value> {
     pub(super) slot: S,
     pub(super) writes: BindingType,
-    pub(super) cell: bool,
+    pub(super) cell: Option<CellLayout>,
 }
 
 impl<S> LocalBinding<S> {
@@ -18,7 +24,7 @@ impl<S> LocalBinding<S> {
         Self {
             slot,
             writes,
-            cell: false,
+            cell: None,
         }
     }
     fn at(self, slot: Value) -> LocalBinding {
@@ -28,10 +34,10 @@ impl<S> LocalBinding<S> {
             cell: self.cell,
         }
     }
-    pub(super) fn captured(self, payload: TypeHandle) -> Self {
+    pub(super) fn captured(self, (layout, payload): (CellLayout, TypeHandle)) -> Self {
         Self {
             writes: BindingType::plain(payload),
-            cell: true,
+            cell: Some(layout),
             ..self
         }
     }
@@ -442,7 +448,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(value);
         }
         let result = self.fit_binding(ctx, value, local.writes)?;
-        if local.cell {
+        if local.cell.is_some() {
             let record = self.load(ctx, local.slot)?;
             self.emit(FieldSetOp::new(ctx, record, "v".into(), result), ctx);
             return Ok(result);
@@ -466,7 +472,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn check_initialized(
         &mut self,
         ctx: &mut Context,
-        id: LocalId,
+        name: crate::engine::types::NameId,
         cell: Value,
     ) -> Result<()> {
         let ready = if cell.get_type(ctx).deref(ctx).is::<JsonType>() {
@@ -475,16 +481,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             self.record_field(ctx, cell, "ready")?
         };
+        let name = self.shapes.types.source.name_str(name);
+        self.require_initialized(ctx, ready, &hir_compat::tdz_message(name));
+        Ok(())
+    }
+
+    pub(super) fn require_initialized(&mut self, ctx: &mut Context, ready: Value, message: &str) {
         let missing = self.not(ctx, ready);
         let next = self.enter_case(ctx, missing);
-        let name = self.shapes.local_name(id).unwrap_or("binding");
-        self.raise_error(
-            ctx,
-            ErrorKind::ReferenceError,
-            &hir_compat::tdz_message(name),
-        );
+        self.raise_error(ctx, ErrorKind::ReferenceError, message);
         self.switch_to(next);
-        Ok(())
     }
 
     pub(super) fn load_local(&mut self, ctx: &mut Context, id: LocalId) -> Result<Value> {
@@ -500,10 +506,16 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     pub(super) fn load_binding(&mut self, ctx: &mut Context, id: LocalId) -> Result<Value> {
         let binding = self.local_binding(ctx, id)?;
-        let loaded = self.load(ctx, binding.slot)?;
-        let loaded = if binding.cell {
-            if self.shapes.bindings.is_checked(id) {
-                self.check_initialized(ctx, id, loaded)?;
+        let local = self.shapes.specialization.instances.local(id)?;
+        // HIR guards module accesses that can run before the first store.
+        let loaded = if local.global() && local.sharing.guard().is_some() {
+            self.load_initialized(ctx, binding.slot)?
+        } else {
+            self.load(ctx, binding.slot)?
+        };
+        let loaded = if let Some(layout) = binding.cell {
+            if let Some(name) = layout.guard {
+                self.check_initialized(ctx, name, loaded)?;
             }
             self.record_field(ctx, loaded, "v")?
         } else {
@@ -541,7 +553,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         id: LocalId,
         layout: LocalBinding<TypeHandle>,
     ) -> Result<Value> {
-        let slot = if self.shapes.bindings.is_global(id) {
+        let slot = if self.shapes.specialization.instances.local(id)?.global() {
             self.shapes.bindings.declare_global(id, layout)?;
             self.global_slot(ctx, id, layout.slot)?
         } else {

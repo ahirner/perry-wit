@@ -1303,6 +1303,9 @@ fn static_modules_evaluate_only_for_value_imports() -> Result<()> {
 #[test]
 fn static_modules_preserve_pattern_bindings_and_property_keys() -> Result<()> {
     let declarations = r#"
+        function peek() { return calls; }
+        let message = '';
+        try { peek(); } catch (error) { message = error.message; }
         let calls = 0;
         function mark(n: number): number { calls += 1; return n; }
         let items: (number | undefined)[] = [undefined, 2, , 4];
@@ -1314,6 +1317,7 @@ fn static_modules_preserve_pattern_bindings_and_property_keys() -> Result<()> {
         const row: Row = { zero: 0, nest: { key: 4 } };
         const {zero = mark(9), absent = mark(8), nest: {key: renamed}} = row;
         function score(first: number): number {
+            if (message !== "Cannot access 'calls' before initialization") return -2;
             if (!(0 in rest) || rest[0] !== undefined || rest[1] !== 4 || items[0] !== 9) return -1;
             return calls * 1000 + zero * 100 + absent * 10 + renamed + first + rest.length;
         }

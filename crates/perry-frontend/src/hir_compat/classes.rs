@@ -5,17 +5,14 @@ use perry_parser::swc_ecma_ast as ast;
 use swc_common::util::take::Take;
 
 impl Locals<'_> {
-    pub(crate) fn checked_class_capture(&self, id: LocalId) -> Option<LocalId> {
-        if let Some(Binding::ClassCell(owner)) = self.binding(id) {
-            return Some(owner);
+    pub(crate) fn checked_class_capture(
+        &self,
+        id: LocalId,
+    ) -> Option<crate::engine::types::NameId> {
+        if let Some(Binding::ClassCell(name)) = self.binding(id) {
+            return Some(name);
         }
-        let row = self.row(id)?;
-        (self.is_checked(id)
-            && matches!(
-                row.storage,
-                crate::engine::types::LocalStorage::Activation(_)
-            ))
-        .then_some(id)
+        self.row(id)?.cell_guard()
     }
 
     /// HIR represents a mutable class capture with a synthetic one-element array.
@@ -84,11 +81,11 @@ impl<'h> ClassCaptures<'h> {
                 else {
                     return false;
                 };
-                let Some(owner) = locals.checked_class_capture(*id) else {
+                let Some(name) = locals.checked_class_capture(*id) else {
                     return true;
                 };
                 if let Some(local) = locals.index(alias) {
-                    locals.rows[local].role = Some(Binding::ClassCell(owner));
+                    locals.rows[local].role = Some(Binding::ClassCell(name));
                 }
                 false
             });

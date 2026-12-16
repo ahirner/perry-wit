@@ -61,9 +61,9 @@ An evaluation shares prototype walks, property inventories and slot reads. If an
 
 ### Bindings
 
-A declaration determines when a binding becomes readable. A hoisted `var` starts with `undefined`. A lexical declaration initializes its binding when execution reaches it. The source distinguishes a missing initializer from an explicit `undefined` when HIR represents them alike. Reserving storage for a generator local contributes no value to its type.
+The frontend records each declaration’s initializer, assignments and captures in `LocalInfo`. It consults the source where HIR represents a missing initializer and an explicit `undefined` alike. A generator frame slot reserves space without contributing a value to inference.
 
-The boundary scan records captures and assignments by lexical identity. Writing `obj.x` changes the object and leaves the binding of `obj` intact. Lowering uses these facts to choose a local value or a shared cell. A cell observable before initialization carries a separate readiness bit. In a classic `for (let …)` loop, captured bindings get fresh cells before the first test and before each update.
+Lowering chooses a local, a module slot or a shared cell. A [binding](docs/src/semantics.md#bindings) that code can access before initialization carries a readiness bit and its source name. If no path reaches the declaration, its payload type settles to `never`. A captured loop variable gets a fresh cell before the first test and before each update.
 
 ### Storage origins
 

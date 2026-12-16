@@ -464,11 +464,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     None => Ok(Ty::OPEN),
                 };
             }
-            if let Some((local, value)) = hir_compat::checked_local(callee, args) {
-                let result = value.map_or(Ok(Ty::VOID), |value| self.eval_expr(s, value))?;
-                self.eval_local_get(s, local, None)?;
-                return Ok(result);
-            }
             let arg_tys = self.eval_args(s, args)?;
             if let Some(runtime_call) = hir_compat::runtime_call(callee, args) {
                 use hir_compat::RuntimeCall::*;

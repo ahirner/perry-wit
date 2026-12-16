@@ -267,7 +267,11 @@ export function run() {
   function stop() { throw 42; }
   try { new Math(stop(), ++n); return 7; }
   catch (e) { if (e !== 42 || n !== 4) return 8; }
-  try { eval("'use strict'; arguments = 1;"); return 9; }
+  function parse() {
+    eval("'use strict'; arguments = 1;");
+    class Unreached {}
+  }
+  try { parse(); return 9; }
   catch (e) { if (!(e instanceof SyntaxError)) return 10; }
   function initialize(x = (++n, later), later = 1) { return x; }
   try { initialize(); return 11; }

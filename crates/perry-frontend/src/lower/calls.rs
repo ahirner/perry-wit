@@ -253,8 +253,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                             let captured = self.capture_field(ctx, value, slot)?;
                             let mut binding = self.initialized_local(ctx, captured);
                             if cell {
-                                let (_, payload) = self.shapes.box_layout(ctx, ty, local)?;
-                                binding = binding.captured(payload);
+                                binding = binding.captured(self.shapes.box_layout(ctx, ty, local)?);
                             }
                             self.shapes.bindings.insert(local, binding)?;
                         }
@@ -402,12 +401,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         args: &'s [Expr],
         byte_offset: u32,
     ) -> Result<Option<Value>> {
-        if let Some((local, value)) = hir_compat::checked_local(callee, args) {
-            let value = value.map(|value| self.expression(ctx, value)).transpose()?;
-            let slot = self.local(ctx, local)?;
-            self.load(ctx, slot)?;
-            return Ok(value);
-        }
         if let Some(call) = hir_compat::runtime_call(callee, args) {
             return match call {
                 RuntimeCall::ToNumeric(expr) => {

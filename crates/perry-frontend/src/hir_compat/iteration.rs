@@ -7,7 +7,6 @@ use crate::engine::types::{IdxVec, LocalFlags, LocalIdx, LocalInfo, TemplateId};
 pub(crate) struct Locals<'h> {
     pub(crate) rows: IdxVec<LocalIdx, LocalInfo>,
     ids: Vec<LocalSlot>,
-    pub(crate) checked: crate::engine::BitSet,
     elements: Vec<Element<'h>>,
 }
 
@@ -15,13 +14,16 @@ pub(crate) struct Locals<'h> {
 enum LocalSlot {
     #[default]
     Vacant,
-    Reserved(TemplateId),
+    Reserved {
+        owner: TemplateId,
+        guarded: bool,
+    },
     Bound(LocalIdx),
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Binding {
-    ClassCell(LocalId),
+    ClassCell(crate::engine::types::NameId),
     PerIteration,
     Element,
     Step,
@@ -165,10 +167,6 @@ impl<'h> Locals<'h> {
         })
     }
 
-    pub(crate) fn is_checked(&self, id: LocalId) -> bool {
-        self.checked.contains(id as usize)
-    }
-
     pub(crate) fn index(&self, id: LocalId) -> Option<LocalIdx> {
         match self.ids.get(id as usize)? {
             LocalSlot::Bound(index) => Some(*index),
@@ -186,21 +184,24 @@ impl<'h> Locals<'h> {
         self.ids.len() as LocalId
     }
 
-    pub(crate) fn reserve(&mut self, id: LocalId, owner: TemplateId) {
+    pub(crate) fn reserve(&mut self, id: LocalId, owner: TemplateId, guarded: bool) {
         self.reserve_ids(id as usize + 1);
-        if let Some(slot @ (LocalSlot::Vacant | LocalSlot::Reserved(_))) =
-            self.ids.get_mut(id as usize)
-        {
-            *slot = LocalSlot::Reserved(owner);
+        match self.ids.get_mut(id as usize) {
+            Some(slot @ LocalSlot::Vacant) => *slot = LocalSlot::Reserved { owner, guarded },
+            Some(LocalSlot::Reserved {
+                guarded: checked, ..
+            }) => *checked |= guarded,
+            _ => {}
         }
     }
 
-    pub(crate) fn declaration_owner(&self, id: LocalId, current: TemplateId) -> TemplateId {
+    pub(crate) fn declaration(&self, id: LocalId, current: TemplateId) -> (TemplateId, bool) {
         match self.ids.get(id as usize) {
-            Some(LocalSlot::Reserved(owner)) => *owner,
-            _ => current,
+            Some(LocalSlot::Reserved { owner, guarded }) => (*owner, *guarded),
+            _ => (current, false),
         }
     }
+
     pub(crate) fn row(&self, id: LocalId) -> Option<&LocalInfo> {
         Some(&self.rows[self.index(id)?])
     }

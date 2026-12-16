@@ -9,7 +9,7 @@ pub(super) use traversal::{ArrayOutput, Holes, Input, Span};
 #[derive(Default)]
 pub(super) struct LoopUpdate<'s> {
     pub(super) expression: Option<&'s Expr>,
-    pub(super) cells: Vec<LocalId>,
+    pub(super) cells: Vec<(Value, CellLayout)>,
 }
 
 #[derive(Clone, Copy)]
@@ -437,14 +437,11 @@ impl<'s> FunctionBuilder<'s, '_> {
 
 impl<'s> FunctionBuilder<'s, '_> {
     /// CreatePerIterationEnvironment runs before the first test and before each update.
-    fn next_iteration(&mut self, ctx: &mut Context, cells: &[LocalId]) -> Result<()> {
-        for &id in cells {
-            let slot = self.local(ctx, id)?;
+    fn next_iteration(&mut self, ctx: &mut Context, cells: &[(Value, CellLayout)]) -> Result<()> {
+        for &(slot, layout) in cells {
             let old = self.load(ctx, slot)?;
-            let record = perry_mir::typed::<RecordType>(ctx, old.get_type(ctx))
-                .ok_or_else(|| Diagnostic::internal("loop cell has no record layout"))?;
             let value = self.record_field(ctx, old, "v")?;
-            let fresh = self.new_cell(ctx, record, value, true);
+            let fresh = self.new_cell(ctx, layout, value, true);
             self.store(ctx, slot, fresh);
         }
         Ok(())

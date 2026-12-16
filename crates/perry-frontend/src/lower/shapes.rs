@@ -2,7 +2,8 @@
 //!
 //! Frontend record identities map to carriers; object construction evaluates fields in source order.
 use crate::lower::{
-    Diagnostic, Result, bail_diag, codes, diag, ensure_diag, missing_type_annotation, unsupported,
+    CellLayout, Diagnostic, Result, bail_diag, codes, diag, ensure_diag, missing_type_annotation,
+    unsupported,
 };
 use perry_mir::{
     ArrayType, OptionalType, PlironResultExt as _, PromiseType, RecordKind, RecordType, StringType,
@@ -289,7 +290,7 @@ impl<'h> Shapes<'h> {
                     .carrier,
             )
             .into(),
-            Storage::Boxed { ty, local } => self.box_layout(ctx, ty, local)?.0.into(),
+            Storage::Boxed { ty, local } => self.box_layout(ctx, ty, local)?.0.record.into(),
         };
         Ok(BindingType::plain(ty))
     }
@@ -299,15 +300,17 @@ impl<'h> Shapes<'h> {
         ctx: &Context,
         ty: Ty,
         id: perry_hir::types::LocalId,
-    ) -> Result<(TypedHandle<RecordType>, TypeHandle)> {
+    ) -> Result<(CellLayout, TypeHandle)> {
         let binding = self.resolved_binding(ty)?;
-        let value = if self.specialization.instances.local(id)?.starts_undefined() {
+        let local = self.specialization.instances.local(id)?;
+        let value = if local.starts_undefined() {
             crate::lower::coerce::admitting(ctx, binding.carrier, perry_mir::Absence::Undefined)
         } else {
             binding.expected_type(ctx)
         };
         let mut fields = Vec::new();
-        if self.bindings.is_checked(id) {
+        let guard = local.sharing.guard();
+        if guard.is_some() {
             // A successful declaration can itself store undefined.
             fields.push((
                 "ready".into(),
@@ -315,7 +318,13 @@ impl<'h> Shapes<'h> {
             ));
         }
         fields.push(("v".into(), value));
-        Ok((self.mir_record(ctx, fields)?, value))
+        Ok((
+            CellLayout {
+                record: self.mir_record(ctx, fields)?,
+                guard,
+            },
+            value,
+        ))
     }
 }
 

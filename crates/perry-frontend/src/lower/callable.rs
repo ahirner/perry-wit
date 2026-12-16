@@ -168,7 +168,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.emit(perry_mir::InstallCallableMetaOp::new(ctx, meta), ctx);
     }
 
-    fn load_initialized(&mut self, ctx: &mut Context, slot: Value) -> Result<Value> {
+    pub(super) fn load_initialized(&mut self, ctx: &mut Context, slot: Value) -> Result<Value> {
         let load = perry_mir::GlobalLoadOp::initialized(ctx, slot).to_diag(ctx)?;
         Ok(self.emit_value(load, ctx))
     }

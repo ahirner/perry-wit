@@ -37,6 +37,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         expected: Option<TypeHandle>,
         required: bool,
     ) -> Result<Option<Value>> {
+        if let Some((local, name, value)) = hir_compat::checked_local(expr) {
+            let result = match value {
+                Some(value) => self.instance_operand(ctx, value, expected, required)?,
+                None => None,
+            };
+            let slot = self.local(ctx, local)?;
+            let ready = self.emit_value(perry_mir::GlobalInitializedOp::new(ctx, slot), ctx);
+            self.require_initialized(ctx, ready, &hir_compat::tdz_message(name));
+            return Ok(result);
+        }
         if hir_compat::redundant_brand(expr) {
             return Ok(None);
         }
@@ -301,7 +311,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 return self.instance_operand(ctx, last, expected, required);
             }
-            Expr::Undefined if !required => return Ok(None),
+            Expr::Undefined | Expr::Closure { .. } if !required => return Ok(None),
             Expr::Call {
                 callee,
                 args,
@@ -755,7 +765,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let writes = local.writes;
         let assigned = self.expression_with(ctx, value, Some(writes.expected_type(ctx)))?;
         if writes.carrier.deref(ctx).is::<JsonType>()
-            && !local.cell
+            && local.cell.is_none()
             && self
                 .shapes
                 .specialization
@@ -771,9 +781,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 "local '{name}' cannot store {kind} together with its other assigned types"
             );
         }
-        if !local.cell || !self.shapes.bindings.is_checked(id) {
+        let Some(name) = local.cell.and_then(|layout| layout.guard) else {
             return self.assign_local(ctx, local, assigned);
-        }
+        };
         match action {
             Store::Initialize => {
                 let value = self.assign_local(ctx, local, assigned)?;
@@ -782,7 +792,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Store::Assign => {
                 let cell = self.load(ctx, local.slot)?;
-                self.check_initialized(ctx, id, cell)?;
+                self.check_initialized(ctx, name, cell)?;
                 self.assign_local(ctx, local, assigned)
             }
         }

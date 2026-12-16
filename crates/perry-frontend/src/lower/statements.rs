@@ -95,7 +95,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         statement: &'s Stmt,
         label: Option<&'s str>,
-        loop_cells: &mut Vec<LocalId>,
+        loop_cells: &mut Vec<(Value, CellLayout)>,
     ) -> Result<()> {
         let locals = &self.shapes.specialization.instances.locals;
         if let Some(body) = locals.normalized_statements(statement) {
@@ -116,17 +116,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             Stmt::Let { id, init, .. } => {
                 let init = locals.initializer(*id, init.as_ref());
                 let storage = self.local_storage(*id);
-                if matches!(storage, Some(Storage::Boxed { .. }))
-                    && matches!(locals.binding(*id), Some(hir_compat::Binding::PerIteration))
-                {
-                    loop_cells.push(*id);
-                }
                 if matches!(storage, Some(Storage::ErasedFunction(_))) {
                     if let Some(expr) = init {
                         self.discard_function_operand(ctx, expr)?;
                     }
-                    if self.shapes.bindings.is_checked(*id) {
-                        if self.shapes.bindings.is_global(*id) {
+                    let local = self.shapes.specialization.instances.local(*id)?;
+                    if local.sharing.guard().is_some() {
+                        if local.global() {
                             let ready = self.boolean(ctx, true);
                             let ty = ready.get_type(ctx);
                             let slot = self.declare_slot(
@@ -154,6 +150,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                             None => error,
                         }
                     })?;
+                }
+                if matches!(locals.binding(*id), Some(hir_compat::Binding::PerIteration))
+                    && let Some(bindings::Binding::Local(local)) = self.shapes.bindings.get(*id)
+                    && let Some(layout) = local.cell
+                {
+                    loop_cells.push((local.slot, layout));
                 }
             }
             Stmt::Expr(expr) if crate::engine::boundary::inert(expr) => {}
@@ -405,10 +407,10 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     fn hoist(&mut self, ctx: &mut Context, id: LocalId) -> Result<()> {
         if self.shapes.bindings.get(id).is_none()
-            && !self.shapes.bindings.is_checked(id)
             && let Some(storage @ Storage::Boxed { .. }) = self.local_storage(id)
-            && self.shapes.specialization.instances.local(id)?.capture
-                == crate::engine::types::Capture::BeforeDeclaration
+            && let local = self.shapes.specialization.instances.local(id)?
+            && local.sharing.guard().is_none()
+            && local.capture == crate::engine::types::Capture::BeforeDeclaration
         {
             self.binding(ctx, id, None, Some(storage))
                 .map_err(|error| self.shapes.annotate_local(error, id))?;
@@ -480,29 +482,29 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn new_cell(
         &mut self,
         ctx: &mut Context,
-        record: TypedHandle<RecordType>,
+        layout: CellLayout,
         value: Value,
         ready: bool,
     ) -> Value {
-        let fields = if record.deref(ctx).field("ready").is_some() {
+        let fields = if layout.guard.is_some() {
             vec![self.boolean(ctx, ready), value]
         } else {
             vec![value]
         };
-        self.emit_value(AllocOp::new(ctx, record, fields), ctx)
+        self.emit_value(AllocOp::new(ctx, layout.record, fields), ctx)
     }
 
     pub(super) fn declare_cell(
         &mut self,
         ctx: &mut Context,
         id: LocalId,
-        (record, payload): (TypedHandle<RecordType>, TypeHandle),
+        layout @ (cell, payload): (CellLayout, TypeHandle),
         value: Value,
     ) -> Result<()> {
         let value = self.fit(ctx, value, payload)?;
-        let value = self.new_cell(ctx, record, value, false);
-        let ty = record.into();
-        let layout = LocalBinding::slot(ty, BindingType::plain(ty)).captured(payload);
+        let value = self.new_cell(ctx, cell, value, false);
+        let ty = cell.record.into();
+        let layout = LocalBinding::slot(ty, BindingType::plain(ty)).captured(layout);
         let slot = self.declare_slot(ctx, id, layout)?;
         self.store(ctx, slot, value);
         Ok(())
@@ -532,25 +534,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 None => self.emit_value(UndefOp::new(ctx, payload), ctx),
             };
             return self.declare_cell(ctx, id, layout, value);
-        }
-        if let Some(expr) = init {
-            let source = self.shapes.specialization;
-            let site = self.site(expr)?;
-            let boxed = matches!(
-                site.resolution,
-                Some(crate::engine::solve::SiteResolution::Boxed { .. })
-            );
-            let erased = !boxed
-                && match expr {
-                    Expr::Closure { .. } => site.environment().is_none(),
-                    _ => source
-                        .instances
-                        .reference(self.frame.owner, expr)
-                        .is_some_and(|id| source.closure_value(self.frame.owner, id).is_none()),
-                };
-            if erased && site.conversion.is_none() {
-                return Ok(());
-            }
         }
         let local = *self.shapes.specialization.instances.local(id)?;
         let flags = local.flags;
@@ -584,13 +567,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .is_json_encodable_union(ty, &facts.locations)
                 {
                     BindingType::plain(perry_mir::JsonType::get(ctx).into())
-                } else {
-                    let name = self.shapes.local_name(id).unwrap_or("binding");
+                } else if let Some(name) = self.shapes.local_name(id) {
                     return Err(diag!(
                         codes::UNSUPPORTED_TYPE,
                         "local '{name}' receives incompatible write types ({})",
                         error.message()
                     ));
+                } else {
+                    return Err(error);
                 }
             }
             result => result?,
@@ -661,7 +645,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         let resolution = self.site(expr)?.resolution;
         match expr {
             Expr::LocalGet(id)
-                if self.shapes.bindings.is_checked(*id) && !self.shapes.bindings.is_global(*id) =>
+                if self
+                    .shapes
+                    .specialization
+                    .instances
+                    .local(*id)?
+                    .cell_guard()
+                    .is_some() =>
             {
                 self.load_local(ctx, *id)?;
                 Ok(())

@@ -48,7 +48,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         let (loc, resolved) = self
             .local_value(CaptureOwner::Instance(inst_id), index)
             .unzip();
-        let cell = self.cells.contains(index.index()).then_some(id);
+        let cell = local.cell().then_some(id);
         if let Some(storage) = resolved.and_then(|ty| self.value_storage(ty, cell, local.flags)) {
             return Ok(Some(storage));
         }

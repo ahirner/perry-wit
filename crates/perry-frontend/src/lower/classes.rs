@@ -350,8 +350,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(None);
         };
         let locals = &self.shapes.specialization.instances.locals;
-        if let Some(owner) = locals.checked_class_capture(*id) {
-            if owner != *id {
+        if locals.checked_class_capture(*id).is_some() {
+            if matches!(locals.binding(*id), Some(hir_compat::Binding::ClassCell(_))) {
                 return self.load_binding(ctx, *id).map(Some);
             }
             let slot = self.local(ctx, *id)?;

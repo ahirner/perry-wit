@@ -710,6 +710,9 @@ impl<'h> Solver<'h, '_> {
         ty: Ty,
         resolution: Option<SiteResolution>,
     ) -> Value {
+        if let Some((_, _, Some(value))) = hir_compat::checked_local(expr) {
+            return self.input_at(site, value);
+        }
         if let Some(value) = self.reaching_value(site, expr, ty) {
             return value;
         }

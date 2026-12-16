@@ -43,10 +43,11 @@ impl<'h> ModuleIndex<'h> {
             match stmt {
                 Stmt::PreallocateBoxes(ids) | Stmt::PreallocateTdzBoxes(ids) => {
                     for &id in ids {
-                        self.locals.reserve(id, owner);
-                        if matches!(stmt, Stmt::PreallocateTdzBoxes(_)) {
-                            self.locals.checked.insert(id as usize);
-                        }
+                        self.locals.reserve(
+                            id,
+                            owner,
+                            matches!(stmt, Stmt::PreallocateTdzBoxes(_)),
+                        );
                     }
                 }
                 Stmt::Let {
@@ -71,8 +72,13 @@ impl<'h> ModuleIndex<'h> {
                         } else {
                             ty_id
                         };
-                        let activation = self.locals.declaration_owner(*id, owner);
+                        let (activation, guarded) = self.locals.declaration(*id, owner);
                         let local = self.ensure_local(*id, activation, declared, flags);
+                        if guarded {
+                            self.locals.rows[local].sharing = Sharing::Guarded(
+                                scan.types.intern_name(hir_compat::display_name(name)),
+                            );
+                        }
                         if !flags.is_explicit() {
                             self.locals.rows[local].annotation =
                                 scan.types.intern_hir(scan.ctx, ty, true);
@@ -398,8 +404,13 @@ impl<'h> ModuleIndex<'h> {
             Expr::Call { byte_offset, .. }
             | Expr::CallSpread { byte_offset, .. }
             | Expr::StaticMethodCall { byte_offset, .. } => {
-                if let Some(id) = perry_hir::tdz_check::checked_binding(expr) {
-                    self.locals.checked.insert(id as usize);
+                if let Some((id, name, _)) = hir_compat::checked_local(expr) {
+                    if let Some(local) = self.local_idx(id) {
+                        self.locals.rows[local].sharing =
+                            Sharing::Guarded(scan.types.intern_name(name));
+                    } else {
+                        self.locals.reserve(id, TemplateId::INIT, true);
+                    }
                 }
                 if scan.locations.has_imports() {
                     self.call_offsets.set(site, *byte_offset);

@@ -20,7 +20,6 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         // A throw can prevent every assignment after a hoisted declaration.
         let ty = match self.solved.locations[loc] {
             Ty::BOTTOM if binding.starts_undefined() => Ty::VOID,
-            Ty::BOTTOM | Ty::NEVER if self.index.locals.is_checked(binding.id) => Ty::VOID,
             ty => ty,
         };
         Some((loc, ty))
@@ -30,7 +29,8 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         let caps = self.index.template_captures(ident.template);
         let mut fields = Vec::with_capacity(caps.len());
         for &local in caps {
-            let cap_id = self.index.locals.rows[local].id;
+            let binding = self.index.locals.rows[local];
+            let cap_id = binding.id;
             let cap_ty = match self.local_value(ident.capture_owner, local) {
                 Some((_, ty)) if !matches!(ty, Ty::BOTTOM | Ty::OPEN) => ty,
                 _ => {
@@ -47,7 +47,7 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
                     });
                 }
             };
-            let ty = if self.index.locals.is_checked(cap_id)
+            let ty = if binding.sharing.guard().is_some()
                 && self
                     .types
                     .erased_function(cap_ty, &self.solved.escaping_env_templates)
@@ -63,7 +63,7 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
             fields.push(EnvironmentField::Capture {
                 local: cap_id,
                 ty,
-                cell: self.cells.contains(local.index()),
+                cell: binding.cell(),
             });
         }
         if self.index.view(ident.template).captures_this

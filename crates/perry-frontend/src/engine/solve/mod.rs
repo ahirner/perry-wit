@@ -806,19 +806,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                 changed |= self.facts.settle(loc, Ty::VOID);
             }
         }
-        // An escaped closure can outlive an activation that never reached
-        // the declaration. Before convergence a missing value is provisional.
-        for (reader, inst) in self.instances.iter_enumerated() {
-            if self.inst_superseded.contains(reader.index()) {
+        // A lexical initializer may be unreachable. At convergence its
+        // cell can remain uninitialized, with no possible payload.
+        for (owner, inst) in self.instances.iter_enumerated() {
+            if self.inst_superseded.contains(owner.index()) {
                 continue;
             }
-            for &local in self.index.template_captures(inst.template) {
-                if self
-                    .index
-                    .locals
-                    .is_checked(self.index.locals.rows[local].id)
-                    && let Some(loc) = self.local_location(reader, local)
-                {
+            for &(local, _) in self.index.bindings(inst.template) {
+                if self.index.locals.rows[local].sharing.guard().is_none() {
+                    continue;
+                }
+                let location = self.local_location(owner, local);
+                for loc in location.into_iter().chain(self.collapsed_locals[local]) {
                     changed |= self.facts.settle(loc, Ty::NEVER);
                 }
             }

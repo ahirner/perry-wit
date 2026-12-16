@@ -1046,7 +1046,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 // Reading an initialized binding or a literal cannot throw before
                 // the await. Otherwise catch or finally may run in the entry job.
                 let abrupt = match body.first().and_then(awaited_operand) {
-                    Some(Expr::LocalGet(id)) if !self.index.locals.is_checked(*id) => {
+                    Some(Expr::LocalGet(id))
+                        if self
+                            .index
+                            .locals
+                            .row(*id)
+                            .is_some_and(|row| row.sharing.guard().is_none()) =>
+                    {
                         Execution::Resumed
                     }
                     Some(

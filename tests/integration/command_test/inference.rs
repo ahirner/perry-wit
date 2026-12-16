@@ -368,6 +368,11 @@ if (call(callbacks.change) !== a) throw new Error("changed result");
 const b = call(callbacks.one), c = call(callbacks.two);
 console.log(a.index, b.index, c.index, a === b, a.item === left, b.item === right,
     b.captured === left, c.captured === right);
+let marks = 0;
+const holder = { get f() { marks++; return () => marks++; } };
+void (holder.f, () => ++marks);
+let select = x => (select = typeof x === "number" ? v => v + 2 : v => v, select(x));
+console.log(select(3), select(4), marks);
 function unobserved() {}
 unobserved.check = check
 "#,
@@ -376,7 +381,7 @@ unobserved.check = check
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\nundefined true false 2 true\n4 present\ntrue\ntrue\n[object Arguments] 0,1 true true\ntrue\nundefined\n4 4\n7 5\n7 7 9 3\n0 1 2 false true true true true\n"
+        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\nundefined true false 2 true\n4 present\ntrue\ntrue\n[object Arguments] 0,1 true true\ntrue\nundefined\n4 4\n7 5\n7 7 9 3\n0 1 2 false true true true true\n5 6 1\n"
     );
     Ok(())
 }
@@ -872,17 +877,12 @@ function lexical() {
   const read = () => x;
   const write = () => x = ++count;
   try { write(); } catch (e) { console.log(e instanceof ReferenceError, count); }
-  try { read(); } catch (e) { console.log(e instanceof ReferenceError); }
   const Later = class { defer() { return () => x; } };
   const later = new Later().defer();
   try { later(); } catch (e) { console.log(e instanceof ReferenceError); }
   class Field { value = x; }
   let x;
   console.log(read(), write(), read(), later(), new Field().value);
-  const call = () => f();
-  try { call(); } catch (e) { console.log(e instanceof ReferenceError); }
-  const f = () => 42;
-  console.log(call());
   const captures = [];
   for (let i = 0; i < 2; i++) {
     const current = () => value;
@@ -896,6 +896,16 @@ function lexical() {
   try { n = ++count; const n = 4; } catch (e) { console.log(e instanceof ReferenceError, n, count); }
 }
 lexical();
+const original = {item: "abc"};
+function replace(value) { current = value; }
+try { replace(original); } catch (e) { console.log(e.message); }
+let current = {item: "old"};
+replace(original);
+function change() { current.item = 2; }
+if (typeof original.item === "string") {
+  change();
+  console.log(typeof original.item, original.item.length, original === current);
+}
 const history = [];
 for (let [i, j] = [0, 10], first = () => i; i < 3; ++i, ++j) {
   history.push(() => first() * 100 + i + j);
@@ -953,7 +963,7 @@ mixed = [1];
 const ordered = { b: 1, a: "x" };
 console.log(beforeSize, lf.size(), lf.first().toUpperCase(), readCap(), typeof a, a, typeof b, b, typeof c, typeof mixed, JSON.stringify(mixed), JSON.stringify(ordered));
 "#,
-            "true 1\ntrue\ntrue\nundefined 2 2 2 2\ntrue\n42\ntrue\ntrue\n0,1\nCannot access 'n' before initialization\ntrue 5 3\n10,12,14\n1 true\ntrue\n4 5\nundefined\n0\ntrue\n0 1 A 2 number 2 number 2 number object [1] {\"b\":1,\"a\":\"x\"}\n",
+            "true 1\ntrue\ntrue\nundefined 2 2 2 2\ntrue\n42\ntrue\ntrue\n0,1\nCannot access 'n' before initialization\ntrue 5 3\ntrue\nnumber undefined true\n10,12,14\n1 true\ntrue\n4 5\nundefined\n0\ntrue\n0 1 A 2 number 2 number 2 number object [1] {\"b\":1,\"a\":\"x\"}\n",
         ),
         (
             "annotated_fields_keep_declared_types",

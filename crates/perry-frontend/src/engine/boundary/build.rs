@@ -250,6 +250,7 @@ impl<'h> ModuleIndex<'h> {
                 let declared = scan.types.intern_hir(scan.ctx, &field.ty, true);
                 let id = idx.locals.next_id();
                 let local = idx.locals.insert(LocalInfo {
+                    sharing: Sharing::Shared,
                     rebinding: Rebinding::External,
                     capture: Capture::None,
                     initial: InitialValue::Undefined,
