@@ -25,13 +25,6 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_DEV_OPT_LEVEL: "1"
     steps:
-    - uses: endersonmenezes/free-disk-space@8b8cd4e2277836962939a8f3b4ea0ee4bc006156 # v4.0.1
-      with:
-        rm_cmd: "rmz"
-        remove_android: true
-        remove_dotnet: true
-        remove_haskell: true
-        remove_tool_cache: true
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
@@ -62,6 +55,10 @@ jobs:
           cargo clippy --manifest-path runtime/Cargo.toml --target-dir runtime/target --workspace --all-targets --all-features --locked -- -D warnings
           cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
         EOF
+    - name: Report build size and free space before caching
+      run: |
+        du -sh target runtime/target
+        df -h .
 
   flake-build:
     strategy:
