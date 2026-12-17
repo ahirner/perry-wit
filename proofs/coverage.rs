@@ -6,13 +6,20 @@ pub(crate) open spec fn costed()->bool {false}
 #[cfg(not(semantics_only))]
 pub(crate) open spec fn costed()->bool {true}
 
-// Only the changed coordinate can change the total.
 pub open spec fn count(n:nat,f:spec_fn(int)->nat)->nat
     decreases n,
 {
     if n==0 {0} else {count((n-1) as nat,f)+f(n-1)}
 }
 
+pub broadcast proof fn cardinality<T>(a:Set<T>,b:Set<T>)
+    requires #[trigger] a.subset_of(b),
+    ensures a.len()<=b.len(),
+{
+    vstd::set_lib::lemma_len_subset(a,b);
+}
+
+// Only the changed coordinate can change the total.
 pub proof fn replace_at(n:nat,i:int,f:spec_fn(int)->nat,g:spec_fn(int)->nat)
     requires forall|j:int| 0<=j<n && j!=i ==> #[trigger] f(j)==g(j),
     ensures count(n,g)-count(n,f)==if 0<=i<n {g(i)-f(i)}else{0int},

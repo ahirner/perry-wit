@@ -1,4 +1,4 @@
-use crate::slots::{Projection,height,stepped};
+use crate::slots::{Projection,column,stepped};
 verus! {
 spec fn selects(kind:Inventory,k:Key)->bool{kind==Inventory::Own || k.0!=Part::Data}
 
@@ -15,7 +15,7 @@ impl<S:Keys> Descriptors<S> {
         let v=col.table.records();
         &&& self.valid()
         &&& inputs(v,col.target,kind,0,self.local.entries().to_set())
-        &&& self.attempts.probes()<=n==height(v,col.target,v.len())
+        &&& self.attempts.probes()<=n==column(v,col.target).len()
     }
 
     spec fn collecting<R:Rows>(self,col:Column<'_,R>,kind:Inventory,c:Cursor,n:nat)->bool {
@@ -23,7 +23,7 @@ impl<S:Keys> Descriptors<S> {
         &&& self.valid()
         &&& inputs(v,col.target,kind,c.limit(),self.local.entries().to_set())
         &&& crate::slots::valid(v) && c.follows(v,col.target)
-        &&& self.attempts.probes()<=n && n+height(v,col.target,c.limit())==height(v,col.target,v.len())
+        &&& self.attempts.probes()<=n && n+c.pending(v).len()==column(v,col.target).len()
     }
 
     proof fn first<R:Rows>(self,col:Column<'_,R>,kind:Inventory,c:Cursor)
@@ -92,7 +92,7 @@ impl Sources {
     }
 
     spec fn visits(self,a:Address)->nat {
-        height(self.rows,Target::Named(a.0),self.rows.len())+
+        column(self.rows,Target::Named(a.0)).len()+
             if a.1==Inventory::Accessors {self.object(a.0).classes.len()}else{0nat}
     }
 }

@@ -35,20 +35,24 @@ pub(super) open spec fn changes<T:NameModel>(t:&T,w:Write,base:OriginId,field:Pr
     }
 }
 
-pub(super) open spec fn deleted<T:NameModel>(t:&T,a:Selector,b:Selector)->bool {
-    matches!((a,b),(Selector::Absent(k),Selector::Member(Data,Property::Field(n))) if intersects(t,k,Property::Field(n)))
+pub(super) open spec fn deleted(a:Selector,b:Selector,common:spec_fn(Property,Property)->bool)->bool {
+    matches!((a,b),(Selector::Absent(k),Selector::Member(Data,Property::Field(n))) if common(k,Property::Field(n)))
 }
 
-pub(super) open spec fn matches_slot<T:NameModel>(t:&T,a:Selector,b:Selector)->bool {
-    a==b || deleted(t,a,b) || deleted(t,b,a) ||
+pub(super) open spec fn touches(a:Selector,b:Selector,common:spec_fn(Property,Property)->bool)->bool {
+    a==b || deleted(a,b,common) || deleted(b,a,common) ||
         match b {
             Selector::Member(p,k)=>match a {
-                Selector::Member(q,l)|Selector::Own(q,l)=>p==q && intersects(t,k,l),
+                Selector::Member(q,l)|Selector::Own(q,l)=>p==q && common(k,l),
                 Selector::Enumerated(..)=>true,
                 _=>false,
             },
             _=>false,
         }
+}
+
+pub(super) open spec fn matches_slot<T:NameModel>(t:&T,a:Selector,b:Selector)->bool {
+    touches(a,b,|x:Property,y:Property|intersects(t,x,y))
 }
 
 impl Provenance {

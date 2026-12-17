@@ -116,8 +116,8 @@ impl Cursor {
         if count(self.exact)>count(self.rest){count(self.exact)}else{count(self.rest)}
     }
 
-    spec fn outstanding(self)->nat {
-        if self.earlier.is_some(){2}else if self.exact.is_some(){1}else{0}
+    pub(super) closed spec fn pending(self,v:Seq<Projection>)->Set<int> {
+        Set::range(0,v.len() as int).filter(|i:int|self.has(v,i))
     }
 
     pub(super) closed spec fn ready(self,v:Seq<Projection>)->bool{
@@ -137,8 +137,9 @@ pub(super) closed spec fn stepped(a:Cursor,b:Cursor,v:Seq<Projection>,row:Projec
     &&& b.limit()<a.limit()
     &&& row==v[j]
     &&& a.has(v,j)
-    &&& a.rest.is_none() ==> b.rest.is_none() && b.exact==a.earlier && b.earlier.is_none()
+    &&& forall|i:int| #[trigger] a.has(v,i) ==> i==j || i<b.limit()
     &&& forall|i:int| #[trigger] b.has(v,i) <==> a.has(v,i) && i<j
+    &&& a.pending(v) =~= b.pending(v).insert(j)
 }
 
 proof fn matching_part(q:Selector,k:Selector,parts:u8)
@@ -151,16 +152,12 @@ pub(super) open spec fn symbol_query(q:Selector)->bool {
 }
 
 spec fn relevant(q:Selector,k:Selector)->bool {
-    use Selector::{Member,Own,Absent,Enumerated};
-    q==k || match (q,k) {
-        (Member(p,Property::Field(n))|Own(p,Property::Field(n)),Member(s,Property::Field(m)))=>p==s && n==m,
-        (Member(_,Property::Symbol(_))|Own(_,Property::Symbol(_)),Member(_,Property::Field(_)))=>false,
-        (Member(p,_)|Own(p,_),Member(s,_))=>p==s,
-        (Member(Part::Data,Property::Field(n)),Absent(Property::Field(m)))=>n==m,
-        (Member(Part::Data,Property::Field(_)),Absent(_))|(Absent(_),Member(Part::Data,Property::Field(_)))=>true,
-        (Enumerated(..),Member(..))=>true,
-        _=>false,
-    }
+    use Property::*;
+    crate::property::touches(q,k,|x:Property,y:Property|match (x,y) {
+        (Field(a),Field(b)) => a==b,
+        (Symbol(_),Field(_))|(Field(_),Symbol(_)) => false,
+        _=>true,
+    })
 }
 
 pub(super) open spec fn named(k:Selector)->bool {
@@ -196,14 +193,7 @@ impl<S:Rows> Column<'_,S> {
             symbol_query(q) && last(self.table.records(),self.target,true,rest,self.table.records().len())
         } else {rest==self.head},
         ensures self.complete(q,Cursor{rest,exact:None,earlier:None,sparse}),
-            sparse && self.direct(q) ==> rest.is_none(),
-    {
-        reveal(Column::complete);
-        if sparse && rest.is_some() {
-            let item=self.table.records()[count(rest)-1];
-            assert(item.address.0==self.target && !fixed(item.address.1));
-        }
-    }
+    { reveal(Column::complete); }
 
     proof fn hit(&self,id:ProjectionId,key:Selector,exact:Option<ProjectionId>)
         requires self.well_formed(),self.head==Some(id),{
@@ -231,7 +221,7 @@ impl<S:Rows> Column<'_,S> {
             if c.sparse {
                 &&& last(self.table.records(),self.target,true,c.rest,self.table.records().len())
                 &&& matches!(query,Selector::Member(_,Property::Field(_))|Selector::Own(_,Property::Field(_)))
-                &&& named(key)
+                &&& named(key) && relevant(query,key)
                 &&& forall|k:Selector| #[trigger] relevant(query,k) && !indirect(k) ==> key==k || k is Absent
             } else {
                 &&& c.rest.is_none()
@@ -239,7 +229,7 @@ impl<S:Rows> Column<'_,S> {
                 &&& forall|k:Selector| #[trigger] relevant(query,k) ==> key==k
             },
         ensures c.ready(self.table.records()),self.complete(query,c),
-            self.direct(query) ==> c.rest.is_none() && c.outstanding()<=self.lookups(query),
+            self.indexed_scan(query,c),
     {
         reveal(Column::complete);
         let v=self.table.records();
@@ -256,11 +246,6 @@ impl<S:Rows> Column<'_,S> {
         if removed.is_some() {
             let i=count(removed)-1;
             if data==removed {assert(v[i].address.1==key);}
-        }
-        if self.direct(query) {
-            assert(relevant(query,query) && !indirect(query));
-            if let Some(i)=data {assert(v[i.0 as int].address==(self.target,query));}
-            if c.rest.is_some(){assert(!fixed(v[count(c.rest)-1].address.1));}
         }
     }
 
@@ -283,18 +268,6 @@ impl<S:Rows> Column<'_,S> {
         }
     }
 
-    pub(super) closed spec fn direct(&self,k:Selector)->bool {
-        let v=self.table.records();
-        (named(k)||symbol_query(k)) && forall|i:int| 0<=i<v.len() && #[trigger] v[i].address.0==self.target ==> fixed(v[i].address.1)
-    }
-
-    pub(super) closed spec fn lookups(&self,q:Selector)->nat {
-        self.present(q) as nat + match q {
-            Selector::Member(Part::Data,k @ Property::Field(_)) if self.present(Selector::Absent(k))=>1nat,
-            _=>0,
-        }
-    }
-
     spec fn candidate_keys(&self,q:Selector,k:Selector,v:Seq<(Target,Selector)>)->bool {
         let exact=(self.target,k);
         let none=Seq::empty();
@@ -307,9 +280,25 @@ impl<S:Rows> Column<'_,S> {
         }
     }
 
+    spec fn permitted(&self,q:Selector,p:Projection)->bool {
+        let k=p.address.1;
+        &&& p.address.0==self.target
+        &&& named(q) || matches!(q,Selector::Own(_,Property::Field(_))) || symbol_query(q)
+            ==> indirect(k) || relevant(q,k)
+    }
+
     spec fn indexed_scan(&self,q:Selector,c:Cursor)->bool {
-        &&& symbol_query(q) ==> c.exact.is_none() && (c.rest.is_none() || c.sparse)
-        &&& self.direct(q) ==> c.rest.is_none() && c.outstanding()<=self.lookups(q)
+        let v=self.table.records();
+        c.pending(v).subset_of(self.candidates_for(q))
+    }
+
+    spec fn candidates_for(&self,q:Selector)->Set<int> {
+        let v=self.table.records();
+        Set::range(0,v.len() as int).filter(|i:int|self.permitted(q,v[i]))
+    }
+
+    pub(super) closed spec fn bound(&self,q:Selector)->nat {
+        self.head.is_some() as nat + self.candidates_for(q).len()
     }
 
     spec fn checked_guards(&self,k:Property,v:Seq<(Target,Selector)>)->bool {
@@ -319,24 +308,16 @@ impl<S:Rows> Column<'_,S> {
     }
 
     pub(super) closed spec fn scanned(&self,q:Selector,c:Cursor,n:nat)->bool {
-        let setup=self.head.is_some() as nat;
-        crate::coverage::costed() ==> {
-            &&& n+c.limit()<=setup+self.table.records().len()
-            &&& self.direct(q) ==> c.rest.is_none() && n+c.outstanding()<=setup+self.lookups(q)
-        }
+        crate::coverage::costed() ==> n+c.pending(self.table.records()).len()<=self.bound(q)
     }
 }
+broadcast use {vstd::set_lib::range_set_properties,crate::coverage::cardinality};
 
 spec fn reading_slot<L:Readers,C>(s:Subscriptions<L,C>,f:Fact,reader:InstanceId)->bool {
     s.dependency(f).readers.to_set().contains(current(s.site(),reader))
 }
 
 spec fn before_end(c:Option<Cursor>,v:Seq<Projection>,i:int)->bool{c.is_some() && c.unwrap().has(v,i)}
-
-proof fn covered<T:Names>(t:&T,q:Selector,k:Selector)
-    requires matches_slot(t,q,k),
-    ensures relevant(q,k),
-{}
 
 impl<S:Rows> Column<'_,S> {
     pub(super) closed spec fn gathered<T:RecordModel,L:Readers,C>(&self,initial:&T,
@@ -353,15 +334,19 @@ impl<S:Rows> Column<'_,S> {
         }
     }
 
-    proof fn begin<T:Storage+Names,L:Readers,C>(&self,t:&T,a:Subscriptions<L,C>,b:Subscriptions<L,C>,
-        values:Seq<Value>,reader:InstanceId,q:Selector,c:Cursor,layout:Ty)
-        requires added(a,b,self.target.source(),reader,false),self.complete(q,c),
-        ensures self.gathered(t,a,b,values,reader,q,Some(c),t,layout),
+    proof fn begin<T:Names>(&self,t:&T,q:Selector,c:Cursor)
+        requires self.complete(q,c),
+        ensures ({
+            let v=self.table.records();
+            &&& forall|i:int|c.has(v,i) ==> v[i].address.0==self.target
+            &&& forall|i:int|0<=i<v.len() && #[trigger] v[i].address.0==self.target
+                && matches_slot(t,q,v[i].address.1) ==> c.has(v,i)
+        }),
     {
         reveal(Column::complete);
         let v=self.table.records();
         assert forall|i:int| 0<=i<v.len() && #[trigger] v[i].address.0==self.target && matches_slot(t,q,v[i].address.1)
-            implies c.has(v,i) by {covered(t,q,v[i].address.1);}
+            implies c.has(v,i) by {assert(relevant(q,v[i].address.1));}
     }
 
     proof fn advance<T:Storage+Names,L:Readers,C>(&self,initial:&T,a:Subscriptions<L,C>,values:Seq<Value>,
@@ -461,14 +446,6 @@ impl<S:Rows> Column<'_,S> {
         }
     }
 
-    proof fn blocked<T:Names>(&self,t:&T,k:Property,c:Cursor,d:Cursor,p:Projection)
-        requires stepped(c,d,self.table.records(),p),conflict(t,p.address.1,k),
-            forall|i:int|c.has(self.table.records(),i) ==> self.table.records()[i].address.0==self.target,
-        ensures unique_data(t,self.table.records(),self.target,k).is_none(),
-    {
-        let v=self.table.records();
-    }
-
     proof fn checked<T:Names>(&self,t:&T,k:Property,c:Cursor,d:Cursor,p:Projection,a:Option<LocId>,b:Option<LocId>)
         requires self.well_formed(),self.examined(t,k,c,a),c.ready(self.table.records()),stepped(c,d,self.table.records(),p),!conflict(t,p.address.1,k),
             b==if p.address.1==Selector::Member(Part::Data,k){Some(p.slot)}else{a},
@@ -550,28 +527,6 @@ impl<S:Rows,T:Names> Selection<'_,S,T> {
         }
     }
 
-    proof fn started(&self,c:Cursor)
-        requires c.ready(self.rows()),self.column.complete(self.key,c),
-        ensures self.remaining(c),forall|i:int|self.selects(i) ==> i<c.limit(),
-    {
-        reveal(Column::complete);
-        let v=self.rows();
-        assert forall|i:int|self.selects(i) implies c.has(v,i) by {
-            covered(self.types,self.key,v[i].address.1);
-        }
-    }
-
-    proof fn examined(&self,a:Cursor,b:Cursor,p:Projection)
-        requires self.remaining(a),stepped(a,b,self.rows(),p),b.ready(self.rows()),
-        ensures self.remaining(b),p.address.0==self.column.target,
-            forall|j:int| b.limit()<=j<a.limit() && #[trigger] self.selects(j) ==> j==a.limit()-1,
-    {
-        let v=self.rows();
-        assert forall|j:int| b.limit()<=j<a.limit() && #[trigger] self.selects(j) implies j==a.limit()-1 by {
-            if j<a.limit()-1 {assert(a.has(v,j));assert(b.has(v,j));}
-        }
-    }
-
     proof fn yielded<L:Readers,C>(&self,start:Cursor,a:Cursor,b:Cursor,p:Projection,x:Subscriptions<L,C>,y:Subscriptions<L,C>,pair:(Selector,Value))
         requires stepped(a,b,self.rows(),p),a.limit()<=start.limit(),
             self.selects(a.limit()-1),pair==self.answer(a.limit()-1),
@@ -582,17 +537,8 @@ impl<S:Rows,T:Names> Selection<'_,S,T> {
     {}
 }
 
-pub(super) open spec fn height(v:Seq<Projection>,t:Target,n:nat)->nat
-{
-    crate::coverage::count(n,|i:int| (v[i].address.0==t) as nat)
-}
-
-pub(super) proof fn empty_span(v:Seq<Projection>,t:Target,n:nat,m:nat)
-    requires n<=m<=v.len(),forall|i:int|n<=i<m ==> #[trigger] v[i].address.0!=t,
-    ensures height(v,t,n)==height(v,t,m),
-    decreases m,
-{
-    if n<m {empty_span(v,t,n,(m-1) as nat);}
+pub(super) closed spec fn column(v:Seq<Projection>,t:Target)->Set<int> {
+    Set::range(0,v.len() as int).filter(|i:int|v[i].address.0==t)
 }
 
 impl Cursor {
@@ -604,21 +550,21 @@ impl Cursor {
     }
 
     pub(super) open spec fn follows(self,v:Seq<Projection>,t:Target)->bool {
-        self.ready(v) && forall|i:int|#[trigger] self.has(v,i) <==> (0<=i<self.limit() && v[i].address.0==t)
+        &&& self.ready(v)
+        &&& self.limit()==0 ==> self.pending(v) =~= Set::empty()
+        &&& forall|i:int|#[trigger] self.has(v,i) <==> (0<=i<self.limit() && v[i].address.0==t)
     }
 
     pub(super) proof fn advance(self,b:Cursor,v:Seq<Projection>,t:Target,p:Projection)
         requires self.follows(v,t),b.ready(v),stepped(self,b,v,p),
         ensures b.follows(v,t),p==v[self.limit()-1],p.address.0==t,
             0<self.limit()<=v.len(),b.limit()<self.limit(),
-            height(v,t,b.limit())+1==height(v,t,self.limit()),
+            b.pending(v).len()+1==self.pending(v).len(),
             forall|i:int|b.limit()<=i<self.limit()-1 ==> #[trigger] v[i].address.0!=t,
     {
-        let top=self.limit()-1;
-        assert forall|i:int|b.limit()<=i<top implies #[trigger] v[i].address.0!=t by {
-            if v[i].address.0==t {assert(self.has(v,i));assert(b.has(v,i));}
+        assert forall|i:int|b.limit()<=i<self.limit()-1 implies #[trigger] v[i].address.0!=t by {
+            assert(!self.has(v,i));
         }
-        empty_span(v,t,b.limit(),top as nat);
     }
 }
 
@@ -631,11 +577,11 @@ impl<S:Rows> Column<'_,S> {
             &&& c.follows(v,self.target)
             &&& c.limit()<=v.len()
             &&& forall|i:int|c.limit()<=i<v.len() ==> #[trigger] v[i].address.0!=self.target
-            &&& height(v,self.target,c.limit())==height(v,self.target,v.len())
+            &&& c.pending(v)==column(v,self.target)
         })
     {
         let v=self.table.records();
-        empty_span(v,self.target,c.limit(),v.len());
+        assert(c.pending(v) =~= column(v,self.target));
     }
 }
 }

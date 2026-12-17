@@ -1123,7 +1123,10 @@ console.log(text, num, before, after)
 #[test]
 fn named_field_layout_only_visits_applicable_slots() {
     let mut excess = false;
-    for width in [8, 16, 32, 64, 128, 256] {
+    for (width, mixed) in [8, 16, 32, 64, 128, 256]
+        .into_iter()
+        .flat_map(|n| [(n, false), (n, true)])
+    {
         let mut types = TypeTable::new();
         let mut facts = Facts::new(IdxVec::new());
         let reader = facts.origins.scopes.push(Scope::default());
@@ -1144,6 +1147,9 @@ fn named_field_layout_only_visits_applicable_slots() {
         for &key in &keys[..width] {
             let slot = facts.slot(target, key);
             facts.write(&mut types, slot, Ty::INT32);
+        }
+        if mixed {
+            facts.slot(target, Member(Data, Property::Item(0)));
         }
         for i in 0..width {
             let removed = types.intern_name(&format!("deleted_{i}"));
@@ -1168,7 +1174,8 @@ fn named_field_layout_only_visits_applicable_slots() {
                 Ty::BOTTOM,
             );
             assert_eq!(answer.value, if i < width { Ty::INT32 } else { Ty::BOTTOM });
-            let limit = usize::from(column.head.is_some()) + usize::from(i < width);
+            let limit =
+                usize::from(column.head.is_some()) + usize::from(i < width) + usize::from(mixed);
             let (rows, index) = SLOT_PROBES.get();
             excess |= rows > limit;
             visits += rows + index;
@@ -1199,7 +1206,10 @@ fn named_field_layout_only_visits_applicable_slots() {
             excess |= rows > limit;
             projected += rows + index;
         }
-        println!("fields {width} {visits} {direct} {projected}");
+        println!(
+            "fields {width} {} {visits} {direct} {projected}",
+            usize::from(mixed)
+        );
     }
     assert!(!excess, "replayed unrelated named slots");
 }

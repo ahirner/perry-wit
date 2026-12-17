@@ -292,7 +292,7 @@ impl<S: Rows> Column<'_, S> {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires self.well_formed(),old(readers).ready(),canonical(old(types)),old(types).valid(initial),
             self.typed(old(types),values@),
-        ensures crate::coverage::costed() && self.direct(query) ==> out.visits.probes()<=self.head.is_some() as nat+self.lookups(query),
+        ensures crate::coverage::costed() ==> out.visits.probes()<=self.bound(query),
             self.gathered(old(types),*old(readers),*final(readers),values@,reader,query,None,final(types),out.value),
             final(readers).ready(),extends(old(types),final(types)),final(types).valid(out.value),
             included(final(types),initial,out.value),
@@ -310,7 +310,7 @@ impl<S: Rows> Column<'_, S> {
         let mut visits = Scan::new();
         let mut cursor = self.candidates(query, &mut visits);
         let mut layout = initial;
-        proof! {self.begin(types,*old(readers),*readers,values@,reader,query,cursor,layout);}
+        proof! {self.begin(types,query,cursor);}
         #[cfg_attr(verus_keep_ghost,verus_spec(
             invariant self.well_formed(),cursor.ready(self.table.records()),
                 readers.ready(),canonical(old(types)),extends(old(types),types),types.valid(initial),types.valid(layout),
@@ -435,7 +435,7 @@ impl<S: Rows> Column<'_, S> {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires self.well_formed(),
         ensures out.value==unique_data(types,self.table.records(),self.target,field),
-            crate::coverage::costed() && self.direct(Selector::Member(Part::Data,field)) ==> out.visits.probes()<=self.head.is_some() as nat+self.lookups(Selector::Member(Part::Data,field)),
+            crate::coverage::costed() ==> out.visits.probes()<=self.bound(Selector::Member(Part::Data,field)),
     ))]
     pub(super) fn exclusive<T: Names>(&self, types: &T, field: Property) -> Answer<Option<LocId>> {
         let mut visits = Scan::new();
@@ -475,7 +475,6 @@ impl<S: Rows> Column<'_, S> {
                 _ => false,
             };
             if blocked {
-                proof! {self.blocked(types,field,cursor,rest,row);}
                 return Answer {
                     value: None,
                     visits,
@@ -517,7 +516,7 @@ impl<S: Rows, T: Names> Selection<'_, S, T> {
         let delivery = readers.project(self.reader, self.column.target.fact());
         let mut visits = Scan::new();
         let cursor = self.column.candidates(self.key, &mut visits);
-        proof! {self.started(cursor);}
+        proof! {self.column.begin(self.types,self.key,cursor);}
         (
             delivery,
             Answer {
@@ -554,7 +553,6 @@ impl<S: Rows, T: Names> Selection<'_, S, T> {
             state.value = rest;
             #[cfg(test)]
             self.work.visit_projection();
-            proof! {self.examined(before,state.value,row);}
             let field = row.address.1;
             if !key.overlaps(field, self.types) {
                 continue;

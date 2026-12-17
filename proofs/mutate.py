@@ -76,6 +76,10 @@ RESCAN = Defect(SLOTS, "candidates",
                 "Member(p, n @ Property::Field(_)) | Own(p, n @ Property::Field(_)) => {\n                (Member(p, n), head.computed(id), true)\n            }", "",
                 "self.indexed_scan(query,out)", FIELDS, "replayed unrelated named slots",
                 "semantics_only")
+MIXED_RESCAN = Defect(SLOTS, "candidates", "Member(p, n @ Property::Field(_)) | Own(p, n @ Property::Field(_)) => {",
+                      """Member(p, n @ Property::Field(_)) if head.computed(id).is_none() => (Member(p, n), None, true),
+            Own(p, n @ Property::Field(_)) => {""",
+                      RESCAN.obligation, FIELDS, RESCAN.failure, "semantics_only")
 SYMBOL_RESCAN = Defect(SLOTS, "candidates",
                        """let sparse = matches!(
                     query,
@@ -126,7 +130,7 @@ DEFECTS = [
            "self.indexed(id,query,key,exact,deletion,cursor)", "matching_deletions_keep_their_place_among_computed_writes",
            "reordered deletion"),
     PREFIX, EXHAUSTED,
-    RESCAN, SYMBOL_RESCAN, REREAD_SLOT, REREAD_PROJECT,
+    RESCAN, MIXED_RESCAN, SYMBOL_RESCAN, REREAD_SLOT, REREAD_PROJECT,
     Defect(SOLVE / "property.rs", "Selector::overlaps", "(Enumerated(..), Member(..)) => true,", "",
            "out==matches_slot(types,self,other)", COPY, "lost copied method"),
     Defect(SLOTS, "accepts_caller_properties", " || delivery != Delivery::Never", "",
@@ -299,19 +303,21 @@ def growth(root, binary, control=None, defect=None):
 def fields(root, binary, control=None, defect=None):
     result = run(root, binary, FIELDS, "--nocapture", check_status=False)
     rows = [tuple(map(int, row)) for row in re.findall(
-        r"^fields (\d+) (\d+) (\d+) (\d+)$", result.stdout, re.MULTILINE)]
-    if ([n for n, *_ in rows] != [8, 16, 32, 64, 128, 256] or "running 1 test" not in result.stdout
+        r"^fields (\d+) (\d+) (\d+) (\d+) (\d+)$", result.stdout, re.MULTILINE)]
+    expected = [(n, d) for n in (8, 16, 32, 64, 128, 256) for d in (0, 1)]
+    if ([(n, d) for n, d, *_ in rows] != expected or "running 1 test" not in result.stdout
             or bool(result.returncode) != bool(defect)
             or (defect and defect.failure not in result.stdout + result.stderr)):
         raise ValueError(f"unexpected field answers or work {result.stdout} {result.stderr}")
-    if defect in (RESCAN, SYMBOL_RESCAN) and any(
-            x < n*n or min(x-a, y-b, z-c) <= 0
-            for (_, a, b, c), (n, x, y, z) in zip(control, rows)):
-        raise ValueError(f"missing unrelated field scans {rows}")
-    if defect in (REREAD_SLOT, REREAD_PROJECT) and rows != [
-            (n, a+n*(defect is REREAD_SLOT), b, c+n*(defect is REREAD_PROJECT)) for n,a,b,c in control]:
-        raise ValueError(f"expected a repeated row for each present key {rows}")
-    print(f"width, layout probes, own-data probes, iterator probes {rows}", flush=True)
+    for (_, _, a, b, c), (n, computed, x, y, z) in zip(control or [], rows):
+        if defect in (RESCAN, SYMBOL_RESCAN) or (defect is MIXED_RESCAN and computed):
+            if x < n*n or min(x-a, y-b, z-c) <= 0:
+                raise ValueError(f"missing unrelated field scans {rows}")
+        else:
+            visited = n + 3*n*computed
+            if (x-a, y-b, z-c) != (visited*(defect is REREAD_SLOT), 0, visited*(defect is REREAD_PROJECT)):
+                raise ValueError(f"unexpected slot revisits {rows}")
+    print(f"width, computed, layout probes, own-data probes, iterator probes {rows}", flush=True)
     return rows
 
 
