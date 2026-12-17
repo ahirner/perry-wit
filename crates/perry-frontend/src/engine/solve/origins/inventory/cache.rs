@@ -21,10 +21,16 @@ pub(super) type Answers<P, V> = Memo<
 
 pub(in crate::engine::solve) type Query = (Provenance, Inventory);
 
+#[derive(Clone, Copy)]
+pub(in crate::engine::solve) struct PropertyReads {
+    pub(in crate::engine::solve) deferred: Provenance,
+    pub(in crate::engine::solve) missing: Option<Provenance>,
+}
+
 #[derive(Default)]
 pub(in crate::engine::solve) struct ShapeReads<T> {
     pub(in crate::engine::solve) chain: Option<Provenance>,
-    pub(in crate::engine::solve) missing: Option<(Provenance, Provenance)>,
+    pub(in crate::engine::solve) reads: Option<PropertyReads>,
     inventory: [Option<T>; 2],
 }
 
@@ -66,7 +72,7 @@ impl<P: AnswerPool, H: BuildHasher, V> Memo<HashMap<Provenance, ShapeReads<P::Sp
             .entry(query.0)
             .or_insert(ShapeReads {
                 chain: None,
-                missing: None,
+                reads: None,
                 inventory: [None, None],
             })
             .inventory[query.1.index()] = Some(span);

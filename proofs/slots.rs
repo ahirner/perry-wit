@@ -146,10 +146,15 @@ proof fn matching_part(q:Selector,k:Selector,parts:u8)
     ensures parts&mask(q)!=0,
 {if mask(k)==9 {assert(parts&1u8!=0u8) by(bit_vector) requires parts&9u8==9u8;}}
 
+pub(super) open spec fn symbol_query(q:Selector)->bool {
+    matches!(q,Selector::Member(_,Property::Symbol(_))|Selector::Own(_,Property::Symbol(_)))
+}
+
 spec fn relevant(q:Selector,k:Selector)->bool {
     use Selector::{Member,Own,Absent,Enumerated};
     q==k || match (q,k) {
         (Member(p,Property::Field(n))|Own(p,Property::Field(n)),Member(s,Property::Field(m)))=>p==s && n==m,
+        (Member(_,Property::Symbol(_))|Own(_,Property::Symbol(_)),Member(_,Property::Field(_)))=>false,
         (Member(p,_)|Own(p,_),Member(s,_))=>p==s,
         (Member(Part::Data,Property::Field(n)),Absent(Property::Field(m)))=>n==m,
         (Member(Part::Data,Property::Field(_)),Absent(_))|(Absent(_),Member(Part::Data,Property::Field(_)))=>true,
@@ -186,11 +191,18 @@ impl<S:Rows> Column<'_,S> {
         }
     }
 
-    proof fn full(&self,q:Selector)
-        requires self.well_formed(),
-        ensures self.complete(q,Cursor{rest:self.head,exact:None,earlier:None,sparse:false}),
+    proof fn scan(&self,q:Selector,rest:Option<ProjectionId>,sparse:bool)
+        requires self.well_formed(),if sparse {
+            symbol_query(q) && last(self.table.records(),self.target,true,rest,self.table.records().len())
+        } else {rest==self.head},
+        ensures self.complete(q,Cursor{rest,exact:None,earlier:None,sparse}),
+            sparse && self.direct(q) ==> rest.is_none(),
     {
         reveal(Column::complete);
+        if sparse && rest.is_some() {
+            let item=self.table.records()[count(rest)-1];
+            assert(item.address.0==self.target && !fixed(item.address.1));
+        }
     }
 
     proof fn hit(&self,id:ProjectionId,key:Selector,exact:Option<ProjectionId>)
@@ -208,7 +220,7 @@ impl<S:Rows> Column<'_,S> {
     }
 
     proof fn indexed(&self,id:ProjectionId,query:Selector,key:Selector,data:Option<ProjectionId>,removed:Option<ProjectionId>,c:Cursor)
-        requires self.well_formed(),self.head==Some(id),found(self.table.records(),self.target,key,data),
+        requires self.well_formed(),!symbol_query(query),self.head==Some(id),found(self.table.records(),self.target,key,data),
             contains_mask(self.table.records(),self.target,self.table.records().len(),self.table.records()[id.0 as int].parts),
             if let Selector::Member(Part::Data,n @ Property::Field(_))=query {
                 if self.table.records()[id.0 as int].parts&8!=0 {found(self.table.records(),self.target,Selector::Absent(n),removed)}
@@ -223,7 +235,7 @@ impl<S:Rows> Column<'_,S> {
                 &&& forall|k:Selector| #[trigger] relevant(query,k) && !indirect(k) ==> key==k || k is Absent
             } else {
                 &&& c.rest.is_none()
-                &&& key==query && !named(query)
+                &&& key==query && !(query is Member)
                 &&& forall|k:Selector| #[trigger] relevant(query,k) ==> key==k
             },
         ensures c.ready(self.table.records()),self.complete(query,c),
@@ -259,7 +271,7 @@ impl<S:Rows> Column<'_,S> {
             let p=#[trigger] v[i];
             &&& c.has(v,i) ==> p.address.0==self.target
             &&& p.address.0==self.target && (relevant(q,p.address.1)
-                || (named(q) && c.limit()>0 && indirect(p.address.1))) ==> c.has(v,i)
+                || (q is Member && c.limit()>0 && (!c.sparse || !(named(q) || symbol_query(q)) || indirect(p.address.1)))) ==> c.has(v,i)
         }
     }
 
@@ -273,12 +285,12 @@ impl<S:Rows> Column<'_,S> {
 
     pub(super) closed spec fn direct(&self,k:Selector)->bool {
         let v=self.table.records();
-        named(k) && forall|i:int| 0<=i<v.len() && #[trigger] v[i].address.0==self.target ==> fixed(v[i].address.1)
+        (named(k)||symbol_query(k)) && forall|i:int| 0<=i<v.len() && #[trigger] v[i].address.0==self.target ==> fixed(v[i].address.1)
     }
 
     pub(super) closed spec fn lookups(&self,q:Selector)->nat {
         self.present(q) as nat + match q {
-            Selector::Member(Part::Data,k) if self.present(Selector::Absent(k))=>1nat,
+            Selector::Member(Part::Data,k @ Property::Field(_)) if self.present(Selector::Absent(k))=>1nat,
             _=>0,
         }
     }
@@ -293,6 +305,11 @@ impl<S:Rows> Column<'_,S> {
             }
             _=>false,
         }
+    }
+
+    spec fn indexed_scan(&self,q:Selector,c:Cursor)->bool {
+        &&& symbol_query(q) ==> c.exact.is_none() && (c.rest.is_none() || c.sparse)
+        &&& self.direct(q) ==> c.rest.is_none() && c.outstanding()<=self.lookups(q)
     }
 
     spec fn checked_guards(&self,k:Property,v:Seq<(Target,Selector)>)->bool {
@@ -399,9 +416,9 @@ impl<A,P> Object<A,P> {
 
 impl<S:Rows> Column<'_,S> {
     proof fn start<T:Names>(&self,t:&T,k:Property,c:Cursor)
-        requires self.well_formed(),k is Field,self.complete(Selector::Member(Part::Data,k),c),
-            c.limit()>0,!self.present(Selector::Prototype),!self.present(Selector::Integrity),
-            !self.present(Selector::Member(Part::Getter,k)),!self.present(Selector::Member(Part::Setter,k)),
+        requires self.well_formed(),self.complete(Selector::Member(Part::Data,k),c),
+            c.limit()>0,c.sparse ==> !self.present(Selector::Prototype) && !self.present(Selector::Integrity)
+                && !self.present(Selector::Member(Part::Getter,k)) && !self.present(Selector::Member(Part::Setter,k)),
         ensures self.examined(t,k,c,None),
     {
         reveal(Column::complete);
@@ -414,7 +431,7 @@ impl<S:Rows> Column<'_,S> {
     }
 
     proof fn denied<T:Names>(&self,t:&T,k:Property,c:Cursor)
-        requires k is Field,self.complete(Selector::Member(Part::Data,k),c),
+        requires self.complete(Selector::Member(Part::Data,k),c),
             c.limit()==0 || self.present(Selector::Prototype) || self.present(Selector::Integrity)
             || self.present(Selector::Member(Part::Getter,k)) || self.present(Selector::Member(Part::Setter,k)),
         ensures unique_data(t,self.table.records(),self.target,k)==None,
@@ -504,21 +521,14 @@ impl<S:Rows,T:Names> Selection<'_,S,T> {
     pub(super) closed spec fn selects(&self,i:int)->bool{
         let p=self.rows()[i];
         &&& 0<=i<self.rows().len() && p.address.0==self.column.target
-        &&& matches_slot(self.types,self.key,p.address.1) ||
-            matches!((self.key,p.address.1),(Selector::Enumerated(..),Selector::Member(..)))
+        &&& matches_slot(self.types,self.key,p.address.1)
     }
 
     spec fn answer(&self,i:int)->(Selector,Value) {
         let p=self.rows()[i];
         let value=self.values@[p.slot.0 as int];
-        let request=match (self.key,p.address.1){
-            (Selector::Enumerated(..),Selector::Member(part,k))=>Selector::Enumerated(part,k),
-            _=>self.key,
-        };
-        let result=if self.column.target is Named {value}else{obscured(request,value)};
-        if matches!((self.key,p.address.1),(Selector::Enumerated(..),Selector::Member(..))) {
-            (request,result)
-        }else{(p.address.1,result)}
+        let request=if self.key is Enumerated {p.address.1}else{self.key};
+        (p.address.1,if self.column.target is Named {value}else{obscured(request,value)})
     }
 
     pub(super) closed spec fn remaining(&self,c:Cursor)->bool {
@@ -547,8 +557,7 @@ impl<S:Rows,T:Names> Selection<'_,S,T> {
         reveal(Column::complete);
         let v=self.rows();
         assert forall|i:int|self.selects(i) implies c.has(v,i) by {
-            let k=v[i].address.1;
-            if matches_slot(self.types,self.key,k){covered(self.types,self.key,k);}
+            covered(self.types,self.key,v[i].address.1);
         }
     }
 

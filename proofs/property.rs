@@ -44,6 +44,7 @@ pub(super) open spec fn matches_slot<T:NameModel>(t:&T,a:Selector,b:Selector)->b
         match b {
             Selector::Member(p,k)=>match a {
                 Selector::Member(q,l)|Selector::Own(q,l)=>p==q && intersects(t,k,l),
+                Selector::Enumerated(..)=>true,
                 _=>false,
             },
             _=>false,

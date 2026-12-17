@@ -1,4 +1,4 @@
-use super::{ClassId, Idx, InstanceId, InvocationId, LocId, TemplateId, Ty};
+use super::{ClassId, Idx, InstanceId, InvocationId, LocId, Reader, TemplateId, Ty};
 use crate::engine::types::{ExprIdx, InventoryId, NameId, OriginId};
 use perry_mir::ValueKind;
 
@@ -61,6 +61,7 @@ pub(super) enum Fact {
     Inventory(InventoryId),
     Origin(OriginId),
     Effects(InstanceId),
+    Writes(Reader),
     EscapedAccessor(Option<NameId>),
     ClassInstances(ClassId),
     Exception(Ty),
@@ -82,7 +83,7 @@ pub(super) enum Flag {
 
 /// The number of [Fact] kinds.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(super) const KINDS: usize = 12;
+pub(super) const KINDS: usize = 14;
 
 macro_rules! fact_row {
     ($fact:expr,$id:ident,$bit:ident) => {
@@ -100,8 +101,22 @@ macro_rules! fact_row {
             Self::EscapedAccessor(Some(id)) => (9, id.$id() + 1),
             Self::ClassInstances(id) => (10, id.0 as usize),
             Self::Inventory(id) => (11, id.$id()),
+            Self::Writes(Reader::Body(id)) => (12, id.$id()),
+            Self::Writes(Reader::Callback(id)) => (13, id.$id()),
         }
     };
+}
+
+impl Point {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>
+        ensures out == crate::subscriptions::current(Some((owner,Some(self))),owner),
+    ))]
+    pub(super) fn reader(self, owner: InstanceId) -> Reader {
+        match self {
+            Self::Expression(_) => Reader::Body(owner),
+            Self::Invocation(call) => Reader::Callback(call),
+        }
+    }
 }
 
 impl Fact {

@@ -3,6 +3,7 @@ use super::*;
 use crate::engine::types::InventoryId;
 
 mod cache;
+pub(super) use cache::PropertyReads;
 mod transfer;
 use cache::{AnswerPool, Answers};
 type Properties = Pool<PropertySpan, Key>;

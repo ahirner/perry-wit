@@ -2,7 +2,7 @@ use super::{Idx, InstanceId, InvocationId};
 use crate::engine::sorted::Rank;
 
 #[cfg_attr(verus_keep_ghost, derive(Structural))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum Reader {
     Body(InstanceId),
     Callback(InvocationId),

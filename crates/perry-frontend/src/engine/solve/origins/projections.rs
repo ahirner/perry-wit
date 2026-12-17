@@ -70,24 +70,7 @@ impl Solver<'_, '_> {
 
     pub(super) fn load(&mut self, site: Site, bases: Provenance, key: Selector) -> Provenance {
         let reader = site.owner;
-        let (data, bases) = match self
-            .facts
-            .subscriptions
-            .read_cache(reader)
-            .projections
-            .get(&(bases, key))
-        {
-            Some(&read) => read,
-            None => {
-                let read = self.read_projection(reader, bases, key);
-                self.facts
-                    .subscriptions
-                    .cache
-                    .projections
-                    .insert((bases, key), read);
-                read
-            }
-        };
+        let (data, bases) = self.read_projection(reader, bases, key);
         if bases == Provenance::Pending {
             return data;
         }
@@ -119,27 +102,49 @@ impl Solver<'_, '_> {
         bases: Provenance,
         key: Selector,
     ) -> (Provenance, Provenance) {
+        let request = (bases, key);
+        let cache = self.facts.subscriptions.read_cache(reader);
+        if let Some(&read) = cache.projections.get(&request) {
+            return read;
+        }
         let bases = if matches!(key, Member(..)) {
             self.lookup_chain(reader, bases)
         } else {
             bases
         };
-        if matches!(key, Selector::Enumerated(..))
-            && let Some(missing) = self
-                .facts
+        let enumerate = matches!(key, Selector::Enumerated(..));
+        let property = matches!(
+            key,
+            Member(..)
+                | Selector::Own(..)
+                | Selector::Enumerated(..)
+                | Selector::Prototype
+                | Selector::CollectionKey
+                | Selector::CollectionValue
+        );
+        let cached = if property {
+            self.facts
                 .subscriptions
                 .cache
                 .shapes
                 .get(&bases)
-                .and_then(|s| s.missing)
+                .and_then(|s| s.reads)
+        } else {
+            None
+        };
+        if enumerate
+            && let Some(inventory::PropertyReads {
+                deferred,
+                missing: Some(origin),
+            }) = cached
         {
-            return missing;
+            return (origin, deferred);
         }
         let mut sources = Vec::new();
         let mut pending = Vec::new();
         let mut fields = FxHashMap::<_, Vec<Provenance>>::default();
         // Only a caller can supply a deferred projection. The module has none.
-        let defer = self.facts.origins.module != Some(reader);
+        let defer = self.facts.origins.module != Some(reader) && cached.is_none();
         if bases.is_open() {
             sources.push(Provenance::UNKNOWN);
         }
@@ -153,83 +158,68 @@ impl Solver<'_, '_> {
                 key,
             );
             for (field, value) in rows {
-                if let Selector::Enumerated(part, name) = field {
-                    fields.entry(field).or_default().push(value.origin);
-                    // A symbolic key also contributes to the caller's unknown keys.
+                if enumerate && let Member(part, name) = field {
+                    let mut include = |k| {
+                        fields
+                            .entry(Selector::Enumerated(part, k))
+                            .or_default()
+                            .push(value.origin)
+                    };
+                    include(name);
                     let fallback = name.unresolved();
                     if fallback != name {
-                        fields
-                            .entry(Selector::Enumerated(part, fallback))
-                            .or_default()
-                            .push(value.origin);
+                        include(fallback);
                     }
                 } else {
                     sources.push(value.origin);
                 }
             }
-            // A caller can send a value into a frame allocated in this body.
-            if defer
-                && let Target::Named(id) = target
-                && (key == Selector::Sent
-                    || match self.facts.origins.objects[id].name {
-                        Origin::Alloc(_) => match key {
-                            Selector::Capture(local) => {
-                                self.index.locals.rows[local].rebinding == Rebinding::External
-                            }
-                            Member(..)
-                            | Selector::Own(..)
-                            | Selector::Enumerated(..)
-                            | Selector::Prototype
-                            | Selector::CollectionKey
-                            | Selector::CollectionValue => delivery != Delivery::Never,
-                            _ => false,
-                        },
-                        Origin::Invoke(call) => {
-                            let loc = self.facts.origins.calls[call].deferred;
-                            self.facts.subscriptions.project(reader, Fact::Storage(loc));
-                            self.facts.values[loc].origin.members() != Members::Empty
-                        }
-                        _ => true,
-                    })
-            {
+            let Target::Named(id) = target else { continue };
+            if !defer {
+                continue;
+            }
+            let object = &self.facts.origins.objects[id];
+            let needs_caller = match (key, object.name) {
+                (Selector::Sent, _) => true,
+                (_, Origin::Invoke(call)) => {
+                    let loc = self.facts.origins.calls[call].deferred;
+                    self.facts.subscriptions.project(reader, Fact::Storage(loc));
+                    self.facts.values[loc].origin.members() != Members::Empty
+                }
+                _ if property => object.accepts_caller_properties(delivery),
+                (Selector::Capture(local), Origin::Alloc(_)) => {
+                    self.index.locals.rows[local].rebinding == Rebinding::External
+                }
+                (_, Origin::Alloc(_)) => false,
+                _ => true,
+            };
+            if needs_caller {
                 pending.push(Provenance::one(id));
             }
-        }
-        let later = self.facts.origins.union(&pending);
-        if matches!(key, Selector::Enumerated(..)) {
-            // Enumeration reads the whole shape once, including absence and residual writes.
-            let missing = (self.facts.origins.union(&sources), later);
-            self.facts
-                .subscriptions
-                .cache
-                .shapes
-                .entry(bases)
-                .or_default()
-                .missing = Some(missing);
-            let mut selected = missing;
-            for (name, values) in fields {
-                let read = (
-                    self.facts.origins.union(values.iter().chain(&sources)),
-                    later,
-                );
-                if name == key {
-                    selected = read;
-                } else {
-                    self.facts
-                        .subscriptions
-                        .cache
-                        .projections
-                        .insert((bases, name), read);
-                }
-            }
-            return selected;
         }
         if let Member(..) = key {
             self.inherited_methods(reader, bases, key, |solver, arm| {
                 sources.push(solver.facts.input(reader, Port::Function(arm)));
             });
         }
-        (self.facts.origins.union(&sources), later)
+        let later = cached.map_or_else(|| self.facts.origins.union(&pending), |r| r.deferred);
+        let read = (self.facts.origins.union(&sources), later);
+        let cache = &mut self.facts.subscriptions.cache;
+        if enumerate || (property && defer && matches!(bases.members(), Members::Set(_))) {
+            cache.shapes.entry(bases).or_default().reads = Some(inventory::PropertyReads {
+                deferred: later,
+                missing: enumerate.then_some(read.0),
+            });
+        }
+        if enumerate {
+            for (name, values) in fields {
+                let origin = self.facts.origins.union(values.iter().chain(&sources));
+                cache.projections.insert((bases, name), (origin, later));
+            }
+            return cache.projections.get(&request).copied().unwrap_or(read);
+        }
+        cache.projections.insert(request, read);
+        read
     }
 
     pub(super) fn class_origin(

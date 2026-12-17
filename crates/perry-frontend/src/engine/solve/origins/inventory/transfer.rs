@@ -177,21 +177,14 @@ pub(super) fn overlaps<T: Names>(types: &T, keys: &[Key], selector: Selector) ->
             !observes(types,selector,keys@.take(it.index@)),
     ))]
     for &(part, key) in keys {
-        proof! {assert(keys@[it.index@]==(part,key));}
+        proof! {crate::coverage::prefix(keys@,it.index@);assert(keys@[it.index@]==(part,key));}
         if selector.overlaps(Selector::Member(part, key), types) {
-            proof! {assert(keys@.contains((part,key)));}
+            proof! {assert(keys@.to_set().contains((part,key)));}
             return true;
         }
         proof! {
-            let a=keys@.take(it.index@);
-            let b=keys@.take(it.index@+1);
-            assert(b =~= a.push((part,key)));
-            inserted(a,(part,key),b);
-            if observes(types,selector,b) {
-                let k=choose|k:Key| #[trigger] b.contains(k) && matches_slot(types,selector,Selector::Member(k.0,k.1));
-                assert(b.to_set().contains(k));
-                assert(a.contains(k));
-            }
+            crate::coverage::last_witness(keys@.take(it.index@+1),
+                |k:Key| matches_slot(types,selector,Selector::Member(k.0,k.1)));
         }
     }
     proof! {assert(keys@.take(keys@.len() as int) =~= keys@);}
@@ -297,11 +290,9 @@ impl<S: Keys> Row<S> {
         for &consumer in self.consumers.iter() {
             proof! {
                 let targets=it.seq().unref();
-                let seen=targets.take(it.index@);
+                crate::coverage::prefix(targets,it.index@);
                 assert(targets[it.index@]==consumer);
-                assert(targets.take(it.index@+1) =~= seen.push(consumer));
-                seen.lemma_push_to_set_commute(consumer);
-                sending(self.view(),old(out).items@,out.items@,key,seen.to_set(),consumer);
+                sending(self.view(),old(out).items@,out.items@,key,targets.take(it.index@).to_set(),consumer);
             }
             out.items.push((consumer, key));
         }

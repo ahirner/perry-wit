@@ -60,8 +60,8 @@ pub(super) struct Subscriptions<L, C> {
 
 pub(super) struct Dependency<L> {
     pub(super) readers: L,
-    recent: u32,
-    projected: u16,
+    recent: u16,
+    projected: Option<u16>,
     pub(super) delivery: Delivery,
 }
 
@@ -69,7 +69,7 @@ impl<L: Readers> Dependency<L> {
     #[cfg_attr(verus_keep_ghost,verus_spec(
         requires old(pending).ready(),
         ensures awake(*old(self),*final(self),active),old(pending).offers(*final(pending),old(self).readers.contents()),
-            coherent(*old(cache),*final(cache),reading(active,old(self).readers.contents()) && old(self).projected==evaluation),
+            coherent(*old(cache),*final(cache),reading(active,old(self).readers.contents()) && old(self).projected==Some(evaluation)),
     ))]
     fn wake<B: Marks, C: Cache>(
         &mut self,
@@ -102,7 +102,7 @@ impl<L: Readers> Dependency<L> {
             self.readers.insert_at(0, reader);
             proof! {assert(self.readers.contents() =~= seq![reader]);assert(self.readers.contents()[0]==reader);}
             // A later read in this evaluation precedes the queued revisit.
-            if self.projected == evaluation {
+            if self.projected == Some(evaluation) {
                 cache.clear();
             }
         }
@@ -143,9 +143,7 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==current(self.site(),owner)))]
     fn reader(&self, owner: InstanceId) -> Reader {
         match self.active_site {
-            Some((active, Some(Point::Invocation(call)))) if active == owner => {
-                Reader::Callback(call)
-            }
+            Some((active, Some(point))) if active == owner => point.reader(owner),
             _ => Reader::Body(owner),
         }
     }
@@ -180,7 +178,7 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
             column.push(Dependency {
                 readers: L::empty(),
                 recent: 0,
-                projected: 0,
+                projected: None,
                 delivery: Delivery::Never,
             });
             proof! {
@@ -211,7 +209,7 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
 
     #[inline]
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        requires old(self).ready(),
+        requires old(self).ready(),!(fact is Writes),
         ensures added(*old(self),*final(self),fact,reader,true),out==old(self).dependency(fact).delivery,
     ))]
     pub(super) fn project(&mut self, reader: InstanceId, fact: Fact) -> Delivery {
@@ -220,7 +218,7 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
 
     #[inline]
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        requires old(self).ready(),
+        requires old(self).ready(),project ==> !(fact is Writes),
         ensures added(*old(self),*final(self),fact,owner,project),out==old(self).dependency(fact).delivery,
     ))]
     fn subscribe(&mut self, owner: InstanceId, fact: Fact, project: bool) -> Delivery {
@@ -239,12 +237,12 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
         if hint >= readers.items().len() || readers.items()[hint] != reader {
             let at = include(readers, reader);
             // Wakeups can remove or move the last reader. A hit always checks the ID.
-            if at <= u32::MAX as usize {
-                row.recent = at as u32;
+            if at <= u16::MAX as usize {
+                row.recent = at as u16;
             }
         }
         if project {
-            row.projected = evaluation;
+            row.projected = Some(evaluation);
         }
         let delivery = row.delivery;
         proof! {retained(*old(self),*self,fact);}
@@ -256,6 +254,7 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires old(self).ready(),old(pending).ready(),
         ensures marked(*old(self),*final(self),*old(pending),*final(pending),fact),
+            crate::coverage::costed() && (fact is Writes || !old(self).watches(fact)) ==> final(self).memo()==old(self).memo(),
     ))]
     pub(super) fn mark<B: Marks>(&mut self, pending: &mut Pending<B>, fact: Fact) {
         if cfg!(any(test, debug_assertions)) {

@@ -33,12 +33,18 @@ spec fn awake<L:Readers>(a:Dependency<L>,b:Dependency<L>,active:Option<Reader>)-
 
 pub(super) struct Registered {
     pub(super) readers:Seq<Reader>,
-    pub(super) projected:u16,
+    pub(super) projected:Option<u16>,
     pub(super) delivery:Delivery,
 }
 
+impl Registered {
+    pub(super) open spec fn valid(self,f:Fact)->bool {
+        ordered(self.readers) && (f is Writes ==> self.projected.is_none())
+    }
+}
+
 pub(super) open spec fn empty()->Registered {
-    Registered{readers:seq![],projected:0,delivery:Delivery::Never}
+    Registered{readers:seq![],projected:None,delivery:Delivery::Never}
 }
 
 impl<L:Readers> Dependency<L> {
@@ -72,7 +78,7 @@ impl<L:Readers,C> Subscriptions<L,C> {
     }
     pub(super) closed spec fn memo(self)->C {self.cache}
     pub(super) open spec fn ready(self)->bool {
-        usize::BITS==64 && forall|f:Fact| ordered(#[trigger] self.dependency(f).readers)
+        usize::BITS==64 && forall|f:Fact| (#[trigger] self.dependency(f)).valid(f)
     }
     pub(super) closed spec fn replaced(self,b:Self)->bool {
         b==(Self {cache:b.cache,..self})
@@ -92,7 +98,7 @@ impl<L:Readers,C> Subscriptions<L,C> {
     }
     pub(super) open spec fn watches(self,f:Fact)->bool {
         let row=self.dependency(f);
-        row.projected==self.evaluation() && reading(self.active(),row.readers)
+        row.projected==Some(self.evaluation()) && reading(self.active(),row.readers)
     }
 }
 
@@ -120,7 +126,7 @@ pub(super) open spec fn added<L:Readers,C>(a:Subscriptions<L,C>,b:Subscriptions<
     &&& b.ready()
     &&& y.delivery==x.delivery
     &&& y.readers.to_set()==x.readers.to_set().insert(current(a.site(),owner))
-    &&& y.projected==if project {a.evaluation()}else{x.projected}
+    &&& y.projected==if project {Some(a.evaluation())}else{x.projected}
     &&& project && a.active()==Some(current(a.site(),owner)) ==> b.watches(f)
     &&& a.retains(b)
 }
@@ -133,12 +139,12 @@ pub(super) open spec fn marked<L:Readers,C:Cache,B:Marks>(a:Subscriptions<L,C>,b
     &&& b.ready()
     &&& y.delivery==x.delivery
     &&& y.readers==if reading(a.active(),x.readers) {seq![a.active().unwrap()]}else{seq![]}
-    &&& a.retains(b)
-    &&& coherent(a.memo(),b.memo(),a.watches(f))
+    &&& a.preserves(b)
+    &&& a.watches(f) ==> b.memo().vacant()
 }
 
 proof fn retained<L:Readers,C:Cache>(a:Subscriptions<L,C>,b:Subscriptions<L,C>,f:Fact)
-    requires a.ready(),unchanged(a,b,f),ordered(b.dependency(f).readers),
+    requires a.ready(),unchanged(a,b,f),b.dependency(f).valid(f),
         a.watches(f) ==> b.watches(f),
     ensures b.ready(),a.retains(b),
 {

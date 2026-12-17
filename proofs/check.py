@@ -110,6 +110,7 @@ TARGETS = {
     "sorted": "locate search include",
     "scheduling::Reader": "index rank",
     "events::Fact": "key unique",
+    "events::Point": "reader",
     "events::DynamicSource": "index distinct",
     "execution::Delivery": "threshold include can_change join",
     "subscriptions::Dependency": "wake",

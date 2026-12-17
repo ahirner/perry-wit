@@ -14,11 +14,7 @@ impl<'h> Solver<'h, '_> {
         let entries = self.writes.entry((inst, point)).or_default();
         if !entries.contains(&write) {
             entries.push(write);
-            let fact = match point {
-                Point::Expression(_) => Fact::Effects(inst),
-                Point::Invocation(call) => self.facts.callback_effect(call),
-            };
-            self.facts.mark(fact);
+            self.facts.mark(Fact::Writes(point.reader(inst)));
         }
     }
 
@@ -92,7 +88,7 @@ impl<'h> Solver<'h, '_> {
                 Write::Call(call) => {
                     self.facts
                         .subscriptions
-                        .read(inst, self.facts.callback_effect(call));
+                        .read(inst, Fact::Writes(Reader::Callback(call)));
                     if let Some(writes) = self.writes.get(&(inst, Point::Invocation(call))) {
                         pending.extend(writes.iter().copied());
                     }
@@ -132,7 +128,9 @@ impl<'h> Solver<'h, '_> {
             return;
         };
         // A loop back edge or exceptional exit can bypass the guards at a write.
-        self.facts.subscriptions.read(inst, Fact::Effects(inst));
+        self.facts
+            .subscriptions
+            .read(inst, Fact::Writes(Reader::Body(inst)));
         self.invalidate_at(
             inst,
             (inst, Point::Expression(sites.start))..(inst, Point::Expression(sites.end)),

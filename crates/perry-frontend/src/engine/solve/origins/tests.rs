@@ -150,9 +150,12 @@ fn a_late_inspection_slot_cannot_detach_an_earlier_alias() {
 
 #[test]
 fn accessor_connections_follow_growth_on_the_same_call_edge() {
-    inspect("const obj = {}; console.log(obj)", |s, owner| {
-        let [prior, other, added, receiver] =
-            [100, 101, 102, 103].map(|i| s.facts.input(owner, Port::Parameter(i)));
+    inspect("", |s, _| {
+        let owner = s.facts.origins.scopes.push(Scope::default());
+        let site = Site::new(owner, Operation::Recursive);
+        let receiver = s.facts.allocation(site);
+        let [prior, other, added] =
+            [100, 101, 102].map(|i| s.facts.input(owner, Port::Parameter(i)));
         s.facts.subscriptions.active_site = Some((owner, None));
         let edge = s.facts.origins.edges.insert(Edge {
             caller: owner,
@@ -177,6 +180,22 @@ fn accessor_connections_follow_growth_on_the_same_call_edge() {
         let larger = s.facts.origins.join(initial, added);
         s.facts
             .slot(Target::Named(single(added)), Member(Setter, name));
+        let mixed = s.facts.origins.join(other, receiver);
+        let deferred = |s: &mut Solver<'_, '_>, part| {
+            let input = single(s.load(site, mixed, Selector::Own(part, name)));
+            let Origin::Load(_, _, bases) = s.facts.origins.objects[input].name else {
+                panic!("missing caller read")
+            };
+            bases
+        };
+        assert_eq!(deferred(s, Data), other);
+        assert_eq!(deferred(s, Getter), other);
+        s.defer_effects(|s| s.record_timing(Fact::Origin(single(receiver))));
+        assert_eq!(
+            deferred(s, Setter),
+            mixed,
+            "delivery did not invalidate the receiver set"
+        );
         let subscriber = s.facts.origins.scopes.push(Scope::default());
         s.facts
             .subscriptions
@@ -521,7 +540,7 @@ fn check_growth(mut compile: impl FnMut(usize) -> Work) {
     {
         let [small, medium, large] = counts.map(|row| row[index]);
         assert!(
-            small > 0 && large.saturating_sub(medium) <= 3 * medium.saturating_sub(small),
+            small > 0 && large.saturating_sub(medium) <= 2 * medium.saturating_sub(small),
             "{metric} at 4, 8 and 16: {small}, {medium}, {large}"
         );
     }
@@ -581,7 +600,7 @@ console.log(first, second, alias);
         .replace(" FIELDS", &fields);
         inspect(&source, |s, owner| {
             let origin = |name| binding(s, owner, name).origin;
-            assert_eq!(origin("alias"), origin("a"));
+            assert_eq!(origin("alias"), origin("a"), "lost copied method");
             assert_eq!(origin("second"), origin("b"));
             let mapped = |value| {
                 s.facts
@@ -1109,11 +1128,16 @@ fn named_field_layout_only_visits_applicable_slots() {
         let mut facts = Facts::new(IdxVec::new());
         let reader = facts.origins.scopes.push(Scope::default());
         let target = Target::Named(single(facts.input(reader, Port::Receiver)));
-        let keys: Vec<_> = (0..width * 2)
+        let keys: Vec<_> = (0..width * 3)
             .map(|i| {
+                let name = types.intern_name(&format!("field_{i}"));
                 Member(
                     Data,
-                    Property::Field(types.intern_name(&format!("field_{i}"))),
+                    if i < 2 * width {
+                        Property::Field(name)
+                    } else {
+                        Property::Symbol(Some(name))
+                    },
                 )
             })
             .collect();

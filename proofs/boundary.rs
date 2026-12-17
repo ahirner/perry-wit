@@ -145,7 +145,7 @@ use crate::property::{matches_slot,NameModel};
 
 verus! {
 pub(super) open spec fn observes<T:NameModel>(t:&T,q:Selector,s:Seq<Key>)->bool {
-    exists |k:Key| #[trigger] s.contains(k) && matches_slot(t,q,Selector::Member(k.0,k.1))
+    exists |k:Key| #[trigger] s.to_set().contains(k) && matches_slot(t,q,Selector::Member(k.0,k.1))
 }
 
 proof fn same_query<T:NameModel>(t:&T,q:Selector,k:Key)
@@ -156,15 +156,14 @@ proof fn same_query<T:NameModel>(t:&T,q:Selector,k:Key)
 proof fn factor_lookup<T:NameModel>(t:&T,q:Selector,s:Seq<Key>)
     ensures observes(t,q,s)==observes(t,q,summary(s)),
 {
+    exact_image(s);
     if observes(t,q,s) {
-        let k=choose|k:Key| #[trigger] s.contains(k) && matches_slot(t,q,Selector::Member(k.0,k.1));
+        let k=choose|k:Key| #[trigger] s.to_set().contains(k) && matches_slot(t,q,Selector::Member(k.0,k.1));
         same_query(t,q,k);
-        received(seq![],s,cross(k));
-        assert(s.to_set().contains(k));
+        assert(summary(s).to_set().contains(cross(k)));
     }
     if observes(t,q,summary(s)) {
-        let y=choose|y:Key| #[trigger] summary(s).contains(y) && matches_slot(t,q,Selector::Member(y.0,y.1));
-        received(seq![],s,y);
+        let y=choose|y:Key| #[trigger] summary(s).to_set().contains(y) && matches_slot(t,q,Selector::Member(y.0,y.1));
         let k=choose|k:Key| #[trigger] s.to_set().contains(k) && cross(k)==y;
         same_query(t,q,k);
     }

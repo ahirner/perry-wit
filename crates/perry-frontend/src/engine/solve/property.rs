@@ -128,6 +128,7 @@ impl Selector {
     pub(super) fn overlaps<T: Names>(self, other: Self, types: &T) -> bool {
         use Selector::*;
         match (self, other) {
+            (Enumerated(..), Member(..)) => true,
             (Member(x, a) | Own(x, a), Member(y, b)) => x == y && a.overlaps(b, types),
             (Absent(key), Member(Data, Property::Field(name)))
             | (Member(Data, Property::Field(name)), Absent(key)) => {

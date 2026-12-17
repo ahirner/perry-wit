@@ -29,6 +29,7 @@ WAKE = "a_missing_member_wakes_the_reader_and_changes_the_current_lookup"
 STEP = "implicit_step_writes_reach_only_the_aliased_property"
 LINK = "accessor_connections_follow_growth_on_the_same_call_edge"
 CYCLE = "descriptor_derivations_survive_late_consumers_cycles_and_evictions"
+COPY = "copying_descriptors_keeps_methods_and_their_aliases_under_the_original_keys"
 MATRIX = "descriptor_work_tracks_the_image_and_retains_no_delivery_history"
 ALIAS = "a_late_inspection_slot_cannot_detach_an_earlier_alias"
 DEMAND = "call_selection_and_return_demand_ratchet"
@@ -73,8 +74,13 @@ SLOTS = SOLVE / "origins/slots.rs"
 FIELDS = "named_field_layout_only_visits_applicable_slots"
 RESCAN = Defect(SLOTS, "candidates",
                 "Member(p, n @ Property::Field(_)) | Own(p, n @ Property::Field(_)) => {\n                (Member(p, n), head.computed(id), true)\n            }", "",
-                "self.direct(query) ==> out.rest.is_none()", FIELDS, "replayed unrelated named slots",
+                "self.indexed_scan(query,out)", FIELDS, "replayed unrelated named slots",
                 "semantics_only")
+SYMBOL_RESCAN = Defect(SLOTS, "candidates",
+                       """let sparse = matches!(
+                    query,
+                    Member(_, Property::Symbol(_)) | Own(_, Property::Symbol(_))
+                );""", "let sparse = false;", RESCAN.obligation, FIELDS, RESCAN.failure, "semantics_only")
 REREAD_SLOT = Defect(SLOTS, "field_layout", "while let Some((rest, item)) = cursor.next(self.table, &mut visits) {",
                      """while let Some((rest, item)) = cursor.next(self.table, &mut visits) {
             let _ = cursor.next(self.table, &mut visits);""",
@@ -120,7 +126,17 @@ DEFECTS = [
            "self.indexed(id,query,key,exact,deletion,cursor)", "matching_deletions_keep_their_place_among_computed_writes",
            "reordered deletion"),
     PREFIX, EXHAUSTED,
-    RESCAN, REREAD_SLOT, REREAD_PROJECT,
+    RESCAN, SYMBOL_RESCAN, REREAD_SLOT, REREAD_PROJECT,
+    Defect(SOLVE / "property.rs", "Selector::overlaps", "(Enumerated(..), Member(..)) => true,", "",
+           "out==matches_slot(types,self,other)", COPY, "lost copied method"),
+    Defect(SLOTS, "accepts_caller_properties", " || delivery != Delivery::Never", "",
+           "out==(!(self.name is Alloc)", "copies_keep_getter_results_separate_by_key", "failed: saved"),
+    Defect(SOLVE / "events.rs", "Point::reader", "Self::Invocation(call) => Reader::Callback(call),",
+           "Self::Invocation(_) => Reader::Body(owner),", "out == crate::subscriptions::current(",
+           "merging_equal_layouts_resubscribes_readers_of_the_retired_location", "left: [Body("),
+    Defect(SLOTS, "projections", "readers.project(self.reader, self.column.target.fact())",
+           "readers.read(self.reader, self.column.target.fact())",
+           "self.column.target.source(),self.reader,true)", LINK, "delivery did not invalidate the receiver set"),
     Defect(SLOTS,"project","readers.project(self.reader, Fact::Storage(row.slot));",
            "readers.read(self.reader,Fact::Storage(row.slot));","self.yielded(",WAKE,"stale payload in an existing slot"),
     Defect(SLOTS, "exclusive", "Selector::Member(_, k) | Selector::Absent(k) => k.overlaps", "Selector::Member(_,k)=>k.overlaps",
@@ -161,8 +177,12 @@ DEFECTS = [
     Defect(MIR.parent / "worklist.rs","cancel","self.canceled > entries / 2","self.canceled == entries",
            "space() ==> final(self).stale()", "pending_order_for_reactivated_readers",
            "queue retained canceled visits","ignore_space"),
+    Defect(SOLVE / "subscriptions.rs", "mark", "let mut active = None;",
+           "if matches!(fact, Fact::Writes(_)) { self.cache.clear(); } let mut active = None;",
+           "costed() && (fact is Writes", COPY,
+           "projection visits at 4, 8 and 16", "semantics_only"),
     Defect(SOLVE / "subscriptions.rs","wake","pending.insert(reader);",
-           "if self.projected != evaluation { pending.insert(reader); }",
+           "if self.projected != Some(evaluation) { pending.insert(reader); }",
            "old(pending).offers(*pending,",WAKE,"alias did not wake reader"),
     Defect(SOLVE / "subscriptions.rs","wake","                cache.clear();","",
            "coherent(*old(cache)",WAKE,"stale lookup"),
@@ -284,7 +304,7 @@ def fields(root, binary, control=None, defect=None):
             or bool(result.returncode) != bool(defect)
             or (defect and defect.failure not in result.stdout + result.stderr)):
         raise ValueError(f"unexpected field answers or work {result.stdout} {result.stderr}")
-    if defect is RESCAN and any(
+    if defect in (RESCAN, SYMBOL_RESCAN) and any(
             x < n*n or min(x-a, y-b, z-c) <= 0
             for (_, a, b, c), (n, x, y, z) in zip(control, rows)):
         raise ValueError(f"missing unrelated field scans {rows}")

@@ -223,7 +223,7 @@ impl<S: Rows> Column<'_, S> {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires self.well_formed(),
         ensures out.ready(self.table.records()), self.complete(query,out),final(visits).probes()==old(visits).probes()+self.head.is_some() as nat,
-            crate::coverage::costed() && self.direct(query) ==> out.rest.is_none() && out.outstanding()<=self.lookups(query),
+            crate::coverage::costed() ==> self.indexed_scan(query,out),
     ))]
     fn candidates(&self, query: Selector, visits: &mut Scan<ProjectionId>) -> Cursor {
         use Selector::{Member, Own};
@@ -242,8 +242,17 @@ impl<S: Rows> Column<'_, S> {
                 (Member(p, n), head.computed(id), true)
             }
             Member(..) | Own(..) | Selector::Enumerated(..) | Selector::Absent(_) => {
-                proof! { self.full(query); }
-                return Cursor::all(self.head);
+                let sparse = matches!(
+                    query,
+                    Member(_, Property::Symbol(_)) | Own(_, Property::Symbol(_))
+                );
+                let rest = if sparse { head.computed(id) } else { self.head };
+                proof! { self.scan(query,rest,sparse); }
+                return Cursor {
+                    rest,
+                    sparse,
+                    ..Cursor::all(None)
+                };
             }
             _ => (query, None, false),
         };
@@ -430,26 +439,22 @@ impl<S: Rows> Column<'_, S> {
     ))]
     pub(super) fn exclusive<T: Names>(&self, types: &T, field: Property) -> Answer<Option<LocId>> {
         let mut visits = Scan::new();
-        let mut cursor = if matches!(field, Property::Field(_)) {
-            let data = self.candidates(Selector::Member(Part::Data, field), &mut visits);
-            let mut guards = Scan::new();
-            if data.exact.is_none() && data.rest.is_none()
-                || self.contains(&mut guards, Selector::Prototype)
-                || self.contains(&mut guards, Selector::Integrity)
-                || self.contains(&mut guards, Selector::Member(Part::Getter, field))
-                || self.contains(&mut guards, Selector::Member(Part::Setter, field))
-            {
-                proof! {assert(self.checked_guards(field,guards.log())); self.denied(types,field,data);}
-                return Answer {
-                    value: None,
-                    visits,
-                };
-            }
-            proof! {assert(self.checked_guards(field,guards.log())); self.start(types,field,data);}
-            data
-        } else {
-            Cursor::all(self.head)
-        };
+        let mut cursor = self.candidates(Selector::Member(Part::Data, field), &mut visits);
+        let mut guards = Scan::new();
+        if cursor.exact.is_none() && cursor.rest.is_none()
+            || cursor.sparse
+                && (self.contains(&mut guards, Selector::Prototype)
+                    || self.contains(&mut guards, Selector::Integrity)
+                    || self.contains(&mut guards, Selector::Member(Part::Getter, field))
+                    || self.contains(&mut guards, Selector::Member(Part::Setter, field)))
+        {
+            proof! {assert(self.checked_guards(field,guards.log())); self.denied(types,field,cursor);}
+            return Answer {
+                value: None,
+                visits,
+            };
+        }
+        proof! {assert(self.checked_guards(field,guards.log())); self.start(types,field,cursor);}
         let mut slot = None;
         #[cfg_attr(verus_keep_ghost,verus_spec(
             invariant self.well_formed(),cursor.ready(self.table.records()),
@@ -551,22 +556,20 @@ impl<S: Rows, T: Names> Selection<'_, S, T> {
             self.work.visit_projection();
             proof! {self.examined(before,state.value,row);}
             let field = row.address.1;
-            let (selected, read) = match (key, field) {
-                (Selector::Enumerated(..), Selector::Member(part, name)) => {
-                    let own = Selector::Enumerated(part, name);
-                    (own, own)
-                }
-                _ if key.overlaps(field, self.types) => (field, key),
-                _ => continue,
-            };
+            if !key.overlaps(field, self.types) {
+                continue;
+            }
             readers.project(self.reader, Fact::Storage(row.slot));
             let value = *self.values.at(row.slot);
             let result = match self.column.target {
                 Target::Named(_) => value,
-                Target::Residual(_) => read.residual(value),
+                Target::Residual(_) if matches!(key, Selector::Enumerated(..)) => {
+                    field.residual(value)
+                }
+                Target::Residual(_) => key.residual(value),
             };
-            proof! {self.yielded(old(state).value,before,state.value,row,*old(readers),*readers,(selected,result));}
-            return Some((selected, result));
+            proof! {self.yielded(old(state).value,before,state.value,row,*old(readers),*readers,(field,result));}
+            return Some((field, result));
         }
     }
 }

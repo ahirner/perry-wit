@@ -432,10 +432,6 @@ impl Facts {
         }
     }
 
-    pub(super) fn callback_effect(&self, call: InvocationId) -> Fact {
-        Fact::Origin(self.origins.calls[call].outcome)
-    }
-
     fn invocation(&mut self, key: InvocationKey) -> InvocationId {
         if let Some(&call) = self.origins.requests.get(&key) {
             return call;
