@@ -1,24 +1,16 @@
+use crate::laws::{Order,least};
 verus! {
-pub(super) struct PairWork { probes:Ghost<nat>, examined:Ghost<nat> }
 type Signature=Seq<ArgumentDomain>;
 
-impl ArgumentDomain {
-    spec fn admits(self,a:Self)->bool {
-        match (self,a) {
-            (Self::Integer(x),Self::Integer(y))=>x.includes(y),
-            _=>self==a,
+impl Order<()> for ArgumentDomain {
+    open(crate) spec fn le(self,c:(),u:Self)->bool {
+        match (self,u) {
+            (Self::Integer(x),Self::Integer(y))=>y.includes(x),
+            _=>self==u,
         }
     }
-
-    proof fn ordered(self,a:Self)
-        requires self.admits(a),
-        ensures a.bits()<=self.bits(), a!=self ==> a.bits()<self.bits(),
-    {}
-
-    spec fn hull(self,a:Self,b:Self)->bool {
-        self.admits(a) && self.admits(b) &&
-            forall |u:Self| #[trigger] u.admits(a) && u.admits(b) ==> u.admits(self)
-    }
+    open(crate) spec fn level(self,c:())->nat {self.bits()}
+    proof fn ordered(self,c:(),b:Self,d:Self) {}
 }
 
 spec fn size_of_args(a:Signature,n:nat)->nat
@@ -28,12 +20,12 @@ spec fn size_of_args(a:Signature,n:nat)->nat
 }
 
 spec fn fits(a:Signature,b:Signature)->bool {
-    a.len()==b.len() && forall |i:int| 0<=i<a.len() ==> #[trigger] b[i].admits(a[i])
+    a.len()==b.len() && forall |i:int| 0<=i<a.len() ==> #[trigger] a[i].le((),b[i])
 }
 
 spec fn joined(a:Signature,b:Signature,x:Signature)->bool {
     a.len()==b.len() && x.len()==a.len() &&
-    forall|i:int| 0<=i<a.len() ==> #[trigger] x[i].hull(a[i],b[i])
+    forall|i:int| 0<=i<a.len() ==> #[trigger] least((),a[i],b[i],x[i])
 }
 
 proof fn ordered_size_of_args(a:Signature,b:Signature,n:nat)
@@ -45,7 +37,7 @@ proof fn ordered_size_of_args(a:Signature,b:Signature,n:nat)
 {
     if n>0 {
         ordered_size_of_args(a,b,(n-1) as nat);
-        b[n-1].ordered(a[n-1]);
+        a[n-1].ordered((),b[n-1],b[n-1]);
     }
 }
 
@@ -67,15 +59,15 @@ proof fn least_signature(a:Signature,b:Signature,x:Signature)
         fits(a,x),fits(b,x),
         forall|u:Signature| #[trigger] fits(a,u) && fits(b,u) ==> fits(x,u),
 {
-    assert forall|i:int| 0<=i<a.len() implies #[trigger] x[i].admits(a[i]) by {
-        assert(x[i].hull(a[i],b[i]));
+    assert forall|i:int| 0<=i<a.len() implies #[trigger] a[i].le((),x[i]) by {
+        assert(least((),a[i],b[i],x[i]));
     }
-    assert forall|i:int| 0<=i<a.len() implies #[trigger] x[i].admits(b[i]) by {
-        assert(x[i].hull(a[i],b[i]));
+    assert forall|i:int| 0<=i<a.len() implies #[trigger] b[i].le((),x[i]) by {
+        assert(least((),a[i],b[i],x[i]));
     }
     assert forall|u:Signature| #[trigger] fits(a,u) && fits(b,u) implies fits(x,u) by {
-        assert forall|j:int| 0<=j<x.len() implies #[trigger] u[j].admits(x[j]) by {
-            assert(x[j].hull(a[j],b[j]));
+        assert forall|j:int| 0<=j<x.len() implies #[trigger] x[j].le((),u[j]) by {
+            assert(least((),a[j],b[j],x[j]));
         }
     }
 }
@@ -87,12 +79,12 @@ spec fn impossible(a:Signature,b:Signature)->bool {
 proof fn blocked(a:Signature,b:Signature,i:int)
     requires
         0<=i<a.len(),i<b.len(),
-        forall |u:ArgumentDomain| #[trigger] u.admits(a[i]) ==> !u.admits(b[i]),
+        forall |u:ArgumentDomain| #[trigger] a[i].le((),u) ==> !b[i].le((),u),
     ensures impossible(a,b),
 {
     assert forall|u:Signature| #[trigger] fits(a,u) implies !fits(b,u) by {
-        assert(u[i].admits(a[i]));
-        assert(!u[i].admits(b[i]));
+        assert(a[i].le((),u[i]));
+        assert(!b[i].le((),u[i]));
     }
 }
 
@@ -158,7 +150,6 @@ proof fn extend_best(g:Seq<Group>,s:Signature,i:usize,p:Pick,proposal:Option<Fit
             let x=f.signature@;
             least_signature(a,s,x);
             ordered_size_of_args(x,z,x.len());
-        } else {
         }
     }
 }
@@ -185,9 +176,8 @@ proof fn retain_clients(a:Signature,b:Signature,c:Signature)
     requires fits(a,b),fits(b,c),
     ensures fits(a,c),
 {
-    assert forall |i:int| 0<=i<a.len() implies #[trigger] c[i].admits(a[i]) by {
-        assert(b[i].admits(a[i]));
-        assert(c[i].admits(b[i]));
+    assert forall |i:int| 0<=i<a.len() implies #[trigger] a[i].le((),c[i]) by {
+        a[i].ordered((),b[i],c[i]);
     }
 }
 
@@ -225,15 +215,15 @@ proof fn placement_history(g:Seq<Group>,after:Seq<Group>,s:Signature,next:usize,
     }
 }
 
-pub(super) closed spec fn selection(g:Seq<Group>,after:Seq<Group>,s:Signature,next:usize,id:usize,w:PairWork,z:PairWork)->bool {
+pub(super) closed spec fn selection(g:Seq<Group>,after:Seq<Group>,s:Signature,next:usize,id:usize,w:Comparisons,z:Comparisons)->bool {
     &&& selection_change(g,after,s,next,id)
-    &&& z.probes@==w.probes@+g.len()
-    &&& w.examined@<=z.examined@<=w.examined@+g.len()*s.len()
+    &&& z.rows.probes()==w.rows.probes()+g.len()
+    &&& w.fields.probes()<=z.fields.probes()<=w.fields.probes()+g.len()*s.len()
 }
 
 proof fn append_pair(a:Signature,b:Signature,s:Signature,i:int,x:ArgumentDomain)
     requires 0<=i<a.len(),i<b.len(),s.len()==i,
-        x.hull(a[i],b[i]),
+        least((),a[i],b[i],x),
     ensures size_of_args(s.push(x),s.len()+1)==size_of_args(s,s.len())+x.bits(),
         size_of_args(a,s.len()+1)==size_of_args(a,s.len())+a[i].bits(),
 {

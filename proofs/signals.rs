@@ -65,21 +65,21 @@ pub(super) struct Revision {
 
 impl Revision {
     pub(super) closed spec fn active<F>(self,b:Binding,port:Port,c:Contract,x:ValueState,y:ValueState,
-            f:Family,keys:Seq<ContextKey<F>>,cost:Costs)->bool {
+            f:Family,keys:Seq<ContextKey<F>>)->bool {
         &&& b.ready(self.prior,c,self.old,f,keys,self.limit)
         &&& b.selected().is_some()
         &&& self.prior.revised(self.next,port,x,y)
         &&& self.next.offers(c,self.new)
-        &&& b.paid(self.prior,f,self.limit,self.visits,self.updates,cost)
+        &&& b.paid(self.prior,f,self.limit,self.visits,self.updates)
     }
 
     pub(super) closed spec fn applied<F>(self,b:Binding,z:Binding,p:Port,c:Contract,x:ValueState,y:ValueState,
-        f:Family,keys:Seq<ContextKey<F>>,initial:Costs,last:Costs,r:Option<(usize,Demand)>)->bool {
+        f:Family,keys:Seq<ContextKey<F>>,r:Option<(usize,Demand)>)->bool {
         let changed=!self.old.same(self.new);
         &&& b.selected()==z.selected()
-        &&& if changed {z.status is Stale} else {z==b && last==initial}
+        &&& if changed {z.status is Stale} else {z==b}
         &&& z.ready(self.next,c,self.new,f,keys,self.limit)
-        &&& z.paid(self.next,f,self.limit,self.visits,if changed {self.updates+1}else{self.updates},last)
+        &&& z.paid(self.next,f,self.limit,self.visits,if changed {self.updates+1}else{self.updates})
         &&& r==match p {
             Port::Output(i) if x.backward()!=y.backward()=>Some((i,y.backward())),
             _=>None,
@@ -91,17 +91,17 @@ impl Revision {
 verus! {
 impl Revision {
     proof fn preserved<F>(self,b:Binding,z:Binding,c:Contract,f:Family,keys:Seq<ContextKey<F>>,s:Costs,t:Costs)
-        requires b.ready(self.prior,c,self.old,f,keys,self.limit),b.selected().is_some(),
+        requires s==b.work,t==z.work,b.ready(self.prior,c,self.old,f,keys,self.limit),b.selected().is_some(),
             self.next.complete(),self.next.valid(),self.next.offers(c,self.new),
             self.next.inputs.len()==self.prior.inputs.len(),self.next.outputs.len()==self.prior.outputs.len(),
-            b.paid(self.prior,f,self.limit,self.visits,self.updates,s),
+            b.paid(self.prior,f,self.limit,self.visits,self.updates),
             z.distances@.len()==b.distances@.len(),
             self.old.same(self.new) ==> b==z && s==t,
             !self.old.same(self.new) ==> z.status is Stale && scores(z.distances@,self.new,f.precise@,keys)
-                && t.attempts==s.attempts && t.reads==s.reads && t.scores.visits==s.scores.visits &&
-                t.scores.probes@==s.scores.probes@+b.distances@.len(),
+                && t.attempts==s.attempts && t.tests==s.tests && t.positions==s.positions && t.scores.fields==s.scores.fields &&
+                t.scores.rows.probes()==s.scores.rows.probes()+b.distances@.len(),
         ensures z.ready(self.next,c,self.new,f,keys,self.limit),
-            z.paid(self.next,f,self.limit,self.visits,if self.old.same(self.new){self.updates}else{self.updates+1},t),
+            z.paid(self.next,f,self.limit,self.visits,if self.old.same(self.new){self.updates}else{self.updates+1}),
     {
         if self.old.same(self.new) {
             if let Status::Current(x)=z.status {

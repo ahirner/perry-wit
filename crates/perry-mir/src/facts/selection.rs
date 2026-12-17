@@ -1,4 +1,5 @@
 use super::*;
+use crate::scan::Position;
 
 impl Argument {
     pub(super) fn of(ctx: &Context, value: Value) -> Self {
@@ -76,6 +77,12 @@ struct Call<'a> {
     slots: std::cell::Cell<usize>,
 }
 
+impl Call<'_> {
+    fn value(&self, operand: Value) -> ValueState {
+        self.values.get(&operand).copied().unwrap_or_default()
+    }
+}
+
 impl binding::Operands for Call<'_> {
     fn input_count(&self) -> usize {
         self.operation.get_num_operands()
@@ -83,25 +90,21 @@ impl binding::Operands for Call<'_> {
     fn output_count(&self) -> usize {
         self.operation.get_num_results()
     }
-    fn state(&self, i: usize) -> ValueState {
-        self.values
-            .get(&self.operation.get_operand(i))
-            .copied()
-            .unwrap_or_default()
+    fn state(&self, i: Position) -> ValueState {
+        self.value(self.operation.get_operand(i.index()))
     }
 
-    fn kind(&self, i: usize) -> Argument {
+    fn argument(&self, i: Position) -> (Argument, ValueState) {
         #[cfg(test)]
         self.slots.set(self.slots.get() + 1);
-        Argument::of(self.ctx, self.operation.get_operand(i))
+        let value = self.operation.get_operand(i.index());
+        (Argument::of(self.ctx, value), self.value(value))
     }
 
-    fn demand(&self, i: usize) -> Demand {
+    fn demand(&self, i: Position) -> Demand {
         #[cfg(test)]
         self.slots.set(self.slots.get() + 1);
-        self.values
-            .get(&self.operation.get_result(i))
-            .map_or(Demand::None, ValueState::demand)
+        self.value(self.operation.get_result(i.index())).demand()
     }
 }
 

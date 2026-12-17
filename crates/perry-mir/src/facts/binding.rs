@@ -12,6 +12,16 @@ use std::cmp::Eq as Coordinate;
 #[cfg(verus_keep_ghost)]
 use vstd::{prelude::Structural as Coordinate, prelude::*};
 
+use crate::scan::{Comparisons, Position, Scan};
+
+#[cfg_attr(not(verus_keep_ghost), derive(Default))]
+pub(super) struct Costs {
+    scores: Comparisons,
+    attempts: Scan,
+    tests: Scan,
+    positions: Scan,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Signature {
     pub(super) args: Vec<ArgumentDomain>,
@@ -27,15 +37,11 @@ pub(super) struct ContextKey<F> {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out =>
     ensures out==score(a@,b@), out<=a.len()+b.len(),
-        final(bill).probes==old(bill).probes,
-        final(bill).visits@==old(bill).visits@+shorter(a@.len(),b@.len()),
+        final(bill).rows==old(bill).rows,
+        final(bill).fields.probes()==old(bill).fields.probes()+shorter(a@.len(),b@.len()),
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
-fn mismatches<T: Copy + PartialEq + Coordinate>(
-    a: &[T],
-    b: &[T],
-    #[cfg(verus_keep_ghost)] bill: &mut Bill,
-) -> usize {
+fn mismatches<T: Copy + PartialEq + Coordinate>(a: &[T], b: &[T], bill: &mut Comparisons) -> usize {
     let n = a.len().min(b.len());
     let extra = a.len().max(b.len()) - n;
     let mut count = extra;
@@ -43,12 +49,12 @@ fn mismatches<T: Copy + PartialEq + Coordinate>(
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant i<=n,
             count==extra+differences(a@,b@,i as nat), count<=extra+i,
-            bill.visits@==old(bill).visits@+i,
+            bill.fields.traversed(old(bill).fields,i as nat),
         decreases n-i,
     ))]
     while i < n {
-        proof! {bill.visits@=bill.visits@+1;}
-        if a[i] != b[i] {
+        let (left, right) = bill.fields.pair(a, b, i);
+        if left != right {
             count += 1;
         }
         i += 1;
@@ -60,22 +66,12 @@ impl Signature {
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
         requires self.sized(),other.sized(),
         ensures out==self.loss(*other),out==0 <==> self.same(*other),
-            final(bill).probes==old(bill).probes,
-            final(bill).visits@==old(bill).visits@+self.inspections(*other),
+            final(bill).rows==old(bill).rows,
+            final(bill).fields.probes()==old(bill).fields.probes()+self.inspections(*other),
     ))]
-    fn distance(&self, other: &Self, #[cfg(verus_keep_ghost)] bill: &mut Bill) -> usize {
+    fn distance(&self, other: &Self, bill: &mut Comparisons) -> usize {
         proof! {self.identity(*other);}
-        mismatches(
-            &self.args,
-            &other.args,
-            #[cfg(verus_keep_ghost)]
-            bill,
-        ) + mismatches(
-            &self.results,
-            &other.results,
-            #[cfg(verus_keep_ghost)]
-            bill,
-        )
+        mismatches(&self.args, &other.args, bill) + mismatches(&self.results, &other.results, bill)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
@@ -121,47 +117,40 @@ pub(super) trait Operands: OperandModel {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.snapshot().outputs.len()))]
     fn output_count(&self) -> usize;
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires i<self.snapshot().inputs.len(),
-        ensures out==self.snapshot().inputs[i as int].1,
+        requires i.offset()<self.snapshot().inputs.len(),
+        ensures out==self.snapshot().inputs[i.offset() as int].1,
     ))]
-    fn state(&self, i: usize) -> ValueState;
+    fn state(&self, i: Position) -> ValueState;
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires i<self.snapshot().inputs.len(),
-        ensures out==self.snapshot().inputs[i as int].0,
+        requires i.offset()<self.snapshot().inputs.len(),
+        ensures out==self.snapshot().inputs[i.offset() as int],
     ))]
-    fn kind(&self, i: usize) -> Argument;
+    fn argument(&self, i: Position) -> (Argument, ValueState);
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires i<self.snapshot().outputs.len(),
-        ensures out==self.snapshot().outputs[i as int],
+        requires i.offset()<self.snapshot().outputs.len(),
+        ensures out==self.snapshot().outputs[i.offset() as int],
     ))]
-    fn demand(&self, i: usize) -> Demand;
+    fn demand(&self, i: Position) -> Demand;
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out =>
     requires call.snapshot().ready(start as int),
     ensures out.is_none() <==> call.snapshot().complete(),
         out.is_some() ==> start<=out.unwrap()<call.snapshot().inputs.len() && call.snapshot().ready(out.unwrap() as int),
-        final(count).builds==old(count).builds,final(count).positions==old(count).positions,
-        final(count).tests@==old(count).tests@-start+match out {
+        final(tests).probes()==old(tests).probes()-start+match out {
             Some(i)=>i+1, None=>call.snapshot().inputs.len() as int,
         },
 ))]
-fn missing<S: Operands>(
-    call: &S,
-    start: usize,
-    #[cfg(verus_keep_ghost)] count: &mut Reads,
-) -> Option<usize> {
+fn missing<S: Operands>(call: &S, start: usize, tests: &mut Scan) -> Option<usize> {
     let n = call.input_count();
     let mut i = start;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant n==call.snapshot().inputs.len(),start<=i<=n, call.snapshot().ready(i as int),
-            count.builds==old(count).builds,count.positions==old(count).positions,
-            count.tests@==old(count).tests@+i-start,
+            tests.probes()==old(tests).probes()+i-start,
         decreases n-i,
     ))]
     while i < n {
-        proof! {count.tests@=count.tests@+1;}
-        if call.state(i).facts().domain == Fact::Bottom {
+        if call.state(tests.at(i)).facts().domain == Fact::Bottom {
             return Some(i);
         }
         i += 1;
@@ -172,50 +161,41 @@ fn missing<S: Operands>(
 #[cfg_attr(verus_keep_ghost, verus_spec(out =>
     requires call.snapshot().complete(),call.snapshot().valid(),
     ensures call.snapshot().offers(contract,out),out.sized(),
-        final(count).tests==old(count).tests,
-        final(count).builds@==old(count).builds@+1,
-        final(count).positions@==old(count).positions@+call.snapshot().inputs.len()+call.snapshot().outputs.len(),
+        costed() ==> final(positions).probes()==old(positions).probes()+call.snapshot().inputs.len()+call.snapshot().outputs.len(),
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
-fn signature<S: Operands>(
-    call: &S,
-    contract: Contract<'_>,
-    #[cfg(verus_keep_ghost)] count: &mut Reads,
-) -> Signature {
-    proof! {count.builds@=count.builds@+1;}
+fn signature<S: Operands>(call: &S, contract: Contract<'_>, positions: &mut Scan) -> Signature {
     let n = call.input_count();
     let mut args = Vec::with_capacity(n);
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant args@.len()<=n,
             forall|i:int| 0<=i<args@.len() ==> call.snapshot().accepts(contract,i,#[trigger] args@[i]),
-            count.tests==old(count).tests,count.builds@==old(count).builds@+1,
-            count.positions@==old(count).positions@+args@.len(),
+            costed() ==> positions.probes()==old(positions).probes()+args@.len(),
         decreases n-args.len(),
     ))]
     while args.len() < n {
         let i = args.len();
-        proof! {count.positions@=count.positions@+1;}
-        args.push(contract.input(i, call.kind(i), call.state(i)));
+        let (kind, state) = call.argument(positions.at(i));
+        args.push(contract.input(i, kind, state));
     }
     let m = call.output_count();
     let mut results = Vec::with_capacity(m);
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant results@.len()<=m,
             forall|i:int| 0<=i<results@.len() ==> #[trigger] results@[i]==contract.requires_result(i as usize,call.snapshot().outputs[i]),
-            count.tests==old(count).tests,count.builds@==old(count).builds@+1,
-            count.positions@==old(count).positions@+call.snapshot().inputs.len()+results@.len(),
+            costed() ==> positions.probes()==old(positions).probes()+call.snapshot().inputs.len()+results@.len(),
         decreases m-results.len(),
     ))]
     while results.len() < m {
         let i = results.len();
-        proof! {count.positions@=count.positions@+1;}
-        results.push(contract.output(i, call.demand(i)));
+        results.push(contract.output(i, call.demand(positions.at(i))));
     }
     Signature { args, results }
 }
 
-#[derive(Default)]
+#[cfg_attr(not(verus_keep_ghost), derive(Default))]
 pub(super) struct Family {
+    scan: Comparisons,
     pub(super) precise: Vec<usize>,
     pub(super) summary: Option<usize>,
 }
@@ -231,13 +211,16 @@ enum Status {
 /// One mismatch count per inspected signature. New units append to the family.
 /// A value change adjusts just its coordinate in each count.
 pub(super) struct Binding {
+    work: Costs,
     status: Status,
     distances: Vec<usize>,
 }
 
+#[cfg(not(verus_keep_ghost))]
 impl Default for Binding {
     fn default() -> Self {
         Self {
+            work: Costs::default(),
             status: Status::Waiting(0),
             distances: Vec::new(),
         }
@@ -262,8 +245,9 @@ impl Binding {
             old(self).status is Waiting ==> *final(self)==*old(self),
             final(self).distances@.len()==old(self).distances@.len(),
             scores(final(self).distances@,next@,units@,keys@),
-            final(bill).probes@==old(bill).probes@+old(self).distances@.len(),
-            final(bill).visits==old(bill).visits,
+            final(self).work.scores.rows.probes()==old(self).work.scores.rows.probes()+old(self).distances@.len(),
+            final(self).work.scores.fields==old(self).work.scores.fields,
+            final(self).work.tests==old(self).work.tests,final(self).work.positions==old(self).work.positions, final(self).work.attempts==old(self).work.attempts,
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
     fn observe<F>(
@@ -273,7 +257,6 @@ impl Binding {
         delta: Delta,
         #[cfg(verus_keep_ghost)] initial: Ghost<Signature>,
         #[cfg(verus_keep_ghost)] next: Ghost<Signature>,
-        #[cfg(verus_keep_ghost)] bill: &mut Bill,
     ) {
         let Some(child) = self.child() else { return };
         let mut i = 0;
@@ -281,14 +264,14 @@ impl Binding {
             invariant i<=self.distances@.len(),
                 self.status==old(self).status,
                 self.distances@.len()==old(self).distances@.len(),
-                bill.probes@==old(bill).probes@+i,bill.visits==old(bill).visits,
+                self.work.scores.rows.traversed(old(self).work.scores.rows,i as nat),self.work.scores.fields==old(self).work.scores.fields,
                 forall|j:int| 0<=j<self.distances@.len() ==> #[trigger] self.distances@[j]==
                     if j<i {next@.loss(keys@[units@[j] as int].signature)} else {old(self).distances@[j] as nat},
             decreases self.distances.len()-i,
         ))]
         while i < self.distances.len() {
-            proof! {bill.probes@=bill.probes@+1;}
-            self.distances[i] = keys[units[i]].signature.adjust(
+            let unit = *self.work.scores.rows.read(units, i);
+            self.distances[i] = keys[unit].signature.adjust(
                 self.distances[i],
                 delta,
                 #[cfg(verus_keep_ghost)]
@@ -312,8 +295,8 @@ impl Binding {
         if let Some(id)=out {exact(q@,units@,keys@,id) && units@.contains(id)}
         else {forall|id:usize| !#[trigger] exact(q@,units@,keys@,id)},
         first(q@,units@,keys@,units@.len() as int,out),
-        old(bill).probes@<=final(bill).probes@<=old(bill).probes@+units@.len(),
-        old(bill).visits@<=final(bill).visits@<=old(bill).visits@+
+        old(bill).rows.probes()<=final(bill).rows.probes()<=old(bill).rows.probes()+units@.len(),
+        old(bill).fields.probes()<=final(bill).fields.probes()<=old(bill).fields.probes()+
             (units@.len()-old(distances)@.len())*q@.arity(),
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
@@ -323,7 +306,7 @@ fn matching<F, const CACHE: bool>(
     proposal: Option<&Signature>,
     distances: &mut Vec<usize>,
     #[cfg(verus_keep_ghost)] q: Ghost<Signature>,
-    #[cfg(verus_keep_ghost)] bill: &mut Bill,
+    bill: &mut Comparisons,
 ) -> Option<usize> {
     let mut matched = None;
     let mut i = 0;
@@ -332,8 +315,7 @@ fn matching<F, const CACHE: bool>(
         decreases units.len()-i,
     ))]
     while i < units.len() && (matched.is_none() || CACHE && distances.len() < units.len()) {
-        let id = units[i];
-        proof! {bill.probes@=bill.probes@+1;}
+        let id = *bill.rows.read(units, i);
         let score = if let Some(&known) = distances.get(i) {
             proof! {q@.identity(keys@[id as int].signature);}
             known
@@ -345,11 +327,7 @@ fn matching<F, const CACHE: bool>(
                 assert((j+1)*n==j*n+n) by(nonlinear_arith);
                 assert(q@.inspections(*candidate)<=n);
             }
-            let loss = proposal?.distance(
-                candidate,
-                #[cfg(verus_keep_ghost)]
-                bill,
-            );
+            let loss = proposal?.distance(candidate, bill);
             if CACHE {
                 distances.push(loss);
             }
@@ -381,7 +359,7 @@ pub(super) struct Admission {
 impl Family {
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
         requires old(self).can_grow(keys@,limit,proposal,source),
-        ensures old(self).admission(*final(self),keys@,limit,proposal,source.fallback(proposal.results@.len()),out,*old(bill),*final(bill)),
+        ensures old(self).admission(*final(self),keys@,limit,proposal,source.fallback(proposal.results@.len()),out),
     ))]
     pub(super) fn admit<F, S: Summary>(
         &mut self,
@@ -389,7 +367,6 @@ impl Family {
         limit: usize,
         proposal: Signature,
         source: &S,
-        #[cfg(verus_keep_ghost)] bill: &mut Bill,
     ) -> Admission {
         let fresh = keys.len();
         if self.precise.len() < limit {
@@ -414,8 +391,7 @@ impl Family {
             &mut Vec::new(),
             #[cfg(verus_keep_ghost)]
             verus_exec_expr!(Ghost(summary)),
-            #[cfg(verus_keep_ghost)]
-            bill,
+            &mut self.scan,
         ) {
             self.summary = Some(id);
             return Admission {
@@ -437,8 +413,8 @@ impl Binding {
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
         requires old(self).can_select(call.snapshot(),contract,q@,*old(family),keys@,limit,source),
         ensures old(self).resolved(*final(self),call.snapshot(),q@,*old(family),*final(family),keys@,limit,
-                    source.fallback(call.snapshot().outputs.len()),out,*old(bill),*final(bill)),
-            costed() ==> selection_cost(*old(self),*final(self),*old(cost),*final(cost),call.snapshot(),*old(family),*final(family),out),
+                    source.fallback(call.snapshot().outputs.len()),out),
+            costed() ==> selection_cost(*old(self),*final(self),call.snapshot(),*old(family),*final(family),out),
     ))]
     pub(super) fn resolve<T: Operands, S: Summary, F>(
         &mut self,
@@ -449,33 +425,20 @@ impl Binding {
         limit: usize,
         source: &S,
         #[cfg(verus_keep_ghost)] q: Ghost<Signature>,
-        #[cfg(verus_keep_ghost)] cost: &mut Costs,
-        #[cfg(verus_keep_ghost)] bill: &mut Bill,
     ) -> Option<Admission> {
         if matches!(self.status, Status::Current(_)) {
             return None;
         }
         let incomplete = match self.status {
-            Status::Waiting(start) => missing(
-                call,
-                start,
-                #[cfg(verus_keep_ghost)]
-                &mut cost.reads,
-            ),
+            Status::Waiting(start) => missing(call, start, &mut self.work.tests),
             _ => None,
         };
         if let Some(position) = incomplete {
             self.status = Status::Waiting(position);
             return None;
         }
-        proof! {cost.attempts@=cost.attempts@+1;}
-        let proposed = if self.distances.len() < family.precise.len() {
-            let key = signature(
-                call,
-                contract,
-                #[cfg(verus_keep_ghost)]
-                &mut cost.reads,
-            );
+        let proposed = if self.distances.len() < self.work.attempts.extent(&family.precise) {
+            let key = signature(call, contract, &mut self.work.positions);
             proof! {call.snapshot().unique(contract,key,q@);}
             Some(key)
         } else {
@@ -488,13 +451,12 @@ impl Binding {
             &mut self.distances,
             #[cfg(verus_keep_ghost)]
             q,
-            #[cfg(verus_keep_ghost)]
-            &mut cost.scores,
+            &mut self.work.scores,
         );
         proof! {
             let added=self.distances@.len()-old(self).distances@.len();
             let width=call.snapshot().inputs.len()+call.snapshot().outputs.len();
-            assert(old(cost).scores.visits@<=cost.scores.visits@<=old(cost).scores.visits@+added*width);
+            assert(old(self).work.scores.fields.probes()<=self.work.scores.fields.probes()<=old(self).work.scores.fields.probes()+added*width);
         }
         let admission = match (matched, family.summary) {
             (Some(id), _) | (None, Some(id)) => Admission {
@@ -505,22 +467,10 @@ impl Binding {
             (None, None) => {
                 let key = match proposed {
                     Some(key) => key,
-                    None => signature(
-                        call,
-                        contract,
-                        #[cfg(verus_keep_ghost)]
-                        &mut cost.reads,
-                    ),
+                    None => signature(call, contract, &mut self.work.positions),
                 };
                 proof! {call.snapshot().unique(contract,key,q@);}
-                family.admit(
-                    keys,
-                    limit,
-                    key,
-                    source,
-                    #[cfg(verus_keep_ghost)]
-                    bill,
-                )
+                family.admit(keys, limit, key, source)
             }
         };
         self.status = Status::Current(admission.id);
@@ -530,8 +480,8 @@ impl Binding {
 
 impl Binding {
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires event@.active(*old(self),port,contract,before,after,*family,keys@,*old(cost)),
-        ensures event@.applied(*old(self),*final(self),port,contract,before,after,*family,keys@,*old(cost),*final(cost),out),
+        requires event@.active(*old(self),port,contract,before,after,*family,keys@),
+        ensures event@.applied(*old(self),*final(self),port,contract,before,after,*family,keys@,out),
     ))]
     pub(super) fn refresh<F>(
         &mut self,
@@ -542,7 +492,6 @@ impl Binding {
         family: &Family,
         keys: &[ContextKey<F>],
         #[cfg(verus_keep_ghost)] event: Ghost<Revision>,
-        #[cfg(verus_keep_ghost)] cost: &mut Costs,
     ) -> Option<(usize, Demand)> {
         let change = port.change(contract, before, after);
         proof! {
@@ -559,11 +508,9 @@ impl Binding {
                 verus_exec_expr!(Ghost(event@.old)),
                 #[cfg(verus_keep_ghost)]
                 verus_exec_expr!(Ghost(event@.new)),
-                #[cfg(verus_keep_ghost)]
-                &mut cost.scores,
             );
         }
-        proof! {event@.preserved(*old(self),*self,contract,*family,keys@,*old(cost),*cost);}
+        proof! {event@.preserved(*old(self),*self,contract,*family,keys@,old(self).work,self.work);}
         match port {
             Port::Output(i) if before.demand() != after.demand() => Some((i, after.demand())),
             _ => None,

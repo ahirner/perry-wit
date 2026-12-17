@@ -32,7 +32,8 @@ impl Family {
         &&& z.summary.is_some() ==> z.precise@.len()==k
     }
     pub(super) closed spec fn admission<F>(self,z:Family,keys:Seq<ContextKey<F>>,limit:usize,
-        q:Signature,s:Signature,r:Admission,b:Bill,t:Bill)->bool {
+        q:Signature,s:Signature,r:Admission)->bool {
+        let (b,t)=(self.scan,z.scan);
         &&& self.progressed(z,limit)
         &&& r.summarized==(self.precise@.len()==limit)
         &&& match r.added {
@@ -45,8 +46,8 @@ impl Family {
             z.precise@==self.precise@ && z.summary==Some(r.id)
         } else {z.precise@==self.precise@.push(r.id) && z.summary.is_none()}
         &&& !r.summarized ==> t==b
-        &&& b.visits@<=t.visits@<=b.visits@+self.precise@.len()*s.arity()
-        &&& b.probes@<=t.probes@<=b.probes@+self.precise@.len()
+        &&& b.fields.probes()<=t.fields.probes()<=b.fields.probes()+self.precise@.len()*s.arity()
+        &&& b.rows.probes()<=t.rows.probes()<=b.rows.probes()+self.precise@.len()
     }
 }
 pub(super) trait SummaryModel:Sized {

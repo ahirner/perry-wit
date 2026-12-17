@@ -182,7 +182,7 @@ fn rewrite(ctx: &mut Context, analysis: &ProgramFacts) -> Result<usize> {
         let next = implementations.unique.len();
         if changed.contains(&id) && !root_ids.contains(&id) {
             let peers = groups.entry(&plan.body).or_default();
-            let chosen = sharing::place(peers, &key.signature.args, next);
+            let chosen = sharing::place(peers, &key.signature.args, next, &mut Default::default());
             if chosen != next {
                 implementations.of.insert(id, chosen);
                 continue;

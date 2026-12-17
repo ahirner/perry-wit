@@ -39,6 +39,14 @@ SOLVE = FRONT / "engine/solve"
 ARRAY = "array_lengths_follow_aliases_calls_and_growth"
 OBSERVED = "return_ranges_include_each_converted_branch"
 RECORDS = "record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes"
+REREAD_INPUT = Defect(MIR / "binding.rs", "signature",
+                      "let (kind, state) = call.argument(positions.at(i));",
+                      """for j in 0..i {
+            let _ = call.argument(positions.at(j));
+        }
+        let (kind, state) = call.argument(positions.at(i));""",
+                      "costed() ==> positions.probes()==old(positions).probes()+args@.len()",
+                      DEMAND, "repeated argument read", "semantics_only")
 RESELECT = Defect(MIR / "binding.rs", "resolve",
                   """        if matches!(self.status, Status::Current(_)) {
             return None;
@@ -138,7 +146,7 @@ DEFECTS = [
            "if super::algebra::covers(self, layout, stored)", "if stored==Ty::DYNAMIC || super::algebra::covers(self,layout,stored)",
            "covers_both(final(self),initial,stored,out)", "storage.js",
            "Uncaught TypeError: JSON value does not match the declared schema"),
-    RESELECT,
+    RESELECT, REREAD_INPUT,
     Defect(MIR.parent / "worklist.rs","cancel","self.canceled > entries / 2","self.canceled == entries",
            "space() ==> final(self).resident()", "pending_order_for_reactivated_readers",
            "queue retained canceled visits","ignore_space"),
@@ -263,7 +271,7 @@ def fields(root, binary, mutant=False):
     print(f"named hits and misses per width, slots examined {rows}", flush=True)
 
 
-def decisions(root, binary, control=None):
+def decisions(root, binary, control=None, defect=None):
     result = run(root, binary, DEMAND, "--nocapture", check_status=False)
     rows = [tuple(map(int, row.split())) for row in re.findall(r"^calls fan (.*)$", result.stdout, re.MULTILINE)]
     bodies = re.findall(r"^implementation (.*)$", result.stdout, re.MULTILINE)
@@ -274,6 +282,11 @@ def decisions(root, binary, control=None):
         if result.returncode or any(choices != n or slots != 3*n or returns != n
                                     for n, choices, slots, _, returns, _, _ in rows):
             raise ValueError(f"unmodified selection witness failed {rows}")
+    elif defect is REREAD_INPUT:
+        previous, originals = control
+        if result.returncode or bodies != originals or rows != [
+                (n, decisions, slots + n, *rest) for n, decisions, slots, *rest in previous]:
+            raise ValueError(f"expected identical functions and one extra read per call {rows}")
     else:
         previous, originals = control
         if not result.returncode or RESELECT.failure not in result.stdout + result.stderr:
@@ -360,8 +373,8 @@ def exercise(work, checkout, verifier, defects):
             growth(checkout, binary, sources)
         elif defect is RESCAN:
             fields(checkout,binary,True)
-        elif defect is RESELECT:
-            decisions(checkout, binary, calls)
+        elif defect.fixture == DEMAND:
+            decisions(checkout, binary, calls, defect)
         elif defect.fixture==MATRIX:
             matrix(checkout,binary,defect)
         else:

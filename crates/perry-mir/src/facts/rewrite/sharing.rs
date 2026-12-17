@@ -1,4 +1,5 @@
 use super::ArgumentDomain;
+use crate::scan::Comparisons;
 
 pub(super) struct Group {
     pub(super) implementation: usize,
@@ -15,16 +16,15 @@ struct Fit {
     ensures
         result.is_some() ==> result.unwrap().sound(existing@,requested@),
         result.is_none() ==> impossible(existing@,requested@),
-        final(work).probes@==old(work).probes@+1,
-        old(work).examined@<=final(work).examined@<=old(work).examined@+requested@.len(),
-        result.is_some() ==> final(work).examined@==old(work).examined@+requested@.len(),
+        final(work).rows==old(work).rows,
+        old(work).fields.probes()<=final(work).fields.probes()<=old(work).fields.probes()+requested@.len(),
+        result.is_some() ==> final(work).fields.probes()==old(work).fields.probes()+requested@.len(),
 ))]
 fn combine(
     existing: &[ArgumentDomain],
     requested: &[ArgumentDomain],
-    #[cfg(verus_keep_ghost)] work: &mut PairWork,
+    work: &mut Comparisons,
 ) -> Option<Fit> {
-    proof! {work.probes@=work.probes@+1;}
     if existing.len() != requested.len() {
         return None;
     }
@@ -34,16 +34,15 @@ fn combine(
     let mut i = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant i<=existing.len(), existing.len()==requested.len(),
-            work.probes@==old(work).probes@+1, work.examined@==old(work).examined@+i,
+            work.rows==old(work).rows, work.fields.traversed(old(work).fields,i as nat),
             signature@.len()==i,
-            forall|j:int| 0<=j<i ==> #[trigger] signature@[j].hull(existing@[j],requested@[j]),
+            forall|j:int| 0<=j<i ==> #[trigger] least((),existing@[j],requested@[j],signature@[j]),
             width==size_of_args(signature@,i as nat),width<=64*i,
             growth+size_of_args(existing@,i as nat)==width,
         decreases existing.len()-i,
     ))]
     while i < existing.len() {
-        let (a, b) = (existing[i], requested[i]);
-        proof! {work.examined@=work.examined@+1;}
+        let (a, b) = work.fields.pair(existing, requested, i);
         let joint = match (a, b) {
             (ArgumentDomain::Integer(x), ArgumentDomain::Integer(y)) => {
                 let joint = x.exact_common(y);
@@ -81,24 +80,19 @@ pub(super) fn place(
     groups: &mut Vec<Group>,
     requested: &[ArgumentDomain],
     next: usize,
-    #[cfg(verus_keep_ghost)] work: &mut PairWork,
+    work: &mut Comparisons,
 ) -> usize {
     let mut best: Option<(usize, Fit)> = None;
     let mut i = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant groups@==old(groups)@, identified(groups@,next), i<=groups.len(),
             optimal(groups@,requested@,i as nat,best),
-            work.probes@==old(work).probes@+i,
-            old(work).examined@<=work.examined@<=old(work).examined@+i*requested@.len(),
+            work.rows.traversed(old(work).rows,i as nat),
+            old(work).fields.probes()<=work.fields.probes()<=old(work).fields.probes()+i*requested@.len(),
         decreases groups.len()-i,
     ))]
     while i < groups.len() {
-        let candidate = combine(
-            &groups[i].signature,
-            requested,
-            #[cfg(verus_keep_ghost)]
-            work,
-        );
+        let candidate = combine(&work.rows.read(groups, i).signature, requested, work);
         proof_decl! { let ghost previous=best; let ghost proposal=candidate; }
         if let Some(fit) = candidate {
             let improves = match &best {

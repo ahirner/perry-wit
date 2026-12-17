@@ -126,7 +126,7 @@ TARGETS = {
     "value::Demand": "join requirement width register result",
     "join::Monotone": "advance is_subset_of",
     "core::option::Option": "join ordered",
-    "scan::Scan": "new at issue exact",
+    "scan::Scan": "new at extent read pair issue exact",
     "scan::Position": "index",
     "laws": "join_laws strict extend absorbs",
     "value::Representation": "value",

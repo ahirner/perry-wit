@@ -1,5 +1,4 @@
 verus! {
-pub(super) struct Bill { visits:Ghost<nat>, probes:Ghost<nat> }
 
 spec fn shorter(a:nat,b:nat)->nat {if a<b {a}else{b}}
 spec fn gap(a:nat,b:nat)->nat {if a<b {(b-a) as nat}else{(a-b) as nat}}
@@ -90,9 +89,6 @@ impl Signature {
 }
 
 verus! {
-struct Reads {positions:Ghost<nat>,tests:Ghost<nat>,builds:Ghost<nat>}
-pub(super) struct Costs {reads:Reads,scores:Bill,attempts:Ghost<nat>}
-
 pub(super) struct Snapshot {
     pub(super) inputs:Seq<(Argument,ValueState)>,
     pub(super) outputs:Seq<Demand>,
@@ -157,13 +153,13 @@ spec fn first<F>(q:Signature,units:Seq<usize>,keys:Seq<ContextKey<F>>,n:int,answ
 }
 
 spec fn inspected<F>(q:Signature,units:Seq<usize>,keys:Seq<ContextKey<F>>,ds:Seq<usize>,n:int,
-    start:int,answer:Option<usize>,cache:bool,a:Bill,b:Bill)->bool {
+    start:int,answer:Option<usize>,cache:bool,a:Comparisons,b:Comparisons)->bool {
     &&& 0<=start<=units.len() && 0<=n<=units.len()
     &&& ds.len()==if cache && n>start {n} else {start}
     &&& scores(ds,q,units,keys)
     &&& first(q,units,keys,n,answer)
-    &&& b.probes@==a.probes@+n
-    &&& a.visits@<=b.visits@<=a.visits@+if n>start {(n-start)*q.arity()}else{0}
+    &&& b.rows.probes()==a.rows.probes()+n
+    &&& a.fields.probes()<=b.fields.probes()<=a.fields.probes()+if n>start {(n-start)*q.arity()}else{0}
 }
 
 impl Binding {
@@ -193,19 +189,19 @@ impl Binding {
     }
 }
 
-pub(super) closed spec fn selection_cost(b:Binding,z:Binding,old_cost:Costs,cost:Costs,call:Snapshot,f:Family,g:Family,r:Option<Admission>)->bool {
+pub(super) closed spec fn selection_cost(b:Binding,z:Binding,call:Snapshot,f:Family,g:Family,r:Option<Admission>)->bool {
+    let (old_cost,cost)=(b.work,z.work);
     let n=call.inputs.len();
     let width=n+call.outputs.len();
     let added=z.distances@.len()-b.distances@.len();
     let next=z.cursor(n);
     let attempt=if r.is_none() {0int}else{1int};
-    let build=cost.reads.builds@-old_cost.reads.builds@;
     &&& b.status is Current ==> cost==old_cost && r.is_none()
-    &&& cost.attempts@==old_cost.attempts@+attempt
-    &&& old_cost.reads.tests@<=cost.reads.tests@<=old_cost.reads.tests@+1+next-b.cursor(n)
-    &&& old_cost.scores.probes@<=cost.scores.probes@<=old_cost.scores.probes@+attempt*f.precise@.len()
-    &&& 0<=build<=1 && build<=added+g.progress()-f.progress()
-    &&& cost.reads.positions@==old_cost.reads.positions@+if build==0{0nat}else{width}
-    &&& old_cost.scores.visits@<=cost.scores.visits@<=old_cost.scores.visits@+added*width
+    &&& cost.attempts.probes()==old_cost.attempts.probes()+attempt
+    &&& old_cost.tests.probes()<=cost.tests.probes()<=old_cost.tests.probes()+1+next-b.cursor(n)
+    &&& old_cost.scores.rows.probes()<=cost.scores.rows.probes()<=old_cost.scores.rows.probes()+attempt*f.precise@.len()
+    &&& old_cost.positions.probes()<=cost.positions.probes()<=old_cost.positions.probes()+
+        if added+g.progress()==f.progress(){0nat}else{width}
+    &&& old_cost.scores.fields.probes()<=cost.scores.fields.probes()<=old_cost.scores.fields.probes()+added*width
 }
 }

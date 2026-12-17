@@ -9,54 +9,56 @@ spec fn budget(b:Binding,f:Family,n:nat,a:nat,k:nat,v:nat,u:nat,c:Costs)->bool {
     &&& d<=f.precise@.len()<=k
     &&& f.progress()<=k+1
     &&& b.cursor(n)<=n && n<=a
-    &&& c.reads.tests@<=v+b.cursor(n)
-    &&& c.attempts@+debt(b)<=u+1
-    &&& c.reads.builds@<=d+f.progress()
-    &&& c.reads.positions@==c.reads.builds@*a
-    &&& c.scores.visits@<=d*a
-    &&& c.scores.probes@<=(u+c.attempts@)*k
+    &&& c.tests.probes()<=v+b.cursor(n)
+    &&& c.attempts.probes()+debt(b)<=u+1
+    &&& c.positions.probes()<=(d+f.progress())*a
+    &&& c.scores.fields.probes()<=d*a
+    &&& c.scores.rows.probes()<=(u+c.attempts.probes())*k
 }
 
 spec fn toll(c:Costs,v:nat,u:nat)->nat {
-    4*v+2*u+2*c.attempts@+c.reads.tests@+c.reads.positions@+c.scores.visits@+c.scores.probes@
+    4*v+2*u+2*c.attempts.probes()+c.tests.probes()+c.positions.probes()+c.scores.fields.probes()+c.scores.rows.probes()
 }
 
 proof fn initial_cost(b:Binding,f:Family,n:nat,a:nat,k:nat,c:Costs)
     requires
         b.distances@.len()==0,b.status==Status::Waiting(0),
-        f.precise@.len()<=k,n<=a,toll(c,0,0)==0,c.reads.builds@==0,
+        f.precise@.len()<=k,n<=a,toll(c,0,0)==0,
     ensures budget(b,f,n,a,k,0,0,c),
 {}
 
 proof fn late_candidate(b:Binding,f:Family,g:Family,n:nat,a:nat,k:nat,v:nat,u:nat,c:Costs)
     requires budget(b,f,n,a,k,v,u,c), f.extends(g),g.precise@.len()<=k,
     ensures budget(b,g,n,a,k,v,u,c),
-{}
+{
+    let d=b.distances@.len() as int;
+    vstd::arithmetic::mul::lemma_mul_inequality(d+f.progress(),d+g.progress(),a as int);
+}
 
 proof fn after_delta(b:Binding,z:Binding,f:Family,n:nat,a:nat,k:nat,v:nat,u:nat,c:Costs,t:Costs)
     requires
         budget(b,f,n,a,k,v,u,c),b.distances@.len()==z.distances@.len(),
         b.status is Waiting ==> z.status==b.status,
         !(b.status is Waiting) ==> z.status is Stale,
-        t.attempts==c.attempts,t.reads==c.reads,t.scores.visits==c.scores.visits,
-        t.scores.probes@==c.scores.probes@+b.distances@.len(),
+        t.attempts==c.attempts,t.tests==c.tests,t.positions==c.positions,t.scores.fields==c.scores.fields,
+        t.scores.rows.probes()==c.scores.rows.probes()+b.distances@.len(),
     ensures budget(z,f,n,a,k,v,u+1,t),
 {
-    assert((u+1+c.attempts@)*k==(u+c.attempts@)*k+k) by(nonlinear_arith);
+    assert((u+1+c.attempts.probes())*k==(u+c.attempts.probes())*k+k) by(nonlinear_arith);
 }
 
 proof fn signature_bound(b:Binding,f:Family,n:nat,a:nat,k:nat,v:nat,u:nat,c:Costs)
     requires budget(b,f,n,a,k,v,u,c),
     ensures
-        b.distances@.len()<=k,c.attempts@<=u+1,c.reads.builds@<=2*k+1,
+        b.distances@.len()<=k,c.attempts.probes()<=u+1,
         toll(c,v,u)<=5*v+4*u+2+(3*k+2)*a+2*k*(u+1),
 {
-    assert(c.reads.positions@<=(2*k+1)*a) by(nonlinear_arith)
-        requires c.reads.positions@==c.reads.builds@*a,c.reads.builds@<=2*k+1;
-    assert(c.scores.visits@<=k*a) by(nonlinear_arith)
-        requires c.scores.visits@<=b.distances@.len()*a,b.distances@.len()<=k;
-    assert(c.scores.probes@<=2*k*(u+1)) by(nonlinear_arith)
-        requires c.scores.probes@<=(u+c.attempts@)*k,b.distances@.len()<=k,c.attempts@<=u+1;
+    assert(c.positions.probes()<=(2*k+1)*a) by(nonlinear_arith)
+        requires c.positions.probes()<=(b.distances@.len()+f.progress())*a,b.distances@.len()<=k,f.progress()<=k+1;
+    assert(c.scores.fields.probes()<=k*a) by(nonlinear_arith)
+        requires c.scores.fields.probes()<=b.distances@.len()*a,b.distances@.len()<=k;
+    assert(c.scores.rows.probes()<=2*k*(u+1)) by(nonlinear_arith)
+        requires c.scores.rows.probes()<=(u+c.attempts.probes())*k,b.distances@.len()<=k,c.attempts.probes()<=u+1;
     assert((2*k+1)*a+k*a+a==(3*k+2)*a) by(nonlinear_arith);
 }
 }
@@ -74,8 +76,8 @@ impl Binding {
         &&& self.applicable(x,c,f,keys,q)
         &&& if let Status::Current(i)=self.status {f.permits(q,keys,i)} else {true}
     }
-    spec fn paid(self,x:Snapshot,f:Family,k:usize,v:nat,u:nat,b:Costs)->bool {
-        budget(self,f,x.inputs.len(),x.inputs.len()+x.outputs.len(),k as nat,v,u,b)
+    spec fn paid(self,x:Snapshot,f:Family,k:usize,v:nat,u:nat)->bool {
+        budget(self,f,x.inputs.len(),x.inputs.len()+x.outputs.len(),k as nat,v,u,self.work)
     }
     pub(super) closed spec fn can_select<F,S:Summary>(self,x:Snapshot,c:Contract,q:Signature,f:Family,keys:Seq<ContextKey<F>>,
         k:usize,s:&S)->bool {
@@ -83,14 +85,14 @@ impl Binding {
         &&& s.fallback(x.outputs.len()).sized()
     }
     pub(super) closed spec fn resolved<F>(self,z:Binding,x:Snapshot,q:Signature,f:Family,g:Family,keys:Seq<ContextKey<F>>,k:usize,
-        summary:Signature,r:Option<Admission>,initial:Bill,last:Bill)->bool {
+        summary:Signature,r:Option<Admission>)->bool {
         &&& admissible(self.selected(),z.selected())
         &&& z.selected().is_some()==x.complete()
         &&& !(z.status is Stale)
         &&& self.distances@.len()<=z.distances@.len()
         &&& x.complete() ==> scores(z.distances@,q,f.precise@,keys)
         &&& match r {
-            None=> self.selected()==z.selected() && f==g && initial==last && if x.complete() {
+            None=> self.selected()==z.selected() && f==g && if x.complete() {
                 self==z
             } else {
                 z.distances@.len()==0 && x.ready(z.waiting() as int) && self.waiting()<=z.waiting()
@@ -99,12 +101,11 @@ impl Binding {
                 &&& z.status==Status::Current(a.id)
                 &&& if g==f {
                     &&& a.added.is_none()
-                    &&& initial==last
                     &&& if !a.summarized {exact(q,f.precise@,keys,a.id)}
                         else {f.summary==Some(a.id) && forall|i:usize| !#[trigger] exact(q,f.precise@,keys,i)}
                 } else {
                     &&& forall|i:usize| !#[trigger] exact(q,f.precise@,keys,i)
-                    &&& exists|p:Signature| p.same(q) && #[trigger] f.admission(g,keys,k,p,summary,a,initial,last)
+                    &&& exists|p:Signature| p.same(q) && #[trigger] f.admission(g,keys,k,p,summary,a)
                 }
             },
         }
@@ -130,14 +131,14 @@ proof fn extend_keys<F>(ids:Seq<usize>,more:Seq<usize>,x:Seq<ContextKey<F>>,y:Se
 {}
 
 proof fn activated<F>(b:Binding,z:Binding,x:Snapshot,c:Contract,q:Signature,f:Family,g:Family,
-    keys:Seq<ContextKey<F>>,next:Seq<ContextKey<F>>,k:usize,s:Signature,r:Option<Admission>,initial:Bill,last:Bill,
-    v:nat,u:nat,start:Costs,t:Costs)
+    keys:Seq<ContextKey<F>>,next:Seq<ContextKey<F>>,k:usize,s:Signature,r:Option<Admission>,
+    v:nat,u:nat)
     requires b.ready(x,c,q,f,keys,k), s.sized(),
-        costed() ==> b.paid(x,f,k,v,u,start) && selection_cost(b,z,start,t,x,f,g,r),
-        b.resolved(z,x,q,f,g,keys,k,s,r,initial,last),
+        costed() ==> b.paid(x,f,k,v,u) && selection_cost(b,z,x,f,g,r),
+        b.resolved(z,x,q,f,g,keys,k,s,r),
         appended(keys,next,if let Some(a)=r {a.added}else{None}),
     ensures z.ready(x,c,q,g,next,k), !(z.status is Stale),
-        costed() ==> z.paid(x,g,k,v+1,u,t),
+        costed() ==> z.paid(x,g,k,v+1,u),
         z.selected().is_some()==x.complete(),
         z.selected().is_some() ==> g.permits(q,next,z.selected().unwrap()),
 {
@@ -159,27 +160,28 @@ proof fn activated<F>(b:Binding,z:Binding,x:Snapshot,c:Contract,q:Signature,f:Fa
         }
     }
     if costed() {
-        let c=start;
+        let (c,t)=(b.work,z.work);
         let a=x.inputs.len()+x.outputs.len();
         let d=b.distances@.len();
         let e=z.distances@.len();
         if r.is_some() {
-            assert((u+t.attempts@)*k==(u+c.attempts@)*k+k) by(nonlinear_arith)
-                requires t.attempts@==c.attempts@+1;
+            assert((u+t.attempts.probes())*k==(u+c.attempts.probes())*k+k) by(nonlinear_arith)
+                requires t.attempts.probes()==c.attempts.probes()+1;
         }
-        let built=t.reads.builds@-c.reads.builds@;
-        assert(built*a==if built==0{0int}else{a as int}) by(nonlinear_arith) requires 0<=built<=1;
         assert((e-d)*a==e*a-d*a) by(nonlinear_arith);
-        assert((t.reads.builds@-c.reads.builds@)*a==t.reads.builds@*a-c.reads.builds@*a) by(nonlinear_arith);
+        let before=d+f.progress();
+        let after=e+g.progress();
+        assert(before<=after && (before==after || before*a+a<=after*a)) by(nonlinear_arith)
+            requires before<=after;
     }
 }
 
 proof fn peer_activated<F>(b:Binding,x:Snapshot,c:Contract,q:Signature,f:Family,g:Family,k:usize,
-        keys:Seq<ContextKey<F>>,next:Seq<ContextKey<F>>,v:nat,u:nat,cost:Costs)
-    requires b.ready(x,c,q,f,keys,k),b.paid(x,f,k,v,u,cost),f.extends(g),g.valid(next,k),keys.is_prefix_of(next),
-    ensures b.ready(x,c,q,g,next,k),b.paid(x,g,k,v,u,cost),
+        keys:Seq<ContextKey<F>>,next:Seq<ContextKey<F>>,v:nat,u:nat)
+    requires b.ready(x,c,q,f,keys,k),b.paid(x,f,k,v,u),f.extends(g),g.valid(next,k),keys.is_prefix_of(next),
+    ensures b.ready(x,c,q,g,next,k),b.paid(x,g,k,v,u),
 {
-    late_candidate(b,f,g,x.inputs.len(),x.inputs.len()+x.outputs.len(),k as nat,v,u,cost);
+    late_candidate(b,f,g,x.inputs.len(),x.inputs.len()+x.outputs.len(),k as nat,v,u,b.work);
     extend_keys(f.precise@,g.precise@,keys,next,b.distances@,q);
     if let Status::Current(i)=b.status {
         if !exact(q,f.precise@,keys,i) {
