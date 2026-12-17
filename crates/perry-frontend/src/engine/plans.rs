@@ -11,25 +11,25 @@ use std::collections::HashMap;
 
 pub(crate) use super::types::ExprIdx;
 
-pub(super) struct SiteRows<V>(pub(super) Vec<(ExprIdx, V)>);
+pub(super) struct SiteRows<V, K = ExprIdx>(pub(super) Vec<(K, V)>);
 
-impl<V> Default for SiteRows<V> {
+impl<V, K> Default for SiteRows<V, K> {
     fn default() -> Self {
         Self(Vec::new())
     }
 }
 
-impl<V> SiteRows<V> {
-    pub(super) fn get(&self, site: ExprIdx) -> Option<&V> {
+impl<V, K: Copy + Ord> SiteRows<V, K> {
+    pub(super) fn get(&self, site: K) -> Option<&V> {
         lookup(&self.0, site)
     }
 
-    pub(super) fn get_mut(&mut self, site: ExprIdx) -> Option<&mut V> {
+    pub(super) fn get_mut(&mut self, site: K) -> Option<&mut V> {
         let pos = self.0.binary_search_by_key(&site, |r| r.0).ok()?;
         Some(&mut self.0.get_mut(pos)?.1)
     }
 
-    pub(super) fn entry(&mut self, site: ExprIdx, initial: impl FnOnce() -> V) -> &mut V {
+    pub(super) fn entry(&mut self, site: K, initial: impl FnOnce() -> V) -> &mut V {
         let pos = self
             .0
             .binary_search_by_key(&site, |r| r.0)
@@ -39,7 +39,7 @@ impl<V> SiteRows<V> {
             });
         &mut self.0[pos].1
     }
-    pub(super) fn set(&mut self, site: ExprIdx, value: V)
+    pub(super) fn set(&mut self, site: K, value: V)
     where
         V: Copy,
     {

@@ -2,52 +2,10 @@
 //! One callback summary can be reached from more than one such expression.
 use super::origins::Property;
 use super::*;
-use crate::engine::types::{ExprIdx, InvocationId, OriginId};
+use crate::engine::types::ExprIdx;
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Point {
-    Expression(ExprIdx),
-    Invocation(InvocationId),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Write {
-    Property(Option<OriginId>, Property),
-    Reentry,
-    Local(LocalId),
-    Call(InvocationId),
-}
-
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Delivery {
-    #[default]
-    Never,
-    Queued,
-    Immediate,
-}
-
-impl Delivery {
-    pub(super) fn can_change(self, execution: Execution) -> bool {
-        match self {
-            Delivery::Never => false,
-            Delivery::Immediate => true,
-            Delivery::Queued => execution != Execution::Initial,
-        }
-    }
-
-    fn include(&mut self, execution: Execution) -> bool {
-        let next = match execution {
-            Execution::Initial => Self::Immediate,
-            Execution::Resumed | Execution::Deferred => Self::Queued,
-        };
-        if *self == Self::Immediate || *self == next {
-            return false;
-        }
-        *self = next;
-        true
-    }
-}
+type PendingWrites = indexmap::IndexSet<Write, rustc_hash::FxBuildHasher>;
 
 pub(super) type Writes = BTreeMap<(InstanceId, Point), Vec<Write>>;
 
@@ -73,7 +31,9 @@ impl<'h> Solver<'h, '_> {
             self.record_write(inst, point, write);
         } else if !self.guards.is_empty() {
             // Generated code without an expression site executes in the current body.
-            self.apply_writes(inst, [write].into_iter().collect());
+            let mut pending = PendingWrites::default();
+            pending.insert(write);
+            self.apply_writes(inst, pending);
         }
     }
 
@@ -89,7 +49,7 @@ impl<'h> Solver<'h, '_> {
         delivery: Delivery,
         apply: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        if delivery == Delivery::Immediate {
+        if delivery.can_change(Execution::Initial) {
             apply(self)
         } else {
             self.defer_effects(apply)
@@ -111,18 +71,14 @@ impl<'h> Solver<'h, '_> {
         if self.guards.is_empty() {
             return;
         }
-        let mut pending = indexmap::IndexSet::<_, rustc_hash::FxBuildHasher>::default();
+        let mut pending = PendingWrites::default();
         for (_, writes) in self.writes.range(range) {
             pending.extend(writes.iter().copied());
         }
         self.apply_writes(inst, pending);
     }
 
-    fn apply_writes(
-        &mut self,
-        inst: InstanceId,
-        mut pending: indexmap::IndexSet<Write, rustc_hash::FxBuildHasher>,
-    ) {
+    fn apply_writes(&mut self, inst: InstanceId, mut pending: PendingWrites) {
         if pending.is_empty() {
             return;
         }

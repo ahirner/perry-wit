@@ -229,6 +229,7 @@ pub(crate) enum Settler {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum HelperId {
     Boxed,
+    Resume,
     Dispatcher(DispatcherId),
     Timer(TimerId),
 }
@@ -557,6 +558,5 @@ pub(crate) struct Solved {
     pub(crate) flags: super::ProgramFlags,
     pub(in crate::engine) builtins: Vec<super::super::InstalledBuiltin>,
     /// Per instance, the [super::Runtime] functions its code calls, a bit each.
-    pub(crate) generated_calls: IdxVec<InstanceId, super::GeneratedCalls>,
-    pub(crate) shared_calls: std::collections::BTreeMap<super::Runtime, InstanceId>,
+    pub(crate) generated_calls: super::GeneratedCalls,
 }

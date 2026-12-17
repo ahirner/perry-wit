@@ -7,6 +7,31 @@ use crate::engine::boundary::{
 use crate::engine::solve::{ArmLink, CallTarget, Runtime, ValueCoercion};
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, Ty, func_tag};
 
+#[derive(Clone, Copy)]
+struct Resume {
+    next: Value,
+    argument: Value,
+    reentry: Ptr<BasicBlock>,
+    complete: Ptr<BasicBlock>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IteratorCall {
+    Open,
+    Next,
+}
+
+impl IteratorCall {
+    fn builtin(builtin: &Builtin) -> Option<Self> {
+        use crate::engine::builtins::GeneratorKind;
+        match (builtin.home, builtin.action) {
+            (Home::IteratorPrototype, BoxedBuiltin::Script("receiverOf")) => Some(Self::Open),
+            (_, BoxedBuiltin::Resume(GeneratorKind::Sync, 0)) => Some(Self::Next),
+            _ => None,
+        }
+    }
+}
+
 impl ValueCoercion {
     pub(super) fn emit<'s, 'm>(
         self,
@@ -103,6 +128,71 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.cached_json(ctx, format!("boxed_{}", arm.index()), create)
     }
 
+    pub(super) fn iterator_invocation(
+        &mut self,
+        ctx: &mut Context,
+        callee: Value,
+        receiver: Value,
+        args: &'s [Expr],
+    ) -> Result<Option<Value>> {
+        let BodyOwner::Function(id) = self.frame.owner else {
+            return Ok(None);
+        };
+        let Some(function) = self.signatures.named.get(&id).and_then(Signature::source) else {
+            return Ok(None);
+        };
+        let spec = self.shapes.specialization;
+        let name = &spec.templates[function.template].name;
+        let call = match (crate::modules::runtime_member(name), args) {
+            (Some("openWithMethod" | "getIterator"), []) => IteratorCall::Open,
+            (Some("delegateStep"), [_]) | (Some("stepIterator"), []) => IteratorCall::Next,
+            _ => return Ok(None),
+        };
+        let Some(id) = spec
+            .builtins
+            .iter()
+            .find(|entry| IteratorCall::builtin(entry.builtin) == Some(call))
+            .and_then(|entry| entry.arm)
+        else {
+            return Ok(None);
+        };
+        let args = self.dynamic_arguments(ctx, args)?;
+        let receiver = self.box_json(ctx, receiver)?;
+        let argument = args.first().copied();
+        let slot = self.builtin_slot(ctx, id)?;
+        let original = self.load_initialized(ctx, slot)?;
+        let same = self.intrinsic(ctx, Intrinsic::JsonStrictEqual, vec![callee, original]);
+        self.choose(
+            ctx,
+            JsonType::get(ctx).into(),
+            same,
+            |b, ctx| match call {
+                IteratorCall::Open => {
+                    let target = spec.instances.boxed_arm(id)?.1.target;
+                    b.call_instance(ctx, target, &[receiver])?
+                        .ok_or_else(|| internal!("missing iterator receiver"))
+                }
+                IteratorCall::Next => {
+                    let first = argument
+                        .unwrap_or_else(|| b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]));
+                    b.resume_generator(
+                        ctx,
+                        crate::engine::builtins::GeneratorKind::Sync,
+                        0,
+                        receiver,
+                        first,
+                    )
+                }
+            },
+            |b, ctx| {
+                let packed =
+                    b.emit_value(ArrayNewOp::new(ctx, JsonType::get(ctx).into(), args), ctx);
+                b.dispatch_packed(ctx, callee, packed, Invocation::Call(Some(receiver)))
+            },
+        )
+        .map(Some)
+    }
+
     fn builtin_slot(&mut self, ctx: &mut Context, arm: BoxedId) -> Result<Value> {
         self.named_global_slot(
             ctx,
@@ -134,7 +224,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let env = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
         let value = self.new_function(ctx, id, env, kind, None)?;
-        if spec.instances.builtin_value_reads.contains(id.index()) {
+        if spec.instances.builtin_value_reads.contains(id.index())
+            || IteratorCall::builtin(builtin).is_some()
+        {
             let slot = self.builtin_slot(ctx, id)?;
             self.store(ctx, slot, value);
         }
@@ -179,16 +271,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         name: String,
         create: impl FnOnce(&mut Self, &mut Context) -> Result<Value>,
     ) -> Result<Value> {
-        self.cached_value(ctx, name, JsonType::get(ctx).into(), create)
-    }
-
-    pub(super) fn cached_value(
-        &mut self,
-        ctx: &mut Context,
-        name: String,
-        ty: TypeHandle,
-        create: impl FnOnce(&mut Self, &mut Context) -> Result<Value>,
-    ) -> Result<Value> {
+        let ty = JsonType::get(ctx).into();
         let slot = self.named_global_slot(ctx, name, ty)?;
         let ready = self.emit_value(perry_mir::GlobalInitializedOp::new(ctx, slot), ctx);
         self.choose(
@@ -201,15 +284,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 b.store(ctx, slot, value);
                 Ok(value)
             },
-        )
-    }
-
-    pub(super) fn weak_table(&mut self, ctx: &mut Context, name: &str) -> Result<Value> {
-        self.cached_value(
-            ctx,
-            name.into(),
-            perry_mir::WeakCollectionType::get(ctx).into(),
-            |b, ctx| Ok(b.intrinsic(ctx, Intrinsic::WeakNew, vec![])),
         )
     }
 
@@ -280,7 +354,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                         let base = statics.get(parent).ok_or_else(|| {
                             internal!("built-in `{parent}` is not boxed with its child")
                         })?;
-                        self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![value, *base]);
+                        self.intrinsic_void(
+                            ctx,
+                            VoidIntrinsic::JsonLinkPrototype,
+                            vec![value, *base],
+                        );
                     }
                     statics.insert(builtin.key.name(), value);
                 }
@@ -340,7 +418,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             let sym = self.well_known_symbol(ctx, "toStringTag")?;
             let getter = typed_array_tag_getter
                 .unwrap_or_else(|| self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]));
-            self.intrinsic_void(ctx, Intrinsic::JsonInstallToStringTag, vec![sym, getter]);
+            self.intrinsic_void(
+                ctx,
+                VoidIntrinsic::JsonInstallToStringTag,
+                vec![sym, getter],
+            );
             for &home in Home::ALL {
                 if !home.tagged() || !spec.flags.homes.intersects(Homes::of(&[home])) {
                     continue;
@@ -364,7 +446,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let slot =
                 self.named_global_slot(ctx, "error_stack_accessors".into(), pair.get_type(ctx))?;
             self.store(ctx, slot, pair);
-            self.intrinsic_void(ctx, Intrinsic::JsonInstallStackAccessors, vec![pair]);
+            self.intrinsic_void(ctx, VoidIntrinsic::JsonInstallStackAccessors, vec![pair]);
         }
         // Programs run as under `node --frozen-intrinsics`, so compiled code may assume every
         // built-in member is the original; only a program that can tell needs the freeze. One
@@ -384,7 +466,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             overrides.unwrap_or_else(|| self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]));
         self.intrinsic_void(
             ctx,
-            Intrinsic::JsonFreezeIntrinsics,
+            VoidIntrinsic::JsonFreezeIntrinsics,
             vec![global, overrides],
         );
         Ok(())
@@ -394,31 +476,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         packed: Value,
-        index: f64,
+        index: usize,
     ) -> Result<Value> {
-        let index = self.number(ctx, index);
+        let index = self.i32(ctx, index as u64);
         let read = ArrayGetOp::new(ctx, packed, index).to_diag(ctx)?;
         let item = self.emit_value(read, ctx);
         self.box_json(ctx, item)
     }
 
-    pub(super) fn iterator_result(
-        &mut self,
-        ctx: &mut Context,
-        value: Value,
-        done: Value,
-    ) -> Result<Value> {
-        let result = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
-        for (field, item) in [("value", value), ("done", done)] {
-            self.json_put(ctx, result, field, item);
-        }
-        Ok(result)
-    }
-
     fn write_resume_cell(&mut self, ctx: &mut Context, cell: Value, value: Value) -> Result<()> {
         let ty = self.record_field(ctx, cell, "v")?.get_type(ctx);
         let value = self.fit(ctx, value, ty)?;
-        self.emit(FieldSetOp::new(ctx, cell, "v".into(), value), ctx);
+        self.emit(FieldSetOp::private(ctx, cell, "v".into(), value), ctx);
         Ok(())
     }
 
@@ -426,20 +495,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         cells: [Value; 4],
-        packed: Value,
+        request: Resume,
         next_only: bool,
     ) -> Result<()> {
         let [state, done, sent, executing] = cells;
         let running = self.record_field(ctx, executing, "v")?;
         let running = self.truthy(ctx, running)?;
-        let ready = self.enter_case(ctx, running);
-        self.raise_error(ctx, ErrorKind::TypeError, "Generator is already executing");
+        let ready = self.new_block(ctx, "ready");
+        self.branch(ctx, running, request.reentry, ready);
         self.switch_to(ready);
-        let mode = self.packed_argument(ctx, packed, 0.0)?;
-        let mode = self.require_number(ctx, mode)?;
-        let arg = self.packed_argument(ctx, packed, 1.0)?;
-        let zero = self.number(ctx, 0.0);
-        let next = self.compare(ctx, CompareKind::Eq, mode, zero);
+        let next = request.next;
         let completed = self.new_block(ctx, "completed");
         let resume = self.new_block(ctx, "resume");
         let check = self.new_block(ctx, "check_resume");
@@ -455,14 +520,109 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.switch_to(abrupt);
             let state = self.record_field(ctx, state, "v")?;
             let state = self.require_number(ctx, state)?;
+            let zero = self.number(ctx, 0.0);
             let initial = self.compare(ctx, CompareKind::Eq, state, zero);
             self.branch(ctx, initial, completed, resume);
         }
         self.switch_to(completed);
         let yes = self.boolean(ctx, true);
         self.write_resume_cell(ctx, done, yes)?;
+        self.jump(ctx, request.complete);
+        self.switch_to(resume);
+        let yes = self.boolean(ctx, true);
+        self.write_resume_cell(ctx, executing, yes)?;
+        let body = self.enter_case(ctx, next);
+        self.write_resume_cell(ctx, sent, request.argument)?;
+        self.jump(ctx, body);
+        self.switch_to(body);
+        Ok(())
+    }
+
+    pub(super) fn call_resume(
+        &mut self,
+        ctx: &mut Context,
+        signature: &'s Signature<'s>,
+        frame: Value,
+        mode: Value,
+        sent: Value,
+    ) -> Result<Value> {
+        self.emit_signature_call(ctx, signature, vec![frame, mode, sent], None)?
+            .ok_or_else(|| internal!("missing generator result"))
+    }
+
+    pub(super) fn generator_resume_body(
+        &mut self,
+        ctx: &mut Context,
+        args: &[Value],
+    ) -> Result<()> {
+        let &[callee, mode, arg] = args else {
+            bail_internal!("invalid generator resume signature");
+        };
+        let spec = self.shapes.specialization;
+        let construct = self.boolean(ctx, false);
+        let index = self.intrinsic(ctx, Intrinsic::JsonFunctionIndex, vec![callee, construct]);
+        let zero = self.number(ctx, 0.0);
+        let zero = self.box_json(ctx, zero)?;
+        let next = self.intrinsic(ctx, Intrinsic::JsonStrictEqual, vec![mode, zero]);
+        let entry = self.block;
+        let request = Resume {
+            next,
+            argument: arg,
+            reentry: self.new_block(ctx, "reentry"),
+            complete: self.new_block(ctx, "complete"),
+        };
+        let invalid = self.new_block(ctx, "invalid_generator");
+        let mut targets = vec![invalid];
+        for arm in spec.instances.boxed.values() {
+            let view = &spec.templates[arm.identity.template];
+            let Some(controls) = view.generator_controls else {
+                targets.push(invalid);
+                continue;
+            };
+            let block = self.new_block(ctx, "resume_generator");
+            targets.push(block);
+            self.switch_to(block);
+            self.runtime_arm = Some(arm.target);
+            let layout = self.shapes.environment(arm.identity)?;
+            let env = self.emit_value(
+                perry_mir::CallableEnvironmentOp::new(ctx, callee, layout.record.into()),
+                ctx,
+            );
+            let fields = &spec.instances.environment_fields[layout.fields];
+            let mut cells = [env; 4];
+            for (slot, id) in cells.iter_mut().zip(controls) {
+                let position = fields.iter().position(|field| matches!(field,
+                    crate::engine::EnvironmentField::Capture { local, cell: true, .. } if *local == id))
+                    .ok_or_else(|| internal!("missing generator control cell"))?;
+                *slot = self.capture_field(ctx, env, position)?;
+            }
+            self.enter_generator(ctx, cells, request, view.next_only())?;
+            let signature = self.signatures.solved.instance(arm.target)?;
+            let inputs = std::iter::once(env)
+                .chain((!view.next_only()).then_some(mode))
+                .chain([arg]);
+            let result = self.call_values(ctx, signature, inputs)?;
+            if !self.terminated(ctx) {
+                let result = match result {
+                    Some(result) => self.box_json(ctx, result)?,
+                    None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
+                };
+                let no = self.boolean(ctx, false);
+                self.write_resume_cell(ctx, cells[3], no)?;
+                self.emit(ReturnOp::new(ctx, vec![result]), ctx);
+            }
+        }
+        self.runtime_arm = None;
+        self.switch_to(entry);
+        self.emit(perry_mir::BrTableOp::new(ctx, index, targets, invalid), ctx);
+        self.switch_to(invalid);
+        self.raise_non_callable(ctx);
+        self.switch_to(request.reentry);
+        self.raise_error(ctx, ErrorKind::TypeError, "Generator is already executing");
+        self.switch_to(request.complete);
         let two = self.number(ctx, 2.0);
-        let throws = self.compare(ctx, CompareKind::Eq, mode, two);
+        let two = self.box_json(ctx, two)?;
+        let throws = self.intrinsic(ctx, Intrinsic::JsonStrictEqual, vec![mode, two]);
         let returns = self.enter_case(ctx, throws);
         let reason = self.rejection_reason(ctx, arg, None)?;
         self.raise_reason(ctx, reason);
@@ -474,15 +634,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             |b, ctx| Ok(b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
             |_, _| Ok(arg),
         )?;
-        let result = self.iterator_result(ctx, value, yes)?;
-        self.emit(ReturnOp::new(ctx, vec![result]), ctx);
-        self.switch_to(resume);
         let yes = self.boolean(ctx, true);
-        self.write_resume_cell(ctx, executing, yes)?;
-        let body = self.enter_case(ctx, next);
-        self.write_resume_cell(ctx, sent, arg)?;
-        self.jump(ctx, body);
-        self.switch_to(body);
+        let result = self.intrinsic(ctx, Intrinsic::JsonIteratorResult, vec![value, yes]);
+        self.emit(ReturnOp::new(ctx, vec![result]), ctx);
         Ok(())
     }
 
@@ -517,14 +671,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         let undefined = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
         self.emit(ReturnOp::new(ctx, vec![undefined]), ctx);
         targets.push(empty);
-        // The arguments the arms read, each read once in the entry block, which precedes them.
-        let mut arguments = Vec::new();
+        let mut frame = None;
         for &arm in arms.values() {
+            let view = &self.shapes.specialization.templates[arm.identity.template];
+            if view.generator_controls.is_some() {
+                targets.push(*frame.get_or_insert_with(|| self.new_block(ctx, "boxed_resume")));
+                continue;
+            }
             let block = self.new_block(ctx, "boxed_arm");
             targets.push(block);
             self.switch_to(block);
-            if let TemplateKind::Builtin(builtin) =
-                self.shapes.specialization.templates[arm.identity.template].kind
+            if let TemplateKind::Builtin(builtin) = view.kind
                 && !matches!(builtin.action, BoxedBuiltin::Script(_))
             {
                 self.runtime_arm = Some(arm.target);
@@ -542,26 +699,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.emit_value(perry_mir::CallableEnvironmentOp::new(ctx, callee, ty), ctx),
                 );
             }
-            let view = &self.shapes.specialization.templates[arm.identity.template];
-            let next_only = view.next_only();
-            let cells = if let Some(controls) = view.generator_controls {
-                let layout = self.shapes.environment(arm.identity)?;
-                let fields =
-                    &self.shapes.specialization.instances.environment_fields[layout.fields];
-                let &env = values
-                    .first()
-                    .ok_or_else(|| internal!("generator is missing its environment"))?;
-                let mut cells = [env; 4];
-                for (slot, id) in cells.iter_mut().zip(controls) {
-                    let position = fields.iter().position(|field| matches!(field, crate::engine::EnvironmentField::Capture { local, cell: true, .. } if *local == id))
-                                .ok_or_else(|| internal!("missing generator control cell"))?;
-                    *slot = self.capture_field(ctx, env, position)?;
-                }
-                self.enter_generator(ctx, cells, packed, next_only)?;
-                Some(cells)
-            } else {
-                None
-            };
             let signature = self.signatures.solved.instance(arm.target)?;
             if arm.receiver {
                 let mut receiver = this;
@@ -592,28 +729,16 @@ impl<'s> FunctionBuilder<'s, '_> {
                     values.push(self.fit(ctx, value, param.binding.carrier)?);
                     continue;
                 }
-                let Some(offset) = param.position.checked_sub(prefix) else {
+                let Some(index) = param.position.checked_sub(prefix) else {
                     bail_internal!("a parameter at {} before the call prefix", param.position);
                 };
-                let index = offset + usize::from(next_only);
                 let value = if param.is_rest() {
                     let element = Self::rest_element_type(ctx, param.binding.carrier)?;
                     let pos = self.number(ctx, index as f64);
                     let items = self.slice_between(ctx, packed, pos, argc, Some(element))?;
                     self.fit(ctx, items, param.binding.carrier)?
                 } else {
-                    while arguments.len() <= index {
-                        let arm = self.block;
-                        self.switch_to(entry);
-                        arguments.push(self.packed_argument(
-                            ctx,
-                            packed,
-                            arguments.len() as f64,
-                        )?);
-                        self.switch_to(arm);
-                    }
-                    let arg = (arguments.get(index).copied())
-                        .ok_or_else(|| internal!("argument {index} of the dispatcher is unread"))?;
+                    let arg = self.packed_argument(ctx, packed, index)?;
                     self.fit(ctx, arg, param.binding.carrier)?
                 };
                 values.push(value);
@@ -624,14 +749,21 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Some(value) => self.box_json(ctx, value)?,
                     None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
                 };
-                if let Some([_, _, _, executing]) = cells {
-                    let no = self.boolean(ctx, false);
-                    self.write_resume_cell(ctx, executing, no)?;
-                }
                 self.emit(ReturnOp::new(ctx, vec![result]), ctx);
             }
         }
         self.runtime_arm = None;
+        if let Some(frame) = frame {
+            self.switch_to(frame);
+            let mode = self.packed_argument(ctx, packed, 0)?;
+            let arg = self.packed_argument(ctx, packed, 1)?;
+            let resume = self
+                .signatures
+                .solved
+                .helper(crate::engine::solve::HelperId::Resume)?;
+            let value = self.call_resume(ctx, resume, callee, mode, arg)?;
+            self.emit(ReturnOp::new(ctx, vec![value]), ctx);
+        }
         let default = self.new_block(ctx, "invalid_callee");
         self.switch_to(entry);
         self.emit(perry_mir::BrTableOp::new(ctx, index, targets, default), ctx);

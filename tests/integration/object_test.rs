@@ -1,6 +1,37 @@
 use crate::node_oracle::assert_numbers;
 
 #[test]
+fn property_reads_preserve_identity_effects_and_absence() -> anyhow::Result<()> {
+    for (name, source, expected) in [
+        (
+            "lookup.js",
+            include_str!("../fixtures/observations/lookup.js"),
+            9.,
+        ),
+        (
+            "storage.js",
+            include_str!("../fixtures/observations/storage.js"),
+            23.,
+        ),
+        (
+            "tools.js",
+            include_str!("../fixtures/observations/tools.js"),
+            5.,
+        ),
+    ] {
+        // The raw Core export must have a numeric ABI even when run() reads a dynamic field.
+        let probe = format!(
+            "{source}\nexport function probe() {{ const value = run(); return typeof value === 'number' ? +value : NaN }}"
+        );
+        crate::node_oracle::assert_exports(name, &probe, &[("probe", &[], expected)])?;
+    }
+    assert_numbers(
+        include_str!("../fixtures/observations/iterator.ts"),
+        &[("run", &[1.], 1.), ("run", &[0.], 7.)],
+    )
+}
+
+#[test]
 fn recursive_union_stabilizes_a_fold_accumulator() -> anyhow::Result<()> {
     assert_numbers(
         r#"

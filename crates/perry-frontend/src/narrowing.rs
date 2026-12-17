@@ -1,10 +1,13 @@
 //! Facts a branch condition proves about the values read in each arm, recovered from source
 //! guards because Perry HIR carries no flow-sensitive types.
+mod execution;
 use crate::{Absence, engine::types::ExprIdx};
+pub(crate) use execution::{Delivery, Execution};
 use perry_hir::{
     ir::{ClassField, CompareOp, Expr, LogicalOp, SwitchCase, UnaryOp},
     types::LocalId,
 };
+use perry_mir::join::Monotone;
 
 /// Access path rooted at a local through property reads, such as `x` or `x.a.b`.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -112,16 +115,6 @@ fn absence_test<'a>(
 
 /// The `undefined` a destructuring default's test, [Expr::IsUndefinedOrBareNan], compares with.
 static UNDEFINED: Expr = Expr::Undefined;
-
-/// A suspended body sees its own later writes. An importer still needs
-/// their storage constraints even when they cannot execute during a call.
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum Execution {
-    #[default]
-    Initial,
-    Resumed,
-    Deferred,
-}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Branch {

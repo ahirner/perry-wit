@@ -5,7 +5,7 @@ use pliron::value::Value;
 #[derive(PartialEq, Eq, Hash)]
 pub(super) struct BodyPlan {
     function: Identifier,
-    arguments: Vec<(Option<bool>, Option<TypeHandle>)>,
+    parameter_layouts: Vec<Option<TypeHandle>>,
     pub(super) results: Vec<TypeHandle>,
     pub(super) values: Vec<ValuePlan>,
     result_facts: Vec<(Option<Integer>, Option<TypeHandle>)>,
@@ -97,7 +97,7 @@ impl ContextPlan {
                     || inputs.iter().any(|&v| state.fact(v).needs_lossless_64());
             }
             changed |= super::super::domains::const_parsed_int(ctx, op).is_some();
-            if let Some(&child) = state.calls.get(&op) {
+            if let Some(child) = state.child(op) {
                 let call_res = op.deref(ctx).results().next();
                 calls.push((
                     child,
@@ -107,11 +107,11 @@ impl ContextPlan {
             }
         }
         let mut arguments = body.signature.deref(ctx).arg_types();
-        let mut argument_keys = Vec::new();
+        let mut parameter_layouts = Vec::new();
         for (pos, ty) in arguments.iter_mut().enumerate() {
-            let integer = key.args[pos].integer();
+            let integer = key.signature.args[pos].integer();
             let layout = analysis.specialized_value_type(ctx, id, body.parameters[pos])?;
-            argument_keys.push((integer.map(|i| i.bits() == 64 && !i.signed()), layout));
+            parameter_layouts.push(layout);
             let new = integer
                 .map(|integer| integer.ty(ctx))
                 .or(layout)
@@ -140,7 +140,7 @@ impl ContextPlan {
         Ok(Self {
             body: BodyPlan {
                 function: key.function.clone(),
-                arguments: argument_keys,
+                parameter_layouts,
                 results,
                 result_facts,
                 values,

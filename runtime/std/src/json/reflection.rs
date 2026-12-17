@@ -6,7 +6,7 @@ use core::cmp::Ordering;
 use core::ptr::null_mut;
 use perry_rt_sys::static_text;
 use perry_rt_sys::{
-    json::{METADATA, function, keys, kind::*},
+    json::{function, keys, kind::*},
     layout::{descriptor, exception::*},
     number::Number,
 };
@@ -126,13 +126,8 @@ pub(crate) extern "C" fn std_json_is_error(value: Json) -> bool {
 /// The primitive stored in a wrapper, or the original value for other receivers.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_primitive_value(value: Json) -> Json {
-    if tag(value) == OBJECT {
-        let wrapped = unsafe { pointer(value, METADATA) };
-        if !wrapped.is_null() {
-            return wrapped;
-        }
-    }
-    value
+    let wrapped = private_slot(value, ObjectSlot::Primitive);
+    if wrapped.is_null() { value } else { wrapped }
 }
 
 #[unsafe(no_mangle)]
@@ -140,10 +135,10 @@ pub(crate) extern "C" fn std_json_to_object(value: Json) -> Json {
     if is_object(value) {
         return value;
     }
-    let object = new_node(OBJECT);
-    if !matches!(tag(value), NULL | UNDEFINED | ABSENT) {
-        unsafe { set_word(object, METADATA, address(value)) };
+    if matches!(tag(value), NULL | UNDEFINED | ABSENT) {
+        return new_node(OBJECT);
     }
+    let object = with_slot(null_mut(), ObjectSlot::Primitive, value);
     if tag(value) == STRING {
         let mut len = 0;
         for element in string_elements(value) {
@@ -1016,10 +1011,7 @@ pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
                     } else {
                         native_view(address(read.value), word(desc, 4))
                     };
-                    read.boxed = object::literal([
-                        (keys::VALUE.node(), value),
-                        (keys::DONE.node(), object::boolean(read.done != 0)),
-                    ]);
+                    read.boxed = object::iterator_result(value, read.done != 0);
                 }
                 read.boxed
             }

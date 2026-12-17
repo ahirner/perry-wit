@@ -1,5 +1,5 @@
 //! Built-in expression, method, property, and constructor typing over dense `Ty`.
-use super::types::{Ty, TyKind, TypeTable};
+use super::types::{Join, Ty, TyKind, TypeTable};
 use crate::engine::types::WitView;
 use crate::{
     Absence,
@@ -8,7 +8,7 @@ use crate::{
 };
 use perry_hir::ir::{BinaryOp, Expr, LogicalOp};
 use perry_mir::{
-    BinaryKind, Intrinsic, ValueKind as Kind,
+    BinaryKind, ValueIntrinsic as Intrinsic, ValueKind as Kind,
     iteration::{IterableRecord, IteratorView},
 };
 use pliron::context::Context;
@@ -39,18 +39,14 @@ pub(crate) enum GeneratorKind {
 }
 
 impl GeneratorKind {
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Sync => "Generator",
-            Self::Async => "AsyncGenerator",
-        }
-    }
-
     pub(crate) fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "Generator" => Some(Self::Sync),
-            "AsyncGenerator" => Some(Self::Async),
-            _ => None,
+        use perry_mir::BuiltinHome;
+        if name == BuiltinHome::GeneratorPrototype.name() {
+            Some(Self::Sync)
+        } else if name == BuiltinHome::AsyncGeneratorPrototype.name() {
+            Some(Self::Async)
+        } else {
+            None
         }
     }
 }
@@ -253,7 +249,8 @@ impl Binary {
                     types.kind(item).scalar() == Some(Kind::String)
                         || matches!(types.kind(*t), TyKind::Union(_))
                             && types.kind(item).scalar().is_none()
-                            && !matches!(item, Ty::NULL | Ty::VOID | Ty::OPEN | Ty::BOTTOM)
+                            && item.absence().is_none()
+                            && !matches!(item, Ty::OPEN | Ty::BOTTOM)
                 })
             });
         if bigint {
@@ -287,13 +284,12 @@ pub(crate) enum IntrinsicInput<'h> {
 
 /// The test on a number that `op`, a `Number` predicate that converts no other value, runs on a
 /// number operand.
-pub(crate) fn number_predicate(op: perry_mir::Intrinsic) -> Option<perry_mir::Intrinsic> {
-    use perry_mir::Intrinsic::*;
+pub(crate) fn number_predicate(op: Intrinsic) -> Option<Intrinsic> {
     Some(match op {
-        JsonIsNaN => NumberIsNaN,
-        JsonIsFinite => NumberIsFinite,
-        JsonIsInteger => NumberIsInteger,
-        JsonIsSafeInteger => NumberIsSafeInteger,
+        Intrinsic::JsonIsNaN => Intrinsic::NumberIsNaN,
+        Intrinsic::JsonIsFinite => Intrinsic::NumberIsFinite,
+        Intrinsic::JsonIsInteger => Intrinsic::NumberIsInteger,
+        Intrinsic::JsonIsSafeInteger => Intrinsic::NumberIsSafeInteger,
         _ => return None,
     })
 }
@@ -301,12 +297,8 @@ pub(crate) fn number_predicate(op: perry_mir::Intrinsic) -> Option<perry_mir::In
 pub(crate) fn hir_intrinsic<'h>(
     expr: &'h Expr,
     builtin: bool,
-) -> Option<(
-    perry_mir::Intrinsic,
-    impl Iterator<Item = IntrinsicInput<'h>>,
-)> {
+) -> Option<(Intrinsic, impl Iterator<Item = IntrinsicInput<'h>>)> {
     use IntrinsicInput::*;
-    use perry_mir::Intrinsic;
     macro_rules! recipes {
         (@args) => { [None; 3] };
         (@args $a:expr) => { [Some($a), None, None] };
@@ -449,7 +441,7 @@ pub(crate) fn leaf_expr_type(ctx: &Context, types: &mut TypeTable, expr: &Expr) 
         // class's shared first evaluation therefore never finds.
         Expr::ClassIsFirstEvaluation { .. } => types.boolean_literal(false),
         expr if let Some((op, _)) = hir_intrinsic(expr, false) => {
-            signature_result(ctx, types, op.result_kinds())
+            signature_result(ctx, types, op.kind().result_kinds())
         }
         _ => {
             use perry_hir::types::Type;

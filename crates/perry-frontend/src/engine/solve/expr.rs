@@ -940,7 +940,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return self.eval_brand_test(s, expr, value, "Uint8Array");
                 }
                 if let Some((op, inputs)) = builtins::hir_intrinsic(expr, false) {
-                    self.eval_intrinsic(s, op, inputs)?;
+                    self.eval_intrinsic(s, op.kind(), inputs)?;
                     return Ok(builtins::leaf_expr_type(self.ctx, self.types, expr));
                 }
                 let arg_tys = self.eval_args(s, args)?;
@@ -1072,7 +1072,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(Ty::NUMBER);
                 }
                 if let Some((op, inputs)) = builtins::hir_intrinsic(expr, false) {
-                    self.eval_intrinsic(s, op, inputs)?;
+                    self.eval_intrinsic(s, op.kind(), inputs)?;
                 } else {
                     self.eval_children(s, expr, &[])?;
                 }

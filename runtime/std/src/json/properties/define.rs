@@ -62,7 +62,7 @@ impl Descriptor {
         let mut getter = false;
         let mut field = |name| {
             let entry = lookup(desc, Name::from_bytes(name));
-            getter |= entry.is_some_and(|entry| entry.attributes & ACCESSOR != 0);
+            getter |= entry.is_some_and(|entry| !entry.is_data());
             entry.map(Entry::value)
         };
         let fields = Self {
@@ -306,7 +306,7 @@ fn define(object: Json, key: Json, desc: &Descriptor, throw: bool) -> bool {
     } = *desc;
     let defines_accessor = get.is_some() || set.is_some();
     let entry = prior.map(|member| Entry::member(holder, member));
-    let was_accessor = entry.is_some_and(|entry| entry.attributes & ACCESSOR != 0);
+    let was_accessor = entry.is_some_and(|entry| !entry.is_data());
     let is_accessor = defines_accessor || was_accessor && value.is_none() && writable.is_none();
     // A data property that replaces an accessor is read-only unless the definition says not.
     let mut attributes = match entry {

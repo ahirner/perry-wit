@@ -21,9 +21,7 @@ pub(super) fn admitting(ctx: &Context, ty: TypeHandle, state: perry_mir::Absence
     if ty.deref(ctx).is::<JsonType>() {
         return ty;
     }
-    let states = absence(ctx, ty).map_or(state, |existing| existing.join(state));
-    let inner = present_type(ctx, ty);
-    perry_mir::OptionalType::get_with(ctx, inner, states).into()
+    perry_mir::OptionalType::get_with(ctx, ty, state).into()
 }
 
 pub(super) fn result_carrier(
@@ -111,7 +109,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.emit_value(op, ctx))
     }
 
-    /// [`Self::defined`] for a property receiver; MIR rejects one that may still be `null`.
+    /// [`Self::defined`] for a property receiver; MIR diagnoses a possibly null TypeScript receiver.
     pub(super) fn receiver(
         &mut self,
         ctx: &mut Context,
@@ -131,7 +129,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             false
         };
-        let op = if saved_assertion || locations.asserted_receiver(byte_offset) {
+        let op = if locations.is_javascript(byte_offset)
+            || saved_assertion
+            || locations.asserted_receiver(byte_offset)
+        {
             UnwrapOp::new(ctx, value)
         } else {
             UnwrapOp::receiver(ctx, value, || locations.member_span(byte_offset))

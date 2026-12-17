@@ -170,6 +170,37 @@ fn mixed_signedness_demands_stay_in_32_bit_registers() -> Result<()> {
 }
 
 #[test]
+fn observed_integer_joins_distinguish_identical_word_patterns() -> Result<()> {
+    let compiled = compile(
+        r#"
+        function classify(x: bigint) {
+            if (x < 0n) return x === -1n ? 1 : 0;
+            return x === 18446744073709551615n ? 2 : 0;
+        }
+        export function run(x:bigint, y:bigint, first:boolean) {
+            if (x >= y || x === y || x === 18446744073709551615n) return 0;
+            const value = first ? x : y;
+            const other = first ? x : 18446744073709551615n;
+            return classify(value) + 10 * classify(other);
+        }
+        export function narrow(x:number, y:number, first:boolean) {
+            const n = first ? x : 999, k = first ? y : -999;
+            return n === 7 && k === 7 ? 1 : n === 999 && k === -999 ? 2 : 0;
+        }
+        "#,
+        "func(x:s64,y:u64,first:bool)->s32; export narrow: func(x:u8,y:s8,first:bool)->s32",
+    )?;
+    let mut guest = Program::from_wasm(compiled.core);
+    for (first, expected) in [(1, 1), (0, 2)] {
+        let run = guest.call("run", &[Val::I64(-1), Val::I64(-1), Val::I32(first)]);
+        assert_eq!(run.0[0].unwrap_i32(), expected * 11);
+        let narrow = guest.call("narrow", &[Val::I32(7), Val::I32(7), Val::I32(first)]);
+        assert_eq!(narrow.0[0].unwrap_i32(), expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn mixed_domains_and_unconstrained_integer_results_widen() -> Result<()> {
     let compiled = compile(
         "function add(a:number,b:number) { return a+b; } \

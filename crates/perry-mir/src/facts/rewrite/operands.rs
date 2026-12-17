@@ -217,7 +217,7 @@ fn operand_types(
 ) -> Result<()> {
     let operand_ty = |ctx: &Context, index: usize| op.deref(ctx).get_operand(index).get_type(ctx);
     let result_ty = |ctx: &Context| op.deref(ctx).get_result(0).get_type(ctx);
-    if let Some(&child) = state.calls.get(&original) {
+    if let Some(child) = state.child(original) {
         let callee = implementations.of(child);
         let name = IdentifierAttr::new(callee.function.get_symbol_name(ctx));
         let asynchronous = if let Some(call) = Operation::get_op::<AsyncCallOp>(op, ctx) {
@@ -440,11 +440,11 @@ fn coerce_operands(
         }
         let mut value = value;
         if ty.deref(ctx).is::<crate::types::NumericType>()
-            && let Some(&child) = state.calls.get(&original)
+            && let Some(child) = state.child(original)
             && let Some(val_int) = Integer::from_type(ctx, value.get_type(ctx))
             && analysis.bodies[&analysis.keys[child].function]
                 .parameters
-                .get(index)
+                .get_index(index)
                 .is_some_and(|&p| analysis.states[child].is_constrained(p))
             && let Some(orig_res) = result
         {
@@ -454,12 +454,9 @@ fn coerce_operands(
                 .width(orig_res)
                 .or_else(|| state.representation(orig_res))
             {
-                let common = val_int.common(req_int);
-                if val_int.signed() && !common.signed() {
-                    val_int.unconstrained()
-                } else {
-                    common
-                }
+                val_int
+                    .exact_common(req_int)
+                    .unwrap_or_else(|| val_int.unconstrained())
             } else {
                 val_int
             };

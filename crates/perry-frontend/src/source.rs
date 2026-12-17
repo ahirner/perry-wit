@@ -20,8 +20,7 @@ use std::collections::{HashMap, HashSet};
 use swc_common::{Span, Spanned};
 use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) struct ClassId(pub(crate) perry_hir::ir::ClassId);
+pub(crate) use crate::engine::types::ClassId;
 
 pub(crate) use perry_hir::ir::ClassComputedMemberKind as MemberKind;
 

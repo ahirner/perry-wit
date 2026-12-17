@@ -87,7 +87,7 @@ impl FunctionLowering<'_, '_> {
             let value = self.operand(ctx, op, 1)?;
             // Local slots have been promoted to SSA. Each remaining store writes a module cell.
             let repr = repr(ctx, op.deref(ctx).get_operand(1).get_type(ctx))?;
-            if repr == Repr::Ref {
+            if self.state.collectible && repr == Repr::Ref {
                 self.runtime_void(ctx, Runtime::GcStoreGlobal, vec![slot, value]);
             } else {
                 self.store(ctx, crate::repr::memory_kind(repr), slot, 0, value);

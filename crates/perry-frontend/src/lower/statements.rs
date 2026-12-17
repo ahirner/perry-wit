@@ -27,7 +27,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             {
                 let value = self.dynamic_operand(ctx, value)?;
                 let done = self.boolean(ctx, done);
-                let result = self.iterator_result(ctx, value, done)?;
+                let result = self.intrinsic(ctx, Intrinsic::JsonIteratorResult, vec![value, done]);
                 self.run_finallies(ctx, 0)?;
                 if !self.terminated(ctx) {
                     self.emit(ReturnOp::new(ctx, vec![result]), ctx);
@@ -491,7 +491,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             vec![value]
         };
-        self.emit_value(AllocOp::new(ctx, layout.record, fields), ctx)
+        self.emit_value(AllocOp::capture_cell(ctx, layout.record, fields), ctx)
     }
 
     pub(super) fn declare_cell(

@@ -168,7 +168,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.branch(ctx, present, done, add);
                 self.switch_to(add);
                 let value = self.string(ctx, "application/json");
-                self.intrinsic_void(ctx, Intrinsic::HeadersAppend, vec![headers, name, value]);
+                self.intrinsic_void(
+                    ctx,
+                    VoidIntrinsic::HeadersAppend,
+                    vec![headers, name, value],
+                );
                 self.jump(ctx, done);
                 self.switch_to(done);
                 (self.optional(ctx, bytes), false)
@@ -221,7 +225,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         for (name, expr) in fields {
             let name = self.string(ctx, name);
             let value = self.typed_operand(ctx, expr, Kind::String, "a header value")?;
-            self.intrinsic_void(ctx, Intrinsic::HeadersAppend, vec![headers, name, value]);
+            self.intrinsic_void(
+                ctx,
+                VoidIntrinsic::HeadersAppend,
+                vec![headers, name, value],
+            );
         }
         Ok(headers)
     }

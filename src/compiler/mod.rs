@@ -185,7 +185,7 @@ fn compile_resolved(
     extra_types: Option<(&wit_parser::Resolve, wit_parser::WorldId)>,
     options: WorldOptions,
 ) -> Result<Compiled> {
-    let ctx = &mut Context::new();
+    let mut ctx = Context::new();
     let mut layouts = abi::Layouts::for_world(resolve, world)?;
     let imports = perry_contract::world_interfaces(&resolve.worlds[world].imports)
         .map(|(key, _)| resolve.name_world_key(key))
@@ -198,19 +198,19 @@ fn compile_resolved(
         module: mir,
         exports: targets,
     } = perry_frontend::lower_world(
-        ctx,
+        &mut ctx,
         source,
         identity,
         modules,
         &foreign,
         Some((resolve, world)),
     )?;
-    let mut exports = bind::exports(&mut layouts, ctx, targets)?;
-    let mut analyses = optimize(ctx, &mir, options.limits)?;
-    bind::finalize_exports(ctx, &mir, &mut exports)?;
-    let stdout = uses_stdout(ctx, &mir);
+    let mut exports = bind::exports(&mut layouts, &mut ctx, targets)?;
+    let analyses = optimize(&mut ctx, &mir, options.limits)?;
+    bind::finalize_exports(&ctx, &mir, &mut exports)?;
+    let stdout = uses_stdout(&ctx, &mir);
     let stderr = imports.contains("wasi:cli/stderr@0.3.0");
-    let error_views = perry_mir::error_views(ctx, mir.get_operation());
+    let error_views = perry_mir::error_views(&ctx, mir.get_operation());
     let exports = Exports::Canonical {
         memory_checks: options.memory_checks,
         exports,
@@ -219,13 +219,7 @@ fn compile_resolved(
         bindings,
     };
     let mut allocation_report = String::new();
-    let core = perry_codegen::compile(
-        ctx,
-        &mir,
-        &exports,
-        &mut analyses,
-        Some(&mut allocation_report),
-    )?;
+    let core = perry_codegen::compile(ctx, mir, &exports, analyses, Some(&mut allocation_report))?;
     let (core, helpers) = finish(
         core,
         layouts.byte_stream.as_ref(),
@@ -261,9 +255,9 @@ pub(crate) fn compile_core_sources(
     modules: &BTreeMap<String, String>,
     memory_checks: bool,
 ) -> Result<Vec<u8>> {
-    let ctx = &mut Context::new();
-    let (mir, mut analyses) = lower(
-        ctx,
+    let mut ctx = Context::new();
+    let (mir, analyses) = lower(
+        &mut ctx,
         source,
         identity,
         modules,
@@ -275,8 +269,8 @@ pub(crate) fn compile_core_sources(
     } else {
         Exports::Raw
     };
-    let error_views = perry_mir::error_views(ctx, mir.get_operation());
-    let core = perry_codegen::compile(ctx, &mir, &exports, &mut analyses, None)?;
+    let error_views = perry_mir::error_views(&ctx, mir.get_operation());
+    let core = perry_codegen::compile(ctx, mir, &exports, analyses, None)?;
     let (core, _) = finish(
         core,
         None,

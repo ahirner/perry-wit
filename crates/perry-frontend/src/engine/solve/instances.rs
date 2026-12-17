@@ -659,7 +659,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.type_bindings.push(type_bindings.into_boxed_slice());
         self.instance_index.insert(key, inst_id);
         self.inst_sites.push(InstanceSites::default());
-        self.generated_calls.push(GeneratedCalls::default());
+        self.generated_calls.register_body();
         self.facts.origins.scopes.push(Default::default());
         self.enqueue(inst_id);
         Ok(inst_id)

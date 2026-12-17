@@ -2,6 +2,7 @@
 use super::*;
 use crate::engine::types::{ChildPairs, PropertiesId, TypeContext};
 use perry_mir::iteration::IterableRecord;
+use perry_mir::join::Monotone;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct ArgumentKey(pub(super) Ty);
@@ -166,6 +167,9 @@ impl Solver<'_, '_> {
     }
 
     pub(super) fn result_layout(&mut self, reader: InstanceId, declared: Ty, value: Ty) -> Ty {
+        if self.types.kind(declared).is_array() && value == Ty::BOTTOM {
+            return value;
+        }
         if self.types.is_open(declared)
             || self.types.accepts(declared, value)
             || self.identity_view(declared, value)
@@ -247,10 +251,7 @@ impl Solver<'_, '_> {
                     let admits = self.types.strip_nullish(element).1;
                     if self.types.has_func(stored)
                         || stored == Ty::DYNAMIC && element != Ty::DYNAMIC
-                        || perry_mir::Absence::join_optional(
-                            admits,
-                            self.types.strip_nullish(source).1,
-                        ) != admits
+                        || !self.types.strip_nullish(source).1.is_subset_of(admits)
                         || !self.facts.can_share_elements(self.types, element, stored)
                     {
                         return declared;

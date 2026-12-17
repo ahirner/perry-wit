@@ -26,23 +26,17 @@ impl<'h> Solver<'h, '_> {
         self.index
             .expressions
             .index(expr)
-            .and_then(|id| self.observations.operands.get(&Operation::Expression(id)))
+            .and_then(|id| self.observations.operands.get(id))
             .copied()
             .unwrap_or(Value::pending(Ty::BOTTOM))
     }
 
     pub(super) fn input_at(&self, site: Site, expr: &Expr) -> Value {
-        if let Operation::Keyed(index, key @ Property::Field(_)) = site.operation
+        if let Operation::Keyed(index, Property::Field(key)) = site.operation
             && let Some(keys) = self.enumeration(expr)
-            && let Some(active) = self
-                .observations
-                .enumeration
-                .get(&Operation::Expression(index))
+            && let Some(active) = self.observations.alternatives.get(index)
             && keys.binding == active.binding
-            && let Some(&v) = self
-                .observations
-                .operands
-                .get(&Operation::Keyed(keys.source, key))
+            && let Some(&v) = lookup(&self.observations.entries[keys.entries], key)
         {
             return v;
         }
@@ -65,57 +59,6 @@ impl<'h> Solver<'h, '_> {
         let field = Member(Data, Property::Field(self.types.intern_name("value")));
         self.store(site.owner, result, field, value);
         result
-    }
-
-    pub(in crate::engine::solve) fn iterated_origin(
-        &mut self,
-        owner: InstanceId,
-        local: LocalIdx,
-        expr: &Expr,
-    ) -> Provenance {
-        let Some(index) = self.index.expressions.index(expr) else {
-            return Provenance::UNKNOWN;
-        };
-        let site = Site::new(owner, Operation::Expression(index));
-        let item = self.iterator_item(site, self.operand(expr), None);
-        if self.index.locals.rows[local].reassigned() {
-            return item;
-        }
-        let keys = match expr {
-            Expr::Array(items, _) => items
-                .iter()
-                .map(|item| match item {
-                    Expr::String(name) => Some(self.types.intern_name(name)),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>(),
-            Expr::ObjectKeys(object) | Expr::ObjectGetOwnPropertyNames(object)
-                if self.operand(object).origin != Provenance::EMPTY =>
-            {
-                self.copy_keys(owner, self.operand(object))
-                    .into_keys()
-                    .filter(|key| !matches!(key, Property::Symbol(_)))
-                    .map(|key| match key {
-                        Property::Field(name) => Some(name),
-                        _ => None,
-                    })
-                    .collect()
-            }
-            _ => None,
-        };
-        if let Some(keys) = keys {
-            self.observations.bind_keys(
-                local,
-                index,
-                keys.into_iter().map(|name| {
-                    let ty = self
-                        .types
-                        .literal(self.ctx, self.types.name_str(name).to_owned());
-                    (name, Value::scalar(ty))
-                }),
-            );
-        }
-        item
     }
 
     pub(super) fn iterator_item(
@@ -141,13 +84,8 @@ impl<'h> Solver<'h, '_> {
             ]),
             None => {
                 let item = self.load(site, source.origin, Member(Data, Property::Element));
-                if source.ty == Ty::DYNAMIC
-                    || builtins::generator(self.ctx, self.decls, self.types, source.ty).is_some()
-                {
-                    let next = self.implicit_next(site, source.origin);
-                    return self.facts.origins.join(item, next);
-                }
-                return item;
+                let next = self.implicit_next(site.owner, source.origin);
+                return self.facts.origins.join(item, next);
             }
         };
         item.materialize(std::convert::identity, |parts| {
@@ -375,8 +313,8 @@ impl<'h> Solver<'h, '_> {
 
     fn captured_binding(&mut self, inst: InstanceId, local: LocalIdx) -> Option<Provenance> {
         let info = self.index.locals.rows[local];
-        debug_assert!(info.captured() || info.owner == self.instances[inst].template);
-        info.captured().then(|| self.binding_origin(inst, local))
+        (info.captured() || info.owner != self.instances[inst].template)
+            .then(|| self.binding_origin(inst, local))
     }
 
     fn local_origin(&mut self, site: Site, id: LocalId) -> Provenance {
@@ -413,51 +351,123 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    pub(in crate::engine::solve) fn bind_keys(&mut self, local: LocalIdx, expr: &Expr) {
-        if matches!(
-            self.index.locals.expression(expr),
-            Some(hir_compat::RecordExpr::Payload(..))
-        ) {
-            let item = self.operand(expr);
-            let Some(index) = self.index.expressions.index(expr) else {
-                return;
-            };
-            if item.origin.is_open() {
-                return;
-            }
-            let mut keys = indexmap::IndexMap::<_, _, FxBuildHasher>::default();
-            for obj in self.facts.origins.ids(item.origin) {
-                let Origin::Alloc(Site {
-                    operation: Operation::Keyed(_, Property::Field(key)),
-                    ..
-                }) = self.facts.origins.objects[obj].name
-                else {
-                    return;
+    pub(in crate::engine::solve) fn bind_keys(
+        &mut self,
+        local: LocalIdx,
+        expr: &Expr,
+        source: KeySource,
+    ) -> Provenance {
+        let item = self.operand(expr);
+        let (origin, mut entries) = match source {
+            KeySource::Element(owner) => {
+                let Some(index) = self.index.expressions.index(expr) else {
+                    return Provenance::UNKNOWN;
                 };
-                let value = Value {
-                    origin: Provenance::one(obj),
-                    ..item
-                };
-                if keys.insert(key, value).is_some() {
-                    return;
+                let site = Site::new(owner, Operation::Expression(index));
+                let origin = self.iterator_item(site, item, None);
+                if self.index.locals.rows[local].reassigned() {
+                    return origin;
                 }
+                let keys: Option<Vec<_>> = match expr {
+                    Expr::Array(items, _) => items
+                        .iter()
+                        .map(|item| match item {
+                            Expr::String(name) => Some(self.types.intern_name(name)),
+                            _ => None,
+                        })
+                        .collect(),
+                    Expr::ObjectKeys(object) | Expr::ObjectGetOwnPropertyNames(object)
+                        if self.operand(object).origin != Provenance::EMPTY =>
+                    {
+                        self.copy_keys(owner, self.operand(object))
+                            .into_keys()
+                            .filter(|key| !matches!(key, Property::Symbol(_)))
+                            .map(|key| match key {
+                                Property::Field(name) => Some(name),
+                                _ => None,
+                            })
+                            .collect()
+                    }
+                    _ => None,
+                };
+                let Some(keys) = keys else { return origin };
+                let entries = keys
+                    .into_iter()
+                    .map(|name| {
+                        let ty = self
+                            .types
+                            .literal(self.ctx, self.types.name_str(name).to_owned());
+                        (name, Value::scalar(ty))
+                    })
+                    .collect::<Vec<_>>();
+                (origin, entries)
             }
-            if !keys.is_empty() || item.origin == Provenance::Pending {
-                self.observations.bind_keys(local, index, keys);
+            KeySource::Initializer
+                if matches!(
+                    self.index.locals.expression(expr),
+                    Some(hir_compat::RecordExpr::Payload(..))
+                ) =>
+            {
+                if item.origin.is_open() {
+                    return item.origin;
+                }
+                let mut entries = Vec::new();
+                for obj in self.facts.origins.ids(item.origin) {
+                    let Origin::Alloc(Site {
+                        operation: Operation::Keyed(_, Property::Field(key)),
+                        ..
+                    }) = self.facts.origins.objects[obj].name
+                    else {
+                        return item.origin;
+                    };
+                    entries.push((
+                        key,
+                        Value {
+                            origin: Provenance::one(obj),
+                            ..item
+                        },
+                    ));
+                }
+                if entries.is_empty() && item.origin != Provenance::Pending {
+                    return item.origin;
+                }
+                (item.origin, entries)
             }
-        } else if let Some(keys) = self.enumeration(expr) {
-            self.observations
-                .enumeration
-                .insert(Operation::Binding(local), keys);
+            KeySource::Initializer => {
+                if let Some(keys) = self.enumeration(expr) {
+                    self.observations.bindings.set(local, keys);
+                }
+                return item.origin;
+            }
+        };
+        entries.sort_unstable_by_key(|&(key, _)| key);
+        if matches!(source, KeySource::Initializer)
+            && entries
+                .chunk_by(|a, b| a.0 == b.0)
+                .any(|same| same.len() > 1)
+        {
+            return origin;
         }
+        let entries = self.observations.entries.extend(entries);
+        self.observations.bindings.set(
+            local,
+            Iteration {
+                binding: local,
+                entries,
+            },
+        );
+        origin
     }
 
     fn enumeration(&self, expr: &Expr) -> Option<Iteration> {
-        let op = match expr {
-            Expr::LocalGet(id) => Operation::Binding(self.index.local_idx(*id)?),
-            _ => Operation::Expression(self.index.expressions.index(expr)?),
-        };
-        self.observations.enumeration.get(&op).copied()
+        match expr {
+            Expr::LocalGet(id) => self.observations.bindings.get(self.index.local_idx(*id)?),
+            _ => self
+                .observations
+                .alternatives
+                .get(self.index.expressions.index(expr)?),
+        }
+        .copied()
     }
 
     pub(super) fn at_expression(
@@ -465,11 +475,10 @@ impl<'h> Solver<'h, '_> {
         owner: InstanceId,
         index: ExprIdx,
         expr: &Expr,
-        mut visit: impl FnMut(&mut Self, Site) -> Provenance,
+        mut visit: impl FnMut(&mut Self, Site) -> Value,
     ) -> Provenance {
-        let op = Operation::Expression(index);
         let mut keys = None;
-        if !self.observations.enumeration.is_empty() {
+        if !self.observations.bindings.0.is_empty() {
             perry_hir::walker::walk_expr_children(expr, &mut |child| {
                 if keys.is_none() {
                     keys = self.enumeration(child);
@@ -477,23 +486,23 @@ impl<'h> Solver<'h, '_> {
             });
         }
         let Some(keys) = keys else {
-            return visit(self, Site::new(owner, op));
+            return visit(self, Site::new(owner, Operation::Expression(index))).origin;
         };
-        self.observations.enumeration.insert(
-            op,
-            Iteration {
-                source: index,
-                ..keys
-            },
-        );
+        self.observations.alternatives.set(index, keys);
         let mut results = Vec::new();
-        while let Some(&name) = self.observations.names[keys.names].get(results.len()) {
-            results.push(visit(
-                self,
-                Site::new(owner, Operation::Keyed(index, Property::Field(name))),
-            ));
+        while let Some(&(name, _)) = self.observations.entries[keys.entries].get(results.len()) {
+            let site = Site::new(owner, Operation::Keyed(index, Property::Field(name)));
+            results.push((name, visit(self, site)));
         }
-        self.facts.origins.union(&results)
+        let entries = self.observations.entries.extend(results);
+        self.observations
+            .alternatives
+            .set(index, Iteration { entries, ..keys });
+        self.facts.origins.union(
+            self.observations.entries[entries]
+                .iter()
+                .map(|(_, v)| &v.origin),
+        )
     }
 
     fn copy_keys(
@@ -509,8 +518,8 @@ impl<'h> Solver<'h, '_> {
                     .map(|p| (Property::Field(p.name), (p.ty, false))),
             );
         }
-        let keys = self.inspect_properties(reader, from.origin, Inventory::Own);
-        for &(part, key) in &self.observations.properties[keys] {
+        let inspected = self.inspect_properties(reader, from.origin, Inventory::Own);
+        for &(part, key) in inspected.keys {
             let (ty, getter) = fields.entry(key).or_insert((Ty::DYNAMIC, false));
             if part != Data {
                 *ty = Ty::DYNAMIC;
@@ -614,8 +623,8 @@ impl<'h> Solver<'h, '_> {
             }
             seen.push((id, view));
             solver.facts.subscriptions.read(reader, Fact::Origin(id));
-            let mut rows = object.slots;
-            while let Some((key, slot)) = solver.facts.origins.next_entry(&mut rows) {
+            let mut rows = Cursor::all(object.slots);
+            while let Some((key, slot)) = rows.entry(&solver.facts.origins.slots) {
                 let target = match (key, layout) {
                     (Member(Data, Property::Field(name)), TyKind::Object { props, .. }) => {
                         let Some(field) = solver
@@ -674,19 +683,11 @@ impl<'h> Solver<'h, '_> {
         let Some(index) = self.index.expressions.index(expr) else {
             return Value::pending(ty);
         };
-        let site = Site::new(owner, Operation::Expression(index));
         let resolution = self.inst_sites[owner]
             .get(index)
             .and_then(|entry| entry.resolution);
-        let origin = self.at_expression(owner, index, expr, |solver, alternative| {
-            let result = solver.transfer_operand(alternative, index, expr, ty, resolution);
-            if alternative != site {
-                solver
-                    .observations
-                    .operands
-                    .insert(alternative.operation, result);
-            }
-            result.origin
+        let origin = self.at_expression(owner, index, expr, |solver, site| {
+            solver.transfer_operand(site, index, expr, ty, resolution)
         });
         if let Provenance::Field(base, name) = origin
             && let TyKind::Union(arms) = self.types.kind(ty)
@@ -701,7 +702,7 @@ impl<'h> Solver<'h, '_> {
         }
         self.constrain_references(origin, ty);
         let value = Value { ty, origin };
-        self.observations.operands.insert(site.operation, value);
+        self.observations.operands.set(index, value);
         value
     }
 
@@ -911,6 +912,7 @@ impl<'h> Solver<'h, '_> {
             JsonAccessor => self.load(site, object, Selector::Accessor),
             JsonDescriptor
             | JsonPropertyWrite
+            | JsonOwnData
             | JsonPropertyRead
             | JsonReflectDelete
             | JsonDefineProperty
@@ -920,6 +922,9 @@ impl<'h> Solver<'h, '_> {
                     source.ty,
                     hir_compat::MemberKey::computed(args.next()?, 0),
                 );
+                if op == JsonOwnData {
+                    return Some(self.load(site, object, Selector::Own(Data, k)));
+                }
                 if op == JsonDescriptor {
                     return Some(
                         self.literal_descriptor(site, object, |part| Selector::Own(part, k)),
@@ -1169,7 +1174,7 @@ impl<'h> Solver<'h, '_> {
                 builtins::IntrinsicInput::Dynamic(operand) => operand,
                 _ => None,
             });
-            if let Some(result) = self.intrinsic_origin(site, index, op, args) {
+            if let Some(result) = self.intrinsic_origin(site, index, op.kind(), args) {
                 return result;
             }
         }

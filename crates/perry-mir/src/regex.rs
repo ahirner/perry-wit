@@ -68,11 +68,9 @@ impl Parsable for RegexLiteral {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct RegexShape {
-    pub global: Option<bool>,
-    pub captures: Option<(u8, bool)>,
-}
+mod shape;
+use crate::join::Monotone;
+pub use shape::RegexShape;
 
 impl RegexShape {
     pub const UNKNOWN_FLAGS: &'static str = "regex flags must be statically known; use a regex literal or a local assigned only literals with the same g flag";
@@ -94,13 +92,6 @@ impl RegexShape {
         match self.captures {
             Some((0, _)) => crate::Intrinsic::RegexSplitStrings,
             _ => crate::Intrinsic::RegexSplit,
-        }
-    }
-
-    pub fn join(self, other: Self) -> Self {
-        Self {
-            global: self.global.filter(|g| Some(*g) == other.global),
-            captures: self.captures.filter(|c| Some(*c) == other.captures),
         }
     }
 }
@@ -146,11 +137,10 @@ impl RegexLiteral {
     }
 
     pub fn shape(self, ctx: &Context) -> perry_wit_diagnostics::Result<RegexShape> {
-        const { assert!(perry_abi::layout::regex::MAX_CAPTURES <= u8::MAX as usize) };
         let captures = &self.parsed(ctx)?.captures;
         Ok(RegexShape {
             global: Some(self.global(ctx)),
-            captures: Some((captures.count as u8, !captures.names.is_empty())),
+            captures: Some((captures.count, !captures.names.is_empty())),
         })
     }
 

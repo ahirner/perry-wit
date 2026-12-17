@@ -9,8 +9,15 @@ pub(crate) enum Scope {
 
 impl Scope {
     pub(crate) fn for_function(state: &ModuleState, name: &Identifier) -> Self {
-        if state.initializer.is_some()
-            || state.memory_checks
+        if state.initializer.is_some_and(|init| {
+            !matches!(
+                init,
+                crate::module::Initializer::Fixed {
+                    allocate: false,
+                    ..
+                }
+            )
+        }) || state.memory_checks
             || state.count_roots
             || state
                 .program_facts

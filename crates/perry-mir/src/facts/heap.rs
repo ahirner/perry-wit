@@ -1,6 +1,7 @@
 //! Allocation identities and stable slot facts, independent of physical storage.
 //! Writes join into slots, and readers subscribe to slots and possible object identities.
 use super::*;
+use crate::join::Monotone;
 use crate::{
     collections::{ArrayAtOp, ArrayGetOp},
     heap::FieldGetOp,
@@ -135,14 +136,7 @@ impl HeapFacts {
                 let Contents::Array { length, .. } = &self[object].contents else {
                     return range;
                 };
-                match (range, *length) {
-                    (Range::Bottom, range) | (range, Range::Bottom) => range,
-                    (Range::Bounds(a), Range::Bounds(b)) => Range::Bounds(Interval {
-                        lower: a.lower.min(b.lower),
-                        upper: a.upper.max(b.upper),
-                    }),
-                    _ => Range::Unknown,
-                }
+                range.join(*length)
             })
     }
 }
@@ -533,7 +527,7 @@ impl Solver {
                 Range::of(integer),
             );
             facts.outcome = Outcomes::unknown(ctx, ty);
-            facts.regex = super::RegexOrigin::Other;
+            facts.regex = Some(crate::RegexShape::default());
             facts.presence = Presence::declared(ctx, ty);
             self.update_slot(ctx, cell, facts);
             if aggregate(ctx, ty) {
@@ -563,7 +557,7 @@ impl Solver {
         else {
             return;
         };
-        let joined = length.join(range, Some(Integer::U32));
+        let joined = length.widen(length.join(range), Some(Integer::U32));
         if joined != *length {
             *length = joined;
             for &reader in readers.iter() {

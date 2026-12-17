@@ -42,6 +42,7 @@ pub(crate) const INITIALIZER: Identifier = Identifier::new(perry_mir::INITIALIZE
 /// Module initialization mode and the address of its state cell in static data.
 #[derive(Clone, Copy)]
 pub(crate) enum Initializer {
+    Fixed { flag: u32, allocate: bool },
     Sync(u32),
     Async(u32),
 }
@@ -248,13 +249,7 @@ impl ModuleState<'_> {
             }
             StaticTable::PointerShape(record, retains_json) => {
                 let layout = self.record_layouts.get(ctx, record)?;
-                let offsets: Vec<_> = layout
-                    .fields
-                    .values()
-                    .filter(|field| repr(ctx, field.ty).is_ok_and(|kind| kind == Repr::Ref))
-                    .map(|field| field.offset)
-                    .chain(retains_json.then_some(perry_abi::layout::record::JSON))
-                    .collect();
+                let offsets: Vec<_> = layout.pointer_offsets(retains_json).collect();
                 self.data.pointer_shape(&offsets)
             }
         };
@@ -280,7 +275,7 @@ pub(crate) fn lower(
     ctx: &mut Context,
     mir: &ModuleOp,
     exports: &Exports,
-    analyses: &mut AnalysisManager,
+    mut analyses: AnalysisManager,
     allocation_report: Option<&mut String>,
 ) -> Result<(ModuleOp, Vec<u8>, bool)> {
     let name = mir.get_symbol_name(ctx);
@@ -403,15 +398,16 @@ pub(crate) fn lower(
         initializer: None,
         numeric_result: None,
     };
-    if functions
-        .iter()
-        .any(|f| f.get_symbol_name(ctx) == INITIALIZER)
-    {
-        let address = state.data.append(8, &[0; 32]);
-        state.initializer = Some(if state.async_functions.contains(&INITIALIZER) {
-            Initializer::Async(address)
+    if let Some(init) = state.program_facts.effects(&INITIALIZER) {
+        state.initializer = Some(if !state.collectible {
+            Initializer::Fixed {
+                flag: state.data.append(4, &[0; 4]),
+                allocate: init.effects.allocates,
+            }
+        } else if state.async_functions.contains(&INITIALIZER) {
+            Initializer::Async(state.data.append(8, &[0; 32]))
         } else {
-            Initializer::Sync(address)
+            Initializer::Sync(state.data.append(8, &[0; 32]))
         });
     }
     for function in &functions {

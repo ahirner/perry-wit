@@ -2,6 +2,14 @@
 use crate::node_oracle::assert_numbers;
 
 #[test]
+fn handler_lookup_precedes_arguments_and_delegation_saves_only_next() -> anyhow::Result<()> {
+    assert_numbers(
+        include_str!("../fixtures/observations/delegation.ts"),
+        &[("run", &[1.], 52.), ("run", &[0.], 3.)],
+    )
+}
+
+#[test]
 fn generator_callback_yields_through_its_declared_type() -> anyhow::Result<()> {
     assert_numbers(
         r#"

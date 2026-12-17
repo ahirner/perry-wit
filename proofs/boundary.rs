@@ -1,0 +1,176 @@
+use crate::coverage::{add,accumulate,accumulated};
+verus! {
+pub(super) trait KeyView:Sized { spec fn entries(&self)->Seq<Key>; }
+
+pub(super) open spec fn cross(key:Key)->Key {
+    (key.0,if key.1 is Argument {Property::Any}else{key.1})
+}
+
+// Consumers can keep their own precise keys, subscribe late and extend
+// their input again. Keep the order of the first observation of each key.
+spec fn receive(local:Seq<Key>,keys:Seq<Key>)->Seq<Key> {
+    accumulate(local,keys,|k:Key|Some(cross(k)))
+}
+
+pub(super) closed spec fn summary(keys:Seq<Key>) -> Seq<Key> { receive(seq![],keys) }
+
+spec fn image(raw:Set<Key>,visible:Set<Key>) -> bool {
+    forall |key:Key| #[trigger] visible.contains(key) <==>
+        exists |k:Key| #[trigger] raw.contains(k) && cross(k)==key
+}
+
+proof fn received(local:Seq<Key>,s:Seq<Key>,key:Key)
+    ensures receive(local,s).contains(key) <==>
+        local.contains(key) || exists |k:Key| #[trigger] s.to_set().contains(k) && cross(k)==key,
+{
+    accumulated(local,s,|k:Key|Some(cross(k)));
+    assert(receive(local,s).to_set().contains(key)==receive(local,s).contains(key));
+}
+
+proof fn exact_image(s:Seq<Key>)
+    ensures image(s.to_set(),summary(s).to_set()), summary(s).no_duplicates(), summary(s).len()<=s.len(),
+{
+    accumulated(seq![],s,|k:Key|Some(cross(k)));
+}
+
+proof fn concatenate(local:Seq<Key>,a:Seq<Key>,b:Seq<Key>)
+    ensures receive(local,a+b)==receive(receive(local,a),b),
+    decreases b.len(),
+{
+    if b.len()>0 {
+        assert((a+b).drop_last() =~= a+b.drop_last());
+        concatenate(local,a,b.drop_last());
+    } else {assert(a+b==a);}
+}
+
+proof fn factor(local:Seq<Key>,raw:Seq<Key>)
+    ensures receive(local,raw)==receive(local,summary(raw)),
+    decreases raw.len(),
+{
+    if raw.len()>0 {
+        let p=raw.drop_last();
+        let k=cross(raw.last());
+        let q=summary(p);
+        factor(local,p);
+        if q.contains(k) {
+            received(seq![],p,k);
+            received(local,p,k);
+        } else {
+            assert(summary(raw).drop_last()==q && summary(raw).last()==k);
+        }
+    }
+}
+
+// Any prefix and future suffix, including a late consumer whose prefix is empty.
+proof fn incremental(local:Seq<Key>,before:Seq<Key>,delta:Seq<Key>,future:Seq<Key>)
+    ensures
+        summary(before+delta)==receive(summary(before),summary(delta)),
+        receive(local,before+delta+future)==receive(receive(local,summary(before+delta)),future),
+        summary(before+delta)==summary(before) ==>
+            receive(local,before+delta+future)==receive(local,before+future),
+{
+    concatenate(seq![],before,delta);
+    factor(summary(before),delta);
+    concatenate(local,before+delta,future);
+    factor(local,before+delta);
+    factor(local,before);
+    concatenate(local,before,future);
+}
+
+proof fn extend_summary(keys:Seq<Key>,key:Key)
+    ensures
+        summary(add(keys,key))==add(summary(keys),cross(key)),
+        summary(add(keys,key)).no_duplicates(),
+        summary(add(keys,key)).len()<=add(keys,key).len(),
+        image(add(keys,key).to_set(),summary(add(keys,key)).to_set()),
+        keys.contains(key) ==> summary(keys).contains(cross(key)),
+{
+    if keys.contains(key) {
+        received(seq![],keys,cross(key));
+        assert(keys.to_set().contains(key));
+    } else {
+        assert(keys.push(key).drop_last()==keys);
+    }
+    exact_image(add(keys,key));
+}
+
+proof fn unprojected(keys:Seq<Key>,key:Key)
+    requires summary(keys)==keys,cross(key)!=key,
+    ensures !keys.contains(key),
+{
+    received(seq![],keys,key);
+}
+
+spec fn summarized(local:Seq<Key>,visible:Seq<Key>,overhead:nat)->bool {
+    &&& local.no_duplicates() && local.len()<=usize::MAX
+    &&& visible==summary(local) && visible.no_duplicates()
+    &&& visible.len()<=local.len() && image(local.to_set(),visible.to_set())
+    &&& overhead<=local.len()
+}
+
+impl<S:Keys> Descriptors<S> {
+    pub(super) closed spec fn visible(self)->Seq<Key> {
+        match self.image {Some(m)=>m.entries(),None=>self.local.entries()}
+    }
+
+    spec fn overhead(self)->nat {self.overhead@}
+
+    spec fn occupied(self)->nat {
+        let Descriptors{local,image,attempts,overhead}=self;
+        local.entries().len()+match image {Some(a)=>a.entries().len(), None=>0nat}
+    }
+
+    pub(super) closed spec fn valid(self)->bool {
+        &&& summarized(self.local.entries(),self.visible(),self.overhead())
+        &&& self.attempts@>=self.local.entries().len()
+        &&& self.image.is_none() ==> self.overhead()==0
+    }
+
+    pub(super) closed spec fn empty(self)->bool {
+        self.valid() && self.local.entries()==seq![] && self.attempts@==0
+    }
+
+    pub(super) closed spec fn accepted(self,z:Self,k:Key,r:Growth)->bool {
+        &&& z.valid()
+        &&& z.local.entries()==add(self.local.entries(),k)
+        &&& z.local.entries().to_set()==self.local.entries().to_set().insert(k)
+        &&& z.visible()==add(self.visible(),cross(k))
+        &&& z.attempts@==self.attempts@+1
+        &&& z.overhead()>=self.overhead()
+        &&& r==if self.local.entries().contains(k){Growth::Duplicate}
+            else if self.visible().contains(cross(k)){Growth::Local}
+            else{Growth::Forward(Input::Descriptor(cross(k)))}
+    }
+}
+}
+
+use crate::property::{matches_slot,NameModel};
+
+verus! {
+pub(super) open spec fn observes<T:NameModel>(t:&T,q:Selector,s:Seq<Key>)->bool {
+    exists |k:Key| #[trigger] s.contains(k) && matches_slot(t,q,Selector::Member(k.0,k.1))
+}
+
+proof fn same_query<T:NameModel>(t:&T,q:Selector,k:Key)
+    ensures matches_slot(t,q,Selector::Member(k.0,k.1))==
+        matches_slot(t,q,Selector::Member(cross(k).0,cross(k).1)),
+{}
+
+proof fn factor_lookup<T:NameModel>(t:&T,q:Selector,s:Seq<Key>)
+    ensures observes(t,q,s)==observes(t,q,summary(s)),
+{
+    if observes(t,q,s) {
+        let k=choose|k:Key| #[trigger] s.contains(k) && matches_slot(t,q,Selector::Member(k.0,k.1));
+        same_query(t,q,k);
+        received(seq![],s,cross(k));
+        assert(s.to_set().contains(k));
+    }
+    if observes(t,q,summary(s)) {
+        let y=choose|y:Key| #[trigger] summary(s).contains(y) && matches_slot(t,q,Selector::Member(y.0,y.1));
+        received(seq![],s,y);
+        assert(!seq![].contains(y));
+        let k=choose|k:Key| #[trigger] s.to_set().contains(k) && cross(k)==y;
+        same_query(t,q,k);
+    }
+}
+}

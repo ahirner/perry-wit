@@ -1,97 +1,14 @@
+use super::origins::ReadCache;
 use super::*;
-use crate::engine::types::{NameId, OriginId};
-use perry_mir::ValueKind;
 use std::ops::Index;
-
-/// Dynamic values and writes that can change the protocol used by reflective reads.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum DynamicSource {
-    CallableProperty,
-    DateValue,
-    IteratorProtocol,
-    ThenWrite,
-    BoxedCall,
-    DynamicArray,
-    DynamicElementWrite,
-    SparseArrays,
-    /// Includes writes through known allocations, for readers without an origin.
-    IteratorWrite(ValueKind),
-    /// A write whose receiver could be any allocation of this kind.
-    UnknownIteratorWrite(ValueKind),
-}
-
-impl DynamicSource {
-    fn index(self) -> usize {
-        match self {
-            Self::CallableProperty => 0,
-            Self::DateValue => 1,
-            Self::IteratorProtocol => 2,
-            Self::ThenWrite => 3,
-            Self::BoxedCall => 4,
-            Self::DynamicArray => 5,
-            Self::DynamicElementWrite => 6,
-            Self::SparseArrays => 7,
-            Self::IteratorWrite(kind) => 8 + 2 * kind as usize,
-            Self::UnknownIteratorWrite(kind) => 9 + 2 * kind as usize,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Fact {
-    Flag(Flag),
-    Storage(LocId),
-    Origin(OriginId),
-    Effects(InstanceId),
-    EscapedAccessor(Option<NameId>),
-    ClassInstances(ClassId),
-    Exception(Ty),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Flag {
-    Escape(TemplateId),
-    /// The template's function values are dynamic objects from their creation.
-    Dynamic(TemplateId),
-    /// The class constructor itself escaped as a dynamic value.
-    EscapedConstructor(ClassId),
-    /// The closure template's values are compared with each other, so each evaluation allocates
-    /// an environment that identifies it, even without captures.
-    Identity(TemplateId),
-    Source(DynamicSource),
-}
-
-/// The number of [Fact] kinds.
-const KINDS: usize = 11;
-
-impl Fact {
-    fn key(self) -> (usize, usize) {
-        match self {
-            Self::Flag(Flag::Escape(id)) => (0, id.index()),
-            Self::Storage(id) => (1, id.index()),
-            Self::Flag(Flag::Dynamic(id)) => (2, id.index()),
-            Self::Flag(Flag::EscapedConstructor(id)) => (3, id.0 as usize),
-            Self::Flag(Flag::Identity(id)) => (4, id.index()),
-            Self::Flag(Flag::Source(source)) => (5, source.index()),
-            Self::Exception(ty) => (6, ty.index()),
-            Self::Origin(id) => (7, id.index()),
-            Self::Effects(id) => (8, id.index()),
-            Self::EscapedAccessor(None) => (9, 0),
-            Self::EscapedAccessor(Some(id)) => (9, id.index() + 1),
-            Self::ClassInstances(id) => (10, id.0 as usize),
-        }
-    }
-}
 
 #[derive(Default)]
 pub(super) struct Facts {
     pub(super) values: IdxVec<LocId, Value>,
     pub(super) origins: Origins,
-    pub(super) cache: origins::ReadCache,
     parents: IdxVec<LocId, LocId>,
     pub(super) subscriptions: Subscriptions,
     pub(super) pending: Worklist,
-    pub(super) changed: bool,
     pub(super) escaping: BitSet,
     pub(super) dynamic: BitSet,
     pub(super) escaped_constructors: BitSet,
@@ -183,24 +100,7 @@ impl Facts {
     }
 
     pub(super) fn mark(&mut self, fact: Fact) {
-        if cfg!(any(test, debug_assertions)) {
-            self.changed = true;
-        }
-        let active = match self.subscriptions.active_site {
-            Some((owner, _)) => Some(self.subscriptions.reader(owner)),
-            None => None,
-        };
-        let (kind, id) = fact.key();
-        if let Some(row) = self.subscriptions.rows[kind].get_mut(id) {
-            for &reader in &row.readers {
-                self.pending.insert(reader);
-            }
-            // A slot can wake its own reader before the scan finishes.
-            row.readers.retain(|&reader| active == Some(reader));
-            if !row.readers.is_empty() {
-                self.cache.clear();
-            }
-        }
+        self.subscriptions.mark(&mut self.pending, fact);
     }
 
     pub(super) fn mark_dynamic(&mut self, template: Option<TemplateId>) {
@@ -601,65 +501,31 @@ impl Index<LocId> for Facts {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Subscriptions {
-    pub(super) active_site: Option<(InstanceId, Option<Point>)>,
-    rows: [Vec<Dependency>; KINDS],
+pub(super) type ReaderList = smallvec::SmallVec<[Reader; 2]>;
+pub(super) type Subscriptions = subscriptions::Subscriptions<ReaderList, ReadCache>;
+
+impl crate::engine::sorted::List<Reader> for ReaderList {
+    fn items(&self) -> &[Reader] {
+        self.as_slice()
+    }
+    fn insert_at(&mut self, index: usize, value: Reader) {
+        self.insert(index, value);
+    }
 }
 
-#[derive(Default, Clone)]
-pub(super) struct Dependency {
-    readers: Vec<Reader>,
-    pub(super) delivery: Delivery,
+impl subscriptions::Readers for ReaderList {
+    fn empty() -> Self {
+        Self::new()
+    }
+    fn clear(&mut self) {
+        self.clear();
+    }
 }
 
 impl Subscriptions {
-    pub(super) fn check_reader(&self, reader: InstanceId) {
-        assert_eq!(self.active_site.map(|(owner, _)| owner), Some(reader));
-    }
-
-    fn reader(&self, owner: InstanceId) -> Reader {
-        match self.active_site {
-            Some((active, Some(Point::Invocation(call)))) if active == owner => {
-                Reader::Callback(call)
-            }
-            _ => Reader::Body(owner),
-        }
-    }
-
-    pub(super) fn row(&mut self, fact: Fact) -> &mut Dependency {
-        let (kind, id) = fact.key();
-        let column = &mut self.rows[kind];
-        if column.len() <= id {
-            column.resize(id + 1, Dependency::default());
-        }
-        &mut column[id]
-    }
-
-    pub(super) fn read(&mut self, reader: InstanceId, fact: Fact) -> Delivery {
-        let reader = self.reader(reader);
-        let row = self.row(fact);
-        let readers = &mut row.readers;
-        if readers.last().is_none_or(|&last| last < reader) {
-            readers.push(reader);
-        } else if readers.last() != Some(&reader)
-            && let Err(i) = readers.binary_search(&reader)
-        {
-            readers.insert(i, reader);
-        }
-        row.delivery
-    }
-
-    pub(super) fn observed(&self, fact: Fact) -> bool {
-        let (kind, id) = fact.key();
-        self.rows[kind]
-            .get(id)
-            .is_some_and(|row| !row.readers.is_empty())
-    }
-
     pub(super) fn retain(&mut self, mut live: impl FnMut(Reader) -> bool) {
         for row in self.rows.iter_mut().flatten() {
-            row.readers.retain(|&reader| live(reader));
+            row.readers.retain(|reader| live(*reader));
         }
     }
 
@@ -703,10 +569,13 @@ fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
     let b = types.tracked_array_ty(Ty::NUMBER, right);
     let choices = types.union(&[a, b]);
     let view = facts.join_layouts(&mut types, choices);
-    assert_eq!(facts.pending.drain().next(), Some(Reader::Body(reader)));
+    let mut wave = std::collections::VecDeque::new();
+    facts.pending.drain(&mut wave);
+    assert_eq!(wave, [Reader::Body(reader)]);
     facts.read_storage(reader, right);
     facts.write(&mut types, left, Ty::VOID);
-    assert_eq!(facts.pending.drain().next(), Some(Reader::Body(reader)));
+    facts.pending.drain(&mut wave);
+    assert_eq!(wave, [Reader::Body(reader)]);
     assert!(types.may_be_undefined(facts[right]));
 
     let call = IdxVec::<InvocationId, ()>::default().next_id();
@@ -714,7 +583,8 @@ fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
     assert_eq!(facts.join_layouts(&mut types, choices), view);
     facts.subscriptions.active_site = None;
     facts.merge_layouts(&mut types, earlier, left);
-    assert_eq!(facts.pending.drain().next(), Some(Reader::Callback(call)));
+    facts.pending.drain(&mut wave);
+    assert_eq!(wave, [Reader::Callback(call)]);
     assert_eq!(facts.resolve(right).0, earlier);
     assert_eq!(facts.join_layouts(&mut types, choices), view);
 }

@@ -262,7 +262,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
 
-        if matches!(obj_ty, Ty::NULL | Ty::VOID | Ty::NEVER) {
+        if obj_ty.is_nullish_or_never() {
             self.record_site(s.inst, callee, SiteResolution::DynamicMember(None));
             return self.eval_callable(s, call, Ty::NEVER, Some(obj_ty), &[], None);
         }

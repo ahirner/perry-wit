@@ -35,7 +35,6 @@ fn scalar_signatures_do_not_hide_runtime_effects() -> Result<()> {
     for source in [
         "export function run(a:number) { return String(a).length; }",
         "function check(a:number) { if(a<0)throw new Error('negative'); return a; } export function run(a:number) { try { return check(a); } catch { return -1; } }",
-        "let count=0; export function run(a:number) { try { count+=a; return count; } catch { return -1; } }",
     ] {
         let compiled = compile(source, "func(a:f64)->f64")?;
         let wasm = inspect_wasm(&compiled.core)?;
@@ -53,6 +52,100 @@ fn scalar_signatures_do_not_hide_runtime_effects() -> Result<()> {
             crate::world::instantiate(&engine, &compiled.component.unwrap().stripped)?;
         let run = instance.get_typed_func::<(f64,), (f64,)>(&mut store, "run")?;
         assert_eq!(run.call(&mut store, (1.0,))?, (1.0,));
+    }
+    Ok(())
+}
+
+#[test]
+fn fixed_globals_survive_post_return_and_alias_replacement_keeps_collection() -> Result<()> {
+    let counter = compile(
+        "let count=0; export function run(a:number) { try { count+=a; return count; } catch { return -1; } }",
+        "func(a:f64)->f64",
+    )?;
+    assert!(
+        counter
+            .allocation_report
+            .lines()
+            .any(|line| line == "Linked helper functions: 0")
+    );
+    assert!(
+        !inspect_wasm(&counter.core)?
+            .exports
+            .contains(&"cabi_post_run")
+    );
+    let mut program = Program::from_wasm(counter.core);
+    for n in 1..=128 {
+        assert_eq!(program.number("run", 1.), n as f64);
+    }
+
+    let state = compile(
+        r#"const state = {child: {n: 1}};
+           const alias = state;
+           export function run(a: number) {
+               alias.child = {n: state.child.n + a};
+               return state.child.n;
+           }"#,
+        "func(a:f64)->f64",
+    )?;
+    assert!(
+        state
+            .allocation_report
+            .contains("instance (precise collection)")
+    );
+    let engine = wasmtime::Engine::default();
+    let (mut store, instance) =
+        crate::world::instantiate(&engine, &state.component.unwrap().stripped)?;
+    let run = instance.get_typed_func::<(f64,), (f64,)>(&mut store, "run")?;
+    for n in 2..=128 {
+        assert_eq!(run.call(&mut store, (1.,))?, (n as f64,));
+    }
+    Ok(())
+}
+
+#[test]
+fn fixed_byte_view_keeps_its_address_and_observes_every_step() -> Result<()> {
+    let buffer = Standard.compile(
+        "package test:buffer; world buffer { export view: func() -> list<u8>; export step: func(); }",
+        "buffer",
+        "buffer.ts",
+        r#"const data = new Uint8Array(65536);
+           export function view(): Uint8Array { return data; }
+           export function step(): void {
+               for (let i=0; i<data.length; i++) data[i] = (data[i]+i) & 255;
+           }"#,
+    )?;
+    assert!(buffer.allocation_report.contains("fixed instance state"));
+    let engine = wasmtime::Engine::default();
+    let module = wasmtime::Module::new(&engine, &buffer.core)?;
+    let mut store = wasmtime::Store::new(&engine, ());
+    let guest = wasmtime::Instance::new(&mut store, &module, &[])?;
+    let memory = guest
+        .get_memory(&mut store, "memory")
+        .context("missing memory")?;
+    let view = guest.get_typed_func::<(), u32>(&mut store, "view")?;
+    let step = guest.get_typed_func::<(), ()>(&mut store, "step")?;
+    let post_view = guest.get_typed_func::<u32, ()>(&mut store, "cabi_post_view")?;
+    let post_step = guest.get_typed_func::<(), ()>(&mut store, "cabi_post_step")?;
+    let mut first = None;
+    for n in 0..=32u8 {
+        if n != 0 {
+            step.call(&mut store, ())?;
+            post_step.call(&mut store, ())?;
+        }
+        let result = view.call(&mut store, ())?;
+        let mut bytes = [0; 8];
+        memory.read(&store, result as usize, &mut bytes)?;
+        let ptr = u32::from_le_bytes(bytes[..4].try_into()?) as usize;
+        assert_eq!(u32::from_le_bytes(bytes[4..].try_into()?), 65536);
+        post_view.call(&mut store, result)?;
+        let region = (ptr, memory.data_size(&store));
+        assert_eq!(*first.get_or_insert(region), region);
+        let data = &memory.data(&store)[ptr..ptr + 65536];
+        assert!(
+            data.iter()
+                .enumerate()
+                .all(|(i, &v)| v == n.wrapping_mul(i as u8))
+        );
     }
     Ok(())
 }

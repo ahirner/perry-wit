@@ -134,7 +134,7 @@ impl Solver {
         Ok(facts)
     }
 
-    pub(in crate::facts) fn heap_call(
+    pub(in crate::facts) fn heap_call_results(
         &mut self,
         ctx: &Context,
         id: usize,
@@ -143,14 +143,6 @@ impl Solver {
         op: Ptr<Operation>,
     ) -> Result<()> {
         let reader = Work::Operation(id, index);
-        for (position, input) in op.deref(ctx).operands().enumerate() {
-            let parameter =
-                self.analysis.bodies[&self.analysis.keys[child].function].parameters[position];
-            let mut facts = self.analysis.states[id].value(input);
-            facts.domain = Fact::Bottom;
-            self.update(child, parameter, facts);
-            self.heap_alias(ctx, id, input, child, parameter, reader)?;
-        }
         for (position, result) in op.deref(ctx).results().enumerate() {
             if let Some(to) = self.heap_value(ctx, id, result)
                 && let Some(from) = self.analysis.states[child].results[position].heap

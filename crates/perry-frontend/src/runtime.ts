@@ -244,11 +244,11 @@ async function callThen(then: any, value: any, target: any, fulfill, reject) {
 }
 
 export function toPrimitive(value, hint: string): any {
-  return primitive(value, hint, []);
+  return primitive(value, hint);
 }
 
 /** ToPrimitive, while the arrays of `joining` are being joined. */
-function primitive(value: unknown, hint: unknown, joining: unknown[]): any {
+function primitive(value: unknown, hint: unknown, joining?: unknown[]): any {
   if (!isObject(value)) {
     return value;
   }
@@ -267,7 +267,7 @@ function primitive(value: unknown, hint: unknown, joining: unknown[]): any {
     if (typeof method === "function") {
       const result: any =
         method === Array.prototype.toString
-          ? arrayString(value, joining)
+          ? arrayString(value, joining ?? [])
           : Reflect.apply(method, value, []);
       if (!isObject(result)) {
         return result;
@@ -333,7 +333,7 @@ function joinElements<A>(array: A, length: number, between: string, joining: unk
 /** ToNumber of `value`, which rejects a BigInt. */
 function toNumber<T>(value: T): number {
   return +(typeof value === "object" || typeof value === "function"
-    ? primitive(value, "number", [])
+    ? primitive(value, "number")
     : value);
 }
 
@@ -671,7 +671,7 @@ export function hasProperty(target: unknown, key: unknown, inherited: boolean): 
 
 /** ToPropertyKey of `key`. */
 export function propertyKey(key: unknown): any {
-  const value: any = primitive(key, "string", []);
+  const value: any = primitive(key, "string");
   return typeof value === "symbol" ? value : "" + value;
 }
 
@@ -683,12 +683,15 @@ function numericKey(holder: unknown, key: unknown): boolean {
   return isUint8Array(holder) && typeof key === "string" && (key === "-0" || "" + +key === key);
 }
 
+declare function json_own_data(target: unknown, key: unknown): any;
 declare function json_property_read(target: unknown, key: unknown, resolve: boolean): any;
 declare function json_property_write(target: unknown, key: unknown, value: unknown, resolve: boolean): any;
 declare function json_accessor(slot: unknown, setter: boolean): any;
 
 /** The native lookup returns either a value or the getter and setter for guest dispatch. */
 export function ordinaryGet(target: unknown, name: unknown, receiver: unknown): any {
+  const data = json_own_data(target, name);
+  if (data !== undefined) return data;
   const slot = json_property_read(target, name, true);
   const getter = json_accessor(slot, false);
   return getter === undefined ? slot : Reflect.apply(getter, receiver, []);

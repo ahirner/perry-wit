@@ -1,0 +1,98 @@
+
+verus! {
+pub(super) trait NameModel:Sized {
+    spec fn spelling(&self,name:NameId)->Seq<u8>;
+    spec fn numeric_name(&self,name:NameId)->bool;
+}
+
+pub(super) open spec fn includes<T:NameModel>(t:&T,key:Property,part:Property)->bool {
+    use Property::*;
+    match key {
+        Any | Argument(_) => true,
+        Index => matches!(part, Field(_) | Item(_) | Element),
+        Symbol(None) => matches!(part, Symbol(_)),
+        Element => match part {
+            Field(name) => t.numeric_name(name),
+            Item(_) => true,
+            _ => false,
+        },
+        Field(name) => match (crate::decimal::index(t.spelling(name)), part) {
+            (Some(i), Item(position)) => i as int == position,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+pub(super) open spec fn intersects<T:NameModel>(t:&T,a:Property,b:Property)->bool {
+    a==b || includes(t,a,b) || includes(t,b,a)
+}
+
+pub(super) open spec fn changes<T:NameModel>(t:&T,w:Write,base:OriginId,field:Property)->bool {
+    match w {
+        Write::Property(target,key)=>(target.is_none() || target==Some(base)) && intersects(t,key,field),
+        _=>false,
+    }
+}
+
+pub(super) open spec fn deleted<T:NameModel>(t:&T,a:Selector,b:Selector)->bool {
+    matches!((a,b),(Selector::Absent(k),Selector::Member(Data,Property::Field(n))) if intersects(t,k,Property::Field(n)))
+}
+
+pub(super) open spec fn matches_slot<T:NameModel>(t:&T,a:Selector,b:Selector)->bool {
+    a==b || deleted(t,a,b) || deleted(t,b,a) ||
+        match b {
+            Selector::Member(p,k)=>match a {
+                Selector::Member(q,l)|Selector::Own(q,l)=>p==q && intersects(t,k,l),
+                _=>false,
+            },
+            _=>false,
+        }
+}
+}
+
+verus! {
+impl Provenance {
+    pub(super) open spec fn sources(self)->Members {
+        match self {
+            Self::Known(m)|Self::Open(m)=>m,
+            _=>Members::Empty,
+        }
+    }
+}
+
+pub(super) trait LiteralModel:crate::records_spec::RecordModel {
+    spec fn text(&self,name:Self::Name)->Seq<u8>;
+}
+
+pub(super) open spec fn valid_args<T:Literals>(t:&T,a:Seq<Value>)->bool {
+    crate::lattice::canonical(t) && forall|i:int| 0<=i<a.len() ==> t.valid(#[trigger] a[i].ty)
+}
+
+pub(super) open spec fn unknown(key:Property)->Property {
+    if key is Argument {Property::Any}else{key}
+}
+
+pub(super) open spec fn resolves<T:Literals>(t:&T,z:&T,a:Seq<Value>,spread:Option<usize>,k:Property,out:Property)->bool {
+    if let Property::Argument(i)=k {
+        if i>=a.len() || (spread.is_some() && spread.unwrap()<=i) {
+            out==Property::Any
+        } else {
+            let value=a[i as int];
+            if let Form::Literal(n)=t.tag(value.ty) {
+                match out {Property::Field(f)=>z.spelling(f)==t.text(n), _=>false}
+            } else if let Provenance::Parameter(j)=value.origin {out==Property::Argument(j)}
+            else {out==Property::Any}
+        }
+    } else {out==k}
+}
+
+pub(super) open spec fn rebased<T:Literals>(t:&T,z:&T,a:Seq<Value>,spread:Option<usize>,k:Selector,out:Selector)->bool {
+    match (k,out) {
+        (Selector::Member(x,p),Selector::Member(y,q)) | (Selector::Own(x,p),Selector::Own(y,q)) |
+        (Selector::Enumerated(x,p),Selector::Enumerated(y,q)) => x==y && resolves(t,z,a,spread,p,q),
+        (Selector::Absent(p),Selector::Absent(q))=>resolves(t,z,a,spread,p,q),
+        _=>k==out,
+    }
+}
+}

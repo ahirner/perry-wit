@@ -8,7 +8,7 @@
 //! once, so lookup stops at the first match. An `ARRAY` node points to its element array, where
 //! a hole is the static `ABSENT` node. Parents hold children only through these traced arrays,
 //! which start inline after the node and move out when they outgrow it.
-use super::{NODE_BYTES, address, kind::*, member, pointer, set_word, word};
+use super::{NODE_BYTES, SHARED_INTEGERS, address, kind::*, member, pointer, set_word, word};
 
 /// `OBJECT`: its layout. `ARRAY`: the capacity of its element array.
 const LAYOUT: usize = 8;
@@ -20,7 +20,7 @@ const COUNT: usize = super::MEMBER_COUNT;
 const ARRAY_CAPACITY: usize = 8;
 /// The capacity of the slots or elements stored inline after the node.
 const INLINE: usize = 24;
-/// The wrapped primitive pointer immediately precedes the inline slots.
+/// The private slot immediately precedes the inline slots. Both are traced.
 static OBJECT_SHAPE: [u32; 5] = [
     crate::TAIL | super::METADATA as u32,
     3,
@@ -65,22 +65,16 @@ pub fn hole() -> *mut u8 {
     (&raw const HOLE).cast::<u8>().cast_mut()
 }
 
-/// Shared nodes of the integers below 256, zeroed (so they take no data) until first used.
-static mut INTEGERS: [Static; 256] = [const { Static([0; 8]) }; 256];
+/// Shared integer nodes take no data until first used.
+static mut INTEGERS: [Static; SHARED_INTEGERS] = [const { Static([0; 8]) }; SHARED_INTEGERS];
 
 /// The shared node of a small non-negative integer, which nothing writes.
 pub fn small_integer(value: f64) -> Option<*mut u8> {
-    let index = value as u32;
-    if index >= 256 || f64::from(index).to_bits() != value.to_bits() {
-        return None;
-    }
+    let index = super::shared_integer(value)?;
     // SAFETY: the index is in bounds, and the single guest thread fills a node before sharing
     // it, with the value its position fixes.
     unsafe {
-        let node = (&raw mut INTEGERS)
-            .cast::<Static>()
-            .add(index as usize)
-            .cast::<u8>();
+        let node = (&raw mut INTEGERS).cast::<Static>().add(index).cast::<u8>();
         if word(node, 0) == 0 {
             node.add(8).cast::<u64>().write(value.to_bits());
             set_word(node, 0, NUMBER);
@@ -709,18 +703,51 @@ pub fn new_object(prototype: *mut u8) -> *mut u8 {
 /// The keys are distinct live `STRING` nodes that name no array index, so their order is
 /// property order; the values are live nodes or null.
 pub unsafe fn literal<const N: usize>(members: [(*mut u8, *mut u8); N]) -> *mut u8 {
+    unsafe { from_layout(new_layout(N as u32), members) }
+}
+
+/// Each result owns its two slots. Key and attribute changes detach the shared layout.
+pub fn iterator_result(value: *mut u8, done: bool) -> *mut u8 {
+    use super::keys;
+
+    static mut RESULT: [u32; HEADER / 4 + 4] = [0; HEADER / 4 + 4];
+    // SAFETY: the single guest thread initializes the layout with static keys
+    // before sharing it. SHARED forces a private copy on the first change.
+    unsafe {
+        let layout = (&raw mut RESULT).cast::<u8>();
+        set_word(layout, 8, SHARED | 2);
+        from_layout(
+            layout,
+            [
+                (keys::VALUE.node(), value),
+                (keys::DONE.node(), boolean(done)),
+            ],
+        )
+    }
+}
+
+/// # Safety
+/// The layout has space for the given keys and starts empty or already describes
+/// the same keys in the same order. The members meet the requirements of [literal].
+unsafe fn from_layout<const N: usize>(
+    layout: *mut u8,
+    members: [(*mut u8, *mut u8); N],
+) -> *mut u8 {
     let count = N as u32;
     let object = container(OBJECT, count);
-    let layout = new_layout(count);
     let slots = inline(object);
     unsafe {
-        for (i, (key, value)) in members.into_iter().enumerate() {
-            let meta = Name::from_bytes(crate::bytes(key)).meta | member::ENUMERABLE;
-            set_word(layout, HEADER + 8 * i, meta);
-            set_word(layout, HEADER + 8 * i + 4, address(key));
+        if word(layout, 0) == 0 {
+            for (i, &(key, _)) in members.iter().enumerate() {
+                let meta = Name::from_bytes(crate::bytes(key)).meta | member::ENUMERABLE;
+                set_word(layout, HEADER + 8 * i, meta);
+                set_word(layout, HEADER + 8 * i + 4, address(key));
+            }
+            set_word(layout, 0, count);
+        }
+        for (i, (_, value)) in members.into_iter().enumerate() {
             set_word(slots, 4 * i, address(value));
         }
-        set_word(layout, 0, count);
         set_word(object, LAYOUT, address(layout));
         set_word(object, COUNT, count);
     }

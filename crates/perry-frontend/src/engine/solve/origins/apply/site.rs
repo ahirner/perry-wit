@@ -51,10 +51,10 @@ impl<'h> Solver<'h, '_> {
         if (parent.is_none() || constructor.is_none())
             && let Some(init) = initializer
         {
-            self.apply_instance(actuals, 0, init);
+            self.apply_instance(actuals, Role::Call(0), init);
         }
         if let Some(target) = constructor {
-            let returned = self.apply_instance(actuals, 1, target);
+            let returned = self.apply_instance(actuals, Role::Call(1), target);
             self.facts.origins.join(actuals.receiver, returned)
         } else {
             actuals.receiver
@@ -84,7 +84,7 @@ impl<'h> Solver<'h, '_> {
                 reject: Some(frame),
                 ..actuals
             };
-            let result = solver.apply_instance(request, 0, solver.boxed[arm].target);
+            let result = solver.apply_instance(request, Role::Call(0), solver.boxed[arm].target);
             solver.store(site.owner, frame, Selector::Step, Value::dynamic(result));
         });
     }
@@ -148,7 +148,7 @@ impl<'h> Solver<'h, '_> {
             self.facts
                 .write_origin(self.instances[owner].return_loc, actuals.receiver);
             if let Some(init) = self.class_insts[class].initializer {
-                self.apply_instance(actuals, 0, init);
+                self.apply_instance(actuals, Role::Call(0), init);
             }
             return Some(actuals.receiver);
         }
@@ -215,7 +215,7 @@ impl<'h> Solver<'h, '_> {
                                 args: &[value],
                                 ..actuals
                             },
-                            0,
+                            Role::Call(0),
                             target,
                         ));
                     }
@@ -255,7 +255,7 @@ impl<'h> Solver<'h, '_> {
                             args: &[self.input_at(site, input)],
                             ..actuals
                         },
-                        0,
+                        Role::Call(0),
                         target,
                     );
                 }
@@ -286,7 +286,7 @@ impl<'h> Solver<'h, '_> {
                     if let Some(target) = target {
                         actuals.receiver = operand
                             .map_or(Provenance::UNKNOWN, |op| self.input_at(site, op).origin);
-                        self.apply_instance(actuals, i, target);
+                        self.apply_instance(actuals, Role::Call(i), target);
                     }
                 }
                 Some(Provenance::EMPTY)
@@ -333,7 +333,7 @@ impl<'h> Solver<'h, '_> {
                             args: &[step],
                             ..actuals
                         },
-                        0,
+                        Role::Call(0),
                         target,
                     );
                     self.drive_frame(actuals, frame, requests);
@@ -353,7 +353,7 @@ impl<'h> Solver<'h, '_> {
                         args: &[value],
                         ..actuals
                     },
-                    0,
+                    Role::Call(0),
                     target,
                 );
                 Some(self.resume_value(site, promise, None))
@@ -409,7 +409,7 @@ impl<'h> Solver<'h, '_> {
                 actuals.receiver = self.input_at(site, base).origin;
                 let origin = call
                     .getter()
-                    .map(|get| self.apply_instance(actuals, 0, get));
+                    .map(|get| self.apply_instance(actuals, Role::Call(0), get));
                 let arg = match access {
                     hir_compat::Access::Assign(value) => self.input_at(site, value),
                     hir_compat::Access::Update { .. } => Value::scalar(result),
@@ -421,7 +421,7 @@ impl<'h> Solver<'h, '_> {
                             args: &[arg],
                             ..actuals
                         },
-                        1,
+                        Role::Call(1),
                         set,
                     );
                 }

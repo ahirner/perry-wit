@@ -39,6 +39,12 @@ impl CallTarget {
         if matches!(function, FunctionTarget::Boxed) {
             let callee = callee.ok_or_else(|| internal!("missing dynamic callee"))?;
             let callee = b.box_json(ctx, callee)?;
+            if let (Some(receiver), CallArguments::Expressions(Arguments::Plain(items))) =
+                (receiver, &args)
+                && let Some(result) = b.iterator_invocation(ctx, callee, receiver, items)?
+            {
+                return Ok(Some(result));
+            }
             let packed = match args {
                 CallArguments::Expressions(args) => b.pack_arguments(ctx, args)?,
                 CallArguments::Values(values) => b.packed_values(ctx, values)?,
@@ -483,7 +489,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let code = self.expression(ctx, code)?;
                     let code =
                         self.checked_number(ctx, code, "process.exitCode must be a number")?;
-                    self.intrinsic_void(ctx, Intrinsic::ExitCodeSet, vec![code]);
+                    self.intrinsic_void(ctx, VoidIntrinsic::ExitCodeSet, vec![code]);
                     Ok(None)
                 }
                 RuntimeCall::Intrinsic(op, args) => self.bridged_intrinsic(ctx, op, args),
@@ -502,8 +508,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             && matches!(**object, Expr::GlobalGet(0))
         {
             let intrinsic = match property.as_str() {
-                "log" | "info" | "debug" => Intrinsic::PrintOut,
-                "error" | "warn" => Intrinsic::PrintErr,
+                "log" | "info" | "debug" => VoidIntrinsic::PrintOut,
+                "error" | "warn" => VoidIntrinsic::PrintErr,
                 other => bail_unsupported!("console.{other} is not supported yet"),
             };
             let line = self.console_line(ctx, args)?;

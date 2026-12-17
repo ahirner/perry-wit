@@ -735,7 +735,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(builtins::signature_result(
                         self.ctx,
                         self.types,
-                        op.result_kinds(),
+                        op.kind().result_kinds(),
                     ));
                 }
                 Some(Imported::WriteFile) => return Ok(self.types.promise(Ty::VOID)),
@@ -931,9 +931,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         if callee == Ty::BOTTOM || inputs.contains(&Ty::BOTTOM) {
             return Ok((Ty::BOTTOM, None));
         }
-        let (target, result) = if matches!(callee, Ty::NEVER | Ty::NULL | Ty::VOID) {
+        let (target, result) = if callee.is_nullish_or_never() {
             (CallTarget::ThrowTypeError, Ty::NEVER)
-        } else if let Some(identities) = self.types.func_dispatch_members(callee, true) {
+        } else if self.types.alternatives(&callee).len() > 1
+            && let Some(identities) = self.types.function_choices(callee)
+        {
             let (helper, receiver, result) =
                 self.callback_dispatcher(s, callee, &identities, inputs, receiver, invocation)?;
             (FunctionTarget::Dispatcher(helper).call(receiver), result)
@@ -1179,12 +1181,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 continue;
             };
             // Each function the argument may be checks against the parameter.
-            let idents: Vec<FuncIdentity> = match self.types.is_function_set(actual) {
-                true => self.types.func_members(&actual).collect(),
-                false => Vec::new(),
-            };
-            // A function object, as a function that dynamic storage holds is, calls dynamically.
-            if idents.is_empty() {
+            let Some(idents) = self.types.function_choices(actual) else {
                 if !self.types.is_open(actual) && actual != Ty::DYNAMIC {
                     return Err(self.hir.locations.annotate_call(
                         diag!(
@@ -1196,7 +1193,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     ));
                 }
                 continue;
-            }
+            };
             let expected_inputs: Vec<_> = self
                 .types
                 .object_slice(params)

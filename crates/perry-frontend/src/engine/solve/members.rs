@@ -592,9 +592,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && let Some(path) = crate::narrowing::path(site)
             {
                 let narrowed = self.guarded_read(&path, ty);
-                if narrowed != ty
-                    && !matches!(narrowed, Ty::BOTTOM | Ty::NEVER | Ty::VOID | Ty::NULL)
-                {
+                if narrowed != ty && narrowed != Ty::BOTTOM && !narrowed.is_nullish_or_never() {
                     self.narrow_read(s.inst, site, narrowed)?;
                     return Ok(narrowed);
                 }

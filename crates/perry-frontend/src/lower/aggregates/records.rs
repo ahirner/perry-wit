@@ -33,7 +33,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         if prototype != "Function" && self.shapes.specialization.initializes_builtins() {
             let name = self.string(ctx, prototype);
             let parent = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
-            self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![function, parent]);
+            self.intrinsic_void(
+                ctx,
+                VoidIntrinsic::JsonLinkPrototype,
+                vec![function, parent],
+            );
         }
         Ok(function)
     }
@@ -76,7 +80,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         resume: Value,
         kind: GeneratorKind,
     ) -> Result<Value> {
-        let table = self.weak_table(ctx, kind.name())?;
         let properties = match self.frame.generator_properties {
             Some(properties) => properties,
             None => {
@@ -88,11 +91,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.global_generator_properties(ctx, function.template, kind)?
             }
         };
-        let name = self.string(ctx, kind.name());
+        let asynchronous = self.boolean(ctx, kind == GeneratorKind::Async);
         Ok(self.intrinsic(
             ctx,
             Intrinsic::JsonGenerator,
-            vec![table, resume, properties, name],
+            vec![resume, properties, asynchronous],
         ))
     }
 
@@ -123,8 +126,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             .position(|(_, arm)| arm.identity.template == template)
             .map_or(u64::from(u32::MAX), perry_mir::function::arm);
         let index = self.i32(ctx, index);
-        let name = self.string(ctx, kind.name());
-        self.intrinsic(ctx, Intrinsic::JsonGeneratorProperties, vec![index, name])
+        let asynchronous = self.boolean(ctx, kind == GeneratorKind::Async);
+        self.intrinsic(
+            ctx,
+            Intrinsic::JsonGeneratorProperties,
+            vec![index, asynchronous],
+        )
     }
 
     pub(in crate::lower) fn closure_value(
@@ -379,7 +386,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let value = self.emit_value(AllocOp::ordered(ctx, record, values, Vec::new()), ctx);
         // An object's dynamic properties carry over; a decoded tuple's extra word is its source.
         if record.deref(ctx).kind() == RecordKind::Object {
-            self.intrinsic_void(ctx, Intrinsic::JsonSpread, vec![value, source]);
+            self.intrinsic_void(ctx, VoidIntrinsic::JsonSpread, vec![value, source]);
         }
         Ok(value)
     }

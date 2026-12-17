@@ -3,9 +3,11 @@
 //! Objects keep their members in an archetype layout plus their own slots, and arrays their
 //! elements, in property order (see `perry_rt_sys::json::object`).
 mod properties;
+use core::ptr::null_mut;
 use perry_rt_sys::json::{keys, member, object};
 use perry_rt_sys::messages::{self, Message};
-use properties::{Entry, Name, data};
+pub(crate) use properties::Json;
+use properties::{Entry, Name, Read, data, member_value};
 mod order;
 pub(crate) mod reflection;
 mod symbols;
@@ -20,17 +22,15 @@ pub(crate) use view::typed_array_length;
 use crate::runtime::{TYPE_ERROR, from_static, raise, scalars_length};
 
 use perry_rt_sys::json::{
-    MEMBER_COUNT, address, array_index, function, kind::*, new_node, node, pointer, set_word, word,
+    MEMBER_COUNT, METADATA, NODE_FLAGS, ObjectSlot, TypeOf, address, array_index, function,
+    kind::*, new_node, node, pointer, set_word, word,
 };
 use perry_rt_sys::layout::{descriptor, exception::DOM_EXCEPTIONS};
-
-/// A guest graph node. A null pointer represents JavaScript `undefined`.
-pub(crate) type Json = *mut u8;
 
 /// The property `key` of `value` as [[Get]] reads it, without calling a getter, which the
 /// runtime cannot: `None` after raising for one.
 pub(crate) fn read_data(value: Json, key: &[u8]) -> Option<Json> {
-    let read = properties::read(value, Name::from_bytes(key), true);
+    let read = properties::read(value, Name::from_bytes(key), Read::Resolve);
     if tag(read) == MEMBER {
         perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::ErrorGetter));
         return None;
@@ -71,6 +71,23 @@ pub(crate) fn tag(value: *mut u8) -> u32 {
     }
 }
 
+fn with_slot(prototype: Json, slot: ObjectSlot, value: Json) -> Json {
+    let owner = object::new_object(prototype);
+    unsafe {
+        set_word(owner, NODE_FLAGS, slot as u32);
+        set_word(owner, METADATA, address(value));
+    }
+    owner
+}
+
+fn private_slot(owner: Json, slot: ObjectSlot) -> Json {
+    if tag(owner) == OBJECT && slot.matches(unsafe { word(owner, NODE_FLAGS) }) {
+        unsafe { pointer(owner, METADATA) }
+    } else {
+        null_mut()
+    }
+}
+
 pub(crate) fn identity(value: Json) -> Json {
     match tag(value) {
         VIEW | EXCEPTION | SYMBOL => unsafe { pointer(value, 8) },
@@ -79,10 +96,7 @@ pub(crate) fn identity(value: Json) -> Json {
 }
 
 pub(crate) fn is_object(value: *mut u8) -> bool {
-    matches!(
-        tag(value),
-        OBJECT | ARRAY | FUNCTION | VIEW | EXCEPTION | ITERATOR
-    )
+    properties::read::is_object(tag(value))
 }
 
 /// Graph nodes carry the same three numeric representations as generated code.
@@ -195,11 +209,7 @@ fn raise_read(value: *mut u8, nullish: &[u8], name: properties::Name) {
 
 /// The text of a `null` or `undefined` value; none for another value.
 fn nullish(value: *mut u8) -> Option<&'static [u8]> {
-    match tag(value) {
-        NULL => Some(b"null"),
-        UNDEFINED | ABSENT => Some(b"undefined"),
-        _ => None,
-    }
+    properties::read::nullish(tag(value)).map(str::as_bytes)
 }
 
 /// Raises V8's TypeError for a read of the iterator method of `undefined` or `null`.
@@ -289,20 +299,8 @@ fn builtin_property(value: *mut u8, name: &[u8]) -> Option<*mut u8> {
             OBJECT if name == b"length" => {
                 std_json_from_number(f64::from(view::array_length(value)?))
             }
-            ARRAY if name == b"length" => {
-                std_json_from_number(f64::from(word(value, MEMBER_COUNT)))
-            }
-            ARRAY => {
-                let index = array_index(name)?;
-                if index >= object::length(value) {
-                    return None;
-                }
-                let element = object::element(value, index);
-                if tag(element) == ABSENT {
-                    return None;
-                }
-                element
-            }
+            ARRAY if name == b"length" => std_json_from_number(f64::from(object::length(value))),
+            ARRAY => array_slot(value, array_index(name)?)?,
             STRING if name == b"length" => {
                 std_json_from_number(f64::from(scalars_length(string_bytes(value))))
             }
@@ -357,15 +355,6 @@ pub(crate) unsafe extern "C" fn std_json_field(value: *mut u8, name: *mut u8) ->
     })
 }
 
-fn member_value(value: *mut u8) -> *mut u8 {
-    let value = data(value);
-    if matches!(tag(value), ABSENT | UNDEFINED) {
-        core::ptr::null_mut()
-    } else {
-        value
-    }
-}
-
 /// `value[index]` of an array, or `undefined`.
 #[inline(always)]
 pub(super) fn json_index(value: *mut u8, index: f64, inherited: bool) -> *mut u8 {
@@ -373,18 +362,14 @@ pub(super) fn json_index(value: *mut u8, index: f64, inherited: bool) -> *mut u8
         && let Some(index) = perry_rt_sys::json::numeric_index(index)
     {
         return if inherited {
-            array_element(value, index)
+            view::element(value, index)
         } else {
             own_array_element(value, index).unwrap_or(core::ptr::null_mut())
         };
     }
     let mut text = [0; 40];
     let name = Name::from_bytes(crate::runtime::number_format(index, &mut text));
-    if inherited {
-        properties::read(value, name, false)
-    } else {
-        properties::read_own(value, name)
-    }
+    properties::read(value, name, Read::data(inherited))
 }
 
 /// `value[index]` of an array, or `undefined` (walks prototype chain on holes).
@@ -399,21 +384,19 @@ pub(crate) extern "C" fn std_json_index_own(value: *mut u8, index: f64) -> *mut 
     json_index(value, index, false)
 }
 
-/// Own element `index` of a graph array, or `None` at a hole or past its length.
-fn own_array_element(value: *mut u8, index: u32) -> Option<*mut u8> {
-    if index < unsafe { word(value, MEMBER_COUNT) } {
-        let element = unsafe { object::element(value, index) };
-        if tag(data(element)) != ABSENT {
-            return Some(member_value(element));
+fn array_slot(value: Json, index: u32) -> Option<Json> {
+    // SAFETY: all callers have established the ARRAY tag.
+    let element = unsafe {
+        if index >= object::length(value) {
+            return None;
         }
-    }
-    None
+        object::element(value, index)
+    };
+    (tag(data(element)) != ABSENT).then_some(element)
 }
 
-/// Element `index` of an array as [[Get]] reads it without calling a getter: its own value, or
-/// at a hole or past its length what its prototype chain holds there.
-fn array_element(value: *mut u8, index: u32) -> *mut u8 {
-    own_array_element(value, index).unwrap_or_else(|| properties::inherited_element(value, index))
+fn own_array_element(value: Json, index: u32) -> Option<Json> {
+    array_slot(value, index).map(member_value)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -777,19 +760,27 @@ pub(crate) extern "C" fn std_json_truthy(value: *mut u8) -> u32 {
     }
 }
 
-/// `typeof value`.
+fn type_of(value: Json) -> TypeOf {
+    match tag(value) {
+        ABSENT | UNDEFINED => TypeOf::Undefined,
+        FUNCTION => TypeOf::Function,
+        SYMBOL => TypeOf::Symbol,
+        BOOLEAN => TypeOf::Boolean,
+        NUMBER | INT64 | UINT64 => TypeOf::Number,
+        STRING => TypeOf::String,
+        BIGINT => TypeOf::BigInt,
+        _ => TypeOf::Object,
+    }
+}
+
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_type_of(value: *mut u8) -> *mut u8 {
-    from_static(match tag(value) {
-        ABSENT | UNDEFINED => static_text!("undefined"),
-        FUNCTION => static_text!("function"),
-        SYMBOL => static_text!("symbol"),
-        BOOLEAN => static_text!("boolean"),
-        NUMBER | INT64 | UINT64 => static_text!("number"),
-        STRING => static_text!("string"),
-        BIGINT => static_text!("bigint"),
-        _ => static_text!("object"),
-    })
+pub(crate) extern "C" fn std_json_type_of(value: Json) -> Json {
+    from_static(type_of(value).text())
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_type_tag(value: Json) -> u32 {
+    type_of(value) as u32
 }
 
 #[unsafe(no_mangle)]
@@ -830,6 +821,11 @@ fn index_text(index: u32) -> *mut u8 {
 }
 
 #[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_iterator_result(value: Json, done: bool) -> Json {
+    object::iterator_result(value, done)
+}
+
+#[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_object() -> *mut u8 {
     new_node(OBJECT)
 }
@@ -842,7 +838,7 @@ pub(crate) extern "C" fn std_json_spread_properties(object: *mut u8, source: *mu
     for key in own_keys(source, Keys::EnumerableProperties).values() {
         // Every key is an own STRING or SYMBOL key, so skip both ToPropertyKey and prototypes.
         let value = properties::own_entry(source, unsafe { properties::Name::of(key) })
-            .filter(|entry| entry.attributes & member::ACCESSOR == 0)
+            .filter(|entry| entry.is_data())
             .map_or(core::ptr::null_mut(), Entry::value);
         properties::put_member(object, key, value, member::ENUMERABLE);
     }
@@ -855,6 +851,15 @@ pub(crate) extern "C" fn std_json_spread_properties(object: *mut u8, source: *mu
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_set(object: *mut u8, key: *mut u8, value: *mut u8) {
     append(object, value, key);
+}
+
+/// Initialize own data properties on the fresh native array before publishing it.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_regex_properties(array: Json, index: f64, input: Json, groups: Json) {
+    let object = crate::weak::native_properties::<true>(array);
+    append(object, std_json_from_number(index), string_node(b"index"));
+    append(object, input, string_node(b"input"));
+    append(object, groups, string_node(b"groups"));
 }
 
 /// A number as a JSON value.

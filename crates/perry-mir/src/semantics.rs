@@ -202,7 +202,7 @@ primitive_semantics! { _ctx, _this;
         ArrayLenOp, StringLenOp => OperationKind::Length;
         UndefinedOp, OmittedOp, NullOp, FieldPresentOp, ArrayPresentOp, ArrayIsDenseOp, IsNullOp, IsUndefinedOp => OperationKind::None;
         BigIntConstOp, CompareOp, ExceptionReceiverOp, GlobalInitializedOp, GlobalOp,
-        LoadOp, RegexConstOp, StringConstOp, ToStringOp, UndefOp,
+        CallableEnvironmentOp, LoadOp, RegexConstOp, StringConstOp, ToStringOp, UndefOp,
         VariantTagOp => OperationKind::Unknown;
     }
     (Allocation::None, Some(ErrorKind::TypeError), true) {
@@ -220,9 +220,9 @@ primitive_semantics! { _ctx, _this;
         ArrayNewOp => OperationKind::Allocate { array: true };
         ConcatOp => OperationKind::Concat { depth: 1 };
         ConcatSegmentsOp => OperationKind::Concat { depth: 2 };
-        CallableEnvironmentOp, NativeJsonOp, VariantNewOp => OperationKind::Unknown;
+        NativeJsonOp, VariantNewOp => OperationKind::Unknown;
     }
-    (if _this.boxes_string(_ctx) { Allocation::None } else { Allocation::Atomic }, None, false) {
+    (if _this.boxing(_ctx) == crate::JsonBoxing::Runtime { Allocation::Atomic } else { Allocation::None }, None, false) {
         JsonBoxOp => OperationKind::Unknown;
     }
     (if _this.updates_order(_ctx) { Allocation::Atomic } else { Allocation::None }, None, true) {

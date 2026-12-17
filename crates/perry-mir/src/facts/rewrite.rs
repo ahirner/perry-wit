@@ -41,6 +41,7 @@ use std::collections::{HashMap, HashSet};
 
 mod operands;
 mod plan;
+mod sharing;
 use plan::{BodyPlan, ContextPlan};
 
 pub(crate) fn specialize(
@@ -76,11 +77,10 @@ pub(crate) fn specialize(
     Ok(result)
 }
 
-/// One emitted function body, shared by every context whose `BodyPlan` matches.
+/// A function body shared by contexts with the same conversions and compatible parameters.
 struct Implementation {
     function: FuncOp,
     mapping: IrMapping,
-    arg_domains: Vec<Option<Integer>>,
     arguments: Vec<TypeHandle>,
     results: Vec<TypeHandle>,
     primary_context: usize,
@@ -157,7 +157,10 @@ fn rewrite(ctx: &mut Context, analysis: &ProgramFacts) -> Result<usize> {
     let root_ids: HashSet<usize> = analysis.roots.iter().map(|&(_, id)| id).collect();
     // Contexts called, transitively, from the specialized roots.
     let reachable = crate::reachable(root_ids.iter().copied(), |id| {
-        analysis.states[id].calls.values().copied()
+        analysis.states[id]
+            .calls
+            .values()
+            .filter_map(|link| link.child())
     });
     let plans = reachable
         .iter()
@@ -167,7 +170,7 @@ fn rewrite(ctx: &mut Context, analysis: &ProgramFacts) -> Result<usize> {
         .collect::<Result<HashMap<_, _>>>()?;
     let changed = changed_contexts(analysis, &plans);
     let mut implementations = Implementations::default();
-    let mut coalesced_map: HashMap<&BodyPlan, usize> = HashMap::new();
+    let mut groups: HashMap<&BodyPlan, Vec<sharing::Group>> = HashMap::new();
     for (id, key) in analysis
         .keys
         .iter()
@@ -176,16 +179,18 @@ fn rewrite(ctx: &mut Context, analysis: &ProgramFacts) -> Result<usize> {
     {
         let body = &analysis.bodies[&key.function];
         let plan = &plans[&id];
-        let ckey = (changed.contains(&id) && !root_ids.contains(&id)).then_some(&plan.body);
-        if let Some(&impl_idx) = ckey.and_then(|ckey| coalesced_map.get(ckey)) {
-            widen_arguments(ctx, &mut implementations.unique[impl_idx], &key.args);
-            implementations.of.insert(id, impl_idx);
-            continue;
+        let next = implementations.unique.len();
+        if changed.contains(&id) && !root_ids.contains(&id) {
+            let peers = groups.entry(&plan.body).or_default();
+            let chosen = sharing::place(peers, &key.signature.args, next);
+            if chosen != next {
+                implementations.of.insert(id, chosen);
+                continue;
+            }
         }
-        let mut implementation = Implementation {
+        let implementation = Implementation {
             function: body.function,
             mapping: IrMapping::new(),
-            arg_domains: key.args.iter().map(|a| a.integer()).collect(),
             arguments: if changed.contains(&id) {
                 plan.arguments.clone()
             } else {
@@ -198,15 +203,21 @@ fn rewrite(ctx: &mut Context, analysis: &ProgramFacts) -> Result<usize> {
             },
             primary_context: id,
         };
-        if changed.contains(&id) {
-            clone_implementation(ctx, analysis, &mut rewriter, &mut implementation);
-        }
-        let impl_idx = implementations.unique.len();
-        if let Some(ckey) = ckey {
-            coalesced_map.insert(ckey, impl_idx);
-        }
         implementations.unique.push(implementation);
-        implementations.of.insert(id, impl_idx);
+        implementations.of.insert(id, next);
+    }
+    for group in groups.into_values().flatten() {
+        let implementation = &mut implementations.unique[group.implementation];
+        for (ty, domain) in implementation.arguments.iter_mut().zip(group.signature) {
+            if let ArgumentDomain::Integer(integer) = domain {
+                *ty = integer.ty(ctx);
+            }
+        }
+    }
+    for implementation in &mut implementations.unique {
+        if changed.contains(&implementation.primary_context) {
+            clone_implementation(ctx, analysis, &mut rewriter, implementation);
+        }
     }
     for implementation in &implementations.unique {
         if changed.contains(&implementation.primary_context) {
@@ -283,24 +294,6 @@ fn changed_contexts(
                 (analysis.keys[caller].specialize && plans.contains_key(&caller)).then_some(caller)
             })
     })
-}
-
-/// Widens a coalesced implementation's integer arguments to also accept `args`.
-fn widen_arguments(ctx: &mut Context, imp: &mut Implementation, args: &[ArgumentDomain]) {
-    let mut widened = false;
-    for (pos, (&new_dom, cur_dom)) in args.iter().zip(imp.arg_domains.iter_mut()).enumerate() {
-        if let (Some(new_int), Some(cur_int)) = (new_dom.integer(), *cur_dom) {
-            let common = cur_int.common(new_int);
-            if common != cur_int {
-                *cur_dom = Some(common);
-                imp.arguments[pos] = common.ty(ctx);
-                widened = true;
-            }
-        }
-    }
-    if widened {
-        set_signature(ctx, imp);
-    }
 }
 
 /// Clones the context's function next to the original and gives it the specialized signature.
@@ -475,6 +468,7 @@ fn verify_lossless_context(
         let orig_arg_ty = orig_arg_types[pos];
         let arg_ty = entry.deref(ctx).get_argument(pos).get_type(ctx);
         let wide = key
+            .signature
             .args
             .get(pos)
             .and_then(|a| a.integer())

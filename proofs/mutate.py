@@ -1,0 +1,379 @@
+"""Rebuild isolated production defects and require both a witness and the intended Verus failure."""
+from dataclasses import dataclass
+import json
+import os
+import re
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+import check
+from check import ROOT
+
+
+@dataclass(frozen=True)
+class Defect:
+    source: Path
+    target: str
+    original: str
+    replacement: str
+    obligation: str
+    fixture: str
+    failure: str
+    mode: str | None = None
+    edits: tuple[tuple[str, str], ...] = ()
+
+
+WAKE = "a_missing_member_wakes_the_reader_and_changes_the_current_lookup"
+STEP = "implicit_step_writes_reach_only_the_aliased_property"
+LINK = "accessor_connections_follow_growth_on_the_same_call_edge"
+CYCLE = "descriptor_derivations_survive_late_consumers_cycles_and_evictions"
+MATRIX = "descriptor_work_tracks_the_image_and_retains_no_delivery_history"
+ALIAS = "a_late_inspection_slot_cannot_detach_an_earlier_alias"
+DEMAND = "call_selection_and_return_demand_ratchet"
+NEAREST = "share_contexts_with_the_narrowest_compatible_parameter"
+FRONT = Path("crates/perry-frontend/src")
+MIR = Path("crates/perry-mir/src/facts")
+SOLVE = FRONT / "engine/solve"
+OBSERVED = "return_ranges_include_each_converted_branch"
+RECORDS = "record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes"
+RESELECT = Defect(MIR / "binding.rs", "resolve",
+                  """        if matches!(self.status, Status::Current(_)) {
+            return None;
+        }
+""", "", "costed() ==> selection_cost(", DEMAND, "reselected without new evidence", "semantics_only")
+TRANSFER = SOLVE / "origins/inventory/transfer.rs"
+REREAD = Defect(TRANSFER, "contributions",
+                "while let Some(key) = scan.key(&mut out.reads, i) {",
+                """while let Some(key) = scan.key(&mut out.reads, i) {
+                    for j in 0..i {
+                        let _ = scan.key(&mut out.reads, j);
+                    }""", "costed() ==> out.reads.traversed(", MATRIX, "redundant key traversal", "semantics_only")
+REPLAY = Defect(TRANSFER, "contributions", "out.items.push((target, key));", "self.broadcast(key,out);",
+                "costed() ==> out.items@.len()", MATRIX, "repeated descriptor derivation", "semantics_only")
+RAW = Defect(TRANSFER, "contributions", "let scan = self.keys.exported();", "let scan=&self.keys.local;",
+             "costed() ==> final(out).measured(", MATRIX, "repeated descriptor derivation", "semantics_only",
+             (("out.items.push((target, key));", "out.items.push((target,forwarded(key)));"),))
+HISTORY = Defect(TRANSFER, "admit", "let growth = match input {",
+                 "if let Input::Descriptor(key)=input {self.history.push(key);}\n        let growth = match input {",
+                 "space() ==> final(self).view().compact()", MATRIX, "retained deliveries", "ignore_space",
+                 (("row! {", "row! {\n    history:Vec<Key>,"),
+                  ("kind: address.1,\n            keys,\n            consumers,", "kind: address.1,\n            keys,\n            consumers,history:Vec::new(),")))
+SLOTS = SOLVE / "origins/slots.rs"
+FIELDS = "named_field_layout_only_visits_applicable_slots"
+RESCAN = Defect(SLOTS, "candidates",
+                "Member(p, n @ Property::Field(_)) | Own(p, n @ Property::Field(_)) => {\n                (Member(p, n), head.computed(id), true)\n            }", "",
+                "self.direct(query) ==> out.rest.is_none()", FIELDS, "replayed unrelated named slots",
+                "semantics_only")
+GROWTH = "growing_source_sets_deliver_only_changed_members"
+PREFIX = Defect(SOLVE / "origins/walk.rs", "partition", "return Step::Split(left, right)",
+                "return Step::Scan", "self.planned(sets.universe(),", GROWTH,
+                "replayed earlier sources", "semantics_only")
+LOOKUP = Path("runtime/std/src/json/properties/read.rs")
+DEFECTS = [
+    Defect(Path("runtime/abi/src/join.rs"), "core::option::Option::join",
+           "(Some(a), Some(b)) => Some(a.join(b)),", "(Some(a), Some(_)) => Some(a),",
+           "least((),self,other,out)", "type_table_canonical_unions_and_joins", "lost an absent alternative"),
+    Defect(LOOKUP, "lookup_holder", """        if !self.checked(value, name) {
+            return None;
+        }
+""", "", "guarded(old(self)", "lookup.js", "-19"),
+    Defect(LOOKUP, "lookup_holder", "self.local(holder, name)", "self.local(value, name)",
+           "heap().nearest(value,name,inherited)", "lookup.js", "-5"),
+    Defect(LOOKUP, "check_key_base", "if is_object(self.tag(key)) {", "if !is_object(self.tag(key)) {",
+           "before_key(old(self)", "lookup.js", "-14"),
+    Defect(LOOKUP, "lookup::Memory::read", "matches!(mode, Read::Resolve)", "matches!(mode, Read::Data)",
+           "heap().resolves(value,name,mode,out,", "lookup.js", "-5"),
+    Defect(LOOKUP, "own_data", "self.data_value(entry).unwrap_or(null_mut())", "self.member_value(entry.slot)",
+           "heap().fast(value,key,out)", "tools.js", "-2"),
+    Defect(LOOKUP, "stored_entry", "self.tag(entry.slot) == ABSENT", "self.tag(entry.slot) == UNDEFINED",
+           "heap().stored(storage,name)", "lookup.js", "-21"),
+    Defect(SOLVE / "protocol.rs","implicit_next","""        self.apply_generated(
+            owner,
+            index,
+            Runtime::StepIterator,
+            targets.step,
+            &[state, Value::scalar(Ty::NUMBER)],
+        );""", "", "planned_iteration(",STEP, "next write missing from later read"),
+    Defect(SLOTS, "candidates", "if a.index() > b.index() => (exact, deletion)", "if a.index()<b.index()=>(exact,deletion)",
+           "self.indexed(id,query,key,exact,deletion,cursor)", "matching_deletions_keep_their_place_among_computed_writes",
+           "reordered deletion"),
+    PREFIX,
+    RESCAN,
+    Defect(SLOTS,"project","readers.project(self.reader, Fact::Storage(row.slot));",
+           "readers.read(self.reader,Fact::Storage(row.slot));","self.yielded(",WAKE,"stale payload in an existing slot"),
+    Defect(SLOTS, "exclusive", "Selector::Member(_, k) | Selector::Absent(k) => k.overlaps", "Selector::Member(_,k)=>k.overlaps",
+           "self.checked(", "a_computed_write_changes_the_layout_of_an_existing_name","stale slot after deletion"),
+    Defect(SLOTS,"field_layout","if query.overlaps(key, types) {",
+           "if key!=Selector::Member(Part::Data,Property::Any) && query.overlaps(key,types){",
+           "self.advance(","a_computed_write_changes_the_layout_of_an_existing_name","lost overlapping write"),
+    Defect(MIR / "carriers.rs", "carriers::Range::join", "a.hull(b)",
+           "a.hull(a)", "least((),self,other,out)", OBSERVED, "lost converted branch"),
+    REREAD, REPLAY, RAW, HISTORY,
+    Defect(TRANSFER,"offer","if fresh && matches!(input, Input::Descriptor(_))",
+           "if matches!(growth,Growth::Forward(_)) && matches!(input,Input::Descriptor(_))",
+           ".notified(wave(",ALIAS,"coalescing hid local key"),
+    Defect(TRANSFER,"includes","self == Self::Own || part != Part::Data","self == Self::Accessors || part != Part::Data",
+           "out==(part!=Part::Data",CYCLE,"late property missing from early inspection"),
+    Defect(TRANSFER,"publish_property","if kind.includes(key.0) {",
+           "if kind.includes(key.0) && kind == Inventory::Accessors {",
+           ".published_next(",CYCLE,"late property missing from early inspection"),
+    Defect(TRANSFER,"read","readers.project(reader, Fact::Inventory(id));","readers.read(reader,Fact::Inventory(id));",
+           "crate::subscriptions::added(",CYCLE,"late property missing from early inspection"),
+    Defect(TRANSFER.parent / "cache.rs","cached","row.inventory[query.1.index()]",
+           "row.inventory[Inventory::Own.index()]", "out==self.entry(query)",LINK,"missed accessor at first inspection"),
+    Defect(TRANSFER,"append_keys","self.offer(key);","if key.0!=Part::Getter {self.offer(key);}",
+           "self.entries()==queued(",LINK,"missed accessor at first inspection"),
+    Defect(TRANSFER,"seed","if kind.includes(part) =>",
+           "if kind.includes(part) && part==Part::Data=>",
+           "prior.scanned(",LINK,"missed accessor at first inspection"),
+    Defect(TRANSFER,"request_inventory","readers.mark(pending, Fact::Origin(source));","",
+           "issue(old(self)",LINK,"caller missed demand"),
+    Defect(FRONT / "engine/types/fields.rs","field_storage",
+           "if super::algebra::covers(self, layout, stored)", "if stored==Ty::DYNAMIC || super::algebra::covers(self,layout,stored)",
+           "covers_both(final(self),initial,stored,out)", "storage.js",
+           "Uncaught TypeError: JSON value does not match the declared schema"),
+    RESELECT,
+    Defect(MIR.parent / "worklist.rs","cancel","self.canceled > entries / 2","self.canceled == entries",
+           "space() ==> final(self).resident()", "pending_order_for_reactivated_readers",
+           "queue retained canceled visits","ignore_space"),
+    Defect(SOLVE / "subscriptions.rs","wake","pending.insert(reader);",
+           "if self.projected != evaluation { pending.insert(reader); }",
+           "sent(*old(pending),*pending,",WAKE,"alias did not wake reader"),
+    Defect(SOLVE / "subscriptions.rs","wake","                cache.clear();","",
+           "coherent(*old(cache)",WAKE,"stale lookup"),
+    Defect(SOLVE / "subscriptions.rs","mark","let mut active = None;",
+           "self.evaluation=self.evaluation.wrapping_add(1); let mut active = None;",
+           "retained(*old(self)",ALIAS,"stale aggregate after registering the second origin"),
+    Defect(SOLVE / "subscriptions.rs","mark","active = Some(self.reader(owner));",
+           "active = None;","marked(*old(self)",WAKE,"stale lookup"),
+    Defect(FRONT / "engine/types/algebra.rs", "join_number",
+           "fits_int32() && types.inspect(b)", "fits_int32() || types.inspect(b)", "hull(types,",
+           "numeric_bounds_preserve_bits_and_context", "assertion"),
+    Defect(FRONT / "engine/types/records.rs", "join_records",
+           "algebra::merge(types, left, right, Mode::Plain)", "algebra::merge(types, left, left, Mode::Plain)", "covers_both(",
+           RECORDS, "lost present field"),
+    Defect(MIR / "value.rs", "return_value",
+           "value.range = value.domain.cast_range(value.range, width);", "", "self.returned(",
+           OBSERVED, "lost converted branch"),
+    Defect(MIR / "rewrite/sharing.rs", "place", "fit.width < old.width", "fit.width > old.width",
+           "extend_best(", NEAREST, "expected the nearest lossless parameter"),
+]
+
+
+def run(root, *args, check_status=True):
+    env = os.environ.copy()
+    if DEMAND in args:
+        env["PERRY_PRINT_SPECIALIZATIONS"] = "1"
+    if args[0] == "cargo" and root != ROOT:
+        # Cargo can reuse a newer artifact for the same package in a sibling checkout.
+        env["CARGO_TARGET_DIR"] = str(root / "target")
+        env["PERRY_RUNTIME_TARGET_DIR"] = str(root / "target/embedded-runtime")
+    process = subprocess.run(args, cwd=root, text=True, capture_output=True, timeout=1800, env=env)
+    if process.returncode and check_status:
+        raise RuntimeError(f"{args} failed\n{process.stderr}\n{process.stdout}")
+    return process
+
+
+def package(fixture):
+    if fixture.endswith((".ts", ".js")):
+        return "perry-wit"
+    return "perry-mir" if fixture in (DEMAND, NEAREST, OBSERVED) else "perry-frontend"
+
+
+def build(root, fixture):
+    flags = ["--locked", "--message-format=json-render-diagnostics"]
+    if fixture.endswith((".ts", ".js")):
+        args = ["build", "--bin", "perry-wit", "--release",
+                "--config", "profile.release.opt-level=3", "--config", "profile.release.lto=false",
+                "--config", "profile.release.strip=false", "--config", 'profile.release.panic="unwind"']
+    else:
+        crate = package(fixture)
+        args = ["test", "--no-run", "--lib", "-p", crate,
+                "--config", f"profile.test.package.{crate}.debug=0"]
+    output = run(root, "cargo", *args, *flags)
+    executables = [item["executable"] for item in map(json.loads, output.stdout.splitlines())
+                   if item.get("executable")]
+    executable, = executables
+    return Path(executable)
+
+
+def witness(root, work, binary, fixture, failure=None):
+    if not fixture.endswith((".ts", ".js")):
+        result = run(root, binary, fixture, check_status=False)
+        if "running 1 test" not in result.stdout:
+            raise ValueError("solver witness skipped")
+        if failure is None and not result.returncode:
+            return
+        if failure and result.returncode and failure in result.stdout + result.stderr:
+            return
+        raise ValueError(result.stdout + result.stderr)
+
+    source = (ROOT / "tests/fixtures/observations" / fixture).read_text()
+    script = work / fixture
+    script.write_text(source + "\nconsole.log(run(1),run(0))\n")
+    reference = run(work, "node", "--no-warnings", "--frozen-intrinsics", script).stdout
+    wasm = work / "test.wasm"
+    compiler = run(root, binary, script, "--wit", work / "wit", "--world", "test",
+                   "-o", wasm, check_status=False)
+    if compiler.returncode:
+        raise ValueError(compiler.stderr)
+    guest = run(work, "wasmtime", "-W", "component-model-async=y", wasm, check_status=False)
+    if not failure and guest.returncode == 0 and guest.stdout == reference:
+        return
+    if failure and guest.stdout != reference:
+        if failure.startswith("-") and guest.returncode == 0 and guest.stdout.split() == [failure, failure]:
+            return
+        if failure.startswith("Uncaught ") and failure in guest.stderr + guest.stdout:
+            return
+    raise ValueError(f"expected {reference!r}, got {guest.stdout!r} {guest.stderr!r}")
+
+
+def growth(root, binary, control=None):
+    result = run(root, binary, GROWTH, "--nocapture", check_status=False)
+    rows = [tuple(map(int, row)) for row in re.findall(
+        r"^source width (\d+) visits (\d+) loads (\d+) regions (\d+) attempts (\d+)$", result.stdout, re.MULTILINE)]
+    if ("running 1 test" not in result.stdout or [n for n, *_ in rows] != [2 ** i for i in range(3, 13)]
+            or any(calls != n or attempts != n for n, calls, _, _, attempts in rows)):
+        raise ValueError(f"source observations diverged {result.stdout} {result.stderr}")
+    if control is None:
+        if result.returncode or any(reads > 69 * n for n, _, reads, _, _ in rows):
+            raise ValueError(f"unmodified connection work failed {rows}")
+    elif (not result.returncode or PREFIX.failure not in result.stdout + result.stderr
+          or any(reads < n * (n - 1) // 32 or reads <= previous[2]
+                 for previous, (n, _, reads, _, _) in zip(control[-3:], rows[-3:]))):
+        raise ValueError(f"missing prefix replay {rows}")
+    print(f"sources, requests, word probes, partitions, deliveries {rows}", flush=True)
+    return rows
+
+
+def fields(root, binary, mutant=False):
+    result = run(root, binary, FIELDS, "--nocapture", check_status=False)
+    rows = [(int(n), int(w)) for n, w in re.findall(r"^fields (\d+) visits (\d+)$", result.stdout, re.MULTILINE)]
+    expected = [(n, 4*n*n if mutant else n) for n in (8, 16, 32, 64, 128, 256)]
+    own = [(int(n), int(w)) for n, w in re.findall(r"^direct (\d+) visits (\d+)$", result.stdout, re.MULTILINE)]
+    if (rows != expected or own!=expected or "running 1 test" not in result.stdout or bool(result.returncode) != mutant
+            or (mutant and RESCAN.failure not in result.stdout + result.stderr)):
+        raise ValueError(f"unexpected field answers or work {result.stdout} {result.stderr}")
+    print(f"named hits and misses per width, slots examined {rows}", flush=True)
+
+
+def decisions(root, binary, control=None):
+    result = run(root, binary, DEMAND, "--nocapture", check_status=False)
+    rows = [tuple(map(int, row.split())) for row in re.findall(r"^calls fan (.*)$", result.stdout, re.MULTILINE)]
+    bodies = re.findall(r"^implementation (.*)$", result.stdout, re.MULTILINE)
+    sizes = [8, 16, 32, 64, 128, 256]
+    if [row[0] for row in rows] != sizes or len(bodies) != 4 * len(sizes):
+        raise ValueError(f"incomplete selection witness {rows}")
+    if control is None:
+        if result.returncode or any(choices != n or slots != 3*n or returns != n
+                                    for n, choices, slots, _, returns, _, _ in rows):
+            raise ValueError(f"unmodified selection witness failed {rows}")
+    else:
+        previous, originals = control
+        if not result.returncode or RESELECT.failure not in result.stdout + result.stderr:
+            raise ValueError("stable evidence did not expose repeated selection")
+        if bodies != originals or any(new[3:] != old[3:] or new[1] <= old[1] or new[2] < old[2]
+                                      for old, new in zip(previous, rows)):
+            raise ValueError("expected identical rewritten functions and excess selection work")
+    print(f"sites, decisions, key slots, arguments, returns, generic, specialized {rows}", flush=True)
+    return rows, bodies
+
+
+def matrix(root, binary, defect=None):
+    result = run(root, binary, MATRIX, "--nocapture", check_status=False)
+    rows = re.findall(r"height=(\d+) width=(\d+) late=(true|false) image=(\d+) repeats=(\d+) attempts=(\d+) records=(\d+) probes=(\d+)", result.stdout)
+    expected = []
+    for width in (8, 16, 32, 64, 128, 256):
+        for height, late, image in ((1, True, 1), (width, False, 1), (width, True, 1), (width, False, width), (width, True, width)):
+            repeats = height * width
+            attempts = image * width
+            records = height + (1 + image) * width + (image == 1)
+            if defect is RAW and late:
+                attempts = height * width
+            if defect is REPLAY and late:
+                attempts = image * width * (width + 1) // 2
+            if defect is HISTORY:
+                records += height + attempts + repeats
+            visible = height if defect is RAW else image
+            probes = width * (1 + visible) if late else width
+            if defect is REREAD and late:
+                probes += width * (image * (image - 1) // 2)
+            expected.append(tuple(map(str, (height, width, str(late).lower(), image, repeats, attempts, records, probes))))
+    if (rows != expected or "running 1 test" not in result.stdout
+            or bool(result.returncode) != (defect not in (None, REREAD))
+            or (result.returncode and defect.failure not in result.stdout + result.stderr)):
+        raise ValueError(f"unexpected witness {result.stdout} {result.stderr}")
+    print(f"{defect.failure if defect else 'control'} keys, consumers, late, image, repeats, attempts, records, probes {rows[-5:]}", flush=True)
+
+
+def mutate(original, defect):
+    changed = original
+    for before, after in ((defect.original, defect.replacement), *defect.edits):
+        if changed.count(before) != 1:
+            raise ValueError(f"expected one mutation point in {defect.target} at {before}")
+        changed = changed.replace(before, after)
+    if changed == original:
+        raise ValueError(f"mutation missed {defect.target}")
+    return changed
+
+
+def exercise(work, checkout, verifier, defects):
+    (work / "wit").mkdir(exist_ok=True)
+    (work / "wit/world.wit").write_text("package test:law; world test { include wasi:cli/command@0.3.0; }")
+    control = check.verify(verifier, ROOT, mutations=defects)
+    executables = {}
+    for fixture in dict.fromkeys(d.fixture for d in defects):
+        target = package(fixture)
+        if target not in executables:
+            executables[target] = build(ROOT, fixture)
+        binary = executables[target]
+        if fixture == GROWTH:
+            sources = growth(ROOT, binary)
+        elif fixture==FIELDS:
+            fields(ROOT,binary)
+        elif fixture==DEMAND:
+            calls=decisions(ROOT,binary)
+        elif fixture==MATRIX:
+            matrix(ROOT,binary)
+        else:
+            witness(ROOT, work, binary, fixture)
+        print(f"control passed {fixture}", flush=True)
+
+    files = run(ROOT, "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    for file in filter(None, files.stdout.split("\0")):
+        path = checkout / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / file, path)
+    for defect in defects:
+        path = checkout / defect.source
+        original = path.read_text()
+        path.write_text(mutate(original, defect))
+        print(f"building mutant {defect.target} ({defect.obligation})", flush=True)
+        binary = build(checkout, defect.fixture)
+        if defect is PREFIX:
+            growth(checkout, binary, sources)
+        elif defect is RESCAN:
+            fields(checkout,binary,True)
+        elif defect is RESELECT:
+            decisions(checkout, binary, calls)
+        elif defect.fixture==MATRIX:
+            matrix(checkout,binary,defect)
+        else:
+            witness(checkout, work, binary, defect.fixture, defect.failure)
+        if defect.mode:
+            check.verify(verifier, checkout, mode=defect.mode)
+        mutated = check.verify(verifier, checkout, rejection=(defect.target, defect.obligation),
+                               mutations=[defect])
+        before, after = control[defect.target], mutated[defect.target]
+        if before.keys() != after.keys() or sum(before[key] != after[key] for key in before) != 1:
+            raise ValueError(f"expected exactly one changed executable for {defect.target}")
+        print(f"caught {defect.target} on {defect.fixture} ({defect.obligation})", flush=True)
+        path.write_text(original)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        exercise(work, work / "checkout", check.verifier(work), DEFECTS)

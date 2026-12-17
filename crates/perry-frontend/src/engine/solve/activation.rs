@@ -618,15 +618,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// values reach, and each such static method of a class whose constructor is a dynamic
     /// value. These facts only grow, so the order in which they arrive does not matter.
     pub(super) fn activate_builtins(&mut self) -> Result<()> {
-        if self.facts.flags.observes(DynamicSource::BoxedCall) {
-            self.require_shared(Runtime::OrdinaryGet)?;
-            self.require_shared(Runtime::AssignProperty)?;
-        }
-        if self.facts.flags.shows_descriptors && self.facts.flags.reads_prototype {
-            // A descriptor of a built-in prototype's configurable data property shows the getter
-            // and setter that `runtime.ts` makes before the built-ins are frozen.
-            self.require_shared(Runtime::Overrides)?;
-        }
+        self.plan_property_calls()?;
         loop {
             if self.facts.reads_constructor && self.facts.flags.mutates_dynamic {
                 for (&cid, class) in &self.index.classes {

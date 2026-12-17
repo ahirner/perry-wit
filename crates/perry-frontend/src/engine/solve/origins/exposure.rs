@@ -19,8 +19,8 @@ impl Solver<'_, '_> {
                     .observe_dynamic_source(DynamicSource::DynamicArray);
                 self.make_dynamic(array);
             }
-            let mut rows = self.facts.origins.objects[id].slots;
-            while let Some((key, slot)) = self.facts.origins.next_entry(&mut rows) {
+            let mut rows = Cursor::all(self.facts.origins.objects[id].slots);
+            while let Some((key, slot)) = rows.entry(&self.facts.origins.slots) {
                 let value = self.facts.values[slot];
                 pending.extend(self.facts.origins.ids(value.origin));
                 self.observe_exposed_slot(key, value.ty);
@@ -217,13 +217,9 @@ impl Solver<'_, '_> {
         origin: Provenance,
         mut visit: impl FnMut(&mut Self, OriginId),
     ) {
-        for i in 0.. {
-            let Some(word) = origin.members().words(&self.facts.origins.sets).nth(i) else {
-                break;
-            };
-            for id in word.ids() {
-                visit(self, id);
-            }
+        let mut ids = origin.members().walk();
+        while let Some(id) = ids.next(&self.facts.origins.sets) {
+            visit(self, id);
         }
     }
 }

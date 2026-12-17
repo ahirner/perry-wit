@@ -5,7 +5,7 @@ use crate::engine::builtins::GeneratorKind;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BoxedBuiltin {
     Resume(GeneratorKind, u8),
-    Numeric(perry_mir::Intrinsic),
+    Numeric(perry_mir::ValueIntrinsic),
     StringIterator,
     /// `Object.preventExtensions`, `Object.seal` or `Object.freeze`, by the node flag of its
     /// integrity level.
@@ -360,16 +360,16 @@ macro_rules! builtins {
         $($rows:tt)*
     ) => {
         pub(super) const BUILTINS: &[Builtin] = builtins! {
-            $(Math, Name($method), perry_mir::Intrinsic::$op.arity(), BoxedBuiltin::Numeric(perry_mir::Intrinsic::$op);)*
-            $(Math, Name($name), 2, BoxedBuiltin::Numeric(perry_mir::Intrinsic::$fold);)*
+            $(Math, Name($method), perry_mir::ValueIntrinsic::$op.kind().arity(), BoxedBuiltin::Numeric(perry_mir::ValueIntrinsic::$op);)*
+            $(Math, Name($name), 2, BoxedBuiltin::Numeric(perry_mir::ValueIntrinsic::$fold);)*
             $($rows)*
         };
 
         /// A direct call supplies HIR operands to the operation its boxed row runs.
         pub(crate) fn numeric_call(expr: &perry_hir::ir::Expr)
-            -> Option<(perry_mir::Intrinsic, crate::source::Arguments<'_>)> {
+            -> Option<(perry_mir::ValueIntrinsic, crate::source::Arguments<'_>)> {
             use crate::source::Arguments;
-            use perry_mir::Intrinsic;
+            use perry_mir::ValueIntrinsic as Intrinsic;
             use perry_hir::ir::Expr;
             Some(match expr {
                 Expr::ParseFloat(input) => (Intrinsic::ParseFloat, builtins!(@args input)),
@@ -529,8 +529,8 @@ builtins! {
     NumberConstructor, Name("isInteger"), 1, Script("numberIsInteger");
     NumberConstructor, Name("isNaN"), 1, Script("numberIsNaN");
     NumberConstructor, Name("isSafeInteger"), 1, Script("numberIsSafeInteger");
-    NumberConstructor, Name("parseFloat"), 1, BoxedBuiltin::Numeric(perry_mir::Intrinsic::ParseFloat), also Global;
-    NumberConstructor, Name("parseInt"), 2, BoxedBuiltin::Numeric(perry_mir::Intrinsic::ParseInt), also Global;
+    NumberConstructor, Name("parseFloat"), 1, BoxedBuiltin::Numeric(perry_mir::ValueIntrinsic::ParseFloat), also Global;
+    NumberConstructor, Name("parseInt"), 2, BoxedBuiltin::Numeric(perry_mir::ValueIntrinsic::ParseInt), also Global;
     NumberConstructor, Name("MAX_VALUE"), 0, number(f64::MAX);
     NumberConstructor, Name("MIN_VALUE"), 0, number(f64::from_bits(1));
     NumberConstructor, Name("NaN"), 0, number(f64::NAN);
@@ -699,9 +699,6 @@ builtins! {
     ObjectConstructor, Name("fromEntries"), 1, Script("fromEntries");
     ObjectConstructor, Name("values"), 1, Script("values");
     ObjectConstructor, Name("groupBy"), 2, Script("groupBy");
-    ArrayPrototype, Field("index"), 0, Script("matchIndex");
-    ArrayPrototype, Field("input"), 0, Script("matchInput");
-    ArrayPrototype, Field("groups"), 0, Script("matchGroups");
     ArrayPrototype, Name("concat"), 1, Script("arrayConcat");
     ArrayPrototype, Name("reduce"), 1, Script("arrayReduce");
     ArrayPrototype, Name("reduceRight"), 1, Script("arrayReduceRight");

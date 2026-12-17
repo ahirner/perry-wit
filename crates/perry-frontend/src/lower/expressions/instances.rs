@@ -493,7 +493,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         )
                     }
                     Some(context)
-                        if !(spread && ty == crate::engine::types::Ty::DYNAMIC
+                        if !(spread && ty == Ty::DYNAMIC
                             || self.shapes.types.source.is_promise_ty(ty))
                             && matches!(
                                 Kind::of(ctx, present_type(ctx, context)),
@@ -627,11 +627,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 args,
             )?,
             (TimerClear { arg_ty }, Expr::Call { args, .. }) => {
-                self.clear_timer_args(
-                    ctx,
-                    arg_ty.is_some_and(|t| !matches!(t, Ty::VOID | Ty::NULL)),
-                    args,
-                )?;
+                self.clear_timer_args(ctx, arg_ty.is_some_and(|t| t.absence().is_none()), args)?;
                 if !required {
                     return Ok(None);
                 }

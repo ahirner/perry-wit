@@ -468,11 +468,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let promise = match plan {
             Settlement::Thenable(target) => {
-                self.generated_calls[reader].insert(key, target);
+                self.generated_calls.by_body[reader].insert(key, target);
                 self.apply_generated(reader, site, Runtime::AssimilateThenable, target, &[input])
             }
             _ => {
-                self.generated_calls[reader].remove(&key);
+                self.generated_calls.by_body[reader].remove(&key);
                 if matches!(plan, Settlement::Direct(_)) {
                     return Ok((input.ty, input.origin));
                 }

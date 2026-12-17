@@ -4,6 +4,7 @@ use crate::engine::builtins::Binary;
 use crate::engine::types::{InstanceId, Ty};
 use crate::lower::coerce::result_carrier;
 use perry_mir::Absence;
+use perry_mir::join::Monotone;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Equality {
@@ -415,10 +416,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(self.compare(ctx, kind, order, zero));
         }
         if equality {
-            let states = Absence::join_optional(
-                absence(ctx, lhs.get_type(ctx)),
-                absence(ctx, rhs.get_type(ctx)),
-            );
+            let states = absence(ctx, lhs.get_type(ctx)).join(absence(ctx, rhs.get_type(ctx)));
             if let Some(states) = states {
                 // Strict equality with `undefined` in play: compare as `T | undefined`.
                 let left_inner = present_type(ctx, lhs.get_type(ctx));

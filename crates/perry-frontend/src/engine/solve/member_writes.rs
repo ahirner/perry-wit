@@ -139,16 +139,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && !self.types.accepts(declared, val_ty)
                 {
                     Ty::DYNAMIC
+                } else if self.types.has_func(declared) || self.types.has_func(val_ty) {
+                    self.types.field_storage(declared, val_ty)
                 } else {
-                    if (self.types.has_func(val_ty) || self.types.has_func(declared))
-                        && val_ty != Ty::BOTTOM
-                        && !self.types.accepts(declared, val_ty)
-                    {
-                        let err = Diagnostic::unsupported(format!(
-                            "reassigning function property '{property}' on an object literal is not supported yet"
-                        ));
-                        return Err(self.annotate_expr_error(s, err, 0));
-                    }
                     declared
                 }
             }

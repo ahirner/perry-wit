@@ -169,7 +169,10 @@ fn graph(key: *mut u8) -> *mut u8 {
 }
 
 pub(crate) fn properties<const CREATE: bool>(value: *mut u8) -> *mut u8 {
-    let key = crate::json::identity(value);
+    native_properties::<CREATE>(crate::json::identity(value))
+}
+
+pub(crate) fn native_properties<const CREATE: bool>(key: *mut u8) -> *mut u8 {
     let prior = graph(key);
     if !CREATE || !prior.is_null() {
         return prior;
