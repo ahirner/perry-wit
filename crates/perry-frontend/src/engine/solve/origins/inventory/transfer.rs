@@ -346,10 +346,7 @@ impl<S: Keys> Row<S> {
                 proof! {assert(i==scan.entries().len());assert(scan.entries().take(i as int) =~= scan.entries());}
             }
         }
-        proof! {
-            reported(input,self.view(),out.items@);
-            if costed() {out.reads.exact(old(out).reads,if input is Inspection{self.view().q()}else{0nat},input is Inspection);}
-        }
+        proof! {reported(input,self.view(),out.items@);}
     }
 }
 

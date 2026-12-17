@@ -51,6 +51,7 @@ impl<L:Readers,C:Cache,B:Marks> Wave<L,C,B> {
         assert forall|i:InventoryId| #[trigger] self.notified_row(c,i) by {assert(self.notified_row(b,i));}
     }
 
+    #[verifier::spinoff_prover]
     proof fn consecutive(self,b:Self,c:Self)
         requires self.wakes(b), b.wakes(c),
         ensures self.wakes(c),
@@ -59,11 +60,10 @@ impl<L:Readers,C:Cache,B:Marks> Wave<L,C,B> {
         let x=b.pending.notices().skip(a.alerts() as int);
         let y=c.pending.notices().skip(b.alerts() as int);
         let z=c.pending.notices().skip(a.alerts() as int);
-        assert(x+y =~= z);
+        assert(x+y =~= z) by {};
         vstd::seq_lib::seq_to_set_distributes_over_add(x,y);
         crate::coverage::concatenate(a.pending.live(),x,y,|r:Reader|Some(r));
-        assert(a.pending.notices()+z =~= c.pending.notices());
-        assert(a.pending.offers(c.pending,z));
+        assert(a.pending.offers(c.pending,z)) by {assert(a.pending.notices()+z =~= c.pending.notices());}
         assert forall|i:InventoryId| #[trigger] a.notified_row(c,i) by {
             assert(a.notified_row(b,i) && b.notified_row(c,i));
             if !a.changes(c,i) && i.0<a.g.rows.len() {

@@ -119,6 +119,7 @@ proof fn admit_job(before: State, after: State, source: InventoryId, input: Inpu
     before.frontier().step(after.frontier(),None);
 }
 
+#[verifier::spinoff_prover]
 proof fn discharge(initial:Problem, p:Problem, init:State, start: State, next: State, source: InventoryId, b: Input, scratch: Seq<Contribution>)
     requires p.consistent(start), p.extends(initial),
         in_flight(init,start,0),start.covered(seq![]),start.queue.len()>0,next.index==start.index,
