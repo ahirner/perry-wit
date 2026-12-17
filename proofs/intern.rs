@@ -9,16 +9,10 @@ pub(super) closed spec fn packed(v:Seq<OriginWord>)->bool {
     &&& forall|i:int|0<=i<v.len() ==> #[trigger] v[i].valid() && 0<v[i].remaining()<=32 && v[i].block()<=u32::MAX/32
 }
 
-spec fn cut(v:Seq<OriginWord>,mid:u32,i:int)->bool{
-    &&& 0<=i<=v.len()
-    &&& forall|j:int|0<=j<i ==> #[trigger] v[j].ordinal()<mid
-    &&& forall|j:int|i<=j<v.len() ==> mid<=#[trigger] v[j].ordinal()
-}
-
 spec fn level(p:u32)->nat{p.trailing_zeros() as nat+1}
 
 pub(super) closed spec fn separates(a:u32,b:u32,p:u32)->bool{
-    &&& level(p)<=27
+    &&& level(p)<=RADIX_HEIGHT
     &&& (a<p<=b || b<p<=a)
     &&& prefix(a,level(p))==prefix(p,level(p))==prefix(b,level(p))
 }
@@ -29,28 +23,29 @@ proof fn separator(a:u32,b:u32,bit:u32,p:u32)
         p==(if a>b{a}else{b})&(u32::MAX<<bit),
     ensures separates(a,b,p),
 {
+    assert((1u32<<(u32::BITS-RADIX_HEIGHT) as u32)==u32::BITS) by(bit_vector);
     let low=p.trailing_zeros();
-    assert(bit<27 && p!=0 && (a<p<=b || b<p<=a) && ((p>>bit)&1u32)==1u32 && p<<((32-bit) as u32)==0u32) by(bit_vector)
+    assert(bit<RADIX_HEIGHT && p!=0 && (a<p<=b || b<p<=a) && ((p>>bit)&1u32)==1u32 && p<<((32-bit) as u32)==0u32) by(bit_vector)
         requires a<=0x07ffffffu32,b<=0x07ffffffu32,bit<32u32,
             (a^b)>>((bit+1u32) as u32)==0u32,((a^b)>>bit)&1u32!=0u32,
             p==(if a>b{a}else{b})&(u32::MAX<<bit);
     assert(low==bit) by(bit_vector)
-        requires bit<27u32, ((p>>bit)&1u32)==1u32,p<<((32u32-bit) as u32)==0u32,
+        requires bit<RADIX_HEIGHT, ((p>>bit)&1u32)==1u32,p<<((32u32-bit) as u32)==0u32,
             low<32u32, ((p>>low)&1u32)==1u32,p<<((32u32-low) as u32)==0u32;
     let mask=u32::MAX<<((bit+1) as u32);
     assert(a&mask==p&mask && b&mask==p&mask) by(bit_vector)
-        requires bit<27u32,mask==u32::MAX<<((bit+1u32) as u32),
+        requires bit<RADIX_HEIGHT,mask==u32::MAX<<((bit+1u32) as u32),
             (a^b)>>((bit+1u32) as u32)==0u32,p==(if a>b{a}else{b})&(u32::MAX<<bit);
 }
 
 proof fn enclosed(lo:u32,x:u32,hi:u32,p:u32)
-    requires lo<=x<=hi,level(p)<=27,prefix(lo,level(p))==prefix(p,level(p))==prefix(hi,level(p)),
+    requires lo<=x<=hi,level(p)<=RADIX_HEIGHT,prefix(lo,level(p))==prefix(p,level(p))==prefix(hi,level(p)),
     ensures prefix(x,level(p))==prefix(p,level(p)),
 {
     let d=level(p) as u32;
     let mask=u32::MAX<<d;
     assert(x&mask==p&mask) by(bit_vector)
-        requires lo<=x,x<=hi,d<=27u32,mask==u32::MAX<<d,lo&mask==p&mask,hi&mask==p&mask;
+        requires lo<=x,x<=hi,d<=RADIX_HEIGHT,mask==u32::MAX<<d,lo&mask==p&mask,hi&mask==p&mask;
 }
 
 impl Universe {
@@ -82,7 +77,7 @@ impl<'a> Key<'a>{
         match self {
             Key::Words(data)=>packed(data@) && data.len()<=LEAF_WORDS,
             Key::Fork(p,l,r)=>{
-                &&& u.contains_key(l) && u.contains_key(r) && level(p)<=27
+                &&& u.contains_key(l) && u.contains_key(r) && level(p)<=RADIX_HEIGHT
                 &&& u.words(l).len()+u.words(r).len()>LEAF_WORDS
                 &&& forall|x:OriginId| #[trigger] u.items(l).contains(x) ==> group(x)<p && prefix(group(x),level(p))==prefix(p,level(p))
                 &&& forall|x:OriginId| #[trigger] u.items(r).contains(x) ==> group(x)>=p && prefix(group(x),level(p))==prefix(p,level(p))
@@ -118,14 +113,16 @@ proof fn endpoints(v:Seq<OriginWord>)
 }
 
 proof fn divide_words(v:Seq<OriginWord>,p:u32,i:int)
-    requires packed(v),cut(v,p,i),separates(v[0].block(),v.last().block(),p),v.len()>1,
+    requires packed(v),sorted::cut(v,p as int,i),separates(v[0].block(),v.last().block(),p),v.len()>1,
     ensures 0<i<v.len(),packed(v.take(i)),packed(v.skip(i)),
 {
     assert(v[0].ordinal()<v[v.len()-1].ordinal());
+    assert forall|j:int|0<=j<i implies (#[trigger] v.take(i)[j]).valid() by {assert(v[j].valid());}
+    assert forall|j:int|0<=j<v.len()-i implies (#[trigger] v.skip(i)[j]).valid() by {assert(v[j+i].valid());}
 }
 
 proof fn combine_words(u:Universe,v:Universe,z:Universe,w:Seq<OriginWord>,a:Seq<OriginWord>,b:Seq<OriginWord>,l:OriginSetId,r:OriginSetId,p:u32)
-    requires packed(w),w.len()>LEAF_WORDS,w==a+b,cut(w,p,a.len() as int),
+    requires packed(w),w.len()>LEAF_WORDS,w==a+b,sorted::cut(w,p as int,a.len() as int),
         separates(w[0].block(),w.last().block(),p),inserted_words(u,v,l,a),inserted_words(v,z,r,b),
     ensures Key::Fork(p,l,r).admissible(z),
 {
@@ -154,9 +151,7 @@ proof fn built(u:Universe,v:Universe,z:Universe,q:Universe,w:Seq<OriginWord>,a:S
     z.transitive(v,u);
     q.transitive(z,u);
 }
-}
 
-verus! {
 spec fn expanded(v:Seq<OriginWord>,id:OriginId,buf:Seq<OriginWord>,r:Option<usize>)->bool{
     &&& r.is_none()==suffix(v,0,id)
     &&& if let Some(n)=r{
@@ -165,11 +160,9 @@ spec fn expanded(v:Seq<OriginWord>,id:OriginId,buf:Seq<OriginWord>,r:Option<usiz
         &&& forall|x:OriginId| #[trigger] suffix(w,0,x)==(x==id || suffix(v,0,x))
     }else{true}
 }
-}
 
-verus! {
 proof fn present(v:Seq<OriginWord>,x:OriginId,i:int)
-    requires packed(v),cut(v,group(x),i),
+    requires packed(v),sorted::cut(v,group(x) as int,i),
     ensures suffix(v,0,x)==(i<v.len() && v[i].block()==group(x) && v[i].has(x)),
 {
     if suffix(v,0,x){
@@ -179,72 +172,37 @@ proof fn present(v:Seq<OriginWord>,x:OriginId,i:int)
     }else if i<v.len() && v[i].has(x){assert(suffix(v,0,x));}
 }
 
-proof fn included_bit(v:Seq<OriginWord>,x:OriginId,buf:Seq<OriginWord>,i:int)
-    requires packed(v),0<=i<v.len()<buf.len(),!suffix(v,0,x),
-        buf[i].block()==v[i].block(), buf[i].valid(), 0<buf[i].remaining()<=32,
-        forall|p:OriginId| #[trigger] buf[i].has(p)==(p==x || v[i].has(p)),
-        forall|j:int| 0<=j<v.len() && j!=i ==> #[trigger] buf[j]==v[j],
-    ensures expanded(v,x,buf,Some(v.len() as usize)),
+proof fn included_leaf(v:Seq<OriginWord>,x:OriginId,buf:Seq<OriginWord>,i:int,n:usize)
+    requires packed(v),!suffix(v,0,x),0<=i<n<=buf.len(),buf[i].valid(),0<buf[i].remaining()<=32,
+        if n==v.len() {
+            &&& buf.take(n as int)==v.update(i,buf[i]) && buf[i].ordinal()==v[i].ordinal()
+            &&& forall|p:OriginId| #[trigger] buf[i].has(p)==(p==x || v[i].has(p))
+        }else{
+            &&& n==v.len()+1 && sorted::registered(v,buf.take(n as int),buf[i],i as usize)
+            &&& forall|p:OriginId| #[trigger] buf[i].has(p)==(p==x)
+        },
+    ensures expanded(v,x,buf,Some(n)),
 {
-    let w=buf.take(v.len() as int);
-    assert forall|j:int|0<=j<w.len() implies #[trigger] w[j].ordinal()==v[j].ordinal() by {assert(w[j]==buf[j]);}
-    assert forall|j:int,k:int|0<=j<k<w.len() implies #[trigger] w[j].ordinal()<#[trigger] w[k].ordinal() by {}
-    assert forall|j:int|0<=j<w.len() implies #[trigger] w[j].valid() && 0<w[j].remaining()<=32 && w[j].block()<=u32::MAX/32 by {}
-    assert forall|p:OriginId| #[trigger] suffix(w,0,p)==(x==p || suffix(v,0,p)) by {
-        if x==p {assert(w[i].has(p));}
-        if suffix(w,0,p){
-            let j=choose|j:int|0<=j<w.len() && w[j].has(p);
-            if p!=x {assert(v[j].has(p));}
-        }
-        if suffix(v,0,p){
-            let j=choose|j:int|0<=j<v.len() && v[j].has(p);
-            assert(w[j].has(p));
-        }
-    }
-}
-
-proof fn included_word(v:Seq<OriginWord>,x:OriginId,buf:Seq<OriginWord>,i:int)
-    requires packed(v),v.len()<buf.len()<=usize::MAX,cut(v,group(x),i),!suffix(v,0,x),
-        i==v.len() || v[i].block()!=group(x),
-        buf[i].block()==group(x), buf[i].valid(),0<buf[i].remaining()<=32,
-        forall|p:OriginId| #[trigger] buf[i].has(p)==(p==x),
-        buf.take(i)==v.take(i),
-        buf.subrange(i+1,v.len() as int+1)==v.skip(i),
-    ensures expanded(v,x,buf,Some((v.len() as int+1) as usize)),
-{
-    let w=buf.take(v.len() as int+1);
-
-    assert forall|j:int|i<j<w.len() implies #[trigger] w[j]==v[j-1] by {
-        assert(w[j]==buf.subrange(i+1,v.len() as int+1)[j-i-1]);
-    }
-    assert forall|j:int,k:int|0<=j<k<w.len() implies #[trigger] w[j].ordinal()<#[trigger] w[k].ordinal() by{
-        if j<i {assert(w[j].ordinal()==v[j].ordinal());}
-        if j>i {assert(w[j].ordinal()==v[j-1].ordinal());}
-        if k<i {assert(w[k].ordinal()==v[k].ordinal());}
-        if k>i {
-            if k-1>i {assert(v[i].ordinal()<v[k-1].ordinal());}
-        }
-    }
-    assert forall|j:int|0<=j<w.len() implies #[trigger] w[j].valid() && 0<w[j].remaining()<=32 && w[j].block()<=u32::MAX/32 by {
-        if j<i{assert(v[j].valid());}
-        if j>i{assert(v[j-1].valid());}
+    let w=buf.take(n as int);
+    let delta=n-v.len();
+    assert forall|j:int|0<=j<n implies #[trigger] w[j].valid() && 0<w[j].remaining()<=32 by {
+        if j<i {assert(w[j]==v[j]);assert(v[j].valid());}
+        if j>i {assert(w[j]==v[j-delta]);assert(v[j-delta].valid());}
     }
     assert forall|p:OriginId| #[trigger] suffix(w,0,p)==(x==p || suffix(v,0,p)) by {
         if x==p {assert(w[i].has(p));}
         if suffix(w,0,p){
-            let j=choose|j:int|0<=j<w.len() && w[j].has(p);
+            let j=choose|j:int|0<=j<n && w[j].has(p);
             if j<i {assert(v[j].has(p));}
-            if j>i {assert(v[j-1].has(p));}
+            if j>i {assert(v[j-delta].has(p));}
         }
         if suffix(v,0,p){
             let j=choose|j:int|0<=j<v.len() && v[j].has(p);
-            if j<i {assert(w[j].has(p));}else{assert(w[j+1].has(p));}
+            if j<i {assert(w[j].has(p));}else{assert(w[j+delta].has(p));}
         }
     }
 }
-}
 
-verus! {
 pub(super) closed spec fn included(u:Universe,v:Universe,id:OriginSetId,x:OriginId,k:OriginSetId)->bool {
     &&& v.extends(u) && v.contains_key(k) && v.items(k)==u.items(id).insert(x)
     &&& u.words(id).len()<=v.words(k).len()<=u.words(id).len()+1
@@ -253,13 +211,6 @@ pub(super) closed spec fn included(u:Universe,v:Universe,id:OriginSetId,x:Origin
 }
 
 impl Universe {
-    proof fn packing(self,id:OriginSetId)
-        requires self.valid(),self.contains_key(id),
-        ensures packed(self.words(id)),
-    {
-        self.entry(id);
-    }
-
     proof fn unchanged(self,id:OriginSetId,x:OriginId)
         requires self.valid(),self.contains_key(id),self.items(id).contains(x),
         ensures included(self,self,id,x,id),
@@ -278,7 +229,7 @@ proof fn grew(u:Universe,v:Universe,id:OriginSetId,x:OriginId,k:OriginSetId,n:us
 
 proof fn fork_position(u:Universe,k:OriginSetId,mid:u32,index:u32)
     requires u.valid(),u.contains_key(k),u.node(k) matches OriginNode::Fork{pivot,..} && pivot==mid,
-    ensures 1<=level(mid)<=27,mid<=u32::MAX/32,
+    ensures 1<=level(mid)<=RADIX_HEIGHT,mid<=u32::MAX/32,
         (((index^mid)>>level(mid))==0)==(prefix(index,level(mid))==prefix(mid,level(mid))),
 {
     u.entry(k);
@@ -290,15 +241,13 @@ proof fn fork_position(u:Universe,k:OriginSetId,mid:u32,index:u32)
     let a=group(p);
     let mask=u32::MAX << d;
     assert(mid<=0x07ffffffu32) by(bit_vector)
-        requires a<=0x07ffffffu32,d<=27u32,mask==u32::MAX<<d,a&mask==mid&mask;
+        requires a<=0x07ffffffu32,d<=RADIX_HEIGHT,mask==u32::MAX<<d,a&mask==mid&mask;
     assert(((index^mid)>>d==0u32)==(index&mask==mid&mask)) by(bit_vector)
-        requires d<=27u32,mask==u32::MAX<<d;
-}
+        requires d<=RADIX_HEIGHT,mask==u32::MAX<<d;
 }
 
-verus! {
 proof fn higher(a:u32,b:u32,y:u32,p:u32)
-    requires separates(a,b,p),level(a)<=27,
+    requires separates(a,b,p),level(a)<=RADIX_HEIGHT,
         prefix(a,level(a))!=prefix(b,level(a)),prefix(y,level(a))==prefix(a,level(a)),
     ensures prefix(y,level(p))==prefix(p,level(p)),(y<p)==(a<p),
 {
@@ -308,9 +257,9 @@ proof fn higher(a:u32,b:u32,y:u32,p:u32)
     let m=u32::MAX<<d;
     let n=u32::MAX<<e;
     assert(d<e) by(bit_vector)
-        requires d<=27u32,e<=27u32,m==u32::MAX<<d,n==u32::MAX<<e,a&n==b&n,a&m!=b&m;
+        requires d<=RADIX_HEIGHT,e<=RADIX_HEIGHT,m==u32::MAX<<d,n==u32::MAX<<e,a&n==b&n,a&m!=b&m;
     assert(y&n==p&n && (y<p)==(a<p)) by(bit_vector)
-        requires d<e,e<=27u32,t<27u32,e==(t+1u32) as u32,m==u32::MAX<<d,n==u32::MAX<<e,
+        requires d<e,e<=RADIX_HEIGHT,t<RADIX_HEIGHT,e==(t+1u32) as u32,m==u32::MAX<<d,n==u32::MAX<<e,
             a&m==y&m,a&n==p&n,p<<((32u32-t) as u32)==0u32;
 }
 
@@ -352,9 +301,7 @@ proof fn graft(u:Universe,v:Universe,z:Universe,id:OriginSetId,x:OriginId,p:u32,
     z.transitive(v,u);
     z.entry(k);
 }
-}
 
-verus! {
 proof fn below(u:Universe,v:Universe,id:OriginSetId,x:OriginId,p:u32,a:OriginSetId,b:OriginSetId,l:OriginSetId,r:OriginSetId)
     requires u.valid(),u.contains_key(id),u.node(id) matches OriginNode::Fork{pivot,left,right,..} && (pivot,left,right)==(p,a,b),
         prefix(group(x),level(p))==prefix(p,level(p)),
@@ -366,7 +313,6 @@ proof fn below(u:Universe,v:Universe,id:OriginSetId,x:OriginId,p:u32,a:OriginSet
     if l==a && r==b{
         u.unchanged(id,x);
     }else{
-        assert(!u.items(id).contains(x));
         assert forall|y:OriginId| #[trigger] v.items(l).contains(y) implies
             group(y)<p && prefix(group(y),level(p))==prefix(p,level(p)) by {
             if x!=y {assert(u.items(a).contains(y));assert(u.items(id).contains(y));}
@@ -377,13 +323,11 @@ proof fn below(u:Universe,v:Universe,id:OriginSetId,x:OriginId,p:u32,a:OriginSet
         }
     }
 }
-}
 
-verus! {
 impl Universe {
     pub(super) proof fn retained(self,z:Self,m:Members)
-        requires within(self,m,27),z==self || z.extends(self),
-        ensures within(z,m,27),support(self,m)==support(z,m),
+        requires within(self,m,RADIX_HEIGHT),z==self || z.extends(self),
+        ensures within(z,m,RADIX_HEIGHT),support(self,m)==support(z,m),
     {
         if let Members::Set(k)=m {assert(self.contains_key(k));}
         root(z,m);

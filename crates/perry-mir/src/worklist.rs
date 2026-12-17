@@ -1,3 +1,4 @@
+use crate::scan::{Position, Scan};
 use std::collections::VecDeque;
 
 #[cfg(not(verus_keep_ghost))]
@@ -19,14 +20,14 @@ impl<T, B> MarkModel<T> for B {}
 
 pub trait Marks<T: Key>: MarkModel<T> {
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>
-        ensures updated(*old(self),*final(self),index,true,out),
+        ensures updated(*old(self),*final(self),index.offset(),true,out),
     ))]
-    fn enable(&mut self, index: T::Index) -> bool;
+    fn enable(&mut self, index: Position<T::Index>) -> bool;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>
-        ensures updated(*old(self),*final(self),index,false,out),
+        ensures updated(*old(self),*final(self),index.offset(),false,out),
     ))]
-    fn disable(&mut self, index: T::Index) -> bool;
+    fn disable(&mut self, index: Position<T::Index>) -> bool;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>
         ensures forall|r:T| #[trigger] r.address()==index ==> out==self.active().contains(r),
@@ -36,12 +37,15 @@ pub trait Marks<T: Key>: MarkModel<T> {
 
 /// Coalesce duplicate offers. Waves can cancel entries and reactivate them at
 /// the tail. A FIFO consumes one job at a time and never holds cancellations.
-pub struct Worklist<T, B, const WAVES: bool> {
+pub struct Worklist<T: Key, B, const WAVES: bool> {
     order: VecDeque<T>,
     scheduled: B,
     canceled: usize,
-    #[cfg(verus_keep_ghost)]
-    log: Ghost<Log<T>>,
+    marks: Scan<T::Index>,
+    pushes: Scan,
+    pops: Scan,
+    restores: Scan,
+    submissions: Scan<T>,
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -63,25 +67,28 @@ impl<T: Key, B: Marks<T>, const W: bool> Worklist<T, B, W> {
             scheduled,
             order: VecDeque::new(),
             canceled: 0,
-            #[cfg(verus_keep_ghost)]
-            log: verus_exec_expr!(Ghost(Log::new())),
+            marks: Scan::new(),
+            pushes: Scan::new(),
+            pops: Scan::new(),
+            restores: Scan::new(),
+            submissions: Scan::new(),
         }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>
         requires usize::BITS==64,
-        ensures final(self).log@==old(self).log@.charge(1),final(self).order==old(self).order,
+        ensures old(self).moves(*final(self),1,0,0,0),final(self).order==old(self).order,
             final(self).canceled==old(self).canceled,final(self).scheduled.active()==if on {old(self).scheduled.active().insert(job)} else {old(self).scheduled.active().remove(job)},
             out==(old(self).scheduled.active().contains(job)!=on),
     ))]
     fn set(&mut self, job: T, on: bool) -> bool {
-        let index = job.index();
+        let index = self.marks.probe(job.index());
         let change = if on {
             self.scheduled.enable(index)
         } else {
             self.scheduled.disable(index)
         };
-        proof! { assigned(old(self).scheduled,self.scheduled,job,on,change);self.log@=self.log@.charge(1); }
+        proof! { assigned(old(self).scheduled,self.scheduled,job,on,change); }
         change
     }
 
@@ -89,14 +96,12 @@ impl<T: Key, B: Marks<T>, const W: bool> Worklist<T, B, W> {
         requires old(self).ready(), ensures old(self).enqueued(*final(self),job),
     ))]
     pub fn insert(&mut self, job: T) {
+        let job = self.submissions.probe(job).index();
         let fresh = self.set(job, true);
         if fresh {
-            self.order.push_back(job);
+            self.pushes.push(&mut self.order, job, false);
         }
-        proof! {
-            self.log@=self.log@.offered(job,fresh);
-            old(self).inserted(*self,job,fresh);
-        }
+        proof! { old(self).inserted(*self,job,fresh); }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=> ensures out==self.resident()))]
@@ -120,8 +125,7 @@ impl<T: Key, B: Marks<T>> Worklist<T, B, false> {
         requires old(self).ready(), ensures old(self).popped(*final(self),out),
     ))]
     pub(crate) fn pop(&mut self) -> Option<T> {
-        proof! {self.log@=self.log@.charge(1);}
-        let job = self.order.pop_front()?;
+        let job = self.pops.pop(&mut self.order, false)?;
         self.set(job, false);
         proof! {old(self).removed(*self,job);}
         Some(job)
@@ -141,15 +145,12 @@ impl<T: Key, B: Marks<T>> Worklist<T, B, true> {
         ))]
         while left > 0 {
             proof_decl! { let ghost before=*self; }
-            if let Some(job) = self.order.pop_back() {
+            if let Some(job) = self.pops.pop(&mut self.order, true) {
                 let active = self.set(job, false);
                 if active {
-                    self.order.push_front(job);
+                    self.pushes.push(&mut self.order, job, true);
                 }
-                proof! {
-                    self.log@=self.log@.charge(if active{2nat}else{1nat});
-                    old(self).picked(before,*self,left as int,job,active);
-                }
+                proof! {old(self).picked(before,*self,left as int,job,active);}
             }
             left -= 1;
         }
@@ -159,7 +160,7 @@ impl<T: Key, B: Marks<T>> Worklist<T, B, true> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires old(self).ready(),
-        ensures space() ==> final(self).resident()<=2*final(self).live().len(),
+        ensures space() ==> final(self).stale()<=final(self).live().len(),
             old(self).canceled_job(*final(self),job),
     ))]
     pub fn cancel(&mut self, job: T) {
@@ -175,12 +176,9 @@ impl<T: Key, B: Marks<T>> Worklist<T, B, true> {
                     invariant old(self).restoring(*self,i as int,job), decreases self.order.len()-i,
                 ))]
                 while i < self.order.len() {
-                    let pending = self.order[i];
+                    let pending = self.restores.queued(&self.order, i);
                     self.set(pending, true);
-                    proof! {
-                        self.log@=self.log@.charge(1);
-                        restore(self.order@,i as int);
-                    }
+                    proof! {crate::coverage::prefix(self.order@,i as int);}
                     i += 1;
                 }
                 proof! {self.restored(i as int);}
@@ -195,6 +193,6 @@ impl<T: Key, B: Marks<T>> Worklist<T, B, true> {
         wave.clear();
         self.pack();
         std::mem::swap(&mut self.order, wave);
-        proof! {self.log@=self.log@.charge(2);vacant(self.scheduled.active());}
+        proof! {vacant(self.scheduled.active());}
     }
 }

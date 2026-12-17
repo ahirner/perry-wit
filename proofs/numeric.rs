@@ -43,7 +43,7 @@ impl Interval {
 
 impl crate::laws::Order<()> for Integer {
     open spec fn le(self,c:(),other:Self)->bool {other==Self::U64 || other.includes(self)}
-    open spec fn level(self,c:())->nat {if self==Self::U64 {65} else {self.width()}}
+    open spec fn level(self,c:())->nat {self.width()+(self==Self::U64) as nat}
     proof fn ordered(self,c:(),b:Self,d:Self) {}
 }
 
@@ -73,6 +73,10 @@ impl Integer {
             Self::I32 => 2147483647, Self::U32 => 4294967295, Self::I64 => 9223372036854775807,
             Self::U64 => 18446744073709551615,
         }
+    }
+
+    pub open spec fn register_type(self)->Self {
+        if Self::U32.includes(self) {Self::U32} else if Self::I32.includes(self) {Self::I32} else {self}
     }
 
     pub open spec fn includes(self,x:Self)->bool {
@@ -127,19 +131,11 @@ pub proof fn cover_pair(a:Integer,b:Integer,out:Option<Integer>)
     }
 }
 
+#[verifier::bit_vector]
 pub proof fn powers() ensures
     (1i128 << 7u32)==128i128, (1i128 << 8u32)==256i128,
     (1i128 << 15u32)==32768i128, (1i128 << 16u32)==65536i128,
     (1i128 << 31u32)==2147483648i128, (1i128 << 32u32)==4294967296i128,
     (1i128 << 63u32)==9223372036854775808i128, (1i128 << 64u32)==18446744073709551616i128,
-{
-        assert((1i128 << 7u32)==128i128) by(bit_vector);
-        assert((1i128 << 8u32)==256i128) by(bit_vector);
-        assert((1i128 << 15u32)==32768i128) by(bit_vector);
-        assert((1i128 << 16u32)==65536i128) by(bit_vector);
-        assert((1i128 << 31u32)==2147483648i128) by(bit_vector);
-        assert((1i128 << 32u32)==4294967296i128) by(bit_vector);
-        assert((1i128 << 63u32)==9223372036854775808i128) by(bit_vector);
-        assert((1i128 << 64u32)==18446744073709551616i128) by(bit_vector);
-}
+{}
 }

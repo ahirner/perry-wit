@@ -46,20 +46,11 @@ pub(crate) open spec fn regex(shape:Option<crate::RegexShape>)->ISet<Observation
 }
 
 pub(crate) open spec fn canonical<T:RecordModel>(t:&T)->bool {
-    &&& t.valid(Ty::VOID) && t.tag(Ty::VOID)==Form::Void
-    &&& t.valid(Ty::NULL) && t.tag(Ty::NULL)==Form::Null
+    &&& super::form::builtins(|x:Ty| if t.valid(x){Some(t.tag(x))}else{None})
     &&& t.values(Ty::VOID)==ISet::empty().insert(Observation::Undefined)
     &&& t.values(Ty::NULL)==ISet::empty().insert(Observation::Null)
-    &&& t.valid(Ty::STRING) && t.tag(Ty::STRING)==Form::String
-    &&& t.valid(Ty::BOOLEAN) && t.tag(Ty::BOOLEAN)==Form::Boolean
     &&& t.values(Ty::STRING)==ISet::new(|v:Observation| v is Text)
     &&& t.values(Ty::BOOLEAN)==ISet::new(|v:Observation| v is Boolean)
-    &&& t.valid(Ty::NUMBER) && t.tag(Ty::NUMBER)==Form::Number
-    &&& t.valid(Ty::INT32) && t.tag(Ty::INT32)==Form::Int32
-    &&& t.valid(Ty::NEVER) && t.tag(Ty::NEVER)==Form::Never
-    &&& t.valid(Ty::BOTTOM) && t.tag(Ty::BOTTOM)==Form::Bottom
-    &&& t.valid(Ty::OPEN) && t.tag(Ty::OPEN)==Form::Open
-    &&& t.valid(Ty::DYNAMIC) && t.tag(Ty::DYNAMIC)==Form::Dynamic
     &&& t.values(Ty::OPEN)==ISet::full() && t.values(Ty::DYNAMIC)==ISet::full()
     &&& t.values(Ty::BOTTOM)==ISet::empty() && t.values(Ty::NEVER)==ISet::empty()
     &&& forall|a:Ty| t.valid(a) ==> {
@@ -81,9 +72,7 @@ pub(crate) open spec fn canonical<T:RecordModel>(t:&T)->bool {
     &&& forall|a:Ty,b:Ty| t.valid(a) && t.valid(b) && (#[trigger] t.tag(a) is NumberLiteral || t.tag(a) is BooleanLiteral)
                 && t.tag(a)==#[trigger] t.tag(b) ==> a==b
 }
-}
 
-verus! {
 pub(crate) open spec fn included<T:RecordModel>(t:&T,a:Ty,b:Ty)->bool {
     t.values(a).subset_of(t.values(b))
 }
@@ -151,14 +140,7 @@ pub(crate) open spec fn atomic<T:RecordModel>(t:&T,a:Ty,b:Ty,r:Ty)->bool {
     &&& !separated(a,b) ==> exact_extrema(|x:Ty| t.values(x),a,b,r)
 }
 
-pub(crate) proof fn extreme<T:RecordModel>(t:&T,a:Ty,b:Ty,r:Ty)
-    requires canonical(t), t.valid(a), t.valid(b),!separated(a,b),
-        forall |m:spec_fn(Ty)->ISet<Observation>| #[trigger] exact_extrema(m,a,b,r),
-    ensures atomic(t,a,b,r),
-{
-    broadcast use numeric_precision;
-    assert(exact_extrema(|x:Ty| t.values(x),a,b,r));
-}
+
 }
 
 use super::algebra::{Mode,MAX_TYPE_DEPTH};
@@ -181,9 +163,7 @@ pub(crate) open spec fn merged<T:RecordModel>(t:&T,z:&T,a:Ty,b:Ty,mode:Mode,out:
                 ==> record_bound(t,z,a,b,Some(r)))
     } else {*t==*z && !out.1 && atomic(t,a,b,out.0)}
 }
-}
 
-verus! {
 pub(crate) open spec fn denotation<T:RecordModel>(t:&T,x:Seq<Ty>)->ISet<Observation> {
     ISet::new(|v:Observation| exists|i:int| 0<=i<x.len() && t.values(#[trigger] x[i]).contains(v))
 }

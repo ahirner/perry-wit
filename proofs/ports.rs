@@ -1,37 +1,10 @@
-use super::Width;
-
 verus! {
-pub(crate) open spec fn wide(i:Integer)->Integer {
-    if i.width()>=32 { i } else if i.lower()<0 {Integer::I32} else {Integer::U32}
-}
-
 impl Demand {
     pub(crate) open spec fn expects(self,a:bool,f:Option<Integer>)->ResultDomain {
         if a && self is Original {ResultDomain::Original}
-        else if f.is_some() {ResultDomain::Integer(f.unwrap())}
-        else {
-            match self {
-                Self::Truncated(Width::Fixed(x))=>ResultDomain::Integer(wide(x)),
-                Self::Truncated(Width::Mixed)=>ResultDomain::Integer(Integer::U64),
-                _=>ResultDomain::Inferred,
-            }
-        }
-    }
-}
-
-impl ArgumentDomain {
-    pub(crate) open spec fn bits(self)->nat {
-        match self {Self::Integer(i)=>i.width(),_=>0}
-    }
-}
-
-impl ValueState {
-    pub(crate) open spec fn floor(self,kind:Argument)->Integer {
-        match self.backward() {
-            Demand::Truncated(Width::Mixed)=>Integer::U64,
-            Demand::Truncated(Width::Fixed(i))|Demand::Observed(Some(Width::Fixed(i)))=>wide(i),
-            _=>if kind is BigInt {Integer::I64}else{Integer::I32},
-        }
+        else if let Some(i)=f {ResultDomain::Integer(i)}
+        else if self is Truncated {ResultDomain::Integer(self.registered().unwrap())}
+        else {ResultDomain::Inferred}
     }
 }
 
@@ -44,15 +17,9 @@ impl Argument {
         else if self is Optional {r is Original}
         else if d is Integer {r==ArgumentDomain::Integer(d.fixed().unwrap())}
         else if d is Literal && v.forward().range is Bounds {
-            let base=v.floor(self);
-            let range=v.forward().range;
-            &&& r is Integer ==> {
-                let t=match r {ArgumentDomain::Integer(i)=>i,_=>base};
-                t.includes(base) && range.inside(t) && (t.lower()<0)==(base.lower()<0 || match range {Range::Bounds(i)=>i.lower<0,_=>false})
-            }
-            &&& !(r is Numeric)
-            &&& forall|u:Integer| #[trigger] u.includes(base) && range.inside(u) ==>
-                r is Integer && r.bits()<=u.width()
+            let base=v.backward().registered().unwrap_or(if self is BigInt {Integer::I64}else{Integer::I32});
+            let bounds=match v.forward().range { Range::Bounds(b)=>b, _=>arbitrary() };
+            !(r is Numeric) && crate::numeric_spec::nearest(bounds.span(base.bounds()),r.fixed())
         }
         else {r is Original}
     }
@@ -77,6 +44,14 @@ impl Contract<'_> {
 }
 
 impl Port {
+    pub(crate) open spec fn forwards(self,change:Option<(ValueState,ValueState)>,position:Option<usize>)->bool {
+        let needed=match change {
+            None=>true,
+            Some((a,b))=>a.forward().payload()!=b.forward().payload(),
+        };
+        position==match self {Port::Input(i,_) if needed=>Some(i),_=>None}
+    }
+
     pub(crate) open spec fn step(self,c:Contract,first:ValueState,last:ValueState,d:Option<Delta>)->bool {
         match self {
             Self::Local=> d.is_none(),

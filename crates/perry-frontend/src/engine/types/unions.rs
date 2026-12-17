@@ -44,7 +44,7 @@ pub(super) fn flatten<T: Structure>(types: &T, out: &mut Vec<Ty>, members: &[Ty]
         proof! {
             assert(options@.take(j as int) =~= options@);
             appended(types,members@.take(i as int),members@[i as int]);
-            assert(members@.take(i+1) =~= members@.take(i as int).push(members@[i as int]));
+            crate::coverage::prefix(members@,i as int);
         }
         i += 1;
     }
@@ -73,25 +73,16 @@ impl Family {
     ) -> Option<Self> {
         proof! {conflict_step(t,x@,ty);}
         if ty.absence().is_some() {
-            Some(self)
-        } else if t.inspect(ty).is_promise() {
-            if self == Self::Value {
-                return None;
-            }
-            if matches!(t.inspect(ty), Form::Promise(..)) {
-                if self == Self::Promise {
-                    return None;
-                }
-                Some(Self::Promise)
-            } else if self == Self::Promise {
-                Some(self)
-            } else {
-                Some(Self::Cell)
-            }
-        } else if matches!(self, Self::Absent | Self::Value) {
-            Some(Self::Value)
-        } else {
-            None
+            return Some(self);
+        }
+        let kind = t.inspect(ty);
+        match (self, kind.is_promise()) {
+            (Self::Value, true) | (Self::Cell | Self::Promise, false) => None,
+            (_, false) => Some(Self::Value),
+            (Self::Promise, true) if matches!(kind, Form::Promise(..)) => None,
+            (Self::Promise, true) => Some(self),
+            _ if matches!(kind, Form::Promise(..)) => Some(Self::Promise),
+            _ => Some(Self::Cell),
         }
     }
 }
@@ -113,7 +104,7 @@ impl Scalars {
     fn grouped<T: Structure>(self, t: &T, ty: Ty) -> Option<Self> {
         match t.inspect(ty) {
             Form::Int32 | Form::Number | Form::NumberLiteral(_) => {
-                let number = algebra::join_number(t, self.number, ty);
+                let number = algebra::immediate(t, self.number, ty)?;
                 proof! {
                     rounded(t,self.number,ty,number);
                     carry(t,t.values(self.number).union(t.values(ty)),t.values(number),t.values(self.boolean).union(regex(self.regex)));
@@ -180,7 +171,7 @@ fn reduce<T: Structure>(t: &T, members: &mut Vec<Ty>) -> Reduction {
                 if j<i {assert(input.take(i as int)[j]==Ty::OPEN);}
                 if j>i {assert(input[i as int].ordinal()<input[j].ordinal());}
             }
-            assert(input.take(i+1) =~= input.take(i as int).push(ty));
+            crate::coverage::prefix(input,i as int);
         }
         if ty == Ty::DYNAMIC {
             proof! {assert(input.contains(Ty::DYNAMIC));}

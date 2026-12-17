@@ -37,11 +37,8 @@ impl<T> List<T> for Vec<T> {
 #[cfg_attr(verus_keep_ghost, verus_spec(out=>
     requires ordered(items@),
     ensures match out {
-        Ok(i)=>i<items.len() && items@[i as int].ordinal()==rank
-            && (forall|j:int|0<=j<i ==> #[trigger] items@[j].ordinal()<rank)
-            && (forall|j:int|i<j<items.len() ==> rank<#[trigger] items@[j].ordinal()),
-        Err(i)=>i<=items.len() && (forall|j:int|0<=j<i ==> #[trigger] items@[j].ordinal()<rank)
-            && (forall|j:int|i<=j<items.len() ==> rank<#[trigger] items@[j].ordinal()),
+        Ok(i)=>cut(items@,rank as int,i as int) && i<items.len() && items@[i as int].ordinal()==rank,
+        Err(i)=>cut(items@,rank as int,i as int) && forall|j:int|i<=j<items.len() ==> rank<#[trigger] items@[j].ordinal(),
     },
 ))]
 pub(crate) fn locate<T: Rank>(items: &[T], rank: u64) -> Result<usize, usize> {

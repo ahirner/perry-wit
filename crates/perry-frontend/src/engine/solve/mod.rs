@@ -292,11 +292,11 @@ use scheduling::Reader;
 type Worklist = scheduling::Pending<BitSet>;
 
 impl perry_mir::worklist::Marks<Reader> for BitSet {
-    fn enable(&mut self, index: usize) -> bool {
-        self.insert(index)
+    fn enable(&mut self, index: perry_mir::scan::Position<usize>) -> bool {
+        self.insert(index.index())
     }
-    fn disable(&mut self, index: usize) -> bool {
-        self.remove(index)
+    fn disable(&mut self, index: perry_mir::scan::Position<usize>) -> bool {
+        self.remove(index.index())
     }
     fn marked(&self, index: usize) -> bool {
         self.contains(index)

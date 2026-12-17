@@ -1,18 +1,29 @@
 verus! {
-impl Position {
-    pub closed spec fn offset(self)->usize {self.0}
+// Appending rows adds exactly their field capacity.
+#[verifier::nonlinear]
+pub proof fn rows(start:int,end:int,width:int)
+    requires start<=end,0<=width,
+    ensures (end-start)*width==end*width-start*width,
+        start*width<=end*width, start<end ==> start*width+width<=end*width,
+{}
+
+impl<K> Position<K> {
+    pub closed spec fn offset(self)->K {self.0}
+}
+
+impl<K> Scan<K> {
+    pub closed spec fn log(&self)->Seq<K> {self.trace@}
+    pub open spec fn probes(&self)->nat {self.log().len()}
+
 }
 
 impl Scan {
-    pub closed spec fn log(&self)->Seq<usize> {self.trace@}
-    pub open spec fn probes(&self)->nat {self.log().len()}
-
     pub open spec fn traversed(self,base:Self,n:nat)->bool {
-        self.probes()==base.probes()+n && (self==base || self.ordered(base,n))
+        self.probes()==base.probes()+n && n<=usize::MAX as nat+1 && (self==base || self.ordered(base,n))
     }
 
     pub closed spec fn ordered(self,base:Self,n:nat)->bool {
-        base.log().is_prefix_of(self.log()) && forall|j:int| 0<=j<n ==> #[trigger] self.log()[base.probes()+j]==j
+        base.log().is_prefix_of(self.log()) && forall|j:int| 0<=j<n ==> #[trigger] self.log()[base.probes()+j]==j as usize
     }
 
     pub open spec fn issued(self,next:Self,i:usize)->bool {
@@ -25,9 +36,8 @@ impl Scan {
         ensures self.issued(next,i),
     {
         assert forall|base:Self| #[trigger] self.traversed(base,i as nat) implies next.traversed(base,i as nat+1) by {
-            assert(base.log().is_prefix_of(next.log()));
-            assert forall|j:int| 0<=j<i+1 implies #[trigger] next.log()[base.probes()+j]==j by {
-                if j<i {assert(self.log()[base.probes()+j]==j);}
+            assert forall|j:int| 0<=j<i+1 implies #[trigger] next.log()[base.probes()+j]==j as usize by {
+                if j<i {assert(self.log()[base.probes()+j]==j as usize);}
             }
         }
     }
@@ -36,10 +46,10 @@ impl Scan {
         requires self.traversed(base,n+terminal as nat),
         ensures self.probes()-base.probes()==n+terminal as nat,
             self.log().skip(base.probes() as int).no_duplicates(),
-            forall|j:int| 0<=j<n ==> #[trigger] self.log()[base.probes()+j]==j,
-            terminal ==> self.log().last()==n,
+            forall|j:int| 0<=j<n ==> #[trigger] self.log()[base.probes()+j]==j as usize,
+            terminal ==> self.log().last()==n as usize,
     {
-        if terminal {assert(self.log()[base.probes()+n as int]==n);}
+        if terminal {assert(self.log()[base.probes()+n as int]==n as usize);}
         let v=self.log().skip(base.probes() as int);
         assert forall|i:int,j:int| 0<=i<j<v.len() implies #[trigger] v[i]!=#[trigger] v[j] by {
             assert(v[i]==self.log()[base.probes()+i] && v[j]==self.log()[base.probes()+j]);

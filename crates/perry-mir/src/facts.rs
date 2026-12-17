@@ -536,11 +536,11 @@ type Work = requirements::Job<heap::ObjectId>;
 type Worklist = requirements::Queue<heap::ObjectId, HSet<Work>>;
 
 impl crate::worklist::Marks<Work> for HSet<Work> {
-    fn enable(&mut self, item: Work) -> bool {
-        self.insert(item)
+    fn enable(&mut self, item: crate::scan::Position<Work>) -> bool {
+        self.insert(item.index())
     }
-    fn disable(&mut self, item: Work) -> bool {
-        self.remove(&item)
+    fn disable(&mut self, item: crate::scan::Position<Work>) -> bool {
+        self.remove(&item.index())
     }
     fn marked(&self, item: Work) -> bool {
         self.contains(&item)
@@ -636,7 +636,7 @@ impl Solver {
         let mut request = None;
         for &Dependency { constraint, port } in dependents {
             self.work.insert(Work::Operation(id, constraint));
-            if let Port::Input(position, _) = port {
+            if let Some(position) = port.argument(change) {
                 self.work.insert(Work::Argument(id, constraint, position));
             }
             if let Some((before, after)) = change
@@ -661,7 +661,8 @@ impl Solver {
                 }
             }
         }
-        if let Some(position) = parameter
+        if self.analysis.keys[id].specialize
+            && let Some(position) = parameter
             && change.is_some_and(|(before, after)| before.demand() != after.demand())
             && declared(&body.declared_args, position).is_none()
         {
@@ -699,7 +700,7 @@ impl Solver {
     fn escape(&mut self, id: usize, value: Value) {
         let state = &mut self.analysis.states[id];
         for &position in state.origins.get(&value).into_iter().flatten() {
-            if state.summary.escapes.insert(position) {
+            if state.summary.escapes.insert(position) && !self.analysis.keys[id].specialize {
                 for &(caller, index) in &state.callers {
                     self.work.insert(Work::Argument(caller, index, position));
                 }

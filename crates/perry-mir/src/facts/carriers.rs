@@ -238,6 +238,7 @@ pub(super) enum ArgumentDomain {
 }
 
 impl ArgumentDomain {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.fixed()))]
     pub(super) fn integer(self) -> Option<Integer> {
         match self {
             Self::Integer(integer) => Some(integer),

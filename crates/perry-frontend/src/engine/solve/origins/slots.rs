@@ -7,6 +7,7 @@ use super::{
 };
 #[cfg(not(verus_keep_ghost))]
 use core::marker::Sized as RowModel;
+use perry_mir::scan::{Position, Scan};
 #[cfg(verus_keep_ghost)]
 use {
     crate::{
@@ -45,15 +46,15 @@ pub(super) struct Projection {
 
 pub(super) trait Rows: RowModel {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        requires id.0<self.records().len(),
-        ensures out==self.records()[id.0 as int],
+        requires id.offset().0<self.records().len(),
+        ensures out==self.records()[id.offset().0 as int],
     ))]
-    fn row(&self, id: ProjectionId) -> Projection;
+    fn row(&self, id: Position<ProjectionId>) -> Projection;
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        ensures found(self.records(),target,key,out),
+        ensures found(self.records(),address.offset().0,address.offset().1,out),
     ))]
-    fn locate(&self, target: Target, key: Selector) -> Option<ProjectionId>;
+    fn locate(&self, address: Position<(Target, Selector)>) -> Option<ProjectionId>;
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires found(old(self).records(),row.address.0,row.address.1,None),
@@ -69,10 +70,9 @@ pub(super) struct Column<'a, S> {
     pub(super) head: Option<ProjectionId>,
 }
 
-pub(super) struct Scan<T> {
+pub(super) struct Answer<T> {
     pub(super) value: T,
-    #[cfg(any(test, verus_keep_ghost))]
-    pub(super) visits: usize,
+    pub(super) visits: Scan<ProjectionId>,
 }
 
 impl Selector {
@@ -145,7 +145,7 @@ pub(super) fn link<S: Rows>(
 ) -> ProjectionId {
     let (prior, indirect) = match next {
         Some(id) => {
-            let row = table.row(id);
+            let row = table.row(Scan::new().probe(id));
             (row.parts, row.computed(id))
         }
         None => (0, None),
@@ -187,7 +187,7 @@ impl Cursor {
         ensures final(self).ready(table.records()),old(self).entry_at(*final(self),table.records(),out),
     ))]
     pub(super) fn entry<S: Rows>(&mut self, table: &S) -> Option<(Selector, LocId)> {
-        let (rest, row) = self.next(table)?;
+        let (rest, row) = self.next(table, &mut Scan::new())?;
         *self = rest;
         Some((row.address.1, row.slot))
     }
@@ -195,21 +195,25 @@ impl Cursor {
     // Values, deletions and computed writes share the original newest-first order.
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires valid(table.records()),self.ready(table.records()),
-        ensures out.is_some()==(self.limit()>0),
+        ensures out.is_some()==(self.limit()>0),final(visits).probes()==old(visits).probes()+out.is_some() as nat,
             if let Some((rest,row))=out {rest.ready(table.records()) && stepped(self,rest,table.records(),row)}else{true},
     ))]
-    pub(super) fn next<S: Rows>(mut self, table: &S) -> Option<(Self, Projection)> {
+    pub(super) fn next<S: Rows>(
+        mut self,
+        table: &S,
+        visits: &mut Scan<ProjectionId>,
+    ) -> Option<(Self, Projection)> {
         match (self.exact, self.rest) {
             (Some(id), Some(computed)) if computed.index() > id.index() => {}
             (Some(id), _) => {
                 self.exact = self.earlier.take();
-                return Some((self, table.row(id)));
+                return Some((self, table.row(visits.probe(id))));
             }
             _ => {}
         }
         let id = self.rest?;
         proof! {assert(linked_at(table.records(),id.0 as int));}
-        let row = table.row(id);
+        let row = table.row(visits.probe(id));
         self.rest = if self.sparse { row.indirect } else { row.next };
         Some((self, row))
     }
@@ -218,17 +222,17 @@ impl Cursor {
 impl<S: Rows> Column<'_, S> {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires self.well_formed(),
-        ensures out.ready(self.table.records()), self.complete(query,out),
+        ensures out.ready(self.table.records()), self.complete(query,out),final(visits).probes()==old(visits).probes()+self.head.is_some() as nat,
             crate::coverage::costed() && self.direct(query) ==> out.rest.is_none() && out.outstanding()<=self.lookups(query),
     ))]
-    fn candidates(&self, query: Selector) -> Cursor {
+    fn candidates(&self, query: Selector, visits: &mut Scan<ProjectionId>) -> Cursor {
         use Selector::{Member, Own};
         let Some(id) = self.head else {
             proof! { self.skipped(query); }
             return Cursor::all(None);
         };
         proof! { previous(self.table.records(),self.target,self.head); }
-        let head = self.table.row(id);
+        let head = self.table.row(visits.probe(id));
         if matches!(query, Member(..) | Own(..)) && head.parts & query.member_part() == 0 {
             proof! { self.skipped(query); }
             return Cursor::all(None);
@@ -243,17 +247,18 @@ impl<S: Rows> Column<'_, S> {
             }
             _ => (query, None, false),
         };
+        let mut keys = Scan::new();
         let exact = if head.address.1 == key {
             Some(id)
         } else if head.next.is_some() {
-            self.table.locate(self.target, key)
+            self.table.locate(keys.probe((self.target, key)))
         } else {
             None
         };
         let deletion = match query {
-            Member(Part::Data, n @ Property::Field(_)) if head.parts & 8 != 0 => {
-                self.table.locate(self.target, Selector::Absent(n))
-            }
+            Member(Part::Data, n @ Property::Field(_)) if head.parts & 8 != 0 => self
+                .table
+                .locate(keys.probe((self.target, Selector::Absent(n)))),
             _ => None,
         };
         let (first, earlier) = match (exact, deletion) {
@@ -268,6 +273,7 @@ impl<S: Rows> Column<'_, S> {
             sparse,
         };
         proof! {
+            assert(self.candidate_keys(query,key,keys.log()));
             self.hit(id,key,exact);
             self.indexed(id,query,key,exact,deletion,cursor);
         }
@@ -277,7 +283,7 @@ impl<S: Rows> Column<'_, S> {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires self.well_formed(),old(readers).ready(),canonical(old(types)),old(types).valid(initial),
             self.typed(old(types),values@),
-        ensures crate::coverage::costed() && self.direct(query) ==> out.visits<=self.lookups(query),
+        ensures crate::coverage::costed() && self.direct(query) ==> out.visits.probes()<=self.head.is_some() as nat+self.lookups(query),
             self.gathered(old(types),*old(readers),*final(readers),values@,reader,query,None,final(types),out.value),
             final(readers).ready(),extends(old(types),final(types)),final(types).valid(out.value),
             included(final(types),initial,out.value),
@@ -290,29 +296,23 @@ impl<S: Rows> Column<'_, S> {
         reader: InstanceId,
         query: Selector,
         initial: Ty,
-    ) -> Scan<Ty> {
+    ) -> Answer<Ty> {
         readers.read(reader, self.target.fact());
-        let mut cursor = self.candidates(query);
+        let mut visits = Scan::new();
+        let mut cursor = self.candidates(query, &mut visits);
         let mut layout = initial;
         proof! {self.begin(types,*old(readers),*readers,values@,reader,query,cursor,layout);}
-        #[cfg(any(test, verus_keep_ghost))]
-        let mut visits = 0usize;
         #[cfg_attr(verus_keep_ghost,verus_spec(
             invariant self.well_formed(),cursor.ready(self.table.records()),
                 readers.ready(),canonical(old(types)),extends(old(types),types),types.valid(initial),types.valid(layout),
                 included(types,initial,layout),self.typed(types,values@),
                 self.gathered(old(types),*old(readers),*readers,values@,reader,query,Some(cursor),types,layout),
-                visits+cursor.limit()<=self.table.records().len(),
-                self.scanned(query,cursor,visits),
+                self.scanned(query,cursor,visits.probes()),
             ensures cursor.limit()==0,
             decreases cursor.limit(),
         ))]
-        while let Some((rest, item)) = cursor.next(self.table) {
+        while let Some((rest, item)) = cursor.next(self.table, &mut visits) {
             proof_decl! { let ghost prior=(*types,*readers,layout); }
-            #[cfg(any(test, verus_keep_ghost))]
-            {
-                visits += 1;
-            }
             let key = item.address.1;
             if query.overlaps(key, types) {
                 readers.read(reader, Fact::Storage(item.slot));
@@ -332,10 +332,8 @@ impl<S: Rows> Column<'_, S> {
             }
             cursor = rest;
         }
-        proof! {self.finish(old(types),*old(readers),*readers,values@,reader,query,cursor,types,layout);}
-        Scan {
+        Answer {
             value: layout,
-            #[cfg(any(test, verus_keep_ghost))]
             visits,
         }
     }
@@ -418,9 +416,9 @@ impl<A, P> Object<A, P> {
 }
 
 impl<S: Rows> Column<'_, S> {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.present(key)))]
-    fn contains(&self, key: Selector) -> bool {
-        let id = self.table.locate(self.target, key);
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.present(key),final(keys).log()==old(keys).log().push((self.target,key))))]
+    fn contains(&self, keys: &mut Scan<(Target, Selector)>, key: Selector) -> bool {
+        let id = self.table.locate(keys.probe((self.target, key)));
         proof! {if let Some(i)=id {assert(self.table.records()[i.0 as int].address==(self.target,key));}}
         id.is_some()
     }
@@ -428,46 +426,40 @@ impl<S: Rows> Column<'_, S> {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires self.well_formed(),
         ensures out.value==unique_data(types,self.table.records(),self.target,field),
-            crate::coverage::costed() && self.direct(Selector::Member(Part::Data,field)) ==> out.visits<=self.lookups(Selector::Member(Part::Data,field)),
+            crate::coverage::costed() && self.direct(Selector::Member(Part::Data,field)) ==> out.visits.probes()<=self.head.is_some() as nat+self.lookups(Selector::Member(Part::Data,field)),
     ))]
-    pub(super) fn exclusive<T: Names>(&self, types: &T, field: Property) -> Scan<Option<LocId>> {
+    pub(super) fn exclusive<T: Names>(&self, types: &T, field: Property) -> Answer<Option<LocId>> {
+        let mut visits = Scan::new();
         let mut cursor = if matches!(field, Property::Field(_)) {
-            let data = self.candidates(Selector::Member(Part::Data, field));
+            let data = self.candidates(Selector::Member(Part::Data, field), &mut visits);
+            let mut guards = Scan::new();
             if data.exact.is_none() && data.rest.is_none()
-                || self.contains(Selector::Prototype)
-                || self.contains(Selector::Integrity)
-                || self.contains(Selector::Member(Part::Getter, field))
-                || self.contains(Selector::Member(Part::Setter, field))
+                || self.contains(&mut guards, Selector::Prototype)
+                || self.contains(&mut guards, Selector::Integrity)
+                || self.contains(&mut guards, Selector::Member(Part::Getter, field))
+                || self.contains(&mut guards, Selector::Member(Part::Setter, field))
             {
-                proof! {self.denied(types,field,data);}
-                return Scan {
+                proof! {assert(self.checked_guards(field,guards.log())); self.denied(types,field,data);}
+                return Answer {
                     value: None,
-                    #[cfg(any(test, verus_keep_ghost))]
-                    visits: 0,
+                    visits,
                 };
             }
-            proof! {self.start(types,field,data);}
+            proof! {assert(self.checked_guards(field,guards.log())); self.start(types,field,data);}
             data
         } else {
             Cursor::all(self.head)
         };
         let mut slot = None;
-        #[cfg(any(test, verus_keep_ghost))]
-        let mut visits = 0usize;
         #[cfg_attr(verus_keep_ghost,verus_spec(
             invariant self.well_formed(),cursor.ready(self.table.records()),
-                visits+cursor.limit()<=self.table.records().len(),
-                self.scanned(Selector::Member(Part::Data,field),cursor,visits),
+                self.scanned(Selector::Member(Part::Data,field),cursor,visits.probes()),
                 self.examined(types,field,cursor,slot),
             ensures cursor.limit()==0,
             decreases cursor.limit(),
         ))]
-        while let Some((rest, row)) = cursor.next(self.table) {
+        while let Some((rest, row)) = cursor.next(self.table, &mut visits) {
             proof_decl! {let ghost previous=slot;}
-            #[cfg(any(test, verus_keep_ghost))]
-            {
-                visits += 1;
-            }
             let blocked = match row.address.1 {
                 Selector::Member(Part::Data, k) if k == field => {
                     slot = Some(row.slot);
@@ -479,9 +471,8 @@ impl<S: Rows> Column<'_, S> {
             };
             if blocked {
                 proof! {self.blocked(types,field,cursor,rest,row);}
-                return Scan {
+                return Answer {
                     value: None,
-                    #[cfg(any(test, verus_keep_ghost))]
                     visits,
                 };
             }
@@ -489,9 +480,8 @@ impl<S: Rows> Column<'_, S> {
             cursor = rest;
         }
         proof! {self.selected(types,field,cursor,slot);}
-        Scan {
+        Answer {
             value: slot,
-            #[cfg(any(test, verus_keep_ghost))]
             visits,
         }
     }
@@ -510,45 +500,56 @@ pub(super) struct Selection<'a, S, T> {
 impl<S: Rows, T: Names> Selection<'_, S, T> {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires self.valid(),old(readers).ready(),
-        ensures self.remaining(out.1),
+        ensures self.remaining(out.1.value),self.column.scanned(self.key,out.1.value,out.1.visits.probes()),
             out.0==old(readers).dependency(self.column.target.source()).delivery,
             added(*old(readers),*final(readers),self.column.target.source(),self.reader,true),
-            forall|i:int|self.selects(i) ==> i<out.1.limit(),
+            forall|i:int|self.selects(i) ==> i<out.1.value.limit(),
     ))]
     pub(super) fn projections<L: Readers, C: Cache>(
         &self,
         readers: &mut Subscriptions<L, C>,
-    ) -> (Delivery, Cursor) {
+    ) -> (Delivery, Answer<Cursor>) {
         let delivery = readers.project(self.reader, self.column.target.fact());
-        let cursor = self.column.candidates(self.key);
+        let mut visits = Scan::new();
+        let cursor = self.column.candidates(self.key, &mut visits);
         proof! {self.started(cursor);}
-        (delivery, cursor)
+        (
+            delivery,
+            Answer {
+                value: cursor,
+                visits,
+            },
+        )
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        requires old(readers).ready(),self.valid(),self.remaining(*old(cursor)),
-        ensures self.remaining(*final(cursor)),final(readers).ready(),
-            self.emitted(*old(cursor),*final(cursor),*old(readers),*final(readers),out),
+        requires old(readers).ready(),self.valid(),self.remaining(old(state).value),
+            self.column.scanned(self.key,old(state).value,old(state).visits.probes()),
+        ensures self.remaining(final(state).value),final(readers).ready(),
+            self.column.scanned(self.key,final(state).value,final(state).visits.probes()),
+            self.emitted(old(state).value,final(state).value,*old(readers),*final(readers),out),
     ))]
     pub(super) fn project<L: Readers, C: Cache>(
         &self,
-        cursor: &mut Cursor,
+        state: &mut Answer<Cursor>,
         readers: &mut Subscriptions<L, C>,
     ) -> Option<(Selector, Value)> {
         let key = self.key;
         #[cfg_attr(verus_keep_ghost,verus_spec(
-            invariant self.valid(),key==self.key,self.remaining(*cursor),readers.ready(),*readers==*old(readers),
-                cursor.limit()<=old(cursor).limit(),
-                forall|i:int|cursor.limit()<=i<old(cursor).limit() ==> !self.selects(i),
-            decreases cursor.limit(),
+            invariant self.valid(),key==self.key,self.remaining(state.value),
+                self.column.scanned(self.key,state.value,state.visits.probes()),
+                readers.ready(),*readers==*old(readers),
+                state.value.limit()<=old(state).value.limit(),
+                forall|i:int|state.value.limit()<=i<old(state).value.limit() ==> !self.selects(i),
+            decreases state.value.limit(),
         ))]
         loop {
-            proof_decl! { let ghost before=*cursor; }
-            let (rest, row) = cursor.next(self.column.table)?;
-            *cursor = rest;
+            let before = state.value;
+            let (rest, row) = before.next(self.column.table, &mut state.visits)?;
+            state.value = rest;
             #[cfg(test)]
             self.work.visit_projection();
-            proof! {self.examined(before,*cursor,row);}
+            proof! {self.examined(before,state.value,row);}
             let field = row.address.1;
             let (selected, read) = match (key, field) {
                 (Selector::Enumerated(..), Selector::Member(part, name)) => {
@@ -564,7 +565,7 @@ impl<S: Rows, T: Names> Selection<'_, S, T> {
                 Target::Named(_) => value,
                 Target::Residual(_) => read.residual(value),
             };
-            proof! {self.yielded(*old(cursor),before,*cursor,row,*old(readers),*readers,(selected,result));}
+            proof! {self.yielded(old(state).value,before,state.value,row,*old(readers),*readers,(selected,result));}
             return Some((selected, result));
         }
     }

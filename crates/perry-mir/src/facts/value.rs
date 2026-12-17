@@ -137,12 +137,12 @@ impl Demand {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.registered(out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.registered()))]
     pub(super) fn register(self) -> Option<Integer> {
         self.width().map(Integer::register)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.projection(out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.projection(), self is Observed && out.is_some() ==> self.allows(out.unwrap())))]
     pub(super) fn width(self) -> Option<Integer> {
         match self {
             Self::Truncated(Width::Fixed(i)) | Self::Observed(Some(Width::Fixed(i))) => Some(i),
@@ -253,6 +253,15 @@ impl ValueFacts {
             return None;
         }
         self.joined_domain(other).integer()
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==self.payload()))]
+    pub(super) fn parameter(self) -> Self {
+        Self {
+            domain: Fact::Bottom,
+            expanded: false,
+            ..self
+        }
     }
 
     pub(super) fn numeric(domain: Fact, range: Range) -> Self {

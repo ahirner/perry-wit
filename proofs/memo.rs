@@ -33,9 +33,7 @@ impl<P:AnswerPool,H:BuildHasher,V> Memo<HashMap<Provenance, ShapeReads<P::Span>,
         &&& forall |t:Query| t!=q ==> #[trigger] z.entry(t)==self.entry(t)
     }
 }
-}
 
-verus! {
 impl<P:AnswerPool,H:BuildHasher,V:Store> Memo<HashMap<Provenance, ShapeReads<P::Span>, H>, P, V> {
     pub(super) proof fn cleared(self,prev:Self)
         requires prev.valid(),self.vacant(),

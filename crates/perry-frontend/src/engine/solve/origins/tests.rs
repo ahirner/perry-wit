@@ -1132,7 +1132,9 @@ fn named_field_layout_only_visits_applicable_slots() {
         };
         let mut visits = 0;
         let mut direct = 0;
+        let mut projected = 0;
         for (i, key) in keys.into_iter().enumerate() {
+            SLOT_PROBES.set((0, 0));
             let answer = column.field_layout(
                 &mut types,
                 &mut facts.subscriptions,
@@ -1142,17 +1144,38 @@ fn named_field_layout_only_visits_applicable_slots() {
                 Ty::BOTTOM,
             );
             assert_eq!(answer.value, if i < width { Ty::INT32 } else { Ty::BOTTOM });
-            visits += answer.visits;
+            let limit = usize::from(column.head.is_some()) + usize::from(i < width);
+            let (rows, index) = SLOT_PROBES.get();
+            excess |= rows > limit;
+            visits += rows + index;
+            SLOT_PROBES.set((0, 0));
             let selected = column.exclusive(&types, key.property().unwrap());
             assert_eq!(
                 selected.value,
                 facts.origins.slots.lookup(&(target, key)).map(|p| p.slot)
             );
-            direct += selected.visits;
+            let (rows, index) = SLOT_PROBES.get();
+            excess |= rows > limit;
+            direct += rows + index;
+            SLOT_PROBES.set((0, 0));
+            let (_, results) = facts.origins.projections(
+                &facts.values,
+                &types,
+                &mut facts.subscriptions,
+                reader,
+                target,
+                key,
+            );
+            assert!(
+                results
+                    .map(|(k, v)| (k, v.ty))
+                    .eq((i < width).then_some((key, Ty::INT32)))
+            );
+            let (rows, index) = SLOT_PROBES.get();
+            excess |= rows > limit;
+            projected += rows + index;
         }
-        println!("fields {width} visits {visits}");
-        println!("direct {width} visits {direct}");
-        excess |= visits > 2 * width || direct > 2 * width;
+        println!("fields {width} {visits} {direct} {projected}");
     }
     assert!(!excess, "replayed unrelated named slots");
 }
@@ -1257,7 +1280,9 @@ fn a_computed_write_changes_the_layout_of_an_existing_name() {
 
 #[test]
 fn growing_source_sets_deliver_only_changed_members() {
-    let mut excess = false;
+    use crate::engine::types::LEAF_WORDS;
+    use sets::Sets;
+    let (mut excess, mut repeated) = (false, false);
     for width in [8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096] {
         inspect("const obj={}; console.log(obj)", |s, owner| {
             let origins: Vec<_> = (0..width)
@@ -1273,13 +1298,14 @@ fn growing_source_sets_deliver_only_changed_members() {
             let kind = Inventory::Own;
             s.inspect_properties(owner, receiver, kind);
             let graph = &s.facts.origins.inventories;
-            let (mut calls, mut words, mut partitions, mut attempts) = (
+            let (mut calls, before, mut partitions, mut attempts) = (
                 graph.origins_examined,
                 graph.words_examined,
                 graph.partitions,
                 graph.contributions,
             );
             let mut bases = Provenance::EMPTY;
+            let mut submissions = 0;
             let n = width as usize;
             for i in 0..n {
                 let source = origins[(i * 17) % n];
@@ -1290,6 +1316,7 @@ fn growing_source_sets_deliver_only_changed_members() {
                 bases = s.facts.origins.join(bases, source);
                 let offers = if i == 0 { n } else { 2 };
                 for _ in 0..offers {
+                    submissions += 1;
                     s.connect_demands(edge, single(receiver), bases);
                 }
                 if i == 0 {
@@ -1300,6 +1327,7 @@ fn growing_source_sets_deliver_only_changed_members() {
                     let graph = &s.facts.origins.inventories;
                     let before = (graph.origins_examined, graph.words_examined);
                     for same in [Provenance::Known(Members::Set(one)), source] {
+                        submissions += 1;
                         s.connect_demands(edge, single(receiver), same);
                     }
                     let graph = &s.facts.origins.inventories;
@@ -1315,7 +1343,8 @@ fn growing_source_sets_deliver_only_changed_members() {
             );
             let graph = &s.facts.origins.inventories;
             calls = graph.origins_examined - calls;
-            words = graph.words_examined - words;
+            let (new, old) = graph.words_examined;
+            let (current, prior) = (new - before.0, old - before.1);
             partitions = graph.partitions - partitions;
             attempts = graph.contributions - attempts;
             let batch = s.facts.origins.edges.insert(Edge {
@@ -1325,6 +1354,14 @@ fn growing_source_sets_deliver_only_changed_members() {
             });
             s.connect_demands(batch, single(receiver), bases);
             let graph = &s.facts.origins.inventories;
+            let Provenance::Known(Members::Set(set)) = bases else {
+                unreachable!()
+            };
+            let words = s.facts.origins.sets.node(set).len();
+            let batch_reads = graph.words_examined.0 - new;
+            let misses = graph.words_examined.1 - old;
+            assert_eq!(batch_reads, words + 1);
+            repeated |= misses != 0;
             assert_eq!(graph.origins_examined, calls + n);
             assert_eq!(
                 graph.contributions, attempts,
@@ -1340,10 +1377,16 @@ fn growing_source_sets_deliver_only_changed_members() {
                     .contains(&(Data, late))
             );
             println!(
-                "source width {n} visits {calls} loads {words} regions {partitions} attempts {attempts}"
+                "source width {n} visits {calls} current {current} prior {prior} regions {partitions} attempts {attempts} batch {batch_reads} misses {misses}"
             );
-            excess |= calls != n || words > 69 * n || partitions > 57 * n;
+            let height = (u32::BITS - u32::BITS.ilog2()) as usize;
+            let scan = LEAF_WORDS * n + n;
+            excess |= calls != n
+                || current > scan + n
+                || prior > scan
+                || partitions > submissions + 2 * height * n;
         });
     }
+    assert!(!repeated, "rechecked exhausted prior");
     assert!(!excess, "replayed earlier sources");
 }

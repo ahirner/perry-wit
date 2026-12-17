@@ -11,7 +11,7 @@ impl Universe {
         let v=self.words(id);
         &&& self.ordered.contains_key(id) && self.members.contains_key(id)
         &&& self.node(id).size()==v.len()
-        &&& self.height(id)<=27 && distinct(v) && 0<v.len()<=usize::MAX
+        &&& self.height(id)<=RADIX_HEIGHT && packed(v)
         &&& self.members[id].len()<=32*v.len()
         &&& self.members[id].map(blocks()).len()==v.len()
         &&& forall|p:OriginId| #[trigger] self.members[id].contains(p)==suffix(v,0,p)
@@ -55,19 +55,20 @@ impl Universe {
         &&& forall|i:int|0<=i<part.end-part.at ==> #[trigger] self.pool[part.at+i]==v[start+i]
     }
 
-    spec fn descended(self,id:OriginSetId,start:nat,key:OriginSetId,offset:nat,hops:nat)->bool{
+    spec fn descended(self,id:OriginSetId,start:nat,key:OriginSetId,offset:nat)->bool{
         &&& self.valid() && self.contains_key(id) && self.contains_key(key)
         &&& start<=self.words(id).len() && offset<=self.words(key).len()
         &&& offset==self.words(key).len() <==> start==self.words(id).len()
         &&& start+(self.words(key).len()-offset)<=self.words(id).len()
-        &&& hops+self.height(key)<=27
+        &&& self.height(key)<=self.height(id)<=RADIX_HEIGHT
         &&& forall|i:int|0<=i<self.words(key).len()-offset ==> #[trigger] self.words(key)[offset+i]==self.words(id)[start+i]
     }
 
-    proof fn descend(self,id:OriginSetId,start:nat,key:OriginSetId,offset:nat,hops:nat,l:OriginSetId,r:OriginSetId,n:usize)
-        requires self.descended(id,start,key,offset,hops), self.node(key) matches OriginNode::Fork{left,right,..}
+    proof fn descend(self,id:OriginSetId,start:nat,key:OriginSetId,offset:nat,l:OriginSetId,r:OriginSetId,n:usize)
+        requires self.descended(id,start,key,offset), self.node(key) matches OriginNode::Fork{left,right,..}
             && left==l && right==r, n==self.node(l).size(),
-        ensures if offset<n {self.descended(id,start,l,offset,hops+1)}else{self.descended(id,start,r,(offset-n) as nat,hops+1)},
+        ensures self.height(if offset<n{l}else{r})<self.height(key),
+            if offset<n {self.descended(id,start,l,offset)}else{self.descended(id,start,r,(offset-n) as nat)},
     {
         self.entry(key);
         self.entry(l);
@@ -79,8 +80,8 @@ impl Universe {
         }
     }
 
-    proof fn found(self,id:OriginSetId,start:nat,key:OriginSetId,offset:nat,hops:nat,part:Window)
-        requires self.descended(id,start,key,offset,hops),self.node(key) matches OriginNode::Words{start:at,end}
+    proof fn found(self,id:OriginSetId,start:nat,key:OriginSetId,offset:nat,part:Window)
+        requires self.descended(id,start,key,offset),self.node(key) matches OriginNode::Words{start:at,end}
             && part.at==at+offset && part.end==end,
         ensures self.window(id,start,part),
     {
@@ -94,7 +95,7 @@ impl Universe {
 
 impl Walk {
     spec fn shifted(self,b:Walk,u:Universe,ok:bool)->bool{
-        &&& b.backing(u) && b.rest==self.rest && b.probes@==self.probes@+1
+        &&& b.backing(u) && b.rest==self.rest && b.probes()==self.probes()+1
         &&& ok==(self.position()<self.words(u).len())
         &&& if ok {
             &&& b.position()==self.position()+1
@@ -117,7 +118,7 @@ impl Walk {
     }
 
     proof fn consumed(self,b:Walk,u:Universe)
-        requires self.ready(u),b.rest==self.rest,b.span.at>0,b.probes@==self.probes@+1,
+        requires self.ready(u),b.rest==self.rest,b.span.at>0,b.probes()==self.probes()+1,
             ({let x=Walk{span:Window{at:(b.span.at-1) as usize,end:b.span.end},..b};
                 x.backing(u) && x.position()==self.position() && x.span.at<x.span.end}),
             b.active==self.words(u)[self.position() as int],

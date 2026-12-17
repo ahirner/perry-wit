@@ -51,7 +51,7 @@ RESELECT = Defect(MIR / "binding.rs", "resolve",
                   """        if matches!(self.status, Status::Current(_)) {
             return None;
         }
-""", "", "costed() ==> selection_cost(", DEMAND, "reselected without new evidence", "semantics_only")
+""", "", "costed() ==> selection_reads(", DEMAND, "reselected without new evidence", "semantics_only")
 TRANSFER = SOLVE / "origins/inventory/transfer.rs"
 REREAD = Defect(TRANSFER, "contributions",
                 "while let Some(key) = scan.key(&mut out.reads, i) {",
@@ -75,10 +75,21 @@ RESCAN = Defect(SLOTS, "candidates",
                 "Member(p, n @ Property::Field(_)) | Own(p, n @ Property::Field(_)) => {\n                (Member(p, n), head.computed(id), true)\n            }", "",
                 "self.direct(query) ==> out.rest.is_none()", FIELDS, "replayed unrelated named slots",
                 "semantics_only")
+REREAD_SLOT = Defect(SLOTS, "field_layout", "while let Some((rest, item)) = cursor.next(self.table, &mut visits) {",
+                     """while let Some((rest, item)) = cursor.next(self.table, &mut visits) {
+            let _ = cursor.next(self.table, &mut visits);""",
+                     "self.scanned(query,cursor,visits.probes())", FIELDS, RESCAN.failure, "semantics_only")
+REREAD_PROJECT = Defect(SLOTS, "project", "let before = state.value;",
+                        "let before = state.value;\n            let _ = before.next(self.column.table, &mut state.visits);",
+                        "self.column.scanned(self.key,", FIELDS, RESCAN.failure, "semantics_only")
 GROWTH = "growing_source_sets_deliver_only_changed_members"
 PREFIX = Defect(SOLVE / "origins/walk.rs", "partition", "return Step::Split(left, right)",
                 "return Step::Scan", "self.planned(sets.universe(),", GROWTH,
                 "replayed earlier sources", "semantics_only")
+EXHAUSTED = Defect(SOLVE / "origins/walk.rs", "addition",
+                   "while prior.rest.is_some() && prior.active.behind(self.active) {",
+                   "while prior.active.behind(self.active) {",
+                   "costed() ==> old(prior).prior_reads(", GROWTH, "rechecked exhausted prior", "semantics_only")
 LOOKUP = Path("runtime/std/src/json/properties/read.rs")
 DEFECTS = [
     Defect(Path("runtime/abi/src/join.rs"), "core::option::Option::join",
@@ -108,8 +119,8 @@ DEFECTS = [
     Defect(SLOTS, "candidates", "if a.index() > b.index() => (exact, deletion)", "if a.index()<b.index()=>(exact,deletion)",
            "self.indexed(id,query,key,exact,deletion,cursor)", "matching_deletions_keep_their_place_among_computed_writes",
            "reordered deletion"),
-    PREFIX,
-    RESCAN,
+    PREFIX, EXHAUSTED,
+    RESCAN, REREAD_SLOT, REREAD_PROJECT,
     Defect(SLOTS,"project","readers.project(self.reader, Fact::Storage(row.slot));",
            "readers.read(self.reader,Fact::Storage(row.slot));","self.yielded(",WAKE,"stale payload in an existing slot"),
     Defect(SLOTS, "exclusive", "Selector::Member(_, k) | Selector::Absent(k) => k.overlaps", "Selector::Member(_,k)=>k.overlaps",
@@ -135,8 +146,8 @@ DEFECTS = [
            "crate::subscriptions::added(",CYCLE,"late property missing from early inspection"),
     Defect(TRANSFER.parent / "cache.rs","cached","row.inventory[query.1.index()]",
            "row.inventory[Inventory::Own.index()]", "out==self.entry(query)",LINK,"missed accessor at first inspection"),
-    Defect(TRANSFER,"append_keys","self.offer(key);","if key.0!=Part::Getter {self.offer(key);}",
-           "self.entries()==queued(",LINK,"missed accessor at first inspection"),
+    Defect(TRANSFER,"append_keys","self.offer(offers.probe(key));","if key.0!=Part::Getter {self.offer(offers.probe(key));}",
+           "self.entries()==ordered_union(",LINK,"missed accessor at first inspection"),
     Defect(TRANSFER,"seed","if kind.includes(part) =>",
            "if kind.includes(part) && part==Part::Data=>",
            "prior.scanned(",LINK,"missed accessor at first inspection"),
@@ -148,11 +159,11 @@ DEFECTS = [
            "Uncaught TypeError: JSON value does not match the declared schema"),
     RESELECT, REREAD_INPUT,
     Defect(MIR.parent / "worklist.rs","cancel","self.canceled > entries / 2","self.canceled == entries",
-           "space() ==> final(self).resident()", "pending_order_for_reactivated_readers",
+           "space() ==> final(self).stale()", "pending_order_for_reactivated_readers",
            "queue retained canceled visits","ignore_space"),
     Defect(SOLVE / "subscriptions.rs","wake","pending.insert(reader);",
            "if self.projected != evaluation { pending.insert(reader); }",
-           "sent(*old(pending),*pending,",WAKE,"alias did not wake reader"),
+           "old(pending).offers(*pending,",WAKE,"alias did not wake reader"),
     Defect(SOLVE / "subscriptions.rs","wake","                cache.clear();","",
            "coherent(*old(cache)",WAKE,"stale lookup"),
     Defect(SOLVE / "subscriptions.rs","mark","let mut active = None;",
@@ -160,8 +171,8 @@ DEFECTS = [
            "retained(*old(self)",ALIAS,"stale aggregate after registering the second origin"),
     Defect(SOLVE / "subscriptions.rs","mark","active = Some(self.reader(owner));",
            "active = None;","marked(*old(self)",WAKE,"stale lookup"),
-    Defect(FRONT / "engine/types/algebra.rs", "join_number",
-           "fits_int32() && types.inspect(b)", "fits_int32() || types.inspect(b)", "hull(types,",
+    Defect(FRONT / "engine/types/algebra.rs", "immediate",
+           "left.fits_int32() && right", "left.fits_int32() || right", "atomic(types,",
            "numeric_bounds_preserve_bits_and_context", "assertion"),
     Defect(FRONT / "engine/types/records.rs", "join_records",
            "algebra::merge(types, left, right, Mode::Plain)", "algebra::merge(types, left, left, Mode::Plain)", "covers_both(",
@@ -242,33 +253,46 @@ def witness(root, work, binary, fixture, failure=None):
     raise ValueError(f"expected {reference!r}, got {guest.stdout!r} {guest.stderr!r}")
 
 
-def growth(root, binary, control=None):
+def growth(root, binary, control=None, defect=None):
     result = run(root, binary, GROWTH, "--nocapture", check_status=False)
     rows = [tuple(map(int, row)) for row in re.findall(
-        r"^source width (\d+) visits (\d+) loads (\d+) regions (\d+) attempts (\d+)$", result.stdout, re.MULTILINE)]
+        r"^source width (\d+) visits (\d+) current (\d+) prior (\d+) regions (\d+) attempts (\d+) batch (\d+) misses (\d+)$",
+        result.stdout, re.MULTILINE)]
     if ("running 1 test" not in result.stdout or [n for n, *_ in rows] != [2 ** i for i in range(3, 13)]
-            or any(calls != n or attempts != n for n, calls, _, _, attempts in rows)):
+            or any(calls != n or attempts != n for n, calls, _, _, _, attempts, _, _ in rows)):
         raise ValueError(f"source observations diverged {result.stdout} {result.stderr}")
-    if control is None:
-        if result.returncode or any(reads > 69 * n for n, _, reads, _, _ in rows):
+    if defect is None:
+        if result.returncode or any(row[-1] for row in rows):
             raise ValueError(f"unmodified connection work failed {rows}")
-    elif (not result.returncode or PREFIX.failure not in result.stdout + result.stderr
-          or any(reads < n * (n - 1) // 32 or reads <= previous[2]
-                 for previous, (n, _, reads, _, _) in zip(control[-3:], rows[-3:]))):
+    elif not result.returncode or defect.failure not in result.stdout + result.stderr:
+        raise ValueError(f"missing work failure {rows}")
+    elif defect is EXHAUSTED:
+        if any(row[-1] != row[0] or row[-2] != prev[-2] for prev, row in zip(control, rows)):
+            raise ValueError(f"missing repeated misses {rows}")
+    elif any(row[2] <= prev[2] or row[2] < row[0] * (row[0] - 1) // (2 * 32)
+             for prev, row in zip(control[-3:], rows[-3:])):
         raise ValueError(f"missing prefix replay {rows}")
-    print(f"sources, requests, word probes, partitions, deliveries {rows}", flush=True)
+    print(f"sources, requests, current and prior reads, regions, deliveries, batch reads and misses {rows}", flush=True)
     return rows
 
 
-def fields(root, binary, mutant=False):
+def fields(root, binary, control=None, defect=None):
     result = run(root, binary, FIELDS, "--nocapture", check_status=False)
-    rows = [(int(n), int(w)) for n, w in re.findall(r"^fields (\d+) visits (\d+)$", result.stdout, re.MULTILINE)]
-    expected = [(n, 4*n*n if mutant else n) for n in (8, 16, 32, 64, 128, 256)]
-    own = [(int(n), int(w)) for n, w in re.findall(r"^direct (\d+) visits (\d+)$", result.stdout, re.MULTILINE)]
-    if (rows != expected or own!=expected or "running 1 test" not in result.stdout or bool(result.returncode) != mutant
-            or (mutant and RESCAN.failure not in result.stdout + result.stderr)):
+    rows = [tuple(map(int, row)) for row in re.findall(
+        r"^fields (\d+) (\d+) (\d+) (\d+)$", result.stdout, re.MULTILINE)]
+    if ([n for n, *_ in rows] != [8, 16, 32, 64, 128, 256] or "running 1 test" not in result.stdout
+            or bool(result.returncode) != bool(defect)
+            or (defect and defect.failure not in result.stdout + result.stderr)):
         raise ValueError(f"unexpected field answers or work {result.stdout} {result.stderr}")
-    print(f"named hits and misses per width, slots examined {rows}", flush=True)
+    if defect is RESCAN and any(
+            x < n*n or min(x-a, y-b, z-c) <= 0
+            for (_, a, b, c), (n, x, y, z) in zip(control, rows)):
+        raise ValueError(f"missing unrelated field scans {rows}")
+    if defect in (REREAD_SLOT, REREAD_PROJECT) and rows != [
+            (n, a+n*(defect is REREAD_SLOT), b, c+n*(defect is REREAD_PROJECT)) for n,a,b,c in control]:
+        raise ValueError(f"expected a repeated row for each present key {rows}")
+    print(f"width, layout probes, own-data probes, iterator probes {rows}", flush=True)
+    return rows
 
 
 def decisions(root, binary, control=None, defect=None):
@@ -279,8 +303,8 @@ def decisions(root, binary, control=None, defect=None):
     if [row[0] for row in rows] != sizes or len(bodies) != 4 * len(sizes):
         raise ValueError(f"incomplete selection witness {rows}")
     if control is None:
-        if result.returncode or any(choices != n or slots != 3*n or returns != n
-                                    for n, choices, slots, _, returns, _, _ in rows):
+        if result.returncode or any(choices != n or returns != n
+                                    for n, choices, _, _, returns, _, _ in rows):
             raise ValueError(f"unmodified selection witness failed {rows}")
     elif defect is REREAD_INPUT:
         previous, originals = control
@@ -349,7 +373,7 @@ def exercise(work, checkout, verifier, defects):
         if fixture == GROWTH:
             sources = growth(ROOT, binary)
         elif fixture==FIELDS:
-            fields(ROOT,binary)
+            lookups=fields(ROOT,binary)
         elif fixture==DEMAND:
             calls=decisions(ROOT,binary)
         elif fixture==MATRIX:
@@ -369,10 +393,10 @@ def exercise(work, checkout, verifier, defects):
         path.write_text(mutate(original, defect))
         print(f"building mutant {defect.target} ({defect.obligation})", flush=True)
         binary = build(checkout, defect.fixture)
-        if defect is PREFIX:
-            growth(checkout, binary, sources)
-        elif defect is RESCAN:
-            fields(checkout,binary,True)
+        if defect.fixture == GROWTH:
+            growth(checkout, binary, sources, defect)
+        elif defect.fixture == FIELDS:
+            fields(checkout,binary,lookups,defect)
         elif defect.fixture == DEMAND:
             decisions(checkout, binary, calls, defect)
         elif defect.fixture==MATRIX:

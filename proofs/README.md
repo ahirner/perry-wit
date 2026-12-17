@@ -1,63 +1,138 @@
-# Property observations and incremental work
+# Compiler guarantees
 
-A property read must preserve completion, identity and ordered effects. The receiver and key expression each run once. Optional access can skip the key. On a null base, computed access evaluates the key expression but throws before coercing an object key. A saved value keeps its identity. A subsequent read observes intervening writes through any alias.
+## Refinement
 
-[verify.rs](verify.rs) is a standalone Verus crate. It includes the executable Rust files built by Cargo. The models, trait contracts and lemmas live here. The production files contain the preconditions, postconditions, loop invariants and calls needed to check those bodies. Ordinary builds erase proof state and need no verifier.
+| Level | Evidence for one claim |
+| --- | --- |
+| R0 Specification | A stated relation between inputs and observable results |
+| R1 Model | Verus proves a theorem about the model |
+| R2 Primitive | Verus checks the executable Rust operation against its contract |
+| R3 Composition | Verified producers establish the preconditions of verified consumers within the named boundary |
+| R4 End-to-end | The entire path from the stated input to the observable result refines the specification |
+
+The last column names the assumptions or adapter at the proof boundary. Tests, timings and mutation controls supply separate evidence.
+
+## Correctness
+
+### Precision
+
+Write `a ≤ b` when every observation admitted by `a` is admitted by `b`. A join is least when it includes both operands and is below every legal common upper bound. [Semantic ownership](ownership.md) identifies the production owners and their consumers.
+
+| Scope | Invariant | Level | Boundary |
+| --- | --- | --- | --- |
+| [Order](laws.rs) | A least join is idempotent, commutative, associative and monotone. A change strictly raises the rank. | R1 | Each domain establishes its order, legal elements and rank. |
+| [Monotone updates](../runtime/abi/src/join.rs) | Advancement occurs exactly when the incoming fact adds information. Reoffering a summarized input preserves the summary. | R2 | The implementation supplies a least join in its order. |
+| [Numeric types](lattice.rs) | The join is least by value inclusion for canonical numeric forms. | R2 | The type table supplies valid forms and their denotations. Contextual acceptance and layout compatibility have separate tests. |
+| [Bounded type joins](../crates/perry-frontend/src/engine/types/algebra.rs) | Both inputs survive. A depth or nesting cutoff can yield `OPEN`. | R2 | Structural adapters preserve prior observations. `OPEN` and `DYNAMIC` have equal value sets and distinct uses. |
+| [Record fields](records.rs) | A successful eligible join pairs fields by name. Each merged field admits the values of both corresponding inputs. | R3 | The record adapter supplies distinct names, recursive child merges and interning. |
+| [Storage summaries](storage.rs) | The field scan records possible references, functions, null and undefined. | R2 | Pliron layout selection and emitted readers consume the summary. |
+| [Integer carriers](numeric.rs) | A successful selection has minimum width among fixed carriers containing the interval. | R2 | The caller supplies integer endpoints. |
+| [Value coverage](value.rs) | A forward merge admits both ranges. Each step that skips widening computes the least range. | R3 | Inputs carry valid MIR facts. Conversion at a return boundary has its own contract. |
+| [Carrier preservation](carriers.rs) | Widening keeps every eligible integer carrier containing both inputs. | R3 | Storage and specialized literals retain all choices. Fixed widths require their whole domain. The backend chooses the representation. |
+
+### Propagation
+
+| Scope | Invariant | Level | Boundary |
+| --- | --- | --- | --- |
+| [Incremental closure](fixed_point.rs) | An offer adds exactly the newly enabled obligations. Service discharges a disjoint batch. At quiescence the facts form the least solution. | R1 | Monotone premises, exact scheduling, covered discharges and facts justified in every solution. |
+| [Queue order](worklist.rs) | Pending jobs keep the order of their last activation. Repeated offers coalesce. Reactivation after cancellation appends. | R2 | The membership adapter preserves job identity. |
+| [Return requests](requirements.rs) | A declared result keeps its width. Otherwise strict demand growth schedules the result. A traversal sends its snapshot to every return site in order. | R2 | The caller associates the slot, demand and fixed sites. Callback effects belong to the next update. |
+| [Return histories](requirements.rs) | Each stronger publication covers the previously unsent thresholds. At rest, published demand equals the least summary of effective requests. | R1 | Histories compose request, successful dequeue and delivery contracts for one result. MIR supplies distinct sites and services pending jobs. |
+
+### Descriptor propagation
+
+An inventory records ordered local pairs of descriptor part and property key. The exported image Q changes a symbolic argument key to `Any`, preserves the part and keeps first occurrences. A delivery is identified by the source address, exported pair and consumer address. Each address includes the origin and inspection kind.
+
+| Scope | Invariant | Level | Boundary |
+| --- | --- | --- | --- |
+| [Projection](boundary.rs) | Q of an extension equals ordered union of the two images. A receiver observes the same forwarded keys from either input. | R1 | Consumers observe the projected inventory. Local reads, aliases, values, effects and ordering retain their own channels. |
+| [Publication](notifications.rs) | A fresh local key invalidates subscribed readers. Only a new export schedules forwarding to existing targets. | R3 | The key store supplies ordered membership and snapshots. |
+| [Drain](drain.rs) | Starting from supplied seeds and inspections, propagation reaches the least closed set of local keys, including cycles. | R3 | The directory and graph start established. Each propagation drains its queue. |
+| [Discharge](discharge.rs) | A late inspection receives prior exports once. Each enabled identity is issued exactly once across extensions. | R3 | Stable addresses, append-only facts and edges. A new inspection starts at quiescence. |
+| [Connection](connections.rs) | A new source reaches the target once per added membership. Existing dependencies survive subsequent offers. | R3 | The catalog supplies the source set and the mapping to inventory rows. |
+
+### Property observations
+
+| Scope | Invariant | Level | Boundary |
+| --- | --- | --- | --- |
+| [Generated calls](protocol.rs) | An implicit iterator step selects the registered target and applies the call effects for the caller, including a site lacking a lexical expression. | R3 | HIR traversal, concrete callee resolution and summary construction supply the plan. |
+| [Property identity](property.rs) | Substitution preserves a known key and descriptor part. An unresolved argument falls back to an unknown key. | R2 | Bindings and alias sets come from the caller. |
+| [Slot selection](slots.rs) | Reads include overlapping writes and deletion. An absent slot still registers the dependency for later insertion. | R3 | Name, slot, object and projection tables supply complete records. |
+| [Invalidation](subscriptions.rs) | A relevant change invalidates the active cached observation before reuse and schedules its registered readers. | R3 | The caller reports the affected fact at the execution point. Membership and memo stores implement their contracts. |
+| [Inspection histories](inspection.rs) | Valid cached answers equal uncached lookup after admissible registrations, publications, connections, alias updates and clears. | R1 | A changed prototype path marks a dependency of the old path. The catalog supplies valid growing source sets. |
+| [Computed keys](lookup.rs) | A nullish receiver fails before object key coercion. | R2 | Lowering evaluates the receiver and key expression. The runtime adapter supplies tags and errors. |
+| [Lookup](lookup.rs) | The nearest live entry wins. Present undefined shadows inherited entries. Integer-indexed barriers stop traversal. | R3 | The heap supplies own entries, built-ins and a valid prototype chain. |
+| [Dispatch](../runtime/std/src/json/properties/read.rs) | Data reads return the selected value. Accessors receive the original receiver. | R3 | The host performs the call and transports its completion. |
+| [Source evaluation](../tests/fixtures/observations) | A saved result retains identity. A later read sees intervening alias writes. The receiver runs once. Optional access can skip the key. Computed access evaluates the key expression once before a null-base error. | R0 | Execution covers HIR construction, exceptional exits, lowering, Wasm storage and actual getter effects. |
+
+### Specialization
+
+| Scope | Invariant | Level | Boundary |
+| --- | --- | --- | --- |
+| [Constraints](value.rs) | Value information grows forward. Demand grows backward. A requirement for the original representation restricts specialization. | R2 | Callers select alias, effect and representation facts. |
+| [Call selection](selecting.rs) | A complete signature resolves to an exact context or the family summary. An unchanged current selection stays current. | R2 | Port changes, family extensions and the summary adapter supply the admissible history. |
+| [Local placement](sharing.rs) | Among compatible groups, choose minimum resulting width, then minimum growth, then earliest position. Prior clients remain covered. | R2 | Candidates belong to the supplied family. Global context formation and emitted code remain outside this choice. |
+
+## Scalability
+
+### Input measures
+
+| Boundary | Measures |
+| --- | --- |
+| Scan | N entries. For a named field, M counts its data slot and deletion slot when present. |
+| Source connection | B submissions, including repeats. From an empty set, P additions and D removals give Δ = P + D. H is the radix height, b the branching factor and L the maximum leaf width in words. |
+| Descriptor graph | A external offers, including initial row offers and repeats. S distinct seeds, R rows, E inspection edges, I directory extent and C connection identifiers. W counts reader memberships at the start of a wave. |
+| Least solution | Row i has Fᵢ local keys, Xᵢ exported keys and Eᵢ targets. F and X denote the sums over rows. J = Σ XᵢEᵢ counts distinct enabled deliveries. |
+| Return slot | U requests including repeats, T distinct fixed return sites. Δr is the current demand rank less the initial rank. |
+| Call site | V visits, Pₛ relevant signature changes, N input positions, Hₛ input plus result arity, K precise context limit. |
+
+### Time complexity
+
+| Scope | Structural guarantee | Level | Boundary |
+| --- | --- | --- | --- |
+| [Finite growth](fixed_point.rs) | Service starts plus pending jobs stay within rank growth plus initial pending jobs. Every service decreases the remaining height plus pending count. | R1 | A new job requires strict growth. Termination requires finite height, finite steps and eventual service while work remains. |
+| [Ordered scan](scan.rs) | Each position occurs once in order. A traversal issues N probes plus one for a requested terminal miss. | R2 | A [position](../crates/perry-mir/src/scan.rs) records an access through the scan supplied by its caller. The adapter implements that access. |
+| [Queue operations](worklist.rs) | Each offer tests membership and pushes only on admission. A FIFO pop probes once and clears a mark on a hit. A wave visits each resident entry once and requeues each live job once. | R2 | The marks adapter preserves identity. Each cancellation probes its mark. Compaction also scans the residents and restores the survivors. |
+| [Wave histories](worklist.rs) | Restores plus remaining stale entries ≤ successful cancellations. Pops plus resident entries equal fresh activations plus restores. Pushes equal fresh activations plus restores plus emitted jobs. | R1 | From an empty queue, each mark access belongs to an offer, cancellation, pop or restore. Live, canceled and emitted jobs partition fresh activations. |
+| [Named slots](slots.rs) | On fixed selectors, a layout scan, an exclusivity check or a projection iterator reads at most the head plus M rows across all yields. Index probes follow the exact key and possible deletion. Exclusivity can also query prototype, integrity, getter and setter guards in order. | R2 | Misses count. Computed selectors can require a wider scan. The table supplies the index. The Rust iterator retains the verified cursor between calls. |
+| [Source partition](link_cost.rs) | A submission visits at most one root plus bH regions per changed membership. Each addition issues one inspection. | R3 | The catalog supplies canonical sets and the row mapping. Each inspection can propagate changes. |
+| [Source history](source_updates.rs) | Regions ≤ B + bHΔ. Current word probes ≤ LΔ + P + Δ. Prior probes ≤ LΔ + D + Δ. Requests equal P. | R1 | Histories compose the connection contract for one context. A growing set has Δ equal to its current size. |
+| [Admission](complexity.rs) | Destination probes equal A + J, including duplicates. F ≤ S + J. | R3 | Starts empty. Registration, publication and propagation count external offers separately from internal deliveries. |
+| [Termination](drain.rs) | Each service reduces the sum of pending jobs and exports still missing from X. Each intermediate set of local and exported keys lies within the least solution. | R3 | The supplied rows and edges stay fixed during service. The finite upper solution contains every seed and its image. |
+| [Graph service](discharge.rs) | A drain pops at most the increase in X + E jobs, plus one empty probe. A newly exported key visits its targets. A new edge scans the prior image once, including a terminal miss. | R3 | J counts projected deliveries. The hash-set iterator supplies the targets. |
+| [Image construction](boundary.rs) | Each row copies at most one prefix. Copied entries plus later image offers ≤ Fᵢ. | R2 | The key store supplies ordered snapshots and insertion. |
+| [Reader notifications](notifications.rs) | Alerts plus remaining memberships ≤ W plus new local keys. Each alert submits a job, even when it coalesces. | R3 | A wave has fixed rows. Subscriptions outside the wave contribute to its initial W. |
+| [Uncached inspection](inspection.rs) | Each source issues one inventory request. Each row contributes one probe per entry plus a terminal miss. Every entry and any unknown key get an insertion attempt. | R3 | The catalog supplies source identities and inherited keys. Repeated uncached inspections pay for their own inputs. |
+| [Demand history](requirements.rs) | Each of U offers can enqueue only on strict growth. Starts plus pending ≤ Δr ≤ the height from no demand to the original representation. | R1 | The history composes one slot’s requests and successful dequeues. |
+| [Return traversal](../crates/perry-mir/src/facts/requirements.rs) | Each service probes T sites in order and submits the captured demand once at each site. | R2 | The return adapter supplies fixed sites. Callback work belongs to the consumer. |
+| [Selection history](selecting.rs) | Readiness probes ≤ V + N. Attempts ≤ 1 + Pₛ. With d cached distances and g admitted family entries, position reads ≤ (d + g)Hₛ, compared fields ≤ dHₛ, corrections ≤ PₛK and candidate reads ≤ (Pₛ + attempts)K. | R1 | Fixed arity and cap, append-only family. A summary counts once in g. The history composes the checked [selection](choices.rs) and [revision](signals.rs) steps. |
+| [Family admission](family.rs) | Each family admits at most K precise contexts and one summary. Creating the summary visits at most K candidates and K times the summary arity in fields. | R2 | The solver supplies the cap and creates families. |
+| [Local placement](sharing.rs) | Placing a signature visits every supplied group once and compares at most its arity in fields per group. | R2 | The caller forms the candidate family. |
+
+The graph bound is output-sensitive. One export per row gives J ≤ E. Fan-out bounded by a constant c gives J ≤ cF. Either condition yields linear propagation in submissions, live facts and edges, plus initial waiters. Fixed radix parameters give linear traversal in B + Δ. A fixed candidate cap gives linear selection in visits, changes and arity.
+
+These bounds count operations within one boundary. Indexed access assumes constant time, hash operations expected constant time and container growth amortized cost. Whole-program work also depends on family count, context growth, cross-boundary imports and repeated submissions.
+
+### Space complexity
+
+| Scope | Live logical records | Level | Boundary |
+| --- | --- | --- | --- |
+| [Queue](worklist.rs) | Stale entries ≤ live jobs at operation boundaries. An empty queue retains zero entries. | R2 | Marks and backing capacity have separate costs. |
+| [Row storage](ratchet.rs) | Each row holds its identity, Fᵢ local entries, Eᵢ targets and at most Xᵢ projected entries. | R2 | Field accounting covers owned row records. The key store implements membership. |
+| [Descriptor graph](drain.rs) | The directory spans I positions. Pending jobs ≤ X + E. Each scratch batch holds at most max(X, E) entries. | R3 | The least solution bounds both intermediate and final rows. Discharge history is erased. Connection storage depends on C. |
+| [Selection cache](selecting.rs) | A site retains d ≤ K distances, one per inspected candidate. | R1 | Signature storage and the solver’s family index have separate owners. |
+
+Logical records count elements. Capacity, obsolete interned sets outside the graph, bytes and process RSS require separate measurement.
+
+## Verification
+
+[The Verus crate](verify.rs) includes the Rust bodies compiled by Cargo. The [driver](check.py) runs the pinned verifier with `--no-cheating` and checks coverage. Ordinary builds erase proof state.
 
 ```sh
 nix develop -c python3 -B proofs/check.py
 nix develop -c python3 -B proofs/mutate.py
 ```
 
-CI runs the first command. It uses rustc 1.100.1 from the flake, a SHA-256 pinned Verus 0.2026.12.13.c2ee748 archive and its Z3 4.16.0. [check.py](check.py) runs the entire crate with `--no-cheating`, checks for skipped decisions and reports wall time. The second command also builds the control, rebuilds each defect in a disposable copy and requires the intended failure. Python reads Verus’s executable IR **after** verification to check that exactly one targeted executable body changed. It supplies no translated bodies to Verus.
+[Mutation controls](mutate.py) rebuild a control and each production defect. The verifier must reject the intended obligation in the changed executable body. Work controls preserve observations and pass semantic verification. A space control must also preserve the work proof. The driver uses executable IR only to compare bodies after verification.
 
-## From a call to a read
-
-| Checked production step | Independent obligation | Where execution takes over |
-| --- | --- | --- |
-| [Generated calls](protocol.rs) | Plan the iterator step under the right caller, including a site without a lexical expression. Apply the registered target and its effects. | HIR traversal, resolution of the concrete callee and the implementation of the call summary |
-| [Selection](slots.rs) and [subscriptions](subscriptions.rs) | Include overlapping writes and deletion, register absent slots, schedule affected readers and invalidate active cached reads before reuse. | Concrete object, reference, membership and cache stores |
-| [Inspection](inspection.rs) | Preserve equivalence to uncached inventory lookup through admissible registrations, changes, connections, alias updates and cache clears. | Construction of the source sets and prototype dependencies supplied by the catalog |
-| [Field storage](storage.rs), [records](records.rs) and [carriers](carriers.rs) | Keep both matching fields, every required absence state and a reader for reachable storage. | Interner operations, recursive child merges, Pliron values and emitted conversions |
-| [Runtime lookup](lookup.rs) | Respect missing entries, present undefined, the integer-indexed barrier, the selected holder and data or accessor dispatch with the original receiver. | Heap access, built-in properties, JavaScript calls and actual exception transport |
-
-These contracts compose within their stated models. They do not prove a refinement from arbitrary JavaScript through emitted Wasm. In particular, evidence for source evaluation order and the actual invocation of a getter comes from [executable observations](../tests/fixtures/observations). A test that cannot enter a raw Wasm export says nothing about evaluation.
-
-## One order for each join
-
-[Order](laws.rs) requires a domain to give its own precision relation, legal values and a strictly increasing rank. Given a least upper bound, one theorem yields idempotence, commutativity, associativity and monotonicity. [Monotone](../runtime/abi/src/join.rs) also derives the test for an already covered input and the condition for strict advancement. Reoffering a member of the summarized history cannot advance it. The history is erased.
-
-[Numeric types](lattice.rs) use inclusion of represented values. The proof covers canonical numeric forms. It excludes general structural widening, contextual acceptance, storage compatibility and history-dependent recursion limits. For example, limiting a recursive join can widen one direction first. The structural proof instead checks pairing by field name and the two operands at the actual merge. Replacing the right operand by the left loses a value supplied only by the right field.
-
-MIR propagates possible values forward and [demand](requirements.rs) backward. For one result with U offers and R return sites, service scans at most 7R sites and costs at most 3U + 49 + 14R. [Binding](selecting.rs) distinguishes visits V from changes U to its observed ports. With arity A and at most K candidates, the bound is 5V + 4U + 2 + (3K + 2)A + 2K(U + 1). [Placement](sharing.rs) favors the narrowest compatible signature, then the least growth, then the earliest context. This is a local choice. Finite height alone gives no bound on the number of contexts created.
-
-[Range widening](carriers.rs) must enclose both inputs. A moving endpoint jumps as far as the [applicable integer carriers](numeric.rs) permit. Shared storage and specialized literals keep all choices open. A fixed integer requires its entire width. An ordinary number without a fixed width can widen immediately. For example, widening an array slot from 1 to include 2 must preserve both signed and unsigned byte choices. Going to the largest 128-bit integer instead made a later merge with a signed 32-bit value require a tagged carrier that the array lacked.
-
-## Descriptor propagation
-
-An inventory belongs to a particular origin and inspection kind. Its local observation K is the ordered set of part and key pairs. Across an inspection edge, a symbolic argument key becomes `Any` and the part survives. Q keeps first occurrences in this image. [Factorization](boundary.rs) checks the receiver obtains the same result from the raw key or its image, including after an extension.
-
-```text
-Q(K followed by Δ) = ordered_union(Q(K), Q(Δ))
-```
-
-An inventory delivery is due for a source, an exported pair and an inspection target. The [problem](drain.rs) defines live facts by the least solution of seed and edge constraints, independently of allocated entries, visits and cache epochs. New exported pairs meet earlier targets. Late targets receive earlier pairs. A cycle can introduce a new premise. An unchanged image, an unrelated write or eviction creates no inventory delivery. A local change must still invalidate its own readers. Value, alias, order, effects and timing travel separately.
-
-### Cost model
-
-Count offers including duplicates, indexed probes including misses, entries examined and deliveries including redundant offers at the destination. [Scan](scan.rs) derives the exact sequence of positions from the [production access primitive](../crates/perry-mir/src/scan.rs). A scan ending on a failed lookup uses one additional position. Inventory delivery, inspection and MIR return service share this proof. The erased trace lives at issuance of a position, so adding a traversal through this interface requires no change to the caller’s accounting. The model trusts the work behind indexed adapters and does not instrument arbitrary Rust loops or hash table buckets.
-
-Let S count distinct seeds, E the inspection edges, A all external submissions including repeats, R inventory rows and I the origin directory extent. At quiescence F counts live local pairs and X counts exported pairs summed over rows. For each row i let Dᵢ be its inspection targets and J = Σ |Q(Kᵢ)| × |Dᵢ|.
-
-- [Discharge](discharge.rs) and [drain](drain.rs) give exactly A + J admission probes. F ≤ S + J. Transfer work is at most 2A + 4X + 4E + 5J, hence at most 2A + 4S + 4E + 9J.
-- [Wave expense](complexity.rs) includes directory, image, publication, notification and pending queue charges. With W previous waiter memberships it is at most I + 2A + 15W + 23S + 4E + 28J. For at most one export per row the last two terms reduce to 32E.
-- [Peak state](drain.rs) is at most R + I + C + 4F + 3E logical records for C connected contexts, including pending and scratch records. The production graph retains no set of discharged tuples. This bound excludes capacity, bytes, old interned sets outside the graph and process RSS.
-- [Source updates](source_updates.rs) cost at most 4B + 4027n per connection for B supplied sets. For growing sets n is the final cardinality. Otherwise it counts total symmetric differences starting from empty.
-
-The initial target of 16 units per distinct input failed. Repeated external submissions cost work, and distinct names supplied to disjoint empty targets can require quadratic live output. The same argument fails for 256 argument keys with one part. Their 256 inspections require just 256 deliveries. Bounded exports give linear transfer work in submissions, rows and edges. Bounded fan-out gives linear work in submissions, live facts and edges. Hash membership assumes expected constant cost and amortized growth. These are local results. They place no limit on scheduling the entire compiler, importing origins across all calls or running user code.
-
-### Cost-only negative controls
-
-The [mutation suite](mutate.py) separates semantic, work and space obligations. A timeout, harness failure, unrelated rejection or compilation failure earns no credit. The redundant read mutant adds only a loop over earlier positions to `Row::contributions`. All ghost code and counters stay fixed. On n distinct keys and n late consumers the original performs n(n + 1) probes. The mutant adds n²(n − 1)/2. At 256 this changes 65,792 probes to 8,421,632 while preserving 65,536 deliveries and 66,048 retained records. Earlier accounting at successful delivery accepted the defect.
-
-Other controls replay old deliveries, forward raw argument keys, retain discharge history, revisit unchanged source branches or reselect a call without new evidence. The [ownership ledger](ownership.md) counts shared production decisions separately from proof coverage and code size.
+[Observation tests](../tests/integration/object_test.rs) use a numeric probe for the raw Wasm export. The numeric harness expects an f64 result. A dynamic result can be a boxed pointer and fails that admission check. The command harness exercises the uncoerced result.

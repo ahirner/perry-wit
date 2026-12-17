@@ -14,17 +14,8 @@ pub(super) open spec fn flat<T:RecordModel>(t:&T,s:Seq<Ty>)->bool {
 proof fn appended<T:RecordModel>(t:&T,s:Seq<Ty>,c:Ty)
     ensures denotation(t,s.push(c))==denotation(t,s).union(t.values(c)),
 {
-    let b=s.push(c);
-    assert forall|o:Observation| #[trigger] denotation(t,b).contains(o) <==>
-        denotation(t,s).contains(o) || t.values(c).contains(o) by {
-        if denotation(t,b).contains(o) {
-            let i=choose|i:int| 0<=i<b.len() && t.values(#[trigger] b[i]).contains(o);
-            if i<s.len(){assert(b[i]==s[i]);}
-        } else if denotation(t,s).contains(o) {
-            let i=choose|i:int| 0<=i<s.len() && t.values(#[trigger] s[i]).contains(o);
-            assert(b[i]==s[i]);
-        } else if t.values(c).contains(o) {assert(b[s.len() as int]==c);}
-    }
+    s.lemma_push_to_set_commute(c);
+    after_insert(t,s,s.push(c),c);
 }
 
 proof fn after_insert<T:RecordModel>(t:&T,x:Seq<Ty>,y:Seq<Ty>,c:Ty)
@@ -64,9 +55,7 @@ proof fn flattened_term<T:RecordModel>(t:&T,x:Seq<Ty>,y:Seq<Ty>,c:Ty)
         }
     }
 }
-}
 
-verus! {
 spec fn present(t:Ty)->bool { t!=Ty::VOID && t!=Ty::NULL }
 
 spec fn explicit<T:RecordModel>(t:&T,x:Seq<Ty>)->bool {
@@ -119,9 +108,7 @@ proof fn conflict_step<T:RecordModel>(t:&T,x:Seq<Ty>,ty:Ty)
         assert(y[i]==x[i]);
     }
 }
-}
 
-verus! {
 struct Cap {
     number:Ty,
     patterns:Option<RegexShape>,
@@ -215,9 +202,7 @@ proof fn truth<T:RecordModel>(t:&T,a:Ty,b:Ty)
         t.tag(b) is Boolean || t.tag(b) is BooleanLiteral,
     ensures t.values(a).union(t.values(b)) == t.values(Ty::BOOLEAN),
 {}
-}
 
-verus! {
 spec fn processed<T:RecordModel>(t:&T,x:Seq<Ty>,s:Scalars,kept:Seq<Ty>)->bool {
     &&& s.valid(t)
     &&& flat(t,kept)
@@ -267,9 +252,7 @@ proof fn entails_conflict<T:RecordModel>(t:&T,x:Seq<Ty>,z:Seq<Ty>)
         let (i,j)=choose |i:int,j:int| 0<=i<j<x.len() && t.tag(#[trigger] x[i]) is Promise && t.tag(#[trigger] x[j]) is Promise;
     }
 }
-}
 
-verus! {
 pub(super) closed spec fn normalized<T:RecordModel>(t:&T,x:Seq<Ty>,v:ISet<Observation>)->bool {
     &&& denotation(t,x).subset_of(v)
     &&& !conflict(t,x) ==> least(t,denotation(t,x),v)
@@ -279,9 +262,7 @@ proof fn stable_members<T:RecordModel>(t:&T,z:&T,x:Seq<Ty>)
     requires extends(t,z),known(t,x),
     ensures known(z,x),denotation(t,x)==denotation(z,x),
 {}
-}
 
-verus! {
 pub(super) closed spec fn compressed<T:RecordModel>(t:&T,z:&T,members:Seq<Ty>,out:Ty)->bool {
     exists |m:T,x:Seq<Ty>| extends(t,&m) && extends(&m,z) && #[trigger] flat(&m,x)
         && denotation(&m,x)==denotation(t,members) && normalized(&m,x,z.values(out))

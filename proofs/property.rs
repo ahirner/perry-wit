@@ -49,9 +49,7 @@ pub(super) open spec fn matches_slot<T:NameModel>(t:&T,a:Selector,b:Selector)->b
             _=>false,
         }
 }
-}
 
-verus! {
 impl Provenance {
     pub(super) open spec fn sources(self)->Members {
         match self {

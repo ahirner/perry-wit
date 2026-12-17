@@ -19,14 +19,6 @@ pub(super) open spec fn reading(active:Option<Reader>,readers:Seq<Reader>)->bool
     active.is_some() && readers.to_set().contains(active.unwrap())
 }
 
-pub(super) open spec fn sent<B:Marks>(a:Pending<B>,b:Pending<B>,r:Seq<Reader>)->bool {
-    &&& b.ready()
-    &&& b.paid()<=a.paid()+14*r.len()
-    &&& b.cost()<=a.cost()+2*r.len()
-    &&& b.live()==queued(a.live(),r)
-    &&& b.notices()==a.notices()+r
-}
-
 pub(super) open spec fn coherent<C:Cache>(a:C,b:C,stale:bool)->bool {
     if stale {b.vacant()}else{b==a}
 }
@@ -38,9 +30,7 @@ spec fn awake<L:Readers>(a:Dependency<L>,b:Dependency<L>,active:Option<Reader>)-
     &&& b.projected==a.projected
     &&& b.delivery==a.delivery
 }
-}
 
-verus! {
 pub(super) struct Registered {
     pub(super) readers:Seq<Reader>,
     pub(super) projected:u16,
@@ -122,9 +112,7 @@ pub(super) open spec fn assigned<L:Readers,C>(a:Subscriptions<L,C>,b:Subscriptio
     &&& unchanged(a,b,f)
     &&& b.memo()==a.memo()
 }
-}
 
-verus! {
 pub(super) open spec fn added<L:Readers,C>(a:Subscriptions<L,C>,b:Subscriptions<L,C>,f:Fact,owner:InstanceId,project:bool)->bool {
     let x=a.dependency(f);
     let y=b.dependency(f);
@@ -136,13 +124,11 @@ pub(super) open spec fn added<L:Readers,C>(a:Subscriptions<L,C>,b:Subscriptions<
     &&& project && a.active()==Some(current(a.site(),owner)) ==> b.watches(f)
     &&& a.retains(b)
 }
-}
 
-verus! {
 pub(super) open spec fn marked<L:Readers,C:Cache,B:Marks>(a:Subscriptions<L,C>,b:Subscriptions<L,C>,p:Pending<B>,q:Pending<B>,f:Fact)->bool {
     let x=a.dependency(f);
     let y=b.dependency(f);
-    &&& sent(p,q,x.readers)
+    &&& p.offers(q,x.readers)
     &&& unchanged(a,b,f)
     &&& b.ready()
     &&& y.delivery==x.delivery

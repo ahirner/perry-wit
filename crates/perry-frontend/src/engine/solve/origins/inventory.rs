@@ -38,11 +38,11 @@ impl Keys for PropertySet {
     fn empty() -> Self {
         Self::default()
     }
-    fn snapshot(&self) -> Self {
-        self.clone()
+    fn snapshot(source: perry_mir::scan::Position<&Self>) -> Self {
+        source.index().clone()
     }
-    fn offer(&mut self, key: Key) -> bool {
-        self.insert(key)
+    fn offer(&mut self, key: perry_mir::scan::Position<Key>) -> bool {
+        self.insert(key.index())
     }
     fn entry(&self, index: perry_mir::scan::Position) -> Option<Key> {
         #[cfg(test)]

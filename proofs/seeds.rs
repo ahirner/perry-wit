@@ -11,19 +11,19 @@ spec fn inputs(v:Seq<Projection>,t:Target,kind:Inventory,n:nat,s:Set<Key>)->bool
 }
 
 impl<S:Keys> Descriptors<S> {
-    pub(super) closed spec fn seeded<R:Rows>(self,col:Column<'_,R>,kind:Inventory)->bool {
+    pub(super) closed spec fn seeded<R:Rows>(self,col:Column<'_,R>,kind:Inventory,n:nat)->bool {
         let v=col.table.records();
         &&& self.valid()
         &&& inputs(v,col.target,kind,0,self.local.entries().to_set())
-        &&& self.attempts@<=height(v,col.target,v.len())
+        &&& self.attempts.probes()<=n==height(v,col.target,v.len())
     }
 
-    spec fn collecting<R:Rows>(self,col:Column<'_,R>,kind:Inventory,c:Cursor,visits:nat)->bool {
+    spec fn collecting<R:Rows>(self,col:Column<'_,R>,kind:Inventory,c:Cursor,n:nat)->bool {
         let v=col.table.records();
         &&& self.valid()
         &&& inputs(v,col.target,kind,c.limit(),self.local.entries().to_set())
-        &&& self.attempts@<=visits
-        &&& visits+height(v,col.target,c.limit())==height(v,col.target,v.len())
+        &&& crate::slots::valid(v) && c.follows(v,col.target)
+        &&& self.attempts.probes()<=n && n+height(v,col.target,c.limit())==height(v,col.target,v.len())
     }
 
     proof fn first<R:Rows>(self,col:Column<'_,R>,kind:Inventory,c:Cursor)
@@ -41,14 +41,14 @@ impl<S:Keys> Descriptors<S> {
     }
 
     proof fn scanned<R:Rows>(self,z:Self,col:Column<'_,R>,kind:Inventory,a:Cursor,b:Cursor,row:Projection,n:nat)
-        requires self.collecting(col,kind,a,n),a.follows(col.table.records(),col.target),
+        requires n>0,self.collecting(col,kind,a,(n-1) as nat),
             b.ready(col.table.records()),stepped(a,b,col.table.records(),row),
-            z.valid(),z.attempts@<=self.attempts@+1,
+            z.valid(),z.attempts.probes()<=self.attempts.probes()+1,
             z.local.entries().to_set()==match row.address.1{
                 Selector::Member(p,k) if selects(kind,(p,k))=>self.local.entries().to_set().insert((p,k)),
                 _=>self.local.entries().to_set(),
             },
-        ensures z.collecting(col,kind,b,n+1),b.follows(col.table.records(),col.target),b.limit()<a.limit(),
+        ensures z.collecting(col,kind,b,n),b.limit()<a.limit(),
     {
         let v=col.table.records();
         let t=col.target;
@@ -62,9 +62,7 @@ impl<S:Keys> Descriptors<S> {
         }
     }
 }
-}
 
-verus! {
 pub(super) struct SourceFacts {
     pub(super) allocated:bool,
     pub(super) invoke:bool,
@@ -103,7 +101,7 @@ impl SourceFacts {
     spec fn includes(self,k:Key)->bool {k.0!=Part::Data && self.classes.contains(k)}
 
     pub(super) closed spec fn with_classes<S:Keys>(self,a:Descriptors<S>,b:Descriptors<S>)->bool {
-        &&& b.valid() && b.attempts@<=a.attempts@+self.classes.len()
+        &&& b.valid() && b.attempts.probes()<=a.attempts.probes()+self.classes.len()
         &&& forall|k:Key| #[trigger] b.local.entries().to_set().contains(k)==(self.includes(k) || a.local.entries().to_set().contains(k))
     }
 
@@ -143,22 +141,20 @@ pub(super) closed spec fn requested<H:CatalogModel>(caller:&H,z:&H,a:Address,id:
         let d=x.dependency(Fact::Origin(a.0)).delivery;
         &&& access(z) && z.sources()==caller.sources()
         &&& x.preserves(y)
-        &&& h.has(id) && h.located(a,Some(id))
+        &&& h.has(id) && h.located(a,Some(id)) && h@.total().inspections==g@.total().inspections
         &&& if find(g@.index,a).is_some(){state(caller)==state(z)}else{
             &&& h.problem@==g.problem@.with_origin(a,h.local(id).to_set())
             &&& h@.rows.drop_last()==g@.rows && h@.rows.len()==g@.rows.len()+1
-            &&& h.connected@==g.connected@ && h.high@>=g.high@
-            &&& h.offers@<=g.offers@+caller.sources().visits(a)
-            &&& h.work@-g.work@==h.offers@-g.offers@
+            &&& h.connected@==g.connected@ && h.pops==g.pops
+            &&& h@.total().pairs==g@.total().pairs
+            &&& 0<=h@.total().probes-g@.total().probes<=caller.sources().visits(a)
             &&& forall|k:Key| #[trigger] h.local(id).to_set().contains(k)==caller.sources().selects(a,k)
             &&& object.demand(d) && x.watches(Fact::Origin(a.0)) ==> y.memo().vacant()
             &&& object.demand(d) ==> x.dependency(Fact::Origin(a.0)).readers.to_set().subset_of(
                     z.worklist().notices().skip(caller.worklist().notices().len() as int).to_set())
         }
     }
-}
 
-verus! {
 proof fn issue<H:CatalogModel>(x:&H,a:&H,b:&H,id:OriginId)
     requires access(x),shared(x,a,id),marked(a.subscriptions(),b.subscriptions(),a.worklist(),b.worklist(),Fact::Origin(id)),
     ensures ({

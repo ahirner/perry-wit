@@ -6,6 +6,24 @@ pub(crate) open spec fn costed()->bool {false}
 #[cfg(not(semantics_only))]
 pub(crate) open spec fn costed()->bool {true}
 
+// Only the changed coordinate can change the total.
+pub open spec fn count(n:nat,f:spec_fn(int)->nat)->nat
+    decreases n,
+{
+    if n==0 {0} else {count((n-1) as nat,f)+f(n-1)}
+}
+
+pub proof fn replace_at(n:nat,i:int,f:spec_fn(int)->nat,g:spec_fn(int)->nat)
+    requires forall|j:int| 0<=j<n && j!=i ==> #[trigger] f(j)==g(j),
+    ensures count(n,g)-count(n,f)==if 0<=i<n {g(i)-f(i)}else{0int},
+    decreases n,
+{
+    if n>0 {
+        replace_at((n-1) as nat,i,f,g);
+        if i!=n-1 {assert(f(n-1)==g(n-1));}
+    }
+}
+
 // Full coverage at the independently derived cardinality is a bijection.
 pub(crate) proof fn bijection<T>(required:Set<T>, trace:Seq<T>)
     requires required.len()==trace.len(), required.subset_of(trace.to_set()),
@@ -33,6 +51,64 @@ pub open spec fn accumulate<S,T>(order:Seq<T>,input:Seq<S>,observe:spec_fn(S)->O
     }
 }
 
+pub proof fn prefix<T>(v:Seq<T>,i:int)
+    requires 0<=i<v.len(),
+    ensures v.take(i+1).drop_last()==v.take(i),v.take(i+1).last()==v[i],
+        v.take(i+1)==v.take(i).push(v[i]),v.take(i+1).to_set()==v.take(i).to_set().insert(v[i]),
+{
+    assert(v.take(i+1) =~= v.take(i).push(v[i]));
+    inserted(v.take(i),v[i],v.take(i+1));
+}
+
+pub proof fn send_next<T>(base:Seq<T>,v:Seq<T>,i:int)
+    requires 0<=i<v.len(),
+    ensures (base+v.take(i)).push(v[i])==base+v.take(i+1),v.take(i+1).drop_last()==v.take(i),
+        v.take(i+1).last()==v[i],v.take(i+1).to_set()==v.take(i).to_set().insert(v[i]),
+{
+    prefix(v,i);
+}
+
+pub open spec fn ordered_union<T>(order:Seq<T>,more:Seq<T>)->Seq<T> {
+    accumulate(order,more,|t:T|Some(t))
+}
+
+pub proof fn membership<T>(a:Seq<T>,b:Seq<T>)
+    ensures ordered_union(a,b).to_set()==a.to_set().union(b.to_set()),
+        a.no_duplicates() ==> ordered_union(a,b).no_duplicates(),
+        ordered_union(a,b).len()<=a.len()+b.len(),
+{
+    accumulated(a,b,|t:T|Some(t));
+}
+
+pub proof fn concatenate<S,T>(s:Seq<T>,a:Seq<S>,b:Seq<S>,f:spec_fn(S)->Option<T>)
+    ensures accumulate(s,a+b,f)==accumulate(accumulate(s,a,f),b,f),
+    decreases b.len(),
+{
+    if b.len()>0 {
+        assert((a+b).drop_last() =~= a+b.drop_last());
+        concatenate(s,a,b.drop_last(),f);
+    } else {assert(a+b==a);}
+}
+
+pub proof fn last_witness<S>(s:Seq<S>,p:spec_fn(S)->bool)
+    requires s.len()>0,
+    ensures (exists|x:S| #[trigger] s.to_set().contains(x) && p(x)) <==>
+        p(s.last()) || (exists|x:S| #[trigger] s.drop_last().to_set().contains(x) && p(x)),
+{
+    let b=s.drop_last();
+    assert(b.push(s.last()) =~= s);
+    inserted(b,s.last(),s);
+    assert(s.to_set().contains(s.last()));
+    if exists|x:S| #[trigger] s.to_set().contains(x) && p(x) {
+        let x=choose|x:S| #[trigger] s.to_set().contains(x) && p(x);
+        if x!=s.last() {assert(b.to_set().contains(x));}
+    }
+    if exists|x:S| #[trigger] b.to_set().contains(x) && p(x) {
+        let x=choose|x:S| #[trigger] b.to_set().contains(x) && p(x);
+        assert(s.to_set().contains(x));
+    }
+}
+
 pub proof fn accumulated<S,T>(start:Seq<T>,s:Seq<S>,f:spec_fn(S)->Option<T>)
     ensures
         forall|w:T| #[trigger] accumulate(start,s,f).to_set().contains(w) <==>
@@ -46,22 +122,10 @@ pub proof fn accumulated<S,T>(start:Seq<T>,s:Seq<S>,f:spec_fn(S)->Option<T>)
     let k=s.last();
     let r=accumulate(start,p,f);
     accumulated(start,p,f);
-    assert(p.push(k) =~= s);
-    inserted(p,k,s);
     if let Some(x)=f(k) {inserted(r,x,add(r,x));}
     assert forall|w:T| #[trigger] accumulate(start,s,f).to_set().contains(w) <==>
         start.to_set().contains(w) || (exists|a:S| #[trigger] s.to_set().contains(a) && f(a)==Some(w)) by {
-        if exists|a:S| #[trigger] p.to_set().contains(a) && f(a)==Some(w) {
-            let a=choose|a:S| #[trigger] p.to_set().contains(a) && f(a)==Some(w);
-            assert(s.to_set().contains(a));
-        }
-        if exists|a:S| #[trigger] s.to_set().contains(a) && f(a)==Some(w) {
-            let a=choose|a:S| #[trigger] s.to_set().contains(a) && f(a)==Some(w);
-            if a!=k {assert(p.to_set().contains(a));}
-        }
-        assert(s.to_set().contains(k));
-        assert(r.to_set().contains(w)==(start.to_set().contains(w) ||
-            exists|a:S| #[trigger] p.to_set().contains(a) && f(a)==Some(w)));
+        last_witness(s,|x:S| f(x)==Some(w));
     }
 }
 
@@ -75,7 +139,6 @@ pub(crate) proof fn inserted<T>(s: Seq<T>, v: T, r: Seq<T>)
         s.lemma_push_to_set_commute(v);
         if s.no_duplicates() && !s.contains(v) {
             s.unique_seq_to_set();
-            assert(!s.to_set().contains(v));
             r.lemma_no_dup_set_cardinality();
         }
     }

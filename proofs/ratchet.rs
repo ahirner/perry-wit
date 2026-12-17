@@ -21,6 +21,7 @@ struct Snapshot {
     overhead:nat,
     owned:nat,
     offers:nat,
+    inspections:nat,
 }
 
 impl<S:Keys> Row<S> {
@@ -29,7 +30,7 @@ impl<S:Keys> Row<S> {
             address:(self.origin@,self.kind), local:self.keys.local.entries(),
             visible:self.keys.visible(), consumers:self.consumers@,
             overhead:self.keys.overhead(),owned:self.occupied(),
-            offers:self.keys.attempts@+self.requests@,
+            offers:self.keys.attempts.probes()+self.requests.probes(), inspections:self.requests.probes(),
         }
     }
 
@@ -43,7 +44,7 @@ impl<S:Keys> Row<S> {
 }
 
 impl Snapshot {
-    spec fn compact(self) -> bool { self.owned <= 1 + 2*self.k() + self.d() }
+    spec fn compact(self) -> bool { self.owned == 1 + self.k() + self.d() + if self.overhead>0 {self.q()} else {0nat} }
 
     spec fn valid(self) -> bool {
         summarized(self.local,self.visible,self.overhead)
@@ -70,7 +71,7 @@ impl Snapshot {
     }
     spec fn extends(self, prev: Snapshot, input: Input) -> bool {
         let fresh = !prev.includes(input);
-        &&& self.address == prev.address
+        &&& self.address == prev.address && self.inspections==prev.inspections+(input is Inspection) as nat
         &&& self.local == match input {
             Input::Descriptor(key) => add(prev.local,key),
             _ => prev.local,
@@ -112,8 +113,6 @@ impl Input {
     {
         broadcast use vstd::set::Set::lemma_map_contains;
     }
-
-    spec fn work(self, row: Snapshot) -> int { 4 + 4*pairs(Some(self),row) }
 }
 
 spec fn pairs(plan: Option<Input>, row: Snapshot) -> int {
@@ -207,9 +206,6 @@ proof fn sending(row:Snapshot,base:Seq<Contribution>,trace:Seq<Contribution>,key
 {
     let next=trace.push((t,key));
     assert(next.drop_last()==trace && next.last()==(t,key));
-    assert forall |i:int| 0<=i<next.len() implies row.applies(#[trigger] next[i]) by {
-        if i<trace.len() {assert(next[i]==trace[i]);}
-    }
     assert forall |x:InventoryId| #[trigger] delivered_keys(next,x)==
         (if prior.insert(t).contains(x){add(delivered_keys(base,x),key)}else{delivered_keys(base,x)}) by {
         let v=delivered_keys(base,x);
@@ -224,21 +220,6 @@ impl Batch {
         &&& self.reads.traversed(start,if input is Inspection {row.q()+1} else {0nat})
     }
 
-    proof fn account(self,start:Scan,input:Input,row:Snapshot)
-        requires row.valid(),self.measured(start,input,row),
-        ensures self.cost(input)==start.probes()+input.work(row),
-            self.reads.log().skip(start.probes() as int).no_duplicates(),
-            input is Inspection && summary(row.local).len()<=1 ==> self.cost(input)<=start.probes()+8,
-    {
-        self.reads.exact(start,if input is Inspection{row.q()}else{0nat},input is Inspection);
-    }
-
-    spec fn cost(self,input:Input)->nat {
-        self.reads.probes()+match input {
-            Input::Descriptor(_)=>4+4*self.items@.len(),
-            Input::Inspection(_)=>3+3*self.items@.len(),
-        }
-    }
 }
 
 proof fn selector(scan:Seq<Key>,s:Snapshot,i:int)
@@ -262,7 +243,7 @@ proof fn expanded(s:Snapshot,scan:Seq<Key>,i:int,t:InventoryId,b:Seq<Contributio
     if a==b.push((t,cross(scan[i]))) {
         sending(s,b,b,cross(scan[i]),Set::empty(),t);
     }
-    assert(scan.take(i+1).drop_last() =~= scan.take(i));
+    crate::coverage::prefix(scan,i);
 }
 
 spec fn destination(t:InventoryId)->spec_fn(Contribution)->Option<Key> {

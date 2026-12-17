@@ -26,13 +26,19 @@ pub(crate) open spec fn ordered<T:Order>(x:Seq<T>)->bool {
     forall|i:int,j:int| 0<=i<j<x.len() ==> #[trigger] x[i].ordinal()<#[trigger] x[j].ordinal()
 }
 
+pub(crate) open spec fn cut<T:Order>(v:Seq<T>,mid:int,i:int)->bool {
+    &&& 0<=i<=v.len()
+    &&& forall|j:int|0<=j<i ==> #[trigger] v[j].ordinal()<mid
+    &&& forall|j:int|i<=j<v.len() ==> mid<=#[trigger] v[j].ordinal()
+}
+
 pub(crate) open spec fn registered<T:Order>(a:Seq<T>,b:Seq<T>,v:T,i:usize)->bool {
     &&& ordered(b) && i<b.len() && b[i as int]==v
     &&& b.to_set()==a.to_set().insert(v)
     &&& if a.contains(v) {b==a} else {b==a.insert(i as int,v)}
 }
 
-proof fn positioned<T:Unique>(a:Seq<T>,i:int,v:T)
+pub(crate) proof fn positioned<T:Order>(a:Seq<T>,i:int,v:T)
     requires ordered(a), 0<=i<=a.len()<=usize::MAX,
         forall|j:int| 0<=j<i ==> #[trigger] a[j].ordinal()<v.ordinal(),
         forall|j:int| i<=j<a.len() ==> v.ordinal()<#[trigger] a[j].ordinal(),
@@ -56,11 +62,8 @@ proof fn positioned<T:Unique>(a:Seq<T>,i:int,v:T)
         }
     }
     assert(b.to_set() =~= a.to_set().insert(v));
-    assert(!a.contains(v));
-}
 }
 
-verus! {
 proof fn found<T:Unique>(a:Seq<T>,i:usize,v:T)
     requires ordered(a),i<a.len(),a[i as int].ordinal()==v.ordinal(),
     ensures a.contains(v),registered(a,a,v,i),
@@ -68,9 +71,7 @@ proof fn found<T:Unique>(a:Seq<T>,i:usize,v:T)
     a[i as int].injective(v);
     assert(a.to_set().insert(v) =~= a.to_set());
 }
-}
 
-verus! {
 proof fn begins<T:Order>(x:Seq<T>,y:Seq<T>,n:nat)
     requires ordered(x),ordered(y),x.to_set()==y.to_set(),n<=x.len(),
     ensures n<=y.len(),forall|i:int|0<=i<n ==> #[trigger] x[i]==y[i],

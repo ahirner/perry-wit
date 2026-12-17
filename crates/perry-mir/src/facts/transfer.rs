@@ -170,9 +170,11 @@ impl Solver {
         let body = &self.analysis.bodies[&self.analysis.keys[child].function];
         let parameter = body.parameters[position];
         let fixed = declared(&body.declared_args, position);
-        let mut facts = self.analysis.states[id].value(input);
-        facts.domain = Fact::Bottom;
-        self.update(child, parameter, facts);
+        self.update(
+            child,
+            parameter,
+            self.analysis.states[id].value(input).parameter(),
+        );
         self.heap_alias(
             ctx,
             id,

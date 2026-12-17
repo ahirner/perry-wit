@@ -52,6 +52,7 @@ macro_rules! structural_order {
 
 mod coverage;
 mod laws;
+mod fixed_point;
 #[vstd::prelude::verus_verify]
 pub mod join {
     use vstd::prelude::*;

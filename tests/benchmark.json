@@ -408,7 +408,7 @@
     "helper_functions": 157,
     "optimization": {
       "cleanup_rounds": 6,
-      "constraint_visits": 1913,
+      "constraint_visits": 1903,
       "numeric_contexts": 26,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
@@ -426,7 +426,7 @@
     "helper_functions": 175,
     "optimization": {
       "cleanup_rounds": 5,
-      "constraint_visits": 2402,
+      "constraint_visits": 2386,
       "numeric_contexts": 30,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
@@ -696,7 +696,7 @@
     "helper_functions": 0,
     "optimization": {
       "cleanup_rounds": 4,
-      "constraint_visits": 112,
+      "constraint_visits": 107,
       "numeric_contexts": 8,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
@@ -718,7 +718,7 @@
     "helper_functions": 0,
     "optimization": {
       "cleanup_rounds": 2,
-      "constraint_visits": 51,
+      "constraint_visits": 50,
       "numeric_contexts": 2,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
@@ -762,7 +762,7 @@
     "helper_functions": 42,
     "optimization": {
       "cleanup_rounds": 3,
-      "constraint_visits": 370,
+      "constraint_visits": 363,
       "numeric_contexts": 12,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,

@@ -92,9 +92,7 @@ pub(super) fn deliver<V, S: Returns<V>>(
     ))]
     while i < count {
         proof! {
-            let order=routed(sink.sites(child,position),child,incoming);
-            assert((old(sink).sent()+order.take(i as int)).push((child,sink.sites(child,position)[i as int],incoming))
-                =~= old(sink).sent()+order.take(i+1));
+            crate::coverage::send_next(old(sink).sent(), routed(sink.sites(child,position),child,incoming), i as int);
         }
         let value = sink.value(child, position, scan.at(i));
         sink.require(child, value, incoming);

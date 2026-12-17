@@ -1,4 +1,4 @@
-use crate::{Integer, carriers::{Range, Fact}, laws::Order};
+use crate::{Integer, carriers::{ArgumentDomain, Range, Fact}, laws::Order};
 use vstd::prelude::*;
 
 verus! {
@@ -93,6 +93,12 @@ impl Range {
     }
 
 
+}
+
+impl ArgumentDomain {
+    pub(crate) open spec fn fixed(self)->Option<Integer> {
+        match self {Self::Integer(d)=>Some(d),_=>None}
+    }
 }
 
 impl Fact {

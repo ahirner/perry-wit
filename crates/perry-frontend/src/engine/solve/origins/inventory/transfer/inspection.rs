@@ -14,32 +14,32 @@ pub(in crate::engine::solve) fn collect_properties<H: Catalog>(
 ) -> H::Fields {
     let mut keys = H::Fields::empty();
     let mut reads = Scan::new();
+    let mut offers = Scan::new();
     if let Some(key) = unknown {
-        keys.offer(key);
+        keys.offer(offers.probe(key));
     }
     let mut walk = members.walk();
-    proof_decl! { let ghost mut ids=Seq::<OriginId>::empty(); let ghost q=scope(host.sources().sets,kind,members,unknown); }
-    proof! {walk::identify(host.sources().sets,members,27);}
+    let mut requests = Scan::new();
+    proof_decl! { let ghost q=scope(host.sources().sets,kind,members,unknown); }
     #[cfg_attr(verus_keep_ghost,verus_spec(
         invariant q==scope(old(host).sources().sets,kind,members,unknown),can_read(old(host),reader,members),
-            q.progress(old(host),host,walk,ids,keys.entries(),q.cost(&reads,ids.len())),
+            q.progress(old(host),host,walk,requests.log(),keys.entries(),(reads.probes(),offers.probes())),
         decreases walk.fuel(old(host).sources().sets),
     ))]
     loop {
-        proof_decl! { let ghost a=(*host,walk,keys.entries(),q.cost(&reads,ids.len())); }
+        proof_decl! { let ghost a=(*host,walk,keys.entries(),(reads.probes(),offers.probes()),requests.log()); }
         let Some(source) = walk.next(host.sets()) else {
-            proof! { q.completed(old(host),host,a.1,ids,keys.entries(),q.cost(&reads,ids.len()),walk); }
+            proof! { q.completed(old(host),host,a.1,a.4,a.2,a.3,walk); }
             return keys;
         };
-        proof! { q.ready_for(old(host),host,a.1,ids,keys.entries(),q.cost(&reads,ids.len()),source); }
-        let id = host.request_inventory(source, kind);
+        proof! { q.ready_for(old(host),host,a.1,a.4,a.2,a.3,source); }
+        let id = host.request_inventory(&mut requests, source, kind);
         proof_decl! { let ghost b=*host; }
         let (graph, readers, _) = host.network();
         let fields = graph.read(readers, reader, id);
-        keys.append_keys(fields, &mut reads);
+        keys.append_keys(fields, &mut reads, &mut offers);
         proof! {
-            q.step(old(host),&a.0,&b,host,reader,a.1,walk,ids,a.2,a.3,source,id);
-            ids=ids.push(source);
+            q.step(old(host),&a.0,&b,host,reader,a.1,walk,a.4,a.2,a.3,source,id);
         }
     }
 }

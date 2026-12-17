@@ -136,12 +136,7 @@ proof fn projection<T:RecordModel>(pre:&T,t:&T,a:Ty,b:Ty,c:Ty,n:NameId,v:Observa
     let f=t.fields(c).unwrap();
     let names=Seq::new(x.len(),|i:int| x[i].name);
     let more=Seq::new(y.len(),|i:int| y[i].name);
-    assert(names.no_duplicates()) by {
-        assert forall |i:int,j:int| 0<=i<names.len() && 0<=j<names.len() && i!=j
-            implies #[trigger] names[i]!=#[trigger] names[j] by {
-            if i<j {assert(x[i].name!=x[j].name);} else {assert(x[j].name!=x[i].name);}
-        }
-    }
+    assert(names.no_duplicates());
     assert forall |i:int| 0<=i<names.len() implies more.contains(#[trigger] names[i]) by {
         let j=choose |j:int| 0<=j<y.len() && same_field(x[i],y[j]) &&
             pre.values(y[j].ty).subset_of(t.values(f[i].ty));
@@ -160,7 +155,6 @@ proof fn projection<T:RecordModel>(pre:&T,t:&T,a:Ty,b:Ty,c:Ty,n:NameId,v:Observa
         let k=choose |k:int| 0<=k<y.len() && same_field(x[i],y[k]) &&
             pre.values(y[k].ty).subset_of(t.values(f[i].ty));
         assert(more[j]==more[k]);
-        assert(j==k);
         assert(t.values(f[i].ty).contains(v));
     }
 }

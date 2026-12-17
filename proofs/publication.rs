@@ -3,6 +3,11 @@ spec fn announced(a:Address,source:OriginId,k:Key,n:int)->bool {
     a.0==source && match a.1 {Inventory::Own=>n>0,Inventory::Accessors=>n>1 && k.0!=Part::Data}
 }
 
+spec fn offered(g:State,source:OriginId,k:Key,n:int)->nat {
+    (n>0 && find(g.index,(source,Inventory::Own)).is_some()) as nat +
+    (n>1 && k.0!=Part::Data && find(g.index,(source,Inventory::Accessors)).is_some()) as nat
+}
+
 impl<S:Keys> Inventories<S> {
     pub(super) closed spec fn published<L:Readers,C:Cache,B:Marks>(self,z:Self,r:Subscriptions<L,C>,s:Subscriptions<L,C>,
         p:Pending<B>,q:Pending<B>,source:OriginId,k:Key,n:int)->bool{
@@ -10,21 +15,12 @@ impl<S:Keys> Inventories<S> {
         let b=z.problem@;
         &&& z.established() && a.base.len()==b.base.len()
         &&& b.extends(a) && z@.index==self@.index && z.connected@==self.connected@
-        &&& z.offers@<=self.offers@+n && z.high@>=self.high@
+        &&& costed() ==> self@.extends_work(z@,offered(self@,source,k,n))
         &&& wave(self@,r,p).wakes(wave(z@,s,q))
         &&& forall|i:int|0<=i<a.base.len() ==> {
             let item=#[trigger] a.base[i];
             b.base[i]==if announced(item.address,source,k,n) {Premise{keys:item.keys.insert(k),..item}}else{item}
         }
-    }
-
-    proof fn unpublished<L:Readers,C:Cache,B:Marks>(self,r:Subscriptions<L,C>,p:Pending<B>,source:OriginId,k:Key)
-        requires self.established(),r.ready(),p.ready(),
-        ensures self.published(self,r,r,p,p,source,k,0),
-    {
-        assert(p.notices().skip(p.notices().len() as int) =~= seq![]);
-        assert(Seq::<Reader>::empty().to_set() =~= Set::empty());
-        assert(p.live().to_set().union(Set::empty()) =~= p.live().to_set());
     }
 
     proof fn published_next<L:Readers,C:Cache,B:Marks>(self,r:Subscriptions<L,C>,p:Pending<B>,a:Self,x:Subscriptions<L,C>,u:Pending<B>,
@@ -37,6 +33,7 @@ impl<S:Keys> Inventories<S> {
             }else{a==b && x==y && u==v},
         ensures self.published(b,r,y,p,v,source,k,n+1),
     {
+        hide(Wave::wakes);
         let start=wave(self@,r,p);
         let before=wave(a@,x,u);
         let end=wave(b@,y,v);

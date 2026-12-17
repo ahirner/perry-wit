@@ -20,7 +20,7 @@ proof fn decimal_step(s:Seq<u8>,n:int)
     ensures digits(s.take(n+1)),scale(n+1)==10*scale(n),scale(n)<=1_000_000_000,
         decimal(s.take(n+1))==10*decimal(s.take(n))+s[n]-48,
 {
-    assert(s.take(n+1).drop_last() =~= s.take(n));
+    crate::coverage::prefix(s,n);
     assert forall|i:int| 0<=i<n+1 implies 48<=#[trigger] s.take(n+1)[i]<=57 by {
         if i<n {assert(s.take(n+1)[i]==s.take(n)[i]);}
     }
@@ -34,7 +34,6 @@ proof fn lower(s:Seq<u8>)
 {
     if s.len()!=1 {
         let p=s.drop_last();
-        assert(p[0]==s[0]);
         assert forall|i:int| 0<=i<p.len() implies 48<=#[trigger] p[i]<=57 by {assert(p[i]==s[i]);}
         lower(p);
         if p.len()==10 {assert(scale(9)==1_000_000_000int) by(compute);}

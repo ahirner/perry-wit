@@ -17,7 +17,7 @@ pub open spec fn due<T>(p:Seq<T>,s:Set<T>)->Seq<T>
     }
 }
 
-spec fn except<T>(p:Seq<T>,r:T)->Seq<T> {
+pub open spec fn except<T>(p:Seq<T>,r:T)->Seq<T> {
     p.filter(|x:T| x!=r)
 }
 
@@ -45,7 +45,6 @@ proof fn restrict<T>(p:Seq<T>,s:Set<T>,r:T)
         assert(a.push(x) =~= p);
         inserted(a,x,p);
         assert(!earlier.to_set().contains(x));
-        assert(!earlier.contains(x));
         assert(b.remove(r) =~= s.remove(r).remove(x));
         if s.contains(x) {
             let t=due(p,s);
@@ -54,8 +53,6 @@ proof fn restrict<T>(p:Seq<T>,s:Set<T>,r:T)
         }
         assert(due(p,s).contains(r)==due(p,s).to_set().contains(r));
         assert(due(p,s.remove(r)).len()==due(a,b.remove(r)).len()+if s.contains(x) && r!=x{1nat}else{0nat});
-    } else {
-        assert(!due(p,s).contains(r));
     }
 }
 
@@ -85,27 +82,12 @@ proof fn compact_order<T>(p:Seq<T>)
         assert(!q.contains(r)) by {
             if q.contains(r) {let i=q.index_of(r);assert(p[i]==p[p.len()-1]);}
         }
-        assert(q.no_duplicates());
         compact_order(q);
         inserted(q,r,p);
         assert(p.to_set().remove(r) =~= q.to_set());
     }
 }
 
-pub open spec fn queued<T>(order:Seq<T>,more:Seq<T>)->Seq<T> {
-    crate::coverage::accumulate(order,more,|t:T|Some(t))
-}
-
-pub proof fn membership<T>(a:Seq<T>,b:Seq<T>)
-    ensures queued(a,b).to_set()==a.to_set().union(b.to_set()),
-        a.no_duplicates() ==> queued(a,b).no_duplicates(),
-        queued(a,b).len()<=a.len()+b.len(),
-{
-    crate::coverage::accumulated(a,b,|t:T|Some(t));
-}
-}
-
-verus! {
 proof fn suffix<T>(p:Seq<T>,i:int,r:T)
     requires 0<=i<p.len(),r==p[i],
     ensures p.skip(i).to_set()==p.skip(i+1).to_set().insert(r),
@@ -135,16 +117,6 @@ proof fn assigned<T:Key,B:MarkModel<T>>(b:B,a:B,r:T,on:bool,changed:bool)
     else {assert(a.active() =~= b.active().remove(r));}
 }
 
-struct Log<T> { notices:Seq<T>, cost:nat }
-
-impl<T> Log<T> {
-    spec fn new()->Self{Self{notices:seq![],cost:0}}
-    spec fn charge(self,cost:nat)->Self{Self{cost:self.cost+cost,..self}}
-    spec fn offered(self,t:T,fresh:bool)->Self{
-        Self{notices:self.notices.push(t),cost:self.cost+if fresh{1nat}else{0nat}}
-    }
-}
-
 impl<T:Key,B:Marks<T>,const W:bool> Worklist<T,B,W> {
     pub closed spec fn live(self)->Seq<T> { due(self.order@,self.scheduled.active()) }
     spec fn well(self)->bool {
@@ -154,29 +126,50 @@ impl<T:Key,B:Marks<T>,const W:bool> Worklist<T,B,W> {
     }
     pub closed spec fn ready(self)->bool {
         self.well() && (self.live().len()==0 ==> self.order@.len()==0) &&
-            (space() ==> self.order@.len()<=2*self.live().len())
+            (space() ==> self.stale()<=self.live().len())
     }
-    pub closed spec fn notices(self)->Seq<T> {self.log@.notices}
+    pub closed spec fn notices(self)->Seq<T> {self.submissions.log()}
+    pub closed spec fn stale(self)->nat {self.canceled as nat}
     pub closed spec fn resident(self)->nat {self.order@.len()}
-    pub closed spec fn cost(self)->nat {self.log@.cost}
-    pub closed spec fn paid(self)->nat {self.cost()+12*self.order@.len()}
+    pub closed spec fn probes(self)->(nat,nat,nat,nat) {
+        (self.marks.probes(),self.pushes.probes(),self.pops.probes(),self.restores.probes())
+    }
+
+    pub open spec fn changes(self,z:Self)->(int,int,int,int) {
+        let (a,b,c,d)=self.probes();
+        let (x,y,w,v)=z.probes();
+        (x-a,y-b,w-c,v-d)
+    }
+
+    pub open spec fn moves(self,z:Self,marks:int,pushes:int,pops:int,restores:int)->bool {
+        self.notices()==z.notices() && self.changes(z)==(marks,pushes,pops,restores)
+    }
+
+    pub open spec fn submitted(self,z:Self,n:int)->bool {
+        let fresh=z.resident()-self.resident();
+        z.ready() && z.stale()==self.stale() && 0<=fresh<=n && self.changes(z)==(n,fresh,0,0)
+    }
+
+    pub open spec fn offers(self,z:Self,items:Seq<T>)->bool {
+        self.submitted(z,items.len() as int) &&
+            z.notices()==self.notices()+items && z.live()==crate::coverage::ordered_union(self.live(),items)
+    }
 
     pub open spec fn empty(self)->bool {
-        self.ready() && self.live()==seq![] && self.notices()==seq![] && self.paid()==0
+        self.ready() && self.stale()==0 && self.live()==seq![] && self.notices()==seq![] && self.probes()==(0,0,0,0)
     }
 
     pub open spec fn enqueued(self,z:Self,w:T)->bool {
-        &&& z.ready() && z.notices()==self.notices().push(w)
+        &&& self.submitted(z,1) && z.notices()==self.notices().push(w)
         &&& z.live()==crate::coverage::add(self.live(),w)
         &&& z.live().to_set()==self.live().to_set().insert(w)
-        &&& z.paid()<=self.paid()+14
-        &&& z.cost()==self.cost()+if self.live().contains(w){1nat}else{2nat}
+        &&& z.resident()==self.resident()+(!self.live().contains(w)) as nat
     }
 
     proof fn inserted(self,z:Self,w:T,fresh:bool)
         requires self.ready(),z.scheduled.active()==self.scheduled.active().insert(w),fresh==!self.scheduled.active().contains(w),
             z.order@==if fresh{self.order@.push(w)}else{self.order@},
-            self.canceled==z.canceled,z.log@==self.log@.charge(1).offered(w,fresh),
+            self.canceled==z.canceled,z.notices()==self.notices().push(w), self.changes(z)==(1,fresh as int,0,0),
         ensures self.enqueued(z,w),
     {
         if fresh {
@@ -208,13 +201,14 @@ impl<T:Key,B:Marks<T>> Worklist<T,B,false>{
         &&& z.ready() && out.is_none()==(self.live().len()==0)
         &&& if let Some(w)=out {
             &&& self.live()[0]==w && z.live()==self.live().skip(1)
-            &&& z.live().to_set()==self.live().to_set().remove(w) && z.cost()==self.cost()+2
-        }else{z.cost()==self.cost()+1 && z.live()==self.live()}
+            &&& z.live().to_set()==self.live().to_set().remove(w)
+        }else{z.live()==self.live()}
+        &&& self.moves(z,out.is_some() as int,0,1,0)
     }
 
     proof fn removed(self,z:Self,w:T)
         requires self.ready(),self.order@.len()>0,self.order@[0]==w,z.order@==self.order@.skip(1),
-            z.scheduled.active()==self.scheduled.active().remove(w),z.log@==self.log@.charge(2),z.canceled==0,
+            z.scheduled.active()==self.scheduled.active().remove(w),self.moves(z,1,0,1,0),z.canceled==0,
         ensures self.popped(z,Some(w)),
     {
         popped(self.order@,z.order@,w);
@@ -223,10 +217,30 @@ impl<T:Key,B:Marks<T>> Worklist<T,B,false>{
 }
 
 impl<T:Key,B:Marks<T>> Worklist<T,B,true>{
+    // Every fresh activation is pending, canceled, or handed to a wave.
+    // A compaction may restore only entries covered by removed cancellations.
+    spec fn balance(self,calls:nat,canceled:nat,emitted:nat)->bool {
+        let fresh=self.live().len()+canceled+emitted;
+        let (marks,pushes,pops,restores)=self.probes();
+        &&& canceled<=calls && fresh<=self.notices().len()
+        &&& restores+self.stale()<=canceled
+        &&& pops+self.resident()==fresh+restores
+        &&& pushes==fresh+restores+emitted
+        &&& marks==self.notices().len()+calls+pops+restores
+    }
+
+    proof fn wave_history(self,z:Self,calls:nat,canceled:nat,emitted:nat,w:T,items:Seq<T>)
+        requires self.ready(),self.balance(calls,canceled,emitted) || (self.empty() && calls==0 && canceled==0 && emitted==0),
+        ensures self.balance(calls,canceled,emitted),
+            self.enqueued(z,w) || self.offers(z,items) ==> z.balance(calls,canceled,emitted),
+            self.canceled_job(z,w) ==> z.balance(calls+1,canceled+self.live().contains(w) as nat,emitted),
+            self.drained(z,items) ==> z.balance(calls,canceled,emitted+items.len()),
+    {}
+
     spec fn packed(self,z:Self)->bool {
         &&& z.scheduled.active().is_empty() && z.canceled==0
         &&& z.order@==self.live() && z.order@.no_duplicates()
-        &&& z.log@==self.log@.charge(2*self.order@.len()+self.live().len())
+        &&& self.moves(z,self.resident() as int,self.live().len() as int,self.resident() as int,0)
     }
     spec fn packing(self,z:Self,i:int)->bool {
         let n=z.order@.len()-i;
@@ -234,7 +248,7 @@ impl<T:Key,B:Marks<T>> Worklist<T,B,true>{
         &&& z.order@.skip(n)==self.order@.take(i)
         &&& z.scheduled.active()==self.scheduled.active().difference(self.order@.skip(i).to_set())
         &&& self.live()==due(self.order@.take(i),z.scheduled.active())+z.order@.take(n)
-        &&& z.log@==self.log@.charge((2*(self.order@.len()-i)+n) as nat)
+        &&& self.moves(z,self.resident()-i,n,self.resident()-i,0)
     }
 
     proof fn begin(self)
@@ -250,7 +264,7 @@ impl<T:Key,B:Marks<T>> Worklist<T,B,true>{
     proof fn picked(self,a:Self,b:Self,i:int,r:T,active:bool)
         requires self.packing(a,i),i>0,a.order@.last()==r,b.scheduled.active()==a.scheduled.active().remove(r),active==a.scheduled.active().contains(r),
             b.order@==if active {seq![r]+a.order@.drop_last()}else{a.order@.drop_last()},
-            b.log@==a.log@.charge(if active{3nat}else{2nat}),
+            a.moves(b,1,active as int,1,0),
         ensures self.packing(b,i-1),
     {
         let p=self.order@;
@@ -284,21 +298,27 @@ impl<T:Key,B:Marks<T>> Worklist<T,B,true>{
         assert(self.live() =~= z.order@);
     }
 
-    pub closed spec fn canceled_job(self,z:Self,r:T)->bool {
+    pub open spec fn canceled_job(self,z:Self,r:T)->bool {
+        let removed=self.resident()-z.resident();
+        let restored=self.changes(z).3;
+        let scanned=removed+restored;
         &&& z.ready() && z.live()==except(self.live(),r)
-        &&& z.notices()==self.notices() && z.paid()<=self.paid()+14
+        &&& removed+z.stale()==self.stale()+self.live().contains(r) as nat
+        &&& 0<=restored<=removed
+        &&& self.moves(z,1+scanned+restored,restored,scanned,restored)
     }
 
-    pub closed spec fn drained(self,z:Self,a:Seq<T>)->bool {
-        &&& a==self.live() && a.no_duplicates()
-        &&& z.ready() && z.resident()==0 && z.notices()==self.notices() && z.paid()<=self.paid()+14
+    pub open spec fn drained(self,z:Self,a:Seq<T>)->bool {
+        &&& a==self.live() && a.no_duplicates() && z.ready() && z.resident()==0
+        &&& self.resident()==self.stale()+a.len() && z.stale()==0
+        &&& self.moves(z,self.resident() as int,a.len() as int,self.resident() as int,0)
     }
 
     spec fn restoring(self,z:Self,i:int,r:T)->bool {
         &&& self.ready() && 0<=i<=z.order.len() && z.order@==except(self.live(),r)
         &&& z.order@.no_duplicates() && z.scheduled.active()==z.order@.take(i).to_set()
-        &&& z.canceled==0 && z.notices()==self.notices() && z.resident()*2<self.resident()
-        &&& z.cost()<=self.cost()+3*self.resident()+1+2*i
+        &&& z.canceled==0 && z.resident()<self.resident()-z.resident()
+        &&& self.moves(z,1+self.resident()+i,z.resident() as int,self.resident() as int,i)
     }
     proof fn restoring_start(self)
         requires self.scheduled.active().is_empty(),
@@ -310,9 +330,4 @@ impl<T:Key,B:Marks<T>> Worklist<T,B,true>{
         ensures self.live()==self.order@ && self.live().to_set()==self.scheduled.active(),
     {assert(self.order@.take(i) =~= self.order@);compact_order(self.order@);}
 }
-
-proof fn restore<T>(p:Seq<T>,i:int)
-    requires 0<=i<p.len(),
-    ensures p.take(i+1).to_set()==p.take(i).to_set().insert(p[i]),
-{assert(p.take(i+1) =~= p.take(i).push(p[i]));inserted(p.take(i),p[i],p.take(i+1));}
 }

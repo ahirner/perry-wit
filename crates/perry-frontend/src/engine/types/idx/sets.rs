@@ -45,16 +45,6 @@ pub(super) fn pivot(a: u32, b: u32) -> u32 {
 }
 
 #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-    requires packed(words@),
-    ensures out<=words.len(),cut(words@,mid,out as int),
-))]
-fn boundary(words: &[OriginWord], mid: u32) -> usize {
-    match sorted::locate(words, mid as u64) {
-        Ok(i) | Err(i) => i,
-    }
-}
-
-#[cfg_attr(verus_keep_ghost,verus_spec(out=>
     requires old(sets).universe().valid(),packed(words@),
     ensures inserted_words(old(sets).universe(),final(sets).universe(),out,words@),
     decreases words.len(),
@@ -67,7 +57,9 @@ pub(in crate::engine) fn intern<S: Sets>(sets: &mut S, words: &[OriginWord]) -> 
     let last = words[words.len() - 1].index.0;
     proof! {endpoints(words@);}
     let mid = pivot(first, last);
-    let at = boundary(words, mid);
+    let at = match sorted::locate(words, mid as u64) {
+        Ok(i) | Err(i) => i,
+    };
     let (a, b) = words.split_at(at);
     proof! {
         divide_words(words@,mid,at as int);
@@ -94,38 +86,40 @@ fn add_to_leaf(
 ) -> Option<usize> {
     let word = OriginWord::one(origin);
     let len = words.len();
-    let at = boundary(words, word.index.0);
-    let joined = at < len && words[at].index == word.index;
-    proof! {
-        if joined {crate::words::duplicate(words@[at as int],word,origin);}
-        present(words@,origin,at as int);
-    }
-    if joined && words[at].bits & word.bits != 0 {
-        return None;
-    }
-    if joined {
+    let spot = sorted::locate(words, word.index.0 as u64);
+    let at = match spot {
+        Ok(i) | Err(i) => i,
+    };
+    proof! {present(words@,origin,at as int);}
+    let n = if spot.is_ok() {
+        let old = words[at];
+        proof! {
+            assert(words@[at as int].valid());
+            crate::words::duplicate(old,word,origin);
+        }
+        if old.bits & word.bits != 0 {
+            return None;
+        }
         buf[..len].copy_from_slice(words);
         buf[at].bits |= word.bits;
         proof! {
-            assert(words@[at as int].valid());
-            assert(words@[at as int].remaining()>0);
-            assert(buf@[at as int].bits==words@[at as int].bits|word.bits);
-            assert forall|j:int|0<=j<words.len() && j!=at implies #[trigger] buf@[j]==words@[j] by {}
-            crate::words::joined(words@[at as int],word,buf@[at as int]);
-            included_bit(words@,origin,buf@,at as int);
+            crate::words::joined(old,word,buf@[at as int]);
+            assert(buf@.take(len as int) =~= words@.update(at as int,buf@[at as int]));
         }
-        Some(len)
+        len
     } else {
+        proof! { if at<len {assert(words@[at as int].ordinal()>word.index.0);} }
         buf[..at].copy_from_slice(&words[..at]);
         buf[at] = word;
         buf[at + 1..len + 1].copy_from_slice(&words[at..]);
         proof! {
-            assert(buf@.take(at as int) =~= words@.take(at as int));
-            assert(buf@.subrange(at as int+1,len as int+1) =~= words@.skip(at as int));
-            included_word(words@,origin,buf@,at as int);
+            sorted::positioned(words@,at as int,word);
+            assert(buf@.take(len as int+1) =~= words@.insert(at as int,word));
         }
-        Some(len + 1)
-    }
+        len + 1
+    };
+    proof! {included_leaf(words@,origin,buf@,at as int,n);}
+    Some(n)
 }
 
 /// Adding one origin changes at most one leaf and its path to the root.
@@ -144,7 +138,6 @@ pub(in crate::engine) fn include<S: Sets>(
         OriginNode::Words { start, end } => {
             let mut leaf = [OriginWord::empty(); LEAF_WORDS + 1];
             let data = &sets.pool()[start..end];
-            proof! {sets.universe().packing(id);}
             let Some(len) = add_to_leaf(data, origin, &mut leaf) else {
                 proof! {sets.universe().unchanged(id,origin);}
                 return id;

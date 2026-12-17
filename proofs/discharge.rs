@@ -1,3 +1,4 @@
+use crate::fixed_point::{Frontier,Schedule};
 verus! {
 // Only the ordered image crosses the inspection boundary. Local reads
 // and notifications still observe the original property identities.
@@ -19,32 +20,28 @@ impl Problem {
     }
 }
 
-proof fn stable_identity(p:Problem, q:Problem, d:Derivation)
-    requires q.extends(p), d.0.0 < p.base.len(), d.1.0.0 < p.base.len(),
-    ensures p.identity(d) == q.identity(d),
+// Decoding both endpoints recovers the exact job, even after new rows arrive.
+proof fn identities(initial:Problem,p:Problem,g:State)
+    requires p.consistent(g),g.ready(),p.extends(initial),
+    ensures forall|d:Derivation| g.enables(d) ==> {
+        let o=#[trigger] p.identity(d);
+        &&& find(g.index,o.0)==Some(d.0) && find(g.index,o.2)==Some(d.1.0)
+        &&& d.0.0<initial.base.len() && d.1.0.0<initial.base.len() ==> initial.identity(d)==o
+    },
 {
-    assert(q.preserves(p,d.0.0 as int));
-    assert(q.preserves(p,d.1.0.0 as int));
-}
-
-proof fn unique_address(p:Problem, g:State, i:InventoryId, j:InventoryId)
-    requires p.consistent(g), g.ready(), i.0 < p.base.len(), j.0 < p.base.len(),
-        p.base[i.0 as int].address == p.base[j.0 as int].address,
-    ensures i == j,
-{
-    assert(p.represents(i.0 as int,g.rows[i.0 as int]));
-    assert(p.represents(j.0 as int,g.rows[j.0 as int]));
-    assert(find(g.index,g.rows[j.0 as int].address)==Some(j));
-}
-
-proof fn distinct(p:Problem, g:State, a:Derivation, b:Derivation)
-    requires p.consistent(g), g.ready(), g.enables(a), g.enables(b), a != b,
-    ensures p.identity(a) != p.identity(b),
-{
-    if p.identity(a) == p.identity(b) {
-        assert(valid_at(g.rows,b.0.0 as int));
-        unique_address(p,g,a.0,b.0);
-        unique_address(p,g,a.1.0,b.1.0);
+    assert forall|i:InventoryId| i.0<p.base.len() implies
+        #[trigger] find(g.index,p.base[i.0 as int].address)==Some(i) by {
+        assert(p.represents(i.0 as int,g.rows[i.0 as int]));
+    }
+    assert forall|d:Derivation| g.enables(d) implies {
+        let o=#[trigger] p.identity(d);
+        &&& find(g.index,o.0)==Some(d.0) && find(g.index,o.2)==Some(d.1.0)
+        &&& d.0.0<initial.base.len() && d.1.0.0<initial.base.len() ==> initial.identity(d)==o
+    } by {
+        assert(valid_at(g.rows,d.0.0 as int));
+        if d.0.0<initial.base.len() && d.1.0.0<initial.base.len() {
+            assert(p.preserves(initial,d.0.0 as int) && p.preserves(initial,d.1.0.0 as int));
+        }
     }
 }
 
@@ -84,21 +81,24 @@ impl State {
         &&& r.applies(d.1)
     }
 
-    spec fn discharged(self) -> ISet<Derivation> {
-        ISet::new(|d: Derivation| self.enables(d) && !pending(self.queue,d))
+    spec fn frontier(self) -> Frontier<Derivation> {
+        Frontier {jobs:self.jobs(),active:ISet::new(|d| self.enables(d)),pending:ISet::new(|d| pending(self.queue,d))}
     }
+    spec fn discharged(self) -> ISet<Derivation> {self.frontier().discharged()}
 }
 
 spec fn issued(source: InventoryId, scratch: Seq<Contribution>) -> ISet<Derivation> {
     ISet::new(|d: Derivation| d.0 == source && scratch.contains(d.1))
 }
 
-proof fn unpaid(before: State, after: State, source: InventoryId, input: Input)
+proof fn admit_job(before: State, after: State, source: InventoryId, input: Input)
     requires before.ready(), before.accepts(source,input), advanced(before,after,source,input),
+        before.jobs().transition(after.jobs(),false),
     ensures after.queue.no_duplicates(), before.discharged() == after.discharged(),
+        forall|a:State,n:nat| #[trigger] before.frontier().since(a.frontier(),n) ==> after.frontier().since(a.frontier(),n),
 {
     let plan=before.rows[source.0 as int].plan(input);
-    let job = (source,plan.unwrap());
+    let job = (source,plan.unwrap_or(input));
     let r = before.rows[source.0 as int];
     let s = after.rows[source.0 as int];
     if plan.is_some() {
@@ -106,33 +106,32 @@ proof fn unpaid(before: State, after: State, source: InventoryId, input: Input)
             assert(false);
         }
     }
-    assert forall |d:Derivation| #[trigger] after.discharged().contains(d) <==>
-        before.discharged().contains(d) by {
-        let same = source == d.0;
+    if let Input::Descriptor(k) = input {inserted(r.visible,cross(k),s.visible);}
+    assert forall |d:Derivation| #[trigger] after.frontier().active.contains(d) implies
+        pending(after.queue,d)==(!before.enables(d) || pending(before.queue,d)) by {
         let edge = (d.0,Input::Inspection(d.1.0));
         let fact = (d.0,Input::Descriptor(d.1.1));
-        if same {
-            if let Input::Descriptor(k) = input {
-                inserted(r.visible, cross(k), s.visible);
-            }
-        }
         if plan.is_some() {
             vstd::seq_lib::lemma_seq_contains_after_push(before.queue,job,edge);
             vstd::seq_lib::lemma_seq_contains_after_push(before.queue,job,fact);
         }
     }
+    before.frontier().step(after.frontier(),None);
 }
 
-proof fn discharge(initial:Problem, p:Problem, start: State, next: State, source: InventoryId, b: Input, scratch: Seq<Contribution>)
+proof fn discharge(initial:Problem, p:Problem, init:State, start: State, next: State, source: InventoryId, b: Input, scratch: Seq<Contribution>)
     requires p.consistent(start), p.extends(initial),
-        start.covered(seq![]), start.ready(), start.queue.len() > 0,
+        in_flight(init,start,0),start.covered(seq![]),start.queue.len()>0,next.index==start.index,
         start.queue.last() == (source,b), next.rows == start.rows,
         next.queue == start.queue.drop_last(),
         b.emits(start.rows[source.0 as int],scratch),
         costed() ==> scratch.len()==pairs(Some(b),start.rows[source.0 as int]),
     ensures
-        next.covered(scratch.skip(0)),
-        costed() ==> scratch.len()<=next.total().facts+next.total().edges,
+        next.ready(),next.descriptors_only(),next.remaining(p)<start.remaining(p),next.remaining(p)>=0,
+        in_flight(init,next,scratch.len() as int),next.covered(scratch.skip(0)),justified_batch(p,scratch),
+        costed() && space() ==> next.fits(p,scratch.len()),
+        forall|a:State,n:nat| #[trigger] start.frontier().since(a.frontier(),n) ==> next.frontier().since(a.frontier(),n+1),
+        costed() ==> scratch.len()<=next.total().exports || scratch.len()<=next.total().edges,
         costed() ==> scratch.no_duplicates(),
         costed() ==> forall |i:int,j:int| 0 <= i < j < scratch.len() ==>
             p.identity((source,#[trigger] scratch[i])) != p.identity((source,#[trigger] scratch[j])),
@@ -148,73 +147,24 @@ proof fn discharge(initial:Problem, p:Problem, start: State, next: State, source
     let r = start.rows[source.0 as int];
     assert(valid_at(start.rows,source.0 as int));
     assert(start.queue == next.queue.push(job));
-    let batch=issued(source,scratch);
+    let due=ISet::new(|d:Derivation| d.0==source && b.due(r).contains(d.1));
+    necessary_work(p,start,source,b,scratch);
     b.membership(r);
-    assert forall |d:Derivation| (#[trigger] next.discharged().contains(d) ==> start.discharged().contains(d) || batch.contains(d))
-        && (start.discharged().contains(d) ==> next.discharged().contains(d)) by {
-        let edge = (d.0,Input::Inspection(d.1.0));
-        let fact = (d.0,Input::Descriptor(d.1.1));
-        vstd::seq_lib::lemma_seq_contains_after_push(next.queue,job,edge);
-        vstd::seq_lib::lemma_seq_contains_after_push(next.queue,job,fact);
-        if next.discharged().contains(d) && !start.discharged().contains(d) {
-            assert(b.due(r).contains(d.1));
-            assert(scratch.contains(d.1));
-        }
+    if next.queue.contains(job) {
+        assert(false);
     }
+    start.frontier().step(next.frontier(),Some(due));
     assert(scratch.skip(0) =~= scratch);
     assert forall |d:Derivation| #[trigger] next.discharged().contains(d) implies
         next.received(d.1) || scratch.contains(d.1) by {
         if start.discharged().contains(d) {assert(start.received(d.1));}
+        else {assert(due.contains(d));}
     }
-    if !costed(){return;}
     replace(next.rows,source.0 as int,r);
-    if next.queue.contains(job) {
-        let at = next.queue.index_of(job);
-        assert(start.queue[at] == job);
-        assert(false);
-    }
+    peak(p,next,scratch.len());
+    if !costed(){return;}
     b.exact(r,scratch);
-    assert forall |d:Derivation| #[trigger] batch.contains(d) implies
-        !start.discharged().contains(d) && next.discharged().contains(d) by {
-        assert(b.due(r).contains(d.1));
-        let edge = (source,Input::Inspection(d.1.0));
-        let fact = (source,Input::Descriptor(d.1.1));
-        assert(job == edge || job == fact);
-        assert(start.queue.contains(job));
-        if next.queue.len() != 0 {
-            assert(start.descriptors_only());
-            if next.queue.contains(edge) {
-                let k = next.queue.index_of(edge);
-                assert(start.queue[k] == edge);
-            }
-        }
-        assert(!pending(next.queue,d));
-    }
-    assert(next.discharged() =~= start.discharged().union(batch));
-    assert forall |i:int, j:int| 0 <= i < j < scratch.len() implies
-        p.identity((source,#[trigger] scratch[i])) != p.identity((source,#[trigger] scratch[j])) by {
-        let a = (source,scratch[i]);
-        let b = (source,scratch[j]);
-        assert(batch.contains(a) && batch.contains(b));
-        assert(next.discharged().contains(a) && next.discharged().contains(b));
-        distinct(p,start,a,b);
-    }
-    assert forall |d:Derivation| #[trigger] start.discharged().contains(d) implies
-        forall |i:int| 0 <= i < scratch.len() ==>
-            p.identity(d) != p.identity((source,#[trigger] scratch[i]))
-            && (d.0.0 < initial.base.len() && d.1.0.0 < initial.base.len()
-                ==> initial.identity(d) != p.identity((source,scratch[i]))) by {
-        if d.0.0 < initial.base.len() && d.1.0.0 < initial.base.len() {
-            stable_identity(initial,p,d);
-        }
-        assert forall |i:int| 0 <= i < scratch.len() implies
-            p.identity(d) != p.identity((source,#[trigger] scratch[i])) by {
-            let a = (source,scratch[i]);
-            assert(batch.contains(a));
-            assert(next.discharged().contains(a));
-            assert(!start.discharged().contains(a));
-            distinct(p,start,a,d);
-        }
-    }
+    identities(initial,p,start);
+
 }
 }

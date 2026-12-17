@@ -256,7 +256,7 @@ impl Integer {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures out.includes(self), out.width()==if self.width()<=32 {32nat}else{64nat},
+        ensures out==self.register_type(),out.includes(self), out.width()==if self.width()<=32 {32nat}else{64nat},
             (out.lower()<0)==(self.lower()<0),
     ))]
     pub fn register(self) -> Self {

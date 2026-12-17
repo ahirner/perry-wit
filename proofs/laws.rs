@@ -27,6 +27,62 @@ impl<T:Order<()>> Order<()> for Option<T> {
     }
 }
 
+// A product compares equal-length tuples pointwise. Its rank increases
+// when any coordinate advances and none retreats.
+pub open spec fn levels<C,T:Order<C>>(c:C,v:Seq<T>)->nat
+    decreases v.len(),
+{
+    if v.len()==0 {0} else {levels(c,v.drop_last())+v.last().level(c)}
+}
+
+impl<C,T:Order<C>> Order<C> for Seq<T> {
+    open spec fn legal(self,c:C)->bool {
+        forall|i:int| 0<=i<self.len() ==> #[trigger] self[i].legal(c)
+    }
+    open spec fn le(self,c:C,b:Self)->bool {
+        self.len()==b.len() && forall|i:int| 0<=i<self.len() ==> #[trigger] self[i].le(c,b[i])
+    }
+    open spec fn level(self,c:C)->nat {levels(c,self)}
+
+    proof fn ordered(self,c:C,b:Self,d:Self) {
+        assert forall|i:int| #![trigger self[i].le(c,self[i])] #![trigger self[i].le(c,d[i])]
+            0<=i<self.len() implies self[i].le(c,self[i])
+            && (self.le(c,b) && b.le(c,d) ==> self[i].le(c,d[i])) by {
+            self[i].ordered(c,if i<b.len(){b[i]}else{self[i]},if i<d.len(){d[i]}else{self[i]});
+        }
+        if self.le(c,b) {ordered_product(c,self,b);}
+        if b.le(c,self) {ordered_product(c,b,self);}
+    }
+}
+
+proof fn ordered_product<C,T:Order<C>>(c:C,a:Seq<T>,b:Seq<T>)
+    requires a.legal(c),b.legal(c),a.le(c,b),
+    ensures a==b || a.level(c)<b.level(c),
+    decreases a.len(),
+{
+    if a.len()>0 {
+        ordered_product(c,a.drop_last(),b.drop_last());
+        a.last().ordered(c,b.last(),b.last());
+        assert(b.drop_last().push(b.last()) =~= b);
+    } else {assert(a =~= b);}
+}
+
+pub proof fn pointwise<C,T:Order<C>>(c:C,a:Seq<T>,b:Seq<T>,z:Seq<T>)
+    requires a.len()==b.len(),a.len()==z.len(),
+        forall|i:int| 0<=i<a.len() ==> #[trigger] least(c,a[i],b[i],z[i]),
+    ensures least(c,a,b,z),
+{
+    assert forall|i:int| #![trigger a[i].le(c,z[i])] #![trigger b[i].le(c,z[i])] #![trigger z[i].legal(c)]
+        0<=i<a.len() implies a[i].le(c,z[i]) && b[i].le(c,z[i]) && z[i].legal(c)
+        by {assert(least(c,a[i],b[i],z[i]));}
+    assert forall|t:Seq<T>| t.legal(c) && #[trigger] a.le(c,t) && b.le(c,t) implies z.le(c,t) by {
+        assert forall|j:int| 0<=j<z.len() implies #[trigger] z[j].le(c,t[j]) by {
+            assert(least(c,a[j],b[j],z[j]));
+            assert(a[j].le(c,t[j]) && b[j].le(c,t[j]) && t[j].legal(c));
+        }
+    }
+}
+
 pub open spec fn least<C,T:Order<C>>(c:C,a:T,b:T,j:T)->bool {
     &&& j.legal(c) && a.le(c,j) && b.le(c,j)
     &&& forall|u:T| u.legal(c) && #[trigger] a.le(c,u) && b.le(c,u) ==> j.le(c,u)

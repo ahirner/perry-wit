@@ -1,22 +1,9 @@
-use crate::{memo::Slices, sorted::Order as _,worklist::{queued,membership},subscriptions::{added,current}};
-verus! {
-proof fn next_key(v:Seq<Key>,i:int)
-    requires 0<=i<v.len(),
-    ensures v.take(i+1).drop_last()==v.take(i),v.take(i+1).last()==v[i],
-{}
-}
-
+use crate::{memo::Slices, sorted::Order as _,coverage::{ordered_union,membership},subscriptions::{added,current}};
 verus! {
 pub(super) struct Scope { kind:Inventory, unknown:Option<Key>, roots:Set<OriginId> }
-struct Answer { keys:Seq<Key>, probes:nat }
+struct Answer { keys:Seq<Key>, entries:nat }
 
 impl Scope {
-    // Every successful read also offers a key. Each source makes one
-    // terminating probe, a request, a subscription and a row lookup.
-    spec fn cost(self,reads:&Scan,sources:nat)->nat {
-        2*reads.probes()+2*sources+self.unknown.is_some() as nat
-    }
-
     spec fn selected(self,g:State,s:OriginId)->InventoryId { find(g.index,(s,self.kind)).unwrap() }
     spec fn row(self,g:State,s:OriginId)->Seq<Key> { g.rows[self.selected(g,s).0 as int].local }
     spec fn watched<L:Readers,C>(self,g:State,r:Subscriptions<L,C>,s:OriginId)->bool {
@@ -29,13 +16,13 @@ impl Scope {
     {
         if ids.len()==0 {
             match self.unknown {
-                Some(k)=>Answer{keys:seq![k],probes:1},
-                None=>Answer{keys:seq![],probes:0},
+                Some(k)=>Answer{keys:seq![k],entries:0},
+                None=>Answer{keys:seq![],entries:0},
             }
         } else {
             let prev=self.read(g,ids.drop_last());
             let keys=self.row(g,ids.last());
-            Answer{keys:queued(prev.keys,keys),probes:prev.probes+4+2*keys.len()}
+            Answer{keys:ordered_union(prev.keys,keys),entries:prev.entries+keys.len()}
         }
     }
 
@@ -68,13 +55,13 @@ pub(super) closed spec fn can_read<H:CatalogModel>(h:&H,reader:InstanceId,m:Memb
     let v=h.sources();
     let roots=walk::support(v.sets,m);
     &&& access(h) && h.subscriptions().active()==Some(current(h.subscriptions().site(),reader))
-    &&& walk::within(v.sets,m,27)
+    &&& walk::within(v.sets,m,walk::RADIX_HEIGHT)
     &&& forall|s:OriginId| #[trigger] roots.contains(s) ==> s.0<v.objects.len()
     &&& h.graph()@.rows.len()+roots.len()<=u32::MAX as nat+1
 }
 
 impl Scope {
-    spec fn progress<H:CatalogModel>(self,start:&H,h:&H,w:Walk,ids:Seq<OriginId>,keys:Seq<Key>,work:nat)->bool {
+    spec fn progress<H:CatalogModel>(self,start:&H,h:&H,w:Walk,ids:Seq<OriginId>,keys:Seq<Key>,visits:(nat,nat))->bool {
         let u=start.sources().sets;
         let g=h.graph()@;
         &&& access(h) && h.sources()==start.sources()
@@ -86,11 +73,13 @@ impl Scope {
         &&& forall|s:OriginId| #[trigger] w.has(u,s)==(self.roots.contains(s) && !ids.contains(s))
         &&& forall|i:int|0<=i<ids.len() ==> self.roots.contains(#[trigger] ids[i]) && self.watched(g,h.subscriptions(),ids[i])
             && forall|s:OriginId| #[trigger] w.has(u,s) ==> ids[i].0<s.0
-        &&& self.read(g,ids)==Answer{keys,probes:work}
+        &&& self.read(g,ids).keys==keys
+        &&& visits.0==self.read(g,ids).entries+ids.len()
+        &&& visits.1==self.read(g,ids).entries+self.unknown.is_some() as nat
     }
 
-    proof fn ready_for<H:CatalogModel>(self,start:&H,h:&H,w:Walk,ids:Seq<OriginId>,keys:Seq<Key>,work:nat,s:OriginId)
-        requires self.progress(start,h,w,ids,keys,work),w.has(h.sources().sets,s),
+    proof fn ready_for<H:CatalogModel>(self,start:&H,h:&H,w:Walk,ids:Seq<OriginId>,keys:Seq<Key>,visits:(nat,nat),s:OriginId)
+        requires self.progress(start,h,w,ids,keys,visits),w.has(h.sources().sets,s),
             start.graph()@.rows.len()+self.roots.len()<=u32::MAX as nat+1,
         ensures h.graph().room(),
     {
@@ -100,32 +89,28 @@ impl Scope {
             }
         }
         ids.unique_seq_to_set();
-        assert(!ids.to_set().contains(s));
         vstd::set_lib::lemma_len_subset(ids.to_set().insert(s),self.roots);
     }
 }
-}
 
-verus! {
 impl Scope {
     proof fn step<H:CatalogModel>(self,start:&H,a:&H,b:&H,z:&H,reader:InstanceId,
-        w:Walk,next:Walk,ids:Seq<OriginId>,keys:Seq<Key>,work:nat,s:OriginId,id:InventoryId)
-        requires self.progress(start,a,w,ids,keys,work),
+        w:Walk,next:Walk,ids:Seq<OriginId>,keys:Seq<Key>,visits:(nat,nat),s:OriginId,id:InventoryId)
+        requires self.progress(start,a,w,ids,keys,visits),
             start.subscriptions().active()==Some(current(start.subscriptions().site(),reader)),
             w.took(next,a.sources().sets,Some(s)),
             requested(a,b,(s,self.kind),id),
             z.graph()==b.graph(),z.sources()==b.sources(),z.worklist()==b.worklist(),
             added(b.subscriptions(),z.subscriptions(),Fact::Inventory(id),reader,true),
-        ensures self.progress(start,z,next,ids.push(s),queued(keys,z.graph().local(id)),work+4+2*z.graph().local(id).len()),
+        ensures self.progress(start,z,next,ids.push(s),ordered_union(keys,z.graph().local(id)),
+                (visits.0+z.graph().local(id).len()+1,visits.1+z.graph().local(id).len())),
     {
         let v=a.sources().sets;
         let g=a.graph()@;
         let h=z.graph()@;
         let more=ids.push(s);
         assert forall|i:int|0<=i<ids.len() implies
-            self.row(g,#[trigger] ids[i])==self.row(h,ids[i]) && self.watched(h,z.subscriptions(),ids[i]) by {
-            assert(self.selected(g,ids[i])==self.selected(h,ids[i]));
-        }
+            self.row(g,#[trigger] ids[i])==self.row(h,ids[i]) && self.watched(h,z.subscriptions(),ids[i]) by {}
         self.stable(g,h,ids);
         assert(more.drop_last() =~= ids);
         inserted(ids,s,more);
@@ -141,9 +126,7 @@ impl Scope {
         }
     }
 }
-}
 
-verus! {
 impl Scope {
     spec fn approved<L:Readers,C>(self,g:State,r:Subscriptions<L,C>,ids:Seq<OriginId>)->bool {
         &&& crate::sorted::ordered(ids) && ids.to_set()==self.roots
@@ -161,11 +144,13 @@ impl Scope {
         &&& self.answers(z.graph()@,z.subscriptions(),keys)
     }
 
-    proof fn completed<H:CatalogModel>(self,start:&H,h:&H,w:Walk,ids:Seq<OriginId>,keys:Seq<Key>,work:nat,last:Walk)
-        requires self.progress(start,h,w,ids,keys,work),
+    proof fn completed<H:CatalogModel>(self,start:&H,h:&H,w:Walk,ids:Seq<OriginId>,keys:Seq<Key>,visits:(nat,nat),last:Walk)
+        requires self.progress(start,h,w,ids,keys,visits),
             w.took(last,h.sources().sets,None),
         ensures self.gathered(start,h,keys),
-            self.read(h.graph()@,ids).probes==work,last.probes()<=self.roots.len()+1,
+            visits.0==self.read(h.graph()@,ids).entries+self.roots.len(),
+            visits.1==self.read(h.graph()@,ids).entries+self.unknown.is_some() as nat,
+            last.probes()<=self.roots.len()+1,
     {
         let v=h.sources().sets;
         assert forall|s:OriginId| self.roots.contains(s) <==> ids.to_set().contains(s) by {
@@ -174,15 +159,10 @@ impl Scope {
         }
         assert(ids.to_set() =~= self.roots);
         ids.unique_seq_to_set();
-        assert forall|s:OriginId| #[trigger] self.roots.contains(s) implies self.watched(h.graph()@,h.subscriptions(),s) by {
-            assert(ids.contains(s)); let i=ids.index_of(s); assert(ids[i]==s);
-        }
         assert(self.approved(h.graph()@,h.subscriptions(),ids));
     }
 }
-}
 
-verus! {
 impl Scope {
     spec fn reports(self,p:Problem,g:State,s:OriginId,k:Key)->bool {
         p.necessary(self.selected(g,s).0 as int,k)
@@ -206,23 +186,14 @@ impl Scope {
                 assert(ids.to_set().contains(s));
             }
             self.coverage(p,g,r,prev,k);
-            if exists|s:OriginId| #[trigger] prev.to_set().contains(s) && self.reports(p,g,s,k) {
-                let s=choose|s:OriginId| #[trigger] prev.to_set().contains(s) && self.reports(p,g,s,k);
-                assert(ids.to_set().contains(s));
-            }
+            crate::coverage::last_witness(ids,|s:OriginId|self.reports(p,g,s,k));
             let earlier=self.read(g,prev).keys;
             membership(earlier,cells);
             assert(ids.to_set().contains(x));
             let all=self.read(g,ids).keys;
             assert(all.to_set().contains(k)==all.contains(k));
-            if exists|s:OriginId| #[trigger] ids.to_set().contains(s) && self.reports(p,g,s,k) {
-                let s=choose|s:OriginId| #[trigger] ids.to_set().contains(s) && self.reports(p,g,s,k);
-                if s!=x {assert(prev.to_set().contains(s));}
-            }
         } else {
-            assert(ids.to_set() =~= Set::empty());
             if let Some(key)=self.unknown {assert(seq![key][0]==key);}
-            assert(self.read(g,ids).keys.contains(k)==(self.unknown==Some(k)));
         }
     }
 
@@ -242,9 +213,7 @@ impl Scope {
             keys==#[trigger] self.read(g,order).keys by {crate::sorted::canonical(ids,order);}
     }
 }
-}
 
-verus! {
 pub(super) struct Path { roots:Set<OriginId>, depends:Set<Fact> }
 
 impl Sources {
@@ -266,7 +235,7 @@ pub(super) closed spec fn traversable<H:CatalogModel>(h:&H,reader:InstanceId,q:Q
     let v=h.sources();
     let roots=v.selected(reader,q).roots;
     &&& access(h) && h.subscriptions().active()==Some(current(h.subscriptions().site(),reader))
-    &&& walk::within(v.sets,q.0.sources(),27)
+    &&& walk::within(v.sets,q.0.sources(),walk::RADIX_HEIGHT)
     &&& forall|s:OriginId| #[trigger] roots.contains(s) ==> s.0<v.objects.len()
     &&& h.graph()@.rows.len()+roots.len()<=u32::MAX as nat+1
 }
@@ -283,7 +252,7 @@ pub(super) closed spec fn traced<H:CatalogModel>(a:&H,b:&H,r:InstanceId,base:Pro
     let route=(a.sources().ancestors)(r,base);
     &&& unchanged_answers(a,b) && b.graph()==a.graph() && b.worklist()==a.worklist() && b.sources().grows(a.sources())
     &&& b.subscriptions().ready() && a.subscriptions().retains(b.subscriptions())
-    &&& walk::within(b.sources().sets,result.sources(),27)
+    &&& walk::within(b.sources().sets,result.sources(),walk::RADIX_HEIGHT)
     &&& walk::support(b.sources().sets,result.sources())==route.roots
     &&& forall|f:Fact| #[trigger] route.depends.contains(f) ==> b.subscriptions().watches(f)
 }
@@ -295,9 +264,7 @@ pub(super) closed spec fn selected<H:CatalogModel>(a:&H,b:&H,r:InstanceId,q:Quer
     &&& v.selected(r,q)==scope(b.sources().sets,q.1,out.0,out.1)
     &&& forall|f:Fact| #[trigger] v.depends(r,q).contains(f) ==> b.subscriptions().watches(f)
 }
-}
 
-verus! {
 impl Scope {
     proof fn transported<L:Readers,C>(self,a:State,r:Subscriptions<L,C>,b:State,s:Subscriptions<L,C>,keys:Seq<Key>)
         requires self.answers(a,r,keys),a.ready(),b.ready(),r.follows(s),
@@ -307,10 +274,6 @@ impl Scope {
         ensures self.answers(b,s,keys),
     {
         let ids=choose |ids:Seq<OriginId>| #[trigger] self.approved(a,r,ids) && self.read(a,ids).keys==keys;
-        assert forall|x:OriginId| #[trigger] self.roots.contains(x) implies
-            self.watched(b,s,x) && self.row(a,x)==self.row(b,x) by {
-            assert(self.selected(a,x)==self.selected(b,x));
-        }
         assert forall|i:int|0<=i<ids.len() implies self.row(a,#[trigger] ids[i])==self.row(b,ids[i]) by {
             assert(ids.to_set().contains(ids[i]));
         }
@@ -321,7 +284,7 @@ impl Scope {
 
 spec fn justified<H:CatalogModel>(h:&H,r:InstanceId,q:Query,keys:Seq<Key>)->bool {
     let v=h.sources();
-    &&& walk::within(v.sets,q.0.sources(),27)
+    &&& walk::within(v.sets,q.0.sources(),walk::RADIX_HEIGHT)
     &&& forall|f:Fact| #[trigger] v.depends(r,q).contains(f) ==> h.subscriptions().watches(f)
     &&& v.selected(r,q).answers(h.graph()@,h.subscriptions(),keys)
 }
@@ -355,9 +318,7 @@ proof fn kept_answer<H:CatalogModel>(a:&H,b:&H,r:InstanceId,q:Query,keys:Seq<Key
 
     read.transported(a.graph()@,a.subscriptions(),b.graph()@,b.subscriptions(),keys);
 }
-}
 
-verus! {
 spec fn learned<H:CatalogModel>(a:&H,b:&H,r:InstanceId,q:Query,keys:Seq<Key>)->bool {
     &&& access(b) && b.sources().grows(a.sources())
     &&& a.subscriptions().retains(b.subscriptions())
@@ -403,14 +364,11 @@ proof fn remember_answer<H:CatalogModel>(a:&H,b:&H,z:&H,r:InstanceId,q:Query,key
         if t!=q {
             if archive(b).vacant() {archive(b).cleared(archive(a));assert(archive(b).entry(t).is_none());}
             let found=archive(a).result(t).unwrap();
-            assert(keys_fixed(a,z));
             kept_answer(a,z,r,t,found);
         }
     }
 }
-}
 
-verus! {
 enum Change {
     Subscribe,
     Mark(Fact),

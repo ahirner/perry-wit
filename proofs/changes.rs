@@ -1,22 +1,26 @@
 verus! {
 impl Walk {
-    pub(super) closed spec fn paid(self,prior:Walk,u:Universe)->nat {
-        self.probes()+prior.probes()+2*self.scans(u)+prior.scans(u)+if self.active.remaining()>0{1nat}else{0nat}
-    }
+    pub(super) closed spec fn tail(self,u:Universe)->nat {self.scans(u)+self.rest.is_some() as nat}
 
     pub(super) open spec fn added(self,prior:Walk,u:Universe,id:OriginId)->bool {
         self.has(u,id) && !prior.has(u,id)
     }
 
-    spec fn pending(self,p:Walk,b:Walk,q:Walk,u:Universe,extra:nat)->bool{
-        &&& b.ready(u) && q.ready(u) && b.paid(q,u)<=self.paid(p,u)+extra
+    spec fn prior_reads(self,next:Walk,u:Universe)->bool {
+        next.probes()+next.tail(u)==self.probes()+self.tail(u)
+    }
+
+    spec fn pending(self,p:Walk,b:Walk,q:Walk,u:Universe)->bool{
+        &&& b.ready(u) && q.ready(u)
         &&& self.probes()<=b.probes() && p.probes()<=q.probes()
+        &&& b.probes()+b.scans(u)==self.probes()+self.scans(u)
         &&& forall|x:OriginId| #[trigger] b.added(q,u,x)==self.added(p,u,x)
     }
 
     pub(super) open spec fn advanced(self,p:Walk,b:Walk,q:Walk,u:Universe,out:Option<OriginId>)->bool {
         &&& b.ready(u) && q.ready(u)
-        &&& b.paid(q,u)<=self.paid(p,u)+1
+        &&& b.probes()+b.scans(u)==self.probes()+self.scans(u)+out.is_none() as nat
+        &&& crate::coverage::costed() ==> q.probes()+q.tail(u)==p.probes()+p.tail(u)
         &&& self.probes()<=b.probes() && p.probes()<=q.probes()
         &&& if let Some(id)=out {
             &&& self.added(p,u,id)
@@ -64,6 +68,7 @@ impl Walk {
     {
         let v=self.words(u);
         let j=choose|i:int|self.position()<=i<v.len() && v[i].has(x);
+        assert(self.active.ordinal()<v[j].ordinal());
         crate::words::position(v[j],x);
     }
 
@@ -104,14 +109,12 @@ impl Walk {
     proof fn yielded(self,b:Walk,u:Universe,out:Option<OriginId>)
         requires self.ready(u),self.same_cursor(b),self.active.removed(b.active,out),out.is_some(),
         ensures self.took(b,u,out),
-    {}
-}
-}
-
-verus! {
-impl Walk {
-    pub(super) proof fn budget(self,q:Walk,u:Universe)
-        ensures self.probes()+q.probes()<=self.paid(q,u)<=self.probes()+q.probes()+2*self.scans(u)+q.scans(u)+1,
-    {}
+    {
+        let id=out.unwrap();
+        crate::words::position(self.active,id);
+        assert forall|x:OriginId| #[trigger] b.has(u,x) implies id.0<x.0 by {
+            if suffix(self.words(u),self.position(),x){self.after_block(u,x);}
+        }
+    }
 }
 }

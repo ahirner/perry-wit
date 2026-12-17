@@ -1,3 +1,4 @@
+use crate::fixed_point::{System,solution,quiescent,least};
 verus! {
 struct Totals {
     facts: nat,
@@ -5,8 +6,8 @@ struct Totals {
     edges: nat,
     pairs: nat,
     probes: nat,
+    inspections: nat,
     image_work: nat,
-    owned: nat,
 }
 
 impl Totals {
@@ -16,21 +17,17 @@ impl Totals {
             exports: self.exports + r.q(),
             edges: self.edges + r.d(),
             pairs: self.pairs + r.q() * r.d(),
-            probes: self.probes + r.offers,
+            probes: self.probes + r.offers, inspections:self.inspections+r.inspections,
             image_work: self.image_work + r.overhead,
-            owned: self.owned + r.owned,
         }
     }
 
-    spec fn budget(self) -> nat {
-        4 * (self.exports + self.edges + self.pairs)
-    }
 }
 
 spec fn sum(rows: Seq<Snapshot>) -> Totals
     decreases rows.len(),
 {
-    if rows.len() == 0 { Totals { facts: 0, exports: 0, edges: 0, pairs: 0, probes: 0, image_work: 0, owned: 0 } }
+    if rows.len() == 0 { Totals { facts: 0, exports: 0, edges: 0, pairs: 0, probes: 0, inspections:0, image_work: 0 } }
     else { sum(rows.drop_last()).add(rows.last()) }
 }
 
@@ -40,6 +37,7 @@ proof fn replace(rows: Seq<Snapshot>, i: int, r: Snapshot)
         sum(rows.update(i,r)).add(rows[i]) == sum(rows).add(r),
         rows[i].k() <= sum(rows).facts,
         rows[i].d() <= sum(rows).edges,
+        rows[i].q() <= sum(rows).exports,
     decreases rows.len()
 {
     let next = rows.update(i,r);
@@ -48,24 +46,6 @@ proof fn replace(rows: Seq<Snapshot>, i: int, r: Snapshot)
     } else {
         assert(next.drop_last() =~= rows.drop_last().update(i,r));
         replace(rows.drop_last(), i, r);
-    }
-}
-
-proof fn limits(rows:Seq<Snapshot>)
-    requires forall |i:int| 0<=i<rows.len() ==> #[trigger] rows[i].valid() && (space() ==> rows[i].compact()),
-    ensures sum(rows).facts <= rows.len() * usize::MAX as int,
-        space() ==> sum(rows).owned <= rows.len() + 2*sum(rows).facts + sum(rows).edges,
-    decreases rows.len(),
-{
-    if rows.len()>0 {
-        let p=rows.drop_last();
-        assert forall |i:int| 0<=i<p.len() implies #[trigger] p[i].valid() && (space() ==> p[i].compact())
-            by { assert(p[i]==rows[i]); }
-        limits(p);
-        assert(rows.last().valid());
-        let n=p.len() as int;
-        let c=usize::MAX as int;
-        assert((n+1)*c==n*c+c) by(nonlinear_arith);
     }
 }
 
@@ -106,23 +86,23 @@ spec fn valid_at(rows:Seq<Snapshot>,i:int)->bool {
 impl State {
     spec fn total(self) -> Totals { sum(self.rows) }
     spec fn attempts(self) -> int { self.total().pairs - queued_pairs(self.rows,self.queue) }
-    spec fn credits(self) -> int {
-        4*(self.total().exports + self.total().edges - self.queue.len() + self.attempts())
+    spec fn jobs(self)->Schedule {Schedule{rank:self.total().exports+self.total().edges,pending:self.queue.len()}}
+    spec fn remaining(self,p:Problem) -> int {
+        let limit=p.size(p.base.len());
+        self.jobs().remaining(limit.exports+limit.edges)
     }
-    spec fn capacity(self) -> int { self.rows.len() * usize::MAX as int - self.total().facts }
 
     spec fn descriptors_only(self) -> bool {
         forall |i:int| 0 <= i < self.queue.len() ==> #[trigger] self.queue[i].1 is Descriptor
     }
 
-    // Every record in the graph including both working lists. The log of
-    // notifications is a proof observation of calls to the external worklist.
-    spec fn resident(self, scratch:nat) -> nat {
-        self.total().owned + self.index.len() + self.queue.len() + scratch
-    }
-
-    spec fn limit(self) -> nat {
-        self.rows.len() + self.index.len() + 4 * self.total().facts + 3 * self.total().edges
+    spec fn fits(self,p:Problem,scratch:nat) -> bool {
+        let n=p.size(p.base.len());
+        let t=self.total();
+        &&& t.facts<=n.facts && t.exports<=n.exports && t.edges==n.edges
+        &&& self.queue.len()<=n.exports+n.edges
+        &&& scratch <= self.total().exports || scratch <= self.total().edges
+        &&& forall |i:int| 0<=i<self.rows.len() ==> (#[trigger] self.rows[i]).compact()
     }
 
     spec fn ready(self) -> bool {
@@ -131,7 +111,7 @@ impl State {
         &&& self.queue.len() <= 1 || self.descriptors_only()
         &&& well_formed(self.rows)
         &&& forall |i:int| 0 <= i < self.queue.len() ==> job_ok(self.rows, #[trigger] self.queue[i])
-        &&& self.queue.len() <= self.total().facts + self.total().edges
+        &&& self.queue.len() <= self.jobs().rank
     }
     spec fn accepts(self, source: InventoryId, input: Input) -> bool {
         source.0 < self.rows.len() && match input {
@@ -141,22 +121,19 @@ impl State {
     }
 }
 
-proof fn peak(g:State, scratch:nat, earlier:int) -> (n:int)
-    requires g.ready(), costed() ==> scratch <= g.total().facts + g.total().edges,
-    ensures n >= earlier, n >= g.resident(scratch), g.capacity()>=0,
-        space() && costed() && earlier <= g.limit() ==> n <= g.limit(),
+proof fn peak(p:Problem,g:State,scratch:nat)
+    requires p.consistent(g),g.ready(),costed() ==> scratch<=g.total().exports || scratch<=g.total().edges,
+    ensures g.remaining(p)>=0,space() && (costed() || scratch==0) ==> g.fits(p,scratch),
+        represents_solution(p,g) ==> accounts(p,g.rows),
 {
-    assert forall |i:int| 0<=i<g.rows.len() implies #[trigger] g.rows[i].valid() && (space() ==> g.rows[i].compact())
-        by { assert(valid_at(g.rows,i)); }
-    limits(g.rows);
-    if g.resident(scratch) > earlier { g.resident(scratch) as int } else { earlier }
+    assert forall |i:int| 0<=i<g.rows.len() implies (#[trigger] g.rows[i]).valid() && (space() ==> g.rows[i].compact())
+        by {assert(valid_at(g.rows,i));}
+    measure(p,g.rows);
 }
 
 spec fn job_ok(rows: Seq<Snapshot>, job: Job) -> bool {
     &&& job.0.0 < rows.len()
     &&& job.1.valid(rows[job.0.0 as int])
-    &&& costed() ==> pairs(Some(job.1),rows[job.0.0 as int])
-            <= rows[job.0.0 as int].k() + rows[job.0.0 as int].d()
 }
 
 spec fn advanced(before: State, after: State, source: InventoryId, input: Input) -> bool {
@@ -190,11 +167,14 @@ spec fn admitted(before:State, after:State, source:InventoryId, input:Input) -> 
     let fresh=!before.rows[source.0 as int].includes(input);
     &&& advanced(before,after,source,input)
     &&& after.ready() && after.discharged()==before.discharged()
+    &&& forall|a:State,n:nat| #[trigger] before.frontier().since(a.frontier(),n) ==> after.frontier().since(a.frontier(),n)
+    &&& input is Descriptor ==> after.total().edges==before.total().edges && before.jobs().transition(after.jobs(),false)
     &&& after.total().probes == before.total().probes+1
+    &&& after.total().inspections==before.total().inspections+(input is Inspection) as nat
     &&& after.total().facts == before.total().facts + if fresh && input is Descriptor {1nat}else{0nat}
-    &&& after.total().edges >= before.total().edges
+    &&& after.total().edges >= before.total().edges && after.total().exports >= before.total().exports
     &&& input is Descriptor ==> after.descriptors_only() && (!fresh ==> after.queue==before.queue)
-    &&& costed() ==> after.credits()==before.credits() && after.attempts()==before.attempts()
+    &&& costed() ==> after.attempts()==before.attempts()
 }
 
 proof fn admission(before: State, after: State, source: InventoryId, input: Input)
@@ -205,7 +185,6 @@ proof fn admission(before: State, after: State, source: InventoryId, input: Inpu
     let r = before.rows[i];
     let s = after.rows[i];
     let plan = r.plan(input);
-    unpaid(before,after,source,input);
     replace(before.rows,i,s);
 
     assert forall |j:int| 0 <= j < after.rows.len() implies #[trigger] valid_at(after.rows,j) by {
@@ -219,33 +198,18 @@ proof fn admission(before: State, after: State, source: InventoryId, input: Inpu
         }
     }
     ratchet(r,s,input,plan);
-    if input is Descriptor {
-        assert forall |j:int| 0 <= j < after.queue.len() implies #[trigger] after.queue[j].1 is Descriptor by {
-            if j < before.queue.len() { assert(after.queue[j] == before.queue[j]); }
-        }
-    }
+    admit_job(before,after,source,input);
     assert forall |j:int| 0 <= j < after.queue.len() implies job_ok(after.rows, #[trigger] after.queue[j]) by {
         let job = after.queue[j];
         if j < before.queue.len() {
             if job.0 == source {
                 let key=match job.1{Input::Descriptor(key)=>key,_=>arbitrary()};
-                assert(r.visible.contains(key));
                 if let Input::Descriptor(k) = input {
                     inserted(r.visible, cross(k), s.visible);
                     assert(s.visible.to_set().contains(key));
                 }
-            } else {
-                assert(after.rows[job.0.0 as int] == before.rows[job.0.0 as int]);
             }
-        } else {
         }
-    }
-    assert forall |j:int| 0 <= j < before.queue.len()
-        implies stable(before.rows,after.rows,#[trigger] before.queue[j]) by {
-        let job = before.queue[j];
-        assert(job_ok(before.rows,job));
-        if job.0 == source { assert(input is Descriptor); }
-        else { assert(after.rows[job.0.0 as int] == before.rows[job.0.0 as int]); }
     }
     stable_pairs(before.rows,after.rows,before.queue);
     if plan.is_some() {
@@ -253,34 +217,13 @@ proof fn admission(before: State, after: State, source: InventoryId, input: Inpu
     }
 }
 
-spec fn on_budget(init: State, g: State, work: nat, remaining: int) -> bool {
+spec fn in_flight(init: State, g: State, remaining: int) -> bool {
     &&& g.ready() && init.queue.len() == 0
     &&& init.rows.len() == g.rows.len()
     &&& init.total().probes<=g.total().probes
-    &&& costed() ==> g.credits() == init.credits() + work
     &&& costed() ==> g.total().probes - init.total().probes + remaining
                          == 1 + g.attempts() - init.attempts()
 }
-
-spec fn progresses(start: State, g: State) -> bool {
-    &&& g.rows.len() == start.rows.len()
-    &&& g.total().facts >= start.total().facts
-    &&& g.total().facts == start.total().facts ==> g.queue.len() < start.queue.len()
-}
-
-proof fn pop(init: State, g: State, w: nat, next: State, id: InventoryId, b: Input)
-    requires
-        on_budget(init,g,w,0), g.queue.len() > 0,
-        g.queue.last() == (id,b), next.rows == g.rows,
-        next.index == g.index,
-        next.queue == g.queue.drop_last(),
-    ensures
-        job_ok(g.rows,(id,b)),
-        next.ready(), next.descriptors_only(),
-        progresses(g,next),
-        on_budget(init,next,(w+b.work(g.rows[id.0 as int])) as nat,pairs(Some(b),g.rows[id.0 as int])),
-        0 <= b.work(g.rows[id.0 as int]),
-{}
 
 impl State {
     spec fn received(self, item: Contribution) -> bool {
@@ -290,27 +233,6 @@ impl State {
     spec fn covered(self, scratch: Seq<Contribution>) -> bool {
         forall |d:Derivation| #[trigger] self.discharged().contains(d) ==>
             self.received(d.1) || scratch.contains(d.1)
-    }
-}
-
-proof fn cover_offer(before:State, after:State, id:InventoryId, input:Input,
-        work:Seq<Contribution>, sent:int)
-    requires before.ready(), before.accepts(id,input), advanced(before,after,id,input),
-        before.discharged()==after.discharged(),0<=sent<=work.len(),
-        before.covered(work.skip(sent)),
-        sent<work.len() ==> work[sent].0==id && input==Input::Descriptor(work[sent].1),
-    ensures after.covered(work.skip(if sent<work.len() {sent+1} else {sent})),
-{
-    let i=id.0 as int;
-    let next=if sent<work.len() {sent+1} else {sent};
-    if let Input::Descriptor(key)=input {inserted(before.rows[i].local,key,after.rows[i].local);}
-    assert forall |d:Derivation| #[trigger] after.discharged().contains(d)
-        implies after.received(d.1) || work.skip(next).contains(d.1) by {
-        let v=d.1;
-        if work.skip(sent).contains(v) && sent<work.len() && v!=work[sent] {
-            let j=work.skip(sent).index_of(v);
-            assert(work.skip(next)[j-1]==v);
-        }
     }
 }
 
@@ -371,15 +293,53 @@ impl Problem {
         &&& forall |i:int| 0 <= i < p.base.len() ==> #[trigger] self.preserves(p,i)
     }
 
-    spec fn solution(self, m: Assignment) -> bool {
-        forall |i:int, k:Key| 0 <= i < self.base.len() ==>
-            (self.seeds(i).contains(k) ==> #[trigger] m(i).contains(k)) &&
-            (m(i).contains(k) ==> forall |t:InventoryId| #[trigger] self.outgoing(i).contains(t)
-                ==> m(t.0 as int).contains(cross(k)))
+}
+
+impl System for Problem {
+    type Facts=Assignment;
+    type Id=Derivation;
+
+    closed spec fn seeded(self,m:Assignment)->bool {
+        forall|i:int,k:Key| 0<=i<self.base.len() && self.seeds(i).contains(k) ==> #[trigger] m(i).contains(k)
+    }
+    closed spec fn enables(self,m:Assignment,d:Derivation)->bool {
+        let i=d.0.0 as int;
+        i<self.base.len() && self.outgoing(i).contains(d.1.0) && exports(m(i),d.1.1)
+    }
+    closed spec fn satisfies(self,m:Assignment,d:Derivation)->bool {m(d.1.0.0 as int).contains(d.1.1)}
+    closed spec fn below(self,m:Assignment,n:Assignment)->bool {
+        forall|i:int| 0<=i<self.base.len() ==> #[trigger] m(i).subset_of(n(i))
+    }
+}
+
+impl Problem {
+    // A solution exists before service starts. A row can use any supplied
+    // key or its image, even across a cycle of forwarding edges.
+    proof fn supported(self,i:int)
+        ensures self.exact(i,self.live(i)),image(self.live(i),self.exports(i)),
+    {
+        let rows=self.base.to_set().map(|r:Premise|r.keys);
+        let keys=rows.flatten();
+        let all=keys.union(keys.map(|k:Key|cross(k)));
+        let top=|_:int|all;
+        assert forall|j:int,k:Key| 0<=j<self.base.len() && self.seeds(j).contains(k)
+            implies #[trigger] top(j).contains(k) by {
+                assert(self.base.to_set().contains(self.base[j]));
+                assert(rows.contains(self.seeds(j)));
+                rows.lemma_flatten_contains(k);
+            }
+        assert forall|d:Derivation| #[trigger] self.enables(top,d) implies self.satisfies(top,d) by {
+            let k=choose|k:Key| #[trigger] all.contains(k) && cross(k)==d.1.1;
+            if keys.contains(k) {assert(keys.map(|x:Key|cross(x)).contains(cross(k)));}
+        }
+        assert(solution(self,top));
+        let s=all.filter(|k:Key|self.necessary(i,k));
+        assert(self.exact(i,s));
+        assert(image(self.live(i),self.live(i).map(|k:Key|cross(k))));
     }
 
     spec fn necessary(self, i:int, k:Key) -> bool {
-        forall |m:Assignment| #[trigger] self.solution(m) ==> m(i).contains(k)
+        forall |m:Assignment| #[trigger] solution(self,m) ==> m(i).contains(k)
     }
 
     spec fn exact(self, i:int, s:Set<Key>) -> bool {
@@ -407,12 +367,13 @@ proof fn monotone(p:Problem, q:Problem)
     requires q.extends(p),
     ensures forall |i:int,k:Key| #[trigger] p.necessary(i,k) ==> q.necessary(i,k),
 {
-    assert forall |m:Assignment| #[trigger] q.solution(m) implies p.solution(m) by {
-        assert forall |i:int,k:Key| 0 <= i < p.base.len() implies
-            (p.seeds(i).contains(k) ==> #[trigger] m(i).contains(k)) &&
-            (m(i).contains(k) ==> forall |t:InventoryId| #[trigger] p.outgoing(i).contains(t)
-                ==> m(t.0 as int).contains(cross(k))) by {
+    assert forall |m:Assignment| #[trigger] solution(q,m) implies solution(p,m) by {
+        assert forall|i:int,k:Key| 0<=i<p.base.len() && p.seeds(i).contains(k) implies #[trigger] m(i).contains(k) by {
             assert(q.preserves(p,i));
+        }
+        assert forall|d:Derivation| #[trigger] p.enables(m,d) implies p.satisfies(m,d) by {
+            assert(q.preserves(p,d.0.0 as int));
+            assert(q.enables(m,d));
         }
     }
 }
@@ -426,86 +387,75 @@ proof fn initial_row(p:Problem, b:State, g:State, address:Address, keys:Set<Key>
     ensures p.with_origin(address,keys).consistent(g), p.with_origin(address,keys).extends(p),
 {
     let q = p.with_origin(address,keys);
-    assert forall |i:int| 0 <= i < p.base.len() implies
-        #[trigger] q.preserves(p,i) by {
-        assert(q.base[i] == p.base[i]);
-    }
     monotone(p,q);
     assert forall |i:int| 0 <= i < g.rows.len() implies #[trigger] q.represents(i,g.rows[i]) by {
         if i < b.rows.len() {
-            assert(g.rows[i] == b.rows[i]);
             assert(p.represents(i,b.rows[i]));
-            assert(q.base[i] == p.base[i]);
         } else {
             assert(g.rows[i].consumers =~= Set::empty());
         }
     }
 }
 
-// Notification concerns the change from the previous observation at this call.
-spec fn initially(b:State, src:InventoryId, input:Input) -> Assignment {
-    |i:int| match input {
-        Input::Descriptor(k) if i == src.0 => observed(b.rows)(i).insert(k),
-        _ => observed(b.rows)(i),
-    }
-}
-
-proof fn seed(p:Problem, b: State, a: State, src:InventoryId, input:Input)
-    requires p.consistent(b), b.ready(), b.accepts(src,input), advanced(b,a,src,input),
-    ensures p.add(src,input).consistent(a), p.add(src,input).extends(p),
-        forall |i:int| 0 <= i < a.rows.len() ==> #[trigger] a.rows[i].local.to_set() ==
-            initially(b,src,input)(i),
+// A submission extends the input equations. A delivery must already
+// follow from them. Both update exactly one row.
+proof fn learn(p:Problem,b:State,a:State,src:InventoryId,input:Input,work:Seq<Contribution>,sent:int)
+    requires b.ready(),p.consistent(b),b.accepts(src,input),admitted(b,a,src,input),
+        0<=sent<=work.len() && b.covered(work.skip(sent)),
+        work.len()>0 ==> sent<work.len() && work[sent].0==src &&
+            input==Input::Descriptor(work[sent].1) && p.necessary(src.0 as int,work[sent].1),
+        costed() ==> work.len()<=b.total().exports || work.len()<=b.total().edges,
+    ensures ({
+        let q=if work.len()==0 {p.add(src,input)} else {p};
+        &&& q.consistent(a) && q.extends(p)
+        &&& work.len()==0 ==> a.total().facts-b.total().facts<=q.seed_count()-p.seed_count()
+        &&& a.covered(if work.len()==0 {seq![]} else {work.skip(sent+1)}) && a.remaining(q)>=0
+        &&& space() && costed() ==> a.fits(q,work.len())
+    }),
 {
-    let q = p.add(src,input);
-    assert forall |i:int| 0 <= i < p.base.len() implies
-        #[trigger] q.preserves(p,i) by {
-        if i != src.0 { assert(q.base[i] == p.base[i]); }
-    }
+    let external=work.len()==0;
+    let q=if external {p.add(src,input)} else {p};
+    let j=src.0 as int;
     monotone(p,q);
-    assert forall |i:int| 0 <= i < a.rows.len()
-        implies #[trigger] a.rows[i].local.to_set() == initially(b,src,input)(i) by {
-        if i == src.0 {
-            if let Input::Descriptor(k) = input {
-                inserted(b.rows[i].local, k, a.rows[i].local);
-            }
-        } else { assert(a.rows[i] == b.rows[i]); }
+    if external {replace_at(p.base.len(),j,p.seeds_at(),q.seeds_at());}
+    assert(p.represents(j,b.rows[j]));
+    if let Input::Descriptor(k)=input {
+        inserted(b.rows[j].local,k,a.rows[j].local);
+        if p.seeds(j).contains(k) {assert(b.rows[j].local.to_set().contains(k));}
     }
-    assert forall |i:int| 0 <= i < a.rows.len() implies #[trigger] q.represents(i,a.rows[i]) by {
-        if i != src.0 { assert(a.rows[i] == b.rows[i]); }
+    assert forall|i:int| 0<=i<a.rows.len() implies #[trigger] q.represents(i,a.rows[i]) by {
         assert(p.represents(i,b.rows[i]));
+        if i!=j {assert(a.rows[i]==b.rows[i]);}
+    }
+    peak(q,a,work.len());
+    assert forall |d:Derivation| #[trigger] a.discharged().contains(d)
+        implies a.received(d.1) || (work.len()>0 && work.skip(sent+1).contains(d.1)) by {
+        let v=d.1;
+        if work.skip(sent).contains(v) && v!=work[sent] {
+            let at=work.skip(sent).index_of(v);
+            assert(work.skip(sent+1)[at-1]==v);
+        }
     }
 }
 
-proof fn extend(p: Problem, b: State, a: State, item: Contribution)
-    requires
-        b.ready(), p.consistent(b), item.0.0 < b.rows.len(),
-        advanced(b,a,item.0,Input::Descriptor(item.1)),
-        p.necessary(item.0.0 as int,item.1),
-    ensures p.consistent(a),
-{
-    let (id, k) = item;
-    assert forall |i:int| 0 <= i < a.rows.len() implies #[trigger] p.represents(i,a.rows[i]) by {
-        assert(p.represents(i,b.rows[i]));
-        if i == id.0 {
-            inserted(b.rows[i].local, k, a.rows[i].local);
-        } else { assert(a.rows[i] == b.rows[i]); }
-    }
+spec fn justified_batch(p:Problem,work:Seq<Contribution>)->bool {
+    forall |i:int| 0<=i<work.len() ==> #[trigger] work[i].0.0<p.base.len() && p.necessary(work[i].0.0 as int,work[i].1)
 }
 
 proof fn necessary_work(p:Problem, g:State, id:InventoryId, b:Input, work:Seq<Contribution>)
     requires
         g.ready(), p.consistent(g), id.0 < g.rows.len(), b.emits(g.rows[id.0 as int],work),
-        costed() ==> work.len()==pairs(Some(b),g.rows[id.0 as int]),
-    ensures
-        forall |i:int| 0 <= i < work.len() ==> p.necessary(#[trigger] work[i].0.0 as int,cross(work[i].1)),
-        forall |i:int| 0 <= i < work.len() ==> #[trigger] work[i].1 == cross(work[i].1),
+    ensures justified_batch(p,work),
 {
     let src = id.0 as int;
     let r = g.rows[src];
     assert(valid_at(g.rows,src));
     assert(p.represents(src,r));
-    assert forall |i:int| 0<=i<work.len() implies #[trigger] work[i].1==cross(work[i].1) by {
-        assert(p.necessary(work[i].0.0 as int,cross(work[i].1)));
+    assert forall |i:int| 0<=i<work.len() implies #[trigger] work[i].0.0<p.base.len() && p.necessary(work[i].0.0 as int,work[i].1) by {
+        let (target,k)=work[i];
+        assert forall|m:Assignment| #[trigger] solution(p,m) implies m(target.0 as int).contains(cross(k)) by {
+            assert(p.enables(m,(id,(target,k))));
+        }
     }
 }
 
@@ -548,17 +498,8 @@ impl Problem {
 
     spec fn extent(self) -> nat { choose |n:nat| self.domain(n) }
 
-    spec fn storage(self, contexts:nat) -> int {
-        let n = self.size(self.base.len());
-        self.base.len() + self.extent() + contexts + 4 * n.facts + 3 * n.edges
-    }
-
     spec fn narrow(self) -> bool {
         forall |i:int| 0<=i<self.base.len() ==> #[trigger] self.exports(i).len()<=1
-    }
-
-    spec fn compressed(self) -> bool {
-        forall |i:int| 0<=i<self.base.len() ==> #[trigger] self.exports(i).len()<=self.live(i).len()
     }
 
     spec fn fanout(self, bound: nat) -> bool {
@@ -571,18 +512,42 @@ spec fn accounts(p:Problem, rows:Seq<Snapshot>) -> bool {
     let t = sum(rows);
     &&& t.facts == n.facts && t.edges == n.edges && t.pairs == n.pairs && t.exports==n.exports
     &&& 0<=t.image_work <= n.facts && n.exports<=n.facts && n.facts>=0
-    &&& space() ==> t.owned <= rows.len() + 2 * n.facts + n.edges
+    &&& p.narrow() ==> n.pairs<=n.edges && n.exports<=rows.len()
+    &&& forall|c:nat| #[trigger] p.fanout(c) ==> n.pairs<=c*n.facts
 }
 
 proof fn measure(p:Problem, rows:Seq<Snapshot>)
-    requires forall |i:int| 0 <= i < rows.len() ==> realized(p,i,#[trigger] rows[i]),
-    ensures accounts(p,rows),
+    requires rows.len()<=p.base.len(),
+        forall |i:int| 0<=i<rows.len() ==> (#[trigger] rows[i]).valid() && p.represents(i,rows[i]),
+    ensures sum(rows).exports<=p.size(rows.len()).exports, sum(rows).facts<=p.size(rows.len()).facts,
+        sum(rows).edges==p.size(rows.len()).edges,
+        (forall |i:int| 0<=i<rows.len() ==> realized(p,i,#[trigger] rows[i])) ==> accounts(p,rows),
     decreases rows.len(),
 {
     if rows.len() > 0 {
-        assert forall|i:int| 0<=i<rows.drop_last().len()
-            implies realized(p,i,#[trigger] rows.drop_last()[i]) by { assert(rows.drop_last()[i]==rows[i]); }
         measure(p,rows.drop_last());
+        let i=rows.len()-1;
+        let row=rows[i];
+        p.supported(i);
+        row.local.unique_seq_to_set();
+        row.visible.unique_seq_to_set();
+        vstd::set_lib::lemma_len_subset(row.local.to_set(),p.live(i));
+        assert forall|k:Key| #[trigger] row.visible.to_set().contains(k) implies p.exports(i).contains(k) by {
+            let raw=choose|a:Key| #[trigger] row.local.to_set().contains(a) && cross(a)==k;
+            assert(p.live(i).contains(raw));
+        }
+        vstd::set_lib::lemma_len_subset(row.visible.to_set(),p.exports(i));
+        if !(forall|j:int| 0<=j<rows.len() ==> realized(p,j,#[trigger] rows[j])) {return;}
+        let f=p.live(i).len() as int;
+        let q=p.exports(i).len() as int;
+        let d=p.outgoing(i).len() as int;
+        if p.narrow() {assert(q*d<=d) by(nonlinear_arith) requires q<=1,d>=0;}
+        let n=p.size(rows.len());
+        assert forall|c:nat| #[trigger] p.fanout(c) implies n.pairs<=c*n.facts by {
+            let a=p.size(i as nat).facts;
+            assert(q*d<=c*f) by(nonlinear_arith) requires 0<=q<=f,0<=d<=c;
+            assert(c*(a+f)==c*a+c*f) by(nonlinear_arith);
+        }
     }
 }
 
@@ -604,14 +569,7 @@ proof fn domain(p:Problem,g:State)
         assert(p.represents(j,g.rows[j]));
     }
     assert(p.domain(n));
-    let m=p.extent();
-    if m<n {
-        let j=choose |i:int| 0<=i<p.base.len() && #[trigger] p.base[i].address.0.0+1==n;
-        assert(p.base[j].address.0.0<m);
-    } else if n<m {
-        let j=choose |i:int| 0<=i<p.base.len() && #[trigger] p.base[i].address.0.0+1==m;
-        assert(p.base[j].address.0.0<n);
-    }
+
 }
 
 spec fn realizes(p:Problem,g:State) -> bool {
@@ -619,71 +577,32 @@ spec fn realizes(p:Problem,g:State) -> bool {
     &&& represents_solution(p,g) && accounts(p,g.rows)
     &&& g.discharged() == p.required()
     &&& forall |o:Obligation| #[trigger] delivered(p,g,o) <==> p.applies(o)
-    &&& g.limit() == p.storage(0)
-}
-
-proof fn linear(p:Problem, n:nat, c:nat)
-    requires n <= p.base.len(), p.fanout(c), p.compressed(),
-    ensures p.size(n).pairs <= c * p.size(n).facts,
-    decreases n,
-{
-    if n > 0 {
-        linear(p,(n-1) as nat,c);
-        let f = p.live(n-1).len() as int;
-        let d = p.outgoing(n-1).len() as int;
-        let a = p.size((n-1) as nat).facts;
-        let q=p.exports(n-1).len() as int;
-        assert(q*d <= c*f) by(nonlinear_arith) requires 0<=q<=f, 0<=d<=c;
-        assert(c * (a+f) == c*a + c*f) by(nonlinear_arith);
-    }
-}
-
-proof fn coalesced(p:Problem,n:nat)
-    requires n<=p.base.len(), p.narrow(),
-    ensures p.size(n).pairs<=p.size(n).edges, p.size(n).exports<=n,
-    decreases n,
-{
-    if n>0 {
-        coalesced(p,(n-1) as nat);
-        let q=p.exports(n-1).len();
-        let d=p.outgoing(n-1).len();
-        assert(q*d<=d) by(nonlinear_arith) requires q<=1;
-    }
-}
-
-spec fn complexity(p:Problem, submissions:nat, work:int, probes:nat) -> bool {
-    let n = p.size(p.base.len());
-    &&& n.facts <= p.seed_count()+n.pairs
-    &&& probes == submissions + n.pairs
-    &&& work <= 2 * submissions + 4 * p.seed_count() + 4*n.edges + 9*n.pairs
-    &&& p.narrow() ==> n.pairs<=n.edges && work <= 2*submissions + 4*p.base.len() + 9*n.edges
-    &&& work <= 2 * submissions + 4*n.exports + 4*n.edges + 5*n.pairs
-    &&& forall |c:nat| #[trigger] p.fanout(c) ==>
-        work <= 2 * submissions + 4*n.exports + 4*n.edges + 5*(c*n.facts)
+    &&& space() ==> g.fits(p,0)
 }
 
 proof fn solve(p:Problem, g:State)
     requires g.ready(), g.covered(seq![]), g.queue.len() == 0, p.consistent(g),
-    ensures realizes(p,g),
+    ensures realizes(p,g),least(p,observed(g.rows)),
 {
     let m = observed(g.rows);
-    assert forall |i:int,k:Key| 0 <= i < p.base.len() implies
-        (p.seeds(i).contains(k) ==> #[trigger] m(i).contains(k)) &&
-        (m(i).contains(k) ==> forall |t:InventoryId| #[trigger] p.outgoing(i).contains(t)
-            ==> m(t.0 as int).contains(cross(k))) by {
-        let r = g.rows[i];
-        assert(p.represents(i,r));
-        if m(i).contains(k) {
-            assert(valid_at(g.rows,i));
-            assert(r.visible.to_set().contains(cross(k)));
-            assert forall |t:InventoryId| #[trigger] p.outgoing(i).contains(t) implies m(t.0 as int).contains(cross(k)) by {
-                let d=(InventoryId(i as u32),(t,cross(k)));
-                assert(g.discharged().contains(d));
-                assert(g.rows[t.0 as int].local.contains(cross(k)));
-            }
+    assert forall|i:int,k:Key| 0<=i<p.base.len() && p.seeds(i).contains(k) implies #[trigger] m(i).contains(k) by {
+        assert(p.represents(i,g.rows[i]));
+    }
+    assert forall|n:Assignment| #[trigger] solution(p,n) implies p.below(m,n) by {
+        assert forall|i:int| 0<=i<p.base.len() implies #[trigger] m(i).subset_of(n(i)) by {
+            assert(p.represents(i,g.rows[i]));
         }
     }
-    assert(p.solution(m));
+    assert forall|d:Derivation| #[trigger] p.enables(m,d) implies g.frontier().active.contains(d) by {
+        let i=d.0.0 as int;
+        assert(p.represents(i,g.rows[i]));
+        assert(valid_at(g.rows,i));
+    }
+    assert forall|d:Derivation| #[trigger] g.frontier().discharged().contains(d) implies p.satisfies(m,d) by {
+        assert(g.discharged().contains(d));
+        assert(g.received(d.1));
+    }
+    quiescent(p,m,g.frontier());
     assert forall |i:int| 0 <= i < g.rows.len() implies realized(p,i,#[trigger] g.rows[i]) by {
         let r = g.rows[i];
         assert(p.represents(i,r));
@@ -701,15 +620,8 @@ proof fn solve(p:Problem, g:State)
         r.visible.unique_seq_to_set();
     }
     assert(represents_solution(p,g));
-    measure(p,g.rows);
+    peak(p,g,0);
     domain(p,g);
-    assert forall |d:Derivation| #[trigger] g.discharged().contains(d)
-        <==> p.required().contains(d) by {
-        if d.0.0 < g.rows.len() {
-            assert(g.rows[d.0.0 as int].visible.to_set() == p.exports(d.0.0 as int));
-            assert(!pending(g.queue,d));
-        }
-    }
     assert(g.discharged() =~= p.required());
     complete(p,g);
 }
@@ -740,9 +652,7 @@ impl<S:Keys> Inventories<S> {
         &&& forall|i:int| 0<=i<self.rows@.len() ==> #[trigger] self.rows@[i].safe()
     }
 }
-}
 
-verus! {
 impl<S:Keys> Inventories<S> {
     pub(super) closed spec fn ready(self)->bool {self@.ready()}
     pub(super) closed spec fn has(self,id:InventoryId)->bool {id.0<self@.rows.len()}
@@ -753,9 +663,7 @@ impl<S:Keys> Inventories<S> {
         &&& forall|i:int| 0<=i<self.rows@.len() ==> (#[trigger] self.rows@[i].view().address==address <==> out.is_some() && out.unwrap().0==i)
     }
 }
-}
 
-verus! {
 impl<S:Keys> Inventories<S> {
     proof fn location(self,address:Address)
         requires self@.ready(),
@@ -773,50 +681,18 @@ impl<S:Keys> Inventories<S> {
         &&& obeys_key_model::<Context>()
     }
 
-    spec fn amortized(self)->bool {
-        let c=self@.total();
-        &&& 0<=self.work@<=2*self.offers@+4*c.exports+4*c.edges+5*c.pairs
-        &&& c.probes==self.offers@+c.pairs
-        &&& c.facts <= self.problem@.seed_count()+c.pairs
-    }
-
-    spec fn peak(self)->int { self.high@ + self.connected@.dom().len() }
-
     pub(super) closed spec fn established(self)->bool {
         &&& self.valid() && self@.ready() && self@.covered(seq![]) && self.pending@.len()==0
         &&& realizes(self.problem@,self@)
-        &&& costed() ==> self.amortized() && complexity(self.problem@,self.offers@,self.work@,self@.total().probes)
-        &&& space() && costed() ==> self.peak()<=self.problem@.storage(self.connected@.dom().len())
+        &&& costed() ==> self@.total().facts<=self.problem@.seed_count()+self@.total().pairs
     }
 
     pub(super) closed spec fn empty(self)->bool {
         &&& self.established()
         &&& self.problem@.base.len()==0 && self.connected@.dom().len()==0
-        &&& self.work@==0 && self.high@==0 && self.offers@==0
+        &&& self@.accounts(0) && self.pops.probes()==0
         &&& self@.discharged()==ISet::empty()
     }
-}
-}
-
-verus! {
-proof fn budget<S:Keys>(p:Problem,f:Inventories<S>)
-    requires p==f.problem@,realizes(p,f@), f.amortized(),
-    ensures complexity(p,f.offers@,f.work@,f@.total().probes),
-{
-    let n = p.size(p.base.len());
-    assert forall |i:int| 0<=i<p.base.len() implies #[trigger] p.exports(i).len()<=p.live(i).len() by {
-        assert(f@.rows[i].q()<=f@.rows[i].k());
-    }
-    if p.narrow() {coalesced(p,p.base.len());}
-    assert forall |c:nat| #[trigger] p.fanout(c) implies
-        f.work@ <= 2 * f.offers@ + 4*n.exports + 4*n.edges + 5*(c*n.facts) by {
-        linear(p,p.base.len(),c);
-    }
-}
-}
-
-verus! {
-impl<S:Keys> Inventories<S> {
     pub(super) closed spec fn available(self,a:Address)->bool {
         find(self@.index,a).is_none() && self.rows@.len()<=u32::MAX
     }
@@ -826,8 +702,9 @@ impl<S:Keys> Inventories<S> {
         &&& z.problem@.extends(self.problem@) && z@.discharged()==self@.discharged()
         &&& z@.rows.drop_last()==self@.rows && z@.rows.len()==self@.rows.len()+1
         &&& z.local(id)==keys.local.entries() && id.0==self@.rows.len()
-        &&& z.connected@==self.connected@ && z.high@>=self.high@
-        &&& z.offers@==self.offers@+keys.attempts@ && z.work@==self.work@+keys.attempts@
+        &&& z.connected@==self.connected@ && z.pops==self.pops
+        &&& z@.total().inspections==self@.total().inspections
+        &&& self@.extends_work(z@,keys.attempts.probes()) && z@.total().pairs==self@.total().pairs
         &&& forall|b:Address| #[trigger] find(z@.index,b)==if a==b{Some(id)}else{find(self@.index,b)}
     }
 }
@@ -844,10 +721,11 @@ proof fn registration(start:State,g:State,given:Problem,address:Address,keys:Set
     ensures g.ready(),g.covered(seq![]),g.discharged()==start.discharged(),
         g.total()==start.total().add(g.rows.last()),g.total().pairs==start.total().pairs,
         given.with_origin(address,keys).extends(given),realizes(given.with_origin(address,keys),g),
-        g.limit()>=start.limit(),
         given.with_origin(address,keys).seed_count()==given.seed_count()+g.rows.last().k(),
         forall|a:Address| #[trigger] find(g.index,a)==if a==address{Some(id)}else{find(start.index,a)},
 {
+    let more=given.with_origin(address,keys);
+    replace_at(given.base.len(),given.base.len() as int,given.seeds_at(),more.seeds_at());
     let row = g.rows[id.0 as int];
     assert(row.valid() && (space() ==> row.compact()));
     assert(row.q()*row.d() == 0) by(nonlinear_arith) requires row.d() == 0;
@@ -871,17 +749,6 @@ proof fn registration(start:State,g:State,given:Problem,address:Address,keys:Set
     assert forall |i:int| 0 <= i < g.rows.len() implies #[trigger] valid_at(g.rows,i) by {
         if i < id.0 {
             assert(valid_at(start.rows,i));
-        } else {
-        }
-    }
-    assert(directory(g.rows,g.index));
-    assert(g.ready());
-    assert forall |d:Derivation| #[trigger] g.discharged().contains(d)
-        <==> start.discharged().contains(d) by {
-        if d.0.0 < id.0 {
-            assert(g.rows[d.0.0 as int] == start.rows[d.0.0 as int]);
-        } else if d.0 == id {
-            assert(!row.consumers.contains(d.1.0));
         }
     }
     assert forall|d:Derivation| #[trigger] g.discharged().contains(d) implies g.received(d.1) by {

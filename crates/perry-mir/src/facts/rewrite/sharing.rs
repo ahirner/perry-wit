@@ -37,8 +37,8 @@ fn combine(
             work.rows==old(work).rows, work.fields.traversed(old(work).fields,i as nat),
             signature@.len()==i,
             forall|j:int| 0<=j<i ==> #[trigger] least((),existing@[j],requested@[j],signature@[j]),
-            width==size_of_args(signature@,i as nat),width<=64*i,
-            growth+size_of_args(existing@,i as nat)==width,
+            width==signature@.level(()),width<=64*i,
+            growth+levels((),existing@.take(i as int))==width,
         decreases existing.len()-i,
     ))]
     while i < existing.len() {
@@ -59,9 +59,16 @@ fn combine(
                 return None;
             }
         };
-        proof! { append_pair(existing@,requested@,signature@,i as int,joint); }
+        proof! {
+            assert(signature@.push(joint).drop_last() =~= signature@);
+            crate::coverage::prefix(existing@,i as int);
+        }
         signature.push(joint);
         i += 1;
+    }
+    proof! {
+        assert(existing@.take(i as int) =~= existing@);
+        pointwise((),existing@,requested@,signature@);
     }
     Some(Fit {
         signature,
@@ -107,12 +114,11 @@ pub(super) fn place(
         }
         proof! {
             extend_best(groups@,requested@,i,previous,proposal,best);
-            assert((i+1)*requested@.len()==i*requested@.len()+requested@.len()) by(nonlinear_arith);
+            crate::scan::rows(i as int,i+1,requested@.len() as int);
         }
         i += 1;
     }
-    if let Some((i, fit)) = best {
-        proof! { keep_best(groups@,requested@,next,groups@[i as int].implementation,best); }
+    let id = if let Some((i, fit)) = best {
         let chosen = &mut groups[i];
         chosen.signature = fit.signature;
         chosen.implementation
@@ -126,10 +132,9 @@ pub(super) fn place(
         proof! {
             assert(groups@.drop_last() =~= old(groups)@);
             assert(groups@.last().signature@ =~= requested@);
-            assert(optimal(old(groups)@,requested@,old(groups)@.len(),None));
-            assert(placed(old(groups)@,groups@,requested@,next,next,None));
-            placement_history(old(groups)@,groups@,requested@,next,next,None);
         }
         next
-    }
+    };
+    proof! { placement_history(old(groups)@,groups@,requested@,next,id,best); }
+    id
 }

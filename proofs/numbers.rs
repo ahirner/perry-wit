@@ -29,11 +29,6 @@ impl<N,H,F,C> Form<N,H,F,C> {
         self is Number || self is Int32 || self is NumberLiteral || self is String || self is Literal ||
             self is Boolean || self is BooleanLiteral || self is BigInt
     }
-}
-}
-
-verus! {
-impl<N,H,F,C> Form<N,H,F,C> {
     pub(crate) open spec fn integral(self)->bool {
         match self { Self::Int32=>true,Self::NumberLiteral(bits)=>integer(bits),_=>false }
     }
@@ -46,39 +41,9 @@ impl<N,H,F,C> Form<N,H,F,C> {
         &&& self is BooleanLiteral ==> out==Ty::BOOLEAN
         &&& !self.literal() ==> out==t
     }
-}
-}
-
-verus! {
-pub(crate) open spec fn initial<N,H,F,C>(x:Seq<Form<N,H,F,C>>)->bool {
-    &&& Ty::BOTTOM.0<x.len() && x[Ty::BOTTOM.0 as int]==Form::Bottom
-    &&& Ty::OPEN.0<x.len() && x[Ty::OPEN.0 as int]==Form::Open
-    &&& Ty::DYNAMIC.0<x.len() && x[Ty::DYNAMIC.0 as int]==Form::Dynamic
-    &&& Ty::NEVER.0<x.len() && x[Ty::NEVER.0 as int]==Form::Never
-    &&& Ty::VOID.0<x.len() && x[Ty::VOID.0 as int]==Form::Void
-    &&& Ty::NULL.0<x.len() && x[Ty::NULL.0 as int]==Form::Null
-    &&& Ty::BOOLEAN.0<x.len() && x[Ty::BOOLEAN.0 as int]==Form::Boolean
-    &&& Ty::NUMBER.0<x.len() && x[Ty::NUMBER.0 as int]==Form::Number
-    &&& Ty::INT32.0<x.len() && x[Ty::INT32.0 as int]==Form::Int32
-    &&& Ty::BIGINT.0<x.len() && x[Ty::BIGINT.0 as int]==Form::BigInt
-    &&& Ty::STRING.0<x.len() && x[Ty::STRING.0 as int]==Form::String
-    &&& Ty::SYMBOL.0<x.len() && x[Ty::SYMBOL.0 as int]==Form::Symbol
-    &&& Ty::TIMER.0<x.len() && x[Ty::TIMER.0 as int]==Form::Timer
-    &&& Ty::BOXED_REASON.0<x.len() && x[Ty::BOXED_REASON.0 as int]==Form::BoxedReason
-    &&& Ty::DYNAMIC_ARRAY.0<x.len() && x[Ty::DYNAMIC_ARRAY.0 as int]==Form::Array(Ty::DYNAMIC)
-}
-}
-
-verus! {
-impl<N,H,F,C> Form<N,H,F,C> {
     pub(crate) open spec fn future(self)->bool {
         self is Promise || matches!(self,Form::Cell{kind:CellKind::Promise,..})
     }
-}
-}
-
-verus! {
-impl<N,H,F,C> Form<N,H,F,C> {
     pub(crate) open spec fn array_cell(self)->bool {
         matches!(self,Self::Cell{kind:CellKind::Array|CellKind::LocalArray,..})
     }
@@ -86,4 +51,27 @@ impl<N,H,F,C> Form<N,H,F,C> {
         self is Array || self.array_cell()
     }
 }
+
+pub(crate) open spec fn builtins<N,H,F,C>(get:spec_fn(Ty)->Option<Form<N,H,F,C>>)->bool {
+    &&& get(Ty::BOTTOM)==Some(Form::Bottom)
+    &&& get(Ty::OPEN)==Some(Form::Open)
+    &&& get(Ty::DYNAMIC)==Some(Form::Dynamic)
+    &&& get(Ty::NEVER)==Some(Form::Never)
+    &&& get(Ty::VOID)==Some(Form::Void)
+    &&& get(Ty::NULL)==Some(Form::Null)
+    &&& get(Ty::BOOLEAN)==Some(Form::Boolean)
+    &&& get(Ty::NUMBER)==Some(Form::Number)
+    &&& get(Ty::INT32)==Some(Form::Int32)
+    &&& get(Ty::STRING)==Some(Form::String)
+}
+
+pub(crate) open spec fn initial<N,H,F,C>(x:Seq<Form<N,H,F,C>>)->bool {
+    &&& builtins(|t:Ty| if t.0<x.len(){Some(x[t.0 as int])}else{None})
+    &&& Ty::BIGINT.0<x.len() && x[Ty::BIGINT.0 as int]==Form::BigInt
+    &&& Ty::SYMBOL.0<x.len() && x[Ty::SYMBOL.0 as int]==Form::Symbol
+    &&& Ty::TIMER.0<x.len() && x[Ty::TIMER.0 as int]==Form::Timer
+    &&& Ty::BOXED_REASON.0<x.len() && x[Ty::BOXED_REASON.0 as int]==Form::BoxedReason
+    &&& Ty::DYNAMIC_ARRAY.0<x.len() && x[Ty::DYNAMIC_ARRAY.0 as int]==Form::Array(Ty::DYNAMIC)
+}
+
 }

@@ -9,10 +9,7 @@ use core::marker::Sized as Contents;
 #[cfg(not(verus_keep_ghost))]
 use core::marker::Sized as CacheModel;
 #[cfg(verus_keep_ghost)]
-use {
-    crate::{sorted::ordered, worklist::queued},
-    vstd::prelude::*,
-};
+use {crate::sorted::ordered, vstd::prelude::*};
 
 pub(super) trait Store: Contents {
     #[cfg_attr(verus_keep_ghost,verus_spec(ensures final(self).empty()))]
@@ -71,7 +68,7 @@ pub(super) struct Dependency<L> {
 impl<L: Readers> Dependency<L> {
     #[cfg_attr(verus_keep_ghost,verus_spec(
         requires old(pending).ready(),
-        ensures awake(*old(self),*final(self),active),sent(*old(pending),*final(pending),old(self).readers.contents()),
+        ensures awake(*old(self),*final(self),active),old(pending).offers(*final(pending),old(self).readers.contents()),
             coherent(*old(cache),*final(cache),reading(active,old(self).readers.contents()) && old(self).projected==evaluation),
     ))]
     fn wake<B: Marks, C: Cache>(
@@ -87,7 +84,7 @@ impl<L: Readers> Dependency<L> {
         #[cfg_attr(verus_keep_ghost,verus_spec(
             invariant i<=readers.len(),readers@==old(self).readers.contents(),
                 current==if reading(active,readers@.take(i as int)){active}else{None},
-                sent(*old(pending),*pending,readers@.take(i as int)),
+                old(pending).offers(*pending,readers@.take(i as int)),
             decreases readers.len()-i,
         ))]
         while i < readers.len() {
@@ -96,14 +93,7 @@ impl<L: Readers> Dependency<L> {
             if active == Some(reader) {
                 current = Some(reader);
             }
-            proof! {
-                let a=readers@.take(i as int);
-                let b=readers@.take(i+1);
-                assert(b =~= a.push(reader));
-                assert(b.drop_last() =~= a);
-                assert((old(pending).notices()+a).push(reader) =~= old(pending).notices()+b);
-                a.lemma_push_to_set_commute(reader);
-            }
+            proof! { crate::coverage::send_next(old(pending).notices(), readers@, i as int); }
             i += 1;
         }
         proof! {assert(readers@.take(i as int) =~= readers@);}

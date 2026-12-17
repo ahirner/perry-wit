@@ -31,9 +31,7 @@ impl GeneratedCalls {
         else{None}
     }
 }
-}
 
-verus! {
 #[verifier::ext_equal]
 pub(super) enum Event {
     Link(Option<InstanceId>,Runtime,InstanceId),
@@ -125,9 +123,7 @@ pub(super) closed spec fn planned<P:PlanModel,E>(a:&P,b:&P,c:InstanceId,out:Resu
         }
     }else{true}
 }
-}
 
-verus! {
 proof fn registry_keys()
     ensures obeys_cmp::<Runtime>(),obeys_cmp_concrete_eq::<Runtime>(),
         obeys_cmp::<(Option<ExprIdx>,Runtime)>(),obeys_cmp_concrete_eq::<(Option<ExprIdx>,Runtime)>(),
@@ -139,9 +135,7 @@ proof fn registry_keys()
     reveal(vstd::laws_cmp::obeys_cmp_ord);
     reveal(vstd::laws_cmp::obeys_partial_cmp_spec_properties);
 }
-}
 
-verus! {
 pub(super) closed spec fn imported<H:Copy>(a:Actuals<H>,role:Role,target:InstanceId,out:Provenance)->Event {
     match a.site.operation {
         Operation::Generated(p,f) if role==Role::Call(0) && a.site.context.is_none()

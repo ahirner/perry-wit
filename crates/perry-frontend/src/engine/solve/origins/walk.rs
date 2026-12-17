@@ -3,6 +3,7 @@ use super::Members;
 pub(super) use super::sets::Sets;
 #[cfg(not(verus_keep_ghost))]
 use super::{OriginId, OriginNode, OriginSetId, OriginWord};
+use perry_mir::scan::Scan;
 struct Window {
     at: usize,
     end: usize,
@@ -17,9 +18,8 @@ fn window<S: Sets>(sets: &S, id: OriginSetId, start: usize) -> Window {
     proof! {sets.universe().entry(id);}
     let mut key = id;
     let mut offset = start;
-    proof_decl! { let ghost mut hops=0nat; }
     #[cfg_attr(verus_keep_ghost,verus_spec(
-        invariant sets.universe().descended(id,start as nat,key,offset as nat,hops),
+        invariant sets.universe().descended(id,start as nat,key,offset as nat),
         decreases sets.universe().height(key),
     ))]
     loop {
@@ -30,16 +30,13 @@ fn window<S: Sets>(sets: &S, id: OriginSetId, start: usize) -> Window {
                     at: at + offset,
                     end,
                 };
-                proof! {sets.universe().found(id,start as nat,key,offset as nat,hops,block);}
+                proof! {sets.universe().found(id,start as nat,key,offset as nat,block);}
                 return block;
             }
             OriginNode::Fork { left, right, .. } => {
                 proof! {sets.universe().entry(left);}
                 let width = sets.node(left).len();
-                proof! {
-                    sets.universe().descend(id,start as nat,key,offset as nat,hops,left,right,width);
-                    hops=hops+1;
-                }
+                proof! {sets.universe().descend(id,start as nat,key,offset as nat,left,right,width);}
                 if offset < width {
                     key = left;
                 } else {
@@ -56,8 +53,7 @@ pub(super) struct Walk {
     rest: Option<OriginSetId>,
     span: Window,
     horizon: usize,
-    #[cfg(verus_keep_ghost)]
-    probes: Ghost<nat>,
+    loads: Scan<Option<OriginSetId>>,
     #[cfg(test)]
     pub(super) probes: usize,
 }
@@ -73,13 +69,16 @@ impl Members {
             Self::Empty => (OriginWord::empty(), None),
             Self::Set(id) => (OriginWord::empty(), Some(id)),
         };
+        proof! {
+            assert forall|u:Universe| #[trigger] canonical(u,self) && rest.is_some()
+                implies u.defined(rest.unwrap()) by {u.entry(rest.unwrap());}
+        }
         Walk {
             active,
             rest,
             span: Window { at: 0, end: 0 },
             horizon: 0,
-            #[cfg(verus_keep_ghost)]
-            probes: verus_exec_expr!(Ghost(0nat)),
+            loads: Scan::new(),
             #[cfg(test)]
             probes: 0,
         }
@@ -87,6 +86,11 @@ impl Members {
 }
 
 impl Walk {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.probes()==self.probes()))]
+    pub(super) fn into_loads(self) -> Scan<Option<OriginSetId>> {
+        self.loads
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires old(self).ready(sets.universe()),
         ensures old(self).took(*final(self),sets.universe(),out),
@@ -96,7 +100,10 @@ impl Walk {
         if !self.present(sets) {
             return None;
         }
-        self.active.pop()
+        proof_decl! {let ghost ready=*self;}
+        let result = self.active.pop();
+        proof! {ready.yielded(*self,sets.universe(),result);}
+        result
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
@@ -122,12 +129,11 @@ impl Walk {
     ))]
     #[inline]
     fn load<S: Sets>(&mut self, sets: &S) -> bool {
-        proof! {self.probes@=self.probes@+1;}
         #[cfg(test)]
         {
             self.probes += 1;
         }
-        let Some(id) = self.rest else {
+        let Some(id) = self.loads.probe(self.rest).index() else {
             return false;
         };
         if self.span.at == self.span.end {
@@ -152,8 +158,9 @@ impl Walk {
     ))]
     pub(super) fn addition<S: Sets>(&mut self, prior: &mut Self, sets: &S) -> Option<OriginId> {
         #[cfg_attr(verus_keep_ghost,verus_spec(
-            invariant old(self).pending(*old(prior),*self,*prior,sets.universe(),0),
-            decreases 33*self.scans(sets.universe())+self.active.remaining(),
+            invariant old(self).pending(*old(prior),*self,*prior,sets.universe()),
+                    crate::coverage::costed() ==> old(prior).prior_reads(*prior,sets.universe()),
+            decreases self.scans(sets.universe()),self.active.remaining(),
         ))]
         loop {
             proof_decl! { let ghost start=*self; }
@@ -169,17 +176,19 @@ impl Walk {
                     by {assert(self.added(*prior,sets.universe(),x)==start.added(*prior,sets.universe(),x));}
             }
             #[cfg_attr(verus_keep_ghost,verus_spec(
-                invariant old(self).pending(*old(prior),*self,*prior,sets.universe(),1),
+                invariant old(self).pending(*old(prior),*self,*prior,sets.universe()),
+                    crate::coverage::costed() ==> old(prior).prior_reads(*prior,sets.universe()),
                     self.active.remaining()>0,
                     self.scans(sets.universe())<=start.scans(sets.universe()),
                     start.active.remaining()>0 || self.scans(sets.universe())<start.scans(sets.universe()),
-                invariant_except_break old(self).pending(*old(prior),*self,*prior,sets.universe(),0),
                 ensures prior.scans(sets.universe())==0 || (prior.active.remaining()>0 && prior.active.block()>=self.active.block()),
                 decreases prior.scans(sets.universe()),
             ))]
-            while prior.active.behind(self.active) {
+            while prior.rest.is_some() && prior.active.behind(self.active) {
                 proof_decl! { let ghost prev=*prior; }
                 if !prior.load(sets) {
+                    prior.rest = None;
+                    prior.horizon = 0;
                     proof! {
                         assert forall|x:OriginId| #[trigger] self.added(*prior,sets.universe(),x)==old(self).added(*old(prior),sets.universe(),x) by {
                             assert(self.added(*prior,sets.universe(),x)==self.added(prev,sets.universe(),x));
@@ -231,7 +240,7 @@ struct Fork {
 
 impl Members {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        requires within(sets.universe(),self,27),
+        requires within(sets.universe(),self,RADIX_HEIGHT),
         ensures match out {None=>width(sets.universe(),self)<=LEAF_WORDS,
             Some(f)=>self==Members::Set(f.id) && f.in_tree(sets.universe())},
     ))]
@@ -256,7 +265,7 @@ impl Members {
 
 impl Fork {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        requires self.pivot.trailing_zeros()<=bit<27,
+        requires self.pivot.trailing_zeros()<=bit<RADIX_HEIGHT,
         ensures self.pivot.trailing_zeros()==bit ==> out.0!=Members::Empty && out.1!=Members::Empty,
             forall|u:Universe| #[trigger] self.in_tree(u) ==>
                 partitioned(u,Members::Set(self.id),(bit+1) as u32,out.0,out.1),
@@ -300,7 +309,7 @@ fn singleton<S: Sets>(sets: &S, id: OriginSetId, single: OriginId) -> bool {
 
 impl Difference {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        requires self.legal(sets.universe(),27),
+        requires self.legal(sets.universe(),RADIX_HEIGHT),
         ensures self.planned(sets.universe(),self.rank(sets.universe()),out),
     ))]
     pub(super) fn partition<S: Sets>(self, sets: &S) -> Step {

@@ -52,7 +52,7 @@ impl Order<()> for Demand {
             Self::None=>0,
             Self::Truncated(w)=>w.level(()),
             Self::Observed(w)=>1+if w.is_some(){w.unwrap().level(())}else{0nat},
-            Self::Original=>7,
+            Self::Original=>1 + (1 + Width::Mixed.level(())),
         }
     }
 
@@ -63,24 +63,16 @@ impl Order<()> for Demand {
 }
 
 impl Demand {
-    pub(crate) open spec fn registered(self,result:Option<Integer>)->bool {
-        exists |n:Option<Integer>| self.projection(n) &&
-            (n.is_some()==result.is_some()) && (n.is_some() ==> {
-                let d=n.unwrap();
-                let r=result.unwrap();
-                &&& r.includes(d)
-                &&& r.width()==if d.width()<=32 {32nat}else{64nat}
-                &&& (r.lower()<0)==(d.lower()<0)
-            })
+    pub(crate) open spec fn projection(self)->Option<Integer> {
+        match self.requested() {
+            Some(Width::Fixed(i))=>Some(i),
+            Some(Width::Mixed) if self is Truncated=>Some(Integer::U64),
+            _=>None,
+        }
     }
 
-    pub(crate) open spec fn projection(self,result:Option<Integer>)->bool {
-        &&& self is Observed && result.is_some() ==> self.allows(result.unwrap())
-        &&& match self.requested() {
-            Some(Width::Fixed(i))=>result==Some(i),
-            Some(Width::Mixed)=>if self is Observed {result.is_none()} else {result==Some(Integer::U64)},
-            None=>result.is_none(),
-        }
+    pub(crate) open spec fn registered(self)->Option<Integer> {
+        match self.projection() {Some(d)=>Some(d.register_type()), None=>None}
     }
 }
 
@@ -126,8 +118,7 @@ impl ValueState {
     pub(crate) closed spec fn required(self,incoming:Demand,next:Self,changed:bool)->bool {
         &&& advanced(self.demand,incoming,next.demand,changed)
         &&& next.facts.domain == if changed && next.demand is Original { Fact::Original } else { self.facts.domain }
-        &&& next.facts.range == self.facts.range && next.facts.presence==self.facts.presence
-        &&& next.facts.regex == self.facts.regex && next.facts.outcome == self.facts.outcome
+        &&& self.facts.payload()==next.facts.payload() && self.facts.expanded==next.facts.expanded
         &&& !changed ==> self==next
     }
 }
@@ -144,6 +135,10 @@ impl Representation {
 }
 
 impl ValueFacts {
+    pub(crate) open spec fn payload(self)->Self {
+        Self{domain:Fact::Bottom,range:self.range,presence:self.presence,regex:self.regex,outcome:self.outcome,expanded:false}
+    }
+
     pub(crate) open spec fn merged(self,other:Self,r:Representation,y:Self,report:(bool,bool))->bool {
         &&& report.0==(self!=y)
         &&& exists |d:Fact| self.domain.combined(other.domain,self.range,other.range,d) && y.domain==r.project(d)

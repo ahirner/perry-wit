@@ -117,6 +117,15 @@ impl Contract<'_> {
 }
 
 impl Port {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.forwards(change,out)))]
+    pub(super) fn argument(self, change: Option<(ValueState, ValueState)>) -> Option<usize> {
+        let Self::Input(i, _) = self else { return None };
+        match change {
+            Some((a, b)) if a.facts().parameter() == b.facts().parameter() => None,
+            _ => Some(i),
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
         ensures self.step(contract,before,after,out),
     ))]

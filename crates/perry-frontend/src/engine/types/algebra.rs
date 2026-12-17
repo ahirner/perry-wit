@@ -10,56 +10,32 @@ use {
     vstd::prelude::*,
 };
 
-impl Ty {
-    #[inline]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>
-        ensures out.is_none() <==> separated(self,other),
-            out.is_some() ==> forall|T:spec_fn(Ty)->ISet<Observation>|
-                #[trigger] exact_extrema(T,self,other,out.unwrap()),
-    ))]
-    fn join_extrema(self, other: Self) -> Option<Self> {
-        match (self, other) {
-            (a, b) if a == b => Some(a),
-            (Self::BOTTOM, t) | (t, Self::BOTTOM) => Some(t),
-            (Self::NEVER, t) | (t, Self::NEVER) => Some(t),
-            (Self::OPEN, _) | (_, Self::OPEN) => Some(Self::OPEN),
-            (Self::DYNAMIC, _) | (_, Self::DYNAMIC) => Some(Self::DYNAMIC),
-            _ => None,
-        }
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(out=>
-    requires canonical(types),numeric(types,a),numeric(types,b),
-    ensures hull(types,a,b,out),
-))]
-pub(super) fn join_number<T: Structure>(types: &T, a: Ty, b: Ty) -> Ty {
-    proof! {broadcast use numeric_precision;}
-    if let Some(joined) = a.join_extrema(b) {
-        proof! {extreme(types,a,b,joined);}
-        joined
-    } else if types.inspect(a).fits_int32() && types.inspect(b).fits_int32() {
-        Ty::INT32
-    } else {
-        Ty::NUMBER
-    }
-}
-
 #[cfg_attr(verus_keep_ghost, verus_spec(out=>
     requires canonical(types),types.valid(a),types.valid(b),
     ensures out.is_none()==structural(types,a,b),
         out.is_some() ==> atomic(types,a,b,out.unwrap()),
 ))]
-fn immediate<T: Structure>(types: &T, a: Ty, b: Ty) -> Option<Ty> {
-    if let Some(joined) = a.join_extrema(b) {
-        proof! {extreme(types,a,b,joined);}
-        Some(joined)
-    } else if matches!(types.inspect(a).scalar(), Some(ValueKind::Number))
-        && matches!(types.inspect(b).scalar(), Some(ValueKind::Number))
-    {
-        Some(join_number(types, a, b))
-    } else {
-        None
+pub(super) fn immediate<T: Structure>(types: &T, a: Ty, b: Ty) -> Option<Ty> {
+    proof! {broadcast use numeric_precision;}
+    match (a, b) {
+        (a, b) if a == b => Some(a),
+        (Ty::BOTTOM, t) | (t, Ty::BOTTOM) => Some(t),
+        (Ty::NEVER, t) | (t, Ty::NEVER) => Some(t),
+        (Ty::OPEN, _) | (_, Ty::OPEN) => Some(Ty::OPEN),
+        (Ty::DYNAMIC, _) | (_, Ty::DYNAMIC) => Some(Ty::DYNAMIC),
+        _ => {
+            let left = types.inspect(a);
+            let right = types.inspect(b);
+            if left.scalar() != Some(ValueKind::Number) || right.scalar() != Some(ValueKind::Number)
+            {
+                return None;
+            }
+            Some(if left.fits_int32() && right.fits_int32() {
+                Ty::INT32
+            } else {
+                Ty::NUMBER
+            })
+        }
     }
 }
 
@@ -152,7 +128,7 @@ pub(super) fn accepts<T: Structure>(
         return Some(false);
     }
     if wanted == Some(ValueKind::Number) && given == ValueKind::Number {
-        let joined = join_number(types, expected, actual);
+        let joined = immediate(types, expected, actual)?;
         proof! {
             crate::laws::absorbs(types,expected,actual,joined);
             numeric_precision(types,actual,expected);

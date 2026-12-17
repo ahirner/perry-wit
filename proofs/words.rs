@@ -78,24 +78,14 @@ proof fn lowest(a:OriginWord,b:OriginWord,bit:u32)
             requires j<32u32,bit<32u32,m==n^(1u32<<bit),(n>>bit)&1u32==1u32;
     }
     let low=m.trailing_zeros();
-    assert forall|p:OriginId| #[trigger] b.has(p) implies a.index.0*32+bit<p.0 by {
-        let j=(p.0%32) as u32;
-        if j<=bit { assert(((m>>j)&1u32)==0u32) by(bit_vector)
-            requires j<=bit,bit<low,low<=32u32,m<<((32u32-low) as u32)==0u32;
-        }
-    }
-}
 }
 
-verus! {
 impl OriginNode {
     pub(crate) open spec fn size(self)->int{
         match self{Self::Words{start,end}=>end-start, Self::Fork{count,..}=>count as int}
     }
 }
-}
 
-verus! {
 pub(crate) proof fn duplicate(a:OriginWord,b:OriginWord,id:OriginId)
     requires a.block()==b.block()==id.0/32, b.bits==1u32<<((id.0%32) as u32),
     ensures (a.bits&b.bits!=0)==a.has(id),

@@ -22,27 +22,26 @@ impl Universe {
     {reveal(Universe::valid);}
 }
 
-pub(super) closed spec fn within(u:Universe,m:Members,d:u32)->bool {
-    &&& u.valid() && d<=27 && canonical(u,m)
+pub(super) open spec fn within(u:Universe,m:Members,d:u32)->bool {
+    &&& u.valid() && d<=RADIX_HEIGHT && canonical(u,m)
     &&& m matches Members::Set(k) ==> u.height(k)<=d
 }
 
 pub(super) proof fn pair(u:Universe,m:Members,p:Members)
     requires u.valid(),canonical(u,m),canonical(u,p),
-    ensures (Difference{current:m,prior:p}).legal(u,27),
+    ensures (Difference{current:m,prior:p}).legal(u,RADIX_HEIGHT),
 {root(u,m);root(u,p);}
 
 pub(super) proof fn root(u:Universe,m:Members)
     requires u.valid(),match m {Members::Set(id)=>u.contains_key(id),_=>true},
-    ensures within(u,m,27),
+    ensures within(u,m,RADIX_HEIGHT),
 {
     if let Members::Set(k)=m{u.entry(k);}
 }
 
 pub(super) proof fn identify(u:Universe,m:Members,d:u32)
     requires within(u,m,d),
-    ensures canonical(u,m),forall|id:OriginId|#[trigger] support(u,m).contains(id)==member(u,m,id),
-        width(u,m)==support(u,m).map(blocks()).len(),support(u,m).len()<=32*width(u,m),
+    ensures width(u,m)==support(u,m).map(blocks()).len(),support(u,m).len()<=32*width(u,m),
         m!=Members::Empty ==> support(u,m).len()>0,
 {
     match m {
@@ -75,7 +74,7 @@ impl Fork {
     spec fn in_tree(self,u:Universe)->bool{
         &&& u.valid() && u.contains_key(self.id)
         &&& u.node(self.id) matches OriginNode::Fork{pivot:p,left,right,..} && p==self.pivot && left==self.left && right==self.right
-        &&& u.height(self.id)<=27 && distinct(u.words(self.id))
+        &&& u.height(self.id)<=RADIX_HEIGHT && packed(u.words(self.id))
     }
     spec fn bisected(self,u:Universe,d:u32)->bool{
         let k=Members::Set(self.id);
@@ -90,7 +89,7 @@ impl Universe {
     proof fn bisect(self,k:OriginSetId,l:OriginSetId,r:OriginSetId,pivot:u32,d:u32)
         requires within(self,Members::Set(k),d),
             self.node(k) matches OriginNode::Fork{pivot:p,left,right,..} && p==pivot && left==l && right==r,
-        ensures pivot.trailing_zeros()+1<=d && 0<d<=27,
+        ensures pivot.trailing_zeros()+1<=d && 0<d<=RADIX_HEIGHT,
             if pivot.trailing_zeros()+1==d {
                 partitioned(self,Members::Set(k),d,Members::Set(l),Members::Set(r))
             }else if !high(pivot,d) {
@@ -109,7 +108,7 @@ impl Universe {
             let key=group(x);
             let j=(d-1) as u32;
             assert((key&(1u32<<j)!=0u32)==(if b==j{key>=pivot}else{pivot&(1u32<<j)!=0u32})) by(bit_vector)
-                requires b<=j,j<27u32,mask==u32::MAX<<((b+1u32) as u32),
+                requires b<=j,j<RADIX_HEIGHT,mask==u32::MAX<<((b+1u32) as u32),
                     key&mask==pivot&mask,(pivot>>b)&1u32==1u32,pivot<<((32u32-b) as u32)==0u32;
         }
     }
@@ -127,7 +126,7 @@ proof fn one_block(u:Universe,k:OriginSetId,x:OriginId)
         lemma_map_size_bound(u.items(k),u.items(k).map(blocks()),blocks());
     }
     if v.len()==1 {
-        assert(distinct(v));assert(v[0].valid());
+        assert(packed(v));assert(v[0].valid());
         assert forall|i:OriginId| #[trigger] u.items(k).contains(i)==v[0].has(i) by {
             if v[0].has(i){assert(suffix(v,0,i));}
         }
@@ -165,8 +164,8 @@ impl Difference {
     }
 
     pub(super) open spec fn legal(self,u:Universe,d:u32)->bool{
-        &&& within(u,self.current,27) && within(u,self.prior,27)
-        &&& self.rank(u)<=d<=27
+        &&& within(u,self.current,RADIX_HEIGHT) && within(u,self.prior,RADIX_HEIGHT)
+        &&& self.rank(u)<=d<=RADIX_HEIGHT
     }
     pub(super) open spec fn inputs(self,u:Universe)->Set<OriginId>{support(u,self.current)}
     pub(super) open spec fn previous(self,u:Universe)->Set<OriginId>{support(u,self.prior)}
@@ -176,7 +175,9 @@ impl Difference {
     pub(super) open spec fn planned(self,u:Universe,d:u32,step:Step)->bool {
         match step {
             Step::Done=>self.required(u).is_empty(),
-            Step::Scan=>crate::coverage::costed() ==> self.changes(u)>0 && width(u,self.current)+width(u,self.prior)<=2*LEAF_WORDS+self.changes(u),
+            Step::Scan=>crate::coverage::costed() ==> self.changes(u)>0
+                && width(u,self.current)<=LEAF_WORDS+self.required(u).len()
+                && width(u,self.prior)<=LEAF_WORDS+self.removed(u).len(),
             Step::Split(a,b)=>{
                 &&& crate::coverage::costed() ==> (a.current!=Members::Empty || a.prior!=Members::Empty) &&
                     (b.current!=Members::Empty || b.prior!=Members::Empty)
@@ -201,7 +202,6 @@ impl Difference {
             lemma_set_empty_equivalency_len(self.removed(u));
             assert(self.inputs(u) =~= self.previous(u)) by {
                 assert forall|x:OriginId| self.inputs(u).contains(x)==self.previous(u).contains(x) by{
-                    assert(!self.required(u).contains(x));
                     assert(!self.removed(u).contains(x));
                 }
             }

@@ -1145,7 +1145,6 @@ fn call_selection_and_return_demand_ratchet() -> Result<()> {
         assert_eq!(work.returns, size);
         assert!(work.decisions >= size);
         excess += work.decisions - size;
-        assert!(work.slots >= 3 * size);
     }
     assert_eq!(excess, 0, "reselected without new evidence");
     Ok(())
@@ -1195,9 +1194,10 @@ fn staggered_loop_arguments_only_revisit_changed_positions() -> Result<()> {
             let output = FP64Type::get(ctx).into();
             constrain_signature(ctx, &run, vec![u, i, boolean], vec![output]);
             set_exported(ctx, &run);
+            let cap = 2;
             FactLimits {
                 max_origins: 2,
-                max_precise_contexts: 2,
+                max_precise_contexts: cap,
             }
             .set(ctx, module);
 
@@ -1207,9 +1207,12 @@ fn staggered_loop_arguments_only_revisit_changed_positions() -> Result<()> {
                 if reverse { "reverse" } else { "forward" },
                 size,
             )?;
-            assert!(work.slots <= 3 * (size + 1));
-            assert!(work.arguments <= 7 * size);
-            assert!(work.returns <= 3);
+            let specialized = cap + 1;
+            let activations = 1 + specialized;
+            let changes = size;
+            assert!(work.slots <= specialized * (size + 1));
+            assert!(work.returns <= specialized);
+            assert!(work.arguments <= activations * size + changes);
         }
     }
     Ok(())
