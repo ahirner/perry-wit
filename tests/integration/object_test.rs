@@ -26,6 +26,16 @@ fn property_reads_preserve_identity_effects_and_absence() -> anyhow::Result<()> 
         crate::node_oracle::assert_exports(name, &probe, &[("probe", &[], expected)])?;
     }
     assert_numbers(
+        r#"
+        function position(match: any) { return match.index; }
+        export function run(found: number) {
+            try { return +position(/b/.exec(found ? "ab" : "a")); }
+            catch (e) { return e instanceof TypeError ? -1 : -2; }
+        }
+        "#,
+        &[("run", &[1.], 1.), ("run", &[0.], -1.)],
+    )?;
+    assert_numbers(
         include_str!("../fixtures/observations/iterator.ts"),
         &[("run", &[1.], 1.), ("run", &[0.], 7.)],
     )

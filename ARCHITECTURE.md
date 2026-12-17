@@ -91,7 +91,7 @@ A property read can select a data slot or call a getter. The solver tracks both 
 
 A named read checks its indexed slot and any overlapping computed writes or deletions. When a loop iterates a known set of names, the solver keeps each name paired with the values derived from that iteration. Copying a descriptor under the same name preserves that association. Two properties can still refer to the same function. A reassigned key or an unknown set of names requires the union of possible values.
 
-An inspection sees an ordered inventory of keys and descriptor parts. Where the caller cannot substitute an argument key, the inventory exports an unknown key with the same part. Each new exported entry reaches existing consumers once. A new consumer receives the existing entries. A change to a precise local key can still invalidate a local read when the exported inventory stays the same. The [transfer laws](proofs/README.md) describe this boundary and its costs.
+An inspection sees an ordered inventory of keys and descriptor parts. Where the caller cannot substitute an argument key, the inventory exports an unknown key with the same part. Each new exported entry reaches existing consumers once. A new consumer receives the existing entries. A change to a precise local key can still invalidate a local read when the exported inventory stays the same. The [transfer laws](https://github.com/ahirner/perry-wit/tree/main/proofs#descriptor-propagation) describe this boundary and its costs.
 
 Regular expression matches publish `index`, `input` and `groups` as ordinary properties of the result array. Later reads use the same lookup as a named property added to any array, including after a write or deletion through an alias.
 
@@ -153,7 +153,7 @@ Dictionaries lower to arrays of key-value entry records, allowing MIR heap analy
 
 ## Optimization
 
-`ProgramFacts` computes interprocedural numeric refinements (integer domains and intervals with two-step loop widening), purity and allocation effects, parameter escape provenance, receiver presence, promise outcomes, and heap summaries across recursive call cycles. The numeric analysis propagates ranges forward and bitwidth demand backward [[3]](#ref-3). An increase in result demand schedules the return sites once. A call updates its candidate signatures when a relevant parameter or result changes.
+`ProgramFacts` computes interprocedural numeric refinements, purity and allocation effects, parameter escape provenance, receiver presence, promise outcomes, and heap summaries across recursive call cycles. The numeric analysis propagates ranges forward and bitwidth demand backward [[3]](#ref-3). When a range expands, widening preserves the integer carriers available to its consumers. Storage can acquire new readers through aliases, so it keeps every carrier that fits both inputs. An increase in result demand schedules the return sites once. A call updates its candidate signatures when a relevant parameter or result changes.
 Refinements select native `i32`, `i64`, `f64`, or lossless tagged 64-bit `perry.numeric` representations and specialize synchronous and asynchronous callees for known integer arguments. Numeric ranges and heap facts eliminate redundant access checks.
 
 A MIR heap cell shares layout constraints with cells that can hold the same value. Object references travel forward along value flow. Sharing a layout never adds the other cell’s objects to the source. This also applies to the fulfillment slot of a promise.

@@ -529,7 +529,7 @@ impl Solver {
             facts.outcome = Outcomes::unknown(ctx, ty);
             facts.regex = Some(crate::RegexShape::default());
             facts.presence = Presence::declared(ctx, ty);
-            self.update_slot(ctx, cell, facts);
+            self.update_slot(cell, facts);
             if aggregate(ctx, ty) {
                 self.open_aliases(cell, Work::OpenObject(object));
                 let summary = self.heap_summary(ctx, ty)?;
@@ -557,7 +557,7 @@ impl Solver {
         else {
             return;
         };
-        let joined = length.widen(length.join(range), Some(Integer::U32));
+        let joined = length.widen(length.join(range), Range::of(Some(Integer::U32)));
         if joined != *length {
             *length = joined;
             for &reader in readers.iter() {
@@ -601,11 +601,9 @@ impl Solver {
         }
     }
 
-    fn update_slot(&mut self, ctx: &Context, slot: CellId, incoming: ValueFacts) {
+    fn update_slot(&mut self, slot: CellId, incoming: ValueFacts) {
         let cell = &mut self.analysis.heap[slot];
-        let representation =
-            Representation::Storage(Integer::from_type(ctx, payload(ctx, cell.ty)));
-        if cell.facts.join(incoming, representation).0 {
+        if cell.facts.join(incoming, Representation::Storage).0 {
             if cell.facts.domain.needs_lossless_64() {
                 self.constrain_layout(slot, Layout::Numeric);
             }
@@ -621,7 +619,7 @@ impl Solver {
         value: Value,
         reader: Work,
     ) -> Result<()> {
-        self.update_slot(ctx, slot, self.analysis.states[id].value(value));
+        self.update_slot(slot, self.analysis.states[id].value(value));
         if let Some(from) = self.heap_value(ctx, id, value) {
             self.copy_aliases(ctx, from, slot, reader)?;
         }

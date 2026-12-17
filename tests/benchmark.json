@@ -408,11 +408,11 @@
     "helper_functions": 157,
     "optimization": {
       "cleanup_rounds": 6,
-      "constraint_visits": 1874,
+      "constraint_visits": 1913,
       "numeric_contexts": 26,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
-      "range_widenings": 2,
+      "range_widenings": 10,
       "specializations": 3,
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
@@ -420,17 +420,17 @@
   },
   {
     "workload": "HTTP handler with error paths",
-    "bytes": 80579,
-    "core_bytes": 71828,
+    "bytes": 80542,
+    "core_bytes": 71791,
     "defined_functions": 210,
     "helper_functions": 175,
     "optimization": {
       "cleanup_rounds": 5,
-      "constraint_visits": 2363,
+      "constraint_visits": 2402,
       "numeric_contexts": 30,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
-      "range_widenings": 2,
+      "range_widenings": 10,
       "specializations": 5,
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
@@ -462,11 +462,11 @@
     "helper_functions": 48,
     "optimization": {
       "cleanup_rounds": 5,
-      "constraint_visits": 280,
+      "constraint_visits": 319,
       "numeric_contexts": 5,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
-      "range_widenings": 7,
+      "range_widenings": 15,
       "specializations": 1,
       "summarized_contexts": 0,
       "summarized_heap_sets": 0

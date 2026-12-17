@@ -118,10 +118,9 @@ impl ValueState {
 
     pub(crate) open spec fn updated(self,x:ValueFacts,specialize:bool,y:Self,report:(bool,bool))->bool {
         &&& self.backward()==y.backward()
-        &&& exists |w:Option<Integer>| self.backward().registered(w)
-            && self.forward().merged(x, if specialize && !(self.backward() is Original) {
-                Representation::Specialized(w)
-            } else { Representation::Original(w) }, y.forward(), report)
+        &&& self.forward().merged(x, if specialize && !(self.backward() is Original) {
+            Representation::Specialized
+        } else { Representation::Original }, y.forward(), report)
     }
 
     pub(crate) closed spec fn required(self,incoming:Demand,next:Self,changed:bool)->bool {
@@ -134,6 +133,11 @@ impl ValueState {
 }
 
 impl Representation {
+    pub(crate) open spec fn candidate(self,domain:Fact,d:Integer)->bool {
+        self is Storage || self is Specialized && domain is Literal
+            || domain is Integer && d.includes(domain.fixed().unwrap())
+    }
+
     pub(crate) open spec fn project(self,domain:Fact)->Fact {
         if self is Original && domain is Numeric { Fact::Original } else {domain}
     }
@@ -147,6 +151,7 @@ impl ValueFacts {
         &&& y.range.legal(())
         &&& forall |n:int| (#[trigger] self.range.admits(n) || #[trigger] other.range.admits(n)) ==> y.range.admits(n)
         &&& y.expanded==(self.expanded || self.range is Bounds && other.range is Bounds && !other.range.le((),self.range))
+        &&& forall |i:Integer| #[trigger] self.range.inside(i) && other.range.inside(i) && r.candidate(y.domain,i) ==> y.range.inside(i)
         &&& report.1 ==> y.expanded && (self.expanded || r is Storage)
         &&& !report.1 ==> least((),self.range,other.range,y.range)
         &&& least((),self.presence,other.presence,y.presence)

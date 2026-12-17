@@ -101,23 +101,25 @@ impl Range {
         }
     }
 
-    /// Only expand endpoints that moved. A carrier can limit widening only if
-    /// it contains the entire hull.
+    /// Only moving endpoints advance to the next representation boundary.
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires self.legal(()), hull.legal(()), self.le((),hull),
+        requires self.legal(()), hull.legal(()), floor.legal(()), self.le((),hull),
         ensures out.legal(()), hull.le((),out), self.le((),out),
-            out!=hull ==> self is Bounds && hull is Bounds && self!=hull,
+            self.accelerated(hull,floor,out),
+            forall |i:Integer| #[trigger] hull.inside(i) && floor.inside(i) ==> out.inside(i),
     ))]
-    pub(super) fn widen(self, hull: Self, domain: Option<Integer>) -> Self {
+    pub(super) fn widen(self, hull: Self, floor: Self) -> Self {
         let (Self::Bounds(old), Self::Bounds(mut next)) = (self, hull) else {
             return hull;
         };
-        let limits = match domain {
-            Some(i) if next.within(i.limits()) => i.limits(),
-            _ => Interval {
-                lower: i128::MIN,
-                upper: i128::MAX,
-            },
+        let required = hull.join(floor);
+        proof! {hull.joined(floor,required);}
+        let limits = match required {
+            Self::Bounds(span) => {
+                proof! {floor.compatible_span(next,span);}
+                span.envelope()
+            }
+            _ => Interval::FULL,
         };
         if next.lower < old.lower {
             next.lower = limits.lower;

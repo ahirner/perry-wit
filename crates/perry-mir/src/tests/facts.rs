@@ -219,7 +219,8 @@ builtin.module @lengths { ^module():
     ^entry(flag: builtin.integer i1, index: builtin.fp64):
       one = builtin.constant <builtin.double 1.0> : builtin.fp64;
       zero = builtin.constant <builtin.double 0.0> : builtin.fp64;
-      items = perry.array_new Unassigned (one, one) : perry.array <builtin.fp64>;
+      two = builtin.constant <builtin.double 2.0> : builtin.fp64;
+      items = perry.array_new Unassigned (one, two) : perry.array <builtin.fp64>;
       sparse = perry.array_new Unassigned (one) : perry.array <builtin.fp64>;
       perry.array_hole sparse[zero];
       record = perry.alloc Unassigned (items) : perry.record <Holder { items: perry.array <builtin.fp64> }>;
@@ -273,6 +274,18 @@ builtin.module @lengths { ^module():
                     !sparse_write && !mutation.contains("json_native"),
                     "{mutation}"
                 );
+                if mutation.is_empty() {
+                    let range = facts
+                        .integral_interval(ctx, returned(ctx, &run, 1))
+                        .unwrap();
+                    assert!(
+                        range.lower <= 1
+                            && range.upper >= 2
+                            && range.lower >= 0
+                            && range.upper <= 127,
+                        "widening lost a common carrier for [1, 2]: {range:?}"
+                    );
+                }
                 assert_eq!(
                     facts.array_length(&run, array),
                     Some(expected),

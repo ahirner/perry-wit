@@ -595,7 +595,6 @@ impl Solver {
                 self.require(id, value, demand);
                 let representation = Representation::value(
                     self.analysis.keys[id].specialize && required != ResultDomain::Original,
-                    None,
                 );
                 let (updated, widened) = self.analysis.states[id].results[position]
                     .facts

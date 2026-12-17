@@ -112,6 +112,11 @@ pub struct Interval {
 }
 
 impl Interval {
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    pub const FULL: Self = Self {
+        lower: i128::MIN,
+        upper: i128::MAX,
+    };
     pub const CONSECUTIVE_DOUBLES: Self = Self {
         lower: -(1 << 53),
         upper: 1 << 53,
@@ -142,6 +147,24 @@ impl Interval {
         #[cfg(verus_keep_ghost)]
         proof! { assert forall |u:Integer| #[trigger] u.includes(domain) && u.contains(self) implies u.contains(bounds) by {} }
         Integer::covering(bounds)
+    }
+
+    /// Largest interval that preserves every available fixed-width representation.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        requires self.lower<=self.upper, ensures self.envelope_of(out),
+    ))]
+    pub fn envelope(self) -> Self {
+        let Some(domain) = Integer::covering(self) else {
+            return Self::FULL;
+        };
+        let mut limits = domain.limits();
+        // Nonnegative values can also fit the signed type of the same width.
+        if !domain.signed() && self.upper <= limits.upper / 2 {
+            limits.upper /= 2;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! { self.unsigned_overlap(domain); }
+        limits
     }
 
     pub fn point(value: i128) -> Self {

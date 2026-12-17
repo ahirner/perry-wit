@@ -36,6 +36,38 @@ impl Range {
         }
     }
 
+    pub(crate) open spec fn compatible(self,h:crate::Interval,r:crate::Interval)->bool {
+        forall |i:Integer| #[trigger] i.contains(h) && self.inside(i) ==> i.contains(r)
+    }
+
+    pub(crate) proof fn compatible_span(self,h:crate::Interval,s:crate::Interval)
+        requires h.span(s)==s, self.le((),Self::Bounds(s)),
+        ensures forall |r:crate::Interval| #[trigger] self.compatible(h,r) ==> s.carriers_preserved(r),
+    {
+        assert forall |r:crate::Interval| #[trigger] self.compatible(h,r) implies s.carriers_preserved(r) by {
+            assert forall |i:Integer| #[trigger] i.contains(s) implies i.contains(r) by {
+                assert(i.contains(h));
+            }
+        }
+    }
+
+    pub(crate) open spec fn accelerated(self,hull:Self,floor:Self,result:Self)->bool {
+        if let (Self::Bounds(a),Self::Bounds(h),Self::Bounds(b))=(self,hull,result) {
+            &&& (a.lower==h.lower ==> b.lower==a.lower) && (a.upper==h.upper ==> b.upper==a.upper)
+            &&& forall |r:crate::Interval| #[trigger] floor.compatible(h,r) ==>
+                (a.lower>h.lower ==> b.lower<=r.lower) && (a.upper<h.upper ==> r.upper<=b.upper)
+        } else {result==hull}
+    }
+
+    pub(crate) proof fn joined(self,other:Self,hull:Self)
+        requires crate::laws::least((),self,other,hull),
+        ensures forall |i:Integer| #[trigger] self.inside(i) && other.inside(i) ==> hull.inside(i),
+    {
+        assert forall |i:Integer| #[trigger] self.inside(i) && other.inside(i) implies hull.inside(i) by {
+            assert(self.le((),Self::Bounds(i.bounds())));
+        }
+    }
+
     pub(crate) proof fn precision(self,other:Self)
         requires self.legal(()), other.legal(()),
         ensures self.le((),other) == forall |x:int| #[trigger] self.admits(x) ==> other.admits(x),

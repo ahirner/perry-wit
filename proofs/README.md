@@ -31,6 +31,8 @@ These contracts compose within their stated models. They do not prove a refineme
 
 MIR propagates possible values forward and [demand](requirements.rs) backward. For one result with U offers and R return sites, service scans at most 7R sites and costs at most 3U + 49 + 14R. [Binding](selecting.rs) distinguishes visits V from changes U to its observed ports. With arity A and at most K candidates, the bound is 5V + 4U + 2 + (3K + 2)A + 2K(U + 1). [Placement](sharing.rs) favors the narrowest compatible signature, then the least growth, then the earliest context. This is a local choice. Finite height alone gives no bound on the number of contexts created.
 
+[Range widening](carriers.rs) must enclose both inputs. A moving endpoint jumps as far as the [applicable integer carriers](numeric.rs) permit. Shared storage and specialized literals keep all choices open. A fixed integer requires its entire width. An ordinary number without a fixed width can widen immediately. For example, widening an array slot from 1 to include 2 must preserve both signed and unsigned byte choices. Going to the largest 128-bit integer instead made a later merge with a signed 32-bit value require a tagged carrier that the array lacked.
+
 ## Descriptor propagation
 
 An inventory belongs to a particular origin and inspection kind. Its local observation K is the ordered set of part and key pairs. Across an inspection edge, a symbolic argument key becomes `Any` and the part survives. Q keeps first occurrences in this image. [Factorization](boundary.rs) checks the receiver obtains the same result from the raw key or its image, including after an extension.

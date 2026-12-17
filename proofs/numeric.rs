@@ -13,6 +13,28 @@ impl Tag {
 }
 
 impl Interval {
+    pub open spec fn envelope_of(self,out:Self)->bool {
+        &&& self.span(out)==out
+        &&& self.carriers_preserved(out)
+        &&& forall |r:Self| #[trigger] self.carriers_preserved(r) ==> r.span(out)==out
+    }
+
+    pub open spec fn carriers_preserved(self,r:Self)->bool {
+        forall |i:Integer| #[trigger] i.contains(self) ==> i.contains(r)
+    }
+
+    pub proof fn unsigned_overlap(self,d:Integer)
+        requires d.contains(self),
+        ensures forall |r:Self| #[trigger] self.carriers_preserved(r) ==> d.contains(r)
+            && (d.lower()==0 && self.upper<=d.upper()/2 ==> r.upper<=d.upper()/2),
+    {
+        let s=match d {Integer::U8=>Integer::I8,Integer::U16=>Integer::I16,Integer::U32=>Integer::I32,_=>Integer::I64};
+        assert forall |r:Self| #[trigger] self.carriers_preserved(r) implies
+            d.contains(r) && (d.lower()==0 && self.upper<=d.upper()/2 ==> r.upper<=d.upper()/2) by {
+            if d.lower()==0 && self.upper<=d.upper()/2 { assert(s.contains(self)); }
+        }
+    }
+
     pub open spec fn span(self,r:Self)->Self {
         Self {lower:if self.lower<r.lower{self.lower}else{r.lower},
             upper:if self.upper>r.upper{self.upper}else{r.upper}}

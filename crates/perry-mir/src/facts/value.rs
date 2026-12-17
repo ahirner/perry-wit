@@ -206,10 +206,7 @@ impl ValueState {
         ensures old(self).updated(incoming,specialize,*final(self),report),
     ))]
     pub(super) fn update(&mut self, incoming: ValueFacts, specialize: bool) -> (bool, bool) {
-        let representation = Representation::value(
-            specialize && self.demand != Demand::Original,
-            self.demand.register(),
-        );
+        let representation = Representation::value(specialize && self.demand != Demand::Original);
         self.facts.join(incoming, representation)
     }
 }
@@ -230,40 +227,22 @@ pub(super) struct ValueFacts {
 #[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Representation {
-    Original(Option<Integer>),
-    Specialized(Option<Integer>),
-    Storage(Option<Integer>),
+    Original,
+    Specialized,
+    Storage,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Representation {
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures out==if specialize {Self::Specialized(required)} else {Self::Original(required)},
+        ensures out==if specialize {Self::Specialized} else {Self::Original},
     ))]
-    pub(super) fn value(specialize: bool, required: Option<Integer>) -> Self {
+    pub(super) fn value(specialize: bool) -> Self {
         if specialize {
-            Self::Specialized(required)
+            Self::Specialized
         } else {
-            Self::Original(required)
+            Self::Original
         }
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures out.0==self.project(domain),
-            out.1.is_some() && domain is Integer && !(self is Storage) ==> out.1==domain.fixed(),
-    ))]
-    fn resolve(self, domain: Fact) -> (Fact, Option<Integer>) {
-        let domain = if matches!(self, Self::Original(_)) && domain == Fact::Numeric {
-            Fact::Original
-        } else {
-            domain
-        };
-        let bounds = match (self, domain) {
-            (Self::Storage(Some(width)), _) => Some(width),
-            (Self::Original(width) | Self::Specialized(width), Fact::Literal) => width,
-            _ => domain.integer(),
-        };
-        (domain, bounds)
     }
 }
 
@@ -297,17 +276,26 @@ impl ValueFacts {
     ))]
     pub(super) fn join(&mut self, other: Self, representation: Representation) -> (bool, bool) {
         let common = self.joined_domain(other);
-        let (domain, bounds) = representation.resolve(common);
+        let domain = if representation == Representation::Original && common == Fact::Numeric {
+            Fact::Original
+        } else {
+            common
+        };
         let mut hull = self.range;
         let expanded = hull.advance(other.range)
             && matches!(
                 (self.range, other.range),
                 (Range::Bounds(_), Range::Bounds(_))
             );
-        let range = if expanded
-            && (self.expanded || matches!(representation, Representation::Storage(_)))
-        {
-            self.range.widen(hull, bounds)
+        let range = if expanded && (self.expanded || representation == Representation::Storage) {
+            let floor = match (representation, domain) {
+                (Representation::Storage, _) | (Representation::Specialized, Fact::Literal) => {
+                    Range::Bottom
+                }
+                (_, Fact::Integer(i)) => Range::Bounds(i.limits()),
+                _ => Range::Unknown,
+            };
+            self.range.widen(hull, floor)
         } else {
             hull
         };
@@ -320,9 +308,10 @@ impl ValueFacts {
             expanded: self.expanded || expanded,
         };
         proof! {
+            self.range.joined(other.range,hull);
             self.range.precision(range);
             other.range.precision(range);
-            assert(self.domain.combined(other.domain,self.range,other.range,common));
+            assert(domain==representation.project(common));
         }
         let changed = *self != joined;
         *self = joined;

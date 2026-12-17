@@ -91,7 +91,7 @@ impl Solver {
 
     fn copy_slot(&mut self, ctx: &Context, from: CellId, to: CellId, reader: Work) -> Result<()> {
         let facts = self.slot_facts(from, reader);
-        self.update_slot(ctx, to, facts);
+        self.update_slot(to, facts);
         self.copy_aliases(ctx, from, to, reader)
     }
 
@@ -122,11 +122,7 @@ impl Solver {
                 self.copy_aliases(ctx, slot, result, reader)?;
             }
             let value = self.slot_facts(slot, reader);
-            let ty = self.analysis.heap[slot].ty;
-            facts.join(
-                value,
-                Representation::Storage(Integer::from_type(ctx, payload(ctx, ty))),
-            );
+            facts.join(value, Representation::Storage);
         }
         if result.is_some() {
             facts.domain = Fact::Original;
@@ -403,12 +399,12 @@ impl Solver {
                         let slot = self.analysis.heap[object].contents.slots().start;
                         let mut facts = element_facts;
                         facts.outcome = Outcomes::unknown(ctx, self.analysis.heap[slot].ty);
-                        self.update_slot(ctx, slot, facts);
+                        self.update_slot(slot, facts);
                         if aggregate(ctx, self.analysis.heap[slot].ty) {
                             self.read_projection(ctx, element, Slot::FIRST, Some(slot), reader)?;
                         }
                     } else {
-                        facts.join(element_facts, Representation::Storage(None));
+                        facts.join(element_facts, Representation::Storage);
                         if let Some(result) = result {
                             self.read_projection(ctx, element, Slot::FIRST, Some(result), reader)?;
                         }

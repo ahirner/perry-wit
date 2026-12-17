@@ -121,16 +121,16 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(value);
         }
         let locations = &self.shapes.locations;
-        // An assertion waives the diagnostic. The unwrap still throws on an absent value.
         use crate::engine::types::LocalFlags;
-        let saved_assertion = if let Some((Expr::LocalGet(id), _)) = hir_compat::member(site) {
+        let dynamic_or_asserted = if let Some((Expr::LocalGet(id), _)) = hir_compat::member(site) {
             let info = self.shapes.specialization.instances.local(*id)?;
-            info.flags.contains(LocalFlags::NON_NULL_ASSERTION) && !info.reassigned()
+            info.declared_dynamic()
+                || info.flags.contains(LocalFlags::NON_NULL_ASSERTION) && !info.reassigned()
         } else {
             false
         };
         let op = if locations.is_javascript(byte_offset)
-            || saved_assertion
+            || dynamic_or_asserted
             || locations.asserted_receiver(byte_offset)
         {
             UnwrapOp::new(ctx, value)
