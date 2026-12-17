@@ -331,7 +331,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             ty = JsonType::get(ctx).into();
         }
         let value = match access {
-            Access::Read => return self.read_member(ctx, site, receiver, key, resolution),
+            Access::Read => {
+                return self
+                    .read_member(ctx, site, receiver, key, resolution)
+                    .map(|(v, _)| v);
+            }
             Access::Assign(expr) => {
                 if let Some(SiteResolution::Accessor(MemberCall::Set(id))) = resolution {
                     let signature = self.signatures.solved.instance(id)?;
@@ -414,7 +418,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         key: MemberKey<'s>,
         resolution: Option<SiteResolution>,
-    ) -> Result<Option<Value>> {
+    ) -> Result<(Option<Value>, Value)> {
+        let mut receiver = value;
         let result = match resolution {
             Some(SiteResolution::MissingProperty) => {
                 self.receiver(ctx, site, value, key.offset())?;
@@ -431,7 +436,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             Some(SiteResolution::DynamicMember(_)) => {
                 let slot = self.member_slot(ctx, site, JsonType::get(ctx).into(), key)?;
                 let object = self.receiver(ctx, site, value, key.offset())?;
-                slot.read(self, ctx, object).map(Some)
+                receiver = self.box_json(ctx, object)?;
+                slot.read(self, ctx, receiver).map(Some)
             }
             _ => match key {
                 MemberKey::Named(name, offset) => {
@@ -452,7 +458,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             .map(Some),
         };
-        result.map_err(|e| self.shapes.annotate_member(e, key.offset()))
+        result
+            .map(|read| (read, receiver))
+            .map_err(|e| self.shapes.annotate_member(e, key.offset()))
     }
 
     pub(in crate::lower) fn dynamic_property(

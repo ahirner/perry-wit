@@ -8,6 +8,9 @@ use perry_mir::JsonSchema;
 /// prototype reaches its methods, and `JSON.stringify` cannot call its `toJSON`.
 fn dynamic_form(ctx: &Context, ty: TypeHandle) -> Result<()> {
     use perry_mir::ValueKind as Kind;
+    if ty.deref(ctx).is::<JsonType>() {
+        return Ok(());
+    }
     let temporal = perry_mir::nested_types(ctx, [ty]).any(|ty| {
         matches!(
             Kind::of(ctx, ty),
@@ -334,33 +337,27 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(())
     }
 
-    pub(super) fn json_operand(&mut self, ctx: &mut Context, value: Value) -> Option<Value> {
-        let ty = value.get_type(ctx);
-        let json = present_type(ctx, ty).deref(ctx).is::<JsonType>();
-        let boxed = !ty.deref(ctx).is::<JsonType>();
-        // An optional JSON value, which no Temporal value is, boxes with its absence.
-        json.then(|| match boxed {
-            true => self.emit_value(perry_mir::JsonBoxOp::new(ctx, value), ctx),
-            false => value,
-        })
-    }
-
     pub(super) fn dynamic_operand(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
         match expr {
             Expr::Null => Ok(self.intrinsic(ctx, Intrinsic::JsonNull, vec![])),
             Expr::Undefined => Ok(self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
             _ => {
                 let value = self.expression(ctx, expr)?;
-                Ok(self.box_json(ctx, value)?)
+                self.box_json(ctx, value)
             }
         }
     }
 
     pub(super) fn box_json(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        if value.get_type(ctx).deref(ctx).is::<JsonType>() {
-            return Ok(value);
-        }
         dynamic_form(ctx, value.get_type(ctx))?;
-        Ok(self.emit_value(perry_mir::JsonBoxOp::new(ctx, value), ctx))
+        Ok(self.json_argument(ctx, value))
+    }
+
+    pub(super) fn json_argument(&mut self, ctx: &mut Context, value: Value) -> Value {
+        if value.get_type(ctx).deref(ctx).is::<JsonType>() {
+            value
+        } else {
+            self.emit_value(perry_mir::JsonBoxOp::new(ctx, value), ctx)
+        }
     }
 }

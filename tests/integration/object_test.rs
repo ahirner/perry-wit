@@ -32,8 +32,17 @@ fn property_reads_preserve_identity_effects_and_absence() -> anyhow::Result<()> 
             try { return +position(/b/.exec(found ? "ab" : "a")); }
             catch (e) { return e instanceof TypeError ? -1 : -2; }
         }
+        function read(this: Counter) { return this.count }
+        class Counter {
+            count = 0
+            get next() { this.count++; return read }
+        }
+        export function calls() {
+            const cell = new Counter()
+            return 10 * cell.next() + cell.next.call(cell)
+        }
         "#,
-        &[("run", &[1.], 1.), ("run", &[0.], -1.)],
+        &[("run", &[1.], 1.), ("run", &[0.], -1.), ("calls", &[], 12.)],
     )?;
     assert_numbers(
         include_str!("../fixtures/observations/iterator.ts"),

@@ -458,11 +458,10 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     fn absence_match(&mut self, ctx: &mut Context, value: Value, states: Absence) -> Result<Value> {
-        let json = if value.get_type(ctx).deref(ctx).is::<ExceptionType>() {
-            Some(self.box_json(ctx, value)?)
-        } else {
-            self.json_operand(ctx, value)
-        };
+        let ty = value.get_type(ctx);
+        let json = (ty.deref(ctx).is::<ExceptionType>()
+            || present_type(ctx, ty).deref(ctx).is::<JsonType>())
+        .then(|| self.json_argument(ctx, value));
         let check = |b: &mut Self, ctx: &mut Context, null: bool| match json {
             Some(value) => b.intrinsic(
                 ctx,

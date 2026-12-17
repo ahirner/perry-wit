@@ -382,7 +382,6 @@ function openWithMethod(source: unknown, method: unknown): any {
   const state: unknown = Object.create(null);
   state.i = iterator;
   state.n = iterator.next;
-  state.l = -1;
   return state;
 }
 
@@ -546,7 +545,7 @@ function arrayLikeState(source: unknown): any {
  * returning `position`, or `Infinity` once exhausted.
  */
 export function stepIterator(state: unknown, position: number): number {
-  if (state.l < 0) {
+  if (state.l === undefined) {
     const step = iteratorResult(Reflect.apply(state.n, state.i, []));
     if (step.done) {
       return Infinity;
@@ -563,7 +562,7 @@ export function stepIterator(state: unknown, position: number): number {
 
 /** Read the current element from a dynamic iterator state (honoring step.value getters lazily). */
 export function iteratorValue(state: unknown): unknown {
-  return state.l < 0 ? state.v.value : state.v;
+  return state.l === undefined ? state.v.value : state.v;
 }
 
 function closeSync(iterator: any) {
@@ -572,7 +571,7 @@ function closeSync(iterator: any) {
 }
 
 export function closeIterator(state: unknown, abrupt: boolean): number {
-  if (state.l < 0) {
+  if (state.l === undefined) {
     if (abrupt) {
       try { closeSync(state.i); } catch {}
     } else closeSync(state.i);

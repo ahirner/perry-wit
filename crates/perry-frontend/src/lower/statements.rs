@@ -643,16 +643,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         expr: &'s Expr,
     ) -> Result<()> {
         let resolution = self.site(expr)?.resolution;
+        let instances = &self.shapes.specialization.instances;
         match expr {
-            Expr::LocalGet(id)
-                if self
-                    .shapes
-                    .specialization
-                    .instances
-                    .local(*id)?
-                    .cell_guard()
-                    .is_some() =>
-            {
+            Expr::LocalGet(id) if instances.local(*id)?.cell_guard().is_some() => {
                 self.load_local(ctx, *id)?;
                 Ok(())
             }
@@ -661,19 +654,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             | Expr::LocalGet(_)
             | Expr::StaticFieldGet { .. }
             | Expr::This
-            | Expr::ClassRef(_) => Ok(()),
+            | Expr::ClassRef(_)
+            | Expr::ExternFuncRef { .. } => Ok(()),
             Expr::PropertyGet {
                 object,
                 byte_offset,
                 ..
-            } if !matches!(
-                resolution,
-                Some(
-                    crate::engine::solve::SiteResolution::Accessor(_)
-                        | crate::engine::solve::SiteResolution::DynamicMember(_)
-                )
-            ) =>
-            {
+            } if !resolution.is_some_and(|site| site.requires_member_read()) => {
                 // Reading a built-in global has no effect.
                 if hir_compat::class_receiver(object).is_none()
                     && !crate::engine::boundary::inert(object)
@@ -688,7 +675,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             {
                 self.effect(ctx, index).map(drop)
             }
-            Expr::ExternFuncRef { .. } => Ok(()),
             _ => {
                 self.instance_value(ctx, expr, None, resolution, false)?;
                 Ok(())

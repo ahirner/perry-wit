@@ -311,7 +311,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.decode_json(ctx, value, target);
         }
         if source.deref(ctx).is::<ExceptionType>() && source != wanted {
-            let value = self.emit_value(perry_mir::JsonBoxOp::new(ctx, value), ctx);
+            let value = self.json_argument(ctx, value);
             return self.fit(ctx, value, target);
         }
         if (source.deref(ctx).is::<BigIntType>() && is_integer64(ctx, wanted))

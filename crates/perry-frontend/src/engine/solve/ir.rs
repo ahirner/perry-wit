@@ -441,6 +441,10 @@ pub(crate) enum SiteResolution {
 }
 
 impl SiteResolution {
+    pub(crate) fn requires_member_read(self) -> bool {
+        matches!(self, Self::Accessor(_) | Self::DynamicMember(_))
+    }
+
     pub(crate) fn source_call(
         self,
         expr: &perry_hir::ir::Expr,
