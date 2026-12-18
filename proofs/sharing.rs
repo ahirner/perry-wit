@@ -1,5 +1,6 @@
 use crate::laws::{Order,least,pointwise,levels};
 verus! {
+broadcast use crate::coverage::prefixes;
 type Signature=Seq<ArgumentDomain>;
 
 impl Order<()> for ArgumentDomain {

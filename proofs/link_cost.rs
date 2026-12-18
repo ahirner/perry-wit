@@ -109,6 +109,7 @@ proof fn available<H:CatalogModel>(a:&H,b:&H,t:InventoryId,k:Inventory,d:Differe
     ensures b.graph().room(),s.0<b.sources().objects.len(),
 {}
 
+#[verifier::spinoff_prover]
 proof fn attached<H:CatalogModel>(a:&H,t:InventoryId,k:Inventory,d:Difference,h:u32,x:&H,w:Walk,v:Walk,s:OriginId,y:&H,id:InventoryId,z:&H,
         nw:Walk,nv:Walk)
     requires accepts_sources(a,t,k,d,h),scanning(a,x,t,d,w,v),w.advanced(v,nw,nv,a.sources().sets,Some(s)),

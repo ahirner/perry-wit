@@ -36,19 +36,13 @@ pub(super) fn flatten<T: Structure>(types: &T, out: &mut Vec<Ty>, members: &[Ty]
             add(types, out, ty);
             proof! {
                 appended(types,options@.take(j as int),ty);
-                assert(options@.take(j+1) =~= options@.take(j as int).push(ty));
                 assert(denotation(types,out@) =~= denotation(types,members@.take(i as int)).union(denotation(types,options@.take(j+1))));
             }
             j += 1;
         }
-        proof! {
-            assert(options@.take(j as int) =~= options@);
-            appended(types,members@.take(i as int),members@[i as int]);
-            crate::coverage::prefix(members@,i as int);
-        }
+        proof! {appended(types,members@.take(i as int),members@[i as int]);}
         i += 1;
     }
-    proof! {assert(members@.take(i as int) =~= members@);}
 }
 
 #[cfg_attr(verus_keep_ghost, derive(Structural))]
@@ -171,7 +165,6 @@ fn reduce<T: Structure>(t: &T, members: &mut Vec<Ty>) -> Reduction {
                 if j<i {assert(input.take(i as int)[j]==Ty::OPEN);}
                 if j>i {assert(input[i as int].ordinal()<input[j].ordinal());}
             }
-            crate::coverage::prefix(input,i as int);
         }
         if ty == Ty::DYNAMIC {
             proof! {assert(input.contains(Ty::DYNAMIC));}
@@ -206,7 +199,6 @@ fn reduce<T: Structure>(t: &T, members: &mut Vec<Ty>) -> Reduction {
         }
         i += 1;
     }
-    proof! {assert(input.take(i as int) =~= input);}
     members.truncate(kept);
     Reduction::Grouped(scalars)
 }

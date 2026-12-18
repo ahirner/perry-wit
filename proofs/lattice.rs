@@ -77,21 +77,24 @@ pub(crate) open spec fn included<T:RecordModel>(t:&T,a:Ty,b:Ty)->bool {
     t.values(a).subset_of(t.values(b))
 }
 
-pub(crate) open spec fn hull<T:RecordModel>(t:&T,a:Ty,b:Ty,r:Ty)->bool {
-    least(t,a,b,r)
-}
-
+// The immediate join orders pending and settled facts separately. Other
+// concrete types are comparable here only in the numeric sublattice.
 impl<'a,T:RecordModel> Order<&'a T> for Ty {
-    open(crate) spec fn legal(self,t:&'a T)->bool {canonical(t) && numeric(t,self)}
+    open(crate) spec fn legal(self,t:&'a T)->bool {canonical(t) && t.valid(self)}
     open(crate) spec fn le(self,t:&'a T,r:Self)->bool {
-        included(t,self,r)
+        ||| self==r || self==Ty::BOTTOM || r==Ty::OPEN
+        ||| self==Ty::NEVER && r!=Ty::BOTTOM
+        ||| r==Ty::DYNAMIC && self!=Ty::OPEN
+        ||| numeric(t,self) && numeric(t,r) && included(t,self,r)
     }
     open(crate) spec fn level(self,_:&'a T)->nat {
-        if self==Ty::NEVER{0}else if self==Ty::NUMBER{3}else if self==Ty::INT32{2}else{1}
+        match self {
+            Ty::BOTTOM=>0, Ty::NEVER=>1, Ty::INT32=>3, Ty::NUMBER=>4,
+            Ty::DYNAMIC=>5, Ty::OPEN=>6, _=>2,
+        }
     }
     proof fn ordered(self,t:&'a T,b:Ty,c:Ty) {
-        numeric_precision(t,self,b);
-        numeric_precision(t,b,self);
+        broadcast use numeric_precision;
     }
 }
 
@@ -122,25 +125,14 @@ pub(crate) open spec fn separated(a:Ty,b:Ty)->bool {
         && a!=Ty::OPEN && b!=Ty::OPEN && a!=Ty::DYNAMIC && b!=Ty::DYNAMIC
 }
 
-pub(crate) open spec fn exact_extrema(m:spec_fn(Ty)->ISet<Observation>,a:Ty,b:Ty,z:Ty)->bool {
-    &&& z==a || z==b
-    &&& (a==Ty::OPEN || b==Ty::OPEN) ==> z==Ty::OPEN
-    &&& a==Ty::NEVER && b!=Ty::BOTTOM ==> z==b
-    &&& b==Ty::NEVER && a!=Ty::BOTTOM ==> z==a
-    &&& (m(Ty::NEVER)==ISet::empty() && m(Ty::BOTTOM)==ISet::empty()
-        && m(Ty::DYNAMIC)==ISet::full() && m(Ty::OPEN)==ISet::full()) ==> m(a).union(m(b)) =~= m(z)
-}
-
 pub(crate) open spec fn structural<T:RecordModel>(t:&T,a:Ty,b:Ty)->bool {
     separated(a,b) && !(numeric(t,a) && numeric(t,b))
 }
 pub(crate) open spec fn atomic<T:RecordModel>(t:&T,a:Ty,b:Ty,r:Ty)->bool {
-    &&& t.valid(r) && super::records_spec::covers_both(t,a,b,r)
-    &&& numeric(t,a) && numeric(t,b) ==> hull(t,a,b,r)
-    &&& !separated(a,b) ==> exact_extrema(|x:Ty| t.values(x),a,b,r)
+    &&& least(t,a,b,r) && super::records_spec::covers_both(t,a,b,r)
+    &&& numeric(t,a) && numeric(t,b) ==> numeric(t,r)
+    &&& !separated(a,b) ==> t.values(a).union(t.values(b)) =~= t.values(r)
 }
-
-
 }
 
 use super::algebra::{Mode,MAX_TYPE_DEPTH};

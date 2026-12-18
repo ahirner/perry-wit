@@ -2,6 +2,7 @@ use vstd::std_specs::hash::{builds_valid_hashers,obeys_key_model,hash_set_inv,ha
 use crate::worklist::space;
 
 verus! {
+broadcast use crate::coverage::prefixes;
 trait Owned:Sized {spec fn cells(&self)->nat;}
 impl Owned for Inventory {spec fn cells(&self)->nat {1}}
 impl<S:Keys> Owned for Descriptors<S> {spec fn cells(&self)->nat {self.occupied()}}
@@ -20,6 +21,7 @@ struct Snapshot {
     consumers:Set<InventoryId>,
     overhead:nat,
     owned:nat,
+    backed:bool,
     offers:nat,
     inspections:nat,
 }
@@ -30,16 +32,9 @@ impl<S:Keys> Row<S> {
             address:(self.origin@,self.kind), local:self.keys.local.entries(),
             visible:self.keys.visible(), consumers:self.consumers@,
             overhead:self.keys.overhead(),owned:self.occupied(),
+            backed:hashes::<S>() && hash_set_inv(&self.consumers) && self.keys.valid(),
             offers:self.keys.attempts.probes()+self.requests.probes(), inspections:self.requests.probes(),
         }
-    }
-
-    spec fn valid_row(self)->bool {
-        hashes::<S>() && hash_set_inv(&self.consumers) && self.keys.valid()
-    }
-
-    spec fn safe(self)->bool {
-        self.valid_row() && (space() ==> self.view().compact())
     }
 }
 
@@ -47,7 +42,7 @@ impl Snapshot {
     spec fn compact(self) -> bool { self.owned == 1 + self.k() + self.d() + if self.overhead>0 {self.q()} else {0nat} }
 
     spec fn valid(self) -> bool {
-        summarized(self.local,self.visible,self.overhead)
+        self.backed && summarized(self.local,self.visible,self.overhead) && (space() ==> self.compact())
     }
     spec fn k(self) -> nat { self.local.len() }
     spec fn q(self) -> nat { self.visible.len() }
@@ -243,7 +238,6 @@ proof fn expanded(s:Snapshot,scan:Seq<Key>,i:int,t:InventoryId,b:Seq<Contributio
     if a==b.push((t,cross(scan[i]))) {
         sending(s,b,b,cross(scan[i]),Set::empty(),t);
     }
-    crate::coverage::prefix(scan,i);
 }
 
 spec fn destination(t:InventoryId)->spec_fn(Contribution)->Option<Key> {

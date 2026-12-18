@@ -1,5 +1,6 @@
 use crate::fixed_point::Schedule;
 verus! {
+broadcast use crate::coverage::prefixes;
 // One initial activation. Further resolutions require a relevant port change.
 spec fn revisions(b:Binding,u:nat)->Schedule {
     Schedule{rank:u+1,pending:(!(b.status is Current)) as nat}
@@ -149,6 +150,6 @@ pub(super) closed spec fn rewired<L:LinkModel>(l:&L,z:&L,p:Option<usize>,q:Optio
     let extra=if p==q {seq![]} else {subscriptions(p,q.unwrap())+requests(l.usage(),q.unwrap())};
     let visits=if initial || p!=q {inputs(n)} else {seq![]};
     &&& z.usage()==l.usage()
-    &&& z.notices()==l.notices()+extra+visits
+    &&& z.notices() =~= l.notices()+extra+visits
 }
 }

@@ -1,6 +1,7 @@
 use crate::laws::Order as _;
 use crate::sorted::Order;
 verus! {
+broadcast use crate::coverage::prefixes;
 pub(super) open spec fn known<T:RecordModel>(t:&T,s:Seq<Ty>)->bool {
     forall|i:int| 0<=i<s.len() ==> t.valid(#[trigger] s[i])
 }
@@ -148,7 +149,7 @@ impl Scalars {
 }
 
 proof fn rounded<T:RecordModel>(t:&T,a:Ty,b:Ty,c:Ty)
-    requires canonical(t),numeric(t,a),numeric(t,b),hull(t,a,b,c),
+    requires canonical(t),numeric(t,a),numeric(t,b),atomic(t,a,b,c),
     ensures least(t,t.values(a).union(t.values(b)),t.values(c)),
 {
     let x=t.values(a).union(t.values(b));
@@ -232,12 +233,7 @@ proof fn reduction_step<T:RecordModel>(t:&T,x:Seq<Ty>,s:Scalars,y:Seq<Ty>,c:Ty,g
         let q=g.unwrap().values(t);
         carry(t,s.values(t).union(t.values(c)),q,denotation(t,y));
     } else {
-        assert forall|i:int,j:int| 0<=i<j<y.push(c).len() implies
-            #[trigger] y.push(c)[i].0 < #[trigger] y.push(c)[j].0 by {
-            if j<y.len() {
-                assert(y[i].ordinal()<y[j].ordinal());
-            }
-        }
+        crate::sorted::append(y,c);
     }
 }
 

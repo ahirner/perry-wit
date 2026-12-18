@@ -58,21 +58,21 @@ pub open spec fn accumulate<S,T>(order:Seq<T>,input:Seq<S>,observe:spec_fn(S)->O
     }
 }
 
-pub proof fn prefix<T>(v:Seq<T>,i:int)
+pub broadcast proof fn prefix<T>(v:Seq<T>,i:int)
     requires 0<=i<v.len(),
-    ensures v.take(i+1).drop_last()==v.take(i),v.take(i+1).last()==v[i],
+    ensures
+        #![trigger v.take(i), v[i]]
+        v.take(i+1).drop_last()==v.take(i),v.take(i+1).last()==v[i],
         v.take(i+1)==v.take(i).push(v[i]),v.take(i+1).to_set()==v.take(i).to_set().insert(v[i]),
 {
     assert(v.take(i+1) =~= v.take(i).push(v[i]));
     inserted(v.take(i),v[i],v.take(i+1));
 }
 
-pub proof fn send_next<T>(base:Seq<T>,v:Seq<T>,i:int)
-    requires 0<=i<v.len(),
-    ensures (base+v.take(i)).push(v[i])==base+v.take(i+1),v.take(i+1).drop_last()==v.take(i),
-        v.take(i+1).last()==v[i],v.take(i+1).to_set()==v.take(i).to_set().insert(v[i]),
-{
-    prefix(v,i);
+pub broadcast group prefixes {
+    prefix,
+    Seq::<_>::lemma_take_len,
+    vstd::seq_lib::lemma_seq_skip_nothing,
 }
 
 pub open spec fn ordered_union<T>(order:Seq<T>,more:Seq<T>)->Seq<T> {
@@ -138,7 +138,7 @@ pub proof fn accumulated<S,T>(start:Seq<T>,s:Seq<S>,f:spec_fn(S)->Option<T>)
 
 pub(crate) proof fn inserted<T>(s: Seq<T>, v: T, r: Seq<T>)
     requires r == s.push(v) || (s.contains(v) && r == s),
-    ensures r.to_set() == s.to_set().insert(v),
+    ensures r.to_set() == s.to_set().insert(v), s.to_set().subset_of(r.to_set()),
         s.no_duplicates() && !s.contains(v) ==> r.no_duplicates(),
 {
     if s.contains(v) && r==s {assert(r.to_set() =~= s.to_set().insert(v));}

@@ -1,4 +1,5 @@
 verus! {
+broadcast use crate::coverage::prefixes;
 spec fn digits(s:Seq<u8>)->bool {
     forall |i:int| 0<=i<s.len() ==> 48<=#[trigger] s[i]<=57
 }
@@ -20,15 +21,14 @@ proof fn decimal_step(s:Seq<u8>,n:int)
     ensures digits(s.take(n+1)),scale(n+1)==10*scale(n),scale(n)<=1_000_000_000,
         decimal(s.take(n+1))==10*decimal(s.take(n))+s[n]-48,
 {
-    crate::coverage::prefix(s,n);
     assert forall|i:int| 0<=i<n+1 implies 48<=#[trigger] s.take(n+1)[i]<=57 by {
         if i<n {assert(s.take(n+1)[i]==s.take(n)[i]);}
     }
     reveal_with_fuel(scale,12);
 }
 
-proof fn lower(s:Seq<u8>)
-    requires digits(s),s.len()>=1,s[0]!=48,
+broadcast proof fn lower(s:Seq<u8>)
+    requires #[trigger] digits(s),s.len()>=1,s[0]!=48,
     ensures decimal(s)>=scale(s.len()-1),s.len()>10 ==> decimal(s)>=10_000_000_000int,
     decreases s.len(),
 {

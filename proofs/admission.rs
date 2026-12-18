@@ -1,7 +1,6 @@
-use super::{lattice::*, records_spec::RecordModel, Ty, algebra::Context};
-use vstd::prelude::*;
-
 verus! {
+broadcast use {numeric_precision,crate::laws::strict};
+
 pub(crate) proof fn widening<T:RecordModel>(t:&T,x:Ty,y:Ty)
     requires canonical(t), t.valid(x),t.tag(x).widened_to(x,y),
     ensures t.valid(y),included(t,x,y),

@@ -26,6 +26,18 @@ pub(crate) open spec fn ordered<T:Order>(x:Seq<T>)->bool {
     forall|i:int,j:int| 0<=i<j<x.len() ==> #[trigger] x[i].ordinal()<#[trigger] x[j].ordinal()
 }
 
+pub(crate) proof fn append<T:Order>(x:Seq<T>,v:T)
+    requires ordered(x), forall|i:int|0<=i<x.len() ==> #[trigger] x[i].ordinal()<v.ordinal(),
+    ensures ordered(x.push(v)),x.push(v).to_set()==x.to_set().insert(v),x.push(v).no_duplicates(),
+{
+    let y=x.push(v);
+    assert forall|i:int,j:int|0<=i<j<y.len() implies #[trigger] y[i].ordinal()<#[trigger] y[j].ordinal() by {
+        if j<x.len(){assert(y[j]==x[j] && x[i].ordinal()<x[j].ordinal());}
+    }
+    assert forall|i:int,j:int|0<=i<j<y.len() implies #[trigger] y[i]!=#[trigger] y[j] by {assert(y[i].ordinal()<y[j].ordinal());}
+    x.lemma_push_to_set_commute(v);
+}
+
 pub(crate) open spec fn cut<T:Order>(v:Seq<T>,mid:int,i:int)->bool {
     &&& 0<=i<=v.len()
     &&& forall|j:int|0<=j<i ==> #[trigger] v[j].ordinal()<mid

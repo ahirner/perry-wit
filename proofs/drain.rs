@@ -75,11 +75,11 @@ spec fn directory(rows:Seq<Snapshot>,index:Seq<Demands>) -> bool {
     }
 
 spec fn well_formed(rows:Seq<Snapshot>)->bool {
-    forall |i:int| 0<=i<rows.len() ==> #[trigger] valid_at(rows,i)
+    forall |i:int| #![trigger rows[i]] #![trigger valid_at(rows,i)] 0<=i<rows.len() ==> valid_at(rows,i)
 }
 spec fn valid_at(rows:Seq<Snapshot>,i:int)->bool {
     let r=rows[i];
-    &&& r.valid() && (space() ==> r.compact())
+    &&& r.valid()
     &&& forall|t:InventoryId| #[trigger] r.consumers.contains(t) ==> t.0<rows.len()
 }
 
@@ -126,8 +126,6 @@ proof fn peak(p:Problem,g:State,scratch:nat)
     ensures g.remaining(p)>=0,space() && (costed() || scratch==0) ==> g.fits(p,scratch),
         represents_solution(p,g) ==> accounts(p,g.rows),
 {
-    assert forall |i:int| 0<=i<g.rows.len() implies (#[trigger] g.rows[i]).valid() && (space() ==> g.rows[i].compact())
-        by {assert(valid_at(g.rows,i));}
     measure(p,g.rows);
 }
 
@@ -143,7 +141,7 @@ spec fn advanced(before: State, after: State, source: InventoryId, input: Input)
     let plan = r.plan(input);
     &&& after.rows == before.rows.update(i,s)
     &&& after.index == before.index
-    &&& s.valid() && (space() ==> s.compact())
+    &&& s.valid()
     &&& after.queue == if plan.is_some() { before.queue.push((source,plan.unwrap())) } else { before.queue }
     &&& scheduled(r,s,input,plan)
 }
@@ -262,7 +260,7 @@ impl Problem {
     }
 
     spec fn exports(self,i:int) -> Set<Key> {
-        choose |s:Set<Key>| image(self.live(i),s)
+        self.live(i).map(|k:Key|cross(k))
     }
 
     spec fn seeds(self, i: int) -> Set<Key> { self.base[i].keys }
@@ -335,7 +333,6 @@ impl Problem {
         assert(solution(self,top));
         let s=all.filter(|k:Key|self.necessary(i,k));
         assert(self.exact(i,s));
-        assert(image(self.live(i),self.live(i).map(|k:Key|cross(k))));
     }
 
     spec fn necessary(self, i:int, k:Key) -> bool {
@@ -464,7 +461,7 @@ spec fn observed(rows: Seq<Snapshot>) -> Assignment {
 }
 
 spec fn realized(p:Problem,i:int,r:Snapshot)->bool {
-    &&& r.valid() && (space() ==> r.compact())
+    &&& r.valid()
     &&& p.exact(i,r.local.to_set()) && p.live(i)==r.local.to_set()
     &&& p.exports(i)==r.visible.to_set() && p.outgoing(i)==r.consumers
     &&& r.q()==p.exports(i).len() && r.k()==p.live(i).len()
@@ -478,16 +475,12 @@ spec fn represents_solution(p:Problem,g:State) -> bool {
 struct Size { facts: int, exports:int, edges: int, pairs: int }
 
 impl Problem {
-    spec fn size(self, n: nat) -> Size
-        decreases n,
-    {
-        if n == 0 { Size { facts: 0, exports: 0, edges: 0, pairs: 0 } }
-        else {
-            let prev = self.size((n-1) as nat);
-            let f = self.live(n-1).len() as int;
-            let d = self.outgoing(n-1).len() as int;
-            let q=self.exports(n-1).len() as int;
-            Size {facts:prev.facts+f, exports:prev.exports+q, edges:prev.edges+d, pairs:prev.pairs+q*d}
+    spec fn size(self,n:nat)->Size {
+        Size {
+            facts:count(n,|i:int|self.live(i).len()) as int,
+            exports:count(n,|i:int|self.exports(i).len()) as int,
+            edges:count(n,|i:int|self.outgoing(i).len()) as int,
+            pairs:count(n,|i:int|self.exports(i).len()*self.outgoing(i).len()) as int,
         }
     }
 
@@ -596,7 +589,6 @@ proof fn solve(p:Problem, g:State)
     assert forall|d:Derivation| #[trigger] p.enables(m,d) implies g.frontier().active.contains(d) by {
         let i=d.0.0 as int;
         assert(p.represents(i,g.rows[i]));
-        assert(valid_at(g.rows,i));
     }
     assert forall|d:Derivation| #[trigger] g.frontier().discharged().contains(d) implies p.satisfies(m,d) by {
         assert(g.discharged().contains(d));
@@ -604,18 +596,12 @@ proof fn solve(p:Problem, g:State)
     }
     quiescent(p,m,g.frontier());
     assert forall |i:int| 0 <= i < g.rows.len() implies realized(p,i,#[trigger] g.rows[i]) by {
+        p.supported(i);
         let r = g.rows[i];
         assert(p.represents(i,r));
-        assert(valid_at(g.rows,i));
-        assert forall |k:Key| #[trigger] m(i).contains(k) <==> p.necessary(i,k) by {
-            if m(i).contains(k) { assert(r.local.to_set().contains(k)); }
-        }
-        assert(p.exact(i,m(i)));
-        assert(p.exact(i,p.live(i)));
         assert(p.live(i) =~= m(i));
         r.local.unique_seq_to_set();
         assert(image(p.live(i),r.visible.to_set()));
-        assert(image(p.live(i),p.exports(i)));
         assert(p.exports(i) =~= r.visible.to_set());
         r.visible.unique_seq_to_set();
     }
@@ -649,11 +635,8 @@ impl<S:Keys> Inventories<S> {
     spec fn valid(self)->bool {
         &&& hashes::<S>() && usize::BITS==64 && hash_map_inv(&self.connected)
         &&& self.buffer@.len()==0
-        &&& forall|i:int| 0<=i<self.rows@.len() ==> #[trigger] self.rows@[i].safe()
     }
-}
 
-impl<S:Keys> Inventories<S> {
     pub(super) closed spec fn ready(self)->bool {self@.ready()}
     pub(super) closed spec fn has(self,id:InventoryId)->bool {id.0<self@.rows.len()}
     pub(super) closed spec fn local(self,id:InventoryId)->Seq<Key>{self@.rows[id.0 as int].local}
@@ -662,9 +645,7 @@ impl<S:Keys> Inventories<S> {
         &&& out.is_some() ==> out.unwrap().0<self.rows@.len()
         &&& forall|i:int| 0<=i<self.rows@.len() ==> (#[trigger] self.rows@[i].view().address==address <==> out.is_some() && out.unwrap().0==i)
     }
-}
 
-impl<S:Keys> Inventories<S> {
     proof fn location(self,address:Address)
         requires self@.ready(),
         ensures self.located(address,find(self@.index,address)),
@@ -698,13 +679,17 @@ impl<S:Keys> Inventories<S> {
     }
 
     pub(super) closed spec fn registered(self,z:Self,a:Address,keys:Descriptors<S>,id:InventoryId)->bool {
-        &&& z.established() && z.problem@==self.problem@.with_origin(a,keys.local.entries().to_set())
+        self.installed(z,a,id) && z.local(id)==keys.local.entries() && self@.extends_work(z@,keys.attempts.probes())
+    }
+
+    spec fn installed(self,z:Self,a:Address,id:InventoryId)->bool {
+        &&& z.established() && z.problem@==self.problem@.with_origin(a,z.local(id).to_set())
         &&& z.problem@.extends(self.problem@) && z@.discharged()==self@.discharged()
         &&& z@.rows.drop_last()==self@.rows && z@.rows.len()==self@.rows.len()+1
-        &&& z.local(id)==keys.local.entries() && id.0==self@.rows.len()
+        &&& z.located(a,Some(id)) && id.0==self@.rows.len()
         &&& z.connected@==self.connected@ && z.pops==self.pops
         &&& z@.total().inspections==self@.total().inspections
-        &&& self@.extends_work(z@,keys.attempts.probes()) && z@.total().pairs==self@.total().pairs
+        &&& z@.total().pairs==self@.total().pairs
         &&& forall|b:Address| #[trigger] find(z@.index,b)==if a==b{Some(id)}else{find(self@.index,b)}
     }
 }
@@ -712,7 +697,7 @@ impl<S:Keys> Inventories<S> {
 proof fn registration(start:State,g:State,given:Problem,address:Address,keys:Set<Key>,id:InventoryId)
     requires start.ready(),start.covered(seq![]),start.queue.len()==0,given.consistent(start),
         find(start.index,address).is_none(),g.rows.len()==start.rows.len()+1,id.0==start.rows.len(),
-        g.rows.drop_last()==start.rows,g.rows.last().valid(),space() ==> g.rows.last().compact(),
+        g.rows.drop_last()==start.rows,g.rows.last().valid(),
         g.rows.last().local.to_set()==keys,g.rows.last().address==address,g.rows.last().d()==0,
         g.index.len()==if address.0.0<start.index.len(){start.index.len()}else{(address.0.0+1) as nat},
         find(g.index,address)==Some(id), forall|a:Address| a.0==address.0 && a.1!=address.1 ==> #[trigger] find(g.index,a)==find(start.index,a),
@@ -727,7 +712,7 @@ proof fn registration(start:State,g:State,given:Problem,address:Address,keys:Set
     let more=given.with_origin(address,keys);
     replace_at(given.base.len(),given.base.len() as int,given.seeds_at(),more.seeds_at());
     let row = g.rows[id.0 as int];
-    assert(row.valid() && (space() ==> row.compact()));
+    assert(row.valid());
     assert(row.q()*row.d() == 0) by(nonlinear_arith) requires row.d() == 0;
     assert forall |a:Address| #[trigger] find(g.index,a) == if a==address {Some(id)} else {find(start.index,a)} by {
         if a.0 != address.0 { assert(at(g.index,a.0)==at(start.index,a.0)); }

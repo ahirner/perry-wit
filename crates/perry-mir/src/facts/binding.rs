@@ -575,37 +575,25 @@ pub(super) fn rewire<L: Links>(
             links.retire(prev);
         }
         links.listen(child);
-        proof! {assert(links.notices() =~= old(links).notices()+subscriptions(prior,child));}
         let mut i = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant i<=results==links.usage().len(),links.usage()==old(links).usage(),
-                links.notices()==old(links).notices()+subscriptions(prior,child)+requests(links.usage(),child).take(i as int),
+                links.notices() =~= old(links).notices()+subscriptions(prior,child)+requests(links.usage(),child).take(i as int),
             decreases results-i,
         ))]
         while i < results {
-            proof! {
-                let r=requests(links.usage(),child);
-                assert(links.notices().push(Notice::Submit(child,i,links.usage()[i as int]))
-                    =~= old(links).notices()+subscriptions(prior,child)+r.take(i+1));
-            }
             links.submit(child, i);
             i += 1;
         }
-    }
-    proof! {
-        let extra=if prior==next {seq![]} else {subscriptions(prior,next.unwrap())+requests(links.usage(),next.unwrap())};
-        assert(links.notices() =~= old(links).notices()+extra);
-        assert(extra.len()<=if prior==next {0nat}else{2+links.usage().len()});
     }
     if first || changed.is_some() {
         proof_decl! { let ghost earlier=links.notices(); }
         let mut i = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant i<=arguments,links.usage()==old(links).usage(),links.notices()==earlier+inputs(i as nat),
+            invariant i<=arguments,links.usage()==old(links).usage(),links.notices()==earlier+inputs(arguments as nat).take(i as int),
             decreases arguments-i,
         ))]
         while i < arguments {
-            proof! {assert(links.notices().push(Notice::Revisit(i)) =~= earlier+inputs((i+1) as nat));}
             links.revisit(i);
             i += 1;
         }

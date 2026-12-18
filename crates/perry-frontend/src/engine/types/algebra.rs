@@ -3,12 +3,9 @@ use super::{
     records::{self, Structure},
 };
 use crate::engine::sorted::search;
-use perry_mir::ValueKind;
 #[cfg(verus_keep_ghost)]
-use {
-    crate::{admission::*, lattice::*, records_spec::*},
-    vstd::prelude::*,
-};
+use crate::{lattice::*, records_spec::*};
+use perry_mir::ValueKind;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out=>
     requires canonical(types),types.valid(a),types.valid(b),
@@ -16,7 +13,6 @@ use {
         out.is_some() ==> atomic(types,a,b,out.unwrap()),
 ))]
 pub(super) fn immediate<T: Structure>(types: &T, a: Ty, b: Ty) -> Option<Ty> {
-    proof! {broadcast use numeric_precision;}
     match (a, b) {
         (a, b) if a == b => Some(a),
         (Ty::BOTTOM, t) | (t, Ty::BOTTOM) => Some(t),
@@ -83,10 +79,7 @@ pub(super) fn merge<T: Structure>(types: &mut T, a: Ty, b: Ty, mode: Mode) -> (T
             (joined, false)
         }
     };
-    proof! {
-        assert(limited(types,a,b,joined,mode,result));
-        assert(covers_both(types,a,b,joined));
-    }
+    proof! {assert(limited(types,a,b,joined,mode,result));}
     result
 }
 
@@ -129,17 +122,10 @@ pub(super) fn accepts<T: Structure>(
     }
     if wanted == Some(ValueKind::Number) && given == ValueKind::Number {
         let joined = immediate(types, expected, actual)?;
-        proof! {
-            crate::laws::absorbs(types,expected,actual,joined);
-            numeric_precision(types,actual,expected);
-        }
         return Some(joined == expected);
     }
     let wide = source.widened(actual);
-    proof! {
-        widening(types,actual,wide);
-        if numeric(types,expected) && numeric(types,actual) {numeric_precision(types,actual,expected);}
-    }
+    proof! {widening(types,actual,wide);}
     Some(expected == wide)
 }
 

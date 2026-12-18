@@ -597,7 +597,11 @@ fn nested_array_joins_reach_a_fixed_point_in_one_pass() {
         let row = types.tracked_array_ty(Ty::NUMBER, facts.alloc(Ty::NUMBER));
         types.tracked_array_ty(row, facts.alloc(row))
     });
-    let slot = facts.alloc(a);
+    let slot = facts.alloc(Ty::BOTTOM);
+    facts.write(&mut types, slot, Ty::NEVER);
+    assert_eq!(facts[slot], Ty::NEVER, "empty cell stayed pending");
+    assert!(!facts.join(&mut types, slot, Ty::NEVER));
+    facts.write(&mut types, slot, a);
     facts.write(&mut types, slot, b);
     for input in [a, b] {
         assert!(!facts.join(&mut types, slot, input));

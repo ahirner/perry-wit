@@ -59,6 +59,7 @@ pub mod join {
     use crate::laws::*;
     include!("../runtime/abi/src/join.rs");
     verus!{
+broadcast use {strict,reflexive};
 pub trait Evidence:Order<()>+Structural {}
 impl<T:Order<()>+Structural> Evidence for T {}
 }
@@ -114,16 +115,12 @@ pub use catalog::ValueKind;
 checked!(form, "../crates/perry-frontend/src/engine/types/idx/form.rs", "numbers.rs");
 use form::{Form,CellKind};
 
-#[path="lattice.rs"]
 mod lattice;
 
-checked!(algebra, "../crates/perry-frontend/src/engine/types/algebra.rs");
+checked!(algebra, "../crates/perry-frontend/src/engine/types/algebra.rs", "admission.rs");
 use records::{Join,Structure};
 use fields::Storage;
 checked!(fields, "../crates/perry-frontend/src/engine/types/fields.rs", "storage.rs");
-
-#[path="admission.rs"]
-mod admission;
 
 checked!(sorted, "../crates/perry-frontend/src/engine/sorted.rs", "sorted.rs");
 

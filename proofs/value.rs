@@ -116,7 +116,7 @@ impl ValueState {
     }
 
     pub(crate) closed spec fn required(self,incoming:Demand,next:Self,changed:bool)->bool {
-        &&& advanced(self.demand,incoming,next.demand,changed)
+        &&& advanced((),self.demand,incoming,next.demand,changed)
         &&& next.facts.domain == if changed && next.demand is Original { Fact::Original } else { self.facts.domain }
         &&& self.facts.payload()==next.facts.payload() && self.facts.expanded==next.facts.expanded
         &&& !changed ==> self==next

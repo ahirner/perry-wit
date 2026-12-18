@@ -1,6 +1,7 @@
 use crate::laws::{Order,advanced,summary,upper};
 use crate::fixed_point::{Frontier,Schedule,System,least,quiescent,solution};
 verus! {
+broadcast use crate::coverage::prefixes;
 impl<O> crate::worklist::Address<Self> for Job<O> {
     open spec fn address(self)->Self {self}
 }
@@ -14,7 +15,7 @@ impl<O:Copy,S:Marks<Job<O>>> Queue<O,S> {
         &&& if advances {
             t!=d && d.level(())<t.level(()) && self.enqueued(z,Job::ResultDemand(child,position))
         } else {self==z && t==d}
-        &&& !fixed ==> advanced(d,incoming,t,advances)
+        &&& !fixed ==> advanced((),d,incoming,t,advances)
     }
 }
 
@@ -33,7 +34,7 @@ pub(super) open spec fn routed<V>(returns:Seq<V>,child:usize,incoming:Demand)->S
 impl System for Set<Demand> {
     type Facts=(Demand,Demand);
     type Id=Demand;
-    closed spec fn seeded(self,x:Self::Facts)->bool {upper(x.0,self)}
+    closed spec fn seeded(self,x:Self::Facts)->bool {upper((),x.0,self)}
     closed spec fn enables(self,x:Self::Facts,t:Demand)->bool {t!=Demand::None && t.le((),x.0)}
     closed spec fn satisfies(self,x:Self::Facts,t:Demand)->bool {t.le((),x.1)}
     closed spec fn below(self,x:Self::Facts,y:Self::Facts)->bool {x.0.le((),y.0) && x.1.le((),y.1)}
@@ -57,7 +58,7 @@ impl History {
     spec fn inputs(self,fixed:bool)->Set<Demand> {if fixed {Set::empty()} else {self.offered.to_set()}}
 
     spec fn progress(self,d:Demand,fixed:bool,pending:bool)->bool {
-        &&& summary(d,self.inputs(fixed))
+        &&& summary((),d,self.inputs(fixed))
         &&& fixed ==> d==Demand::None
         &&& self.sent.le((),d) && pending==(self.sent!=d)
         &&& front(d,self.sent).jobs.accounts(self.starts)
@@ -133,7 +134,7 @@ proof fn result_bound(h:History,d:Demand,fixed:bool,pending:bool)
     requires h.progress(d,fixed,pending),
     ensures h.starts+pending as nat<=d.level(())-Demand::None.level(()),
         d.level(())<=Demand::Original.level(()),
-        !pending ==> least(h.inputs(fixed),(d,h.sent)) && summary(h.sent,h.inputs(fixed)),
+        !pending ==> least(h.inputs(fixed),(d,h.sent)) && summary((),h.sent,h.inputs(fixed)),
 {
     h.sent.ordered((),d,d);
     d.ordered((),Demand::Original,Demand::Original);

@@ -40,7 +40,7 @@ impl Delivery {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>
-        ensures crate::laws::advanced(*old(self),if execution==Execution::Initial{Self::Immediate}else{Self::Queued},*final(self),out),
+        ensures crate::laws::advanced((),*old(self),if execution==Execution::Initial{Self::Immediate}else{Self::Queued},*final(self),out),
             *final(self)==Self::Immediate <==> (*old(self)==Self::Immediate || execution==Execution::Initial),
             *final(self)!=Self::Never,
     ))]

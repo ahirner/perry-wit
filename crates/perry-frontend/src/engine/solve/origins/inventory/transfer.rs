@@ -74,10 +74,8 @@ pub(crate) trait Keys: KeyView {
         ))]
         loop {
             let Some(key) = source.key(reads, i) else {
-                proof! { assert(source.entries().take(i as int) =~= source.entries()); }
                 return;
             };
-            proof! { crate::coverage::prefix(source.entries(),i as int); }
             self.offer(offers.probe(key));
             i += 1;
         }
@@ -177,7 +175,6 @@ pub(super) fn overlaps<T: Names>(types: &T, keys: &[Key], selector: Selector) ->
             !observes(types,selector,keys@.take(it.index@)),
     ))]
     for &(part, key) in keys {
-        proof! {crate::coverage::prefix(keys@,it.index@);assert(keys@[it.index@]==(part,key));}
         if selector.overlaps(Selector::Member(part, key), types) {
             proof! {assert(keys@.to_set().contains((part,key)));}
             return true;
@@ -187,7 +184,6 @@ pub(super) fn overlaps<T: Names>(types: &T, keys: &[Key], selector: Selector) ->
                 |k:Key| matches_slot(types,selector,Selector::Member(k.0,k.1)));
         }
     }
-    proof! {assert(keys@.take(keys@.len() as int) =~= keys@);}
     false
 }
 
@@ -227,7 +223,7 @@ row! {
 impl<S: Keys> Row<S> {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires hashes::<S>(),keys.valid(),
-        ensures out.safe(),out.view().address==address,out.view().local==keys.local.entries(),out.view().d()==0,out.view().inspections==0,
+        ensures out.view().valid(),out.view().address==address,out.view().local==keys.local.entries(),out.view().d()==0,out.view().inspections==0,
             out.view().visible==keys.visible(),out.view().offers==keys.attempts.probes(),out.view().overhead==keys.overhead(),
     ))]
     fn new(address: Address, keys: Descriptors<S>) -> Self {
@@ -244,9 +240,9 @@ impl<S: Keys> Row<S> {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        requires old(self).safe(),
+        requires old(self).view().valid(),
         ensures space() ==> final(self).view().compact(),
-            final(self).valid_row(),scheduled(old(self).view(),final(self).view(),input,planned(out)),
+            final(self).view().backed,scheduled(old(self).view(),final(self).view(),input,planned(out)),
             (out is Duplicate)==old(self).view().includes(input),
     ))]
     fn admit(&mut self, input: Input) -> Growth {
@@ -272,7 +268,7 @@ struct Batch {
 
 impl<S: Keys> Row<S> {
     #[cfg_attr(verus_keep_ghost,verus_spec(
-        requires self.safe(),self.view().visible.contains(key),sound(self.view(),old(out).items@),
+        requires self.view().valid(),self.view().visible.contains(key),sound(self.view(),old(out).items@),
         ensures sends(old(out).items@,final(out).items@,key,self.consumers@),
             final(out).items@.len()==old(out).items@.len()+self.view().d(),
             sound(self.view(),final(out).items@),final(out).reads==old(out).reads,
@@ -285,12 +281,10 @@ impl<S: Keys> Row<S> {
                 it.seq().unref().to_set()==self.consumers@,it.seq().len()==self.view().d(),
                 out.items@.len()==old(out).items@.len()+it.index@,
                 sends(old(out).items@,out.items@,key,it.seq().unref().take(it.index@).to_set()),
-                it.index@==it.seq().len() ==> it.seq().unref().take(it.index@) =~= it.seq().unref(),
         ))]
         for &consumer in self.consumers.iter() {
             proof! {
                 let targets=it.seq().unref();
-                crate::coverage::prefix(targets,it.index@);
                 assert(targets[it.index@]==consumer);
                 sending(self.view(),old(out).items@,out.items@,key,targets.take(it.index@).to_set(),consumer);
             }
@@ -299,7 +293,7 @@ impl<S: Keys> Row<S> {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(
-        requires self.safe(), input.valid(self.view()),old(out).items@.len()==0,
+        requires self.view().valid(), input.valid(self.view()),old(out).items@.len()==0,
         ensures
             costed() ==> final(out).measured(old(out).reads,input,self.view()),
             input.emits(self.view(),final(out).items@),
@@ -318,7 +312,7 @@ impl<S: Keys> Row<S> {
                 proof! {factor(seq![],self.view().local);}
                 #[cfg_attr(verus_keep_ghost,verus_spec(
                     invariant
-                        self.safe(),input==Input::Inspection(target),self.consumers@.contains(target),
+                        self.view().valid(),input==Input::Inspection(target),self.consumers@.contains(target),
                         summary(scan.entries())==self.view().visible,
                         delivered_keys(out.items@,target)==summary(scan.entries().take(i as int)),
                         i<=scan.entries().len()<=usize::MAX,
@@ -334,7 +328,6 @@ impl<S: Keys> Row<S> {
                     proof! {expanded(self.view(),scan.entries(),i as int,target,prev,out.items@);}
                     i += 1;
                 }
-                proof! {assert(i==scan.entries().len());assert(scan.entries().take(i as int) =~= scan.entries());}
             }
         }
         proof! {reported(input,self.view(),out.items@);}
@@ -398,8 +391,6 @@ impl<S: Keys> Inventories<S> {
         };
         proof! {
             assert(graph@.rows =~= seq![]);
-            assert(graph@.ready());
-            assert(graph@.covered(seq![]));
             solve(graph.problem@,graph@);
             assert(graph@.discharged() =~= ISet::<Derivation>::empty());
         }
@@ -434,9 +425,6 @@ impl<S: Keys> Inventories<S> {
         proof! {
             let g=self@;
             let prior=old(self)@;
-            assert forall|i:int| 0<=i<self.rows@.len() implies #[trigger] self.rows@[i].safe() by {
-                if i<id.0 {assert(self.rows@[i]==old(self).rows@[i]);}
-            }
             assert(g.rows.drop_last() =~= prior.rows);
             assert forall|i:OriginId| i!=address.0 implies #[trigger] at(g.index,i)==at(prior.index,i) by {
                 if i.0<g.index.len() {
@@ -446,6 +434,7 @@ impl<S: Keys> Inventories<S> {
                 }
             }
             registration(prior,g,old(self).problem@,address,keys.local.entries().to_set(),id);
+            self.location(address);
         }
         id
     }
@@ -480,6 +469,7 @@ impl<S: Keys> Inventories<S> {
         source: InventoryId,
         input: Input,
     ) {
+        proof! {assert(valid_at(self@.rows,source.0 as int));}
         let growth = self.rows.at_mut(source).admit(input);
         if let Growth::Forward(delta) = growth {
             self.pending.push((source, delta));
@@ -491,11 +481,7 @@ impl<S: Keys> Inventories<S> {
         proof! {
             let a=old(self)@;
             let b=self@;
-            assert forall|i:int| 0<=i<self.rows@.len() implies #[trigger] self.rows@[i].safe() by {
-                if i!=source.0 {assert(self.rows@[i]==old(self).rows@[i]);}
-            }
             assert(b.rows =~= a.rows.update(source.0 as int,b.rows[source.0 as int]));
-            assert(advanced(a,b,source,input));
             wave(a,*old(readers),*old(pending)).notified(wave(b,*readers,*pending),source,input);
         }
     }
@@ -504,6 +490,7 @@ impl<S: Keys> Inventories<S> {
         requires old(self).established(),old(self).accepts(source,input),old(readers).ready(),old(pending).ready(),
         ensures old(self).propagated(*final(self),*old(readers),*final(readers),*old(pending),*final(pending),source,input),
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     pub(super) fn propagate<L: Readers, C: Cache, B: Marks>(
         &mut self,
         readers: &mut Subscriptions<L, C>,
@@ -515,7 +502,6 @@ impl<S: Keys> Inventories<S> {
         self.offer(readers, pending, source, input);
         proof! {
             assert(a.g.frontier().since(a.g.frontier(),0));
-            assert(seq![] =~= Seq::<Contribution>::empty().skip(0));
             learn(self.problem@,a.g,self@,source,input,seq![],0);
             self.problem@=self.problem@.add(source,input);
         }
@@ -574,9 +560,6 @@ impl<S: Keys> Inventories<S> {
                     a.consecutive(b,wave(self@,*readers,*pending));
                     learn(self.problem@,b.g,self@,target,Input::Descriptor(key),batch.items@,it.index@);
                 }
-            }
-            proof! {
-                assert(batch.items@.skip(batch.items@.len() as int) =~= seq![]);
             }
             batch.items.clear();
             batch.reads = Scan::new();
@@ -782,8 +765,6 @@ pub(super) trait Catalog: Tables + CatalogModel {
         }
         let id = self.network().0.register(address, keys);
         proof! {
-            self.graph().location(address);
-            assert(self.graph().located(address,Some(id)));
             assert forall|k:Key| #[trigger] self.graph().local(id).to_set().contains(k)==old(self).sources().selects(address,k) by {}
         }
         id

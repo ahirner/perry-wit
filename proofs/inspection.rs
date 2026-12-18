@@ -1,4 +1,4 @@
-use crate::{memo::Slices, sorted::Order as _,coverage::{ordered_union,membership},subscriptions::{added,current}};
+use crate::{memo::Slices,coverage::{ordered_union,membership},subscriptions::{added,current}};
 verus! {
 pub(super) struct Scope { kind:Inventory, unknown:Option<Key>, roots:Set<OriginId> }
 struct Answer { keys:Seq<Key>, entries:nat }
@@ -27,7 +27,7 @@ impl Scope {
     }
 
     spec fn same(self,g:State,z:State,ids:Seq<OriginId>)->bool {
-        forall|i:int|0<=i<ids.len() ==> self.row(g,#[trigger] ids[i])==self.row(z,ids[i])
+        forall|s:OriginId| #[trigger] ids.to_set().contains(s) ==> self.row(g,s)==self.row(z,s)
     }
 
     proof fn stable(self,g:State,z:State,ids:Seq<OriginId>)
@@ -36,8 +36,9 @@ impl Scope {
         decreases ids.len(),
     {
         if ids.len()>0 {
-            assert forall|i:int|0<=i<ids.drop_last().len() implies
-                self.row(g,#[trigger] ids.drop_last()[i])==self.row(z,ids.drop_last()[i]) by {assert(ids.drop_last()[i]==ids[i]);}
+            assert(ids.drop_last().push(ids.last()) =~= ids);
+            inserted(ids.drop_last(),ids.last(),ids);
+            assert(ids.to_set().contains(ids.last()));
             self.stable(g,z,ids.drop_last());
         }
     }
@@ -52,8 +53,11 @@ impl crate::sorted::Order for OriginId {
 }
 
 pub(super) closed spec fn can_read<H:CatalogModel>(h:&H,reader:InstanceId,m:Members)->bool {
+    inspectable(h,reader,m,walk::support(h.sources().sets,m))
+}
+
+spec fn inspectable<H:CatalogModel>(h:&H,reader:InstanceId,m:Members,roots:Set<OriginId>)->bool {
     let v=h.sources();
-    let roots=walk::support(v.sets,m);
     &&& access(h) && h.subscriptions().active()==Some(current(h.subscriptions().site(),reader))
     &&& walk::within(v.sets,m,walk::RADIX_HEIGHT)
     &&& forall|s:OriginId| #[trigger] roots.contains(s) ==> s.0<v.objects.len()
@@ -71,8 +75,9 @@ impl Scope {
         &&& w.ready(u) && w.probes()<=ids.len()
         &&& crate::sorted::ordered(ids) && ids.no_duplicates()
         &&& forall|s:OriginId| #[trigger] w.has(u,s)==(self.roots.contains(s) && !ids.contains(s))
-        &&& forall|i:int|0<=i<ids.len() ==> self.roots.contains(#[trigger] ids[i]) && self.watched(g,h.subscriptions(),ids[i])
-            && forall|s:OriginId| #[trigger] w.has(u,s) ==> ids[i].0<s.0
+        &&& ids.to_set().subset_of(self.roots)
+        &&& forall|x:OriginId| #[trigger] ids.to_set().contains(x) ==> self.watched(g,h.subscriptions(),x)
+            && forall|s:OriginId| #[trigger] w.has(u,s) ==> x.0<s.0
         &&& self.read(g,ids).keys==keys
         &&& visits.0==self.read(g,ids).entries+ids.len()
         &&& visits.1==self.read(g,ids).entries+self.unknown.is_some() as nat
@@ -83,17 +88,13 @@ impl Scope {
             start.graph()@.rows.len()+self.roots.len()<=u32::MAX as nat+1,
         ensures h.graph().room(),
     {
-        assert(ids.to_set().insert(s).subset_of(self.roots)) by {
-            assert forall|x:OriginId|ids.to_set().insert(s).contains(x) implies self.roots.contains(x) by {
-                if x!=s {assert(ids.contains(x));let i=ids.index_of(x);assert(ids[i]==x);}
-            }
-        }
         ids.unique_seq_to_set();
         vstd::set_lib::lemma_len_subset(ids.to_set().insert(s),self.roots);
     }
 }
 
 impl Scope {
+    #[verifier::spinoff_prover]
     proof fn step<H:CatalogModel>(self,start:&H,a:&H,b:&H,z:&H,reader:InstanceId,
         w:Walk,next:Walk,ids:Seq<OriginId>,keys:Seq<Key>,visits:(nat,nat),s:OriginId,id:InventoryId)
         requires self.progress(start,a,w,ids,keys,visits),
@@ -109,18 +110,14 @@ impl Scope {
         let g=a.graph()@;
         let h=z.graph()@;
         let more=ids.push(s);
-        assert forall|i:int|0<=i<ids.len() implies
-            self.row(g,#[trigger] ids[i])==self.row(h,ids[i]) && self.watched(h,z.subscriptions(),ids[i]) by {}
+        assert forall|x:OriginId| #[trigger] ids.to_set().contains(x) implies
+            self.row(g,x)==self.row(h,x) && self.watched(h,z.subscriptions(),x) by {}
         self.stable(g,h,ids);
         assert(more.drop_last() =~= ids);
-        inserted(ids,s,more);
-        assert forall|i:int,j:int|0<=i<j<more.len() implies #[trigger] more[i].ordinal()<#[trigger] more[j].ordinal() by {
-            if j<ids.len(){assert(more[j]==ids[j] && ids[i].ordinal()<ids[j].ordinal());}
+        assert forall|i:int|0<=i<ids.len() implies (#[trigger] ids[i]).0<s.0 by {
+            assert(ids.to_set().contains(ids[i]));
         }
-        assert forall|i:int|0<=i<more.len() implies self.roots.contains(#[trigger] more[i]) &&
-            self.watched(h,z.subscriptions(),more[i]) && forall|p:OriginId| #[trigger] next.has(v,p) ==> more[i].0<p.0 by {
-            if i<ids.len(){assert(more[i]==ids[i]);}
-        }
+        crate::sorted::append(ids,s);
         assert forall|x:OriginId| #[trigger] next.has(v,x)==(self.roots.contains(x) && !more.contains(x)) by {
             assert(more.contains(x)==more.to_set().contains(x));
         }
@@ -153,9 +150,8 @@ impl Scope {
             last.probes()<=self.roots.len()+1,
     {
         let v=h.sources().sets;
-        assert forall|s:OriginId| self.roots.contains(s) <==> ids.to_set().contains(s) by {
+        assert forall|s:OriginId| self.roots.contains(s) implies #[trigger] ids.to_set().contains(s) by {
             assert(!w.has(v,s));
-            if ids.contains(s){let i=ids.index_of(s);assert(ids[i]==s);}
         }
         assert(ids.to_set() =~= self.roots);
         ids.unique_seq_to_set();
@@ -168,11 +164,11 @@ impl Scope {
         p.necessary(self.selected(g,s).0 as int,k)
     }
 
-    proof fn coverage<L:Readers,C>(self,p:Problem,g:State,r:Subscriptions<L,C>,ids:Seq<OriginId>,k:Key)
+    proof fn coverage<L:Readers,C>(self,p:Problem,g:State,r:Subscriptions<L,C>,ids:Seq<OriginId>)
         requires g.ready(),represents_solution(p,g),
             forall|s:OriginId| #[trigger] ids.to_set().contains(s) ==> self.watched(g,r,s),
         ensures self.read(g,ids).keys.no_duplicates(),
-            self.read(g,ids).keys.contains(k) <==> (self.unknown==Some(k) ||
+            forall|k:Key| #[trigger] self.read(g,ids).keys.contains(k) <==> (self.unknown==Some(k) ||
                 exists|s:OriginId| #[trigger] ids.to_set().contains(s) && self.reports(p,g,s,k)),
         decreases ids.len(),
     {
@@ -182,16 +178,15 @@ impl Scope {
             let cells=self.row(g,x);
             assert(prev.push(x) =~= ids);
             inserted(prev,x,ids);
-            assert forall|s:OriginId| #[trigger] prev.to_set().contains(s) implies self.watched(g,r,s) by {
-                assert(ids.to_set().contains(s));
-            }
-            self.coverage(p,g,r,prev,k);
-            crate::coverage::last_witness(ids,|s:OriginId|self.reports(p,g,s,k));
-            let earlier=self.read(g,prev).keys;
-            membership(earlier,cells);
+            self.coverage(p,g,r,prev);
+            membership(self.read(g,prev).keys,cells);
             assert(ids.to_set().contains(x));
             let all=self.read(g,ids).keys;
-            assert(all.to_set().contains(k)==all.contains(k));
+            assert forall|k:Key| #[trigger] all.contains(k) <==> (self.unknown==Some(k) ||
+                exists|s:OriginId| #[trigger] ids.to_set().contains(s) && self.reports(p,g,s,k)) by {
+                crate::coverage::last_witness(ids,|s:OriginId|self.reports(p,g,s,k));
+                assert(all.to_set().contains(k)==all.contains(k));
+            }
         } else {
             if let Some(key)=self.unknown {assert(seq![key][0]==key);}
         }
@@ -206,9 +201,7 @@ impl Scope {
                 keys==#[trigger] self.read(g,order).keys,
     {
         let ids=choose|ids:Seq<OriginId>| #[trigger] self.approved(g,r,ids) && keys==self.read(g,ids).keys;
-        self.coverage(p,g,r,ids,(Part::Data,Property::Any));
-        assert forall|k:Key| #[trigger] keys.contains(k) <==> (self.unknown==Some(k) ||
-            exists|s:OriginId| #[trigger] self.roots.contains(s) && self.reports(p,g,s,k)) by {self.coverage(p,g,r,ids,k);}
+        self.coverage(p,g,r,ids);
         assert forall|order:Seq<OriginId>| crate::sorted::ordered(order) && order.to_set()==self.roots implies
             keys==#[trigger] self.read(g,order).keys by {crate::sorted::canonical(ids,order);}
     }
@@ -233,11 +226,7 @@ impl Sources {
 }
 pub(super) closed spec fn traversable<H:CatalogModel>(h:&H,reader:InstanceId,q:Query)->bool {
     let v=h.sources();
-    let roots=v.selected(reader,q).roots;
-    &&& access(h) && h.subscriptions().active()==Some(current(h.subscriptions().site(),reader))
-    &&& walk::within(v.sets,q.0.sources(),walk::RADIX_HEIGHT)
-    &&& forall|s:OriginId| #[trigger] roots.contains(s) ==> s.0<v.objects.len()
-    &&& h.graph()@.rows.len()+roots.len()<=u32::MAX as nat+1
+    inspectable(h,reader,q.0.sources(),v.selected(reader,q).roots)
 }
 
 spec fn archive<H:CatalogModel>(h:&H)->Memory<H>{h.subscriptions().memo()}
@@ -248,21 +237,23 @@ spec fn unchanged_answers<H:CatalogModel>(a:&H,b:&H)->bool {
     &&& forall|q:Query| #[trigger] archive(b).entry(q)==archive(a).entry(q)
 }
 
-pub(super) closed spec fn traced<H:CatalogModel>(a:&H,b:&H,r:InstanceId,base:Provenance,result:Provenance)->bool {
-    let route=(a.sources().ancestors)(r,base);
+spec fn following<H:CatalogModel>(a:&H,b:&H,deps:Set<Fact>)->bool {
     &&& unchanged_answers(a,b) && b.graph()==a.graph() && b.worklist()==a.worklist() && b.sources().grows(a.sources())
     &&& b.subscriptions().ready() && a.subscriptions().retains(b.subscriptions())
+    &&& forall|f:Fact| #[trigger] deps.contains(f) ==> b.subscriptions().watches(f)
+}
+
+pub(super) closed spec fn traced<H:CatalogModel>(a:&H,b:&H,r:InstanceId,base:Provenance,result:Provenance)->bool {
+    let route=(a.sources().ancestors)(r,base);
+    &&& following(a,b,route.depends)
     &&& walk::within(b.sources().sets,result.sources(),walk::RADIX_HEIGHT)
     &&& walk::support(b.sources().sets,result.sources())==route.roots
-    &&& forall|f:Fact| #[trigger] route.depends.contains(f) ==> b.subscriptions().watches(f)
 }
 
 pub(super) closed spec fn selected<H:CatalogModel>(a:&H,b:&H,r:InstanceId,q:Query,out:(Members,Option<Key>))->bool {
     let v=a.sources();
-    &&& unchanged_answers(a,b) && b.graph()==a.graph() && b.worklist()==a.worklist() && b.sources().grows(v)
-    &&& can_read(b,r,out.0) && a.subscriptions().retains(b.subscriptions())
+    &&& following(a,b,v.depends(r,q)) && can_read(b,r,out.0)
     &&& v.selected(r,q)==scope(b.sources().sets,q.1,out.0,out.1)
-    &&& forall|f:Fact| #[trigger] v.depends(r,q).contains(f) ==> b.subscriptions().watches(f)
 }
 
 impl Scope {
@@ -274,9 +265,6 @@ impl Scope {
         ensures self.answers(b,s,keys),
     {
         let ids=choose |ids:Seq<OriginId>| #[trigger] self.approved(a,r,ids) && self.read(a,ids).keys==keys;
-        assert forall|i:int|0<=i<ids.len() implies self.row(a,#[trigger] ids[i])==self.row(b,ids[i]) by {
-            assert(ids.to_set().contains(ids[i]));
-        }
         self.stable(a,b,ids);
         assert(self.approved(b,s,ids));
     }

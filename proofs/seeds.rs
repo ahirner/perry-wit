@@ -143,10 +143,7 @@ pub(super) closed spec fn requested<H:CatalogModel>(caller:&H,z:&H,a:Address,id:
         &&& x.preserves(y)
         &&& h.has(id) && h.located(a,Some(id)) && h@.total().inspections==g@.total().inspections
         &&& if find(g@.index,a).is_some(){state(caller)==state(z)}else{
-            &&& h.problem@==g.problem@.with_origin(a,h.local(id).to_set())
-            &&& h@.rows.drop_last()==g@.rows && h@.rows.len()==g@.rows.len()+1
-            &&& h.connected@==g.connected@ && h.pops==g.pops
-            &&& h@.total().pairs==g@.total().pairs
+            &&& g.installed(h,a,id)
             &&& 0<=h@.total().probes-g@.total().probes<=caller.sources().visits(a)
             &&& forall|k:Key| #[trigger] h.local(id).to_set().contains(k)==caller.sources().selects(a,k)
             &&& object.demand(d) && x.watches(Fact::Origin(a.0)) ==> y.memo().vacant()

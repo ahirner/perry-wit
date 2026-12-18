@@ -178,7 +178,6 @@ impl<T: Key, B: Marks<T>> Worklist<T, B, true> {
                 while i < self.order.len() {
                     let pending = self.restores.queued(&self.order, i);
                     self.set(pending, true);
-                    proof! {crate::coverage::prefix(self.order@,i as int);}
                     i += 1;
                 }
                 proof! {self.restored(i as int);}

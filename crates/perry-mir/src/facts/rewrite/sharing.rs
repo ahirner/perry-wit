@@ -59,17 +59,11 @@ fn combine(
                 return None;
             }
         };
-        proof! {
-            assert(signature@.push(joint).drop_last() =~= signature@);
-            crate::coverage::prefix(existing@,i as int);
-        }
+        proof! {assert(signature@.push(joint).drop_last() =~= signature@);}
         signature.push(joint);
         i += 1;
     }
-    proof! {
-        assert(existing@.take(i as int) =~= existing@);
-        pointwise((),existing@,requested@,signature@);
-    }
+    proof! {pointwise((),existing@,requested@,signature@);}
     Some(Fit {
         signature,
         width,

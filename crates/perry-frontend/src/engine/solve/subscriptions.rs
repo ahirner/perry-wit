@@ -93,10 +93,8 @@ impl<L: Readers> Dependency<L> {
             if active == Some(reader) {
                 current = Some(reader);
             }
-            proof! { crate::coverage::send_next(old(pending).notices(), readers@, i as int); }
             i += 1;
         }
-        proof! {assert(readers@.take(i as int) =~= readers@);}
         self.readers.clear();
         if let Some(reader) = current {
             self.readers.insert_at(0, reader);

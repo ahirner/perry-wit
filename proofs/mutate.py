@@ -196,6 +196,11 @@ DEFECTS = [
     Defect(SOLVE / "subscriptions.rs","mark","active = Some(self.reader(owner));",
            "active = None;","marked(*old(self)",WAKE,"stale lookup"),
     Defect(FRONT / "engine/types/algebra.rs", "immediate",
+           "(Ty::BOTTOM, t) | (t, Ty::BOTTOM) => Some(t),",
+           "(Ty::BOTTOM, Ty::NEVER) | (Ty::NEVER, Ty::BOTTOM) => Some(Ty::BOTTOM),\n"
+           "        (Ty::BOTTOM, t) | (t, Ty::BOTTOM) => Some(t),", "atomic(types,",
+           "nested_array_joins_reach_a_fixed_point_in_one_pass", "empty cell stayed pending"),
+    Defect(FRONT / "engine/types/algebra.rs", "immediate",
            "left.fits_int32() && right", "left.fits_int32() || right", "atomic(types,",
            "numeric_bounds_preserve_bits_and_context", "assertion"),
     Defect(FRONT / "engine/types/records.rs", "join_records",

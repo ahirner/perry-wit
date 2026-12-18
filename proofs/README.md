@@ -16,13 +16,14 @@ The last column names the assumptions or adapter at the proof boundary. Tests, t
 
 ### Precision
 
-Write `a ≤ b` when every observation admitted by `a` is admitted by `b`. A join is least when it includes both operands and is below every legal common upper bound. [Semantic ownership](ownership.md) identifies the production owners and their consumers.
+Each domain defines its precision order. A least join includes both inputs and lies below every legal common upper bound. [Semantic ownership](ownership.md) identifies the production owners and their consumers.
 
 | Scope | Invariant | Level | Boundary |
 | --- | --- | --- | --- |
 | [Order](laws.rs) | A least join is idempotent, commutative, associative and monotone. A change strictly raises the rank. | R1 | Each domain establishes its order, legal elements and rank. |
 | [Monotone updates](../runtime/abi/src/join.rs) | Advancement occurs exactly when the incoming fact adds information. Reoffering a summarized input preserves the summary. | R2 | The implementation supplies a least join in its order. |
-| [Numeric types](lattice.rs) | The join is least by value inclusion for canonical numeric forms. | R2 | The type table supplies valid forms and their denotations. Contextual acceptance and layout compatibility have separate tests. |
+| [Immediate type joins](lattice.rs) | A successful join is least in the solver order. A pending slot lies below `NEVER`, and `DYNAMIC` lies below `OPEN`. Canonical numbers compare by value inclusion. | R2 | The table supplies valid forms and denotations. Distinct concrete types outside the numeric order require structural comparison. |
+| [Contextual acceptance](admission.rs) | An accepted direct check implies value inclusion. Numeric result checks also accept every inclusion. | R2 | Inference and storage can impose stricter requirements. The caller chooses the context. |
 | [Bounded type joins](../crates/perry-frontend/src/engine/types/algebra.rs) | Both inputs survive. A depth or nesting cutoff can yield `OPEN`. | R2 | Structural adapters preserve prior observations. `OPEN` and `DYNAMIC` have equal value sets and distinct uses. |
 | [Record fields](records.rs) | A successful eligible join pairs fields by name. Each merged field admits the values of both corresponding inputs. | R3 | The record adapter supplies distinct names, recursive child merges and interning. |
 | [Storage summaries](storage.rs) | The field scan records possible references, functions, null and undefined. | R2 | Pliron layout selection and emitted readers consume the summary. |

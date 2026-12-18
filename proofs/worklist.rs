@@ -1,5 +1,6 @@
 use crate::coverage::inserted;
 verus! {
+broadcast use crate::coverage::prefixes;
 #[cfg(ignore_space)]
 pub open spec fn space() -> bool { false }
 #[cfg(not(ignore_space))]
@@ -190,7 +191,6 @@ proof fn popped<T>(a:Seq<T>,b:Seq<T>,work:T)
     ensures b.no_duplicates(),b.to_set()==a.to_set().remove(work),
 {
     suffix(a,0,work);
-    assert(a.skip(0) =~= a);
     a.unique_seq_to_set();
     b.lemma_cardinality_of_set();
     b.lemma_no_dup_set_cardinality();
@@ -257,7 +257,6 @@ impl<T:Key,B:Marks<T>> Worklist<T,B,true>{
     {
         let p=self.order@;
         let s=self.scheduled.active();
-        assert(p.take(p.len() as int) =~= p);
         assert(s =~= s.difference(p.skip(p.len() as int).to_set()));
     }
 
@@ -294,7 +293,6 @@ impl<T:Key,B:Marks<T>> Worklist<T,B,true>{
         let p=self.order@;
         let s=self.scheduled.active();
         if p.len()>0{restrict(p,s,p[0]);}
-        assert(p.skip(0) =~= p);
         assert(self.live() =~= z.order@);
     }
 

@@ -16,13 +16,18 @@ pub trait Order<C>:Sized {
             self.le(env,b) && self!=b ==> self.level(env)<b.level(env);
 }
 
-impl<T:Order<()>> Order<()> for Option<T> {
-    open spec fn legal(self,c:())->bool { self.is_some() ==> self.unwrap().legal(c) }
-    open spec fn le(self,c:(),b:Self)->bool {
+pub broadcast proof fn reflexive<C,T:Order<C>>(c:C,a:T)
+    requires #[trigger] a.legal(c),
+    ensures a.le(c,a),
+{ a.ordered(c,a,a); }
+
+impl<C,T:Order<C>> Order<C> for Option<T> {
+    open spec fn legal(self,c:C)->bool { self.is_some() ==> self.unwrap().legal(c) }
+    open spec fn le(self,c:C,b:Self)->bool {
         self.is_some() ==> b.is_some() && self.unwrap().le(c,b.unwrap())
     }
-    open spec fn level(self,c:())->nat { if let Some(t)=self {1+t.level(c)} else {0} }
-    proof fn ordered(self,c:(),b:Self,d:Self) {
+    open spec fn level(self,c:C)->nat { if let Some(t)=self {1+t.level(c)} else {0} }
+    proof fn ordered(self,c:C,b:Self,d:Self) {
         if let Some(a)=self {a.ordered(c,b.unwrap_or(a),d.unwrap_or(a));}
     }
 }
@@ -88,50 +93,46 @@ pub open spec fn least<C,T:Order<C>>(c:C,a:T,b:T,j:T)->bool {
     &&& forall|u:T| u.legal(c) && #[trigger] a.le(c,u) && b.le(c,u) ==> j.le(c,u)
 }
 
-pub proof fn absorbs<C,T:Order<C>>(c:C,a:T,b:T,j:T)
-    requires a.legal(c),b.legal(c),least(c,a,b,j),
-    ensures b.le(c,a)==(j==a),
-{ a.ordered(c,j,a); }
-
-pub open spec fn upper<T:Order<()>>(d:T,given:Set<T>)->bool {
-    d.legal(()) && forall |x:T| #[trigger] given.contains(x) ==> x.legal(()) && x.le((),d)
+pub open spec fn upper<C,T:Order<C>>(c:C,d:T,given:Set<T>)->bool {
+    d.legal(c) && forall |x:T| #[trigger] given.contains(x) ==> x.legal(c) && x.le(c,d)
 }
 
-pub open spec fn summary<T:Order<()>>(d:T,given:Set<T>)->bool {
-    upper(d,given) && forall |u:T| #[trigger] upper(u,given) ==> d.le((),u)
+pub open spec fn summary<C,T:Order<C>>(c:C,d:T,given:Set<T>)->bool {
+    upper(c,d,given) && forall |u:T| #[trigger] upper(c,u,given) ==> d.le(c,u)
 }
 
-pub proof fn extend<T:Order<()>>(a:T,given:Set<T>,incoming:T,b:T)
-    requires summary(a,given),incoming.legal(()),least((),a,incoming,b),
-    ensures summary(b,given.insert(incoming)),
+pub proof fn extend<C,T:Order<C>>(c:C,a:T,given:Set<T>,incoming:T,b:T)
+    requires summary(c,a,given),incoming.legal(c),least(c,a,incoming,b),
+    ensures summary(c,b,given.insert(incoming)),
 {
     let next=given.insert(incoming);
-    assert forall |x:T| #[trigger] next.contains(x) implies x.legal(()) && x.le((),b) by {
-        if given.contains(x){x.ordered((),a,b);}
+    assert forall |x:T| #[trigger] next.contains(x) implies x.legal(c) && x.le(c,b) by {
+        if given.contains(x){x.ordered(c,a,b);}
     }
-    assert forall |u:T| #[trigger] upper(u,next) implies b.le((),u) by {
-        assert forall |x:T| #[trigger] given.contains(x) implies x.legal(()) && x.le((),u) by {
+    assert forall |u:T| #[trigger] upper(c,u,next) implies b.le(c,u) by {
+        assert forall |x:T| #[trigger] given.contains(x) implies x.legal(c) && x.le(c,u) by {
             assert(next.contains(x));
         }
         assert(next.contains(incoming));
-        assert(upper(u,given));
+        assert(upper(c,u,given));
     }
 }
 
-pub open spec fn advanced<T:Order<()>>(a:T,b:T,j:T,changed:bool)->bool {
-    &&& least((),a,b,j)
-    &&& changed==!b.le((),a) && changed==(a!=j)
-    &&& changed ==> a.level(())<j.level(())
-    &&& forall|s:Set<T>| #[trigger] summary(a,s) ==> summary(j,s.insert(b)) && (s.contains(b) ==> !changed)
+pub open spec fn advanced<C,T:Order<C>>(c:C,a:T,b:T,j:T,changed:bool)->bool {
+    &&& least(c,a,b,j)
+    &&& changed==!b.le(c,a) && changed==(a!=j)
+    &&& changed ==> a.level(c)<j.level(c)
+    &&& forall|s:Set<T>| #[trigger] summary(c,a,s) ==> summary(c,j,s.insert(b)) && (s.contains(b) ==> !changed)
 }
 
-pub proof fn strict<T:Order<()>>(a:T,b:T,j:T)
-    requires a.legal(()),b.legal(()),least((),a,b,j),
-    ensures advanced(a,b,j,a!=j),
+pub broadcast proof fn strict<C,T:Order<C>>(c:C,a:T,b:T,j:T)
+    requires a.legal(c),b.legal(c),#[trigger] least(c,a,b,j),
+    ensures advanced(c,a,b,j,a!=j), a.le(c,b)==(j==b),
 {
-    a.ordered((),j,a);
-    assert forall|s:Set<T>| #[trigger] summary(a,s) implies summary(j,s.insert(b)) && (s.contains(b) ==> a==j) by {
-        extend(a,s,b,j);
+    a.ordered(c,j,a);
+    b.ordered(c,j,b);
+    assert forall|s:Set<T>| #[trigger] summary(c,a,s) implies summary(c,j,s.insert(b)) && (s.contains(b) ==> a==j) by {
+        extend(c,a,s,b,j);
     }
 }
 
