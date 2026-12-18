@@ -1,7 +1,7 @@
 //! Representation rewriting after ProgramFacts has converged.
 use super::{
-    ArgumentDomain, Constraint, Integer, MirInteger, ProgramFacts, SPECIALIZATION, WIT_SIGNATURE,
-    comparison_domain, literal,
+    ArgumentDomain, Constraint, Fact, Integer, MirInteger, ProgramFacts, SPECIALIZATION,
+    WIT_SIGNATURE, comparison_domain, literal,
 };
 use crate::{
     attrs::BinaryKind,
@@ -12,7 +12,7 @@ use crate::{
     locals::LoadOp,
     optional::{OptionalCastOp, ToNumberOp, UnwrapOp, WrapOp},
     scalar::{BinaryOp, CompareOp, NumericCastOp},
-    types::PromiseType,
+    types::{ArrayType, OptionalType, PromiseType, RecordType},
 };
 use pliron::{
     builtin::{
@@ -36,6 +36,7 @@ use pliron::{
     result::Result,
     r#type::{TypeHandle, Typed, TypedHandle},
     utils::apint::{APInt, bw},
+    value::Value,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -99,56 +100,109 @@ impl Implementations {
     }
 }
 
-pub(in crate::facts) fn can_specialize_value(
-    ctx: &Context,
-    state: &super::State,
-    value: pliron::value::Value,
-) -> bool {
-    if value
-        .get_type(ctx)
-        .deref(ctx)
-        .is::<crate::types::OptionalType>()
-    {
-        return false;
-    }
-    let Some(op) = value.defining_op() else {
-        return true;
-    };
-    // Projections keep the representation of what they read.
-    if crate::is_any::<(
-        FieldGetOp,
-        ArrayGetOp,
-        ArrayAtOp,
-        LoadOp,
-        AwaitOp,
-        crate::ForwardOp,
-    )>(ctx, op)
-        || crate::is_any::<(WrapOp, UnwrapOp, OptionalCastOp, ToNumberOp)>(ctx, op)
-    {
-        return false;
-    }
-    crate::intrinsics::intrinsic_of(ctx, op).is_none_or(|intrinsic| {
-        integral_intrinsic(ctx, op, intrinsic, |value| {
-            state.representation(value).is_some()
-        })
-    })
+pub(super) enum Projection {
+    Field(FieldGetOp),
+    Element { optional: bool },
+    Present,
+    Wrap,
+    Cast,
 }
 
-/// Whether intrinsic `op` has an integer result: always for BigInt negation, `parseInt` and
-/// proven byte reads, and for the integer-preserving math services when `integral` holds for
-/// every operand.
-pub(in crate::facts) fn integral_intrinsic(
-    ctx: &Context,
-    op: Ptr<Operation>,
-    intrinsic: crate::intrinsics::Intrinsic,
-    integral: impl Fn(pliron::value::Value) -> bool,
-) -> bool {
-    use crate::intrinsics::Intrinsic;
-    match intrinsic {
-        Intrinsic::BigIntNegate | Intrinsic::BytesAt | Intrinsic::ParseInt => true,
-        _ if intrinsic.int32_operands() => true,
-        _ if intrinsic.preserves_integers() => op.deref(ctx).operands().all(integral),
-        _ => false,
+impl Projection {
+    fn of(ctx: &Context, op: Ptr<Operation>) -> Option<Self> {
+        if let Some(get) = Operation::get_op::<FieldGetOp>(op, ctx) {
+            Some(Self::Field(get))
+        } else if crate::is_any::<(ArrayAtOp, ArrayGetOp)>(ctx, op) {
+            Some(Self::Element {
+                optional: Operation::is_op::<ArrayGetOp>(op, ctx),
+            })
+        } else if crate::is_any::<(UnwrapOp, ToNumberOp)>(ctx, op) {
+            Some(Self::Present)
+        } else if Operation::is_op::<OptionalCastOp>(op, ctx) {
+            Some(Self::Cast)
+        } else if Operation::is_op::<WrapOp>(op, ctx) {
+            Some(Self::Wrap)
+        } else {
+            None
+        }
+    }
+
+    fn payload(&self, ctx: &Context, base: TypeHandle) -> Option<TypeHandle> {
+        match self {
+            Self::Field(get) => Some(
+                base.deref(ctx)
+                    .downcast_ref::<RecordType>()?
+                    .field(&get.field(ctx))?
+                    .1,
+            ),
+            Self::Element { .. } => Some(base.deref(ctx).downcast_ref::<ArrayType>()?.element()),
+            Self::Present | Self::Cast => crate::optional::optional_value(ctx, base),
+            Self::Wrap => Some(base),
+        }
+    }
+
+    pub(super) fn project(
+        &self,
+        ctx: &Context,
+        base: TypeHandle,
+        ty: TypeHandle,
+    ) -> Option<TypeHandle> {
+        let payload = self.payload(ctx, base)?;
+        let absence = match self {
+            Self::Element { optional: true } => crate::Absence::Undefined,
+            Self::Wrap | Self::Cast => crate::optional::absence(ctx, ty)?,
+            _ => return Some(payload),
+        };
+        Some(OptionalType::get_with(ctx, payload, absence).into())
+    }
+}
+
+pub(super) enum Retyping {
+    Scalar,
+    Numeric,
+    Keep,
+    Project(Value, Projection),
+}
+
+impl Retyping {
+    pub(super) fn of(ctx: &Context, state: &super::State, value: Value) -> Self {
+        use crate::intrinsics::Intrinsic;
+        let mut rule = if value.get_type(ctx).deref(ctx).is::<OptionalType>() {
+            Self::Numeric
+        } else {
+            Self::Scalar
+        };
+        let Some(op) = value.defining_op() else {
+            return rule;
+        };
+        if let Some(read) = Projection::of(ctx, op) {
+            return Self::Project(op.deref(ctx).get_operand(0), read);
+        }
+        if crate::is_any::<(LoadOp, AwaitOp, crate::ForwardOp)>(ctx, op) {
+            return Self::Keep;
+        }
+        let Some(intrinsic) = crate::intrinsics::intrinsic_of(ctx, op) else {
+            return rule;
+        };
+        if matches!(
+            intrinsic,
+            Intrinsic::BigIntNegate | Intrinsic::BytesAt | Intrinsic::ParseInt
+        ) || intrinsic.int32_operands()
+        {
+            return rule;
+        }
+        if !intrinsic.preserves_integers() {
+            return Self::Keep;
+        }
+        for input in op.deref(ctx).operands() {
+            if state.representation(input).is_none() {
+                if state.fact(input) == Fact::Numeric {
+                    return Self::Numeric;
+                }
+                rule = Self::Keep;
+            }
+        }
+        rule
     }
 }
 
@@ -395,7 +449,7 @@ pub(crate) fn verify_lossless_operations(root: Ptr<Operation>, ctx: &Context) ->
 fn is_lossless_type(ctx: &Context, ty: TypeHandle) -> bool {
     let inner = crate::optional::present_type(ctx, ty);
     inner.deref(ctx).is::<crate::types::NumericType>()
-        || Integer::from_type(ctx, inner).is_some_and(|d| d.bits() == 64)
+        || Integer::from_type(ctx, inner).is_some_and(|d| Fact::Integer(d).needs_lossless_64())
 }
 
 fn verify_lossless_function_ops(ctx: &Context, function: FuncOp) -> Result<()> {
@@ -419,32 +473,12 @@ fn lossless_projection(ctx: &Context, op: Ptr<Operation>) -> Option<String> {
     if crate::intrinsics::intrinsic_of(ctx, op) == Some(crate::intrinsics::Intrinsic::ParseInt) {
         return Some("ParseInt result".into());
     }
-    let (projected, projection) =
-        if let Some(get) = Operation::get_op::<crate::heap::FieldGetOp>(op, ctx) {
-            let field = get.field(ctx);
-            let ty = operand()
-                .deref(ctx)
-                .downcast_ref::<crate::types::RecordType>()?
-                .field(&field)?
-                .1;
-            (ty, format!("field_get of lossless field `{field}`"))
-        } else if Operation::get_op::<crate::collections::ArrayGetOp>(op, ctx).is_some()
-            || Operation::get_op::<crate::collections::ArrayAtOp>(op, ctx).is_some()
-        {
-            let array = operand();
-            let element = array
-                .deref(ctx)
-                .downcast_ref::<crate::types::ArrayType>()?
-                .element();
-            (element, "array element load of lossless element".into())
-        } else if Operation::get_op::<crate::optional::UnwrapOp>(op, ctx).is_some() {
-            (operand(), "optional unwrap of lossless value".into())
-        } else if Operation::get_op::<crate::optional::WrapOp>(op, ctx).is_some() {
-            (operand(), "optional wrap of lossless value".into())
-        } else {
-            return None;
-        };
-    is_lossless_type(ctx, projected).then_some(projection)
+    let read = Projection::of(ctx, op)?;
+    let payload = read.payload(ctx, operand())?;
+    is_lossless_type(ctx, payload).then(|| match read {
+        Projection::Field(get) => format!("field_get of lossless field `{}`", get.field(ctx)),
+        _ => format!("{} of lossless value", Operation::get_opid(op, ctx)),
+    })
 }
 
 fn verify_lossless_context(
@@ -472,19 +506,17 @@ fn verify_lossless_context(
             .args
             .get(pos)
             .and_then(|a| a.integer())
-            .is_some_and(|d| d.bits() == 64);
+            .is_some_and(|d| Fact::Integer(d).needs_lossless_64());
         if wide && is_fp64_carrier(ctx, arg_ty) {
             return fail(format!("64-bit parameter {pos} has f64 carrier"));
         }
-        if state.fact(param) == super::Fact::Numeric
-            && !orig_arg_ty.deref(ctx).is::<PromiseType>()
-            && is_fp64_carrier(ctx, arg_ty)
-        {
+        if orig_arg_ty.deref(ctx).is::<PromiseType>() {
+            continue;
+        }
+        if state.fact(param) == Fact::Numeric && is_fp64_carrier(ctx, arg_ty) {
             return fail(format!("Fact::Numeric parameter {pos} has f64 carrier"));
         }
-        if let Some(&cell) = state.heap_values.get(&param)
-            && !orig_arg_ty.deref(ctx).is::<PromiseType>()
-        {
+        if let Some(&cell) = state.heap_values.get(&param) {
             analysis.verify_cell_layout_lossless(ctx, &loc, arg_ty, cell)?;
         }
     }
@@ -521,36 +553,33 @@ fn verify_lossless_context(
             if !live_values.contains(&mapped) {
                 continue;
             }
+            if orig_val.get_type(ctx).deref(ctx).is::<PromiseType>() {
+                continue;
+            }
             let actual_ty = mapped.get_type(ctx);
-            if can_specialize_value(ctx, state, orig_val)
-                && state
+            if is_fp64_carrier(ctx, actual_ty) {
+                if state
                     .representation(orig_val)
-                    .is_some_and(|d| d.bits() == 64)
-                && !orig_val.get_type(ctx).deref(ctx).is::<PromiseType>()
-                && is_fp64_carrier(ctx, actual_ty)
-            {
-                return fail("64-bit integer SSA value degraded to f64 carrier".into());
+                    .is_some_and(|d| Fact::Integer(d).needs_lossless_64())
+                    && matches!(Retyping::of(ctx, state, orig_val), Retyping::Scalar)
+                {
+                    return fail("64-bit integer SSA value degraded to f64 carrier".into());
+                }
+                if analysis.definition_domain(ctx, id, orig_val) == Fact::Numeric {
+                    let fn_name = function.get_symbol_name(ctx);
+                    let def_op = orig_val.defining_op().map_or_else(
+                        || "block_arg".to_string(),
+                        |op| Operation::get_opid(op, ctx).to_string(),
+                    );
+                    return fail(format!(
+                        "Fact::Numeric SSA value ({def_op} in {fn_name}) degraded to f64 carrier"
+                    ));
+                }
             }
-            if !orig_val.get_type(ctx).deref(ctx).is::<PromiseType>()
-                && analysis.definition_domain(ctx, id, orig_val) == super::Fact::Numeric
-                && is_fp64_carrier(ctx, actual_ty)
-            {
-                let fn_name = function.get_symbol_name(ctx);
-                let def_op = orig_val.defining_op().map_or_else(
-                    || "block_arg".to_string(),
-                    |op| Operation::get_opid(op, ctx).to_string(),
-                );
-                return fail(format!(
-                    "Fact::Numeric SSA value ({def_op} in {fn_name}) degraded to f64 carrier"
-                ));
-            }
-            if let Some(&cell) = state.heap_values.get(&orig_val)
-                && !orig_val.get_type(ctx).deref(ctx).is::<PromiseType>()
-            {
+            if let Some(&cell) = state.heap_values.get(&orig_val) {
                 analysis.verify_cell_layout_lossless(ctx, &loc, actual_ty, cell)?;
             }
         }
     }
-    verify_lossless_function_ops(ctx, function)?;
-    Ok(())
+    verify_lossless_function_ops(ctx, function)
 }

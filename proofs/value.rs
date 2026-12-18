@@ -143,6 +143,7 @@ impl ValueFacts {
         &&& report.0==(self!=y)
         &&& exists |d:Fact| self.domain.combined(other.domain,self.range,other.range,d) && y.domain==r.project(d)
         &&& y.domain is Bottom <==> self.domain is Bottom && other.domain is Bottom
+        &&& !(r is Original) && (self.domain.lossless() || other.domain.lossless()) ==> y.domain.lossless()
         &&& y.range.legal(())
         &&& forall |n:int| (#[trigger] self.range.admits(n) || #[trigger] other.range.admits(n)) ==> y.range.admits(n)
         &&& y.expanded==(self.expanded || self.range is Bounds && other.range is Bounds && !other.range.le((),self.range))

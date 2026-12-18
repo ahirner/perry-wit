@@ -3,10 +3,9 @@
 use super::*;
 use crate::join::Monotone;
 use crate::{
-    collections::{ArrayAtOp, ArrayGetOp},
     heap::FieldGetOp,
     intrinsics::Combinator,
-    optional::{OptionalCastOp, UnwrapOp, WrapOp, present_type},
+    optional::present_type,
     types::{ArrayType, RecordType},
 };
 use std::collections::{HashMap, HashSet};

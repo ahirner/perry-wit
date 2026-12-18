@@ -39,6 +39,7 @@ MIR = Path("crates/perry-mir/src/facts")
 SOLVE = FRONT / "engine/solve"
 ARRAY = "array_lengths_follow_aliases_calls_and_growth"
 OBSERVED = "return_ranges_include_each_converted_branch"
+LOSSLESS = "mixed_integer_storage_preserves_wide_values"
 RECORDS = "record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes"
 REREAD_INPUT = Defect(MIR / "binding.rs", "signature",
                       "let (kind, state) = call.argument(positions.at(i));",
@@ -150,6 +151,9 @@ DEFECTS = [
     Defect(SLOTS,"project","if !key.overlaps(field, types) {",
            "if field==Selector::Member(Part::Data,Property::Any) || !key.overlaps(field,types){",
            "!self.selects(types,i)","a_computed_write_changes_the_layout_of_an_existing_name","lost overlapping write"),
+    Defect(MIR / "carriers.rs", "carriers::Fact::join", "if fact.needs_lossless_64()",
+           "if fact == Self::Integer(Integer::U64)", "self.combined(other,left,right,out)",
+           LOSSLESS, "lost signed integer precision"),
     Defect(MIR / "carriers.rs", "carriers::Range::widen", "span.envelope()",
            "Interval { lower: i128::MIN, upper: i128::MAX }",
            "hull.inside(i) && floor.inside(i) ==> out.inside(i)", ARRAY, "widening lost a common carrier"),
@@ -233,7 +237,7 @@ def run(root, *args, check_status=True):
 def package(fixture):
     if fixture.endswith((".ts", ".js")):
         return "perry-wit"
-    return "perry-mir" if fixture in (DEMAND, NEAREST, OBSERVED, ARRAY) else "perry-frontend"
+    return "perry-mir" if fixture in (DEMAND, NEAREST, OBSERVED, ARRAY, LOSSLESS) else "perry-frontend"
 
 
 def build(root, fixture):

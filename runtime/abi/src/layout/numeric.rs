@@ -117,9 +117,10 @@ impl Interval {
         lower: i128::MIN,
         upper: i128::MAX,
     };
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
     pub const CONSECUTIVE_DOUBLES: Self = Self {
-        lower: -(1 << 53),
-        upper: 1 << 53,
+        lower: -1 << 53u32,
+        upper: 1 << 53u32,
     };
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.span(other)))]

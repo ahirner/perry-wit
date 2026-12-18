@@ -13,7 +13,7 @@ impl Argument {
         let d=v.forward().domain;
         if f.is_some(){r==ArgumentDomain::Integer(f.unwrap())}
         else if self is Promise {r is Original}
-        else if !a && (d is Numeric || self is Optional && d is Integer && d.fixed().unwrap().width()==64) {r is Numeric}
+        else if !a && (d is Numeric || self is Optional && d.lossless()) {r is Numeric}
         else if self is Optional {r is Original}
         else if d is Integer {r==ArgumentDomain::Integer(d.fixed().unwrap())}
         else if d is Literal && v.forward().range is Bounds {

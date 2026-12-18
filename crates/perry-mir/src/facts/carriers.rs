@@ -73,7 +73,9 @@ impl Range {
         self.within(domain.limits())
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.consecutive()))]
     pub(super) fn fits_exact_number(self) -> bool {
+        proof! { crate::numeric_spec::powers(); }
         self.within(Interval::CONSECUTIVE_DOUBLES)
     }
 
@@ -201,12 +203,21 @@ impl Fact {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == (self is Numeric || self is Integer && self.fixed().unwrap().width()==64)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        ensures out==(self is Numeric || self.lossless() && !preserves_integer),
+    ))]
+    pub(super) fn needs_numeric(self, preserves_integer: bool) -> bool {
+        match self {
+            Self::Integer(i) => {
+                !preserves_integer && !Range::Bounds(i.limits()).fits_exact_number()
+            }
+            _ => self == Self::Numeric,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.lossless()))]
     pub(super) fn needs_lossless_64(self) -> bool {
-        matches!(
-            self,
-            Self::Numeric | Self::Integer(Integer::I64 | Integer::U64)
-        )
+        self.needs_numeric(false)
     }
 }
 

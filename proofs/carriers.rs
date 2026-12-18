@@ -24,6 +24,10 @@ impl Order<()> for Range {
 }
 
 impl Range {
+    pub(crate) open spec fn consecutive(self)->bool {
+        match self {Self::Bounds(a)=>-9007199254740992<=a.lower && a.upper<=9007199254740992,_=>self is Bottom}
+    }
+
     pub(crate) open spec fn inside(self,x:Integer)->bool {
         match self {Self::Bottom=>true,Self::Bounds(i)=>x.contains(i),Self::Unknown=>false}
     }
@@ -102,8 +106,8 @@ impl ArgumentDomain {
 }
 
 impl Fact {
-    pub(crate) open spec fn preserves(self,x:Integer)->bool {
-        self is Numeric || self is Integer && self.fixed().unwrap().includes(x)
+    pub(crate) open spec fn lossless(self)->bool {
+        self is Numeric || self is Integer && !Range::Bounds(self.fixed().unwrap().bounds()).consecutive()
     }
 
     pub(crate) open spec fn matches_at(self,s:Range,i:Integer)->bool {
@@ -128,12 +132,15 @@ impl Fact {
     }
 
     pub(crate) open spec fn combined(self,other:Self,left:Range,right:Range,r:Self)->bool {
-        &&& r is Bottom <==> self is Bottom && other is Bottom
-        &&& self is Integer && other is Integer ==> r.preserves(self.fixed().unwrap()) && r.preserves(other.fixed().unwrap())
-        &&& self.candidate(other) ==> (r is Integer || r is Numeric) && self.nearest(other,left,right,r.fixed())
-        &&& !(self is Bottom || other is Bottom) && r is Integer ==> self.candidate(other)
-        &&& self is Bottom ==> r==other
-        &&& other is Bottom ==> r==self
+        &&& self.lossless() || other.lossless() ==> r.lossless()
+        &&& if self is Bottom {r==other} else if other is Bottom {r==self}
+            else if self.candidate(other) {
+                (r is Integer || r is Numeric) && self.nearest(other,left,right,r.fixed())
+            } else {
+                &&& r is Numeric || r is Literal || r is Original
+                &&& r is Numeric <==> self.lossless() || other.lossless()
+                &&& r is Literal <==> self is Literal && other is Literal
+            }
     }
 
     pub(crate) open spec fn fixed(self)->Option<Integer> {

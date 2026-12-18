@@ -70,10 +70,12 @@ fn replace_with_scalar(
     original: Ptr<Operation>,
     op: Ptr<Operation>,
 ) -> bool {
-    let result = original.deref(ctx).results().next();
-    if let Some(value) = result
-        && can_specialize_value(ctx, state, value)
-        && let Some(domain) = state.representation(value)
+    let Some(result) = op.deref(ctx).results().next() else {
+        return false;
+    };
+    let ty = result.get_type(ctx);
+    let integer = Integer::from_type(ctx, ty);
+    if let Some(domain) = integer
         && let Some(bits) = literal(ctx, original)
     {
         let constant = domain.constant(ctx, bits).get_operation();
@@ -90,11 +92,9 @@ fn replace_with_scalar(
         && (Integer::from_type(ctx, value.get_type(ctx)).is_some()
             || state.representation(orig_arg).is_some())
         && (intrinsic == crate::intrinsics::Intrinsic::BigIntToNumber
-            || intrinsic.policy().numeric == Some(crate::intrinsics::BuiltinContract::Round))
-        && (intrinsic == crate::intrinsics::Intrinsic::BigIntToNumber
-            || Integer::from_type(ctx, op.deref(ctx).get_result(0).get_type(ctx)).is_some())
+            || (integer.is_some()
+                && intrinsic.policy().numeric == Some(crate::intrinsics::BuiltinContract::Round)))
     {
-        let ty = op.deref(ctx).get_result(0).get_type(ctx);
         let cast = NumericCastOp::new(ctx, value, ty).get_operation();
         rewriter.insert_operation(ctx, cast);
         rewriter.replace_operation(ctx, op, cast);
@@ -102,10 +102,8 @@ fn replace_with_scalar(
     }
     if intrinsic == crate::intrinsics::Intrinsic::BigIntNegate
         && let Some(value) = first_arg
-        && let Some(res) = result
-        && let Some(domain) = state.representation(res)
+        && let Some(domain) = integer
     {
-        let ty = domain.ty(ctx);
         let zero = domain.constant(ctx, 0);
         rewriter.insert_operation(ctx, zero.get_operation());
         let value = if value.get_type(ctx) == ty {
@@ -124,8 +122,7 @@ fn replace_with_scalar(
     if intrinsic == crate::intrinsics::Intrinsic::ParseInt
         && let Some(parsed) = super::super::domains::const_parsed_int(ctx, original)
     {
-        let res_ty = op.deref(ctx).get_result(0).get_type(ctx);
-        let constant = ConstantOp::new(ctx, parsed_constant(ctx, res_ty, parsed)).get_operation();
+        let constant = ConstantOp::new(ctx, parsed_constant(ctx, ty, parsed)).get_operation();
         rewriter.insert_operation(ctx, constant);
         rewriter.replace_operation(ctx, op, constant);
         return true;
@@ -365,12 +362,7 @@ fn operand_types(
             expected.fill(inputs[0].get_type(ctx));
         } else {
             let (l_ty, r_ty) = (operand_ty(ctx, 0), operand_ty(ctx, 1));
-            let is_num = |t: TypeHandle| {
-                let inner = crate::optional::present_type(ctx, t);
-                inner.deref(ctx).is::<crate::types::NumericType>()
-                    || Integer::from_type(ctx, inner).is_some_and(|int| int.bits() == 64)
-            };
-            if is_num(l_ty) || is_num(r_ty) {
+            if is_lossless_type(ctx, l_ty) || is_lossless_type(ctx, r_ty) {
                 let numeric = crate::types::NumericType::get(ctx).into();
                 let target = match crate::optional::absence(ctx, l_ty)
                     .or_else(|| crate::optional::absence(ctx, r_ty))

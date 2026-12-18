@@ -227,39 +227,32 @@ impl Solver {
         if state.preserves_original(result) {
             return Fact::Original;
         }
-        let (mut has_numeric, mut has_original, mut has_64bit, mut all_literal, mut negative) =
-            (false, false, false, true, false);
+        let (mut has_numeric, mut has_original, mut wide, mut negative) =
+            (false, false, false, false);
         let mut common_int: Option<Integer> = None;
         for v in inputs {
             let fact = state.fact(v);
             negative |= !matches!(state.range(v), Range::Bounds(i) if i.lower >= 0);
             match fact {
                 Fact::Bottom => return Fact::Bottom,
-                Fact::Numeric => {
-                    has_numeric = true;
-                    all_literal = false;
-                }
-                Fact::Original => {
-                    has_original = true;
-                    all_literal = false;
-                }
+                Fact::Numeric => has_numeric = true,
+                Fact::Original => has_original = true,
                 Fact::Integer(int) => {
-                    has_64bit |= int.bits() == 64;
-                    all_literal = false;
+                    wide |= fact.needs_lossless_64();
                     common_int = common_int.join(Some(int));
                 }
                 Fact::Literal => {}
             }
         }
         let specialize = self.analysis.keys[id].specialize;
-        if specialize && (has_numeric || (has_original && has_64bit)) {
+        if specialize && (has_numeric || (has_original && wide)) {
             return Fact::Numeric;
         }
         if has_original {
             return Fact::Original;
         }
         if !specialize {
-            return if all_literal {
+            return if !has_numeric && common_int.is_none() {
                 Fact::Literal
             } else {
                 Fact::Original

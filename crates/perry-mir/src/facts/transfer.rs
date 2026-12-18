@@ -329,8 +329,7 @@ impl Solver {
             if may_produce_negative_zero || (!fits_register && !self.analysis.keys[id].specialize) {
                 if inputs.iter().any(|&input| {
                     let facts = self.analysis.states[id].value(input);
-                    facts.domain == Fact::Numeric
-                        || (facts.domain.needs_lossless_64() && !facts.range.fits_exact_number())
+                    facts.domain.needs_numeric(facts.range.fits_exact_number())
                 }) {
                     fact = Fact::Numeric;
                 } else {

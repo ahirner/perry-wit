@@ -1,5 +1,4 @@
 use super::*;
-use pliron::value::Value;
 
 /// The emitted body and the facts that affect operand conversion and scalar replacement.
 #[derive(PartialEq, Eq, Hash)]
@@ -55,8 +54,9 @@ impl ContextPlan {
                 };
                 let original = value.get_type(ctx);
                 let integer = state.representation(value);
-                let can_specialize = can_specialize_value(ctx, state, value);
-                let layout = analysis.specialized_value_type(ctx, id, value)?;
+                let source = Retyping::of(ctx, state, value);
+                let can_specialize = matches!(source, Retyping::Scalar);
+                let layout = analysis.specialized_value_type(ctx, id, value, &source)?;
                 let ty = if can_specialize && let Some(integer) = integer {
                     let scalar = integer.ty(ctx);
                     if original.deref(ctx).is::<PromiseType>() {
@@ -110,7 +110,13 @@ impl ContextPlan {
         let mut parameter_layouts = Vec::new();
         for (pos, ty) in arguments.iter_mut().enumerate() {
             let integer = key.signature.args[pos].integer();
-            let layout = analysis.specialized_value_type(ctx, id, body.parameters[pos])?;
+            let param = body.parameters[pos];
+            let layout = analysis.specialized_value_type(
+                ctx,
+                id,
+                param,
+                &Retyping::of(ctx, state, param),
+            )?;
             parameter_layouts.push(layout);
             let new = integer
                 .map(|integer| integer.ty(ctx))

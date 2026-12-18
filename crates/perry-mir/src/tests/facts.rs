@@ -930,7 +930,10 @@ builtin.module @lossless_check { ^module():
       ten = builtin.constant <builtin.double 10.0> : builtin.fp64;
       parsed = perry.intrinsic ParseInt (input, ten) : builtin.fp64;
       none = perry.undefined : perry.optional <perry.record <Node>,Undefined>;
-      node = perry.alloc Unassigned (parsed, none) : perry.record <Node>;
+      marked = perry.wrap parsed : perry.optional <builtin.fp64,Undefined>;
+      broadened = perry.optional_cast marked : perry.optional <builtin.fp64,Both>;
+      value = perry.to_number broadened : builtin.fp64;
+      node = perry.alloc Unassigned (value, none) : perry.record <Node>;
       loaded = perry.field_get node."x" : builtin.fp64;
       copy = perry.alloc Unassigned (loaded, none) : perry.record <Node>;
       linked = perry.wrap node : perry.optional <perry.record <Node>,Undefined>;
@@ -967,16 +970,24 @@ builtin.module @lossless_check { ^module():
     assert_eq!(crate::optional_value(ctx, next), Some(layout));
     let fp64: TypeHandle = FP64Type::get(ctx).into();
 
-    // 1. A ParseInt result and 2. a FieldGetOp of a Fact::Numeric field degraded back to f64
-    // must fail lossless verification.
     for degraded in [
         first::<IntrinsicOp>(ctx, &spec_fn),
         first::<FieldGetOp>(ctx, &spec_fn),
+        first::<crate::ToNumberOp>(ctx, &spec_fn),
+        first::<crate::OptionalCastOp>(ctx, &spec_fn),
     ] {
         let result = degraded.deref(ctx).get_result(0);
         let saved = result.get_type(ctx);
-        result.set_type(ctx, fp64);
-        assert!(verify_lossless_module(module, ctx, &facts).is_err());
+        let lossy = crate::optional::absence(ctx, saved).map_or(fp64, |absence| {
+            crate::OptionalType::get_with(ctx, fp64, absence).into()
+        });
+        assert_ne!(saved, lossy);
+        result.set_type(ctx, lossy);
+        assert!(
+            verify_lossless_module(module, ctx, &facts).is_err(),
+            "lossy {}",
+            Operation::get_opid(degraded, ctx)
+        );
         result.set_type(ctx, saved);
         verify_lossless_module(module, ctx, &facts)?;
     }
@@ -1340,5 +1351,45 @@ fn return_ranges_include_each_converted_branch() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn mixed_integer_storage_preserves_wide_values() -> Result<()> {
+    let ctx = &mut Context::new();
+    let module = parse(
+        ctx,
+        r#"builtin.module @mixed { ^module():
+            builtin.func @run: builtin.function <(builtin.fp64, builtin.fp64) -> (perry.record <Cell { early: builtin.fp64, late: builtin.fp64, narrow: builtin.fp64 }>)> {
+              ^entry(x: builtin.fp64, value: builtin.fp64):
+                factor = builtin.constant <builtin.double 1000000001.0> : builtin.fp64;
+                full = perry.binary Mul x, factor : builtin.fp64;
+                cell = perry.alloc Unassigned (full, value, value) : perry.record <Cell>;
+                perry.field_set cell."early" = value;
+                perry.field_set cell."late" = full;
+                perry.field_set cell."narrow" = x;
+                perry.return cell
+            }
+        }"#,
+    );
+    let run = function(ctx, module, "run");
+    set_exported(ctx, &run);
+    let signed = IntegerType::get(ctx, 32, Signedness::Signed).into();
+    let float = FP64Type::get(ctx).into();
+    let results = run.get_type(ctx).deref(ctx).res_types();
+    constrain_signature(ctx, &run, vec![signed, float], results);
+    verify_operation(module, ctx)?;
+    specialize(module, ctx, &mut AnalysisManager::default())?;
+    verify_operation(module, ctx)?;
+    let implementation = function(ctx, module, specialized_implementation(ctx, &run).as_ref());
+    let layout = returned(ctx, &implementation, 0).get_type(ctx);
+    let numeric: TypeHandle = crate::NumericType::get(ctx).into();
+    let cell = TypedHandle::<RecordType>::from_handle(layout, ctx)?;
+    let field = |key| cell.deref(ctx).field(key).unwrap().1;
+    assert_eq!(
+        [field("early"), field("late"), field("narrow")],
+        [numeric, numeric, float],
+        "lost signed integer precision"
+    );
     Ok(())
 }

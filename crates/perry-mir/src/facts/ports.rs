@@ -33,8 +33,7 @@ impl Argument {
         let fact = value.facts().domain;
         if !asynchronous
             && !matches!(self, Self::Promise)
-            && (fact == Fact::Numeric
-                || (matches!(self, Self::Optional) && fact.needs_lossless_64()))
+            && fact.needs_numeric(!matches!(self, Self::Optional))
         {
             return ArgumentDomain::Numeric;
         }
