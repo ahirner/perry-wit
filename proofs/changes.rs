@@ -68,7 +68,6 @@ impl Walk {
     {
         let v=self.words(u);
         let j=choose|i:int|self.position()<=i<v.len() && v[i].has(x);
-        assert(self.active.ordinal()<v[j].ordinal());
         crate::words::position(v[j],x);
     }
 

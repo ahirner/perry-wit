@@ -1112,12 +1112,28 @@ pub(crate) fn func_tag(ident: FuncIdentity) -> String {
 }
 
 #[test]
-fn numeric_bounds_preserve_bits_and_context() {
+fn scalar_bounds_preserve_bits_and_context() {
     let ctx = Context::new();
     let world = crate::wit::WorldTypes::default();
     let declarations =
         shapes::Declarations::new(&ctx, &[], &[], &[], &[], &world, &Default::default()).unwrap();
     let mut types = TypeTable::new();
+    let yes = types.boolean_literal(true);
+    let no = types.boolean_literal(false);
+    assert_eq!(
+        types.normalize_for_storage(&ctx, &declarations, yes),
+        Ty::BOOLEAN,
+        "unwidened boolean literal"
+    );
+    assert_eq!(
+        types.join(yes, no),
+        Ty::BOOLEAN,
+        "lost the false alternative"
+    );
+    assert_eq!(types.union(&[no, yes, no]), Ty::BOOLEAN);
+    assert!(!types.accepts(Ty::BOOLEAN, yes));
+    assert!(types.accepts_result(&ctx, &declarations, Ty::BOOLEAN, yes, |_| None));
+    assert!(!types.covers_alternatives(yes, no));
     let one = types.number_literal(1.0);
     for (n, bound) in [
         (2., Ty::INT32),

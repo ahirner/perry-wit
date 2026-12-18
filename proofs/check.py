@@ -116,7 +116,7 @@ TARGETS = {
     "execution::Delivery": "threshold include can_change join",
     "subscriptions::Dependency": "wake",
     "subscriptions::Subscriptions": "row delivery check_reader read_cache finish_evaluation read project subscribe mark observed",
-    "lattice": "numeric_precision",
+    "lattice": "scalar_precision",
     "numeric::Tag": "fixed integer_signed",
     "numeric::Integer": "kind new tag signed bits limits covering join ordered exact_common register",
     "numeric::Interval": "hull within include envelope",

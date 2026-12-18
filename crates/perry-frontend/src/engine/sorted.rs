@@ -54,18 +54,8 @@ pub(crate) fn locate<T: Rank>(items: &[T], rank: u64) -> Result<usize, usize> {
         let middle = lo + (hi - lo) / 2;
         let key = items[middle].rank();
         if key < rank {
-            proof! {
-                assert forall|i:int| 0<=i<=middle implies #[trigger] items@[i].ordinal()<rank by {
-                    assert(items@[middle as int].ordinal()==key);
-                }
-            }
             lo = middle + 1;
         } else if key > rank {
-            proof! {
-                assert forall|i:int| middle<=i<items.len() implies rank<#[trigger] items@[i].ordinal() by {
-                    assert(items@[middle as int].ordinal()==key);
-                }
-            }
             hi = middle;
         } else {
             return Ok(middle);

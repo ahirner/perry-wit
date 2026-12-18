@@ -31,7 +31,7 @@ impl<L:Readers,C:Cache,B:Marks> Wave<L,C,B> {
         &&& b.alerts()>=self.alerts() && sent+b.waiters()<=self.waiters()+delta
         &&& self.pending.offers(b.pending,b.pending.notices().skip(self.alerts() as int))
         &&& forall|f:Fact| #[trigger] b.readers.dependency(f)!=self.readers.dependency(f) ==> f is Inventory
-        &&& forall|i:InventoryId| #![trigger self.changes(b,i)] #![trigger self.notified_row(b,i)]
+        &&& forall|i:InventoryId| #![trigger self.notified_row(b,i)]
             #![trigger self.readers.watches(Fact::Inventory(i))] self.notified_row(b,i)
     }
 
@@ -50,6 +50,7 @@ impl<L:Readers,C:Cache,B:Marks> Wave<L,C,B> {
         requires self.wakes(b), b.wakes(c),
         ensures self.wakes(c),
     {
+        hide(Subscriptions::watches);
         let a=self;
         let x=b.pending.notices().skip(a.alerts() as int);
         let y=c.pending.notices().skip(b.alerts() as int);

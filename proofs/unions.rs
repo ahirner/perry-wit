@@ -1,7 +1,6 @@
 use crate::laws::Order as _;
-use crate::sorted::Order;
 verus! {
-broadcast use crate::coverage::prefixes;
+broadcast use {crate::coverage::prefixes,crate::coverage::present};
 pub(super) open spec fn known<T:RecordModel>(t:&T,s:Seq<Ty>)->bool {
     forall|i:int| 0<=i<s.len() ==> t.valid(#[trigger] s[i])
 }
@@ -16,59 +15,20 @@ proof fn appended<T:RecordModel>(t:&T,s:Seq<Ty>,c:Ty)
     ensures denotation(t,s.push(c))==denotation(t,s).union(t.values(c)),
 {
     s.lemma_push_to_set_commute(c);
-    after_insert(t,s,s.push(c),c);
-}
-
-proof fn after_insert<T:RecordModel>(t:&T,x:Seq<Ty>,y:Seq<Ty>,c:Ty)
-    requires y.to_set()==x.to_set().insert(c),
-    ensures denotation(t,y)==denotation(t,x).union(t.values(c)),
-{
-    assert forall|o:Observation| #[trigger] denotation(t,y).contains(o) <==>
-        denotation(t,x).contains(o) || t.values(c).contains(o) by {
-        if denotation(t,y).contains(o) {
-            let i=choose|i:int| 0<=i<y.len() && t.values(#[trigger] y[i]).contains(o);
-            assert(y.to_set().contains(y[i]));
-            if y[i]!=c {
-                let j=x.index_of(y[i]); assert(x[j]==y[i]);
-            }
-        } else if denotation(t,x).contains(o) {
-            let i=choose|i:int| 0<=i<x.len() && t.values(#[trigger] x[i]).contains(o);
-            assert(y.to_set().contains(x[i]));assert(y.contains(x[i]));
-            let j=y.index_of(x[i]); assert(y[j]==x[i]);
-        } else if t.values(c).contains(o) {
-            assert(y.to_set().contains(c));assert(y.contains(c));
-            let j=y.index_of(c); assert(y[j]==c);
-        }
-    }
-}
-
-proof fn flattened_term<T:RecordModel>(t:&T,x:Seq<Ty>,y:Seq<Ty>,c:Ty)
-    requires canonical(t),flat(t,x),t.valid(c),!(t.tag(c) is Union),
-        if c==Ty::BOTTOM || c==Ty::NEVER {x==y} else {ordered(y) && y.to_set()==x.to_set().insert(c)},
-    ensures flat(t,y),denotation(t,y)==denotation(t,x).union(t.values(c)),
-{
-    if c!=Ty::BOTTOM && c!=Ty::NEVER {
-        after_insert(t,x,y,c);
-        assert forall|i:int| 0<=i<y.len() implies t.valid(#[trigger] y[i]) && !(t.tag(y[i]) is Union)
-                && y[i]!=Ty::BOTTOM && y[i]!=Ty::NEVER by {
-            assert(y.to_set().contains(y[i]));
-            if y[i]!=c {assert(x.contains(y[i]));let j=x.index_of(y[i]);assert(x[j]==y[i]);}
-        }
-    }
 }
 
 spec fn present(t:Ty)->bool { t!=Ty::VOID && t!=Ty::NULL }
 
 spec fn explicit<T:RecordModel>(t:&T,x:Seq<Ty>)->bool {
-    exists |i:int| 0<=i<x.len() && t.tag(#[trigger] x[i]) is Promise
+    exists|a:Ty| #[trigger] x.to_set().contains(a) && t.tag(a) is Promise
 }
 
 spec fn has_promise<T:RecordModel>(t:&T,x:Seq<Ty>)->bool {
-    exists |i:int| 0<=i<x.len() && t.tag(#[trigger] x[i]).future()
+    exists|a:Ty| #[trigger] x.to_set().contains(a) && t.tag(a).future()
 }
 
 spec fn ordinary<T:RecordModel>(t:&T,x:Seq<Ty>)->bool {
-    exists |i:int| 0<=i<x.len() && present(#[trigger] x[i]) && !t.tag(x[i]).future()
+    exists|a:Ty| #[trigger] x.to_set().contains(a) && present(a) && !t.tag(a).future()
 }
 
 spec fn conflict<T:RecordModel>(t:&T,x:Seq<Ty>)->bool {
@@ -94,20 +54,10 @@ proof fn conflict_step<T:RecordModel>(t:&T,x:Seq<Ty>,ty:Ty)
             ordinary(t,x) && t.tag(ty).future() || explicit(t,x) && t.tag(ty) is Promise),
 {
     let y=x.push(ty);
-    assert(y[x.len() as int]==ty);
-
-    if has_promise(t,x) {
-        let i=choose |i:int| 0<=i<x.len() && t.tag(#[trigger] x[i]).future();
-        assert(y[i]==x[i]);
-    }
-    if ordinary(t,x) {
-        let i=choose |i:int| 0<=i<x.len() && present(#[trigger] x[i]) && !t.tag(x[i]).future();
-        assert(y[i]==x[i]);
-    }
-    if explicit(t,x) {
-        let i=choose |i:int| 0<=i<x.len() && t.tag(#[trigger] x[i]) is Promise;
-        assert(y[i]==x[i]);
-    }
+    assert(y.drop_last()==x);
+    crate::coverage::last_witness(y,|a:Ty| t.tag(a) is Promise);
+    crate::coverage::last_witness(y,|a:Ty| t.tag(a).future());
+    crate::coverage::last_witness(y,|a:Ty| present(a) && !t.tag(a).future());
 }
 
 struct Cap {
@@ -139,8 +89,7 @@ proof fn carry<T:RecordModel>(t:&T,x:ISet<Observation>,y:ISet<Observation>,z:ISe
 impl Scalars {
     spec fn valid<T:RecordModel>(self,t:&T)->bool {
         &&& numeric(t,self.number)
-        &&& t.valid(self.boolean)
-        &&& self.boolean==Ty::NEVER || t.tag(self.boolean) is Boolean || t.tag(self.boolean) is BooleanLiteral
+        &&& boolean(t,self.boolean)
     }
 
     spec fn values<T:RecordModel>(self,t:&T)->ISet<Observation> {
@@ -197,13 +146,6 @@ proof fn for_shape<T:RecordModel>(t:&T,a:RegexShape,u:Cap)
     }
 }
 
-proof fn truth<T:RecordModel>(t:&T,a:Ty,b:Ty)
-    requires canonical(t),t.valid(a),t.valid(b), a!=b,
-        t.tag(a) is Boolean || t.tag(a) is BooleanLiteral,
-        t.tag(b) is Boolean || t.tag(b) is BooleanLiteral,
-    ensures t.values(a).union(t.values(b)) == t.values(Ty::BOOLEAN),
-{}
-
 spec fn processed<T:RecordModel>(t:&T,x:Seq<Ty>,s:Scalars,kept:Seq<Ty>)->bool {
     &&& s.valid(t)
     &&& flat(t,kept)
@@ -234,18 +176,6 @@ proof fn reduction_step<T:RecordModel>(t:&T,x:Seq<Ty>,s:Scalars,y:Seq<Ty>,c:Ty,g
         carry(t,s.values(t).union(t.values(c)),q,denotation(t,y));
     } else {
         crate::sorted::append(y,c);
-    }
-}
-
-proof fn entails_conflict<T:RecordModel>(t:&T,x:Seq<Ty>,z:Seq<Ty>)
-    requires x.is_prefix_of(z), conflict(t,x),
-    ensures conflict(t,z),
-{
-    if has_promise(t,x) && ordinary(t,x) {
-        let i=choose|i:int| 0<=i<x.len() && t.tag(#[trigger] x[i]).future();
-        let j=choose|j:int| 0<=j<x.len() && present(#[trigger] x[j]) && !t.tag(x[j]).future();
-    } else {
-        let (i,j)=choose |i:int,j:int| 0<=i<j<x.len() && t.tag(#[trigger] x[i]) is Promise && t.tag(#[trigger] x[j]) is Promise;
     }
 }
 

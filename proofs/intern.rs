@@ -109,14 +109,12 @@ proof fn endpoints(v:Seq<OriginWord>)
     ensures v[0].block()<v.last().block()<=u32::MAX/32,
 {
     assert(v[0].valid() && v[v.len()-1].valid());
-    assert(v[0].ordinal()<v[v.len()-1].ordinal());
 }
 
 proof fn divide_words(v:Seq<OriginWord>,p:u32,i:int)
     requires packed(v),sorted::cut(v,p as int,i),separates(v[0].block(),v.last().block(),p),v.len()>1,
     ensures 0<i<v.len(),packed(v.take(i)),packed(v.skip(i)),
 {
-    assert(v[0].ordinal()<v[v.len()-1].ordinal());
     assert forall|j:int|0<=j<i implies (#[trigger] v.take(i)[j]).valid() by {assert(v[j].valid());}
     assert forall|j:int|0<=j<v.len()-i implies (#[trigger] v.skip(i)[j]).valid() by {assert(v[j+i].valid());}
 }
@@ -132,14 +130,14 @@ proof fn combine_words(u:Universe,v:Universe,z:Universe,w:Seq<OriginWord>,a:Seq<
     let hi=w.last().block();
     assert forall|x:OriginId| #[trigger] z.items(l).contains(x) implies group(x)<p && prefix(group(x),level(p))==prefix(p,level(p)) by {
         let i=choose|i:int|0<=i<a.len() && a[i].has(x);
+        assert(w[i]==a[i]);
         crate::words::position(a[i],x);
-        assert(w[0].ordinal()<=w[i].ordinal()<=w[w.len()-1].ordinal());
         enclosed(lo,group(x),hi,p);
     }
     assert forall|x:OriginId| #[trigger] z.items(r).contains(x) implies group(x)>=p && prefix(group(x),level(p))==prefix(p,level(p)) by {
         let i=choose|i:int|0<=i<b.len() && b[i].has(x);
+        assert(w[a.len()+i]==b[i]);
         crate::words::position(b[i],x);
-        assert(w[0].ordinal()<=w[a.len()+i].ordinal()<=w[w.len()-1].ordinal());
         enclosed(lo,group(x),hi,p);
     }
 }
@@ -168,7 +166,6 @@ proof fn present(v:Seq<OriginWord>,x:OriginId,i:int)
     if suffix(v,0,x){
         let j=choose|j:int|0<=j<v.len() && v[j].has(x);
         crate::words::position(v[j],x);
-        if j>i {assert(v[i].ordinal()<v[j].ordinal());}
     }else if i<v.len() && v[i].has(x){assert(suffix(v,0,x));}
 }
 

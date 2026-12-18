@@ -8,6 +8,14 @@ pub(crate) open spec fn numeric<T:RecordModel>(t:&T,x:Ty)->bool {
     t.valid(x) && (x==Ty::NEVER || x==Ty::INT32 || x==Ty::NUMBER || t.tag(x) is NumberLiteral)
 }
 
+pub(crate) open spec fn boolean<T:RecordModel>(t:&T,x:Ty)->bool {
+    t.valid(x) && (x==Ty::NEVER || x==Ty::BOOLEAN || t.tag(x) is BooleanLiteral)
+}
+
+pub(crate) open spec fn comparable<T:RecordModel>(t:&T,a:Ty,b:Ty)->bool {
+    numeric(t,a) && numeric(t,b) || boolean(t,a) && boolean(t,b)
+}
+
 pub(crate) open spec fn numbers<T:RecordModel>(t:&T,x:Ty)->ISet<Observation> {
     ISet::new(|v:Observation| match (t.tag(x),v) {
         (Form::Number,Observation::Number(_))=>true,
@@ -78,30 +86,40 @@ pub(crate) open spec fn included<T:RecordModel>(t:&T,a:Ty,b:Ty)->bool {
 }
 
 // The immediate join orders pending and settled facts separately. Other
-// concrete types are comparable here only in the numeric sublattice.
+// ordered scalar families compare by the values they admit.
 impl<'a,T:RecordModel> Order<&'a T> for Ty {
     open(crate) spec fn legal(self,t:&'a T)->bool {canonical(t) && t.valid(self)}
     open(crate) spec fn le(self,t:&'a T,r:Self)->bool {
         ||| self==r || self==Ty::BOTTOM || r==Ty::OPEN
         ||| self==Ty::NEVER && r!=Ty::BOTTOM
         ||| r==Ty::DYNAMIC && self!=Ty::OPEN
-        ||| numeric(t,self) && numeric(t,r) && included(t,self,r)
+        ||| comparable(t,self,r) && included(t,self,r)
     }
     open(crate) spec fn level(self,_:&'a T)->nat {
         match self {
-            Ty::BOTTOM=>0, Ty::NEVER=>1, Ty::INT32=>3, Ty::NUMBER=>4,
+            Ty::BOTTOM=>0, Ty::NEVER=>1, Ty::BOOLEAN | Ty::INT32=>3, Ty::NUMBER=>4,
             Ty::DYNAMIC=>5, Ty::OPEN=>6, _=>2,
         }
     }
     proof fn ordered(self,t:&'a T,b:Ty,c:Ty) {
-        broadcast use numeric_precision;
+        broadcast use scalar_precision;
     }
 }
 
-pub(crate) broadcast proof fn numeric_precision<T:RecordModel>(t:&T,a:Ty,b:Ty)
-    requires canonical(t),numeric(t,a),numeric(t,b),
-    ensures #[trigger] included(t,a,b)==(a==b || a==Ty::NEVER || b==Ty::NUMBER || b==Ty::INT32 && t.tag(a).integral()),
+pub(crate) broadcast proof fn scalar_precision<T:RecordModel>(t:&T,a:Ty,b:Ty)
+    requires canonical(t),comparable(t,a,b),
+    ensures #[trigger] included(t,a,b)==(a==b || a==Ty::NEVER || b==Ty::BOOLEAN || b==Ty::NUMBER || b==Ty::INT32 && t.tag(a).integral()),
 {
+    if boolean(t,a) && boolean(t,b) {
+        if let Form::BooleanLiteral(value)=t.tag(a) {
+            assert(t.values(a).contains(Observation::Boolean(value)));
+            if included(t,a,b) {assert(t.values(b).contains(Observation::Boolean(value)));}
+        } else if a==Ty::BOOLEAN && included(t,a,b) {
+            assert(t.values(b).contains(Observation::Boolean(true)));
+            assert(t.values(b).contains(Observation::Boolean(false)));
+        }
+        return;
+    }
     if a!=b && a!=Ty::NEVER && b!=Ty::NUMBER && !(b==Ty::INT32 && t.tag(a).integral()) && included(t,a,b) {
         if let Form::NumberLiteral(bits)=t.tag(a) {
             assert(t.values(b).contains(Observation::Number(bits)));
@@ -126,12 +144,13 @@ pub(crate) open spec fn separated(a:Ty,b:Ty)->bool {
 }
 
 pub(crate) open spec fn structural<T:RecordModel>(t:&T,a:Ty,b:Ty)->bool {
-    separated(a,b) && !(numeric(t,a) && numeric(t,b))
+    separated(a,b) && !comparable(t,a,b)
 }
 pub(crate) open spec fn atomic<T:RecordModel>(t:&T,a:Ty,b:Ty,r:Ty)->bool {
     &&& least(t,a,b,r) && super::records_spec::covers_both(t,a,b,r)
     &&& numeric(t,a) && numeric(t,b) ==> numeric(t,r)
-    &&& !separated(a,b) ==> t.values(a).union(t.values(b)) =~= t.values(r)
+    &&& boolean(t,a) && boolean(t,b) ==> boolean(t,r)
+    &&& !separated(a,b) || boolean(t,a) && boolean(t,b) ==> t.values(a).union(t.values(b)) =~= t.values(r)
 }
 }
 
@@ -157,7 +176,8 @@ pub(crate) open spec fn merged<T:RecordModel>(t:&T,z:&T,a:Ty,b:Ty,mode:Mode,out:
 }
 
 pub(crate) open spec fn denotation<T:RecordModel>(t:&T,x:Seq<Ty>)->ISet<Observation> {
-    ISet::new(|v:Observation| exists|i:int| 0<=i<x.len() && t.values(#[trigger] x[i]).contains(v))
+    ISet::new(|v:Observation| exists|a:Ty| #![trigger x.to_set().contains(a)] #![trigger t.values(a).contains(v)]
+        x.to_set().contains(a) && t.values(a).contains(v))
 }
 pub(crate) open spec fn alternatives<T:RecordModel>(t:&T,ty:Ty,x:Seq<Ty>)->bool {
     &&& x==t.arms(ty) && super::sorted::ordered(x)

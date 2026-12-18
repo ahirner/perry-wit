@@ -22,15 +22,17 @@ pub(super) fn immediate<T: Structure>(types: &T, a: Ty, b: Ty) -> Option<Ty> {
         _ => {
             let left = types.inspect(a);
             let right = types.inspect(b);
-            if left.scalar() != Some(ValueKind::Number) || right.scalar() != Some(ValueKind::Number)
-            {
-                return None;
+            match (left.scalar(), right.scalar()) {
+                (Some(ValueKind::Boolean), Some(ValueKind::Boolean)) => Some(left.widened(a)),
+                (Some(ValueKind::Number), Some(ValueKind::Number)) => {
+                    Some(if left.fits_int32() && right.fits_int32() {
+                        Ty::INT32
+                    } else {
+                        Ty::NUMBER
+                    })
+                }
+                _ => None,
             }
-            Some(if left.fits_int32() && right.fits_int32() {
-                Ty::INT32
-            } else {
-                Ty::NUMBER
-            })
         }
     }
 }
@@ -120,7 +122,7 @@ pub(super) fn accepts<T: Structure>(
     {
         return Some(false);
     }
-    if wanted == Some(ValueKind::Number) && given == ValueKind::Number {
+    if wanted == Some(given) && matches!(given, ValueKind::Number | ValueKind::Boolean) {
         let joined = immediate(types, expected, actual)?;
         return Some(joined == expected);
     }
@@ -132,7 +134,7 @@ pub(super) fn accepts<T: Structure>(
 #[cfg_attr(verus_keep_ghost,verus_spec(out=>
     requires canonical(types),types.valid(wide),types.valid(narrow),
     ensures out ==> included(types,narrow,wide),
-        numeric(types,wide) && numeric(types,narrow) ==> out==included(types,narrow,wide),
+        comparable(types,wide,narrow) ==> out==included(types,narrow,wide),
 ))]
 pub(super) fn covers<T: Structure>(types: &T, wide: Ty, narrow: Ty) -> bool {
     let options = types.alternatives_of(&wide);
@@ -162,11 +164,11 @@ pub(super) fn covers<T: Structure>(types: &T, wide: Ty, narrow: Ty) -> bool {
                 || accepts(types, carrier, ty, Context::Result) != Some(true)
             {
                 proof! {
-                    if numeric(types,wide) && numeric(types,narrow) {
+                    if comparable(types,wide,narrow) {
                         assert(options@==seq![wide] && inputs@==seq![narrow]);
                         assert(options@[0]==wide && inputs@[0]==narrow);
                         assert(options@.contains(wide));
-                        numeric_precision(types,narrow,wide);
+                        scalar_precision(types,narrow,wide);
                     }
                 }
                 return false;
