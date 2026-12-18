@@ -61,7 +61,8 @@ pub mod function {
     /// The least `CONSTRUCTIBLE` word of a built-in constructor whose call without `new` runs
     /// another arm, the word less this one: `Date()` gives a string.
     pub const BUILTIN_CALL: u32 = 8;
-    pub const ENVIRONMENT: usize = 16;
+    /// A function and a synchronous generator both own their environment here.
+    pub const ENVIRONMENT: usize = super::METADATA;
     pub const PROPERTIES: usize = 20;
     /// The shared layout of the last instance `new` finished, which the next one follows.
     pub const ARCHETYPE: usize = 24;
@@ -87,14 +88,6 @@ pub enum ObjectSlot {
 }
 
 impl ObjectSlot {
-    pub fn generator(asynchronous: bool) -> Self {
-        if asynchronous {
-            Self::AsyncGenerator
-        } else {
-            Self::Generator
-        }
-    }
-
     pub fn matches(self, flags: u32) -> bool {
         flags & (3 << 6) == self as u32
     }
@@ -121,6 +114,8 @@ pub const STRING_FLAGS: usize = crate::layout::string::FLAGS as usize;
 /// String flag of a compiled property name: one node per name and module, so two atoms with
 /// different addresses name different keys.
 pub const ATOM: u32 = 1;
+/// A synchronous generator stores its arm here and keeps all properties out of line.
+pub const RESUME_INDEX: usize = 24;
 /// Private slot on objects, tuple tail offset on arrays.
 pub const METADATA: usize = 28;
 pub const NODE_BYTES: u32 = 32;

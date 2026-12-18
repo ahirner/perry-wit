@@ -72,7 +72,10 @@ pub(crate) fn tag(value: *mut u8) -> u32 {
 }
 
 fn with_slot(prototype: Json, slot: ObjectSlot, value: Json) -> Json {
-    let owner = object::new_object(prototype);
+    let owner = match slot {
+        ObjectSlot::Generator => object::new_with_capacity(prototype, 0),
+        _ => object::new_object(prototype),
+    };
     unsafe {
         set_word(owner, NODE_FLAGS, slot as u32);
         set_word(owner, METADATA, address(value));

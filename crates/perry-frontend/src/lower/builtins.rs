@@ -347,31 +347,26 @@ impl<'s> FunctionBuilder<'s, '_> {
         receiver: Value,
         first: Value,
     ) -> Result<Value> {
-        let asynchronous = self.boolean(ctx, kind == GeneratorKind::Async);
-        let frame = self.intrinsic(
-            ctx,
-            Intrinsic::JsonGeneratorFrame,
-            vec![receiver, asynchronous],
-        );
-        if kind == GeneratorKind::Async {
-            let missing = self.is_undefined(ctx, frame)?;
-            let valid = self.enter_case(ctx, missing);
-            let message = self.string(ctx, "AsyncGenerator method called on incompatible receiver");
-            let error = self.emit_value(ErrorNewOp::new(ctx, ErrorKind::TypeError, message), ctx);
-            let rejected = self.emit_value(
-                PromiseRejectedOp::new(ctx, error, JsonType::get(ctx).into()),
-                ctx,
-            );
-            let value = self.box_json(ctx, rejected)?;
-            self.emit(ReturnOp::new(ctx, vec![value]), ctx);
-            self.switch_to(valid);
-        }
         let mode = self.number(ctx, f64::from(mode as i32));
-        if kind == GeneratorKind::Sync
-            && let Some(signature) = self.signatures.solved.generator_resume()
-        {
-            return self.call_resume(ctx, signature, frame, mode, first);
+        if kind == GeneratorKind::Sync {
+            let Some(signature) = self.signatures.solved.generator_resume() else {
+                return Ok(self.raise_non_callable(ctx));
+            };
+            let index = self.intrinsic(ctx, Intrinsic::JsonGeneratorIndex, vec![receiver]);
+            return self.call_resume(ctx, signature, receiver, index, mode, first);
         }
+        let frame = self.intrinsic(ctx, Intrinsic::JsonGeneratorFrame, vec![receiver]);
+        let missing = self.is_undefined(ctx, frame)?;
+        let valid = self.enter_case(ctx, missing);
+        let message = self.string(ctx, "AsyncGenerator method called on incompatible receiver");
+        let error = self.emit_value(ErrorNewOp::new(ctx, ErrorKind::TypeError, message), ctx);
+        let rejected = self.emit_value(
+            PromiseRejectedOp::new(ctx, error, JsonType::get(ctx).into()),
+            ctx,
+        );
+        let value = self.box_json(ctx, rejected)?;
+        self.emit(ReturnOp::new(ctx, vec![value]), ctx);
+        self.switch_to(valid);
         let args = self.packed_values(ctx, &[mode, first])?;
         self.dispatch_packed(ctx, frame, args, Invocation::Call(None))
     }

@@ -328,18 +328,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return self.bridged_intrinsic(ctx, op, args);
             }
             (Generator { driver }, Expr::LinkGeneratorPrototype { obj, .. }) => {
-                use crate::engine::builtins::GeneratorKind;
-                let step = self.dynamic_operand(ctx, obj)?;
-                let (resume, kind) = match driver {
-                    Some(target) => {
-                        let resume = self
-                            .call_instance(ctx, target, &[step])?
-                            .ok_or_else(|| internal!("missing generator resume function"))?;
-                        (resume, GeneratorKind::Async)
-                    }
-                    None => (step, GeneratorKind::Sync),
-                };
-                self.generator_object(ctx, resume, kind)?
+                self.generator_object(ctx, obj, driver)?
             }
             (Literal(value), _) => return self.source_operand(ctx, value, expected, required),
             (Regex(None), _) => {

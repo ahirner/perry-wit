@@ -545,10 +545,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         signature: &'s Signature<'s>,
         frame: Value,
+        index: Value,
         mode: Value,
         sent: Value,
     ) -> Result<Value> {
-        self.emit_signature_call(ctx, signature, vec![frame, mode, sent], None)?
+        self.emit_signature_call(ctx, signature, vec![frame, index, mode, sent], None)?
             .ok_or_else(|| internal!("missing generator result"))
     }
 
@@ -557,12 +558,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         args: &[Value],
     ) -> Result<()> {
-        let &[callee, mode, arg] = args else {
+        let &[callee, index, mode, arg] = args else {
             bail_internal!("invalid generator resume signature");
         };
         let spec = self.shapes.specialization;
-        let construct = self.boolean(ctx, false);
-        let index = self.intrinsic(ctx, Intrinsic::JsonFunctionIndex, vec![callee, construct]);
         let next = self.number(ctx, f64::from(GeneratorRequest::Next as i32));
         let next = self.compare(ctx, CompareKind::Eq, mode, next);
         let entry = self.block;
@@ -766,7 +765,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .signatures
                 .solved
                 .helper(crate::engine::solve::HelperId::Resume)?;
-            let value = self.call_resume(ctx, resume, callee, mode, arg)?;
+            let value = self.call_resume(ctx, resume, callee, index, mode, arg)?;
             self.emit(ReturnOp::new(ctx, vec![value]), ctx);
         }
         let default = self.new_block(ctx, "invalid_callee");

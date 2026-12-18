@@ -103,8 +103,15 @@ export function captured() {
         value = 2;
         yield value;
     }
-    const it = sequence();
-    return it.next().value === undefined && it.next().value === null && it.next().value === 2 ? 1 : 0;
+    const it: any = sequence();
+    const next = it.next;
+    try { next.call(Object.create(it)); return -1; }
+    catch (error) { if (!(error instanceof TypeError)) return -2; }
+    if (it.next().value !== undefined) return -3;
+    for (let i = 0; i < 16; i++) it["field" + i] = i;
+    delete it.field4;
+    Object.freeze(it);
+    return next.call(it).value === null && it.next().value === 2 && it.field12 === 12 ? 1 : 0;
 }
 
 export function pattern() {

@@ -19,7 +19,7 @@ const COUNT: usize = super::MEMBER_COUNT;
 /// An `ARRAY`'s element capacity.
 const ARRAY_CAPACITY: usize = 8;
 /// The capacity of the slots or elements stored inline after the node.
-const INLINE: usize = 24;
+const INLINE: usize = super::RESUME_INDEX;
 /// The private slot immediately precedes the inline slots. Both are traced.
 static OBJECT_SHAPE: [u32; 5] = [
     crate::TAIL | super::METADATA as u32,
@@ -268,7 +268,9 @@ unsafe fn own_layout(object: *mut u8, extra: u32) -> *mut u8 {
                 8 * count as usize,
             );
         }
-        let slots = if word(object, INLINE) >= capacity {
+        let slots = if word(object, INLINE) >= capacity
+            && !super::ObjectSlot::Generator.matches(word(object, super::NODE_FLAGS))
+        {
             inline(object)
         } else {
             new_pointers(capacity)
@@ -679,7 +681,7 @@ fn inline(node: *mut u8) -> *mut u8 {
 unsafe fn move_slots(node: *mut u8, slots: *mut u8, count: u32) {
     unsafe {
         let old = pointer(node, SLOTS);
-        if slots != old {
+        if slots != old && count != 0 {
             core::ptr::copy_nonoverlapping(old, slots, 4 * count as usize);
             if old == inline(node) {
                 core::ptr::write_bytes(old, 0, 4 * count as usize);
@@ -691,7 +693,11 @@ unsafe fn move_slots(node: *mut u8, slots: *mut u8, count: u32) {
 
 /// A fresh object with the given prototype and no members yet, with inline room for four.
 pub fn new_object(prototype: *mut u8) -> *mut u8 {
-    let object = container(OBJECT, 4);
+    new_with_capacity(prototype, 4)
+}
+
+pub fn new_with_capacity(prototype: *mut u8, capacity: u32) -> *mut u8 {
+    let object = container(OBJECT, capacity);
     unsafe { set_word(object, super::PROTOTYPE_OFFSET, address(prototype)) };
     object
 }

@@ -452,8 +452,9 @@ macro_rules! intrinsic_catalog {
                 SetCollectionSlot = "std_set_collection_slot" [SetCollectionSlot = "set_collection_slot" (Json, Number, Json) -> (), Throws, None;];
                 JsonHasBrand = "std_json_has_brand" [JsonHasBrand = "json_has_brand" (Json, String) -> (Bool), Pure, None;];
                 JsonInstanceOf = "std_json_instanceof" [JsonInstanceOf = "json_instanceof" (Json, String) -> (Bool), Pure, Conservative;];
-                JsonGenerator = "std_json_generator" [JsonGenerator = "json_generator" (Json, Json, Bool) -> (Json), Effectful, Conservative;];
-                JsonGeneratorFrame = "std_json_generator_frame" [JsonGeneratorFrame = "json_generator_frame" (Json, Bool) -> (Json), Pure, None;];
+                JsonGenerator = "std_json_generator" [JsonGenerator = "json_generator" (Reference, Json, Index) -> (Json), Effectful, Conservative;];
+                JsonGeneratorFrame = "std_json_generator_frame" [JsonGeneratorFrame = "json_generator_frame" (Json) -> (Json), Pure, None;];
+                JsonGeneratorIndex = "std_json_generator_index" [JsonGeneratorIndex = "json_generator_index" (Json) -> (Number), Pure, None;];
                 JsonGeneratorProperties = "std_json_generator_properties" [JsonGeneratorProperties = "json_generator_properties" (Index, Bool) -> (Json), Effectful, Atomic;];
                 JsonIterNew = "std_json_iter_new" [JsonIterNew = "json_iter_new" (Json, Index) -> (Json), Effectful, Conservative;];
                 JsonIterBegin = "std_json_iter_begin" [JsonIterBegin = "json_iter_begin" (Json) -> (Json), Throws, Conservative;];

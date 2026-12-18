@@ -236,24 +236,35 @@ fn generator_prototype(asynchronous: bool) -> Json {
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_generator_frame(receiver: Json, asynchronous: bool) -> Json {
-    private_slot(receiver, ObjectSlot::generator(asynchronous))
+pub(crate) extern "C" fn std_json_generator_frame(receiver: Json) -> Json {
+    private_slot(receiver, ObjectSlot::AsyncGenerator)
 }
 
-/// The prototype is mutable. Only the generator itself owns its resume function.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_generator(
-    resume: Json,
-    properties: Json,
-    asynchronous: bool,
-) -> Json {
+pub(crate) extern "C" fn std_json_generator_index(receiver: Json) -> f64 {
+    if private_slot(receiver, ObjectSlot::Generator).is_null() {
+        return 0.0;
+    }
+    f64::from(unsafe { word(receiver, perry_rt_sys::json::RESUME_INDEX) })
+}
+
+/// Arm zero wraps the async driver. A synchronous generator owns its environment directly.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_generator(resume: Json, properties: Json, arm: u32) -> Json {
     let prototype = object_member(properties, b"prototype");
     let prototype = if is_object(prototype) {
         prototype
     } else {
-        generator_prototype(asynchronous)
+        generator_prototype(arm == 0)
     };
-    with_slot(prototype, ObjectSlot::generator(asynchronous), resume)
+    if arm == 0 {
+        return with_slot(prototype, ObjectSlot::AsyncGenerator, resume);
+    }
+    let owner = with_slot(prototype, ObjectSlot::Generator, resume);
+    unsafe {
+        set_word(owner, perry_rt_sys::json::RESUME_INDEX, arm);
+    }
+    owner
 }
 
 /// The own properties of a generator function, which its function object and its calls share:

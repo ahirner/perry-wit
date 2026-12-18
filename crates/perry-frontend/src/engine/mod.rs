@@ -361,10 +361,10 @@ pub(crate) fn lower_module<'r>(
 }
 
 impl<'s> InstancePlans<'s> {
-    pub(crate) fn boxed_arm(&self, id: types::BoxedId) -> Result<(usize, &solve::DispatchArm)> {
+    pub(crate) fn boxed_arm(&self, id: types::BoxedId) -> Result<(u64, &solve::DispatchArm)> {
         self.boxed
             .get_full(&id)
-            .map(|(index, _, arm)| (index, arm))
+            .map(|(index, _, arm)| (perry_mir::function::arm(index), arm))
             .ok_or_else(|| perry_wit_diagnostics::internal!("unreachable function object"))
     }
 
