@@ -853,12 +853,12 @@ impl Returns<Value> for Solver {
         self.analysis.states[child].results[position].demand
     }
 
-    fn value(&mut self, child: usize, position: usize, i: crate::scan::Position) -> Value {
+    fn value(&mut self, child: usize, position: usize, i: usize) -> Value {
         #[cfg(test)]
         {
             self.analysis.call_work.returns += 1;
         }
-        self.analysis.bodies[&self.analysis.keys[child].function].returns[position][i.index()]
+        self.analysis.bodies[&self.analysis.keys[child].function].returns[position][i]
     }
 
     fn require(&mut self, id: usize, value: Value, demand: Demand) {

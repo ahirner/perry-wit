@@ -494,7 +494,7 @@ impl Solver<'_, '_> {
                 .selection::<false>(&self.facts.values, reader, Target::Named(base), key)
                 .presence(self.types, &mut self.facts.subscriptions);
             residual |= object.visibility.exposed();
-            if found.value.is_some() || opaque && residual {
+            if found.is_some() || opaque && residual {
                 return Some(Known);
             }
             if object.accepts_caller_properties(delivery) {
@@ -513,7 +513,7 @@ impl Solver<'_, '_> {
                 .origins
                 .selection::<false>(&self.facts.values, reader, Target::Residual(reader), key)
                 .presence(self.types, &mut self.facts.subscriptions);
-            answer = found.value.or(answer);
+            answer = found.or(answer);
         }
         if matches!(key, Selector::Has(_)) && answer != Some(Known) {
             self.inherited_methods(reader, objects, key, |_, _| answer = Some(Known));
@@ -532,7 +532,6 @@ impl Solver<'_, '_> {
             .origins
             .selection(&self.facts.values, reader, Target::Named(base), key)
             .field_layout(self.types, &mut self.facts.subscriptions, initial)
-            .value
     }
 
     pub(in crate::engine::solve) fn projected_fields<'a>(

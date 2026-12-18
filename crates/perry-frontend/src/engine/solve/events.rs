@@ -1,7 +1,13 @@
-use super::{ClassId, Idx, InstanceId, InvocationId, LocId, Reader, TemplateId, Ty};
+use super::{ClassId, Idx, InstanceId, InvocationId, LocId, TemplateId, Ty};
 use crate::engine::types::{ExprIdx, InventoryId, NameId, OriginId};
 
 #[cfg_attr(verus_keep_ghost, derive(Structural))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum Reader {
+    Body(InstanceId),
+    Callback(InvocationId),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Point {
     Expression(ExprIdx),
@@ -9,7 +15,6 @@ pub(super) enum Point {
 }
 
 /// Dynamic values and writes that can change the protocol used by reflective reads.
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum DynamicSource {
     CallableProperty,
@@ -23,15 +28,12 @@ pub(super) enum DynamicSource {
 }
 
 impl DynamicSource {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>
-        ensures out==self.bit(),
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == self.bit()))]
     pub(super) fn index(self) -> usize {
         self as usize
     }
 }
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Fact {
     Flag(Flag),
@@ -46,7 +48,6 @@ pub(super) enum Fact {
     Exception(Ty),
 }
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Flag {
     Escape(TemplateId),

@@ -15,12 +15,13 @@ pub(in crate::engine) use records::Structure;
 mod rewrite;
 pub(super) use rewrite::{ChildPairs, Slot, TypeContext, try_map_slots};
 mod wit;
-use super::{BitSet, sorted::include as insert_type};
+use super::BitSet;
 use crate::{Absence, shapes};
 pub(crate) use idx::*;
 use perry_hir::types::Type as HirType;
 use pliron::context::Context;
 use std::collections::HashMap;
+use unions::insert_type;
 pub(crate) use wit::WitView;
 
 #[derive(Clone, Copy)]
@@ -394,7 +395,9 @@ impl TypeTable {
     }
 
     pub(crate) fn union(&mut self, members: &[Ty]) -> Ty {
-        unions::union(self, members)
+        let mut flat = std::mem::take(&mut self.scratch);
+        unions::flatten(self, &mut flat, members);
+        unions::finish(self, flat)
     }
 
     pub(crate) fn union_span(&mut self, span: TypeListId) -> Ty {
@@ -568,40 +571,19 @@ impl records::Handles for TypeTable {
     type Class = crate::source::ClassId;
 }
 
-impl Join for TypeTable {}
+impl Join for TypeTable {
+    fn join(&mut self, a: Ty, b: Ty) -> Ty {
+        algebra::merge(self, a, b, Mode::Plain).0
+    }
+}
 
 impl records::Structure for TypeTable {
     fn inspect(&self, t: Ty) -> TyKind {
         self.kind(t)
     }
 
-    fn combine(&mut self, a: Ty, b: Ty) -> Ty {
-        self.join_distinct(a, b)
-    }
-
-    fn pattern(&mut self, shape: perry_mir::RegexShape) -> Ty {
-        self.regex(shape)
-    }
-
-    fn store_union(&mut self, members: &[Ty]) -> Ty {
-        let span = self.members.intern(members);
-        self.intern_kind(TyKind::Union(span))
-    }
-
-    fn swap_buffer(&mut self, space: Vec<Ty>) -> Vec<Ty> {
-        std::mem::replace(&mut self.scratch, space)
-    }
-
-    fn nesting(&self, ty: Ty) -> u8 {
-        self.entries[ty].depth
-    }
-
-    fn alternatives_of<'a>(&'a self, ty: &'a Ty) -> &'a [Ty] {
-        self.alternatives(ty)
-    }
-
-    fn encloses(&self, outer: Ty, inner: Ty) -> bool {
-        self.contains_ty(outer, inner)
+    fn union(&mut self, members: &[Ty]) -> Ty {
+        self.union(members)
     }
 
     fn record_fields(&self, ty: Ty) -> Option<&[ObjectProp]> {
@@ -1160,6 +1142,27 @@ fn scalar_bounds_preserve_bits_and_context() {
 }
 
 impl Storage for TypeTable {
+    fn contents(&self, ty: Ty) -> fields::Contents {
+        let mut flags = fields::Contents {
+            reference: false,
+            function: false,
+            absent: None,
+        };
+        let members = self.alternatives(&ty);
+        for &member in members {
+            let kind = self.kind(member);
+            flags.reference |= kind.scalar().is_none()
+                && !matches!(kind, Form::Void | Form::Null | Form::Never | Form::Symbol);
+            flags.function |= kind.function().is_some();
+            flags.absent = flags.absent.join(member.absence());
+        }
+        flags
+    }
+
+    fn covers(&self, wide: Ty, narrow: Ty) -> bool {
+        self.covers_alternatives(wide, narrow)
+    }
+
     fn collection_shape(&self, a: Ty, b: Ty) -> bool {
         self.same_shape(a, b, true)
     }

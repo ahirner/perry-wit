@@ -6,17 +6,11 @@ pub(crate) open spec fn costed()->bool {false}
 #[cfg(not(semantics_only))]
 pub(crate) open spec fn costed()->bool {true}
 
-pub open spec fn count(n:nat,f:spec_fn(int)->nat)->nat
-    decreases n,
-{
-    if n==0 {0} else {count((n-1) as nat,f)+f(n-1)}
-}
-
-pub broadcast proof fn cardinality<T>(a:Set<T>,b:Set<T>)
-    requires #[trigger] a.subset_of(b),
-    ensures a.len()<=b.len(),
-{
-    vstd::set_lib::lemma_len_subset(a,b);
+#[verifier::prophetic]
+pub(crate) open spec fn growing<T,F:Fn()->T>(a:Seq<T>,b:Seq<T>,n:usize,init:F)->bool {
+    &&& a.len()<=b.len() && (b.len()==a.len() || b.len()<=n+1)
+    &&& forall |i:int| 0<=i<b.len() ==>
+        if i<a.len() {#[trigger] b[i]==a[i]} else {init.ensures((),b[i])}
 }
 
 // Only the selected row may be overwritten. Any gap receives the same initializer.
@@ -26,18 +20,6 @@ pub(crate) open spec fn materialized<T,F:Fn()->T>(a:Seq<T>,b:Seq<T>,n:usize,init
     &&& if n<a.len(){prior==a[n as int]}else{init.ensures((),prior)}
     &&& b[n as int]==after
     &&& forall|i:int| 0<=i<b.len() && i!=n ==> if i<a.len(){#[trigger] b[i]==a[i]}else{init.ensures((),b[i])}
-}
-
-// Only the changed coordinate can change the total.
-pub proof fn replace_at(n:nat,i:int,f:spec_fn(int)->nat,g:spec_fn(int)->nat)
-    requires forall|j:int| 0<=j<n && j!=i ==> #[trigger] f(j)==g(j),
-    ensures count(n,g)-count(n,f)==if 0<=i<n {g(i)-f(i)}else{0int},
-    decreases n,
-{
-    if n>0 {
-        replace_at((n-1) as nat,i,f,g);
-        if i!=n-1 {assert(f(n-1)==g(n-1));}
-    }
 }
 
 // Full coverage at the independently derived cardinality is a bijection.
@@ -83,27 +65,10 @@ pub broadcast proof fn prefix<T>(v:Seq<T>,i:int)
     inserted(v.take(i),v[i],v.take(i+1));
 }
 
-pub broadcast proof fn vacant<T>(s:Set<T>)
-    requires #[trigger] s.is_empty(),
-    ensures Seq::<T>::empty().to_set()==s,
-{assert(Seq::<T>::empty().to_set() =~= s);}
-
 pub broadcast group prefixes {
     prefix,
     Seq::<_>::lemma_take_len,
     vstd::seq_lib::lemma_seq_skip_nothing,
-}
-
-pub open spec fn ordered_union<T>(order:Seq<T>,more:Seq<T>)->Seq<T> {
-    accumulate(order,more,|t:T|Some(t))
-}
-
-pub proof fn membership<T>(a:Seq<T>,b:Seq<T>)
-    ensures ordered_union(a,b).to_set()==a.to_set().union(b.to_set()),
-        a.no_duplicates() ==> ordered_union(a,b).no_duplicates(),
-        ordered_union(a,b).len()<=a.len()+b.len(),
-{
-    accumulated(a,b,|t:T|Some(t));
 }
 
 pub proof fn concatenate<S,T>(s:Seq<T>,a:Seq<S>,b:Seq<S>,f:spec_fn(S)->Option<T>)

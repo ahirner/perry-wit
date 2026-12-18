@@ -2,36 +2,36 @@
 use super::*;
 use crate::engine::types::InventoryId;
 
-mod cache;
-pub(super) use cache::PropertyReads;
+mod graph;
+mod scan;
 mod transfer;
-use cache::{AnswerPool, Answers};
-type Properties = Pool<PropertySpan, Key>;
-type SparseKeys = Option<Box<PropertySet>>;
-type Projections = FxHashMap<(Provenance, Selector), (Provenance, Members)>;
-pub(super) type ReadCache = Answers<Properties, Projections>;
+use transfer::{Descriptors, Input, Key, Keys};
 
-impl subscriptions::Store for Pool<PropertySpan, Key> {
+pub(super) use graph::Inventories;
+type SparseKeys = Option<Box<PropertySet>>;
+type Properties = Pool<PropertySpan, Key>;
+type Projections = FxHashMap<(Provenance, Selector), (Provenance, Members)>;
+pub(super) type ReadCache =
+    subscriptions::Memo<FxHashMap<Provenance, ShapeReads>, Properties, Projections>;
+
+#[derive(Clone, Copy)]
+pub(in crate::engine::solve) struct PropertyReads {
+    pub(in crate::engine::solve) deferred: Members,
+    pub(in crate::engine::solve) missing: Option<Provenance>,
+}
+
+#[derive(Default)]
+pub(in crate::engine::solve) struct ShapeReads {
+    pub(in crate::engine::solve) chain: Option<Provenance>,
+    pub(in crate::engine::solve) reads: Option<PropertyReads>,
+    inventory: [Option<PropertySpan>; 2],
+}
+
+impl subscriptions::Store for Properties {
     fn discard(&mut self) {
         self.clear();
     }
 }
-
-impl AnswerPool for Pool<PropertySpan, Key> {
-    type Span = PropertySpan;
-    type Fields = SparseKeys;
-    fn append(&mut self, keys: SparseKeys) -> PropertySpan {
-        self.extend(keys.into_iter().flat_map(|keys| *keys))
-    }
-    fn slice(&self, span: PropertySpan) -> &[Key] {
-        &self[span]
-    }
-}
-
-pub(super) use transfer::Parts;
-use transfer::{Catalog, Descriptors, Input, Key, Keys};
-
-pub(super) type Inventories = transfer::Inventories<SparseKeys>;
 
 #[cfg(test)]
 thread_local! { static KEY_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
@@ -41,13 +41,13 @@ impl Keys for SparseKeys {
     fn empty() -> Self {
         Self::default()
     }
-    fn snapshot(source: perry_mir::scan::Position<&Self>) -> Self {
-        source.index().clone()
+    fn snapshot(&self, _: scan::Position<()>) -> Self {
+        self.clone()
     }
-    fn offer(&mut self, key: perry_mir::scan::Position<Key>) -> bool {
+    fn offer(&mut self, key: scan::Position<Key>) -> bool {
         self.get_or_insert_default().insert(key.index())
     }
-    fn entry(&self, index: perry_mir::scan::Position) -> Option<Key> {
+    fn entry(&self, index: scan::Position) -> Option<Key> {
         #[cfg(test)]
         KEY_PROBES.set(KEY_PROBES.get() + 1);
         self.as_ref()?.get_index(index.index()).copied()
@@ -89,81 +89,45 @@ impl<S: Records> Records for Descriptors<S> {
     }
 }
 
-impl Facts {
-    fn propagate(&mut self, source: InventoryId, input: Input) {
-        self.origins.inventories.propagate(
-            &mut self.subscriptions,
-            &mut self.pending,
-            source,
-            input,
-        );
-    }
-
-    pub(super) fn publish_property(&mut self, source: OriginId, part: Part, key: Property) {
-        self.origins.inventories.publish_property(
-            &mut self.subscriptions,
-            &mut self.pending,
-            source,
-            (part, key),
-        );
-    }
-}
-
 pub(super) struct Inspection<'a> {
     pub(super) keys: &'a [Key],
     types: &'a TypeTable,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Parts([bool; 3]);
+
+impl Parts {
+    pub(crate) fn single(part: Part) -> Self {
+        let mut parts = Self([false; 3]);
+        parts.include(part);
+        parts
+    }
+    pub(crate) fn has(self, part: Part) -> bool {
+        self.0[part as usize]
+    }
+
+    pub(crate) fn include(&mut self, part: Part) {
+        self.0[part as usize] = true;
+    }
+
+    pub(crate) fn reflects_field(self, part: Part) -> bool {
+        match part {
+            Part::Data => self.has(Part::Data),
+            _ => self.has(Part::Getter) || self.has(Part::Setter),
+        }
+    }
+}
+
 impl Inspection<'_> {
     pub(super) fn parts(&self, key: Property) -> Parts {
-        transfer::parts(self.types, self.keys, key)
-    }
-}
-
-impl transfer::Tables for Solver<'_, '_> {
-    type Fields = SparseKeys;
-    type List = facts::ReaderList;
-    type Pool = Properties;
-    type Values = Projections;
-    type Bitmap = BitSet;
-    type Address = Site;
-    type Entry = Port;
-    type Index = Slots;
-    type Sets = OriginSets;
-}
-
-impl Catalog for Solver<'_, '_> {
-    fn network(&mut self) -> transfer::Network<'_, Self> {
-        let facts = &mut self.facts;
-        (
-            &mut facts.origins.inventories,
-            &mut facts.subscriptions,
-            &mut facts.pending,
-        )
-    }
-
-    fn sets(&self) -> &OriginSets {
-        &self.facts.origins.sets
-    }
-
-    fn ancestors(&mut self, reader: InstanceId, bases: Provenance) -> Provenance {
-        self.lookup_chain(reader, bases)
-    }
-
-    fn source(&self, id: OriginId) -> (&Object, &Slots) {
-        (&self.facts.origins.objects[id], &self.facts.origins.slots)
-    }
-
-    fn publish(&mut self, id: OriginId) {
-        self.facts.publish(id);
-    }
-
-    fn inherited(&mut self, id: OriginId, keys: &mut Descriptors<SparseKeys>) {
-        self.class_properties(id, |_, part, name, _| {
-            if Inventory::Accessors.includes(part) {
-                keys.insert((part, name));
+        let mut found = Parts::default();
+        for &(part, name) in self.keys {
+            if key.overlaps(name, self.types) {
+                found.include(part);
             }
-        });
+        }
+        found
     }
 }
 
@@ -174,30 +138,93 @@ impl Solver<'_, '_> {
         bases: Provenance,
         kind: Inventory,
     ) -> Inspection<'_> {
-        let span = transfer::inspect(self, reader, (bases, kind));
+        let span = self.inventory_span(reader, bases, kind);
         Inspection {
-            keys: self.facts.subscriptions.cache.properties.slice(span),
+            keys: &self.facts.subscriptions.cache.properties[span],
             types: self.types,
         }
     }
 
-    pub(super) fn connect_demands(&mut self, edge: EdgeId, target: OriginId, bases: Provenance) {
-        let Some(&demands) = self.facts.origins.inventories.index.get(target) else {
-            return;
-        };
-        for id in demands.into_iter().flatten() {
-            self.forward_properties(edge, bases, id);
+    fn inventory_span(
+        &mut self,
+        reader: InstanceId,
+        bases: Provenance,
+        kind: Inventory,
+    ) -> PropertySpan {
+        let cache = self.facts.subscriptions.read_cache(reader);
+        if let Some(span) = cache
+            .shapes
+            .get(&bases)
+            .and_then(|row| row.inventory[kind as usize])
+        {
+            return span;
+        }
+        let (sources, unknown) = self.inventory_sources(reader, bases, kind);
+        let mut keys = PropertySet::default();
+        keys.extend(unknown);
+        let mut members = sources.walk();
+        while let Some(source) = members.next(&self.facts.origins.sets) {
+            let id = self.request_inventory(source, kind);
+            self.facts
+                .subscriptions
+                .project(reader, Fact::Inventory(id));
+            if let Some(fields) = &self.facts.origins.inventories.rows[id].keys.local {
+                keys.extend(fields.iter().copied());
+            }
+        }
+        let cache = self.facts.subscriptions.read_cache(reader);
+        let span = cache.properties.extend(keys);
+        cache.shapes.entry(bases).or_default().inventory[kind as usize] = Some(span);
+        span
+    }
+
+    fn inventory_sources(
+        &mut self,
+        reader: InstanceId,
+        bases: Provenance,
+        kind: Inventory,
+    ) -> (Members, Option<Key>) {
+        match kind {
+            Inventory::Own => (
+                bases.members(),
+                bases.is_open().then_some((Part::Data, Property::Any)),
+            ),
+            Inventory::Accessors => (self.lookup_chain(reader, bases).members(), None),
         }
     }
 
-    fn forward_properties(&mut self, edge: EdgeId, bases: Provenance, target: InventoryId) {
-        let reader = self.facts.origins.edges[edge].caller;
-        let kind = self.facts.origins.inventories.rows[target].kind;
-        let (sources, unknown) = self.inventory_sources(reader, (bases, kind));
-        if let Some(key) = unknown {
-            self.facts.propagate(target, Input::Descriptor(key));
+    fn request_inventory(&mut self, source: OriginId, kind: Inventory) -> InventoryId {
+        let address = (source, kind);
+        if let Some(id) = self.facts.origins.inventories.find(address) {
+            return id;
         }
-        transfer::connect(self, (edge, target), sources);
+        let delivery = self.facts.subscriptions.delivery(Fact::Origin(source));
+        let object = &self.facts.origins.objects[source];
+        let mut cursor = Cursor::all(object.slots);
+        let mut keys = Descriptors::new();
+        while let Some((selector, _)) = cursor.entry(&self.facts.origins.slots) {
+            if let Selector::Member(part, name) = selector
+                && kind.includes(part)
+            {
+                keys.insert((part, name));
+            }
+        }
+        if object.accepts_caller_properties(delivery) {
+            if !matches!(object.name, Origin::Invoke(_)) {
+                self.facts.publish(source);
+            }
+            self.facts
+                .subscriptions
+                .mark(&mut self.facts.pending, Fact::Origin(source));
+        }
+        if kind == Inventory::Accessors {
+            self.class_properties(source, |_, part, name, _| {
+                if kind.includes(part) {
+                    keys.insert((part, name));
+                }
+            });
+        }
+        self.facts.origins.inventories.register(address, keys)
     }
 }
 

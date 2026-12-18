@@ -96,7 +96,6 @@ macro_rules! kinds {
         structural { $($family:ident $description:literal => $structure:ident;)* }
     ) => {
         /// Language-level value family of a concrete MIR type.
-        #[cfg_attr(verus_keep_ghost, derive(Structural))]
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub enum ValueKind { Number, Boolean, $($variant,)* $($family,)* }
     }

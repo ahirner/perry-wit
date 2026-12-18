@@ -6,7 +6,6 @@ pub(crate) mod builtins;
 mod instances;
 mod plans;
 pub(crate) mod solve;
-mod sorted;
 pub(crate) mod types;
 
 use crate::source::SourceModule;

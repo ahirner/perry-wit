@@ -1,5 +1,4 @@
 use super::*;
-use crate::scan::Position;
 
 impl Argument {
     pub(super) fn of(ctx: &Context, value: Value) -> Self {
@@ -90,21 +89,21 @@ impl binding::Operands for Call<'_> {
     fn output_count(&self) -> usize {
         self.operation.get_num_results()
     }
-    fn state(&self, i: Position) -> ValueState {
-        self.value(self.operation.get_operand(i.index()))
+    fn state(&self, i: usize) -> ValueState {
+        self.value(self.operation.get_operand(i))
     }
 
-    fn argument(&self, i: Position) -> (Argument, ValueState) {
+    fn argument(&self, i: usize) -> (Argument, ValueState) {
         #[cfg(test)]
         self.slots.set(self.slots.get() + 1);
-        let value = self.operation.get_operand(i.index());
+        let value = self.operation.get_operand(i);
         (Argument::of(self.ctx, value), self.value(value))
     }
 
-    fn demand(&self, i: Position) -> Demand {
+    fn demand(&self, i: usize) -> Demand {
         #[cfg(test)]
         self.slots.set(self.slots.get() + 1);
-        self.value(self.operation.get_result(i.index())).demand()
+        self.value(self.operation.get_result(i)).demand()
     }
 }
 

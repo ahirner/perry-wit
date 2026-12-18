@@ -22,9 +22,7 @@ pub(crate) enum Delivery {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Delivery {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>
-        ensures out==if execution==Execution::Initial {Self::Immediate} else {Self::Queued},
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == phase(execution)))]
     fn threshold(execution: Execution) -> Self {
         match execution {
             Execution::Initial => Self::Immediate,
@@ -32,21 +30,17 @@ impl Delivery {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>
-        ensures out==(self==Self::Immediate || (self!=Self::Never && execution!=Execution::Initial)),
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == visible(self,execution)))]
     pub(crate) fn can_change(self, execution: Execution) -> bool {
         Self::threshold(execution).is_subset_of(self)
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>
-        ensures crate::laws::advanced((),*old(self),if execution==Execution::Initial{Self::Immediate}else{Self::Queued},*final(self),out),
-            *final(self)==Self::Immediate <==> (*old(self)==Self::Immediate || execution==Execution::Initial),
-            *final(self)!=Self::Never,
+        ensures delivered(*old(self), execution, *final(self), out),
     ))]
     pub(crate) fn include(&mut self, execution: Execution) -> bool {
         let changed = self.advance(Self::threshold(execution));
-        proof! {if *old(self)!=Self::Immediate {assert(old(self).le((),Self::Queued));}}
+        proof! {if *old(self)!=Self::Immediate {assert(old(self).le(Self::Queued));}}
         changed
     }
 }

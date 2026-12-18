@@ -1,18 +1,7 @@
-use super::{
-    Ty,
-    records::{self, Structure},
-};
-use crate::engine::sorted::search;
-#[cfg(verus_keep_ghost)]
-use crate::{lattice::*, records_spec::*};
+use super::{Ty, TypeTable, records};
 use perry_mir::ValueKind;
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out=>
-    requires canonical(types),types.valid(a),types.valid(b),
-    ensures out.is_none()==structural(types,a,b),
-        out.is_some() ==> atomic(types,a,b,out.unwrap()),
-))]
-pub(super) fn immediate<T: Structure>(types: &T, a: Ty, b: Ty) -> Option<Ty> {
+pub(super) fn immediate(types: &TypeTable, a: Ty, b: Ty) -> Option<Ty> {
     match (a, b) {
         (a, b) if a == b => Some(a),
         (Ty::BOTTOM, t) | (t, Ty::BOTTOM) => Some(t),
@@ -20,8 +9,8 @@ pub(super) fn immediate<T: Structure>(types: &T, a: Ty, b: Ty) -> Option<Ty> {
         (Ty::OPEN, _) | (_, Ty::OPEN) => Some(Ty::OPEN),
         (Ty::DYNAMIC, _) | (_, Ty::DYNAMIC) => Some(Ty::DYNAMIC),
         _ => {
-            let left = types.inspect(a);
-            let right = types.inspect(b);
+            let left = types.kind(a);
+            let right = types.kind(b);
             match (left.scalar(), right.scalar()) {
                 (Some(ValueKind::Boolean), Some(ValueKind::Boolean)) => Some(left.widened(a)),
                 (Some(ValueKind::Number), Some(ValueKind::Number)) => {
@@ -37,10 +26,8 @@ pub(super) fn immediate<T: Structure>(types: &T, a: Ty, b: Ty) -> Option<Ty> {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(super) const MAX_TYPE_DEPTH: u8 = 16;
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
     Plain,
@@ -48,31 +35,26 @@ pub(crate) enum Mode {
     Reasons,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out =>
-    requires canonical(old(types)),old(types).valid(a),old(types).valid(b),
-    ensures merged(old(types),final(types),a,b,mode,out),
-    decreases 2*a.0+1,
-))]
-pub(super) fn merge<T: Structure>(types: &mut T, a: Ty, b: Ty, mode: Mode) -> (Ty, bool) {
+pub(super) fn merge(types: &mut TypeTable, a: Ty, b: Ty, mode: Mode) -> (Ty, bool) {
     if let Some(joined) = immediate(types, a, b) {
         return (joined, false);
     }
     let joined = if mode == Mode::Reasons {
-        super::unions::union(types, &[a, b])
+        types.union(&[a, b])
     } else if let Some(record) = records::join_records(types, a, b) {
         record
     } else {
-        types.combine(a, b)
+        types.join_distinct(a, b)
     };
-    let result = if mode == Mode::Plain {
+    if mode == Mode::Plain {
         (joined, false)
     } else {
-        let prior = types.nesting(a);
-        let depth = types.nesting(joined);
+        let prior = types.entries[a].depth;
+        let depth = types.entries[joined].depth;
         if prior > 0
             && depth > prior
-            && search(types.alternatives_of(&joined), a).is_err()
-            && types.encloses(joined, a)
+            && types.alternatives(&joined).binary_search(&a).is_err()
+            && types.contains_ty(joined, a)
         {
             (Ty::OPEN, true)
         } else if joined != b && depth > MAX_TYPE_DEPTH {
@@ -80,12 +62,9 @@ pub(super) fn merge<T: Structure>(types: &mut T, a: Ty, b: Ty, mode: Mode) -> (T
         } else {
             (joined, false)
         }
-    };
-    proof! {assert(limited(types,a,b,joined,mode,result));}
-    result
+    }
 }
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Context {
     Inferred,
@@ -93,12 +72,8 @@ pub(super) enum Context {
     Storage,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out=>
-    requires canonical(types),types.valid(expected),types.valid(actual),
-    ensures admitted(types,expected,actual,context,out),
-))]
-pub(super) fn accepts<T: Structure>(
-    types: &T,
+pub(super) fn accepts(
+    types: &TypeTable,
     expected: Ty,
     actual: Ty,
     context: Context,
@@ -110,8 +85,8 @@ pub(super) fn accepts<T: Structure>(
     if expected == Ty::DYNAMIC {
         return Some(context != Context::Storage);
     }
-    let wanted = types.inspect(expected).scalar();
-    let source = types.inspect(actual);
+    let wanted = types.kind(expected).scalar();
+    let source = types.kind(actual);
     let given = source.scalar()?;
     if wanted.is_none() && expected != Ty::NEVER {
         return None;
@@ -127,31 +102,17 @@ pub(super) fn accepts<T: Structure>(
         return Some(joined == expected);
     }
     let wide = source.widened(actual);
-    proof! {widening(types,actual,wide);}
     Some(expected == wide)
 }
 
-#[cfg_attr(verus_keep_ghost,verus_spec(out=>
-    requires canonical(types),types.valid(wide),types.valid(narrow),
-    ensures out ==> included(types,narrow,wide),
-        comparable(types,wide,narrow) ==> out==included(types,narrow,wide),
-))]
-pub(super) fn covers<T: Structure>(types: &T, wide: Ty, narrow: Ty) -> bool {
-    let options = types.alternatives_of(&wide);
-    let inputs = types.alternatives_of(&narrow);
-    let mut i = 0;
-    #[cfg_attr(verus_keep_ghost,verus_spec(
-        invariant i<=inputs.len(),canonical(types),alternatives(types,narrow,inputs@),alternatives(types,wide,options@),
-            types.valid(wide),types.valid(narrow),
-            forall|j:int| 0<=j<i ==> included(types,#[trigger] inputs@[j],wide),
-        decreases inputs.len()-i,
-    ))]
-    while i < inputs.len() {
-        let ty = inputs[i];
-        if search(options, ty).is_err() && ty != Ty::NEVER {
-            let form = types.inspect(ty);
+pub(super) fn covers(types: &TypeTable, wide: Ty, narrow: Ty) -> bool {
+    let options = types.alternatives(&wide);
+    let inputs = types.alternatives(&narrow);
+    for &ty in inputs {
+        if options.binary_search(&ty).is_err() && ty != Ty::NEVER {
+            let form = types.kind(ty);
             let carrier = if form.scalar() == Some(ValueKind::Number) {
-                if search(options, Ty::NUMBER).is_ok() {
+                if options.binary_search(&Ty::NUMBER).is_ok() {
                     Ty::NUMBER
                 } else {
                     Ty::INT32
@@ -159,25 +120,36 @@ pub(super) fn covers<T: Structure>(types: &T, wide: Ty, narrow: Ty) -> bool {
             } else {
                 form.widened(ty)
             };
-            proof! {if !(form is Number || form is Int32 || form is NumberLiteral) {widening(types,ty,carrier);}}
-            if search(options, carrier).is_err()
+            if options.binary_search(&carrier).is_err()
                 || accepts(types, carrier, ty, Context::Result) != Some(true)
             {
-                proof! {
-                    if comparable(types,wide,narrow) {
-                        assert(options@==seq![wide] && inputs@==seq![narrow]);
-                        assert(options@[0]==wide && inputs@[0]==narrow);
-                        assert(options@.contains(wide));
-                        scalar_precision(types,narrow,wide);
-                    }
-                }
                 return false;
             }
-            proof! {member(types,wide,options@,carrier);}
         }
-        proof! {if options@.contains(ty) {member(types,wide,options@,ty);}}
-        i += 1;
     }
-    proof! {covered(types,wide,narrow,inputs@);}
     true
+}
+
+// A binary64 is an i32 exactly when its significand is divisible by the
+// denominator, with separate cases for positive zero and -2^31.
+fn integer_literal(bits: u64) -> bool {
+    if bits == 0 || bits == 0xc1e0_0000_0000_0000 {
+        return true;
+    }
+    let exponent = (bits >> 52) & 2047;
+    if !(1023..1054).contains(&exponent) {
+        return false;
+    }
+    let shift = 1075 - exponent;
+    bits & ((1u64 << shift) - 1) == 0
+}
+
+impl super::TyKind {
+    fn fits_int32(self) -> bool {
+        match self {
+            Self::Int32 => true,
+            Self::NumberLiteral(bits) => integer_literal(bits),
+            _ => false,
+        }
+    }
 }

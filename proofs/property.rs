@@ -1,19 +1,5 @@
 
 verus! {
-pub(super) closed spec fn evidence(x:Ty,p:Option<CallProbe>)->bool {
-    &&& x==Ty::BOTTOM || x==Ty::NEVER || x==Ty::BOOLEAN
-    &&& p.is_some()==(x!=Ty::BOTTOM) && (p==Some(CallProbe::Known))==(x==Ty::BOOLEAN)
-}
-
-pub(super) proof fn accumulated<T:crate::records_spec::RecordModel>(t:&T,z:&T,a:Ty,b:Ty,r:(Ty,bool),x:Option<CallProbe>,y:Option<CallProbe>)
-    requires evidence(a,x),evidence(b,y),crate::lattice::canonical(t),
-        crate::lattice::merged(t,z,a,b,crate::algebra::Mode::Bounded,r),
-    ensures evidence(r.0,if x==Some(CallProbe::Known) || y.is_none(){x}else{y}),
-        (r.0!=a)==(y.is_some() && (x.is_none() || y==Some(CallProbe::Known) && x!=y)), !r.1,
-{
-    crate::laws::strict(t,a,b,r.0);
-}
-
 pub(super) trait NameModel:Sized {
     spec fn spelling(&self,name:NameId)->Seq<u8>;
     spec fn numeric_name(&self,name:NameId)->bool;
@@ -71,16 +57,7 @@ pub(super) open spec fn matches_slot<T:NameModel>(t:&T,a:Selector,b:Selector)->b
     touches(a,b,|x:Property,y:Property|intersects(t,x,y))
 }
 
-impl Provenance {
-    pub(super) open spec fn sources(self)->Members {
-        match self {
-            Self::Known(m)|Self::Open(m)=>m,
-            _=>Members::Empty,
-        }
-    }
-}
-
-pub(super) trait LiteralModel:crate::records_spec::RecordModel {
+pub(super) trait LiteralModel:crate::records::RecordModel {
     spec fn text(&self,name:Self::Name)->Seq<u8>;
 }
 
@@ -113,5 +90,51 @@ pub(super) open spec fn rebased<T:Literals>(t:&T,z:&T,a:Seq<Value>,spread:Option
         (Selector::Absent(p),Selector::Absent(q))=>resolves(t,z,a,spread,p,q),
         _=>k==out,
     }
+}
+}
+
+verus! {
+type Candidate=(Selector,LocId);
+
+pub(super) trait CandidateList:Sized {
+    spec fn remaining(&self)->Seq<Candidate>;
+}
+
+pub(super) open spec fn step<C:CandidateList>(a:&C,b:&C,v:Option<Candidate>)->bool {
+    let x=a.remaining();
+    if let Some(item)=v {
+        x==b.remaining().push(item)
+    } else {x.len()==0 && b.remaining()==x}
+}
+
+spec fn obstructs<T:NameModel>(t:&T,p:Property,s:Selector)->bool {
+    match s {
+        Selector::Member(_,k) => s!=Selector::Member(Data,p) && intersects(t,p,k),
+        Selector::Absent(k) => intersects(t,p,k),
+        _ => matches!(s,Selector::Prototype|Selector::Integrity),
+    }
+}
+
+spec fn blocked<T:NameModel>(t:&T,p:Property,x:Set<Candidate>)->bool {
+    exists |s:Candidate| #[trigger] x.contains(s) && obstructs(t,p,s.0)
+}
+
+spec fn data(x:Set<Candidate>,p:Property,id:LocId)->bool {
+    x.contains((Selector::Member(Data,p),id))
+}
+
+pub(super) closed spec fn direct<T:NameModel,C:CandidateList>(t:&T,p:Property,a:&C,out:Option<LocId>)->bool {
+    let x=a.remaining().to_set();
+    &&& out.is_some() <==> !blocked(t,p,x) && exists|i:LocId| #[trigger] x.contains((Selector::Member(Data,p),i))
+    &&& out.is_some() ==> data(x,p,out.unwrap())
+}
+
+pub(super) closed spec fn examined<T:NameModel,C:CandidateList>(t:&T,p:Property,a:&C,b:&C,slot:Option<LocId>)->bool {
+    let x=a.remaining().to_set();
+    let y=b.remaining().to_set();
+    &&& y.subset_of(x)
+    &&& blocked(t,p,x) ==> blocked(t,p,y)
+    &&& slot.is_some() ==> data(x,p,slot.unwrap())
+    &&& slot.is_none() ==> forall |i:LocId| #[trigger] x.contains((Selector::Member(Data,p),i)) ==> data(y,p,i)
 }
 }

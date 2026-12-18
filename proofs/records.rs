@@ -1,20 +1,30 @@
 use crate::coverage::bijection;
-use super::{NameId, ObjectProp, Ty, records::{Pairing,Kind,Handles}};
-use vstd::prelude::*;
-
+use crate::lattice::*;
 verus! {
-pub(crate) enum Observation { Number(u64), Boolean(bool), Text(int), Regex(int,bool,u8,bool), Array(int), Callable(Ty), Undefined, Null, Other(int) }
+pub(crate) enum Observation { Array(int), Undefined, Null, Other(int) }
 
 pub(crate) trait RecordModel: Handles + crate::property::NameModel {
-    spec fn depth(&self,ty:Ty)->u8;
-    spec fn arms(&self,ty:Ty)->Seq<Ty>;
-    spec fn descendant(&self,outer:Ty,inner:Ty)->bool;
     spec fn tag(&self, ty:Ty)->Kind<Self>;
     spec fn read(&self, object:Observation,name:NameId)->Option<Observation>;
     spec fn valid(&self, ty: Ty) -> bool;
     spec fn fields(&self, ty: Ty) -> Option<Seq<ObjectProp>>;
     spec fn values(&self, ty: Ty) -> ISet<Observation>;
     spec fn compatible(&self, a: Ty, b: Ty, widen: bool) -> bool;
+}
+
+pub(crate) open spec fn fields_of<T:RecordModel>(t:&T,a:Ty,out:Option<&[ObjectProp]>)->bool {
+    match out {
+        Some(f) => t.fields(a)==Some(f@) && well_formed(t,f@),
+        None => t.fields(a).is_none(),
+    }
+}
+
+pub(crate) open spec fn pair<T:RecordModel>(t:&T,a:Ty,b:Ty)->bool {
+    super::lattice::canonical(t) && t.valid(a) && t.valid(b)
+}
+
+pub(crate) open spec fn joined<T:RecordModel>(t:&T,z:&T,a:Ty,b:Ty,r:Ty)->bool {
+    extends(t,z) && z.valid(r) && covers_both(z,a,b,r)
 }
 
 pub(crate) open spec fn covers_both<T:RecordModel>(t:&T,a:Ty,b:Ty,c:Ty)->bool {
@@ -30,8 +40,8 @@ pub(crate) open spec fn extends<T:RecordModel>(before:&T, after:&T)->bool {
 pub(crate) open spec fn keeps_types<T:RecordModel>(before:&T, after:&T)->bool {
     &&& super::lattice::canonical(before) ==> super::lattice::canonical(after)
     &&& forall |t:Ty| #[trigger] before.valid(t) ==> after.valid(t)
-        && before.arms(t)==after.arms(t) && before.depth(t)==after.depth(t)
-        && before.values(t) == after.values(t) && before.fields(t)==after.fields(t) && before.tag(t)==after.tag(t)
+        && before.values(t)==after.values(t) && before.fields(t)==after.fields(t)
+        && before.tag(t)==after.tag(t)
     &&& forall |v:Observation,n:NameId| #[trigger] before.read(v,n)==after.read(v,n)
 }
 
@@ -88,17 +98,17 @@ pub(crate) open spec fn paired<T:RecordModel>(t:&T,a:Ty,b:Ty,mode:Pairing,out:Op
     }
 }
 
-pub(crate) open spec fn merging<T:RecordModel>(pre:&T,t:&T,a:Ty,b:Ty,r:Seq<ObjectProp>,f:Seq<ObjectProp>,n:int)->bool {
+pub(crate) open spec fn merging<T:RecordModel>(pre:&T,t:&T,a:Ty,b:Ty,f:Seq<ObjectProp>,n:int)->bool {
     let x=pre.fields(a).unwrap();
     let y=pre.fields(b).unwrap();
     &&& valid_pair(pre,a,b,x,y)
-    &&& aligned(pre,x,y,Pairing::Join,r,x.len() as int)
     &&& 0<=n<=x.len() && f.len()==x.len()
     &&& well_formed(t,f)
     &&& forall |i:int| 0<=i<f.len() ==> same_field(x[i],#[trigger] f[i]) &&
-        if i<n {
-            t.values(x[i].ty).union(t.values(r[i].ty)).subset_of(t.values(f[i].ty))
-        } else { f[i]==r[i] }
+        (i<n ==> pre.values(x[i].ty).subset_of(t.values(f[i].ty))) &&
+        exists |j:int| 0<=j<y.len() && same_field(x[i],y[j]) &&
+            if i<n {pre.values(y[j].ty).subset_of(t.values(f[i].ty))}
+            else {f[i]==y[j]}
 }
 
 pub(crate) open spec fn record_bound<T:RecordModel>(pre:&T,t:&T,a:Ty,b:Ty,out:Option<Ty>)->bool {

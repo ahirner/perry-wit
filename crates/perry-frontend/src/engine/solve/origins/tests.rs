@@ -1215,7 +1215,7 @@ fn named_field_layout_only_visits_applicable_slots() {
                 .origins
                 .selection(&facts.values, reader, target, key)
                 .field_layout(&mut types, &mut facts.subscriptions, Ty::BOTTOM);
-            assert_eq!(answer.value, if i < width { Ty::INT32 } else { Ty::BOTTOM });
+            assert_eq!(answer, if i < width { Ty::INT32 } else { Ty::BOTTOM });
             let limit =
                 usize::from(column.head.is_some()) + usize::from(i < width) + usize::from(mixed);
             let (rows, index) = SLOT_PROBES.get();
@@ -1224,7 +1224,7 @@ fn named_field_layout_only_visits_applicable_slots() {
             SLOT_PROBES.set((0, 0));
             let selected = column.exclusive(&types, key.property().unwrap());
             assert_eq!(
-                selected.value,
+                selected,
                 facts.origins.slots.lookup(&(target, key)).map(|p| p.slot)
             );
             let (rows, index) = SLOT_PROBES.get();
@@ -1308,7 +1308,6 @@ fn a_computed_write_changes_the_layout_of_an_existing_name() {
             head: facts.origins.head(target),
         }
         .exclusive(types, field)
-        .value
     };
     assert_eq!(access(&facts, &types), Some(entry));
     let unrelated = types.intern_name("sibling");
@@ -1324,7 +1323,6 @@ fn a_computed_write_changes_the_layout_of_an_existing_name() {
             .origins
             .selection(&facts.values, reader, target, name)
             .field_layout(types, &mut facts.subscriptions, Ty::INT32)
-            .value
     };
     assert_eq!(layout(&mut facts, &mut types), Ty::INT32);
     facts.pending.cancel(Reader::Body(reader));

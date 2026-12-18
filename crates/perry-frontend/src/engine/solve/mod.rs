@@ -58,7 +58,8 @@ use perry_hir::{
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
 use protocol::{Evaluate, Planner};
-pub(crate) use protocol::{GeneratedCalls, IteratorTargets, Runtime};
+pub(crate) use protocol::{IteratorTargets, Runtime};
+pub(crate) use runtime::GeneratedCalls;
 use std::collections::HashMap;
 mod property;
 use property::Write;
@@ -287,16 +288,16 @@ pub(crate) fn solve<'h, 'r: 'h>(
 }
 
 mod scheduling;
-use scheduling::Reader;
+use events::Reader;
 
 type Worklist = scheduling::Pending<BitSet>;
 
 impl perry_mir::worklist::Marks<Reader> for BitSet {
-    fn enable(&mut self, index: perry_mir::scan::Position<usize>) -> bool {
-        self.insert(index.index())
+    fn enable(&mut self, index: usize) -> bool {
+        self.insert(index)
     }
-    fn disable(&mut self, index: perry_mir::scan::Position<usize>) -> bool {
-        self.remove(index.index())
+    fn disable(&mut self, index: usize) -> bool {
+        self.remove(index)
     }
     fn marked(&self, index: usize) -> bool {
         self.contains(index)
@@ -453,7 +454,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             promise_rejections: Default::default(),
             callback_results: HashMap::new(),
             last_func_id: index.max_func_id,
-            generated_calls: GeneratedCalls::new(),
+            generated_calls: GeneratedCalls::default(),
             places_dynamic: false,
             raised: Value::pending(Ty::BOTTOM),
         }

@@ -1,34 +1,12 @@
-#[cfg(verus_keep_ghost)]
-use super::Delivery;
-use super::cache::{AnswerPool, Answers, Query};
-use super::slots::{self, Column, Cursor, Rows, Target};
-use super::{
-    EdgeId, IdxVec, InstanceId,
-    events::Fact,
-    scheduling::{Marks, Pending},
-    subscriptions::{Cache, Readers, Store, Subscriptions},
-};
-use super::{Inventory, InventoryId, OriginId, Part, Property, Selector, property::Names};
-use super::{
-    Members, Provenance, walk,
-    walk::{Difference, Step},
-};
-#[cfg(verus_keep_ghost)]
-use crate::coverage::costed;
+use super::scan::{Position, Scan};
+use super::{Inventory, InventoryId, OriginId, Part, Property};
 #[cfg(not(verus_keep_ghost))]
 use core::marker::Sized as KeyView;
-use perry_mir::scan::{Position, Scan};
-use std::collections::{HashMap, HashSet};
-#[cfg(verus_keep_ghost)]
-use vstd::prelude::*;
-
-#[cfg(not(verus_keep_ghost))]
-mod inspection;
-#[cfg(not(verus_keep_ghost))]
-pub(super) use inspection::inspect;
+use std::collections::HashSet;
 
 pub(super) type Key = (Part, Property);
-type Contribution = (InventoryId, Key);
+pub(super) type Contribution = (InventoryId, Key);
+pub(super) type Job = (InventoryId, Input);
 
 pub(crate) trait Keys: KeyView {
     type Hasher: std::hash::BuildHasher + Default;
@@ -36,59 +14,29 @@ pub(crate) trait Keys: KeyView {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.entries()==seq![]))]
     fn empty() -> Self;
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.entries()==source.offset().entries()))]
-    fn snapshot(source: Position<&Self>) -> Self;
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.entries()==self.entries()))]
+    fn snapshot(&self, access: Position<()>) -> Self;
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        ensures final(self).entries()==add(old(self).entries(),key.offset()),out==!old(self).entries().contains(key.offset()),
-            final(self).entries().len()<=usize::MAX,
+        ensures offered(old(self),final(self),key.offset(),out),
     ))]
     fn offer(&mut self, key: Position<Key>) -> bool;
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        ensures out==if index.offset()<self.entries().len(){Some(self.entries()[index.offset() as int])}else{None},
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == at(self,index.offset())))]
     fn entry(&self, index: Position) -> Option<Key>;
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires source.entries().len()<=usize::MAX,
-        ensures final(self).entries()==ordered_union(old(self).entries(),source.entries()),
-            final(reads).traversed(*old(reads),1+source.entries().len()),
-            final(offers).probes()==old(offers).probes()+source.entries().len(),
-    ))]
-    fn append_keys(&mut self, source: &Self, reads: &mut Scan, offers: &mut Scan<Key>) {
-        let mut i = 0;
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant i<=source.entries().len()<=usize::MAX,
-                self.entries()==ordered_union(old(self).entries(),source.entries().take(i as int)),
-                reads.traversed(*old(reads),i as nat),offers.probes()==old(offers).probes()+i,
-            decreases source.entries().len()-i,
-        ))]
-        loop {
-            let Some(key) = source.entry(reads.at(i)) else {
-                return;
-            };
-            self.offer(offers.probe(key));
-            i += 1;
-        }
-    }
 }
 
-#[cfg_attr(verus_keep_ghost,verus_spec(out=>
-    ensures out==cross(input),out.0==input.0,cross(out)==out,
-))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == cross(input)))]
 fn forwarded(input: Key) -> Key {
     (input.0, input.1.unresolved())
 }
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Input {
     Descriptor(Key),
     Inspection(InventoryId),
 }
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Growth {
     Duplicate,
@@ -125,7 +73,7 @@ impl<S: Keys> Descriptors<S> {
         proof! {extend_summary(self.local.entries(),key);}
         let projected = forwarded(key);
         if key != projected && self.image.is_none() {
-            self.image = Some(Box::new(S::snapshot(self.copies.borrow(&self.local))));
+            self.image = Some(Box::new(self.local.snapshot(self.copies.probe(()))));
         }
         if !self.local.offer(self.attempts.probe(key)) {
             return Growth::Duplicate;
@@ -141,9 +89,7 @@ impl<S: Keys> Descriptors<S> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        ensures out.entries()==self.visible(),
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.entries() == self.visible()))]
     pub(super) fn exported(&self) -> &S {
         match &self.image {
             Some(keys) => keys,
@@ -152,68 +98,12 @@ impl<S: Keys> Descriptors<S> {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Parts([bool; 3]);
-
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Parts {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures forall|p:Part| #[trigger] out.contains(p)==(p==part)))]
-    pub(crate) fn single(part: Part) -> Self {
-        let mut parts = Self([false; 3]);
-        parts.include(part);
-        parts
-    }
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.contains(part)))]
-    pub(crate) fn has(self, part: Part) -> bool {
-        self.0[part as usize]
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(
-        ensures forall|p: Part| #[trigger] final(self).contains(p) == (old(self).contains(p) || p == part),
-    ))]
-    pub(crate) fn include(&mut self, part: Part) {
-        self.0[part as usize] = true;
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.reflects(part)))]
-    pub(crate) fn reflects_field(self, part: Part) -> bool {
-        match part {
-            Part::Data => self.has(Part::Data),
-            _ => self.has(Part::Getter) || self.has(Part::Setter),
-        }
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(out=>
-    ensures describes(types,key,keys@,out), describes(types,key,summary(keys@),out),
-))]
-pub(super) fn parts<T: Names>(types: &T, keys: &[Key], key: Property) -> Parts {
-    let mut found = Parts([false; 3]);
-    #[cfg_attr(verus_keep_ghost,verus_spec(it=>
-        invariant it.seq().unref()==keys@,describes(types,key,keys@.take(it.index@),found),
-    ))]
-    for &(part, name) in keys {
-        if key.overlaps(name, types) {
-            found.include(part);
-        }
-        proof! {extended(types,key,keys@.take(it.index@+1),found);}
-    }
-    proof! {
-        assert forall|p:Part| #[trigger] found.contains(p)==observes(types,Selector::Own(p,key),summary(keys@)) by {
-            factor_lookup(types,Selector::Own(p,key),keys@);
-        }
-    }
-    found
-}
-
-type Address = (OriginId, Inventory);
+pub(super) type Address = (OriginId, Inventory);
 
 macro_rules! row {
     ($($field:ident:$ty:ty,)*) => {
         pub(super) struct Row<S:Keys> {
             $(pub(super) $field:$ty,)*
-            #[cfg(verus_keep_ghost)]
-            origin:Ghost<OriginId>,
             requests:Scan<InventoryId>,
         }
         #[cfg(test)]
@@ -241,29 +131,29 @@ row! {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<S: Keys> Row<S> {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        requires hashes::<S>(),keys.valid(),
-        ensures out.view().valid(),out.view().address==address,out.view().local==keys.local.entries(),out.view().d()==0,out.view().inspections==0,
-            out.view().visible==keys.visible(),out.view().offers==keys.attempts.probes(),out.view().overhead==keys.overhead(),
+        requires hashes::<S>(), keys.valid(), ensures out.initial(address,keys),
     ))]
-    fn new(address: Address, keys: Descriptors<S>) -> Self {
+    pub(super) fn new(address: Address, keys: Descriptors<S>) -> Self {
         let consumers = HashSet::default();
         Self {
             kind: address.1,
             keys,
             consumers,
-            #[cfg(verus_keep_ghost)]
-            origin: verus_exec_expr!(Ghost(address.0)),
             requests: Scan::new(),
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
+    #[cfg_attr(verus_keep_ghost,verus_spec(notify=>
         requires old(self).view().valid(),
         ensures space() ==> final(self).view().compact(),
-            final(self).view().backed,scheduled(old(self).view(),final(self).view(),input,planned(out)),
-            (out is Duplicate)==old(self).view().includes(input),
+            queued(old(self).view(),final(self).view(),input,source,old(pending)@,final(pending)@,notify),
     ))]
-    fn admit(&mut self, input: Input) -> Growth {
+    pub(super) fn admit(
+        &mut self,
+        source: InventoryId,
+        input: Input,
+        pending: &mut Vec<Job>,
+    ) -> bool {
         let growth = match input {
             Input::Descriptor(key) => self.keys.insert(key),
             Input::Inspection(target) => {
@@ -275,30 +165,28 @@ impl<S: Keys> Row<S> {
             }
         };
         proof! {schedule(old(self).view(),self.view(),input,growth);}
-        growth
+        if let Growth::Forward(delta) = growth {
+            pending.push((source, delta));
+        }
+        !matches!(growth, Growth::Duplicate) && matches!(input, Input::Descriptor(_))
     }
 }
 
-struct Batch {
-    items: Vec<Contribution>,
-    reads: Scan,
+pub(super) struct Batch {
+    pub(super) items: Vec<Contribution>,
+    pub(super) reads: Scan,
 }
 
 impl<S: Keys> Row<S> {
     #[cfg_attr(verus_keep_ghost,verus_spec(
         requires self.view().valid(),self.view().visible.contains(key),sound(self.view(),old(out).items@),
-        ensures sends(old(out).items@,final(out).items@,key,self.consumers@),
-            final(out).items@.len()==old(out).items@.len()+self.view().d(),
-            sound(self.view(),final(out).items@),final(out).reads==old(out).reads,
+        ensures final(out).sent(self.view(),*old(out),key,self.consumers@,self.view().d() as int),
     ))]
     fn broadcast(&self, key: Key, out: &mut Batch) {
         #[cfg_attr(verus_keep_ghost,verus_spec(it=>
-            invariant
-                self.view().visible.contains(key),sound(self.view(),out.items@),
-                out.reads==old(out).reads,
+            invariant self.view().visible.contains(key),
                 it.seq().unref().to_set()==self.consumers@,it.seq().len()==self.view().d(),
-                out.items@.len()==old(out).items@.len()+it.index@,
-                sends(old(out).items@,out.items@,key,it.seq().unref().take(it.index@).to_set()),
+                out.sent(self.view(),*old(out),key,it.seq().unref().take(it.index@).to_set(),it.index@),
         ))]
         for &consumer in self.consumers.iter() {
             proof! {
@@ -318,8 +206,7 @@ impl<S: Keys> Row<S> {
             if let Input::Inspection(target)=input {delivered_keys(final(out).items@,target)==self.view().visible}else{true},
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
-    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
-    fn contributions(&self, input: Input, out: &mut Batch) {
+    pub(super) fn contributions(&self, input: Input, out: &mut Batch) {
         match input {
             Input::Descriptor(key) => {
                 self.broadcast(key, out);
@@ -329,17 +216,13 @@ impl<S: Keys> Row<S> {
                 let mut i = 0;
                 proof! {factor(seq![],self.view().local);}
                 #[cfg_attr(verus_keep_ghost,verus_spec(
-                    invariant
-                        self.view().valid(),input==Input::Inspection(target),self.consumers@.contains(target),
-                        summary(scan.entries())==self.view().visible,
-                        delivered_keys(out.items@,target)==summary(scan.entries().take(i as int)),
-                        i<=scan.entries().len()<=usize::MAX,
-                        sound(self.view(),out.items@),
+                    invariant input==Input::Inspection(target),
+                        out.inspected(self.view(),scan.entries(),target,i),
                         costed() ==> out.reads.traversed(old(out).reads,i as nat),
                         costed() ==> out.items@.len()==i,
                     decreases scan.entries().len()-i,
                 ))]
-                while let Some(key) = scan.entry(out.reads.at(i)) {
+                while let Some(key) = scan.entry(out.reads.probe(i)) {
                     proof! {inspect_key(scan.entries(),self.view(),i as int,target,out.items@);}
                     out.items.push((target, key));
                     i += 1;
@@ -347,570 +230,5 @@ impl<S: Keys> Row<S> {
             }
         }
         proof! {reported(input,self.view(),out.items@);}
-    }
-}
-
-type Job = (InventoryId, Input);
-type Context = (EdgeId, InventoryId);
-
-type Demands = [Option<InventoryId>; 2];
-
-pub(crate) struct Inventories<S: Keys> {
-    #[cfg(verus_keep_ghost)]
-    problem: Ghost<Problem>,
-    pops: Scan,
-    pub(super) index: IdxVec<OriginId, Demands>,
-    pub(super) rows: IdxVec<InventoryId, Row<S>>,
-    pub(super) pending: Vec<Job>,
-    pub(super) buffer: Vec<Contribution>,
-    pub(super) connected: HashMap<Context, Members, S::Hasher>,
-    #[cfg(test)]
-    pub(crate) contributions: usize,
-    #[cfg(test)]
-    pub(crate) origins_examined: usize,
-    #[cfg(test)]
-    pub(crate) words_examined: (usize, usize),
-    #[cfg(test)]
-    pub(crate) partitions: usize,
-}
-
-#[cfg(not(verus_keep_ghost))]
-impl<S: Keys> Default for Inventories<S> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl<S: Keys> Inventories<S> {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        requires Self::foundations(),ensures out.empty(),
-    ))]
-    fn new() -> Self {
-        let graph = Self {
-            index: IdxVec::new(),
-            rows: IdxVec::new(),
-            pending: Vec::new(),
-            buffer: Vec::new(),
-            connected: HashMap::default(),
-            #[cfg(test)]
-            contributions: 0,
-            #[cfg(test)]
-            origins_examined: 0,
-            #[cfg(test)]
-            words_examined: (0, 0),
-            #[cfg(test)]
-            partitions: 0,
-            #[cfg(verus_keep_ghost)]
-            problem: verus_exec_expr!(Ghost(Problem { base: Seq::empty() })),
-            pops: Scan::new(),
-        };
-        proof! {
-            assert(graph@.rows =~= seq![]);
-            solve(graph.problem@,graph@);
-            assert(graph@.discharged() =~= ISet::<Derivation>::empty());
-        }
-        graph
-    }
-}
-impl<S: Keys> Inventories<S> {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        requires self.ready(),
-        ensures self.located(address,out),
-    ))]
-    pub(super) fn find(&self, address: Address) -> Option<InventoryId> {
-        proof! {self.location(address);}
-        self.index.get(address.0)?[address.1.index()]
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        requires old(self).established(),old(self).available(address),keys.valid(),
-        ensures old(self).registered(*final(self),address,keys,out),
-    ))]
-    pub(super) fn register(&mut self, address: Address, keys: Descriptors<S>) -> InventoryId {
-        proof! {
-            self.problem@=self.problem@.with_origin(address,keys.local.entries().to_set());
-        }
-        let id = self.rows.push(Row::new(address, keys));
-        let demands = self.index.slot_with(
-            address.0,
-            #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==[None,None]))]
-            || -> Demands { [None, None] },
-        );
-        demands[address.1.index()] = Some(id);
-        proof! {
-            let g=self@;
-            let prior=old(self)@;
-            assert(g.rows.drop_last() =~= prior.rows);
-            registration(prior,g,old(self).problem@,address,keys.local.entries().to_set(),id);
-            self.location(address);
-        }
-        id
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        requires old(readers).ready(),self.has(id),
-        ensures out.entries()==self.local(id),
-            crate::subscriptions::added(*old(readers),*final(readers),Fact::Inventory(id),reader,true),
-    ))]
-    pub(super) fn read<L: Readers, C: Cache>(
-        &self,
-        readers: &mut Subscriptions<L, C>,
-        reader: InstanceId,
-        id: InventoryId,
-    ) -> &S {
-        readers.project(reader, Fact::Inventory(id));
-        &self.rows.at(id).keys.local
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(
-        requires old(self).valid(),old(self)@.ready(),old(self)@.accepts(source,input),
-            old(readers).ready(),old(pending).ready(),
-        ensures admitted(old(self)@,final(self)@,source,input),final(self).valid(),
-            wave(old(self)@,*old(readers),*old(pending)).wakes(wave(final(self)@,*final(readers),*final(pending))),
-            old(self).problem==final(self).problem,
-            old(self).pops==final(self).pops,old(self).connected==final(self).connected,
-    ))]
-    fn offer<L: Readers, C: Cache, B: Marks>(
-        &mut self,
-        readers: &mut Subscriptions<L, C>,
-        pending: &mut Pending<B>,
-        source: InventoryId,
-        input: Input,
-    ) {
-        proof! {assert(valid_at(self@.rows,source.0 as int));}
-        let growth = self.rows.at_mut(source).admit(input);
-        if let Growth::Forward(delta) = growth {
-            self.pending.push((source, delta));
-        }
-        let fresh = !matches!(growth, Growth::Duplicate);
-        if fresh && matches!(input, Input::Descriptor(_)) {
-            readers.mark(pending, Fact::Inventory(source));
-        }
-        proof! {
-            let a=old(self)@;
-            let b=self@;
-            assert(b.rows =~= a.rows.update(source.0 as int,b.rows[source.0 as int]));
-            wave(a,*old(readers),*old(pending)).notified(wave(b,*readers,*pending),a,b,source,input);
-        }
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(
-        requires old(self).established(),old(self).accepts(source,input),old(readers).ready(),old(pending).ready(),
-        ensures old(self).propagated(*final(self),*old(readers),*final(readers),*old(pending),*final(pending),source,input),
-    ))]
-    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
-    pub(super) fn propagate<L: Readers, C: Cache, B: Marks>(
-        &mut self,
-        readers: &mut Subscriptions<L, C>,
-        pending: &mut Pending<B>,
-        source: InventoryId,
-        input: Input,
-    ) {
-        proof_decl! { let ghost a=wave(self@,*readers,*pending); }
-        self.offer(readers, pending, source, input);
-        proof! {
-            let initial=old(self)@;
-            assert(initial.frontier().since(initial.frontier(),0));
-            learn(self.problem@,initial,self@,source,input,seq![],0);
-            self.problem@=self.problem@.add(source,input);
-        }
-        let mut batch = Batch {
-            items: Vec::new(),
-            reads: Scan::new(),
-        };
-        std::mem::swap(&mut self.buffer, &mut batch.items);
-        #[cfg_attr(verus_keep_ghost,verus_spec(
-            invariant
-                a==wave(old(self)@,*old(readers),*old(pending)),
-                old(self).draining(*self,a,wave(self@,*readers,*pending),source,input,0),
-                self@.covered(seq![]),
-                batch.items@.len()==0,batch.reads.probes()==0,
-            decreases self@.remaining(self.problem@),
-        ))]
-        loop {
-            proof_decl! { let ghost start=self@; }
-            let Some((origin, delta)) = self.pops.pop_last(&mut self.pending) else {
-                self.buffer = batch.items;
-                proof! {solve(self.problem@,self@);}
-                return;
-            };
-            self.rows.at(origin).contributions(delta, &mut batch);
-
-            proof! {discharge(old(self).problem@,self.problem@,old(self)@,start,self@,origin,delta,batch.items@);}
-            #[cfg_attr(verus_keep_ghost,verus_spec(it=>
-                invariant
-                    a==wave(old(self)@,*old(readers),*old(pending)),
-                    old(self).draining(*self,a,wave(self@,*readers,*pending),source,input,batch.items@.len()-it.index@),
-                    self@.remaining(self.problem@)<start.remaining(self.problem@),self@.descriptors_only(),
-                    self@.covered(batch.items@.skip(it.index@)),
-                    costed() && space() ==> self@.fits(self.problem@,batch.items@.len()),
-                    costed() ==> batch.items@.len()<=self@.total().exports || batch.items@.len()<=self@.total().edges,
-                    it.seq().unref()==batch.items@,
-                    justified_batch(self.problem@,batch.items@),
-            ))]
-            for &(target, key) in batch.items.as_slice() {
-                #[cfg(test)]
-                {
-                    self.contributions += 1;
-                }
-                proof_decl! { let ghost before=(self@,*readers,*pending); }
-                self.offer(readers, pending, target, Input::Descriptor(key));
-                proof! {
-                    a.consecutive(wave(before.0,before.1,before.2),wave(self@,*readers,*pending));
-                    learn(self.problem@,before.0,self@,target,Input::Descriptor(key),batch.items@,it.index@);
-                }
-            }
-            batch.items.clear();
-            batch.reads = Scan::new();
-        }
-    }
-}
-
-impl Inventory {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.column()))]
-    pub(super) fn index(self) -> usize {
-        self as usize
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==(part!=Part::Data || self==Inventory::Own)))]
-    pub(super) fn includes(self, part: Part) -> bool {
-        self == Self::Own || part != Part::Data
-    }
-}
-
-impl<S: Keys> Inventories<S> {
-    #[cfg_attr(verus_keep_ghost,verus_spec(
-        requires old(self).established(),old(readers).ready(),old(pending).ready(),
-        ensures old(self).published(*final(self),*old(readers),*final(readers),*old(pending),*final(pending),source,key,2),
-    ))]
-    pub(super) fn publish_property<L: Readers, C: Cache, B: Marks>(
-        &mut self,
-        readers: &mut Subscriptions<L, C>,
-        pending: &mut Pending<B>,
-        source: OriginId,
-        key: Key,
-    ) {
-        #[cfg_attr(verus_keep_ghost,verus_spec(it=>
-            invariant it.seq()==seq![Inventory::Own,Inventory::Accessors],
-                old(self).published(*self,*old(readers),*readers,*old(pending),*pending,source,key,it.index@),
-        ))]
-        for kind in [Inventory::Own, Inventory::Accessors] {
-            proof_decl! { let ghost prev=(*self,*readers,*pending); }
-            let requested = if kind.includes(key.0) {
-                self.find((source, kind))
-            } else {
-                None
-            };
-            if let Some(id) = requested {
-                self.propagate(readers, pending, id, Input::Descriptor(key));
-            }
-            proof! {
-                old(self).published_next(*old(readers),*old(pending),prev.0,prev.1,prev.2,*self,*readers,*pending,
-                    source,key,kind,it.index@);
-            }
-        }
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl<S: Keys> Descriptors<S> {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        requires column.well_formed(),
-        ensures out.value.seeded(column,kind,out.visits.probes()),
-    ))]
-    pub(super) fn seed<R: Rows>(column: Column<'_, R>, kind: Inventory) -> slots::Answer<Self> {
-        let mut keys = Self::new();
-        let mut cursor = Cursor::all(column.head);
-        let mut visits = Scan::new();
-        proof! {keys.first(column,kind,cursor);}
-        #[cfg_attr(verus_keep_ghost,verus_spec(
-            invariant keys.collecting(column,kind,cursor,visits.probes()),
-            ensures cursor.limit()==0,
-            decreases cursor.limit(),
-        ))]
-        while let Some((rest, row)) = cursor.next(column.table, &mut visits) {
-            proof_decl! { let ghost prior=keys; }
-            match row.address.1 {
-                Selector::Member(part, name) if kind.includes(part) => {
-                    keys.insert((part, name));
-                }
-                _ => {}
-            }
-            proof! {prior.scanned(keys,column,kind,cursor,rest,row,visits.probes());}
-            cursor = rest;
-        }
-        slots::Answer {
-            value: keys,
-            visits,
-        }
-    }
-}
-
-pub(super) trait Tables: Sized {
-    type Fields: Keys;
-    type List: Readers;
-    type Pool: AnswerPool<Fields = Self::Fields>;
-    type Values: Store;
-    type Bitmap: Marks;
-    type Address;
-    type Entry;
-    type Index: Rows;
-    type Sets: walk::Sets;
-}
-
-pub(super) type Memory<H> = Answers<<H as Tables>::Pool, <H as Tables>::Values>;
-
-pub(super) type Network<'a, H> = (
-    &'a mut Inventories<<H as Tables>::Fields>,
-    &'a mut Subscriptions<<H as Tables>::List, Memory<H>>,
-    &'a mut Pending<<H as Tables>::Bitmap>,
-);
-
-#[cfg(not(verus_keep_ghost))]
-use core::marker::Sized as CatalogModel;
-
-pub(super) trait Catalog: Tables + CatalogModel {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        ensures *out.0==old(self).graph(),*out.1==old(self).subscriptions(),*out.2==old(self).worklist(),
-            *final(out.0)==final(self).graph(),*final(out.1)==final(self).subscriptions(),*final(out.2)==final(self).worklist(),
-            old(self).sources()==final(self).sources(),
-    ))]
-    fn network(&mut self) -> Network<'_, Self>;
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        requires id.0<self.sources().objects.len(),
-        ensures self.sources().describes(id,*out.0,out.1),
-    ))]
-    fn source(&self, id: OriginId) -> (&slots::Object<Self::Address, Self::Entry>, &Self::Index);
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.universe()==self.sources().sets))]
-    fn sets(&self) -> &Self::Sets;
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>
-        requires traversable(old(self),reader,(bases,Inventory::Accessors)),
-        ensures traced(old(self),final(self),reader,bases,out),
-    ))]
-    fn ancestors(&mut self, reader: InstanceId, bases: Provenance) -> Provenance;
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>
-        requires traversable(old(self),reader,query),
-        ensures selected(old(self),final(self),reader,query,out),
-    ))]
-    fn inventory_sources(&mut self, reader: InstanceId, query: Query) -> (Members, Option<Key>) {
-        let (bases, kind) = query;
-        match kind {
-            Inventory::Own => (
-                bases.members(),
-                if bases.is_open() {
-                    Some((Part::Data, Property::Any))
-                } else {
-                    None
-                },
-            ),
-            Inventory::Accessors => (self.ancestors(reader, bases).members(), None),
-        }
-    }
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(
-        requires access(old(self)),id.0<old(self).sources().objects.len(),!old(self).sources().object(id).invoke,
-        ensures shared(old(self),final(self),id),
-    ))]
-    fn publish(&mut self, id: OriginId);
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(
-        requires id.0<old(self).sources().objects.len(),old(keys).valid(),
-        ensures state(old(self))==state(final(self)),
-            old(self).sources().object(id).with_classes(*old(keys),*final(keys)),
-    ))]
-    fn inherited(&mut self, id: OriginId, keys: &mut Descriptors<Self::Fields>);
-
-    #[cfg_attr(verus_keep_ghost,verus_spec(id=>
-        requires access(old(self)),source.0<old(self).sources().objects.len(),
-            old(self).graph().room(),
-        ensures requested(old(self),final(self),(source,kind),id),
-            final(requests).log()==old(requests).log().push(source),
-    ))]
-    fn request_inventory(
-        &mut self,
-        requests: &mut Scan<OriginId>,
-        source: OriginId,
-        kind: Inventory,
-    ) -> InventoryId {
-        let source = requests.probe(source).index();
-        let address = (source, kind);
-        let (graph, readers, _) = self.network();
-        if let Some(id) = graph.find(address) {
-            return id;
-        }
-        let delivery = readers.delivery(Fact::Origin(source));
-        let (object, table) = self.source(source);
-        let column = Column {
-            table,
-            target: Target::Named(source),
-            head: object.slots,
-        };
-        let mut keys = Descriptors::seed(column, kind).value;
-        if object.accepts_caller_properties(delivery) {
-            if !matches!(object.name, slots::Origin::Invoke(_)) {
-                self.publish(source);
-            }
-            proof_decl! { let ghost prior=*self; }
-            let (_, readers, pending) = self.network();
-            readers.mark(pending, Fact::Origin(source));
-            proof! { issue(old(self),&prior,self,source); }
-        }
-        if kind == Inventory::Accessors {
-            self.inherited(source, &mut keys);
-        }
-        let id = self.network().0.register(address, keys);
-        proof! {
-            assert forall|k:Key| #[trigger] self.graph().local(id).to_set().contains(k)==old(self).sources().selects(address,k) by {}
-        }
-        id
-    }
-}
-
-#[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        requires connectable(old(host),ctx,inputs),
-        ensures connected(old(host),final(host),ctx,inputs),
-            costed() ==> out.bounded(old(host).sources().sets,change(old(host),ctx,inputs),walk::RADIX_HEIGHT),
-    ))]
-pub(super) fn connect<H: Catalog>(host: &mut H, ctx: Context, inputs: Members) -> Visits {
-    let target = ctx.1;
-    let (graph, _, _) = host.network();
-    let kind = graph.rows.at(target).kind;
-    let prior = graph
-        .connected
-        .insert(ctx, inputs)
-        .unwrap_or(Members::Empty);
-    proof! {
-        assert(graph.connected@==old(host).graph().connected@.insert(ctx,inputs));
-        assert(graph@==old(host).graph()@);
-    }
-    let delta = Difference {
-        current: inputs,
-        prior,
-    };
-    proof! {begin_links(old(host),host,ctx,inputs,delta,kind);}
-    proof_decl! { let ghost start=*host; }
-    let visits = attach(host, target, kind, delta);
-    proof! {
-        linked_sources(old(host),&start,host,ctx,inputs);
-        visits.ceiling(old(host).sources().sets,delta,walk::RADIX_HEIGHT);
-    }
-    visits
-}
-
-pub(super) struct Visits {
-    checks: Scan,
-    regions: Scan<Difference>,
-    current: Scan,
-    prior: Scan,
-}
-
-#[cfg_attr(verus_keep_ghost,verus_spec(out=>
-    requires accepts_sources(old(host),target,kind,delta,walk::RADIX_HEIGHT),
-    ensures wired(old(host),final(host),target,delta.required(old(host).sources().sets)),
-        costed() ==> out.bounded(old(host).sources().sets,delta,delta.rank(old(host).sources().sets)),
-    decreases delta.rank(old(host).sources().sets),
-))]
-fn attach<H: Catalog>(
-    host: &mut H,
-    target: InventoryId,
-    kind: Inventory,
-    delta: Difference,
-) -> Visits {
-    #[cfg(test)]
-    {
-        host.network().0.partitions += 1;
-    }
-    proof_decl! { let ghost depth=delta.rank(host.sources().sets); }
-    let mut regions = Scan::new();
-    let mut checks = Scan::new();
-    match regions
-        .probe(delta)
-        .index()
-        .partition(host.sets(), &mut checks)
-    {
-        Step::Done => Visits {
-            checks,
-            regions,
-            current: Scan::new(),
-            prior: Scan::new(),
-        },
-        Step::Split(left, right) => {
-            proof! {descend(host,host,target,kind,delta,depth,left);}
-            let first = attach(host, target, kind, left);
-            proof_decl! { let ghost mid=*host; }
-            proof! {descend(old(host),host,target,kind,delta,depth,right);}
-            let second = attach(host, target, kind, right);
-            proof! {reunite(old(host),&mid,host,target,delta,depth,left,right,first,second);}
-            Visits {
-                checks: checks.then(first.checks).then(second.checks),
-                regions: regions.then(first.regions).then(second.regions),
-                current: first.current.then(second.current),
-                prior: first.prior.then(second.prior),
-            }
-        }
-        Step::Scan => scan(host, target, kind, delta, regions, checks),
-    }
-}
-
-#[cfg_attr(verus_keep_ghost,verus_spec(out=>
-    requires accepts_sources(old(host),target,kind,delta,delta.rank(old(host).sources().sets)),
-        delta.planned(old(host).sources().sets,delta.rank(old(host).sources().sets),Step::Scan),
-        regions.probes()==1, costed() ==> checks.probes()==delta.comparison(old(host).sources().sets),
-    ensures wired(old(host),final(host),target,delta.required(old(host).sources().sets)),
-        costed() ==> out.bounded(old(host).sources().sets,delta,delta.rank(old(host).sources().sets)),
-))]
-fn scan<H: Catalog>(
-    host: &mut H,
-    target: InventoryId,
-    kind: Inventory,
-    delta: Difference,
-    regions: Scan<Difference>,
-    checks: Scan,
-) -> Visits {
-    let mut requests = Scan::new();
-    let mut ids = delta.current.walk();
-    let mut prior = delta.prior.walk();
-    proof! {initial(host,target,kind,delta,delta.rank(old(host).sources().sets),ids,prior);}
-    #[cfg_attr(verus_keep_ghost,verus_spec(
-        invariant accepts_sources(old(host),target,kind,delta,delta.rank(old(host).sources().sets)),
-            delta.planned(old(host).sources().sets,delta.rank(old(host).sources().sets),Step::Scan),
-            regions.probes()==1, costed() ==> checks.probes()==delta.comparison(old(host).sources().sets),scanning(old(host),host,target,delta,ids,prior),
-            requests.probes()+remaining(delta,ids,prior,old(host).sources().sets).len()==delta.required(old(host).sources().sets).len(),
-        decreases remaining(delta,ids,prior,old(host).sources().sets).len(),
-    ))]
-    loop {
-        proof_decl! { let ghost start=(*host,ids,prior); }
-        let Some(source) = ids.addition(&mut prior, host.sets()) else {
-            #[cfg(test)]
-            {
-                let counts = &mut host.network().0.words_examined;
-                counts.0 += ids.probes;
-                counts.1 += prior.probes;
-            }
-            proof! {finished_scan(old(host),host,target,delta,delta.rank(old(host).sources().sets),start.1,start.2,ids,prior);}
-            return Visits {
-                checks,
-                regions,
-                current: ids.into_loads(),
-                prior: prior.into_loads(),
-            };
-        };
-        proof! {available(old(host),host,target,kind,delta,delta.rank(old(host).sources().sets),start.1,start.2,source);}
-        #[cfg(test)]
-        {
-            host.network().0.origins_examined += 1;
-        }
-        let id = host.request_inventory(&mut requests, source, kind);
-        proof_decl! { let ghost prev=*host; }
-        let (g, r, p) = host.network();
-        g.propagate(r, p, id, Input::Inspection(target));
-        proof! {
-            attached(old(host),target,kind,delta,delta.rank(old(host).sources().sets),&start.0,start.1,start.2,source,&prev,id,host,ids,prior);
-        }
     }
 }

@@ -1,12 +1,6 @@
 use super::{Integer, Interval};
 use crate::join::Monotone;
-#[cfg(verus_keep_ghost)]
-use crate::laws::Order;
-#[cfg(verus_keep_ghost)]
-use vstd::prelude::*;
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Range {
     #[default]
@@ -23,11 +17,6 @@ impl Range {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires self.legal(()),other.legal(()),
-        ensures out.legal(()),
-            forall |x:int| #[trigger] out.admits(x)==(self.admits(x) && other.admits(x)),
-    ))]
     pub(super) fn intersect(self, other: Self) -> Self {
         match (self, other) {
             (Self::Bottom, _) | (_, Self::Bottom) => Self::Bottom,
@@ -44,11 +33,6 @@ impl Range {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures out.is_some() ==> out.unwrap().includes(domain) && self.inside(out.unwrap()),
-            forall |u:Integer| #[trigger] u.includes(domain) && self.inside(u) ==>
-                out.is_some() && out.unwrap().width()<=u.width(),
-    ))]
     fn include(self, domain: Integer) -> Option<Integer> {
         match self {
             Self::Bottom => Some(domain),
@@ -57,9 +41,6 @@ impl Range {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures out==self.le((),Self::Bounds(limits)),
-    ))]
     fn within(self, limits: Interval) -> bool {
         match self {
             Self::Bottom => true,
@@ -68,14 +49,11 @@ impl Range {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.inside(domain)))]
     pub(super) fn fits(self, domain: Integer) -> bool {
         self.within(domain.limits())
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.consecutive()))]
     pub(super) fn fits_exact_number(self) -> bool {
-        proof! { crate::numeric_spec::powers(); }
         self.within(Interval::CONSECUTIVE_DOUBLES)
     }
 
@@ -84,9 +62,6 @@ impl Range {
         domain.map_or(Self::Unknown, |domain| Self::Bounds(domain.limits()))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires self.legal(()), ensures self.conversion(domain,out),
-    ))]
     pub(super) fn converted(self, domain: Integer) -> Self {
         if self.fits(domain) {
             self
@@ -104,23 +79,13 @@ impl Range {
     }
 
     /// Only moving endpoints advance to the next representation boundary.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires self.legal(()), hull.legal(()), floor.legal(()), self.le((),hull),
-        ensures out.legal(()), hull.le((),out), self.le((),out),
-            self.accelerated(hull,floor,out),
-            forall |i:Integer| #[trigger] hull.inside(i) && floor.inside(i) ==> out.inside(i),
-    ))]
     pub(super) fn widen(self, hull: Self, floor: Self) -> Self {
         let (Self::Bounds(old), Self::Bounds(mut next)) = (self, hull) else {
             return hull;
         };
         let required = hull.join(floor);
-        proof! {hull.joined(floor,required);}
         let limits = match required {
-            Self::Bounds(span) => {
-                proof! {floor.compatible_span(next,span);}
-                span.envelope()
-            }
+            Self::Bounds(span) => span.envelope(),
             _ => Interval::FULL,
         };
         if next.lower < old.lower {
@@ -133,7 +98,6 @@ impl Range {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Monotone for Range {
     fn join(self, other: Self) -> Self {
         match (self, other) {
@@ -146,8 +110,6 @@ impl Monotone for Range {
 
 /// Literal integer values are eligible for specialization, but do not themselves impose
 /// wrapping semantics on an unconstrained TypeScript computation.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Fact {
     #[default]
@@ -159,9 +121,6 @@ pub(super) enum Fact {
 }
 
 impl Fact {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires range.legal(()), ensures range.converted_value(self,domain,out),
-    ))]
     pub(super) fn cast_range(self, range: Range, domain: Integer) -> Range {
         match self {
             Self::Original | Self::Numeric => Range::Bounds(domain.limits()),
@@ -169,7 +128,6 @@ impl Fact {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.combined(other,left,right,out)))]
     pub(super) fn join(self, other: Self, left: Range, right: Range) -> Self {
         let combined = match (self, other) {
             (Self::Bottom, fact) | (fact, Self::Bottom) => return fact,
@@ -194,7 +152,6 @@ impl Fact {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.fixed()))]
     pub(super) fn integer(self) -> Option<Integer> {
         if let Self::Integer(integer) = self {
             Some(integer)
@@ -203,9 +160,6 @@ impl Fact {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures out==(self is Numeric || self.lossless() && !preserves_integer),
-    ))]
     pub(super) fn needs_numeric(self, preserves_integer: bool) -> bool {
         match self {
             Self::Integer(i) => {
@@ -215,14 +169,11 @@ impl Fact {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.lossless()))]
     pub(super) fn needs_lossless_64(self) -> bool {
         self.needs_numeric(false)
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ResultDomain {
     Inferred,
@@ -239,8 +190,6 @@ impl From<Option<Integer>> for ResultDomain {
 }
 
 /// Each context argument has exactly one representation constraint.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ArgumentDomain {
     Original,
@@ -249,7 +198,6 @@ pub(super) enum ArgumentDomain {
 }
 
 impl ArgumentDomain {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.fixed()))]
     pub(super) fn integer(self) -> Option<Integer> {
         match self {
             Self::Integer(integer) => Some(integer),

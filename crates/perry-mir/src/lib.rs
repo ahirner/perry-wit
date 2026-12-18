@@ -3,14 +3,6 @@
 //! Dialect `perry` is built on [pliron]. Values of [RecordType] are references to
 //! closed-shape records, and every allocation carries a memory [Tier] that passes refine
 //! from `Unassigned`. Control-flow ops use shared dialect definitions from `pliron-control`.
-// The verification crate imports these erased macros from vstd.
-macro_rules! proof_decl {
-    ($($tokens:tt)*) => {};
-}
-macro_rules! proof {
-    ($($tokens:tt)*) => {};
-}
-
 mod aggregates;
 mod append;
 mod attrs;
@@ -48,7 +40,6 @@ mod semantics;
 mod signatures;
 pub use perry_abi::join;
 pub use signatures::Ty as SignatureType;
-pub mod scan;
 mod types;
 mod unwraps;
 mod variants;

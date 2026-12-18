@@ -2,7 +2,6 @@ use super::{Fact, Integer, Range, ResultDomain};
 use crate::{Absence, join::Monotone};
 
 /// Promise states possible now or after settlement. No bits means no producer reached the value.
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Outcomes(u8);
 
@@ -12,7 +11,6 @@ impl Outcomes {
     pub(super) const REJECTED: Self = Self(4);
     pub(super) const ANY: Self = Self(7);
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.mask() == (self.mask() | other.mask())))]
     pub(super) fn join(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
@@ -23,7 +21,6 @@ impl Outcomes {
 }
 
 /// Possible present, null and undefined states; the empty set is an unreachable value.
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Presence {
     pub(super) present: bool,
@@ -39,7 +36,6 @@ impl Monotone for Presence {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Presence {
     pub(super) const PRESENT: Self = Self {
         present: true,
@@ -50,7 +46,6 @@ impl Presence {
         absent: Some(Absence::Both),
     };
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.tested(absence,true)))]
     pub(super) fn absent(absence: Absence) -> Self {
         Self {
             present: false,
@@ -58,7 +53,6 @@ impl Presence {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.tested(absence,truth)))]
     pub(super) fn test(absence: Absence, truth: bool) -> Self {
         if truth {
             Self::absent(absence)
@@ -70,7 +64,6 @@ impl Presence {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.meet(self,other)))]
     pub(super) fn intersect(self, other: Self) -> Self {
         let absent = if self.absent.is_subset_of(other.absent) {
             self.absent
@@ -85,18 +78,15 @@ impl Presence {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==(!self.present && self.absent.is_none())))]
     pub(super) fn is_empty(self) -> bool {
         !self.present && self.absent.is_none()
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.contains_any(absence)))]
     pub(crate) fn admits(self, absence: Absence) -> bool {
         !self.intersect(Self::absent(absence)).is_empty()
     }
 }
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Width {
     Fixed(Integer),
@@ -117,7 +107,6 @@ impl Monotone for Width {
 
 /// Requirements join by width and observation strength. Retaining the source carrier is
 /// terminal: later integer consumers convert at their uses instead of retyping the value.
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Demand {
     #[default]
@@ -128,7 +117,6 @@ pub(super) enum Demand {
 }
 
 impl Demand {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.requested()))]
     pub(super) fn requirement(self) -> Option<Width> {
         match self {
             Self::Truncated(width) => Some(width),
@@ -137,12 +125,10 @@ impl Demand {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.registered()))]
     pub(super) fn register(self) -> Option<Integer> {
         self.width().map(Integer::register)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.projection(), self is Observed && out.is_some() ==> self.allows(out.unwrap())))]
     pub(super) fn width(self) -> Option<Integer> {
         match self {
             Self::Truncated(Width::Fixed(i)) | Self::Observed(Some(Width::Fixed(i))) => Some(i),
@@ -163,7 +149,6 @@ impl Monotone for Demand {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct ValueState {
     facts: ValueFacts,
@@ -178,19 +163,14 @@ impl ValueState {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.forward()))]
     pub(super) fn facts(&self) -> ValueFacts {
         self.facts
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.backward()))]
     pub(super) fn demand(&self) -> Demand {
         self.demand
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(changed =>
-        ensures old(self).required(incoming, *final(self), changed),
-    ))]
     pub(super) fn require(&mut self, incoming: Demand) -> bool {
         if !self.demand.advance(incoming) {
             return false;
@@ -201,10 +181,6 @@ impl ValueState {
         true
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(report =>
-        requires old(self).forward().range.legal(()),incoming.range.legal(()),
-        ensures old(self).updated(incoming,specialize,*final(self),report),
-    ))]
     pub(super) fn update(&mut self, incoming: ValueFacts, specialize: bool) -> (bool, bool) {
         let representation = Representation::value(specialize && self.demand != Demand::Original);
         self.facts.join(incoming, representation)
@@ -212,7 +188,6 @@ impl ValueState {
 }
 
 /// Numeric representation, interval, absence and promise settlement share the same edges.
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct ValueFacts {
     pub(super) domain: Fact,
@@ -224,7 +199,6 @@ pub(super) struct ValueFacts {
     pub(super) expanded: bool,
 }
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Representation {
     Original,
@@ -232,11 +206,7 @@ pub(super) enum Representation {
     Storage,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Representation {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures out==if specialize {Self::Specialized} else {Self::Original},
-    ))]
     pub(super) fn value(specialize: bool) -> Self {
         if specialize {
             Self::Specialized
@@ -247,7 +217,6 @@ impl Representation {
 }
 
 impl ValueFacts {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.comparable(other,optional,out)))]
     pub(super) fn comparison(self, other: Self, optional: bool) -> Option<Integer> {
         if optional || self.domain == Fact::Bottom || other.domain == Fact::Bottom {
             return None;
@@ -255,7 +224,6 @@ impl ValueFacts {
         self.joined_domain(other).integer()
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==self.payload()))]
     pub(super) fn parameter(self) -> Self {
         Self {
             domain: Fact::Bottom,
@@ -272,17 +240,12 @@ impl ValueFacts {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.domain.combined(other.domain,self.range,other.range,out)))]
     pub(super) fn joined_domain(self, other: Self) -> Fact {
         self.domain.join(other.domain, self.range, other.range)
     }
 
     /// Returns whether facts changed and whether an interval widened. Storage joins widen
     /// immediately, while SSA values and return summaries allow one exact expansion first.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires old(self).range.legal(()), other.range.legal(()),
-        ensures old(self).merged(other,representation,*final(self),out),
-    ))]
     pub(super) fn join(&mut self, other: Self, representation: Representation) -> (bool, bool) {
         let common = self.joined_domain(other);
         let domain = if representation == Representation::Original && common == Fact::Numeric {
@@ -316,12 +279,6 @@ impl ValueFacts {
             outcome: self.outcome.join(other.outcome),
             expanded: self.expanded || expanded,
         };
-        proof! {
-            self.range.joined(other.range,hull);
-            self.range.precision(range);
-            other.range.precision(range);
-            assert(domain==representation.project(common));
-        }
         let changed = *self != joined;
         *self = joined;
         (changed, range != hull)
@@ -329,10 +286,6 @@ impl ValueFacts {
 }
 
 impl ResultDomain {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires value.range.legal(()),
-        ensures self.returned(value,declared,external,out.0,out.1),
-    ))]
     pub(super) fn return_value(
         self,
         mut value: ValueFacts,

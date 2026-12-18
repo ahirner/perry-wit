@@ -34,13 +34,58 @@ impl Runtime {
     }
 }
 
-impl Default for GeneratedCalls {
-    fn default() -> Self {
-        Self::new()
+use super::protocol::{Sites, at};
+use crate::engine::types::ExprIdx;
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub(crate) struct GeneratedCalls {
+    pub(super) by_body: IdxVec<InstanceId, Sites<Runtime, InstanceId>>,
+    pub(super) iterations: Sites<InstanceId, IteratorTargets>,
+    pub(in crate::engine) shared: BTreeMap<Runtime, InstanceId>,
+}
+
+impl GeneratedCalls {
+    pub(super) fn register_body(&mut self) {
+        self.by_body.push(BTreeMap::new());
+    }
+
+    pub(crate) fn iteration(
+        &self,
+        caller: InstanceId,
+        site: Option<ExprIdx>,
+    ) -> Option<IteratorTargets> {
+        at(&self.iterations, site, caller)
+    }
+
+    pub(crate) fn target(
+        &self,
+        caller: Option<InstanceId>,
+        site: Option<ExprIdx>,
+        function: Runtime,
+    ) -> Option<InstanceId> {
+        if let Some(&target) = self.shared.get(&function) {
+            return Some(target);
+        }
+        at(self.by_body.at(caller?), site, function)
     }
 }
 
 impl<'h> Solver<'h, '_> {
+    pub(super) fn plan_runtime_call(
+        &mut self,
+        caller: InstanceId,
+        function: Runtime,
+    ) -> Result<(Option<ExprIdx>, InstanceId)> {
+        let site = self.generated_site(caller);
+        let target = self.resolve_runtime(caller, function)?;
+        self.generated_calls
+            .by_body
+            .at_mut(caller)
+            .insert((site, function), target);
+        Ok((site, target))
+    }
+
     /// Whether `caller` runs with native operations in place of runtime calls: a function of the
     /// runtime module other than a built-in member, which runs as source code does.
     pub(super) fn runs_natively(&self, caller: InstanceId) -> bool {
@@ -465,20 +510,22 @@ impl<'h> Solver<'h, '_> {
 impl Planner for Solver<'_, '_> {
     type Error = Diagnostic;
 
-    fn plans(&mut self) -> &mut GeneratedCalls {
-        &mut self.generated_calls
+    fn iterations(&mut self) -> &mut Sites<InstanceId, IteratorTargets> {
+        &mut self.generated_calls.iterations
     }
     fn active(&self) -> Option<(InstanceId, Option<Point>)> {
         self.facts.subscriptions.active_site
     }
-    fn failure(&mut self, caller: InstanceId, target: InstanceId) -> Ty {
-        self.callee_throws(caller, target)
+    fn resolve_runtime(&mut self, caller: InstanceId, function: Runtime) -> Result<InstanceId> {
+        let target = self.runtime_instance(function, Some(caller))?;
+        let reason = self.callee_throws(caller, target);
+        self.raise_type(reason);
+        Ok(target)
     }
-    fn raise(&mut self, t: Ty) {
-        self.raise_type(t);
-    }
+}
 
-    fn runtime_instance(
+impl Solver<'_, '_> {
+    pub(super) fn runtime_instance(
         &mut self,
         function: Runtime,
         caller: Option<InstanceId>,

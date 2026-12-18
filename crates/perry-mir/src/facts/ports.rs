@@ -1,7 +1,6 @@
 use super::{ArgumentDomain, Demand, Fact, Integer, Range, ResultDomain, ValueState};
 
 /// The declared WIT integer domain at `position`, if the signature has one there.
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==requested(domains@,position)))]
 pub(super) fn declared(domains: &[Option<Integer>], position: usize) -> Option<Integer> {
     if position < domains.len() {
         domains[position]
@@ -10,7 +9,6 @@ pub(super) fn declared(domains: &[Option<Integer>], position: usize) -> Option<I
     }
 }
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Argument {
     Number,
@@ -20,7 +18,6 @@ pub(super) enum Argument {
 }
 
 impl Argument {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.compatible(value, asynchronous, fixed, out)))]
     fn project(
         self,
         value: ValueState,
@@ -62,7 +59,6 @@ impl Argument {
 }
 
 impl Demand {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.expects(asynchronous,fixed)))]
     fn result(self, asynchronous: bool, fixed: Option<Integer>) -> ResultDomain {
         if asynchronous && self == Self::Original {
             ResultDomain::Original
@@ -79,7 +75,6 @@ impl Demand {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Port {
     Local,
@@ -95,9 +90,6 @@ pub(super) struct Contract<'a> {
 }
 
 impl Contract<'_> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures self.accepts(position,kind,state,out),
-    ))]
     pub(super) fn input(
         self,
         position: usize,
@@ -107,16 +99,12 @@ impl Contract<'_> {
         kind.project(state, self.asynchronous, declared(self.args, position))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures out==self.requires_result(position,demand),
-    ))]
     pub(super) fn output(self, position: usize, demand: Demand) -> ResultDomain {
         demand.result(self.asynchronous, declared(self.results, position))
     }
 }
 
 impl Port {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures self.forwards(change,out)))]
     pub(super) fn argument(self, change: Option<(ValueState, ValueState)>) -> Option<usize> {
         let Self::Input(i, _) = self else { return None };
         match change {
@@ -125,9 +113,6 @@ impl Port {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures self.step(contract,before,after,out),
-    ))]
     pub(super) fn change(
         self,
         contract: Contract<'_>,
@@ -158,7 +143,6 @@ impl Port {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Delta {
     Input(usize, ArgumentDomain, ArgumentDomain),

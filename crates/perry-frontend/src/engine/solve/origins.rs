@@ -164,18 +164,15 @@ type Slots = Interned<ProjectionId, Projection, FxBuildHasher>;
 #[cfg(test)]
 thread_local! { static SLOT_PROBES: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0,0)) }; }
 impl slots::Rows for Slots {
-    fn row(&self, id: perry_mir::scan::Position<ProjectionId>) -> Projection {
+    fn row(&self, id: ProjectionId) -> Projection {
         #[cfg(test)]
         SLOT_PROBES.update(|(rows, keys)| (rows + 1, keys));
-        self[id.index()]
+        self[id]
     }
-    fn locate(
-        &self,
-        address: perry_mir::scan::Position<(Target, Selector)>,
-    ) -> Option<ProjectionId> {
+    fn locate(&self, address: (Target, Selector)) -> Option<ProjectionId> {
         #[cfg(test)]
         SLOT_PROBES.update(|(rows, keys)| (rows, keys + 1));
-        self.id(&address.index())
+        self.id(&address)
     }
     fn append(&mut self, row: Projection) -> ProjectionId {
         self.insert(row)

@@ -3,10 +3,7 @@ use perry_wit_diagnostics::Result;
 use pliron::context::Context;
 use std::collections::BTreeMap;
 
-// The verification crate imports these erased macros from vstd.
-macro_rules! proof_decl {
-    ($($tokens:tt)*) => {};
-}
+// The verification crate imports this erased macro from vstd.
 macro_rules! proof {
     ($($tokens:tt)*) => {};
 }

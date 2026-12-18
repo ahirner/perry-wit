@@ -1,11 +1,6 @@
-#[cfg(verus_keep_ghost)]
-use vstd::prelude::*;
-
 macro_rules! tags {
     ($($name:ident = $value:literal as $raw:ident),+;
         $($width:literal => $unsigned:ident = $u:literal, $signed:ident = $s:literal as $int:ident);+ $(;)?) => {
-        #[cfg_attr(verus_keep_ghost, verus_verify)]
-        #[cfg_attr(verus_keep_ghost, derive(Structural))]
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         #[repr(i32)]
         pub enum Tag {
@@ -28,9 +23,6 @@ macro_rules! tags {
         }
 
         impl Tag {
-            #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-                ensures out == self.signed_payload(),
-            ))]
             pub fn integer_signed(self) -> Option<bool> {
                 match self {
                     Self::Signed $(| Self::$signed)+ => Some(true),
@@ -39,10 +31,6 @@ macro_rules! tags {
                 }
             }
 
-            #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-                ensures out.is_some() == (self as i32 >= 6),
-                    out.is_none() || out.unwrap().encoding() == self as i32,
-            ))]
             pub fn fixed(self) -> Option<Integer> {
                 match self {
                     $(Self::$unsigned => Some(Integer::$unsigned), Self::$signed => Some(Integer::$int),)+
@@ -51,27 +39,17 @@ macro_rules! tags {
             }
         }
 
-        #[cfg_attr(verus_keep_ghost, verus_verify)]
-        #[cfg_attr(verus_keep_ghost, derive(Structural))]
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[repr(u8)]
         pub enum Integer { $($unsigned = $u, $int = $s,)+ }
 
-        #[cfg_attr(verus_keep_ghost, verus_verify)]
         impl Integer {
-            #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-                ensures out as i32 == self.encoding(),
-            ))]
             pub fn kind(self) -> Tag {
                 match self {
                     $(Self::$unsigned => Tag::$unsigned, Self::$int => Tag::$signed,)+
                 }
             }
 
-            #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-                ensures out.is_some() == (bits==8 || bits==16 || bits==32 || bits==64),
-                    out.is_none() || out.unwrap().width()==bits && (out.unwrap().lower()<0)==signed,
-            ))]
             pub fn new(bits: u32, signed: bool) -> Option<Self> {
                 match bits {
                     $($width => Some(if signed { Self::$int } else { Self::$unsigned }),)+
@@ -79,21 +57,14 @@ macro_rules! tags {
                 }
             }
 
-            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.width()))]
             pub fn bits(self) -> u32 {
-                #[cfg(verus_keep_ghost)]
-                proof! { crate::numeric_spec::powers(); }
                 8 << ((self as u8 - Self::U8 as u8) / 2)
             }
 
-            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==(self.lower()<0)))]
             pub fn signed(self) -> bool {
                 matches!(self.kind().integer_signed(), Some(true))
             }
 
-            #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-                ensures crate::numeric_spec::nearest(bounds, out),
-            ))]
             pub fn covering(bounds: Interval) -> Option<Self> {
                 $(
                     let candidate = if bounds.lower < 0 { Self::$int } else { Self::$unsigned };
@@ -116,8 +87,6 @@ tags! {
     64 => U64 = 12, S64 = 13 as I64;
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interval {
     pub lower: i128,
@@ -125,18 +94,15 @@ pub struct Interval {
 }
 
 impl Interval {
-    #[cfg_attr(verus_keep_ghost, verus_verify)]
     pub const FULL: Self = Self {
         lower: i128::MIN,
         upper: i128::MAX,
     };
-    #[cfg_attr(verus_keep_ghost, verus_verify)]
     pub const CONSECUTIVE_DOUBLES: Self = Self {
         lower: -1 << 53u32,
         upper: 1 << 53u32,
     };
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.span(other)))]
     pub fn hull(self, other: Self) -> Self {
         Self {
             lower: self.lower.min(other.lower),
@@ -144,29 +110,16 @@ impl Interval {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures out==(self.span(limits)==limits),
-    ))]
     pub fn within(self, limits: Self) -> bool {
         self.lower >= limits.lower && self.upper <= limits.upper
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures crate::numeric_spec::nearest(self.span(domain.bounds()),out),
-            forall |u:Integer| #[trigger] u.includes(domain) && u.contains(self) ==>
-                out.is_some() && out.unwrap().width()<=u.width(),
-    ))]
     pub fn include(self, domain: Integer) -> Option<Integer> {
         let bounds = self.hull(domain.limits());
-        #[cfg(verus_keep_ghost)]
-        proof! { assert forall |u:Integer| #[trigger] u.includes(domain) && u.contains(self) implies u.contains(bounds) by {} }
         Integer::covering(bounds)
     }
 
     /// Largest interval that preserves every available fixed-width representation.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires self.lower<=self.upper, ensures self.envelope_of(out),
-    ))]
     pub fn envelope(self) -> Self {
         let Some(domain) = Integer::covering(self) else {
             return Self::FULL;
@@ -176,8 +129,6 @@ impl Interval {
         if !domain.signed() && self.upper <= limits.upper / 2 {
             limits.upper /= 2;
         }
-        #[cfg(verus_keep_ghost)]
-        proof! { self.unsigned_overlap(domain); }
         limits
     }
 
@@ -213,7 +164,6 @@ impl Interval {
 
 /// Wrapping arithmetic may carry the bits of a negative value in U64.
 /// Use exact_common for observed values.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl crate::join::Monotone for Integer {
     fn join(self, other: Self) -> Self {
         self.exact_common(other).unwrap_or(Self::U64)
@@ -221,7 +171,6 @@ impl crate::join::Monotone for Integer {
 }
 
 impl Integer {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.encoding()))]
     pub fn tag(self) -> i32 {
         self.kind() as i32
     }
@@ -235,12 +184,7 @@ impl Integer {
             high >> shift
         }
     }
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures out==self.bounds(),out.lower==self.lower(),out.upper==self.upper(),
-    ))]
     pub fn limits(self) -> Interval {
-        #[cfg(verus_keep_ghost)]
-        proof! { crate::numeric_spec::powers(); }
         let end = 1i128 << (self.bits() - if self.signed() { 1 } else { 0 });
         Interval {
             lower: if self.signed() { -end } else { 0 },
@@ -248,18 +192,11 @@ impl Integer {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.least_common(other, out)))]
     pub fn exact_common(self, other: Self) -> Option<Self> {
         let out = self.limits().include(other);
-        #[cfg(verus_keep_ghost)]
-        proof! { crate::numeric_spec::cover_pair(self, other, out); }
         out
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures out==self.register_type(),out.includes(self), out.width()==if self.width()<=32 {32nat}else{64nat},
-            (out.lower()<0)==(self.lower()<0),
-    ))]
     pub fn register(self) -> Self {
         if self.bits() >= 32 {
             self

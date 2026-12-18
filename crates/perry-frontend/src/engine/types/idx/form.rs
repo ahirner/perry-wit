@@ -1,7 +1,6 @@
 use super::{CasesId, ClassInstId, LocId, PropertiesId, Ty, TypeListId};
 use perry_mir::{RegexShape, ValueKind};
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum CellKind {
     Array,
@@ -18,7 +17,6 @@ impl CellKind {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Form<N, H, F, C> {
     Bottom,
@@ -85,9 +83,6 @@ impl<N, H, F, C> Form<N, H, F, C> {
         matches!(self, Self::Cell { kind, .. } if kind.is_array())
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        ensures out.is_some()==(self is Func),if let Self::Func(f)=self {out==Some(f)}else{out==None},
-    ))]
     pub(crate) fn function(self) -> Option<F> {
         match self {
             Self::Func(f) => Some(f),
@@ -95,7 +90,6 @@ impl<N, H, F, C> Form<N, H, F, C> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==self.future()))]
     pub(in crate::engine) fn is_promise(&self) -> bool {
         matches!(
             self,
@@ -107,13 +101,6 @@ impl<N, H, F, C> Form<N, H, F, C> {
         )
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>
-        ensures out is Some && out.unwrap() is Number <==> self is Number || self is Int32 || self is NumberLiteral,
-            out is Some && out.unwrap() is String <==> self is String || self is Literal,
-            out is Some && out.unwrap() is Boolean <==> self is Boolean || self is BooleanLiteral,
-            out is Some && out.unwrap() is BigInt <==> self is BigInt,
-            out.is_some() <==> self.primitive(),
-    ))]
     pub(crate) fn scalar(self) -> Option<ValueKind> {
         use ValueKind as K;
         Some(match self {
@@ -126,34 +113,7 @@ impl<N, H, F, C> Form<N, H, F, C> {
     }
 }
 
-// A binary64 is an i32 exactly when its significand is divisible by the
-// denominator, with separate cases for positive zero and -2^31.
-#[cfg_attr(verus_keep_ghost, verus_spec(out=> ensures out==integer(bits)))]
-fn integer_literal(bits: u64) -> bool {
-    proof! { integer_minimum(bits); }
-    if bits == 0 || bits == 0xc1e0_0000_0000_0000 {
-        return true;
-    }
-    let exponent = (bits >> 52) & 2047;
-    if !(1023..1054).contains(&exponent) {
-        return false;
-    }
-    let shift = 1075 - exponent;
-    proof! {aligned(bits,shift);}
-    bits & ((1u64 << shift) - 1) == 0
-}
-
 impl<N, H, F, C> Form<N, H, F, C> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=> ensures out==self.integral()))]
-    pub(crate) fn fits_int32(self) -> bool {
-        match self {
-            Self::Int32 => true,
-            Self::NumberLiteral(bits) => integer_literal(bits),
-            _ => false,
-        }
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=> ensures self.widened_to(ty,out)))]
     pub(crate) fn widened(self, ty: Ty) -> Ty {
         match self {
             Self::Literal(_) => Ty::STRING,

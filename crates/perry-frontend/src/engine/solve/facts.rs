@@ -504,16 +504,19 @@ impl Index<LocId> for Facts {
 pub(super) type ReaderList = smallvec::SmallVec<[Reader; 3]>;
 pub(super) type Subscriptions = subscriptions::Subscriptions<ReaderList, ReadCache>;
 
-impl crate::engine::sorted::List<Reader> for ReaderList {
+impl subscriptions::Readers for ReaderList {
     fn items(&self) -> &[Reader] {
         self.as_slice()
     }
-    fn insert_at(&mut self, index: usize, value: Reader) {
-        self.insert(index, value);
+    fn include(&mut self, reader: Reader) -> usize {
+        match self.binary_search(&reader) {
+            Ok(i) => i,
+            Err(i) => {
+                self.insert(i, reader);
+                i
+            }
+        }
     }
-}
-
-impl subscriptions::Readers for ReaderList {
     fn empty() -> Self {
         Self::new()
     }
@@ -523,6 +526,41 @@ impl subscriptions::Readers for ReaderList {
 }
 
 impl Subscriptions {
+    pub(super) fn check_reader(&self, reader: InstanceId) {
+        assert!(matches!(self.active_site,Some((owner,_)) if owner==reader));
+    }
+
+    pub(super) fn read_cache(&mut self, reader: InstanceId) -> &mut ReadCache {
+        self.check_reader(reader);
+        &mut self.cache
+    }
+
+    pub(super) fn delivery(&self, fact: Fact) -> Delivery {
+        let (kind, id) = fact.key();
+        match self.rows[kind].get(id) {
+            Some(row) => row.delivery,
+            None => Delivery::Never,
+        }
+    }
+
+    #[inline]
+    pub(super) fn read(&mut self, reader: InstanceId, fact: Fact) -> Delivery {
+        self.subscribe(reader, fact, false)
+    }
+
+    #[inline]
+    pub(super) fn project(&mut self, reader: InstanceId, fact: Fact) -> Delivery {
+        self.subscribe(reader, fact, true)
+    }
+
+    pub(super) fn observed(&self, fact: Fact) -> bool {
+        let (kind, id) = fact.key();
+        match self.rows[kind].get(id) {
+            Some(row) => !row.readers.is_empty(),
+            None => false,
+        }
+    }
+
     pub(super) fn retain(&mut self, mut live: impl FnMut(Reader) -> bool) {
         for row in self.rows.iter_mut().flatten() {
             row.readers.retain(|reader| live(*reader));

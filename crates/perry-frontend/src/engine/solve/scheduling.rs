@@ -1,19 +1,8 @@
-use super::{Idx, InstanceId, InvocationId};
-use crate::engine::sorted::Rank;
+use super::{Idx, Reader, subscriptions::Notify};
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) enum Reader {
-    Body(InstanceId),
-    Callback(InvocationId),
-}
-
-impl Rank for Reader {
-    fn rank(self) -> u64 {
-        match self {
-            Self::Body(id) => id.index() as u64,
-            Self::Callback(id) => (u32::MAX as u64) + 1 + id.index() as u64,
-        }
+impl<B: Marks> Notify for Pending<B> {
+    fn insert(&mut self, reader: Reader) {
+        Pending::insert(self, reader);
     }
 }
 

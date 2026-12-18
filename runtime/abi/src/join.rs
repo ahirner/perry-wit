@@ -2,21 +2,16 @@
 use core::cmp::Eq as Evidence;
 
 pub trait Monotone: Copy + PartialEq + Evidence {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>
-        requires self.legal(()),other.legal(()), ensures least((),self,other,out),
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures least(self,other,out)))]
     fn join(self, other: Self) -> Self;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>
-        requires self.legal(()),other.legal(()), ensures out==self.le((),other),
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.le(other)))]
     fn is_subset_of(self, other: Self) -> bool {
         self.join(other) == other
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(changed=>
-        requires old(self).legal(()),incoming.legal(()),
-        ensures advanced((),*old(self),incoming,*final(self),changed),
+        ensures advanced(*old(self),incoming,*final(self),changed),
     ))]
     fn advance(&mut self, incoming: Self) -> bool {
         let next = self.join(incoming);

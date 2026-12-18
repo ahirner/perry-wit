@@ -864,7 +864,11 @@ export function modes(flag: number) {
         return -1;
     }
     function* relay() { yield* source; }
-    return first.apply(null, source) * 1000 + first(...source) * 100 + read(source) * 10 + Number(relay().next().value);
+    const iterated = read(source);
+    if (source[Symbol.iterator]().next().value !== iterated) return -1;
+    if (Array.from(source)[0] !== iterated) return -2;
+    return first.apply(null, source) * 1000 + first(...source) * 100
+        + iterated * 10 + Number(relay().next().value);
 }
 
 export function run() {

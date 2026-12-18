@@ -1,6 +1,17 @@
+use super::Selector;
 use crate::coverage::{add,accumulate,accumulated,concatenate};
 verus! {
 pub(super) trait KeyView:Sized { spec fn entries(&self)->Seq<Key>; }
+
+pub(super) open spec fn offered<T:KeyView>(a:&T,b:&T,key:Key,changed:bool)->bool {
+    &&& b.entries()==add(a.entries(),key)
+    &&& changed==!a.entries().contains(key)
+    &&& b.entries().len()<=usize::MAX
+}
+
+pub(super) open spec fn at<T:KeyView>(s:&T,i:usize)->Option<Key> {
+    if i<s.entries().len() {Some(s.entries()[i as int])} else {None}
+}
 
 pub(super) open spec fn cross(key:Key)->Key {
     (key.0,crate::property::unknown(key.1))
@@ -104,7 +115,7 @@ impl<S:Keys> Descriptors<S> {
 
     // One bulk copy charges the existing prefix. Each later local insertion
     // charges exactly one image offer, even when the image stays unchanged.
-    spec fn overhead(self)->nat {if self.image.is_some() {self.local.entries().len()} else {0}}
+    pub(super) closed spec fn overhead(self)->nat {if self.image.is_some() {self.local.entries().len()} else {0}}
 
     spec fn occupied(self)->nat {
         let Descriptors{local,image,attempts,copies,projected}=self;
@@ -143,28 +154,6 @@ use crate::property::{matches_slot,NameModel};
 verus! {
 pub(super) open spec fn observes<T:NameModel>(t:&T,q:Selector,s:Seq<Key>)->bool {
     exists |k:Key| #[trigger] s.to_set().contains(k) && matches_slot(t,q,Selector::Member(k.0,k.1))
-}
-
-impl Parts {
-    pub(crate) closed spec fn contains(self, p:Part) -> bool {
-        self.0@[match p {Part::Data=>0int,Part::Getter=>1int,Part::Setter=>2int}]
-    }
-    pub(crate) closed spec fn reflects(self,p:Part)->bool {
-        exists|q:Part| #[trigger] self.contains(q) && (p==Part::Data)==(q==Part::Data)
-    }
-}
-
-pub(super) closed spec fn describes<T:NameModel>(t:&T,key:Property,s:Seq<Key>,out:Parts)->bool {
-    forall|p:Part| #[trigger] out.contains(p)==observes(t,Selector::Own(p,key),s)
-}
-proof fn extended<T:NameModel>(t:&T,key:Property,s:Seq<Key>,out:Parts)
-    requires s.len()>0,forall|p:Part| #[trigger] out.contains(p)==
-        (observes(t,Selector::Own(p,key),s.drop_last()) || matches_slot(t,Selector::Own(p,key),Selector::Member(s.last().0,s.last().1))),
-    ensures describes(t,key,s,out),
-{
-    assert forall|p:Part| #[trigger] out.contains(p)==observes(t,Selector::Own(p,key),s) by {
-        crate::coverage::last_witness(s,|k:Key|matches_slot(t,Selector::Own(p,key),Selector::Member(k.0,k.1)));
-    }
 }
 
 proof fn factor_lookup<T:NameModel>(t:&T,q:Selector,s:Seq<Key>)

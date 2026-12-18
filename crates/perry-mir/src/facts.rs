@@ -536,11 +536,11 @@ type Work = requirements::Job<heap::ObjectId>;
 type Worklist = requirements::Queue<heap::ObjectId, HSet<Work>>;
 
 impl crate::worklist::Marks<Work> for HSet<Work> {
-    fn enable(&mut self, item: crate::scan::Position<Work>) -> bool {
-        self.insert(item.index())
+    fn enable(&mut self, item: Work) -> bool {
+        self.insert(item)
     }
-    fn disable(&mut self, item: crate::scan::Position<Work>) -> bool {
-        self.remove(&item.index())
+    fn disable(&mut self, item: Work) -> bool {
+        self.remove(&item)
     }
     fn marked(&self, item: Work) -> bool {
         self.contains(&item)
@@ -821,7 +821,7 @@ impl Analysis for ProgramFacts {
                 Work::Operation(id, index) => solver.process(ctx, id, index)?,
                 Work::Argument(id, index, position) => solver.argument(ctx, id, index, position)?,
                 Work::ResultDemand(id, position) => {
-                    requirements::deliver(&mut solver, id, position, &mut crate::scan::Scan::new())
+                    requirements::deliver(&mut solver, id, position)
                 }
                 Work::OpenObject(object) => solver.open_object(ctx, object)?,
             }

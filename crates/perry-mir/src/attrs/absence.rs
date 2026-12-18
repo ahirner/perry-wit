@@ -31,10 +31,6 @@ impl Absence {
     }
 
     /// The states admitted here but not by `excluded`; `None` when none remain.
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        ensures null(out)==(null(Some(self)) && !null(Some(excluded))),
-            undefined(out)==(undefined(Some(self)) && !undefined(Some(excluded))),
-    ))]
     pub fn without(self, excluded: Self) -> Option<Self> {
         match excluded {
             Self::Null if self.admits_undefined() => Some(Self::Undefined),

@@ -1,7 +1,7 @@
-use super::{InvocationId, LocalId, LocalIdx};
+use super::{InvocationId, LocId, LocalId, LocalIdx};
 use crate::engine::types::{Form, NameId, OriginId, OriginSetId, Structure, Ty};
 #[cfg(not(verus_keep_ghost))]
-use core::marker::Sized as NameModel;
+use core::marker::{Sized as CandidateList, Sized as LiteralModel, Sized as NameModel};
 
 pub(super) trait Names: NameModel {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out@==self.spelling(name)))]
@@ -11,7 +11,6 @@ pub(super) trait Names: NameModel {
     fn numeric(&self, name: NameId) -> bool;
 }
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum CallProbe {
     Known,
@@ -21,7 +20,6 @@ pub(super) enum CallProbe {
 // Lookup slots use the settled empty type when a callback has no addressable arm.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl CallProbe {
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures evidence(out,Some(self))))]
     pub(super) fn evidence(self) -> Ty {
         match self {
             Self::Opaque => Ty::NEVER,
@@ -29,9 +27,6 @@ impl CallProbe {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        ensures forall|prior:Option<Self>| #[trigger] evidence(ty,prior) ==> prior==out,
-    ))]
     pub(super) fn observed(ty: Ty) -> Option<Self> {
         match ty {
             Ty::BOTTOM => None,
@@ -49,7 +44,6 @@ pub(super) enum Probe {
     Holes,
 }
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(super) enum Inventory {
     Own,
@@ -77,7 +71,6 @@ pub(super) enum Property {
     Any,
 }
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Write {
     Property(Option<OriginId>, Property),
@@ -117,9 +110,6 @@ pub(super) enum Selector {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Property {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>
-        ensures i<4294967295 ==> out==Self::Item(i as u32), i>=4294967295 ==> out==Self::Any,
-    ))]
     pub(super) fn item(i: usize) -> Self {
         if i < u32::MAX as usize {
             Self::Item(i as u32)
@@ -178,7 +168,6 @@ impl Selector {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Value {
     pub(super) ty: Ty,
@@ -234,7 +223,6 @@ pub(super) enum Members {
 }
 
 impl Provenance {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=> ensures out==self.sources()))]
     pub(super) fn members(self) -> Members {
         match self {
             Self::Pending | Self::Parameter(_) | Self::Field(..) => Members::Empty,
@@ -243,27 +231,22 @@ impl Provenance {
     }
 
     pub(super) const EMPTY: Self = Self::Known(Members::Empty);
-    #[cfg_attr(verus_keep_ghost, verus_verify)]
     pub(super) const UNKNOWN: Self = Self::Open(Members::Empty);
 
     pub(super) fn one(id: OriginId) -> Self {
         Self::Known(Members::One(id))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out=>ensures out==(self is Open)))]
     pub(super) fn is_open(self) -> bool {
         matches!(self, Self::Open(_))
     }
 }
 
-#[cfg(not(verus_keep_ghost))]
-use core::marker::Sized as LiteralModel;
-
 pub(super) trait Literals: Structure + Names + LiteralModel {
     type Context;
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires crate::lattice::canonical(old(self)),
-        ensures crate::records_spec::keeps_types(old(self),final(self)),final(self).spelling(out)==old(self).text(name),
+        ensures crate::records::keeps_types(old(self),final(self)),final(self).spelling(out)==old(self).text(name),
     ))]
     fn intern_symbol(&mut self, ctx: &Self::Context, name: Self::Name) -> NameId;
 }
@@ -279,7 +262,7 @@ impl Property {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires valid_args(old(types),args@),
-        ensures crate::records_spec::keeps_types(old(types),final(types)),resolves(old(types),final(types),args@,spread,self,out),
+        ensures crate::records::keeps_types(old(types),final(types)),resolves(old(types),final(types),args@,spread,self,out),
     ))]
     pub(super) fn import_property<T: Literals>(
         self,
@@ -308,7 +291,7 @@ impl Property {
 impl Selector {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires valid_args(old(types),args@),
-        ensures crate::records_spec::keeps_types(old(types),final(types)),rebased(old(types),final(types),args@,spread,self,out),
+        ensures crate::records::keeps_types(old(types),final(types)),rebased(old(types),final(types),args@,spread,self,out),
     ))]
     pub(super) fn import_key<T: Literals>(
         self,
@@ -325,6 +308,39 @@ impl Selector {
             }
             Self::Absent(k) => Self::Absent(k.import_property(types, ctx, args, spread)),
             _ => self,
+        }
+    }
+}
+
+pub(super) trait Candidates: CandidateList {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures step(old(self),final(self),out)))]
+    fn next_slot(&mut self) -> Option<(Selector, LocId)>;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures direct(types,field,old(self),out)))]
+    fn exclusive_data<T: Names>(&mut self, types: &T, field: Property) -> Option<LocId> {
+        let mut slot = None;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant examined(types,field,old(self),self,slot),
+            decreases self.remaining().len(),
+        ))]
+        loop {
+            let Some((selector, id)) = self.next_slot() else {
+                return slot;
+            };
+            proof! {
+                self.remaining().lemma_push_to_set_commute((selector,id));
+                assert(old(self).remaining().to_set().contains((selector,id)));
+            }
+            match selector {
+                Selector::Member(Part::Data, k) if k == field => slot = Some(id),
+                Selector::Member(_, k) | Selector::Absent(k) => {
+                    if k.overlaps(field, types) {
+                        return None;
+                    }
+                }
+                Selector::Prototype | Selector::Integrity => return None,
+                _ => {}
+            }
         }
     }
 }
