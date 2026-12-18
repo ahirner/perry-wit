@@ -124,6 +124,16 @@ fn a_late_inspection_slot_cannot_detach_an_earlier_alias() {
         let [a, b] = [100, 101].map(|i| s.facts.input(owner, Port::Parameter(i)));
         s.facts.subscriptions.active_site = Some((owner, None));
         let both = s.facts.origins.join(a, b);
+        let child = s.facts.input(owner, Port::Parameter(102));
+        let reader = Reader::Body(owner);
+        assert_eq!(s.lookup_chain(owner, child), child);
+        s.facts.pending.cancel(reader);
+        s.store(owner, child, Selector::Prototype, Value::dynamic(b));
+        assert!(
+            s.facts.pending.contains(reader),
+            "first prototype did not wake reader"
+        );
+        assert_eq!(s.lookup_chain(owner, child), s.facts.origins.join(child, b));
         let kind = Inventory::Accessors;
         assert!(s.inspect_properties(owner, a, kind).keys.is_empty());
         assert!(s.inspect_properties(owner, both, kind).keys.is_empty());
@@ -134,6 +144,12 @@ fn a_late_inspection_slot_cannot_detach_an_earlier_alias() {
             s.inspect_properties(owner, both, kind).keys,
             &[(Getter, name)],
             "stale aggregate after registering the second origin"
+        );
+        s.store(owner, child, Selector::Prototype, Value::dynamic(a));
+        assert_eq!(
+            s.inspect_properties(owner, child, kind).keys,
+            &[(Getter, name)],
+            "stale inherited accessor"
         );
         let args = [Property::Argument(0), Property::Argument(1)];
         s.facts.slot(target, Member(Setter, args[0]));
@@ -186,7 +202,7 @@ fn accessor_connections_follow_growth_on_the_same_call_edge() {
             let Origin::Load(_, _, bases) = s.facts.origins.objects[input].name else {
                 panic!("missing caller read")
             };
-            bases
+            Provenance::Known(bases)
         };
         assert_eq!(deferred(s, Data), other);
         assert_eq!(deferred(s, Getter), other);
@@ -677,6 +693,12 @@ for (let key of ["x", "y"]) {
   changed[key] = b;
 }
 const other = changed.other;
+const original: any = {plain: a};
+Object.defineProperty(original, "computed", {get: () => b});
+const plain = Object.getOwnPropertyDescriptor(original, "plain");
+const computed = Object.getOwnPropertyDescriptor(original, "computed");
+const restored = Object.defineProperties({}, Object.getOwnPropertyDescriptors(original));
+console.log(plain.value, computed.get, restored.plain, restored.computed);
 console.log(first, second, left, right, missing, saved, request, response, other, eitherX, eitherY);
 "#,
         |s, owner| {
@@ -702,6 +724,27 @@ console.log(first, second, left, right, missing, saved, request, response, other
                     assert_eq!(actual, expected, "{name}");
                 }
             }
+            s.facts.subscriptions.active_site = Some((owner, None));
+            let mut contains = |object, part, field| {
+                let base = binding(s, owner, object).origin;
+                let key = Property::Field(s.types.intern_name(field));
+                s.inspect_properties(owner, base, Inventory::Own)
+                    .keys
+                    .contains(&(part, key))
+            };
+            assert!(contains("plain", Data, "value"));
+            assert!(!contains("plain", Data, "get"));
+            assert!(!contains("plain", Data, "set"));
+            assert!(contains("computed", Data, "get"));
+            assert!(
+                contains("computed", Data, "set"),
+                "getter descriptor omitted its setter field"
+            );
+            assert!(!contains("computed", Data, "value"));
+            assert!(contains("restored", Data, "plain"));
+            assert!(contains("restored", Getter, "computed"));
+            assert!(!contains("restored", Getter, "plain"));
+            assert!(!contains("restored", Setter, "plain"));
         },
     );
 }
@@ -993,14 +1036,13 @@ console.log(result);
 
 #[test]
 fn implicit_step_writes_reach_only_the_aliased_property() {
-    inspect(
-        r#"
+    let source = r#"
 const initial = [1], replacement = [2];
 const box = {item: initial}, other = {item: initial};
 const alias = box;
 const source = new Int32Array([1]);
 Object.assign(source, {
-    [Symbol.iterator]() {
+    [key]() {
         return { next() { alias.item = replacement; return {value: 7, done: false}; } };
     }
 });
@@ -1008,8 +1050,12 @@ let seen = initial;
 for (const n of source) { seen = box.item; break; }
 const untouched = other.item;
 console.log(seen === replacement, untouched === initial);
-"#,
-        |s, owner| {
+"#;
+    for key in [
+        "Symbol.iterator",
+        r#"(JSON.parse("true") ? Symbol.iterator : "unused")"#,
+    ] {
+        inspect(&source.replace("[key]", &format!("[{key}]")), |s, owner| {
             let initial = binding(s, owner, "initial").origin;
             let replacement = single(binding(s, owner, "replacement").origin);
             let seen = binding(s, owner, "seen").origin;
@@ -1018,8 +1064,8 @@ console.log(seen === replacement, untouched === initial);
                 s.facts.origins.ids(seen).any(|id| id == replacement),
                 "next write missing from later read"
             );
-        },
-    );
+        });
+    }
 }
 
 #[test]
@@ -1139,7 +1185,7 @@ fn named_field_layout_only_visits_applicable_slots() {
                     if i < 2 * width {
                         Property::Field(name)
                     } else {
-                        Property::Symbol(Some(name))
+                        Property::Symbol(name)
                     },
                 )
             })
@@ -1337,7 +1383,7 @@ fn growing_source_sets_deliver_only_changed_members() {
                 let source = origins[(i * 17) % n];
                 s.facts.slot(
                     Target::Named(single(source)),
-                    Member(Data, Property::Item(i)),
+                    Member(Data, Property::item(i)),
                 );
                 bases = s.facts.origins.join(bases, source);
                 let offers = if i == 0 { n } else { 2 };
@@ -1372,7 +1418,7 @@ fn growing_source_sets_deliver_only_changed_members() {
             assert!(
                 keys.iter()
                     .copied()
-                    .eq((0..n).map(|i| (Data, Property::Item(i))))
+                    .eq((0..n).map(|i| (Data, Property::item(i))))
             );
             let graph = &s.facts.origins.inventories;
             calls = graph.origins_examined - calls;
@@ -1401,7 +1447,7 @@ fn growing_source_sets_deliver_only_changed_members() {
                 "second caller replayed established descriptors"
             );
             assert_eq!(attempts, n);
-            let late = Property::Item(n);
+            let late = Property::item(n);
             s.facts
                 .slot(Target::Named(single(origins[0])), Member(Data, late));
             assert!(

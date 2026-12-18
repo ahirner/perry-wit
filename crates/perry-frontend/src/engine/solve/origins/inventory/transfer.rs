@@ -152,27 +152,58 @@ impl<S: Keys> Descriptors<S> {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out=>
-    ensures out==observes(types,selector,keys@),
-        out==observes(types,selector,summary(keys@)),
-))]
-pub(super) fn overlaps<T: Names>(types: &T, keys: &[Key], selector: Selector) -> bool {
-    proof! {factor_lookup(types,selector,keys@);}
-    #[cfg_attr(verus_keep_ghost,verus_spec(it=>
-        invariant it.seq().unref()==keys@,observes(types,selector,keys@)==observes(types,selector,summary(keys@)),
-            !observes(types,selector,keys@.take(it.index@)),
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Parts([bool; 3]);
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Parts {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures forall|p:Part| #[trigger] out.contains(p)==(p==part)))]
+    pub(crate) fn single(part: Part) -> Self {
+        let mut parts = Self([false; 3]);
+        parts.include(part);
+        parts
+    }
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.contains(part)))]
+    pub(crate) fn has(self, part: Part) -> bool {
+        self.0[part as usize]
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(
+        ensures forall|p: Part| #[trigger] final(self).contains(p) == (old(self).contains(p) || p == part),
     ))]
-    for &(part, key) in keys {
-        if selector.overlaps(Selector::Member(part, key), types) {
-            proof! {assert(keys@.to_set().contains((part,key)));}
-            return true;
-        }
-        proof! {
-            crate::coverage::last_witness(keys@.take(it.index@+1),
-                |k:Key| matches_slot(types,selector,Selector::Member(k.0,k.1)));
+    pub(crate) fn include(&mut self, part: Part) {
+        self.0[part as usize] = true;
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==self.reflects(part)))]
+    pub(crate) fn reflects_field(self, part: Part) -> bool {
+        match part {
+            Part::Data => self.has(Part::Data),
+            _ => self.has(Part::Getter) || self.has(Part::Setter),
         }
     }
-    false
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out=>
+    ensures describes(types,key,keys@,out), describes(types,key,summary(keys@),out),
+))]
+pub(super) fn parts<T: Names>(types: &T, keys: &[Key], key: Property) -> Parts {
+    let mut found = Parts([false; 3]);
+    #[cfg_attr(verus_keep_ghost,verus_spec(it=>
+        invariant it.seq().unref()==keys@,describes(types,key,keys@.take(it.index@),found),
+    ))]
+    for &(part, name) in keys {
+        if key.overlaps(name, types) {
+            found.include(part);
+        }
+        proof! {extended(types,key,keys@.take(it.index@+1),found);}
+    }
+    proof! {
+        assert forall|p:Part| #[trigger] found.contains(p)==observes(types,Selector::Own(p,key),summary(keys@)) by {
+            factor_lookup(types,Selector::Own(p,key),keys@);
+        }
+    }
+    found
 }
 
 type Address = (OriginId, Inventory);

@@ -4,6 +4,11 @@ const table = {
 }
 
 export function run(flag: number): number {
+    function bump(x: number) { return x + 1 }
+    const handlers = [bump]
+    const selected = handlers[JSON.parse("0")]
+    if (typeof selected !== "function" || selected(4) !== 5) return -17
+
     const key = flag ? "plus" : "minus"
     const alias = table
     const saved = table.plus

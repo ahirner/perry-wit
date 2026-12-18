@@ -7,7 +7,9 @@ impl Scope {
     spec fn selected(self,g:State,s:OriginId)->InventoryId { find(g.index,(s,self.kind)).unwrap() }
     spec fn row(self,g:State,s:OriginId)->Seq<Key> { g.rows[self.selected(g,s).0 as int].local }
     spec fn watched<L:Readers,C>(self,g:State,r:Subscriptions<L,C>,s:OriginId)->bool {
-        find(g.index,(s,self.kind)).is_some() && r.watches(Fact::Inventory(self.selected(g,s)))
+        &&& find(g.index,(s,self.kind)).is_some()
+        &&& self.selected(g,s).0<g.rows.len()
+        &&& r.watches(Fact::Inventory(self.selected(g,s)))
     }
 
     // Observations are ordered by source, then by first occurrence in that source.
@@ -74,10 +76,10 @@ impl Scope {
         &&& g.rows.len()<=start.graph()@.rows.len()+ids.len()
         &&& w.ready(u) && w.probes()<=ids.len()
         &&& crate::sorted::ordered(ids) && ids.no_duplicates()
-        &&& forall|s:OriginId| #[trigger] w.has(u,s)==(self.roots.contains(s) && !ids.contains(s))
+        &&& forall|s:OriginId| #[trigger] w.has(u,s)==(self.roots.contains(s) && !ids.to_set().contains(s))
         &&& ids.to_set().subset_of(self.roots)
         &&& forall|x:OriginId| #[trigger] ids.to_set().contains(x) ==> self.watched(g,h.subscriptions(),x)
-            && forall|s:OriginId| #[trigger] w.has(u,s) ==> x.0<s.0
+        &&& forall|s:OriginId| #[trigger] w.has(u,s) ==> ids.len()==0 || ids.last().0<s.0
         &&& self.read(g,ids).keys==keys
         &&& visits.0==self.read(g,ids).entries+ids.len()
         &&& visits.1==self.read(g,ids).entries+self.unknown.is_some() as nat
@@ -106,7 +108,7 @@ impl Scope {
         ensures self.progress(start,z,next,ids.push(s),ordered_union(keys,z.graph().local(id)),
                 (visits.0+z.graph().local(id).len()+1,visits.1+z.graph().local(id).len())),
     {
-        let v=a.sources().sets;
+        hide(Inventories::established);
         let g=a.graph()@;
         let h=z.graph()@;
         let more=ids.push(s);
@@ -114,13 +116,8 @@ impl Scope {
             self.row(g,x)==self.row(h,x) && self.watched(h,z.subscriptions(),x) by {}
         self.stable(g,h,ids);
         assert(more.drop_last() =~= ids);
-        assert forall|i:int|0<=i<ids.len() implies (#[trigger] ids[i]).0<s.0 by {
-            assert(ids.to_set().contains(ids[i]));
-        }
         crate::sorted::append(ids,s);
-        assert forall|x:OriginId| #[trigger] next.has(v,x)==(self.roots.contains(x) && !more.contains(x)) by {
-            assert(more.contains(x)==more.to_set().contains(x));
-        }
+
     }
 }
 

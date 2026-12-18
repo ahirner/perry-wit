@@ -1,6 +1,5 @@
 use super::{ClassId, Idx, InstanceId, InvocationId, LocId, Reader, TemplateId, Ty};
 use crate::engine::types::{ExprIdx, InventoryId, NameId, OriginId};
-use perry_mir::ValueKind;
 
 #[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -21,27 +20,6 @@ pub(super) enum DynamicSource {
     DynamicArray,
     DynamicElementWrite,
     SparseArrays,
-    /// Includes writes through known allocations, for readers without an origin.
-    IteratorWrite(ValueKind),
-    /// A write whose receiver could be any allocation of this kind.
-    UnknownIteratorWrite(ValueKind),
-}
-
-macro_rules! source_index {
-    ($source:expr) => {
-        match $source {
-            Self::CallableProperty => 0,
-            Self::DateValue => 1,
-            Self::IteratorProtocol => 2,
-            Self::ThenWrite => 3,
-            Self::BoxedCall => 4,
-            Self::DynamicArray => 5,
-            Self::DynamicElementWrite => 6,
-            Self::SparseArrays => 7,
-            Self::IteratorWrite(kind) => 8 + 2 * kind as usize,
-            Self::UnknownIteratorWrite(kind) => 9 + 2 * kind as usize,
-        }
-    };
 }
 
 impl DynamicSource {
@@ -49,7 +27,7 @@ impl DynamicSource {
         ensures out==self.bit(),
     ))]
     pub(super) fn index(self) -> usize {
-        source_index!(self)
+        self as usize
     }
 }
 
@@ -61,6 +39,7 @@ pub(super) enum Fact {
     Inventory(InventoryId),
     Origin(OriginId),
     Effects(InstanceId),
+    Prototypes(InstanceId),
     Writes(Reader),
     EscapedAccessor(Option<NameId>),
     ClassInstances(ClassId),
@@ -83,7 +62,7 @@ pub(super) enum Flag {
 
 /// The number of [Fact] kinds.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(super) const KINDS: usize = 14;
+pub(super) const KINDS: usize = 15;
 
 macro_rules! fact_row {
     ($fact:expr,$id:ident,$bit:ident) => {
@@ -97,6 +76,7 @@ macro_rules! fact_row {
             Self::Exception(ty) => (6, ty.$id()),
             Self::Origin(id) => (7, id.$id()),
             Self::Effects(id) => (8, id.$id()),
+            Self::Prototypes(id) => (14, id.$id()),
             Self::EscapedAccessor(None) => (9, 0),
             Self::EscapedAccessor(Some(id)) => (9, id.$id() + 1),
             Self::ClassInstances(id) => (10, id.0 as usize),

@@ -37,6 +37,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.is_shaped_as(inferred, present) {
             return present;
         }
+        // A computed key can choose between a symbol and a specific name. Widening
+        // the name to string would make the write reach every numeric index.
+        if present == Ty::SYMBOL
+            && let Expr::String(name) = expr
+        {
+            return self.types.literal(self.ctx, name);
+        }
         self.contextual_array(expr, inferred, present)
             .unwrap_or(inferred)
     }
@@ -912,8 +919,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .and_then(|class| self.class_insts[class].parent)
                 {
                     let mut inputs = (Vec::new(), None);
-                    for (argument, spread) in Arguments::expand(args) {
-                        let ty = self.push_input(s, &mut inputs, argument, spread, None)?;
+                    for (argument, mode) in args.inputs() {
+                        let ty = self.push_input(s, &mut inputs, argument, mode, None)?;
                         self.record_coercion(s.inst, argument, ty, Ty::DYNAMIC);
                     }
                     self.bind_constructor(
@@ -922,7 +929,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         classes::Construction::Super(s.inst, inputs.1),
                     );
                 } else {
-                    for (argument, _) in Arguments::expand(args) {
+                    for (argument, _) in args.inputs() {
                         self.eval_coerced(s, argument, Ty::DYNAMIC)?;
                     }
                 }
@@ -1008,11 +1015,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.note_dynamic_mutation(s.inst);
                 // The target is dynamic where the sources' keys are written.
                 self.note_element_write(Ty::DYNAMIC);
-                let receiver = self.eval_coerced(s, target, Ty::DYNAMIC)?;
+                self.eval_coerced(s, target, Ty::DYNAMIC)?;
                 for expr in sources {
                     let ty = self.eval_coerced(s, expr, Ty::DYNAMIC)?;
                     if !self.runs_natively(s.inst) {
-                        self.note_assigned_keys(receiver, expr, ty);
+                        self.note_assigned_keys(expr, ty);
                     }
                 }
                 self.plan_runtime_call(s.inst, Runtime::Assign)?;

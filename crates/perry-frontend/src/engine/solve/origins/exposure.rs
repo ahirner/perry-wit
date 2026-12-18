@@ -11,8 +11,7 @@ impl Solver<'_, '_> {
                 continue;
             }
             self.facts.publish(id);
-            let object = &mut self.facts.origins.objects[id];
-            object.visibility = Visibility::Exposed(object.visibility.next());
+            self.facts.origins.objects[id].visibility = Visibility::Exposed;
             self.facts.mark(Fact::Origin(id));
             if let Some(array) = self.allocation_layout(id) {
                 self.facts
@@ -157,7 +156,7 @@ impl Solver<'_, '_> {
                 });
             }
             if let Member(Getter | Setter, property) = key
-                && !matches!(property, Property::Symbol(_))
+                && !matches!(property, Property::AnySymbol | Property::Symbol(_))
             {
                 solver.require_accessor(base, property);
             }

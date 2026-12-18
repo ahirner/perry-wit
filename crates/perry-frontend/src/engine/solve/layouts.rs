@@ -34,17 +34,6 @@ impl TypeTable {
 }
 
 impl Solver<'_, '_> {
-    /// The view's cell records the types of its written iterator keys. An untouched view has none.
-    pub(super) fn view_storage(&mut self, expr: &Expr, ty: Ty) -> Ty {
-        let Some(site) = self.index.expressions.index(expr) else {
-            return ty;
-        };
-        let loc = *self
-            .iterator_views
-            .entry(site, || self.facts.alloc(Ty::NEVER));
-        self.types.array_at(ty, loc)
-    }
-
     /// Tracked mutable storage for a typed array literal so aliases through tuples, locals, and
     /// generic helpers share widening writes while keeping the array's syntactic `TyKind::Array`.
     pub(super) fn tracked_array_storage(
@@ -412,15 +401,6 @@ impl Solver<'_, '_> {
                 _ => {}
             }
         }
-        if let Some(loc) = self.types.view_properties(ty)
-            && let TyKind::Named(name) = self.types.kind(ty)
-        {
-            let (_, state) = self.facts.read_storage(reader, loc);
-            return match mode {
-                Input::Key => self.types.iterator_view_key(name, state),
-                Input::Formal => self.types.array_at(ty, self.facts.alloc(state)),
-            };
-        }
         if let Some(shape) = self.types.tuple_shape(ty) {
             let mapped = self.input_shape(shape, reader, mode, stack);
             return match mode {
@@ -592,13 +572,6 @@ impl Solver<'_, '_> {
             }
         } else if matches!(self.types.kind(right), TyKind::Union(_)) {
             self.align_layouts(right, left, seen);
-        } else if let (Some(a), Some(b)) = (
-            self.types.view_properties(left),
-            self.types.view_properties(right),
-        ) {
-            if self.types.kind(left) == self.types.kind(right) {
-                self.facts.merge_layouts(self.types, a, b);
-            }
         } else if let (Some(a), Some(b)) = (
             self.types.array_storage_loc(left),
             self.types.array_storage_loc(right),

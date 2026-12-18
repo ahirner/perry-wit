@@ -1,7 +1,7 @@
 use crate::keys::IdModel;
 verus! {
 impl DynamicSource {
-    pub(super) open spec fn bit(self)->usize {source_index!(self)}
+    pub(super) open spec fn bit(self)->usize {self as usize}
 
     pub(super) proof fn distinct(self,b:Self)
         ensures self.bit()==b.bit() <==> self==b,

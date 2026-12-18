@@ -496,7 +496,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 RuntimeCall::Intrinsic(op, args) => self.bridged_intrinsic(ctx, op, args),
                 RuntimeCall::Is(..)
                 | RuntimeCall::CaptureFree
-                | RuntimeCall::NativeTypedArray { .. }
+                | RuntimeCall::NativeTypedArray
+                | RuntimeCall::NativeArrayIterator
                 | RuntimeCall::RepresentedAs
                 | RuntimeCall::MatchingArrays => {
                     bail_internal!("type predicate outside a folded site")

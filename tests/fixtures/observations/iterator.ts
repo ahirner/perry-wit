@@ -3,8 +3,9 @@ export function run(change: number): number {
     const other: { item?: string } = { item: "other" }
     const alias = change ? box : other
     const source = new Int32Array([1])
+    const key: any = change < 0 ? "unrelated" : Symbol.iterator
     Object.assign(source, {
-        [Symbol.iterator]() {
+        [key]() {
             return {
                 next() {
                     alias.item = undefined

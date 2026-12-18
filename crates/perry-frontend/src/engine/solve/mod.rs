@@ -1,5 +1,5 @@
 //! Worklist monomorphization and storage-join solver over dense indices.
-use crate::source::{Arguments, ClassHome, MemberKind, SourceCall, SourceModule};
+use crate::source::{ArgumentMode, Arguments, ClassHome, MemberKind, SourceCall, SourceModule};
 mod activation;
 mod arrays;
 mod callbacks;
@@ -315,7 +315,6 @@ struct Solver<'h, 'a> {
     types: &'a mut TypeTable,
     facts: Facts,
     worklist: Worklist,
-    iterator_views: crate::engine::plans::SiteRows<LocId>,
     instances: IdxVec<InstanceId, Instance>,
     list_exports: HashMap<TemplateId, Option<Ty>>,
     instance_index: HashMap<InstanceKey, InstanceId>,
@@ -429,7 +428,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             types,
             facts,
             worklist: Worklist::default(),
-            iterator_views: Default::default(),
             exception_displays: Default::default(),
             payload_uses: Default::default(),
             instances: IdxVec::default(),

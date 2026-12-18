@@ -41,7 +41,7 @@ mod inventory;
 mod projections;
 mod slots;
 mod walk;
-use slots::{Cursor, Projection, Target};
+use slots::{Cursor, Interest, Projection, Target};
 mod values;
 
 #[cfg(test)]
@@ -61,6 +61,10 @@ impl Members {
 }
 
 impl Provenance {
+    fn may_be_opaque(self) -> bool {
+        self.is_open() || self == Self::EMPTY
+    }
+
     fn field(base: Self, name: NameId) -> Self {
         match base {
             Self::Pending => Self::Pending,
@@ -74,7 +78,7 @@ impl Provenance {
 enum PropertyOp {
     Get,
     Own,
-    Copy { getter: bool },
+    Copy(inventory::Parts),
     Set(Value),
 }
 
@@ -142,7 +146,7 @@ struct InvocationInputs {
     args: LocationSpan,
 }
 
-type Origin<B = Provenance> = slots::Origin<Site, Port, B>;
+type Origin<B = Members> = slots::Origin<Site, Port, B>;
 type Object = slots::Object<Site, Port>;
 use slots::Visibility;
 impl Origin {
@@ -199,17 +203,8 @@ impl Eq for Projection {}
 
 #[derive(Default)]
 pub(super) struct Scope {
-    outputs: Option<OriginId>,
+    outputs: Vec<OriginId>,
     residual: Option<ProjectionId>,
-}
-
-impl Visibility {
-    fn next(self) -> Option<OriginId> {
-        match self {
-            Self::Private => None,
-            Self::Output(next) | Self::Exposed(next) => next,
-        }
-    }
 }
 
 impl Object {
@@ -217,6 +212,7 @@ impl Object {
         Self {
             name,
             visibility: Visibility::Private,
+            calls: [Interest::Idle; 2],
             slots: None,
         }
     }
@@ -469,7 +465,10 @@ impl Facts {
             if let (Origin::Load(site, selector, old), Origin::Load(_, _, added)) =
                 (self.origins.objects[id].name, name)
             {
-                let bases = self.origins.join(old, added);
+                let bases = self
+                    .origins
+                    .join(Provenance::Known(old), Provenance::Known(added))
+                    .members();
                 if bases != old {
                     self.origins.objects[id].name = Origin::Load(site, selector, bases);
                     self.mark(Fact::Origin(id));
@@ -510,7 +509,7 @@ impl Facts {
             let objects = match origins.objects[origin].name {
                 Origin::Alloc(_) => Provenance::one(origin),
                 Origin::Load(_, key, bases) => {
-                    let Provenance::Known(Members::One(base)) = bases else {
+                    let Members::One(base) = bases else {
                         return None;
                     };
                     let Origin::Input(_, Port::Binding(local)) = origins.objects[base].name else {
@@ -554,6 +553,17 @@ impl Facts {
         let id = slots::link(&mut self.origins.slots, target, key, slot, next);
         let head = Some(id);
         self.mark(target.fact());
+        if key == Selector::Prototype {
+            let owner = match target {
+                Target::Named(id) => self.origins.owner(self.origins.objects[id].name),
+                Target::Residual(owner) => owner,
+            };
+            self.subscriptions.record(
+                &mut self.pending,
+                Fact::Prototypes(owner),
+                Execution::Initial,
+            );
+        }
         match target {
             Target::Named(id) => {
                 self.origins.objects[id].slots = head;
@@ -569,6 +579,10 @@ impl Facts {
         slot
     }
 
+    fn call_interest(&mut self, id: OriginId, which: CallProbe, offer: Interest) -> Interest {
+        self.origins.objects[id].note(id, which, offer, &mut self.subscriptions, &mut self.pending)
+    }
+
     fn publish(&mut self, id: OriginId) {
         let object = &self.origins.objects[id];
         // Allocations travel with the return, throw or store that reaches them.
@@ -576,8 +590,8 @@ impl Facts {
             && matches!(object.visibility, Visibility::Private)
         {
             let owner = self.origins.owner(object.name);
-            let previous = self.origins.scopes[owner].outputs.replace(id);
-            self.origins.objects[id].visibility = Visibility::Output(previous);
+            self.origins.scopes[owner].outputs.push(id);
+            self.origins.objects[id].visibility = Visibility::Output;
             self.mark(Fact::Effects(owner));
         }
     }

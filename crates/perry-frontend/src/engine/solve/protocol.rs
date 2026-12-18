@@ -1,7 +1,7 @@
 use super::{IdxVec, InstanceId, Ty, events::Point};
 use super::{
     Provenance, Value,
-    property::Probe,
+    property::{CallProbe, Probe},
     sites::{Actuals, Operation, Role, Site},
 };
 use crate::engine::types::ExprIdx;
@@ -258,7 +258,12 @@ pub(super) trait Evaluate: Planner {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         ensures final(self).log().events==old(self).log().events.push(Event::Probe(owner,source,probe,out)),
     ))]
-    fn probe(&mut self, owner: InstanceId, source: Provenance, probe: Probe) -> bool;
+    fn probe(&mut self, owner: InstanceId, source: Provenance, probe: Probe) -> Option<CallProbe>;
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(
+        ensures final(self).log().events==old(self).log().events.push(Event::Reentry(owner,source)),
+    ))]
+    fn reenter(&mut self, owner: InstanceId, source: Provenance);
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         ensures final(self).log().events==old(self).log().events.push(imported(actuals,role,target,out)),
@@ -304,8 +309,13 @@ pub(super) trait Evaluate: Planner {
         let Some(targets) = self.plans().iteration(owner, index) else {
             return Provenance::EMPTY;
         };
-        if !self.probe(owner, source, Probe::Iterator) {
-            return Provenance::EMPTY;
+        match self.probe(owner, source, Probe::Iterator) {
+            None => return Provenance::EMPTY,
+            Some(CallProbe::Opaque) => {
+                self.reenter(owner, source);
+                return Provenance::UNKNOWN;
+            }
+            Some(CallProbe::Known) => {}
         }
         let state = Value::dynamic(self.apply_generated(
             owner,

@@ -344,9 +344,8 @@ pub(crate) enum RuntimeCall<'a> {
     CaptureFree,
     /// Whether a value already uses the representation of the supplied type argument.
     RepresentedAs,
-    NativeTypedArray {
-        iterator: bool,
-    },
+    NativeTypedArray,
+    NativeArrayIterator,
     MatchingArrays,
     AppendArraySlot(&'a Expr, &'a Expr),
     CopyArraySlots(&'a Expr, &'a [Expr]),
@@ -394,8 +393,8 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
                 RuntimeCall::Iterator(source, perry_mir::iteration::IteratorView::from_name(view)?)
             }
             ("appendArraySlot", [array, value]) => RuntimeCall::AppendArraySlot(array, value),
-            ("nativeTypedArray", [_]) => RuntimeCall::NativeTypedArray { iterator: false },
-            ("nativeTypedArrayIterator", [_]) => RuntimeCall::NativeTypedArray { iterator: true },
+            ("nativeTypedArray", [_]) => RuntimeCall::NativeTypedArray,
+            ("nativeArrayIterator", [_]) => RuntimeCall::NativeArrayIterator,
             ("matchingArrayLayouts", [_, ..]) => RuntimeCall::MatchingArrays,
             ("copyArraySlots", [first, rest @ ..]) => RuntimeCall::CopyArraySlots(first, rest),
             ("captureFree", [_]) => RuntimeCall::CaptureFree,

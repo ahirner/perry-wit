@@ -1,4 +1,22 @@
 verus! {
+impl crate::laws::Order<()> for Interest {
+    open(crate) spec fn le(self,c:(),b:Self)->bool {
+        self==Self::Idle || self==b || b==Self::Ready
+    }
+    open(crate) spec fn level(self,_:())->nat {match self {Self::Idle=>0,Self::Waiting=>1,Self::Ready=>2}}
+    proof fn ordered(self,c:(),b:Self,d:Self) {}
+}
+
+pub(super) open spec fn changed_interest<A,P,L:Readers,C:Cache,B:Marks>(o:Object<A,P>,n:Object<A,P>,id:OriginId,q:CallProbe,d:Interest,
+    a:Subscriptions<L,C>,b:Subscriptions<L,C>,p:Pending<B>,r:Pending<B>,out:Interest)->bool {
+    let i=if q==CallProbe::Known {0int}else{1int};
+    let prior=o.calls@[i];
+    &&& n.calls@==o.calls@.update(i,out)
+    &&& n.name==o.name && n.slots==o.slots && n.visibility==o.visibility
+    &&& crate::laws::advanced((),prior,d,out,prior!=out)
+    &&& if prior!=out {crate::subscriptions::marked(a,b,p,r,Fact::Origin(id))}else{p==r && a==b}
+}
+
 pub(super) trait RowModel:Sized {
     spec fn records(&self)->Seq<Projection>;
 }
@@ -148,14 +166,14 @@ proof fn matching_part(q:Selector,k:Selector,parts:u8)
 {if mask(k)==9 {assert(parts&1u8!=0u8) by(bit_vector) requires parts&9u8==9u8;}}
 
 pub(super) open spec fn symbol_query(q:Selector)->bool {
-    matches!(q,Selector::Member(_,Property::Symbol(_))|Selector::Own(_,Property::Symbol(_)))
+    matches!(q,Selector::Member(_,Property::AnySymbol | Property::Symbol(_))|Selector::Own(_,Property::AnySymbol | Property::Symbol(_))|Selector::Has(Property::AnySymbol | Property::Symbol(_)))
 }
 
 spec fn relevant(q:Selector,k:Selector)->bool {
     use Property::*;
     crate::property::touches(q,k,|x:Property,y:Property|match (x,y) {
         (Field(a),Field(b)) => a==b,
-        (Symbol(_),Field(_))|(Field(_),Symbol(_)) => false,
+        (AnySymbol|Symbol(_),Field(_))|(Field(_),AnySymbol|Symbol(_)) => false,
         _=>true,
     })
 }
@@ -442,12 +460,12 @@ pub(super) closed spec fn property_of(k:Selector)->Option<Property>{
     }
 }
 
+pub(super) closed spec fn erased(k:Selector)->bool {
+    matches!(property_of(k),Some(Property::Any|Property::Index|Property::AnySymbol|Property::Argument(_)))
+}
+
 pub(super) closed spec fn obscured(k:Selector,v:Value)->Value{
-    match property_of(k) {
-        Some(Property::Any|Property::Index|Property::Symbol(None)|Property::Argument(_))=>
-            Value{ty:v.ty,origin:Provenance::Open(crate::Members::Empty)},
-        _=>v,
-    }
+    if erased(k) {Value{ty:v.ty,origin:Provenance::Open(crate::Members::Empty)}} else {v}
 }
 
 impl<S:Rows,const PROJECT:bool> Selection<'_,S,PROJECT> {
@@ -461,6 +479,12 @@ impl<S:Rows,const PROJECT:bool> Selection<'_,S,PROJECT> {
         let p=self.rows()[i];
         &&& 0<=i<self.rows().len() && p.address.0==self.column.target
         &&& matches_slot(types,self.key,p.address.1)
+    }
+
+    pub(super) closed spec fn witnessed<T:Names>(&self,types:&T,l:nat,a:Option<CallProbe>)->bool {
+        &&& a.is_some()==(exists|i:int| l<=i && self.selects(types,i))
+        &&& (a==Some(CallProbe::Known))==(exists|i:int| l<=i && self.selects(types,i)
+            && (!(self.column.target is Residual) || !erased(self.rows()[i].address.1)))
     }
 
     spec fn answer(&self,i:int)->(Selector,Value) {
@@ -479,10 +503,24 @@ impl<S:Rows,const PROJECT:bool> Selection<'_,S,PROJECT> {
     }
 
     #[verifier::inline]
+    spec fn first<T:Names>(&self,types:&T,a:Cursor,b:Cursor,i:int)->bool {
+        &&& b.limit()<=i<a.limit() && self.selects(types,i)
+        &&& forall|j:int|b.limit()<=j<a.limit() && #[trigger] self.selects(types,j) ==> j==i
+    }
+
+    pub(super) closed spec fn located<T:Names>(&self,types:&T,a:Cursor,b:Cursor,out:Option<Projection>)->bool {
+        if let Some(row)=out {
+            exists|i:int| self.first(types,a,b,i) && row==self.rows()[i]
+        }else{
+            &&& b.limit()==0
+            &&& forall|i:int|i<a.limit() ==> !self.selects(types,i)
+        }
+    }
+
+    #[verifier::inline]
     spec fn yields<T:Names,L:Readers,C>(&self,types:&T,a:Cursor,b:Cursor,
         x:Subscriptions<L,C>,y:Subscriptions<L,C>,pair:(Selector,Value),i:int)->bool {
-        &&& b.limit()<=i<a.limit() && self.selects(types,i) && pair==self.answer(i)
-        &&& forall|j:int|b.limit()<=j<a.limit() && #[trigger] self.selects(types,j) ==> j==i
+        &&& self.first(types,a,b,i) && pair==self.answer(i)
         &&& added(x,y,Fact::Storage(self.rows()[i].slot),self.reader,PROJECT)
     }
 

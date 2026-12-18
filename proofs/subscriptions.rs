@@ -144,6 +144,17 @@ pub(super) open spec fn marked<L:Readers,C:Cache,B:Marks>(a:Subscriptions<L,C>,b
     &&& a.watches(f) ==> b.memo().vacant()
 }
 
+pub(super) open spec fn recorded<L:Readers,C:Cache,B:Marks>(a:Subscriptions<L,C>,b:Subscriptions<L,C>,p:Pending<B>,q:Pending<B>,f:Fact,e:Execution)->bool {
+    let x=a.dependency(f);
+    let y=b.dependency(f);
+    let advance=x.delivery!=y.delivery;
+    &&& crate::laws::advanced((),x.delivery,if e==Execution::Initial{Delivery::Immediate}else{Delivery::Queued},y.delivery,advance)
+    &&& b.ready() && y.delivery!=Delivery::Never && a.preserves(b) && unchanged(a,b,f)
+    &&& if advance {
+        p.offers(q,x.readers) && (a.watches(f) ==> b.memo().vacant())
+    } else {p==q && x==y && a.memo()==b.memo()}
+}
+
 proof fn retained<L:Readers,C:Cache>(a:Subscriptions<L,C>,b:Subscriptions<L,C>,f:Fact)
     requires a.ready(),unchanged(a,b,f),b.dependency(f).valid(f),
         a.watches(f) ==> b.watches(f),

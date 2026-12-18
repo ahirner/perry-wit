@@ -1,5 +1,5 @@
 use super::{
-    Inventory, Provenance,
+    Inventory, Members, Provenance,
     subscriptions::{Memo, Store},
     transfer::{Key, Keys},
 };
@@ -23,7 +23,7 @@ pub(in crate::engine::solve) type Query = (Provenance, Inventory);
 
 #[derive(Clone, Copy)]
 pub(in crate::engine::solve) struct PropertyReads {
-    pub(in crate::engine::solve) deferred: Provenance,
+    pub(in crate::engine::solve) deferred: Members,
     pub(in crate::engine::solve) missing: Option<Provenance>,
 }
 

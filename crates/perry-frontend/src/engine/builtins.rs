@@ -85,14 +85,25 @@ fn sequence_element(
     position: Option<usize>,
 ) -> Option<Ty> {
     let layout = shapes::generics::Resolver::new(ctx, decls, types).structure(ty)?;
-    match types.kind(layout) {
-        TyKind::Array(element) => Some(element),
-        TyKind::Tuple(items) => Some(match position {
-            Some(i) => types.ty_slice(items).get(i).copied().unwrap_or(Ty::VOID),
-            None => types.union_span(items),
-        }),
-        _ => None,
+    if let (TyKind::Tuple(items), Some(i)) = (types.kind(layout), position) {
+        return Some(types.ty_slice(items).get(i).copied().unwrap_or(Ty::VOID));
     }
+    types.listed(layout)
+}
+
+pub(crate) fn iterable_parameter(
+    ctx: &Context,
+    decls: &Declarations<'_>,
+    types: &TypeTable,
+    ty: Ty,
+) -> Option<Ty> {
+    if let TyKind::Generic { base, args } = types.kind(ty)
+        && base.get(ctx) == "Iterable"
+        && decls.unshadowed(base)
+    {
+        return types.ty_slice(args).first().copied();
+    }
+    None
 }
 
 pub(crate) fn iterated_element(
@@ -120,8 +131,8 @@ pub(crate) fn iterated_element(
         TyKind::Generic { base, args } => {
             let name = base.get(ctx);
             let arguments = types.ty_slice(args);
-            if name == "Iterable" && decls.unshadowed(base) {
-                return arguments.first().copied();
+            if let Some(item) = iterable_parameter(ctx, decls, types, ty) {
+                return Some(item);
             }
             if let Some((GeneratorKind::Sync, yielded)) = generator(ctx, decls, types, ty) {
                 return Some(yielded);

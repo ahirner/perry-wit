@@ -28,9 +28,10 @@ pub(crate) open spec fn ordered<T:Order>(x:Seq<T>)->bool {
 }
 
 pub(crate) proof fn append<T:Order>(x:Seq<T>,v:T)
-    requires ordered(x), forall|i:int|0<=i<x.len() ==> #[trigger] x[i].ordinal()<v.ordinal(),
+    requires ordered(x), x.len()>0 ==> x.last().ordinal()<v.ordinal(),
     ensures ordered(x.push(v)),x.push(v).to_set()==x.to_set().insert(v),x.push(v).no_duplicates(),
 {
+    if x.len()>0 {assert(x.last()==x[x.len()-1]);}
     assert(ordered(x.push(v)));
     x.lemma_push_to_set_commute(v);
 }

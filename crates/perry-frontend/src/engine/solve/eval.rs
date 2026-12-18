@@ -739,7 +739,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 self.write_local_value(s, lidx, stored)?;
             } else if !is_i64_cast && needs_context {
-                let stored = if self.types.widened(init_ty) != init_ty && !local.reassigned() {
+                let stored = if !local.reassigned()
+                    && (self.types.widened(init_ty) != init_ty
+                        || self.types.alternatives(&init_ty).contains(&Ty::SYMBOL))
+                {
                     init_ty
                 } else if matches!(init_expr, Expr::Undefined) && local.starts_undefined() {
                     Ty::BOTTOM

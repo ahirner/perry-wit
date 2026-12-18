@@ -37,7 +37,8 @@ pub(super) enum Event {
     Link(Option<InstanceId>,Runtime,InstanceId),
     Observe(InstanceId,InstanceId,Ty),
     Raise(Ty),
-    Probe(InstanceId,Provenance,Probe,bool),
+    Probe(InstanceId,Provenance,Probe,Option<CallProbe>),
+    Reentry(InstanceId,Provenance),
     Import(InstanceId,Option<ExprIdx>,Runtime,InstanceId,Seq<Value>,Provenance),
     Other,
 }
@@ -124,6 +125,7 @@ pub(super) closed spec fn planned<P:PlanModel,E>(a:&P,b:&P,c:InstanceId,out:Resu
     }else{true}
 }
 
+#[verifier::spinoff_prover]
 proof fn registry_keys()
     ensures obeys_cmp::<Runtime>(),obeys_cmp_concrete_eq::<Runtime>(),
         obeys_cmp::<(Option<ExprIdx>,Runtime)>(),obeys_cmp_concrete_eq::<(Option<ExprIdx>,Runtime)>(),
@@ -165,10 +167,11 @@ pub(super) closed spec fn planned_iteration<P:PlanModel>(a:&P,b:&P,c:InstanceId,
     let e=b.log().events;
     let n=s.len() as int;
     if let Some(t)=a.routes().protocol(c,p) {
-        let q=Event::Probe(c,src,Probe::Iterator,true);
+        let q=Event::Probe(c,src,Probe::Iterator,Some(CallProbe::Known));
         let opened=result(e[n+1]);
         let receiver=state(opened);
-        ||| (e==s.push(Event::Probe(c,src,Probe::Iterator,false)) && out==Provenance::EMPTY)
+        ||| (e==s.push(Event::Probe(c,src,Probe::Iterator,None)) && out==Provenance::EMPTY)
+        ||| (e==s.push(Event::Probe(c,src,Probe::Iterator,Some(CallProbe::Opaque))).push(Event::Reentry(c,src)) && out==Provenance::UNKNOWN)
         ||| e=~~=s.push(q)
             .push(Import(c,p,Runtime::OpenIterator,t.open,seq![state(src),scalar(Ty::BOOLEAN)],opened))
             .push(Import(c,p,Runtime::StepIterator,t.step,seq![receiver,scalar(Ty::NUMBER)],result(e[n+2])))

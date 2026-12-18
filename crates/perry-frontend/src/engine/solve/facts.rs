@@ -501,7 +501,7 @@ impl Index<LocId> for Facts {
     }
 }
 
-pub(super) type ReaderList = smallvec::SmallVec<[Reader; 2]>;
+pub(super) type ReaderList = smallvec::SmallVec<[Reader; 3]>;
 pub(super) type Subscriptions = subscriptions::Subscriptions<ReaderList, ReadCache>;
 
 impl crate::engine::sorted::List<Reader> for ReaderList {

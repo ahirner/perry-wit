@@ -12,8 +12,8 @@ pub(crate) use parser::parse;
 use perry_parser::swc_ecma_ast as ast;
 use perry_wit_diagnostics::{Diagnostic, Result, codes, unsupported};
 pub(crate) use program::{
-    Arguments, Bodies, Callee, CallerKind, InstanceBodies, InstanceClass, InstanceFunction,
-    ModuleDeclarations, SourceCall, SourceModule,
+    ArgumentMode, Arguments, Bodies, Callee, CallerKind, InstanceBodies, InstanceClass,
+    InstanceFunction, ModuleDeclarations, SourceCall, SourceModule,
 };
 pub(crate) use statics::{Adoption, CombinatorInput, Settlement, StaticMethod};
 use std::collections::{HashMap, HashSet};

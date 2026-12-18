@@ -152,27 +152,28 @@ impl<'h> Solver<'h, '_> {
         self.record_runtime_call(caller, function, &args)
     }
 
-    pub(super) fn iterator_overridden(&mut self, caller: InstanceId, source: Ty) -> bool {
-        self.types.alternatives(&source).iter().any(|&ty| {
-            let Some(kind) = builtins::typed_array(self.ctx, self.decls, self.types.kind(ty))
-            else {
-                return false;
-            };
-            let write = if let Some(properties) = self.types.view_properties(ty) {
-                if self.facts.read_storage(caller, properties).1 != Ty::NEVER {
-                    return true;
-                }
-                DynamicSource::UnknownIteratorWrite(kind)
-            } else {
-                DynamicSource::IteratorWrite(kind)
-            };
-            [
-                write,
-                DynamicSource::UnknownIteratorWrite(perry_mir::ValueKind::Json),
-            ]
-            .into_iter()
-            .any(|write| self.facts.query(caller, Flag::Source(write)))
-        })
+    pub(super) fn native_sequence(&self, ty: Ty) -> bool {
+        let kind = self.types.kind(ty);
+        kind.is_array()
+            || matches!(kind, TyKind::Tuple(_))
+            || builtins::typed_array(self.ctx, self.decls, kind).is_some()
+    }
+
+    pub(super) fn iterator_overridden(
+        &mut self,
+        caller: InstanceId,
+        source: Ty,
+        operand: &Expr,
+    ) -> bool {
+        self.types
+            .alternatives(&source)
+            .iter()
+            .any(|&ty| self.native_sequence(ty))
+            && self.has_property(
+                caller,
+                self.operand(operand).origin,
+                origins::Probe::Iterator,
+            )
     }
 
     /// Infer the yielded element and register the guest protocol where iteration can call it.
@@ -186,7 +187,7 @@ impl<'h> Solver<'h, '_> {
             return Ok(Some(source));
         }
         let element = builtins::iterated_element(self.ctx, self.decls, self.types, source);
-        let mut overridden = self.iterator_overridden(caller, source);
+        let mut overridden = self.iterator_overridden(caller, source, operand);
         if let TyKind::Union(arms) = self.types.kind(source) {
             for id in self.types.items(arms) {
                 if let Some(view) = self.types.kind(self.types[id]).iterator_view(self.ctx) {
@@ -212,6 +213,7 @@ impl<'h> Solver<'h, '_> {
             self.plan_iteration(caller)?;
         }
         if overridden {
+            self.reach_homes(source);
             self.record_conversion(
                 caller,
                 operand,

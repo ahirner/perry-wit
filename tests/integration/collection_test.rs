@@ -854,6 +854,19 @@ export function tupleJoinAliases() {
 fn iteration_binds_each_value_after_reading_the_live_source() -> anyhow::Result<()> {
     assert_numbers(
         r#"
+export function modes(flag: number) {
+    const source = [1], alias: any = source;
+    const key: any = flag ? Symbol.iterator : "extra";
+    alias[key] = () => [7].values();
+    function first(...args: number[]) { return args[0]; }
+    function read(items: number[]) {
+        for (const n of items) return n;
+        return -1;
+    }
+    function* relay() { yield* source; }
+    return first.apply(null, source) * 1000 + first(...source) * 100 + read(source) * 10 + Number(relay().next().value);
+}
+
 export function run() {
     const values = [1, 2];
     const alias = values;
@@ -916,6 +929,8 @@ export function saved() {
 "#,
         &[
             ("run", &[], 314.0),
+            ("modes", &[1.], 1777.),
+            ("modes", &[0.], 1111.),
             ("closed", &[], 1.0),
             ("saved", &[], 7.0),
             ("projected", &[], 1.0),

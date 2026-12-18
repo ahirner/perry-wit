@@ -18,10 +18,32 @@ pub(super) enum CallProbe {
     Opaque,
 }
 
+// Lookup slots use the settled empty type when a callback has no addressable arm.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl CallProbe {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures evidence(out,Some(self))))]
+    pub(super) fn evidence(self) -> Ty {
+        match self {
+            Self::Opaque => Ty::NEVER,
+            Self::Known => Ty::BOOLEAN,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
+        ensures forall|prior:Option<Self>| #[trigger] evidence(ty,prior) ==> prior==out,
+    ))]
+    pub(super) fn observed(ty: Ty) -> Option<Self> {
+        match ty {
+            Ty::BOTTOM => None,
+            Ty::NEVER => Some(Self::Opaque),
+            _ => Some(Self::Known),
+        }
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Probe {
-    Call(CallProbe),
     Field(NameId),
     Iterator,
     Holes,
@@ -47,8 +69,9 @@ pub(super) enum Part {
 pub(super) enum Property {
     Field(NameId),
     Argument(u32),
-    Symbol(Option<NameId>),
-    Item(usize),
+    Symbol(NameId),
+    AnySymbol,
+    Item(u32),
     Element,
     Index,
     Any,
@@ -75,6 +98,8 @@ pub(super) enum Selector {
     Absent(Property),
     /// Only the caller can establish whether a symbolic input has this property.
     Lookup(Probe),
+    Has(Property),
+    Holes,
     Accessor,
     Iterated,
     Sent,
@@ -90,7 +115,18 @@ pub(super) enum Selector {
     Prefix,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Property {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out=>
+        ensures i<4294967295 ==> out==Self::Item(i as u32), i>=4294967295 ==> out==Self::Any,
+    ))]
+    pub(super) fn item(i: usize) -> Self {
+        if i < u32::MAX as usize {
+            Self::Item(i as u32)
+        } else {
+            Self::Any
+        }
+    }
     #[cfg_attr(verus_keep_ghost,verus_spec(out=> ensures out==intersects(types,self,other),))]
     pub(super) fn overlaps<T: Names>(self, other: Self, types: &T) -> bool {
         use Property::*;
@@ -99,14 +135,14 @@ impl Property {
             | (_, Any)
             | (Argument(_), _)
             | (_, Argument(_))
-            | (Symbol(None), Symbol(_))
-            | (Symbol(_), Symbol(None))
+            | (AnySymbol, Symbol(_))
+            | (Symbol(_), AnySymbol)
             | (Item(_), Element)
             | (Element, Item(_))
             | (Field(_) | Item(_) | Element, Index)
             | (Index, Field(_) | Item(_) | Element) => true,
             (Field(name), Item(position)) | (Item(position), Field(name)) => {
-                matches!(perry_mir::array_index(types.bytes(name)), Some(i) if i as usize == position)
+                matches!(perry_mir::array_index(types.bytes(name)), Some(i) if i == position)
             }
             (Field(name), Element) | (Element, Field(name)) => types.numeric(name),
             _ => self == other,
@@ -129,6 +165,9 @@ impl Selector {
         use Selector::*;
         match (self, other) {
             (Enumerated(..), Member(..)) => true,
+            (Has(a), Member(_, b)) => a.overlaps(b, types),
+            (Holes, Absent(k)) => k.overlaps(Property::Element, types),
+            (Has(_) | Holes, _) => false,
             (Member(x, a) | Own(x, a), Member(y, b)) => x == y && a.overlaps(b, types),
             (Absent(key), Member(Data, Property::Field(name)))
             | (Member(Data, Property::Field(name)), Absent(key)) => {

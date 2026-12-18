@@ -53,6 +53,8 @@ macro_rules! id_type {
             #[cfg(verus_keep_ghost)]
             structural_equality!($name);
             #[cfg_attr(verus_keep_ghost, derive(Structural))]
+            // Byte alignment lets a tagged ID carry its discriminant without padding.
+            #[repr(Rust, packed)]
             #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
             pub(crate) struct $name(pub(super) u32);
             order_by!($name,id=>id.0);

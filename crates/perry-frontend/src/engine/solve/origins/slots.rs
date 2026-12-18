@@ -1,13 +1,17 @@
+use super::scheduling::{Marks, Pending};
 use super::{
-    Delivery, Execution, Idx, IdxVec, InstanceId, InvocationId, LocId, OriginId, Part,
+    Delivery, Execution, Idx, IdxVec, InstanceId, InvocationId, LocId, Members, OriginId, Part,
     ProjectionId, Property, Provenance, Selector, Storage, Ty, Value,
     events::Fact,
-    property::Names,
+    property::{CallProbe, Names},
     subscriptions::{Cache, Readers, Subscriptions},
 };
 #[cfg(not(verus_keep_ghost))]
 use core::marker::Sized as RowModel;
-use perry_mir::scan::{Position, Scan};
+use perry_mir::{
+    join::Monotone,
+    scan::{Position, Scan},
+};
 #[cfg(verus_keep_ghost)]
 use {
     crate::{
@@ -84,14 +88,19 @@ impl Selector {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==erased(self)))]
+    fn erases_origin(self) -> bool {
+        matches!(
+            self.property(),
+            Some(Property::Any | Property::Argument(_) | Property::Index | Property::AnySymbol)
+        )
+    }
+
     // When both receiver and key are unknown, exposure covers the payload.
     // Its type still constrains storage, but it cannot identify a callback.
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==obscured(self,value)))]
     pub(super) fn residual(self, mut value: Value) -> Value {
-        if matches!(
-            self.property(),
-            Some(Property::Any | Property::Argument(_) | Property::Index | Property::Symbol(None))
-        ) {
+        if self.erases_origin() {
             value.origin = Provenance::UNKNOWN;
         }
         value
@@ -241,10 +250,17 @@ impl<S: Rows> Column<'_, S> {
             Member(p, n @ Property::Field(_)) | Own(p, n @ Property::Field(_)) => {
                 (Member(p, n), head.computed(id), true)
             }
-            Member(..) | Own(..) | Selector::Enumerated(..) | Selector::Absent(_) => {
+            Member(..)
+            | Own(..)
+            | Selector::Enumerated(..)
+            | Selector::Absent(_)
+            | Selector::Has(_)
+            | Selector::Holes => {
                 let sparse = matches!(
                     query,
-                    Member(_, Property::Symbol(_)) | Own(_, Property::Symbol(_))
+                    Member(_, Property::AnySymbol | Property::Symbol(_))
+                        | Own(_, Property::AnySymbol | Property::Symbol(_))
+                        | Selector::Has(Property::AnySymbol | Property::Symbol(_))
                 );
                 let rest = if sparse { head.computed(id) } else { self.head };
                 return Cursor {
@@ -299,19 +315,38 @@ pub(super) enum Origin<A, P, B> {
 #[derive(Clone, Copy)]
 pub(super) enum Visibility {
     Private,
-    Output(Option<OriginId>),
-    Exposed(Option<OriginId>),
+    Output,
+    Exposed,
 }
 
 impl Visibility {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==(self is Exposed)))]
     pub(super) fn exposed(self) -> bool {
-        matches!(self, Self::Exposed(_))
+        matches!(self, Self::Exposed)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, derive(Structural))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Interest {
+    Idle,
+    Waiting,
+    Ready,
+}
+
+impl Monotone for Interest {
+    fn join(self, other: Self) -> Self {
+        if self as u8 > other as u8 {
+            self
+        } else {
+            other
+        }
     }
 }
 
 pub(super) struct Object<A, P> {
-    pub(super) name: Origin<A, P, Provenance>,
+    pub(super) calls: [Interest; 2],
+    pub(super) name: Origin<A, P, Members>,
     pub(super) visibility: Visibility,
     pub(super) slots: Option<ProjectionId>,
 }
@@ -324,6 +359,25 @@ pub(super) struct OwnRead {
 }
 
 impl<A, P> Object<A, P> {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
+        requires old(subs).ready(),old(pending).ready(),
+        ensures changed_interest(*old(self),*final(self),id,which,offer,*old(subs),*final(subs),*old(pending),*final(pending),out),
+    ))]
+    pub(super) fn note<L: Readers, C: Cache, B: Marks>(
+        &mut self,
+        id: OriginId,
+        which: CallProbe,
+        offer: Interest,
+        subs: &mut Subscriptions<L, C>,
+        pending: &mut Pending<B>,
+    ) -> Interest {
+        let state = &mut self.calls[which as usize];
+        if state.advance(offer) {
+            subs.mark(pending, Fact::Origin(id));
+        }
+        *state
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out==(!(self.name is Alloc) || delivery!=Delivery::Never)))]
     pub(super) fn accepts_caller_properties(&self, delivery: Delivery) -> bool {
         !matches!(self.name, Origin::Alloc(_)) || delivery != Delivery::Never
@@ -464,23 +518,17 @@ impl<S: Rows, const PROJECT: bool> Selection<'_, S, PROJECT> {
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        requires old(readers).ready(),self.valid(),self.remaining(old(state).value),
+        requires self.valid(),self.remaining(old(state).value),
             self.column.scanned(self.key,old(state).value,old(state).visits.probes()),
-        ensures self.remaining(final(state).value),final(readers).ready(),
+        ensures self.remaining(final(state).value),
             self.column.scanned(self.key,final(state).value,final(state).visits.probes()),
-            self.emitted(types,old(state).value,final(state).value,*old(readers),*final(readers),out),
+            self.located(types,old(state).value,final(state).value,out),
     ))]
-    pub(super) fn project<T: Names, L: Readers, C: Cache>(
-        &self,
-        types: &T,
-        state: &mut Answer<Cursor>,
-        readers: &mut Subscriptions<L, C>,
-    ) -> Option<(Selector, Value)> {
+    fn next_slot<T: Names>(&self, types: &T, state: &mut Answer<Cursor>) -> Option<Projection> {
         let key = self.key;
         #[cfg_attr(verus_keep_ghost,verus_spec(
             invariant self.valid(),key==self.key,self.remaining(state.value),
                 self.column.scanned(self.key,state.value,state.visits.probes()),
-                readers.ready(),*readers==*old(readers),
                 state.value.limit()<=old(state).value.limit(),
                 forall|i:int|state.value.limit()<=i<old(state).value.limit() ==> !self.selects(types,i),
             decreases state.value.limit(),
@@ -495,24 +543,86 @@ impl<S: Rows, const PROJECT: bool> Selection<'_, S, PROJECT> {
             if !key.overlaps(field, types) {
                 continue;
             }
-            readers.subscribe(self.reader, Fact::Storage(row.slot), PROJECT);
-            let value = *self.values.at(row.slot);
-            let result = match self.column.target {
-                Target::Named(_) => value,
-                Target::Residual(_) if matches!(key, Selector::Enumerated(..)) => {
-                    field.residual(value)
-                }
-                Target::Residual(_) => key.residual(value),
-            };
-            proof! {
-                assert(self.yields(types,old(state).value,state.value,*old(readers),*readers,(field,result),before.limit()-1));
-            }
-            return Some((field, result));
+            proof! {assert(self.first(types,old(state).value,state.value,before.limit()-1));}
+            return Some(row);
         }
+    }
+
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
+        requires old(readers).ready(),self.valid(),self.remaining(old(state).value),
+            self.column.scanned(self.key,old(state).value,old(state).visits.probes()),
+        ensures self.remaining(final(state).value),final(readers).ready(),
+            self.column.scanned(self.key,final(state).value,final(state).visits.probes()),
+            self.emitted(types,old(state).value,final(state).value,*old(readers),*final(readers),out),
+    ))]
+    pub(super) fn project<T: Names, L: Readers, C: Cache>(
+        &self,
+        types: &T,
+        state: &mut Answer<Cursor>,
+        readers: &mut Subscriptions<L, C>,
+    ) -> Option<(Selector, Value)> {
+        let row = self.next_slot(types, state)?;
+        let key = self.key;
+        let field = row.address.1;
+        readers.subscribe(self.reader, Fact::Storage(row.slot), PROJECT);
+        let value = *self.values.at(row.slot);
+        let result = match self.column.target {
+            Target::Named(_) => value,
+            Target::Residual(_) if matches!(key, Selector::Enumerated(..)) => field.residual(value),
+            Target::Residual(_) => key.residual(value),
+        };
+        proof! {
+            let i=choose|i:int| self.first(types,old(state).value,state.value,i) && row==self.rows()[i];
+            assert(self.yields(types,old(state).value,state.value,*old(readers),*readers,(field,result),i));
+        }
+        Some((field, result))
     }
 }
 
 impl<S: Rows> Selection<'_, S, false> {
+    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
+        requires self.valid(),old(readers).ready(),
+        ensures out.0==old(readers).dependency(self.column.target.source()).delivery,
+            added(*old(readers),*final(readers),self.column.target.source(),self.reader,false),
+            self.witnessed(types,0,out.1.value),
+            crate::coverage::costed() ==> out.1.visits.probes()<=self.column.bound(self.key),
+    ))]
+    pub(super) fn presence<T: Names, L: Readers, C: Cache>(
+        &self,
+        types: &T,
+        readers: &mut Subscriptions<L, C>,
+    ) -> (Delivery, Answer<Option<CallProbe>>) {
+        let (delivery, mut state) = self.projections(readers);
+        let mut value = None;
+        #[cfg_attr(verus_keep_ghost,verus_spec(
+            invariant self.valid(),self.remaining(state.value),self.column.scanned(self.key,state.value,state.visits.probes()),
+                self.witnessed(types,state.value.limit(),value),
+            ensures state.value.limit()==0 || value==Some(CallProbe::Known),
+            decreases state.value.limit(),
+        ))]
+        while !matches!(value, Some(CallProbe::Known)) {
+            let Some(row) = self.next_slot(types, &mut state) else {
+                break;
+            };
+            value = Some(
+                if matches!(self.column.target, Target::Residual(_))
+                    && row.address.1.erases_origin()
+                {
+                    CallProbe::Opaque
+                } else {
+                    CallProbe::Known
+                },
+            );
+        }
+        (
+            delivery,
+            Answer {
+                value,
+                visits: state.visits,
+            },
+        )
+    }
+
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires self.valid(),old(readers).ready(),canonical(old(types)),old(types).valid(initial),
             self.column.typed(old(types),self.values@),

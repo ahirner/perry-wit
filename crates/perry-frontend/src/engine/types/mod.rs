@@ -40,7 +40,6 @@ enum TypeKey {
     // Mutable inputs retain their storage obligations when the current element equals
     // that of a fixed array. Only inferred inputs can grow from later writes.
     ArrayInput { element: Ty, inferred: bool },
-    IteratorView(shapes::TypeName, Ty),
 }
 
 #[derive(Default)]
@@ -107,7 +106,6 @@ impl TypeTable {
         let (kind, layout) = match key {
             TypeKey::Kind(kind) => (kind, None),
             TypeKey::Layout(kind, loc) => (kind, Some(loc)),
-            TypeKey::IteratorView(name, _) => (TyKind::Named(name), None),
             TypeKey::ArrayInput { element, .. } => (TyKind::Array(element), None),
         };
         let mut open = matches!(kind, TyKind::Bottom | TyKind::Open | TyKind::TypeVar(_));
@@ -214,12 +212,6 @@ impl TypeTable {
         self.intern(TypeKey::Kind(kind))
     }
 
-    pub(super) fn view_properties(&self, ty: Ty) -> Option<LocId> {
-        self.entries[ty]
-            .layout
-            .filter(|_| matches!(self.kind(ty), TyKind::Named(_)))
-    }
-
     pub(crate) fn tracked_array(&self, ty: Ty) -> Option<LocId> {
         self.entries[ty]
             .layout
@@ -238,13 +230,11 @@ impl TypeTable {
     }
 
     pub(super) fn has_layout(&self, ty: Ty) -> bool {
-        self.list_layout(ty).is_some()
-            || self.view_properties(ty).is_some()
-            || self.any_child(ty, &mut |child| self.has_layout(child))
+        self.list_layout(ty).is_some() || self.any_child(ty, &mut |child| self.has_layout(child))
     }
 
     pub(crate) fn has_tracked_array(&self, ty: Ty) -> bool {
-        self.array_location(ty).is_some() && self.view_properties(ty).is_none()
+        self.array_location(ty).is_some()
             || self.any_child(ty, &mut |child| self.has_tracked_array(child))
     }
 
@@ -275,7 +265,7 @@ impl TypeTable {
 
     pub(super) fn array_at(&mut self, ty: Ty, loc: LocId) -> Ty {
         match self.kind(ty) {
-            kind @ (TyKind::Named(_) | TyKind::Tuple(_)) => self.intern(TypeKey::Layout(kind, loc)),
+            kind @ TyKind::Tuple(_) => self.intern(TypeKey::Layout(kind, loc)),
             TyKind::Array(element) if self.tracked_array(ty).is_some() => {
                 self.tracked_array_ty(element, loc)
             }
@@ -293,7 +283,7 @@ impl TypeTable {
 
     pub(super) fn representation(&mut self, ty: Ty) -> Ty {
         self.rewrite(ty, &mut |types, item| {
-            if types.view_properties(item).is_some() || types.tuple_layout(item).is_some() {
+            if types.tuple_layout(item).is_some() {
                 Some(types.intern_kind(types.kind(item)))
             } else if types.tracked_array(item).is_some()
                 && let TyKind::Array(inner) = types.kind(item)
@@ -330,9 +320,6 @@ impl TypeTable {
         self.intern(TypeKey::ArrayInput { element, inferred })
     }
 
-    pub(super) fn iterator_view_key(&mut self, name: shapes::TypeName, properties: Ty) -> Ty {
-        self.intern(TypeKey::IteratorView(name, properties))
-    }
     pub(crate) fn cell(&mut self, loc: LocId, kind: CellKind) -> Ty {
         self.intern_kind(TyKind::Cell { loc, kind })
     }
@@ -441,10 +428,6 @@ impl TypeTable {
                 insert_type(&mut members, next);
             }
             unions::finish(self, members)
-        } else if self.kind(a) == self.kind(b)
-            && (self.view_properties(a).is_some() || self.view_properties(b).is_some())
-        {
-            self.intern_kind(self.kind(a))
         } else if let (Some(left), Some(right)) = (self.caught_reason(a), self.caught_reason(b)) {
             let reason = self.join_reasons(left, right);
             self.caught_value(reason)

@@ -84,7 +84,9 @@ MIXED_RESCAN = Defect(SLOTS, "candidates", "Member(p, n @ Property::Field(_)) | 
 SYMBOL_RESCAN = Defect(SLOTS, "candidates",
                        """let sparse = matches!(
                     query,
-                    Member(_, Property::Symbol(_)) | Own(_, Property::Symbol(_))
+                    Member(_, Property::AnySymbol | Property::Symbol(_))
+                        | Own(_, Property::AnySymbol | Property::Symbol(_))
+                        | Selector::Has(Property::AnySymbol | Property::Symbol(_))
                 );""", "let sparse = false;", RESCAN.obligation, FIELDS, RESCAN.failure, "semantics_only")
 REVISIT_MISS = Defect(SLOTS, "exclusive", "cursor.exact.is_none() && matches!(field, Property::Field(_))\n                    || ", "",
                       "self.checked_guards(field,guards.log())", FIELDS, RESCAN.failure, "semantics_only")
@@ -92,7 +94,7 @@ REREAD_SLOT = Defect(SLOTS, "field_layout", "let Some(pair) = self.project",
                      "let first = state.value; let Some(pair) = self.project",
                      "self.column.scanned(self.key,state.value,", FIELDS, RESCAN.failure, "semantics_only",
                      (("let ty = pair.1.ty;", "let _ = first.next(self.column.table, &mut state.visits); let ty = pair.1.ty;"),))
-REREAD_PROJECT = Defect(SLOTS, "project", "let before = state.value;",
+REREAD_PROJECT = Defect(SLOTS, "next_slot", "let before = state.value;",
                         "let before = state.value;\n            let _ = before.next(self.column.table, &mut state.visits);",
                         "self.column.scanned(self.key,", FIELDS, RESCAN.failure, "semantics_only")
 GROWTH = "growing_source_sets_deliver_only_changed_members"
@@ -125,6 +127,14 @@ DEFECTS = [
            "heap().fast(value,key,out)", "tools.js", "-2"),
     Defect(LOOKUP, "stored_entry", "self.tag(entry.slot) == ABSENT", "self.tag(entry.slot) == UNDEFINED",
            "heap().stored(storage,name)", "lookup.js", "-21"),
+    Defect(SOLVE / "property.rs", "Selector::overlaps", "(Has(a), Member(_, b)) => a.overlaps(b, types),",
+           "(Has(a), Member(_, b)) => a.overlaps(b, types) && !(matches!(a, Property::AnySymbol | Property::Symbol(_)) && b == Property::Any),",
+           "out==matches_slot(types,self,other)", STEP, "next write missing from later read"),
+    Defect(SOLVE / "subscriptions.rs", "record", "if self.row(fact).delivery.include(execution)",
+           "if self.row(fact).delivery.include(execution) && !matches!(fact,Fact::Prototypes(_))",
+           "recorded(*old(self),*final(self)", ALIAS, "first prototype did not wake reader"),
+    Defect(SOLVE / "protocol.rs", "implicit_next", "self.reenter(owner, source);", "",
+           "planned_iteration(", "reentry.ts", "Uncaught TypeError"),
     Defect(SOLVE / "protocol.rs","implicit_next","""        self.apply_generated(
             owner,
             index,
@@ -132,6 +142,8 @@ DEFECTS = [
             targets.step,
             &[state, Value::scalar(Ty::NUMBER)],
         );""", "", "planned_iteration(",STEP, "next write missing from later read"),
+    Defect(SLOTS, "Object::note", "if state.advance(offer) {", "if state.advance(offer) && offer != Interest::Ready {",
+           "changed_interest(", "shared_callbacks_do_not_expand_the_call_tree", "fixed-point check discovered a dependency"),
     Defect(SLOTS, "candidates", "if a.index() > b.index() => (exact, deletion)", "if a.index()<b.index()=>(exact,deletion)",
            "self.indexed(id,query,key,exact,deletion,cursor)", "matching_deletions_keep_their_place_among_computed_writes",
            "reordered deletion"),
@@ -151,7 +163,7 @@ DEFECTS = [
            "readers.subscribe(self.reader,Fact::Storage(row.slot),false);","assert(self.yields(",WAKE,"stale payload in an existing slot"),
     Defect(SLOTS, "exclusive", "Selector::Member(_, k) | Selector::Absent(k) => {", "Selector::Member(_,k) => {",
            "self.checked(", "a_computed_write_changes_the_layout_of_an_existing_name","stale slot after deletion"),
-    Defect(SLOTS,"project","if !key.overlaps(field, types) {",
+    Defect(SLOTS,"next_slot","if !key.overlaps(field, types) {",
            "if field==Selector::Member(Part::Data,Property::Any) || !key.overlaps(field,types){",
            "!self.selects(types,i)","a_computed_write_changes_the_layout_of_an_existing_name","lost overlapping write"),
     Defect(MIR / "carriers.rs", "carriers::Fact::join", "if fact.needs_lossless_64()",
@@ -166,6 +178,8 @@ DEFECTS = [
     Defect(TRANSFER,"offer","if fresh && matches!(input, Input::Descriptor(_))",
            "if matches!(growth,Growth::Forward(_)) && matches!(input,Input::Descriptor(_))",
            ".notified(wave(",ALIAS,"coalescing hid local key"),
+    Defect(TRANSFER, "Parts::reflects_field", "_ => self.has(Part::Getter) || self.has(Part::Setter),", "_ => self.has(part),",
+           "out==self.reflects(part)", "copies_keep_getter_results_separate_by_key", "getter descriptor omitted its setter field"),
     Defect(TRANSFER,"includes","self == Self::Own || part != Part::Data","self == Self::Accessors || part != Part::Data",
            "out==(part!=Part::Data",CYCLE,"late property missing from early inspection"),
     Defect(TRANSFER,"publish_property","if kind.includes(key.0) {",

@@ -7,7 +7,8 @@ pub(super) use cache::PropertyReads;
 mod transfer;
 use cache::{AnswerPool, Answers};
 type Properties = Pool<PropertySpan, Key>;
-type Projections = FxHashMap<(Provenance, Selector), (Provenance, Provenance)>;
+type SparseKeys = Option<Box<PropertySet>>;
+type Projections = FxHashMap<(Provenance, Selector), (Provenance, Members)>;
 pub(super) type ReadCache = Answers<Properties, Projections>;
 
 impl subscriptions::Store for Pool<PropertySpan, Key> {
@@ -18,23 +19,24 @@ impl subscriptions::Store for Pool<PropertySpan, Key> {
 
 impl AnswerPool for Pool<PropertySpan, Key> {
     type Span = PropertySpan;
-    type Fields = PropertySet;
-    fn append(&mut self, keys: PropertySet) -> PropertySpan {
-        self.extend(keys)
+    type Fields = SparseKeys;
+    fn append(&mut self, keys: SparseKeys) -> PropertySpan {
+        self.extend(keys.into_iter().flat_map(|keys| *keys))
     }
     fn slice(&self, span: PropertySpan) -> &[Key] {
         &self[span]
     }
 }
 
+pub(super) use transfer::Parts;
 use transfer::{Catalog, Descriptors, Input, Key, Keys};
 
-pub(super) type Inventories = transfer::Inventories<PropertySet>;
+pub(super) type Inventories = transfer::Inventories<SparseKeys>;
 
 #[cfg(test)]
 thread_local! { static KEY_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
-impl Keys for PropertySet {
+impl Keys for SparseKeys {
     type Hasher = FxBuildHasher;
     fn empty() -> Self {
         Self::default()
@@ -43,12 +45,12 @@ impl Keys for PropertySet {
         source.index().clone()
     }
     fn offer(&mut self, key: perry_mir::scan::Position<Key>) -> bool {
-        self.insert(key.index())
+        self.get_or_insert_default().insert(key.index())
     }
     fn entry(&self, index: perry_mir::scan::Position) -> Option<Key> {
         #[cfg(test)]
         KEY_PROBES.set(KEY_PROBES.get() + 1);
-        self.get_index(index.index()).copied()
+        self.as_ref()?.get_index(index.index()).copied()
     }
 }
 
@@ -63,9 +65,9 @@ impl Records for Inventory {
     }
 }
 #[cfg(test)]
-impl Records for PropertySet {
+impl Records for SparseKeys {
     fn records(&self) -> usize {
-        self.len()
+        self.as_ref().map_or(0, |keys| keys.len())
     }
 }
 #[cfg(test)]
@@ -113,13 +115,13 @@ pub(super) struct Inspection<'a> {
 }
 
 impl Inspection<'_> {
-    pub(super) fn overlaps(&self, selector: Selector) -> bool {
-        transfer::overlaps(self.types, self.keys, selector)
+    pub(super) fn parts(&self, key: Property) -> Parts {
+        transfer::parts(self.types, self.keys, key)
     }
 }
 
 impl transfer::Tables for Solver<'_, '_> {
-    type Fields = PropertySet;
+    type Fields = SparseKeys;
     type List = facts::ReaderList;
     type Pool = Properties;
     type Values = Projections;
@@ -156,7 +158,7 @@ impl Catalog for Solver<'_, '_> {
         self.facts.publish(id);
     }
 
-    fn inherited(&mut self, id: OriginId, keys: &mut Descriptors<PropertySet>) {
+    fn inherited(&mut self, id: OriginId, keys: &mut Descriptors<SparseKeys>) {
         self.class_properties(id, |_, part, name, _| {
             if Inventory::Accessors.includes(part) {
                 keys.insert((part, name));
@@ -215,7 +217,7 @@ fn descriptor_work_tracks_the_image_and_retains_no_delivery_history() {
                 (
                     Data,
                     if distinct {
-                        Property::Item(i as usize)
+                        Property::Item(i)
                     } else {
                         Property::Argument(i)
                     },
@@ -259,29 +261,23 @@ fn descriptor_work_tracks_the_image_and_retains_no_delivery_history() {
             };
             let width = width as usize;
             let height = height as usize;
-            assert_eq!(source_row.keys.local.len(), height);
-            assert!(
-                source_row
-                    .keys
-                    .local
-                    .iter()
-                    .copied()
-                    .eq((0..height as u32).map(item))
-            );
+            let entries = source_row.keys.local.as_ref().unwrap();
+            assert!(entries.iter().copied().eq((0..height as u32).map(item)));
             assert!(
                 source_row
                     .keys
                     .exported()
+                    .as_ref()
+                    .unwrap()
                     .iter()
-                    .copied()
-                    .eq(expected.iter().copied())
+                    .eq(expected.iter())
             );
             assert_eq!(source_row.consumers.len(), width);
             assert!(graph.pending.is_empty());
             assert!(graph.buffer.is_empty());
             for &target in &source_row.consumers {
                 let row = &graph.rows[target];
-                assert!(row.keys.local.iter().eq(expected.iter()));
+                assert!(row.keys.local.as_ref().unwrap().iter().eq(expected.iter()));
             }
             let records = graph.rows.iter().map(transfer::Row::records).sum::<usize>();
             let attempts = facts.origins.inventories.contributions;

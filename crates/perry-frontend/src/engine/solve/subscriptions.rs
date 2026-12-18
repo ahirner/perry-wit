@@ -1,5 +1,5 @@
 use super::{
-    Delivery, InstanceId, Reader,
+    Delivery, Execution, InstanceId, Reader,
     events::{Fact, KINDS, Point},
     scheduling::{Marks, Pending},
 };
@@ -246,6 +246,22 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
             row.wake(active, self.evaluation, pending, &mut self.cache);
         }
         proof! {retained(*old(self),*self,fact);}
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).ready(),old(pending).ready(),
+        ensures recorded(*old(self),*final(self),*old(pending),*final(pending),fact,execution),
+    ))]
+    pub(super) fn record<B: Marks>(
+        &mut self,
+        pending: &mut Pending<B>,
+        fact: Fact,
+        execution: Execution,
+    ) {
+        if self.row(fact).delivery.include(execution) {
+            proof! {assert(self.watches(fact)==old(self).watches(fact));}
+            self.mark(pending, fact);
+        }
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>

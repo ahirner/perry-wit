@@ -96,9 +96,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let mut non_sequence_apply = false;
         let mut inputs = (Vec::new(), None);
-        for (expr, spread) in Arguments::expand(args) {
-            let ty = self.push_input(s, &mut inputs, expr, spread, None)?;
-            if spread
+        for (expr, mode) in args.inputs() {
+            let ty = self.push_input(s, &mut inputs, expr, mode, None)?;
+            if mode != ArgumentMode::Single
                 && (matches!(expr, Expr::IndexGet { .. })
                     || self.types.strip_nullish(ty).1.is_some()
                     || (self.types.instance_test(self.ctx, ty, "Array") != Some(true)

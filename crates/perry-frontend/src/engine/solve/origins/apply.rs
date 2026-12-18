@@ -15,6 +15,11 @@ impl<'a> Actuals<'a> {
     }
 }
 
+enum Callee {
+    Local,
+    Supplied,
+}
+
 struct Application<'a> {
     edge: EdgeId,
     read_edge: EdgeId,
@@ -294,7 +299,7 @@ impl Solver<'_, '_> {
             Origin::Invoke(call) => self.apply_callback(call, Some(app)),
             Origin::Load(site, key, bases) => {
                 self.facts.subscriptions.read(reader, Fact::Origin(id));
-                let bases = self.import_origin(app, bases);
+                let bases = self.import_origin(app, Provenance::Known(bases));
                 let site = Site {
                     owner: reader,
                     ..site.import(app.read_edge)
@@ -329,12 +334,19 @@ impl Solver<'_, '_> {
         if self.facts.origins.objects[id].accepts_caller_properties(timing) {
             self.connect_demands(app.edge, id, base);
         }
+        for probe in [CallProbe::Known, CallProbe::Opaque] {
+            if self.facts.origins.objects[id].calls[probe as usize] == Interest::Waiting
+                && self.can_call(caller, base, probe)
+            {
+                self.facts.call_interest(id, probe, Interest::Ready);
+            }
+        }
         let mut rows = Cursor::all(self.facts.origins.objects[id].slots);
         while let Some((key, slot)) = rows.entry(&self.facts.origins.slots) {
             let key = key.import_key(self.types, self.ctx, app.actuals.args, app.actuals.spread);
             if let Selector::Lookup(probe) = key {
-                if self.has_property(caller, base, probe) {
-                    self.facts.write(self.types, slot, Ty::BOOLEAN);
+                if let Some(found) = self.presence(caller, base, probe) {
+                    self.facts.write(self.types, slot, found.evidence());
                 }
                 continue;
             }
@@ -472,29 +484,44 @@ impl Solver<'_, '_> {
         }
     }
 
-    pub(super) fn call_target(
+    fn can_call(&mut self, reader: InstanceId, bases: Provenance, probe: CallProbe) -> bool {
+        if probe == CallProbe::Opaque && bases.may_be_opaque() {
+            return true;
+        }
+        let mut ids = bases.members().walk();
+        while let Some(id) = ids.next(&self.facts.origins.sets) {
+            if self.call_target(reader, id, probe).is_some() {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn call_target(
         &mut self,
         reader: InstanceId,
         id: OriginId,
         probe: CallProbe,
-    ) -> bool {
-        let known = match self.facts.origins.objects[id].name {
+    ) -> Option<Callee> {
+        let local = match self.facts.origins.objects[id].name {
             Origin::Alloc(Site {
                 operation: Operation::Bound(_),
                 ..
             }) => true,
             Origin::Alloc(_) | Origin::Input(_, Port::Function(_)) => self.origin_arm(id).is_some(),
             _ => {
-                let proof = self
-                    .facts
-                    .slot(Target::Named(id), Selector::Lookup(Probe::Call(probe)));
-                return self.facts.read_storage(reader, proof).1 != Ty::BOTTOM;
+                let facts = &mut self.facts;
+                if facts.call_interest(id, probe, Interest::Waiting) == Interest::Ready {
+                    return Some(Callee::Supplied);
+                }
+                if !matches!(facts.origins.objects[id].name, Origin::Invoke(_)) {
+                    facts.publish(id);
+                }
+                facts.subscriptions.read(reader, Fact::Origin(id));
+                return None;
             }
         };
-        match probe {
-            CallProbe::Known => known,
-            CallProbe::Opaque => !known,
-        }
+        (local == (probe == CallProbe::Known)).then_some(Callee::Local)
     }
 
     fn apply_boxed(&mut self, actuals: Actuals<'_>, role: usize, construct: bool) -> Provenance {
@@ -523,24 +550,24 @@ impl Solver<'_, '_> {
         op: PropertyOp,
     ) -> Provenance {
         let (part, role, value) = match op {
-            PropertyOp::Get | PropertyOp::Own | PropertyOp::Copy { .. } => {
+            PropertyOp::Get | PropertyOp::Own | PropertyOp::Copy(_) => {
                 (Getter, Role::Get(key), None)
             }
             PropertyOp::Set(value) => (Setter, Role::Set(key), Some(value)),
         };
         let slot = |part| match op {
             PropertyOp::Own => Selector::Own(part, key),
-            PropertyOp::Copy { .. } => Selector::Enumerated(part, key),
+            PropertyOp::Copy(_) => Selector::Enumerated(part, key),
             _ => Member(part, key),
         };
         let accessor = slot(part);
-        let exists = match op {
-            PropertyOp::Copy { getter } => getter,
+        let parts = match op {
+            PropertyOp::Copy(parts) => parts,
             _ => self
                 .inspect_properties(site.owner, base, Inventory::Accessors)
-                .overlaps(accessor),
+                .parts(key),
         };
-        let result = if exists {
+        let result = if parts.has(part) {
             let function = self.load(site, base, accessor);
             let call = self.defer_call(
                 Actuals {
@@ -566,6 +593,20 @@ impl Solver<'_, '_> {
         }
     }
 
+    fn opaque_invocation(
+        &mut self,
+        reader: InstanceId,
+        inputs: impl IntoIterator<Item = Provenance>,
+    ) -> Provenance {
+        for origin in inputs {
+            self.expose(origin);
+        }
+        let unknown = Value::dynamic(Provenance::UNKNOWN);
+        self.note_element_write(unknown.ty);
+        self.mutate(reader, unknown, Member(Data, Property::Any), unknown);
+        unknown.origin
+    }
+
     // A concrete function runs in this body. A symbolic one waits for the
     // caller that supplies it, along with its receiver and argument origins.
     fn defer_call(&mut self, actuals: Actuals<'_>, role: Role) -> Provenance {
@@ -573,25 +614,19 @@ impl Solver<'_, '_> {
         let mut known = Vec::new();
         let reader = actuals.site.owner;
         let explicit = !matches!(role, Role::Get(_) | Role::Set(_));
+        let mut opaque = actuals.function.may_be_opaque();
         self.for_origins(actuals.function, |solver, id| {
-            if solver.call_target(reader, id, CallProbe::Known) {
-                let value = Provenance::one(id);
-                match solver.facts.origins.objects[id].name {
-                    Origin::Input(_, Port::Function(_)) | Origin::Alloc(_) => known.push(value),
-                    _ => later.push(value),
-                }
+            match solver.call_target(reader, id, CallProbe::Known) {
+                Some(Callee::Local) => known.push(Provenance::one(id)),
+                Some(Callee::Supplied) => later.push(Provenance::one(id)),
+                None => {}
+            }
+            if explicit && !opaque {
+                opaque = solver.call_target(reader, id, CallProbe::Opaque).is_some();
             }
         });
-        let fallback = if explicit
-            && self.has_property(reader, actuals.function, Probe::Call(CallProbe::Opaque))
-        {
-            for origin in actuals.inputs() {
-                self.expose(origin);
-            }
-            let unknown = Value::dynamic(Provenance::UNKNOWN);
-            self.note_element_write(unknown.ty);
-            self.mutate(reader, unknown, Member(Data, Property::Any), unknown);
-            unknown.origin
+        let fallback = if explicit && opaque {
+            self.opaque_invocation(reader, actuals.inputs())
         } else {
             Provenance::Pending
         };
@@ -838,8 +873,12 @@ impl Solver<'_, '_> {
 impl Evaluate for Solver<'_, '_> {
     type Home = Home;
 
-    fn probe(&mut self, owner: InstanceId, source: Provenance, probe: Probe) -> bool {
-        self.has_property(owner, source, probe)
+    fn probe(&mut self, owner: InstanceId, source: Provenance, probe: Probe) -> Option<CallProbe> {
+        self.presence(owner, source, probe)
+    }
+
+    fn reenter(&mut self, owner: InstanceId, source: Provenance) {
+        self.opaque_invocation(owner, [source]);
     }
 
     fn apply_instance(
@@ -905,9 +944,9 @@ impl Evaluate for Solver<'_, '_> {
                 solver.mutate(caller, Value::dynamic(Provenance::UNKNOWN), key, stored);
             });
         }
-        let mut output = self.facts.origins.scopes[target].outputs;
-        while let Some(id) = output {
-            output = self.facts.origins.objects[id].visibility.next();
+        let end = self.facts.origins.scopes[target].outputs.len();
+        for index in (0..end).rev() {
+            let id = self.facts.origins.scopes[target].outputs[index];
             let base = self.import_object(&app, id, None);
             if !matches!(self.facts.origins.objects[id].name, Origin::Invoke(_)) {
                 self.transfer_slots(&app, id, base);
@@ -989,7 +1028,7 @@ fn recursive_set_includes_each_back_edge_once() {
                 loads.push(Provenance::one(s.facts.intern(Origin::Load(
                     at,
                     Selector::CollectionKey,
-                    base,
+                    base.members(),
                 ))));
                 expected.push(s.facts.allocation(at.allocate_at(edge, site)));
             }

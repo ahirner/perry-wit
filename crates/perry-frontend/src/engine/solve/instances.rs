@@ -115,7 +115,13 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn specialized_argument(&mut self, ty: Ty, declared: Option<Ty>) -> bool {
         match self.types.kind(ty) {
-            _ if self.types.view_properties(ty).is_some() => true,
+            _ if self.native_sequence(ty)
+                && declared
+                    .and_then(|d| builtins::iterable_parameter(self.ctx, self.decls, self.types, d))
+                    .is_some() =>
+            {
+                true
+            }
             TyKind::Object { index: None, .. }
             | TyKind::ClassInst(_)
             | TyKind::Generic { .. }

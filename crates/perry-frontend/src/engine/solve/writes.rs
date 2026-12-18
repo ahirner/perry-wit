@@ -34,10 +34,9 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn record_timing(&mut self, fact: Fact) {
-        let row = self.facts.subscriptions.row(fact);
-        if row.delivery.include(self.guards.execution) {
-            self.facts.mark(fact);
-        }
+        self.facts
+            .subscriptions
+            .record(&mut self.facts.pending, fact, self.guards.execution);
     }
 
     pub(super) fn import_effect<R>(

@@ -98,7 +98,7 @@ impl<'h> Solver<'h, '_> {
                 self.store(
                     site.owner,
                     pair,
-                    Member(Data, Property::Item(i)),
+                    Member(Data, Property::item(i)),
                     Value::dynamic(origin),
                 );
             }
@@ -342,7 +342,7 @@ impl<'h> Solver<'h, '_> {
     fn stored_items(&mut self, site: Site, base: Provenance, items: &[Expr], tuple: bool) {
         for (i, item) in items.iter().enumerate() {
             let key = if tuple {
-                Member(Data, Property::Item(i))
+                Member(Data, Property::item(i))
             } else {
                 Member(Data, Property::Element)
             };
@@ -380,7 +380,7 @@ impl<'h> Solver<'h, '_> {
                     {
                         self.copy_keys(owner, self.operand(object))
                             .into_keys()
-                            .filter(|key| !matches!(key, Property::Symbol(_)))
+                            .filter(|key| !matches!(key, Property::AnySymbol | Property::Symbol(_)))
                             .map(|key| match key {
                                 Property::Field(name) => Some(name),
                                 _ => None,
@@ -508,21 +508,24 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         reader: InstanceId,
         from: Value,
-    ) -> indexmap::IndexMap<Property, (Ty, bool), FxBuildHasher> {
+    ) -> indexmap::IndexMap<Property, (Ty, inventory::Parts), FxBuildHasher> {
         let mut fields = indexmap::IndexMap::<_, _, FxBuildHasher>::default();
         if let Some(props) = self.object_props_of(from.ty) {
-            fields.extend(
-                props
-                    .into_iter()
-                    .map(|p| (Property::Field(p.name), (p.ty, false))),
-            );
+            fields.extend(props.into_iter().map(|p| {
+                (
+                    Property::Field(p.name),
+                    (p.ty, inventory::Parts::single(Data)),
+                )
+            }));
         }
         let inspected = self.inspect_properties(reader, from.origin, Inventory::Own);
         for &(part, key) in inspected.keys {
-            let (ty, getter) = fields.entry(key).or_insert((Ty::DYNAMIC, false));
+            let (ty, parts) = fields
+                .entry(key)
+                .or_insert((Ty::DYNAMIC, inventory::Parts::default()));
+            parts.include(part);
             if part != Data {
                 *ty = Ty::DYNAMIC;
-                *getter |= part == Getter;
             }
         }
         fields
@@ -537,7 +540,7 @@ impl<'h> Solver<'h, '_> {
         mode: CopyMode<'_>,
     ) {
         let fields = self.copy_keys(reader, from);
-        for (k, (ty, getter)) in fields {
+        for (k, (ty, parts)) in fields {
             if let CopyMode::Spread(excluded) = mode
                 && let Property::Field(name) = k
                 && excluded.iter().any(|key| key == self.types.name_str(name))
@@ -553,7 +556,7 @@ impl<'h> Solver<'h, '_> {
             );
             let value = match mode {
                 CopyMode::Describe => {
-                    Value::dynamic(self.literal_descriptor(site, from.origin, |part| {
+                    Value::dynamic(self.literal_descriptor(site, from.origin, parts, |part| {
                         Selector::Enumerated(part, k)
                     }))
                 }
@@ -564,7 +567,7 @@ impl<'h> Solver<'h, '_> {
                         from.origin,
                         from,
                         k,
-                        PropertyOp::Copy { getter },
+                        PropertyOp::Copy(parts),
                     ),
                 },
             };
@@ -829,7 +832,13 @@ impl<'h> Solver<'h, '_> {
             if let Some(ty) =
                 builtins::property_type(self.ctx, self.decls, self.types, descriptor.ty, field)
             {
-                let name = Property::Field(self.types.intern_name(field));
+                let field = self.types.intern_name(field);
+                if descriptor.ty == Ty::DYNAMIC
+                    && !self.has_property(site.owner, descriptor.origin, Probe::Field(field))
+                {
+                    continue;
+                }
+                let name = Property::Field(field);
                 let origin = self.property_access(
                     site,
                     descriptor.origin,
@@ -848,11 +857,15 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         site: Site,
         base: Provenance,
+        parts: inventory::Parts,
         slot: impl Fn(Part) -> Selector,
     ) -> Provenance {
         let descriptor = self.facts.allocation(site);
         for (field, part) in DESCRIPTOR_FIELDS {
             let Some(part) = part else { continue };
+            if !base.is_open() && base != Provenance::EMPTY && !parts.reflects_field(part) {
+                continue;
+            }
             let origin = self.load(site, base, slot(part));
             let dest = Member(Data, Property::Field(self.types.intern_name(field)));
             self.store(site.owner, descriptor, dest, Value::dynamic(origin));
@@ -873,6 +886,11 @@ impl<'h> Solver<'h, '_> {
         let source = self.input_at(site, base);
         let object = source.origin;
         Some(match op {
+            // Views can share bytes while owning different properties.
+            BytesNew | Int32ArrayNew | BytesCopy | Int32ArrayCopy | BytesFromBuffer
+            | Int32ArrayFromBuffer | BytesFromArray | JsonBytesNew | BytesSubarray
+            | Int32ArraySubarray | TextEncode | BytesFromBase64 => self.facts.allocation(site),
+            TypedArrayBytes | BytesFillRandom => object,
             JsonArrayPush => {
                 let item = self.spread_element(site, args.next()?);
                 self.mutate(reader, source, Member(Data, Property::Element), item);
@@ -928,8 +946,11 @@ impl<'h> Solver<'h, '_> {
                     return Some(self.load(site, object, Selector::Own(Data, k)));
                 }
                 if op == JsonDescriptor {
+                    let parts = self
+                        .inspect_properties(reader, object, Inventory::Own)
+                        .parts(k);
                     return Some(
-                        self.literal_descriptor(site, object, |part| Selector::Own(part, k)),
+                        self.literal_descriptor(site, object, parts, |part| Selector::Own(part, k)),
                     );
                 }
                 if matches!(op, JsonPropertyRead | JsonPropertyWrite) {
@@ -1031,6 +1052,21 @@ impl<'h> Solver<'h, '_> {
             && reference.writes()
         {
             let base = self.input_at(site, reference.object);
+            if let hir_compat::MemberKey::Computed(expr, _) = reference.key
+                && let TyKind::Union(arms) = self.types.kind(self.input_at(site, expr).ty)
+                && let Some(keys) = self
+                    .types
+                    .items(arms)
+                    .map(|id| self.scalar_key(self.types[id]))
+                    .collect::<Option<Vec<_>>>()
+            {
+                let mut result = Provenance::Pending;
+                for key in keys {
+                    let output = self.member_effect(site, base, key, reference.access, ty);
+                    result = self.facts.origins.join(result, output);
+                }
+                return result;
+            }
             let key = self.property_key(site, base.ty, reference.key);
             return self.member_effect(site, base, key, reference.access, ty);
         }
@@ -1140,7 +1176,7 @@ impl<'h> Solver<'h, '_> {
                         Member(Data, Property::Element),
                     );
                     for (i, key) in Selector::COLLECTION.into_iter().enumerate() {
-                        let origin = self.load(site, row, Member(Data, Property::Item(i)));
+                        let origin = self.load(site, row, Member(Data, Property::item(i)));
                         self.store(reader, dest, key, Value::dynamic(origin));
                     }
                     return dest;

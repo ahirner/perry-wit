@@ -44,10 +44,16 @@ fn property_reads_preserve_identity_effects_and_absence() -> anyhow::Result<()> 
         "#,
         &[("run", &[1.], 1.), ("run", &[0.], -1.), ("calls", &[], 12.)],
     )?;
-    assert_numbers(
+    for source in [
         include_str!("../fixtures/observations/iterator.ts"),
-        &[("run", &[1.], 1.), ("run", &[0.], 7.)],
-    )
+        include_str!("../fixtures/observations/reentry.ts"),
+    ] {
+        assert_numbers(
+            source,
+            &[("run", &[1.], 1.), ("run", &[0.], 7.), ("run", &[-1.], 7.)],
+        )?;
+    }
+    Ok(())
 }
 
 #[test]

@@ -1112,7 +1112,7 @@ function defined(result: any, state: IteratorState, map: unknown, self: unknown)
 /** Array.from with the ordinary Array constructor. Native iterables keep their element type. */
 export function arrayFromItems(items, map, self) {
   checkFrom(map);
-  if (instanceOf(items, "Array") || typeof items === "string" || nativeTypedArrayIterator(items) ||
+  if (nativeArrayIterator(items) || typeof items === "string" ||
       instanceOf(items, "Set") || instanceOf(items, "Map") || instanceOf(items, "NativeCursor")) {
     if (typeof map === "undefined") { return [...items]; }
     const result = [];
