@@ -11,6 +11,7 @@ pub(in crate::engine) mod sets;
 pub(in crate::engine) use origin_sets::OriginSets;
 mod dense;
 pub(crate) use dense::IdxVec;
+pub(in crate::engine) use dense::materialize;
 use keys::sealed;
 pub(crate) use keys::*;
 

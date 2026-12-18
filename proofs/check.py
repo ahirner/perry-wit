@@ -85,6 +85,7 @@ TARGETS = {
     "property::Inventory": "includes index",
     "transfer::Catalog": "request_inventory inventory_sources",
     "transfer::Wave": "notified consecutive",
+    "dense": "materialize",
     "dense::IdxVec": "get at at_mut next_id push slot_with",
     "records": "field_index paired_records join_records",
     "records_spec": "projection lift_fields",

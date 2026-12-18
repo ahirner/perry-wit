@@ -128,7 +128,7 @@ checked!(scheduling, "../crates/perry-frontend/src/engine/solve/scheduling.rs", 
 
 checked!(unions, "../crates/perry-frontend/src/engine/types/unions.rs", "unions.rs");
 
-mod types { pub(crate) use crate::{keys::*,Form,records::Structure}; }
+mod types { pub(crate) use crate::{keys::*,Form,records::Structure,dense::materialize}; }
 
 checked!(execution, "../crates/perry-frontend/src/narrowing/execution.rs", "execution.rs");
 use execution::{Delivery,Execution};

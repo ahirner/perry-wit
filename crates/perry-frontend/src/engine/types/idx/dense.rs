@@ -99,28 +99,11 @@ impl<I: Idx, T> IdxVec<I, T> {
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires id.ordinal_index()<usize::MAX,initialize.requires(()),
-        ensures final(self)@.len()==if id.ordinal_index()<old(self)@.len() {old(self)@.len()}else{(id.ordinal_index()+1) as nat},
-            if id.ordinal_index()<old(self)@.len() {*out==old(self)@[id.ordinal_index() as int]}else{initialize.ensures((),*out)},
-            final(self)@[id.ordinal_index() as int]==*final(out),
-            forall|i:int| 0<=i<final(self)@.len() && i!=id.ordinal_index() ==>
-                if i<old(self)@.len() {#[trigger] final(self)@[i]==old(self)@[i]}else{initialize.ensures((),final(self)@[i])},
+        ensures crate::coverage::materialized(old(self)@,final(self)@,id.ordinal_index(),initialize,*out,*final(out)),
     ))]
     pub(in crate::engine) fn slot_with<F: Fn() -> T>(&mut self, id: I, initialize: F) -> &mut T {
-        let n = id.index();
-        #[cfg_attr(verus_keep_ghost,verus_spec(
-            invariant n==id.ordinal_index()<usize::MAX,initialize.requires(()),old(self)@.len()<=self@.len(),
-                self@.len()==old(self)@.len() || self@.len()<=n+1,
-                forall|i:int| 0<=i<self@.len() ==> if i<old(self)@.len() {#[trigger] self@[i]==old(self)@[i]}else{initialize.ensures((),self@[i])},
-            decreases n+1-self@.len(),
-        ))]
-        while self.data.len() <= n {
-            self.data.push(initialize());
-        }
-        self.at_mut(id)
+        materialize(&mut self.data, id.index(), initialize)
     }
-}
-
-impl<I: Idx, T> IdxVec<I, T> {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires id.ordinal_index()<self@.len(),ensures *out==self@[id.ordinal_index() as int],
     ))]
@@ -135,6 +118,28 @@ impl<I: Idx, T> IdxVec<I, T> {
     pub(crate) fn at_mut(&mut self, id: I) -> &mut T {
         &mut self.data[id.index()]
     }
+}
+
+#[inline]
+#[cfg_attr(verus_keep_ghost,verus_spec(out=>
+    requires n<usize::MAX,initialize.requires(()),
+    ensures crate::coverage::materialized(old(rows)@,final(rows)@,n,initialize,*out,*final(out)),
+))]
+pub(in crate::engine) fn materialize<T, F: Fn() -> T>(
+    rows: &mut Vec<T>,
+    n: usize,
+    initialize: F,
+) -> &mut T {
+    #[cfg_attr(verus_keep_ghost,verus_spec(
+        invariant n<usize::MAX,initialize.requires(()),old(rows)@.len()<=rows@.len(),
+            rows@.len()==old(rows)@.len() || rows@.len()<=n+1,
+            forall|i:int| 0<=i<rows@.len() ==> if i<old(rows)@.len() {#[trigger] rows@[i]==old(rows)@[i]}else{initialize.ensures((),rows@[i])},
+        decreases n+1-rows@.len(),
+    ))]
+    while rows.len() <= n {
+        rows.push(initialize());
+    }
+    &mut rows[n]
 }
 
 #[cfg(verus_keep_ghost)]

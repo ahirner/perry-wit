@@ -81,7 +81,7 @@ proof fn found<T:Unique>(a:Seq<T>,i:usize,v:T)
     ensures a.contains(v),registered(a,a,v,i),
 {
     a[i as int].injective(v);
-    assert(a.to_set().insert(v) =~= a.to_set());
+    crate::coverage::present(a,i as int);
 }
 
 proof fn begins<T:Order>(x:Seq<T>,y:Seq<T>,n:nat)

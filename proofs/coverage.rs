@@ -19,6 +19,15 @@ pub broadcast proof fn cardinality<T>(a:Set<T>,b:Set<T>)
     vstd::set_lib::lemma_len_subset(a,b);
 }
 
+// Only the selected row may be overwritten. Any gap receives the same initializer.
+#[verifier::prophetic]
+pub(crate) open spec fn materialized<T,F:Fn()->T>(a:Seq<T>,b:Seq<T>,n:usize,init:F,prior:T,after:T)->bool {
+    &&& b.len()==if n<a.len(){a.len()}else{(n+1) as nat}
+    &&& if n<a.len(){prior==a[n as int]}else{init.ensures((),prior)}
+    &&& b[n as int]==after
+    &&& forall|i:int| 0<=i<b.len() && i!=n ==> if i<a.len(){#[trigger] b[i]==a[i]}else{init.ensures((),b[i])}
+}
+
 // Only the changed coordinate can change the total.
 pub proof fn replace_at(n:nat,i:int,f:spec_fn(int)->nat,g:spec_fn(int)->nat)
     requires forall|j:int| 0<=j<n && j!=i ==> #[trigger] f(j)==g(j),
@@ -42,6 +51,11 @@ pub(crate) proof fn bijection<T>(required:Set<T>, trace:Seq<T>)
     trace.lemma_no_dup_set_cardinality();
     vstd::set_lib::lemma_subset_equality(required,seen);
 }
+
+pub(crate) broadcast proof fn present<T>(a:Seq<T>,i:int)
+    requires 0<=i<a.len(),
+    ensures a.to_set().contains(#[trigger] a[i]),a.to_set().insert(a[i])==a.to_set(),
+{ assert(a.to_set().insert(a[i]) =~= a.to_set()); }
 
 pub open spec fn add<T>(s:Seq<T>, x:T)->Seq<T> {
     if s.contains(x) {s} else {s.push(x)}

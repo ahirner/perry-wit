@@ -3,7 +3,10 @@ use super::{
     events::{Fact, KINDS, Point},
     scheduling::{Marks, Pending},
 };
-use crate::engine::sorted::{List, include};
+use crate::engine::{
+    sorted::{List, include},
+    types::materialize,
+};
 #[cfg(not(verus_keep_ghost))]
 use core::marker::Sized as Contents;
 #[cfg(not(verus_keep_ghost))]
@@ -166,36 +169,21 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
     ))]
     pub(super) fn row(&mut self, fact: Fact) -> &mut Dependency<L> {
         let (kind, id) = fact.key();
-        let column = &mut self.rows[kind];
-        #[cfg_attr(verus_keep_ghost,verus_spec(
-            invariant id<usize::MAX, kind<KINDS, forall|i:int| #[trigger] at(column@,i)==at(old(self).rows@[kind as int]@,i),
-            decreases id+1-column.len(),
-        ))]
-        while column.len() <= id {
-            proof_decl! { let ghost prev=column@; }
-            column.push(Dependency {
-                readers: L::empty(),
-                recent: 0,
-                projected: None,
-                delivery: Delivery::Never,
-            });
-            proof! {
-                assert(column@.last().state()==empty());
-                assert forall|i:int| #[trigger] at(column@,i)==at(old(self).rows@[kind as int]@,i) by {
-                    assert(at(column@,i)==at(prev,i));
+        materialize(
+            &mut self.rows[kind],
+            id,
+            #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.state()==empty()))]
+            || -> Dependency<L> {
+                Dependency {
+                    readers: L::empty(),
+                    recent: 0,
+                    projected: None,
+                    delivery: Delivery::Never,
                 }
-            }
-        }
-        proof! {
-            assert(at(column@,id as int)==old(self).dependency(fact));
-            assert forall |g:Fact| g!=fact implies #[trigger] g.address()!=fact.address() &&
-                at(column@,g.address().1)==at(old(self).rows@[kind as int]@,g.address().1) by {fact.unique(g);}
-        }
-        &mut column[id]
+            },
+        )
     }
-}
 
-impl<L: Readers, C: Cache> Subscriptions<L, C> {
     #[inline]
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires old(self).ready(),
@@ -223,16 +211,9 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
         let reader = self.reader(owner);
         let evaluation = self.evaluation;
         let row = self.row(fact);
-        proof! {assert(ordered(old(self).dependency(fact).readers));}
         let readers = &mut row.readers;
         let hint = row.recent as usize;
-        proof! {
-            if hint<readers.contents().len() && readers.contents()[hint as int]==reader {
-                assert(readers.contents().to_set().contains(reader));
-                assert(readers.contents().to_set().insert(reader) =~= readers.contents().to_set());
-            }
-        }
-        if hint >= readers.items().len() || readers.items()[hint] != reader {
+        if readers.items().get(hint) != Some(&reader) {
             let at = include(readers, reader);
             // Wakeups can remove or move the last reader. A hit always checks the ID.
             if at <= u16::MAX as usize {
@@ -246,9 +227,7 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
         proof! {retained(*old(self),*self,fact);}
         delivery
     }
-}
 
-impl<L: Readers, C: Cache> Subscriptions<L, C> {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires old(self).ready(),old(pending).ready(),
         ensures marked(*old(self),*final(self),*old(pending),*final(pending),fact),
@@ -266,16 +245,7 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
         if let Some(row) = self.rows[kind].get_mut(id) {
             row.wake(active, self.evaluation, pending, &mut self.cache);
         }
-        proof! {
-            assert forall|g:Fact| g!=fact implies #[trigger] self.dependency(g)==old(self).dependency(g) by {
-                fact.unique(g);
-            }
-            if id>=old(self).rows@[kind as int]@.len() {
-                assert(old(self).dependency(fact)==empty());
-                assert(old(pending).notices()+seq![] =~= old(pending).notices());
-            }
-            retained(*old(self),*self,fact);
-        }
+        proof! {retained(*old(self),*self,fact);}
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out=>

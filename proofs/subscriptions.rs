@@ -1,5 +1,5 @@
 verus! {
-broadcast use crate::coverage::prefixes;
+broadcast use {crate::coverage::prefixes, crate::coverage::present, Fact::unique};
 pub(super) trait Contents:Sized {
     spec fn empty(&self)->bool;
 }

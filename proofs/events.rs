@@ -14,9 +14,9 @@ impl Fact {
         (p.0 as int,p.1 as int)
     }
 
-    pub(super) proof fn unique(self,b:Self)
+    pub(super) broadcast proof fn unique(self,b:Self)
         requires usize::BITS==64,
-        ensures self.address()==b.address() <==> self==b,
+        ensures #[trigger] self.address()==#[trigger] b.address() <==> self==b,
     {
         if let (Self::Flag(Flag::Source(s)),Self::Flag(Flag::Source(t)))=(self,b) {
             s.distinct(t);
