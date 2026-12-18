@@ -21,7 +21,6 @@ impl Totals {
             image_work: self.image_work + r.overhead,
         }
     }
-
 }
 
 spec fn sum(rows: Seq<Snapshot>) -> Totals
@@ -186,7 +185,6 @@ proof fn admission(before: State, after: State, source: InventoryId, input: Inpu
     replace(before.rows,i,s);
 
     assert forall |j:int| 0 <= j < after.rows.len() implies #[trigger] valid_at(after.rows,j) by {
-        assert(valid_at(before.rows,j));
         if j != i { assert(after.rows[j] == before.rows[j]); }
         else {
             assert forall |t:InventoryId| #[trigger] s.consumers.contains(t)
@@ -249,9 +247,7 @@ impl Problem {
     }
 
     spec fn required(self) -> ISet<Derivation> {
-        ISet::new(|d: Derivation|
-            d.0.0 < self.base.len() && self.exports(d.0.0 as int).contains(d.1.1)
-              && self.outgoing(d.0.0 as int).contains(d.1.0))
+        ISet::new(|d:Derivation|self.enables(|i:int|self.live(i),d))
     }
 
     spec fn exports(self,i:int) -> Set<Key> {
@@ -283,7 +279,8 @@ impl Problem {
 
     spec fn extends(self, p:Problem) -> bool {
         &&& p.base.len() <= self.base.len()
-        &&& forall |i:int| 0 <= i < p.base.len() ==> #[trigger] self.preserves(p,i)
+        &&& forall |i:int| #![trigger p.base[i]] #![trigger self.preserves(p,i)]
+            0 <= i < p.base.len() ==> self.preserves(p,i)
     }
 
 }
@@ -351,7 +348,8 @@ impl Problem {
 
     spec fn consistent(self, g:State) -> bool {
         &&& self.base.len() == g.rows.len()
-        &&& forall |i:int| 0 <= i < g.rows.len() ==> #[trigger] self.represents(i,g.rows[i])
+        &&& forall |i:int| #![trigger g.rows[i]] #![trigger self.represents(i,g.rows[i])]
+            0 <= i < g.rows.len() ==> self.represents(i,g.rows[i])
     }
 }
 
@@ -360,11 +358,7 @@ proof fn monotone(p:Problem, q:Problem)
     ensures forall |i:int,k:Key| #[trigger] p.necessary(i,k) ==> q.necessary(i,k),
 {
     assert forall |m:Assignment| #[trigger] solution(q,m) implies solution(p,m) by {
-        assert forall|i:int,k:Key| 0<=i<p.base.len() && p.seeds(i).contains(k) implies #[trigger] m(i).contains(k) by {
-            assert(q.preserves(p,i));
-        }
         assert forall|d:Derivation| #[trigger] p.enables(m,d) implies p.satisfies(m,d) by {
-            assert(q.preserves(p,d.0.0 as int));
             assert(q.enables(m,d));
         }
     }
@@ -381,9 +375,7 @@ proof fn initial_row(p:Problem, b:State, g:State, address:Address, keys:Set<Key>
     let q = p.with_origin(address,keys);
     monotone(p,q);
     assert forall |i:int| 0 <= i < g.rows.len() implies #[trigger] q.represents(i,g.rows[i]) by {
-        if i < b.rows.len() {
-            assert(p.represents(i,b.rows[i]));
-        } else {
+        if i == b.rows.len() {
             assert(g.rows[i].consumers =~= Set::empty());
         }
     }
@@ -410,12 +402,10 @@ proof fn learn(p:Problem,b:State,a:State,src:InventoryId,input:Input,work:Seq<Co
     let j=src.0 as int;
     monotone(p,q);
     if external {replace_at(p.base.len(),j,p.seeds_at(),q.seeds_at());}
-    assert(p.represents(j,b.rows[j]));
     if let Input::Descriptor(k)=input {
         if p.seeds(j).contains(k) {assert(b.rows[j].local.to_set().contains(k));}
     }
     assert forall|i:int| 0<=i<a.rows.len() implies #[trigger] q.represents(i,a.rows[i]) by {
-        assert(p.represents(i,b.rows[i]));
         if i!=j {assert(a.rows[i]==b.rows[i]);}
     }
     peak(q,a,work.len());
@@ -440,8 +430,6 @@ proof fn necessary_work(p:Problem, g:State, id:InventoryId, b:Input, work:Seq<Co
 {
     let src = id.0 as int;
     let r = g.rows[src];
-    assert(valid_at(g.rows,src));
-    assert(p.represents(src,r));
     assert forall |i:int| 0<=i<work.len() implies #[trigger] work[i].0.0<p.base.len() && p.necessary(work[i].0.0 as int,work[i].1) by {
         let (target,k)=work[i];
         assert forall|m:Assignment| #[trigger] solution(p,m) implies m(target.0 as int).contains(cross(k)) by {
@@ -544,7 +532,6 @@ proof fn domain(p:Problem,g:State)
 {
     let n=g.index.len();
     assert forall |i:int| 0<=i<p.base.len() implies #[trigger] p.base[i].address.0.0<n by {
-        assert(p.represents(i,g.rows[i]));
         let a=g.rows[i].address;
         assert(find(g.index,a)==Some(InventoryId(i as u32)));
         if a.0.0>=n {assert(at(g.index,a.0)@[a.1.column()]==None);}
@@ -552,11 +539,9 @@ proof fn domain(p:Problem,g:State)
     if n>0 {
         let i=OriginId((n-1) as u32);
         let a=(i,if g.index.last()@[0].is_some() {Inventory::Own} else {Inventory::Accessors});
-        let j=find(g.index,a).unwrap().0 as int;
-        assert(p.represents(j,g.rows[j]));
+        assert(find(g.index,a).is_some());
     }
     assert(p.domain(n));
-
 }
 
 spec fn realizes(p:Problem,g:State) -> bool {
@@ -572,27 +557,10 @@ proof fn solve(p:Problem, g:State)
     ensures realizes(p,g),least(p,observed(g.rows)),
 {
     let m = observed(g.rows);
-    assert forall|i:int,k:Key| 0<=i<p.base.len() && p.seeds(i).contains(k) implies #[trigger] m(i).contains(k) by {
-        assert(p.represents(i,g.rows[i]));
-    }
-    assert forall|n:Assignment| #[trigger] solution(p,n) implies p.below(m,n) by {
-        assert forall|i:int| 0<=i<p.base.len() implies #[trigger] m(i).subset_of(n(i)) by {
-            assert(p.represents(i,g.rows[i]));
-        }
-    }
-    assert forall|d:Derivation| #[trigger] p.enables(m,d) implies g.frontier().active.contains(d) by {
-        let i=d.0.0 as int;
-        assert(p.represents(i,g.rows[i]));
-    }
-    assert forall|d:Derivation| #[trigger] g.frontier().discharged().contains(d) implies p.satisfies(m,d) by {
-        assert(g.discharged().contains(d));
-        assert(g.received(d.1));
-    }
     quiescent(p,m,g.frontier());
     assert forall |i:int| 0 <= i < g.rows.len() implies realized(p,i,#[trigger] g.rows[i]) by {
         p.supported(i);
         let r = g.rows[i];
-        assert(p.represents(i,r));
         assert(p.live(i) =~= m(i));
         r.local.unique_seq_to_set();
         assert(image(p.live(i),r.visible.to_set()));
@@ -725,14 +693,8 @@ proof fn registration(start:State,g:State,given:Problem,address:Address,keys:Set
             assert(at(g.index,last)==at(start.index,last));
         } else {assert(find(g.index,address)==Some(id));}
     }
-    assert forall |i:int| 0 <= i < g.rows.len() implies #[trigger] valid_at(g.rows,i) by {
-        if i < id.0 {
-            assert(valid_at(start.rows,i));
-        }
-    }
     assert forall|d:Derivation| #[trigger] g.discharged().contains(d) implies g.received(d.1) by {
         assert(start.discharged().contains(d));
-        assert(valid_at(start.rows,d.0.0 as int));
         assert(d.1.0.0<id.0);
         assert(start.rows[d.1.0.0 as int]==g.rows[d.1.0.0 as int]);
     }

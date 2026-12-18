@@ -107,10 +107,10 @@ proof fn service<O:Copy,S:Marks<Job<O>>,V,T:Returns<V>>(h:History,a:Queue<O,S>,b
             let d=source.demands(c,p);
             let n=source.sites(c,p).len();
             let z=h.served(d);
+            let due=front(d,h.sent);
             &&& z.progress(d,fixed,b.live().to_set().contains(Job::ResultDemand(c,p)))
             &&& h.sent.level(())<d.level(())
-            &&& front(d,z.sent).discharged()==front(d,h.sent).discharged().union(unserved(d,h.sent))
-            &&& front(d,h.sent).discharged().disjoint(unserved(d,h.sent))
+            &&& due.serves(front(d,z.sent),due.waiting())
             &&& z.starts==h.starts+1 && b.live().len()+1==a.live().len()
             &&& after_scan.probes()==before.probes()+n && after.sent().len()==source.sent().len()+n
             &&& forall|i:int| 0<=i<n ==> #[trigger] after.sent()[source.sent().len()+i]==(c,source.sites(c,p)[i],d)
@@ -121,13 +121,9 @@ proof fn service<O:Copy,S:Marks<Job<O>>,V,T:Returns<V>>(h:History,a:Queue<O,S>,b
 {
     let d=source.demands(c,p);
     h.sent.ordered((),d,d);
-    front(d,h.sent).step(front(d,d),Some(unserved(d,h.sent)));
+    front(d,h.sent).step(front(d,d),Some(front(d,h.sent).waiting()));
     let n=source.sites(c,p).len();
     after_scan.exact(before,n,false);
-}
-
-spec fn unserved(d:Demand,s:Demand)->ISet<Demand> {
-    ISet::new(|x:Demand| x.le((),d) && !x.le((),s))
 }
 
 proof fn result_bound(h:History,d:Demand,fixed:bool,pending:bool)

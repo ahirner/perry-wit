@@ -23,12 +23,12 @@ pub proof fn quiescent<S:System>(p:S,x:S::Facts,q:Frontier<S::Id>)
     requires p.seeded(x),
         forall|y:S::Facts| #[trigger] solution(p,y) ==> p.below(x,y),
         forall|d:S::Id| #[trigger] p.enables(x,d) ==> q.active.contains(d),
-        forall|d:S::Id| !#[trigger] q.waiting(d),
+        forall|d:S::Id| !#[trigger] q.waiting().contains(d),
         forall|d:S::Id| #[trigger] q.discharged().contains(d) ==> p.satisfies(x,d),
     ensures least(p,x),
 {
     assert forall|d:S::Id| #[trigger] p.enables(x,d) implies p.satisfies(x,d) by {
-        assert(!q.waiting(d));
+        assert(!q.waiting().contains(d));
         assert(q.discharged().contains(d));
     }
 }
@@ -70,10 +70,14 @@ pub struct Frontier<D> {
 
 impl<D> Frontier<D> {
     pub open spec fn discharged(self)->ISet<D> {
-        ISet::new(|d:D| self.active.contains(d) && !self.pending.contains(d))
+        self.active.difference(self.pending)
     }
 
-    pub open spec fn waiting(self,d:D)->bool {self.active.contains(d) && self.pending.contains(d)}
+    pub open spec fn waiting(self)->ISet<D> {self.active.intersect(self.pending)}
+
+    pub open spec fn serves(self,z:Self,batch:ISet<D>)->bool {
+        self.discharged().disjoint(batch) && z.discharged()==self.discharged().union(batch)
+    }
 
     pub open spec fn since(self,q:Self,n:nat)->bool {
         &&& q.active.subset_of(self.active) && q.discharged().subset_of(self.discharged())
@@ -84,16 +88,15 @@ impl<D> Frontier<D> {
     pub proof fn step(self,z:Self,work:Option<ISet<D>>)
         requires self.jobs.transition(z.jobs,work.is_some()),
             forall|d:D| #[trigger] self.active.contains(d) ==> z.active.contains(d),
-            work.is_some() ==> forall|d:D| #[trigger] work.unwrap().contains(d) ==> self.waiting(d),
+            work.is_some() ==> forall|d:D| #[trigger] work.unwrap().contains(d) ==> self.waiting().contains(d),
             forall|d:D| #[trigger] z.active.contains(d) ==> z.pending.contains(d)==
                 ((!self.active.contains(d) || self.pending.contains(d))
                     && !(work.is_some() && work.unwrap().contains(d))),
         ensures ({
             let batch=work.unwrap_or(ISet::empty());
-            &&& self.discharged().disjoint(batch)
-            &&& z.discharged()==self.discharged().union(batch)
-            &&& forall|d:D| #[trigger] z.waiting(d) <==>
-                (self.waiting(d) && !batch.contains(d)) || z.active.contains(d) && !self.active.contains(d)
+            &&& self.serves(z,batch)
+            &&& forall|d:D| #[trigger] z.waiting().contains(d) <==>
+                (self.waiting().contains(d) && !batch.contains(d)) || z.active.contains(d) && !self.active.contains(d)
         }),
             work.is_none() ==> z.discharged()==self.discharged(),
             forall|initial:Self,n:nat| #[trigger] self.since(initial,n) ==> z.since(initial,n+work.is_some() as nat),
@@ -101,7 +104,7 @@ impl<D> Frontier<D> {
     {
         self.jobs.step(z.jobs,work.is_some());
         let batch=work.unwrap_or(ISet::empty());
-        if work.is_none() {assert(self.discharged() =~= z.discharged());}
+        assert(z.discharged() =~= self.discharged().union(batch));
     }
 }
 }

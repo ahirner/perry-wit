@@ -33,16 +33,6 @@ proof fn identities(initial:Problem,p:Problem,g:State)
         #[trigger] find(g.index,p.base[i.0 as int].address)==Some(i) by {
         assert(p.represents(i.0 as int,g.rows[i.0 as int]));
     }
-    assert forall|d:Derivation| g.enables(d) implies {
-        let o=#[trigger] p.identity(d);
-        &&& find(g.index,o.0)==Some(d.0) && find(g.index,o.2)==Some(d.1.0)
-        &&& d.0.0<initial.base.len() && d.1.0.0<initial.base.len() ==> initial.identity(d)==o
-    } by {
-        assert(valid_at(g.rows,d.0.0 as int));
-        if d.0.0<initial.base.len() && d.1.0.0<initial.base.len() {
-            assert(p.preserves(initial,d.0.0 as int) && p.preserves(initial,d.1.0.0 as int));
-        }
-    }
 }
 
 spec fn delivered(p:Problem, g:State, o:Obligation) -> bool {
@@ -57,7 +47,6 @@ proof fn complete(p:Problem,g:State)
     assert forall |o:Obligation| #[trigger] delivered(p,g,o) <==> p.applies(o) by {
         if delivered(p,g,o) {
             let d = choose |d:Derivation| #[trigger] g.discharged().contains(d) && p.identity(d) == o;
-            assert(valid_at(g.rows,d.0.0 as int));
             assert(p.locates(o.0,d.0) && p.locates(o.2,d.1.0));
         }
         if p.applies(o) {
@@ -113,12 +102,10 @@ proof fn discharge(initial:Problem, p:Problem, init:State, start: State, next: S
                 p.identity(d) != p.identity((source,#[trigger] scratch[i]))
                 && (d.0.0 < initial.base.len() && d.1.0.0 < initial.base.len()
                     ==> initial.identity(d) != p.identity((source,scratch[i]))),
-        costed() ==> start.discharged().disjoint(issued(source,scratch)),
-        costed() ==> next.discharged() == start.discharged().union(issued(source,scratch)),
+        costed() ==> start.frontier().serves(next.frontier(),issued(source,scratch)),
 {
     let job = (source,b);
     let r = start.rows[source.0 as int];
-    assert(valid_at(start.rows,source.0 as int));
     assert(start.queue == next.queue.push(job));
     inserted(next.queue,job,start.queue);
     let due=ISet::new(|d:Derivation| d.0==source && b.due(r).contains(d.1));
@@ -138,7 +125,7 @@ proof fn discharge(initial:Problem, p:Problem, init:State, start: State, next: S
     peak(p,next,scratch.len());
     if !costed(){return;}
     b.exact(r,scratch);
+    assert(due =~= issued(source,scratch));
     identities(initial,p,start);
-
 }
 }
