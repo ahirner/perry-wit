@@ -1,10 +1,12 @@
 verus! {
-// Appending rows adds exactly their field capacity.
+pub open spec fn cells(rows:int,width:int)->int {rows*width}
+
+/// Extending a scan adds one width per new row.
 #[verifier::nonlinear]
-pub proof fn rows(start:int,end:int,width:int)
+pub broadcast proof fn rows(start:int,end:int,width:int)
     requires start<=end,0<=width,
-    ensures (end-start)*width==end*width-start*width,
-        start*width<=end*width, start<end ==> start*width+width<=end*width,
+    ensures #[trigger] cells(end,width)==#[trigger] cells(start,width)+(end-start)*width,
+        cells(start,width)<=cells(end,width), start<end ==> cells(start,width)+width<=cells(end,width),
 {}
 
 impl<K> Position<K> {

@@ -89,7 +89,7 @@ pub(super) fn place(
         invariant groups@==old(groups)@, identified(groups@,next), i<=groups.len(),
             optimal(groups@,requested@,i as nat,best),
             work.rows.traversed(old(work).rows,i as nat),
-            old(work).fields.probes()<=work.fields.probes()<=old(work).fields.probes()+i*requested@.len(),
+            old(work).fields.probes()<=work.fields.probes()<=old(work).fields.probes()+crate::scan::cells(i as int,requested@.len() as int),
         decreases groups.len()-i,
     ))]
     while i < groups.len() {
@@ -106,10 +106,7 @@ pub(super) fn place(
                 best = Some((i, fit));
             }
         }
-        proof! {
-            extend_best(groups@,requested@,i,previous,proposal,best);
-            crate::scan::rows(i as int,i+1,requested@.len() as int);
-        }
+        proof! {extend_best(groups@,requested@,i,previous,proposal,best);}
         i += 1;
     }
     let id = if let Some((i, fit)) = best {

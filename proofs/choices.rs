@@ -107,17 +107,6 @@ impl Snapshot {
         &&& forall|i:int| 0<=i<self.inputs.len() ==> self.accepts(c,i,#[trigger] q.args@[i])
         &&& forall|i:int| 0<=i<self.outputs.len() ==> #[trigger] q.results@[i]==c.requires_result(i as usize,self.outputs[i])
     }
-    proof fn unique(self,c:Contract,a:Signature,b:Signature)
-        requires self.offers(c,a),self.offers(c,b),
-        ensures a.same(b),
-    {
-        assert(a.args@ =~= b.args@) by {
-            assert forall|i:int| 0<=i<self.inputs.len() implies #[trigger] a.args@[i]==b.args@[i] by {
-                self.inputs[i].0.unique(self.inputs[i].1,c.asynchronous,super::ports::requested(c.args@,i as usize),a.args@[i],b.args@[i]);
-            }
-        }
-        assert(a.results@ =~= b.results@);
-    }
 }
 
 spec fn available<F>(units:Seq<usize>,keys:Seq<ContextKey<F>>)->bool {
@@ -148,7 +137,7 @@ spec fn inspected<F>(q:Signature,units:Seq<usize>,keys:Seq<ContextKey<F>>,ds:Seq
     &&& cached_distances(ds,q,units,keys)
     &&& first(q,units,keys,n,answer)
     &&& b.rows.probes()==a.rows.probes()+n
-    &&& a.fields.probes()<=b.fields.probes()<=a.fields.probes()+if n>start {(n-start)*q.arity()}else{0}
+    &&& a.fields.probes()<=b.fields.probes()<=a.fields.probes()+cells(if n>start {n-start}else{0},q.arity() as int)
 }
 
 impl Binding {
@@ -196,6 +185,6 @@ pub(super) closed spec fn selection_reads(b:Binding,z:Binding,call:Snapshot,f:Fa
     &&& start.comparisons.rows.probes()<=end.comparisons.rows.probes()<=start.comparisons.rows.probes()+attempt*f.precise@.len()
     &&& start.positions.probes()<=end.positions.probes()<=start.positions.probes()+
         if added+g.progress()==f.progress(){0nat}else{width}
-    &&& start.comparisons.fields.probes()<=end.comparisons.fields.probes()<=start.comparisons.fields.probes()+added*width
+    &&& start.comparisons.fields.probes()<=end.comparisons.fields.probes()<=start.comparisons.fields.probes()+cells(added,width as int)
 }
 }

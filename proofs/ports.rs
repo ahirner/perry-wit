@@ -24,8 +24,8 @@ impl Argument {
         else {r is Original}
     }
 
-    pub(crate) proof fn unique(self,v:ValueState,a:bool,f:Option<Integer>,x:ArgumentDomain,y:ArgumentDomain)
-        requires self.compatible(v,a,f,x),self.compatible(v,a,f,y),
+    pub(crate) broadcast proof fn unique(self,v:ValueState,a:bool,f:Option<Integer>,x:ArgumentDomain,y:ArgumentDomain)
+        requires #[trigger] self.compatible(v,a,f,x), #[trigger] self.compatible(v,a,f,y),
         ensures x==y,
     {}
 }

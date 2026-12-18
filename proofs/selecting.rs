@@ -1,6 +1,7 @@
 use crate::fixed_point::Schedule;
+use crate::scan::cells;
 verus! {
-broadcast use crate::coverage::prefixes;
+broadcast use {crate::coverage::prefixes,Argument::unique,crate::scan::rows};
 // One initial activation. Further resolutions require a relevant port change.
 spec fn revisions(b:Binding,u:nat)->Schedule {
     Schedule{rank:u+1,pending:(!(b.status is Current)) as nat}
@@ -32,9 +33,9 @@ impl Binding {
         &&& d<=f.precise@.len()<=k && f.progress()<=k+1
         &&& self.cursor(n)<=n && w.tests.probes()<=v+self.cursor(n)
         &&& revisions(self,u).accounts(w.attempts.probes())
-        &&& w.positions.probes()<=(d+f.progress())*a
-        &&& w.comparisons.fields.probes()<=d*a && w.corrections.probes()<=u*k
-        &&& w.comparisons.rows.probes()<=(u+w.attempts.probes())*k
+        &&& w.positions.probes()<=cells(d as int+f.progress(),a as int)
+        &&& w.comparisons.fields.probes()<=cells(d as int,a as int) && w.corrections.probes()<=cells(u as int,k as int)
+        &&& w.comparisons.rows.probes()<=cells(u as int+w.attempts.probes(),k as int)
     }
     pub(super) closed spec fn can_select<F,S:Summary>(self,x:Snapshot,c:Contract,q:Signature,f:Family,keys:Seq<ContextKey<F>>,
         k:usize,s:&S)->bool {
@@ -108,13 +109,6 @@ proof fn activated<F>(b:Binding,z:Binding,x:Snapshot,c:Contract,q:Signature,f:Fa
     }
     if costed() {
         revisions(b,u).step(revisions(z,u),r.is_some());
-        let (c,t)=(b.work,z.work);
-        let a=x.inputs.len()+x.outputs.len();
-        let d=b.distances@.len();
-        let e=z.distances@.len();
-        crate::scan::rows(u as int+c.attempts.probes(),u as int+t.attempts.probes(),k as int);
-        crate::scan::rows(d as int,e as int,a as int);
-        crate::scan::rows(d as int+f.progress(),e as int+g.progress(),a as int);
     }
 }
 
@@ -123,8 +117,6 @@ proof fn peer_activated<F>(b:Binding,x:Snapshot,c:Contract,q:Signature,f:Family,
     requires b.ready(x,c,q,f,keys,k),b.bounded(x,f,k,v,u),f.extends(g),g.valid(next,k),keys.is_prefix_of(next),
     ensures b.ready(x,c,q,g,next,k),b.bounded(x,g,k,v,u),
 {
-    let d=b.distances@.len() as int;
-    crate::scan::rows(d+f.progress(),d+g.progress(),x.inputs.len()+x.outputs.len() as int);
     extend_keys(f.precise@,g.precise@,keys,next,b.distances@,q);
 }
 

@@ -17,37 +17,20 @@ impl Snapshot {
         }
     }
 
-    proof fn retains(self,t:Snapshot,p:Port,o:ValueState,n:ValueState,k:int)
-        requires self.revised(t,p,o,n),self.ready(k),
-        ensures t.ready(k),
+    proof fn revision(self,t:Snapshot,p:Port,c:Contract,o:ValueState,n:ValueState,a:Signature,b:Signature,d:Option<Delta>)
+        requires self.revised(t,p,o,n),self.complete(),self.offers(c,a),t.offers(c,b),p.step(c,o,n,d),
+        ensures t.complete(),d.is_none()==a.same(b),d.is_some() ==> a.moves(b,d.unwrap()),
     {
-        assert forall|i:int| 0<=i<k implies !(#[trigger] t.inputs[i].1.forward().domain is Bottom) by {
+        assert forall|i:int| 0<=i<t.inputs.len() implies !(#[trigger] t.inputs[i].1.forward().domain is Bottom) by {
             assert(!(self.inputs[i].1.forward().domain is Bottom));
         }
-    }
-
-    proof fn revision(self,t:Snapshot,p:Port,c:Contract,o:ValueState,n:ValueState,a:Signature,b:Signature,d:Option<Delta>)
-        requires self.revised(t,p,o,n),self.offers(c,a),t.offers(c,b),p.step(c,o,n,d),
-        ensures d.is_none()==a.same(b),d.is_some() ==> a.moves(b,d.unwrap()),
-    {
-        assert forall|i:int| 0<=i<a.args@.len() && self.inputs[i]==t.inputs[i] implies a.args@[i]==b.args@[i] by {
-            let (kind,v)=self.inputs[i];
-            kind.unique(v,c.asynchronous,super::ports::requested(c.args@,i as usize),a.args@[i],b.args@[i]);
-        }
-
         match p {
             Port::Local=>{},
-            Port::Input(j,kind)=>{
-                let f=super::ports::requested(c.args@,j);
-                let (x,y)=choose |x:ArgumentDomain,y:ArgumentDomain|
-                    #[trigger] c.accepts(j,kind,o,x) && #[trigger] c.accepts(j,kind,n,y)
-                    && d==if x==y{None}else{Some(Delta::Input(j,x,y))};
+            Port::Input(j,_)=>{
                 let i=j as int;
-                kind.unique(o,c.asynchronous,f,x,a.args@[i]);
-                kind.unique(n,c.asynchronous,f,y,b.args@[i]);
-                assert(b.args@ =~= a.args@.update(i,y));
+                assert(b.args@ =~= a.args@.update(i,b.args@[i]));
                 assert(b.results@ =~= a.results@);
-                if x==y {assert(b.args@ =~= a.args@);}
+                if d.is_none() {assert(b.args@ =~= a.args@);}
             }
             Port::Output(j)=>{
                 let i=j as int;
@@ -107,11 +90,7 @@ impl Revision {
                 }
             }
         } else {
-            let u=self.updates+b.work.attempts.probes();
-            let k=self.limit;
             revisions(b,self.updates).step(revisions(z,self.updates+1),false);
-            crate::scan::rows(u as int,u as int+1,k as int);
-            crate::scan::rows(self.updates as int,self.updates as int+1,k as int);
         }
     }
 }

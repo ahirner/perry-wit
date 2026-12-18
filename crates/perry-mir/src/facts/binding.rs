@@ -70,7 +70,7 @@ fn mismatches<T: Copy + PartialEq + Coordinate>(
 impl Signature {
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
         requires self.sized(),other.sized(),
-        ensures out==self.disagreements(*other),out==0 <==> self.same(*other),
+        ensures out==self.disagreements(*other),out==0 <==> self.same(*other),self.inspections(*other)<=self.arity(),
             final(visits).rows==old(visits).rows,
             final(visits).fields.probes()==old(visits).fields.probes()+self.inspections(*other),
     ))]
@@ -81,9 +81,9 @@ impl Signature {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires initial@.sized(),self.sized(),
-            initial@.moves(next@,delta), initial@.disagreements(*self)==distance,
-        ensures out==next@.disagreements(*self),out==0 <==> next@.same(*self),
+        requires event@.old.sized(),self.sized(),
+            event@.old.moves(event@.new,delta), event@.old.disagreements(*self)==distance,
+        ensures out==event@.new.disagreements(*self),out==0 <==> event@.new.same(*self),
             final(fields).probes()==old(fields).probes()+1,
     ))]
     fn adjust(
@@ -91,14 +91,13 @@ impl Signature {
         distance: usize,
         delta: Delta,
         fields: &mut Scan,
-        #[cfg(verus_keep_ghost)] initial: Ghost<Signature>,
-        #[cfg(verus_keep_ghost)] next: Ghost<Signature>,
+        #[cfg(verus_keep_ghost)] event: Ghost<Revision>,
     ) -> usize {
         proof! {
-            next@.identity(*self);
+            event@.new.identity(*self);
             match delta {
-                Delta::Input(i,_,z)=>difference_change(initial@.args@,self.args@,i as int,z,shorter(initial@.args@.len(),self.args@.len())),
-                Delta::Output(i,_,z)=>difference_change(initial@.results@,self.results@,i as int,z,shorter(initial@.results@.len(),self.results@.len())),
+                Delta::Input(i,_,z)=>difference_change(event@.old.args@,self.args@,i as int,z,shorter(event@.old.args@.len(),self.args@.len())),
+                Delta::Output(i,_,z)=>difference_change(event@.old.results@,self.results@,i as int,z,shorter(event@.old.results@.len(),self.results@.len())),
             }
         }
         let (was, now) = match delta {
@@ -169,6 +168,7 @@ fn missing<S: Operands>(call: &S, start: usize, tests: &mut Scan) -> Option<usiz
 #[cfg_attr(verus_keep_ghost, verus_spec(out =>
     requires call.snapshot().complete(),call.snapshot().valid(),
     ensures call.snapshot().offers(contract,out),out.sized(),
+        forall |q:Signature| #[trigger] call.snapshot().offers(contract,q) ==> out.args@ =~= q.args@ && out.results@ =~= q.results@,
         costed() ==> final(positions).probes()==old(positions).probes()+call.snapshot().inputs.len()+call.snapshot().outputs.len(),
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
@@ -245,14 +245,14 @@ impl Binding {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires initial@.sized(),initial@.moves(next@,delta),available(units@,keys@),
-            cached_distances(old(self).distances@,initial@,units@,keys@),
+        requires event@.old.sized(),event@.old.moves(event@.new,delta),available(units@,keys@),
+            cached_distances(old(self).distances@,event@.old,units@,keys@),
             old(self).status is Waiting ==> old(self).distances@.len()==0,
         ensures final(self).selected()==old(self).selected(),
             old(self).selected().is_some() ==> final(self).status is Stale,
             old(self).status is Waiting ==> *final(self)==*old(self),
             old(self).adjusted(*final(self)),
-            cached_distances(final(self).distances@,next@,units@,keys@),
+            cached_distances(final(self).distances@,event@.new,units@,keys@),
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
     fn observe<F>(
@@ -260,8 +260,7 @@ impl Binding {
         units: &[usize],
         keys: &[ContextKey<F>],
         delta: Delta,
-        #[cfg(verus_keep_ghost)] initial: Ghost<Signature>,
-        #[cfg(verus_keep_ghost)] next: Ghost<Signature>,
+        #[cfg(verus_keep_ghost)] event: Ghost<Revision>,
     ) {
         let Some(child) = self.child() else { return };
         let mut i = 0;
@@ -272,7 +271,7 @@ impl Binding {
                 self.work.comparisons.rows.traversed(old(self).work.comparisons.rows,i as nat),
                 self.work.corrections.probes()==old(self).work.corrections.probes()+i,
                 forall|j:int| 0<=j<self.distances@.len() ==> #[trigger] self.distances@[j]==
-                    if j<i {next@.disagreements(keys@[units@[j] as int].signature)} else {old(self).distances@[j] as nat},
+                    if j<i {event@.new.disagreements(keys@[units@[j] as int].signature)} else {old(self).distances@[j] as nat},
             decreases self.distances.len()-i,
         ))]
         while i < self.distances.len() {
@@ -282,9 +281,7 @@ impl Binding {
                 delta,
                 &mut self.work.corrections,
                 #[cfg(verus_keep_ghost)]
-                initial,
-                #[cfg(verus_keep_ghost)]
-                next,
+                event,
             );
             i += 1;
         }
@@ -304,7 +301,7 @@ impl Binding {
         first(q@,units@,keys@,units@.len() as int,out),
         old(visits).rows.probes()<=final(visits).rows.probes()<=old(visits).rows.probes()+units@.len(),
         old(visits).fields.probes()<=final(visits).fields.probes()<=old(visits).fields.probes()+
-            (units@.len()-old(distances)@.len())*q@.arity(),
+            cells(units@.len()-old(distances)@.len(),q@.arity() as int),
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
 fn matching<F, const CACHE: bool>(
@@ -328,11 +325,6 @@ fn matching<F, const CACHE: bool>(
             known
         } else {
             let candidate = &keys[id].signature;
-            proof! {
-                let j=i-old(distances)@.len();
-                crate::scan::rows(j,j+1,q@.arity() as int);
-                q@.identity(*candidate);
-            }
             let disagreements = proposal?.distance(candidate, visits);
             if CACHE {
                 distances.push(disagreements);
@@ -343,10 +335,6 @@ fn matching<F, const CACHE: bool>(
             matched = Some(id);
         }
         i += 1;
-    }
-    proof! {
-        let start=old(distances)@.len();
-        crate::scan::rows(if i>start {i-start}else{0},units@.len()-start,q@.arity() as int);
     }
     matched
 }
@@ -376,12 +364,7 @@ impl Family {
     ) -> Admission {
         let fresh = keys.len();
         if self.precise.len() < limit {
-            proof! {
-                if self.precise@.contains(fresh) {
-                    let i=choose|i:int| 0<=i<self.precise@.len() && self.precise@[i]==fresh;
-                    assert(self.precise@[i]<keys.len());
-                }
-            }
+            proof! {assert(!self.precise@.contains(fresh));}
             self.precise.push(fresh);
             return Admission {
                 id: fresh,
@@ -445,7 +428,6 @@ impl Binding {
         }
         let proposed = if self.distances.len() < self.work.attempts.extent(&family.precise) {
             let key = signature(call, contract, &mut self.work.positions);
-            proof! {call.snapshot().unique(contract,key,q@);}
             Some(key)
         } else {
             None
@@ -459,11 +441,6 @@ impl Binding {
             q,
             &mut self.work.comparisons,
         );
-        proof! {
-            let added=self.distances@.len()-old(self).distances@.len();
-            let width=call.snapshot().inputs.len()+call.snapshot().outputs.len();
-            assert(old(self).work.comparisons.fields.probes()<=self.work.comparisons.fields.probes()<=old(self).work.comparisons.fields.probes()+added*width);
-        }
         let admission = match (matched, family.summary) {
             (Some(id), _) | (None, Some(id)) => Admission {
                 id,
@@ -475,7 +452,6 @@ impl Binding {
                     Some(key) => key,
                     None => signature(call, contract, &mut self.work.positions),
                 };
-                proof! {call.snapshot().unique(contract,key,q@);}
                 family.admit(keys, limit, key, source)
             }
         };
@@ -502,7 +478,6 @@ impl Binding {
         let change = port.change(contract, before, after);
         proof! {
             let e=event@;
-            e.prior.retains(e.next,port,before,after,e.prior.inputs.len() as int);
             e.prior.revision(e.next,port,contract,before,after,e.old,e.new,change);
         }
         if let Some(delta) = change {
@@ -511,9 +486,7 @@ impl Binding {
                 keys,
                 delta,
                 #[cfg(verus_keep_ghost)]
-                verus_exec_expr!(Ghost(event@.old)),
-                #[cfg(verus_keep_ghost)]
-                verus_exec_expr!(Ghost(event@.new)),
+                event,
             );
         }
         proof! {event@.preserved(*old(self),*self,contract,*family,keys@);}
