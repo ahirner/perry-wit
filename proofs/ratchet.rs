@@ -120,6 +120,11 @@ spec fn pairs(plan: Option<Input>, row: Snapshot) -> int {
 
 spec fn scheduled(before: Snapshot, after: Snapshot, input: Input, plan: Option<Input>) -> bool {
     &&& after.extends(before, input)
+    &&& if let Input::Descriptor(k)=input {
+        after.local.to_set()==before.local.to_set().insert(k)
+            && after.visible.to_set()==before.visible.to_set().insert(cross(k))
+    }else{true}
+    &&& forall|d:Input| #[trigger] d.valid(before) ==> d.valid(after)
     &&& plan == before.plan(input)
     &&& before.includes(input) ==> plan.is_none()
     &&& plan.is_some() ==> plan.unwrap().valid(after)
@@ -141,9 +146,14 @@ proof fn schedule(before:Snapshot, after:Snapshot, input:Input, growth:Growth)
 {
     let plan = before.plan(input);
     if let Input::Descriptor(key)=input {
-        extend_summary(before.local,key);
+        inserted(before.local,key,after.local);
         inserted(before.visible,cross(key),after.visible);
         assert(after.visible.to_set().contains(cross(key)));
+    }
+    assert forall|d:Input| #[trigger] d.valid(before) implies d.valid(after) by {
+        if let Input::Descriptor(key)=d {
+            assert(after.visible.to_set().contains(key));
+        }
     }
     if let Some(b)=plan {b.membership(after);}
 }

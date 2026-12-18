@@ -1,6 +1,6 @@
 use crate::coverage::inserted;
 verus! {
-broadcast use crate::coverage::prefixes;
+broadcast use {crate::coverage::prefixes,crate::coverage::vacant,vstd::seq_lib::lemma_seq_take_nothing};
 #[cfg(ignore_space)]
 pub open spec fn space() -> bool { false }
 #[cfg(not(ignore_space))]
@@ -29,63 +29,49 @@ proof fn last<T>(p:Seq<T>,s:Set<T>,r:T)
     if !s.contains(r) {assert(s.remove(r) =~= s);}
 }
 
-proof fn restrict<T>(p:Seq<T>,s:Set<T>,r:T)
+spec fn withdrawn<T>(t:Seq<T>,s:Set<T>,r:T,d:Seq<T>)->bool {
+    &&& d==except(t,r) && d.to_set()==t.to_set().remove(r)
+    &&& d.len()+t.contains(r) as nat==t.len()
+    &&& !s.contains(r) ==> d==t
+}
+
+proof fn positions<T>(p:Seq<T>,s:Set<T>)
     ensures
-        due(p,s.remove(r))==except(due(p,s),r),
-        due(p,s).to_set()==s.intersect(p.to_set()),
-        due(p,s).no_duplicates(),
-        due(p,s.remove(r)).len()+if due(p,s).contains(r){1nat}else{0nat}==due(p,s).len(),
+        due(p,s).to_set()==s.intersect(p.to_set()),due(p,s).no_duplicates(),
+        p.no_duplicates() && p.to_set()==s ==> due(p,s)==p,
+        forall|r:T| withdrawn(due(p,s),s,r,#[trigger] due(p,s.remove(r))),
     decreases p.len(),
 {
-    if p.len()>0 {
-        let a=p.drop_last();
-        let x=p.last();
-        let b=s.remove(x);
-        let earlier=due(a,b);
-        restrict(a,b,r);
-        assert(a.push(x) =~= p);
-        inserted(a,x,p);
-        assert(!earlier.to_set().contains(x));
-        assert(b.remove(r) =~= s.remove(r).remove(x));
-        if s.contains(x) {
-            let t=due(p,s);
-            inserted(earlier,x,t);
-            earlier.lemma_filter_push(x,|v:T|v!=r);
+    if p.len()==0 {
+        assert forall|r:T| withdrawn(due(p,s),s,r,#[trigger] due(p,s.remove(r))) by {
+            assert(except(due(p,s),r) =~= seq![]);
+            assert(due(p,s.remove(r)) == seq![]);
+            assert(due(p,s.remove(r)).to_set() =~= due(p,s).to_set().remove(r));
         }
-        assert(due(p,s).contains(r)==due(p,s).to_set().contains(r));
-        assert(due(p,s.remove(r)).len()==due(a,b.remove(r)).len()+if s.contains(x) && r!=x{1nat}else{0nat});
+        return;
     }
-}
-
-proof fn cleared<T>(p:Seq<T>,s:Set<T>,r:T)
-    requires s==due(p,s).to_set(),
-    ensures
-        due(p,s.remove(r))==except(due(p,s),r),
-        due(p,s.remove(r)).to_set()==s.remove(r),
-        due(p,s.remove(r)).len()+if s.contains(r){1nat}else{0nat}==due(p,s).len(),
-        s.contains(r) ==> due(p,s).len()>0,
-        !s.contains(r) ==> due(p,s)==except(due(p,s),r),
-{
-    restrict(p,s,r);
-    restrict(p,s.remove(r),r);
-    if !s.contains(r){assert(s.remove(r) =~= s);}
-}
-
-proof fn compact_order<T>(p:Seq<T>)
-    requires p.no_duplicates(),
-    ensures due(p,p.to_set())==p,
-    decreases p.len(),
-{
-    if p.len()>0 {
-        let q=p.drop_last();
-        let r=p.last();
-        assert(q.push(r) =~= p);
-        assert(!q.contains(r)) by {
-            if q.contains(r) {let i=q.index_of(r);assert(p[i]==p[p.len()-1]);}
-        }
-        compact_order(q);
-        inserted(q,r,p);
-        assert(p.to_set().remove(r) =~= q.to_set());
+    let a=p.drop_last();
+    let x=p.last();
+    let b=s.remove(x);
+    let earlier=due(a,b);
+    let t=due(p,s);
+    positions(a,b);
+    assert(a.push(x) =~= p);
+    inserted(a,x,p);
+    assert(!earlier.to_set().contains(x));
+    if s.contains(x) {inserted(earlier,x,t);}
+    if p.no_duplicates() && p.to_set()==s {
+        if a.contains(x) {let i=a.index_of(x);assert(p[i]==p[p.len()-1]);}
+        assert(b =~= a.to_set());
+    }
+    assert forall|r:T| withdrawn(t,s,r,#[trigger] due(p,s.remove(r))) by {
+        assert(withdrawn(earlier,b,r,due(a,b.remove(r))));
+        assert(b.remove(r) =~= s.remove(r).remove(x));
+        if !s.contains(r){assert(s.remove(r) =~= s);}
+        if s.contains(x) {earlier.lemma_filter_push(x,|v:T|v!=r);}
+        if s.contains(x) && r!=x {inserted(due(a,b.remove(r)),x,due(p,s.remove(r)));}
+        assert(t.contains(r)==t.to_set().contains(r));
+        assert(due(p,s.remove(r)).to_set() =~= t.to_set().remove(r));
     }
 }
 
@@ -181,11 +167,6 @@ impl<T:Key,B:Marks<T>,const W:bool> Worklist<T,B,W> {
     }
 }
 
-proof fn vacant<T>(s:Set<T>)
-    requires s.is_empty(),
-    ensures due(seq![],s)==seq![],Seq::<T>::empty().to_set()==s,
-{assert(Seq::<T>::empty().to_set() =~= s);}
-
 proof fn popped<T>(a:Seq<T>,b:Seq<T>,work:T)
     requires a.no_duplicates(),a.len()>0,a[0]==work,b==a.skip(1),
     ensures b.no_duplicates(),b.to_set()==a.to_set().remove(work),
@@ -212,7 +193,7 @@ impl<T:Key,B:Marks<T>> Worklist<T,B,false>{
         ensures self.popped(z,Some(w)),
     {
         popped(self.order@,z.order@,w);
-        compact_order(z.order@);
+        positions(z.order@,z.scheduled.active());
     }
 }
 
@@ -292,7 +273,7 @@ impl<T:Key,B:Marks<T>> Worklist<T,B,true>{
     {
         let p=self.order@;
         let s=self.scheduled.active();
-        if p.len()>0{restrict(p,s,p[0]);}
+        positions(p,s);
         assert(self.live() =~= z.order@);
     }
 
@@ -318,14 +299,9 @@ impl<T:Key,B:Marks<T>> Worklist<T,B,true>{
         &&& z.canceled==0 && z.resident()<self.resident()-z.resident()
         &&& self.moves(z,1+self.resident()+i,z.resident() as int,self.resident() as int,i)
     }
-    proof fn restoring_start(self)
-        requires self.scheduled.active().is_empty(),
-        ensures self.scheduled.active()==self.order@.take(0).to_set(),
-    {assert(self.scheduled.active() =~= self.order@.take(0).to_set());}
-
     proof fn restored(self,i:int)
         requires i==self.order@.len(),self.order@.no_duplicates(),self.scheduled.active()==self.order@.take(i).to_set(),
         ensures self.live()==self.order@ && self.live().to_set()==self.scheduled.active(),
-    {assert(self.order@.take(i) =~= self.order@);compact_order(self.order@);}
+    {assert(self.order@.take(i) =~= self.order@);positions(self.order@,self.scheduled.active());}
 }
 }

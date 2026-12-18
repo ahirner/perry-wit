@@ -83,6 +83,11 @@ pub broadcast proof fn prefix<T>(v:Seq<T>,i:int)
     inserted(v.take(i),v[i],v.take(i+1));
 }
 
+pub broadcast proof fn vacant<T>(s:Set<T>)
+    requires #[trigger] s.is_empty(),
+    ensures Seq::<T>::empty().to_set()==s,
+{assert(Seq::<T>::empty().to_set() =~= s);}
+
 pub broadcast group prefixes {
     prefix,
     Seq::<_>::lemma_take_len,

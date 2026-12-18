@@ -196,23 +196,18 @@ proof fn admission(before: State, after: State, source: InventoryId, input: Inpu
         }
     }
     ratchet(r,s,input,plan);
-    admit_job(before,after,source,input);
-    assert forall |j:int| 0 <= j < after.queue.len() implies job_ok(after.rows, #[trigger] after.queue[j]) by {
-        let job = after.queue[j];
-        if j < before.queue.len() {
-            if job.0 == source {
-                let key=match job.1{Input::Descriptor(key)=>key,_=>arbitrary()};
-                if let Input::Descriptor(k) = input {
-                    inserted(r.visible, cross(k), s.visible);
-                    assert(s.visible.to_set().contains(key));
-                }
-            }
-        }
-    }
-    stable_pairs(before.rows,after.rows,before.queue);
-    if plan.is_some() {
+    if let Some(delta)=plan {
+        let job=(source,delta);
+        assert(!before.queue.contains(job));
+        inserted(before.queue,job,after.queue);
         assert(after.queue.drop_last() =~= before.queue);
     }
+    before.frontier().step(after.frontier(),None);
+    assert forall |j:int| 0 <= j < after.queue.len() implies job_ok(after.rows, #[trigger] after.queue[j]) by {
+        let job = after.queue[j];
+        if j < before.queue.len() {assert(job_ok(before.rows,job));}
+    }
+    stable_pairs(before.rows,after.rows,before.queue);
 }
 
 spec fn in_flight(init: State, g: State, remaining: int) -> bool {
@@ -417,7 +412,6 @@ proof fn learn(p:Problem,b:State,a:State,src:InventoryId,input:Input,work:Seq<Co
     if external {replace_at(p.base.len(),j,p.seeds_at(),q.seeds_at());}
     assert(p.represents(j,b.rows[j]));
     if let Input::Descriptor(k)=input {
-        inserted(b.rows[j].local,k,a.rows[j].local);
         if p.seeds(j).contains(k) {assert(b.rows[j].local.to_set().contains(k));}
     }
     assert forall|i:int| 0<=i<a.rows.len() implies #[trigger] q.represents(i,a.rows[i]) by {

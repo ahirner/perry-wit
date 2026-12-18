@@ -62,7 +62,6 @@ impl<T: Key, B: Marks<T>, const W: bool> Worklist<T, B, W> {
         ensures out.empty(),
     ))]
     pub fn new(scheduled: B) -> Self {
-        proof! { vacant(scheduled.active()); }
         Self {
             scheduled,
             order: VecDeque::new(),
@@ -164,14 +163,13 @@ impl<T: Key, B: Marks<T>> Worklist<T, B, true> {
             old(self).canceled_job(*final(self),job),
     ))]
     pub fn cancel(&mut self, job: T) {
-        proof! {cleared(self.order@,self.scheduled.active(),job);}
+        proof! {positions(self.order@,self.scheduled.active());}
         if self.set(job, false) {
             let entries = self.order.len();
             self.canceled += 1;
             if self.canceled > entries / 2 {
                 self.pack();
                 let mut i = 0;
-                proof! {self.restoring_start();}
                 #[cfg_attr(verus_keep_ghost,verus_spec(
                     invariant old(self).restoring(*self,i as int,job), decreases self.order.len()-i,
                 ))]
@@ -192,6 +190,5 @@ impl<T: Key, B: Marks<T>> Worklist<T, B, true> {
         wave.clear();
         self.pack();
         std::mem::swap(&mut self.order, wave);
-        proof! {vacant(self.scheduled.active());}
     }
 }

@@ -71,6 +71,7 @@ proof fn incremental(local:Seq<Key>,before:Seq<Key>,delta:Seq<Key>,future:Seq<Ke
 
 proof fn extend_summary(keys:Seq<Key>,key:Key)
     ensures
+        add(keys,key).to_set()==keys.to_set().insert(key),
         summary(add(keys,key))==add(summary(keys),cross(key)),
         summary(add(keys,key)).no_duplicates(),
         summary(add(keys,key)).len()<=add(keys,key).len(),
@@ -83,6 +84,7 @@ proof fn extend_summary(keys:Seq<Key>,key:Key)
     } else {
         assert(keys.push(key).drop_last()==keys);
     }
+    inserted(keys,key,add(keys,key));
     exact_image(add(keys,key));
 }
 

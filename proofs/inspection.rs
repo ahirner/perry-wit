@@ -1,4 +1,4 @@
-use crate::{memo::Slices,coverage::{ordered_union,membership},subscriptions::{added,current}};
+use crate::{memo::Slices,coverage::{ordered_union,membership,inserted},subscriptions::{added,current}};
 verus! {
 pub(super) struct Scope { kind:Inventory, unknown:Option<Key>, roots:Set<OriginId> }
 struct Answer { keys:Seq<Key>, entries:nat }

@@ -20,7 +20,7 @@ use core::marker::Sized as KeyView;
 use perry_mir::scan::{Position, Scan};
 use std::collections::{HashMap, HashSet};
 #[cfg(verus_keep_ghost)]
-use {crate::coverage::inserted, vstd::prelude::*};
+use vstd::prelude::*;
 
 #[cfg(not(verus_keep_ghost))]
 mod inspection;
@@ -130,10 +130,7 @@ impl<S: Keys> Descriptors<S> {
         requires old(self).valid(),ensures old(self).accepted(*final(self),key,out),
     ))]
     pub(super) fn insert(&mut self, key: Key) -> Growth {
-        proof! {
-            extend_summary(self.local.entries(),key);
-            inserted(self.local.entries(),key,add(self.local.entries(),key));
-        }
+        proof! {extend_summary(self.local.entries(),key);}
         let projected = forwarded(key);
         if key != projected && self.image.is_none() {
             proof! {unprojected(self.local.entries(),key);}

@@ -71,7 +71,7 @@ proof fn complete(p:Problem,g:State)
 }
 
 spec fn pending(q: Seq<Job>, d: Derivation) -> bool {
-    q.contains((d.0, Input::Descriptor(d.1.1))) || q.contains((d.0, Input::Inspection(d.1.0)))
+    q.to_set().contains((d.0, Input::Descriptor(d.1.1))) || q.to_set().contains((d.0, Input::Inspection(d.1.0)))
 }
 
 impl State {
@@ -89,34 +89,6 @@ impl State {
 
 spec fn issued(source: InventoryId, scratch: Seq<Contribution>) -> ISet<Derivation> {
     ISet::new(|d: Derivation| d.0 == source && scratch.contains(d.1))
-}
-
-proof fn admit_job(before: State, after: State, source: InventoryId, input: Input)
-    requires before.ready(), before.accepts(source,input), advanced(before,after,source,input),
-        before.jobs().transition(after.jobs(),false),
-    ensures after.queue.no_duplicates(), before.discharged() == after.discharged(),
-        forall|a:State,n:nat| #[trigger] before.frontier().since(a.frontier(),n) ==> after.frontier().since(a.frontier(),n),
-{
-    let plan=before.rows[source.0 as int].plan(input);
-    let job = (source,plan.unwrap_or(input));
-    let r = before.rows[source.0 as int];
-    let s = after.rows[source.0 as int];
-    if plan.is_some() {
-        if before.queue.contains(job) {
-            assert(false);
-        }
-    }
-    if let Input::Descriptor(k) = input {inserted(r.visible,cross(k),s.visible);}
-    assert forall |d:Derivation| #[trigger] after.frontier().active.contains(d) implies
-        pending(after.queue,d)==(!before.enables(d) || pending(before.queue,d)) by {
-        let edge = (d.0,Input::Inspection(d.1.0));
-        let fact = (d.0,Input::Descriptor(d.1.1));
-        if plan.is_some() {
-            vstd::seq_lib::lemma_seq_contains_after_push(before.queue,job,edge);
-            vstd::seq_lib::lemma_seq_contains_after_push(before.queue,job,fact);
-        }
-    }
-    before.frontier().step(after.frontier(),None);
 }
 
 #[verifier::spinoff_prover]
@@ -148,6 +120,7 @@ proof fn discharge(initial:Problem, p:Problem, init:State, start: State, next: S
     let r = start.rows[source.0 as int];
     assert(valid_at(start.rows,source.0 as int));
     assert(start.queue == next.queue.push(job));
+    inserted(next.queue,job,start.queue);
     let due=ISet::new(|d:Derivation| d.0==source && b.due(r).contains(d.1));
     necessary_work(p,start,source,b,scratch);
     b.membership(r);
