@@ -456,6 +456,7 @@
       in {
         packages = {
           default = perryWitBin;
+          verus = import ./proofs/verus.nix { inherit pkgs; };
           perry-wit = perryWitBin;
           perry-wit-release = perryWitRelease;
           perry-wit-wasm = perryWitWasm;
