@@ -26,23 +26,37 @@ impl OriginWord {
     }
 }
 
+pub(crate) proof fn unique(a:OriginWord,b:OriginWord,x:OriginId)
+    requires a.has(x),b.has(x),forall|p:OriginId| #[trigger] a.has(p)==b.has(p),
+    ensures a==b,
+{
+    if a.bits!=b.bits {
+        let w=a.bits;let v=b.bits;
+        let n=w^v;
+        assert(n!=0u32) by(bit_vector) requires w!=v,n==w^v;
+        let j=n.trailing_zeros();
+        let other=OriginId((a.block()*32+j) as u32);
+        assert(j<32 && other.0/32==a.block() && other.0%32==j);
+        assert(a.has(other)==b.has(other));
+        assert(((w>>j)&1u32==1u32)!=((v>>j)&1u32==1u32)) by(bit_vector)
+            requires n==w^v,j<32,(n>>j)&1u32==1u32;
+    }
+}
+
 proof fn subtracted(a:OriginWord,b:OriginWord,c:OriginWord)
     requires a.index==b.index && b.index==c.index,c.bits==a.bits&!b.bits,
     ensures forall|p:OriginId| #[trigger] c.has(p)==(a.has(p) && !b.has(p)),
 {
     let x=a.bits;
     let y=b.bits;
-    assert forall|i:u32| i<32 implies ((((x&!y)>>i)&1u32)==1u32) == (((x>>i)&1u32)==1u32 && ((y>>i)&1u32)==0u32) by {
-        assert(((((x&!y)>>i)&1u32)==1u32) == (((x>>i)&1u32)==1u32 && ((y>>i)&1u32)==0u32)) by(bit_vector);
-    }
     assert forall|p:OriginId| #[trigger] c.has(p)==(a.has(p) && !b.has(p)) by {
         let i=(p.0%32) as u32;
-        assert(((y>>i)&1u32)==0u32 || ((y>>i)&1u32)==1u32) by(bit_vector);
+        assert((((x&!y)>>i)&1u32==1u32)==(((x>>i)&1u32==1u32) && !((y>>i)&1u32==1u32))) by(bit_vector);
     }
 }
 
-pub(crate) proof fn position(w:OriginWord,x:OriginId)
-    requires w.has(x),
+pub(crate) broadcast proof fn position(w:OriginWord,x:OriginId)
+    requires #[trigger] w.has(x),
     ensures w.block()==x.0/32, w.remaining()>0,
 {
     if w.bits==0u32 {

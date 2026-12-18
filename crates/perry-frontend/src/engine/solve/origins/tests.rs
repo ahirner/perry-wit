@@ -1307,7 +1307,7 @@ fn a_computed_write_changes_the_layout_of_an_existing_name() {
 fn growing_source_sets_deliver_only_changed_members() {
     use crate::engine::types::LEAF_WORDS;
     use sets::Sets;
-    let (mut excess, mut repeated) = (false, false);
+    let (mut excess, mut repeated, mut duplicate) = (false, false, false);
     for width in [8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096] {
         inspect("const obj={}; console.log(obj)", |s, owner| {
             let origins: Vec<_> = (0..width)
@@ -1332,6 +1332,7 @@ fn growing_source_sets_deliver_only_changed_members() {
             let mut bases = Provenance::EMPTY;
             let mut submissions = 0;
             let n = width as usize;
+            let mut comparisons = 0;
             for i in 0..n {
                 let source = origins[(i * 17) % n];
                 s.facts.slot(
@@ -1351,12 +1352,19 @@ fn growing_source_sets_deliver_only_changed_members() {
                     );
                     let graph = &s.facts.origins.inventories;
                     let before = (graph.origins_examined, graph.words_examined);
-                    for same in [Provenance::Known(Members::Set(one)), source] {
+                    let start = s.facts.origins.sets.pool_reads.get();
+                    for same in [Provenance::Known(Members::Set(one)), source]
+                        .into_iter()
+                        .cycle()
+                        .take(n)
+                    {
                         submissions += 1;
                         s.connect_demands(edge, single(receiver), same);
                     }
                     let graph = &s.facts.origins.inventories;
                     assert_eq!((graph.origins_examined, graph.words_examined), before);
+                    comparisons = s.facts.origins.sets.pool_reads.get() - start;
+                    duplicate |= comparisons != n;
                 }
             }
             assert_eq!(s.facts.origins.union(&origins), bases);
@@ -1402,7 +1410,7 @@ fn growing_source_sets_deliver_only_changed_members() {
                     .contains(&(Data, late))
             );
             println!(
-                "source width {n} visits {calls} current {current} prior {prior} regions {partitions} attempts {attempts} batch {batch_reads} misses {misses}"
+                "source width {n} visits {calls} current {current} prior {prior} regions {partitions} attempts {attempts} batch {batch_reads} misses {misses} comparisons {comparisons}"
             );
             let height = (u32::BITS - u32::BITS.ilog2()) as usize;
             let scan = LEAF_WORDS * n + n;
@@ -1412,6 +1420,7 @@ fn growing_source_sets_deliver_only_changed_members() {
                 || partitions > submissions + 2 * height * n;
         });
     }
+    assert!(!duplicate, "reread a singleton word");
     assert!(!repeated, "rechecked exhausted prior");
     assert!(!excess, "replayed earlier sources");
 }

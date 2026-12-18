@@ -8,6 +8,8 @@ use std::hash::BuildHasher;
 pub(in crate::engine) struct OriginSets {
     nodes: IdxVec<OriginSetId, OriginNode>,
     words: Vec<OriginWord>,
+    #[cfg(test)]
+    pub(in crate::engine) pool_reads: std::cell::Cell<usize>,
     index: HashTable<OriginSetId>,
 }
 
@@ -40,6 +42,8 @@ impl Sets for OriginSets {
 
     #[inline]
     fn pool(&self) -> &[OriginWord] {
+        #[cfg(test)]
+        self.pool_reads.set(self.pool_reads.get() + 1);
         &self.words
     }
 
@@ -48,6 +52,7 @@ impl Sets for OriginSets {
             nodes,
             words,
             index,
+            ..
         } = self;
         let stored = |id: OriginSetId| match nodes[id] {
             OriginNode::Words { start, end } => Key::Words(&words[start..end]),

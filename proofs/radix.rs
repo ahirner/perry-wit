@@ -22,7 +22,7 @@ impl Universe {
                 &&& v==self.pool.subrange(start as int,end as int)
             }
             OriginNode::Fork{pivot,count,left,right}=>{
-                &&& self.contains_key(left) && self.contains_key(right)
+                &&& self.index.contains_key(left) && self.index.contains_key(right)
                 &&& self.height(left)<self.height(id) && self.height(right)<self.height(id)
                 &&& v.len()==count && v.len()>LEAF_WORDS
                 &&& v==self.words(left)+self.words(right)
@@ -35,12 +35,6 @@ impl Universe {
         }
     }
 
-    proof fn entry(self,k:OriginSetId)
-        requires self.valid(),self.contains_key(k),
-        ensures self.defined(k),
-    {reveal(Universe::valid);}
-
-    #[verifier::opaque]
     pub(super) closed spec fn valid(self)->bool{
         &&& forall|id:OriginSetId| #[trigger] self.contains_key(id) ==> self.defined(id)
         &&& forall|a:OriginSetId,b:OriginSetId| self.contains_key(a) && self.contains_key(b) &&
@@ -70,9 +64,7 @@ impl Universe {
         ensures self.height(if offset<n{l}else{r})<self.height(key),
             if offset<n {self.descended(id,start,l,offset)}else{self.descended(id,start,r,(offset-n) as nat)},
     {
-        self.entry(key);
-        self.entry(l);
-        self.entry(r);
+        assert(self.contains_key(l) && self.contains_key(r));
         let next=if offset<n{l}else{r};
         let j=if offset<n{offset}else{(offset-n) as nat};
         assert forall|i:int|0<=i<self.words(next).len()-j implies #[trigger] self.words(next)[j+i]==self.words(id)[start+i] by {
@@ -85,8 +77,6 @@ impl Universe {
             && part.at==at+offset && part.end==end,
         ensures self.window(id,start,part),
     {
-        self.entry(key);
-        self.entry(id);
         assert forall|i:int|0<=i<part.end-part.at implies #[trigger] self.pool[part.at+i]==self.words(id)[start+i] by {
             assert(self.words(key)[offset+i]==self.pool[part.at+i]);
         }
@@ -126,6 +116,7 @@ impl Walk {
     {
         let v=self.words(u);
         let x=Walk{span:Window{at:(b.span.at-1) as usize,end:b.span.end},..b};
+        assert(b.active.valid());
         assert forall|i:int|0<=i<b.span.end-b.span.at implies #[trigger] u.pool[b.span.at+i]==v[b.position()+i] by {
             assert(u.pool[x.span.at+(i+1)]==v[x.position()+(i+1)]);
         }

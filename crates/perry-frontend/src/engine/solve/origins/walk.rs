@@ -15,7 +15,6 @@ struct Window {
 ))]
 #[inline]
 fn window<S: Sets>(sets: &S, id: OriginSetId, start: usize) -> Window {
-    proof! {sets.universe().entry(id);}
     let mut key = id;
     let mut offset = start;
     #[cfg_attr(verus_keep_ghost,verus_spec(
@@ -23,7 +22,6 @@ fn window<S: Sets>(sets: &S, id: OriginSetId, start: usize) -> Window {
         decreases sets.universe().height(key),
     ))]
     loop {
-        proof! {sets.universe().entry(key);}
         match sets.node(key) {
             OriginNode::Words { start: at, end } => {
                 let block = Window {
@@ -34,7 +32,7 @@ fn window<S: Sets>(sets: &S, id: OriginSetId, start: usize) -> Window {
                 return block;
             }
             OriginNode::Fork { left, right, .. } => {
-                proof! {sets.universe().entry(left);}
+                proof! {assert(sets.universe().contains_key(left));}
                 let width = sets.node(left).len();
                 proof! {sets.universe().descend(id,start as nat,key,offset as nat,left,right,width);}
                 if offset < width {
@@ -53,7 +51,7 @@ pub(super) struct Walk {
     rest: Option<OriginSetId>,
     span: Window,
     horizon: usize,
-    loads: Scan<Option<OriginSetId>>,
+    loads: Scan,
     #[cfg(test)]
     pub(super) probes: usize,
 }
@@ -69,10 +67,6 @@ impl Members {
             Self::Empty => (OriginWord::empty(), None),
             Self::Set(id) => (OriginWord::empty(), Some(id)),
         };
-        proof! {
-            assert forall|u:Universe| #[trigger] canonical(u,self) && rest.is_some()
-                implies u.defined(rest.unwrap()) by {u.entry(rest.unwrap());}
-        }
         Walk {
             active,
             rest,
@@ -87,7 +81,7 @@ impl Members {
 
 impl Walk {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>ensures out.probes()==self.probes()))]
-    pub(super) fn into_loads(self) -> Scan<Option<OriginSetId>> {
+    pub(super) fn into_loads(self) -> Scan {
         self.loads
     }
 
@@ -100,10 +94,7 @@ impl Walk {
         if !self.present(sets) {
             return None;
         }
-        proof_decl! {let ghost ready=*self;}
-        let result = self.active.pop();
-        proof! {ready.yielded(*self,sets.universe(),result);}
-        result
+        self.active.pop()
     }
 
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
@@ -116,10 +107,9 @@ impl Walk {
             return true;
         }
         if !self.load(sets) {
-            proof! {old(self).finished(sets.universe());}
             return false;
         }
-        proof! {old(self).refreshed(*self,sets.universe());}
+        proof! {old(self).carry(*self,sets.universe());}
         true
     }
 
@@ -133,18 +123,18 @@ impl Walk {
         {
             self.probes += 1;
         }
-        let Some(id) = self.loads.probe(self.rest).index() else {
-            return false;
-        };
         if self.span.at == self.span.end {
-            self.span = window(sets, id, self.horizon);
+            if let Some(id) = self.rest {
+                self.span = window(sets, id, self.horizon);
+            }
             if self.span.at == self.span.end {
+                self.loads.at(self.horizon);
                 return false;
             }
             self.horizon += self.span.end - self.span.at;
         }
         proof! {old(self).refilled(*self,sets.universe());}
-        self.active = sets.pool()[self.span.at];
+        self.active = *self.loads.read(sets.pool(), self.span.at);
         self.span.at += 1;
         proof! {old(self).consumed(*self,sets.universe());}
         true
@@ -165,15 +155,7 @@ impl Walk {
         loop {
             proof_decl! { let ghost start=*self; }
             if !self.present(sets) {
-                proof! {
-                    assert forall|x:OriginId| !old(self).added(*old(prior),sets.universe(),x)
-                        by {assert(!start.added(*prior,sets.universe(),x));}
-                }
                 return None;
-            }
-            proof! {
-                assert forall|x:OriginId| #[trigger] self.added(*prior,sets.universe(),x)==old(self).added(*old(prior),sets.universe(),x)
-                    by {assert(self.added(*prior,sets.universe(),x)==start.added(*prior,sets.universe(),x));}
             }
             #[cfg_attr(verus_keep_ghost,verus_spec(
                 invariant old(self).pending(*old(prior),*self,*prior,sets.universe()),
@@ -189,29 +171,12 @@ impl Walk {
                 if !prior.load(sets) {
                     prior.rest = None;
                     prior.horizon = 0;
-                    proof! {
-                        assert forall|x:OriginId| #[trigger] self.added(*prior,sets.universe(),x)==old(self).added(*old(prior),sets.universe(),x) by {
-                            assert(self.added(*prior,sets.universe(),x)==self.added(prev,sets.universe(),x));
-                        }
-                    }
                     break;
                 }
-                proof! {self.skipped(prev,*prior,sets.universe());}
+                proof! {prev.carry(*prior,sets.universe());}
             }
-            proof_decl! { let ghost before=*self; }
             self.active.exclude(prior.active);
-            proof! {before.masked(*prior,*self,sets.universe());}
-            proof_decl! { let ghost filtered=*self; }
             if let Some(id) = self.active.pop() {
-                proof! {
-                    filtered.yielded(*self,sets.universe(),Some(id));
-                    assert(filtered.added(*prior,sets.universe(),id));
-                    assert(before.added(*prior,sets.universe(),id));
-                    assert(old(self).added(*old(prior),sets.universe(),id));
-                    assert forall|x:OriginId| #[trigger] self.added(*prior,sets.universe(),x)==(old(self).added(*old(prior),sets.universe(),x) && x!=id) by {
-                        assert(filtered.added(*prior,sets.universe(),x)==before.added(*prior,sets.universe(),x));
-                    }
-                }
                 return Some(id);
             }
         }
@@ -248,7 +213,6 @@ impl Members {
         let Self::Set(id) = self else {
             return None;
         };
-        proof! {sets.universe().entry(id);}
         match sets.node(id) {
             OriginNode::Fork {
                 left, right, pivot, ..
@@ -288,37 +252,30 @@ impl Fork {
 #[cfg_attr(verus_keep_ghost,verus_spec(out=>
     requires sets.universe().valid(), sets.universe().contains_key(id),
     ensures out==(sets.universe().items(id)==set![single]),
+        crate::coverage::costed() ==> final(checks).probes()==old(checks).probes()+(sets.universe().words(id).len()==1) as nat,
 ))]
-fn singleton<S: Sets>(sets: &S, id: OriginSetId, single: OriginId) -> bool {
-    proof! {one_block(sets.universe(),id,single);}
+fn singleton<S: Sets>(sets: &S, id: OriginSetId, single: OriginId, checks: &mut Scan) -> bool {
+    let word = OriginWord::one(single);
+    proof! {one_block(sets.universe(),id,single,word);}
     let OriginNode::Words { start, end } = sets.node(id) else {
         return false;
     };
-    if end - start != 1 {
-        return false;
-    }
-    let mut word = sets.pool()[start];
-    proof_decl! { let ghost old_word=word; }
-    proof! {assert(word==sets.universe().words(id)[0]);}
-    let first = word.pop();
-    proof_decl! { let ghost left=word; }
-    let next = word.pop();
-    proof! {only_member(sets.universe().items(id),single,old_word,left,word,first,next);}
-    first == Some(single) && next.is_none()
+    end - start == 1 && *checks.read(sets.pool(), start) == word
 }
 
 impl Difference {
     #[cfg_attr(verus_keep_ghost,verus_spec(out=>
         requires self.legal(sets.universe(),RADIX_HEIGHT),
         ensures self.planned(sets.universe(),self.rank(sets.universe()),out),
+            crate::coverage::costed() ==> final(checks).probes()==old(checks).probes()+self.comparison(sets.universe()),
     ))]
-    pub(super) fn partition<S: Sets>(self, sets: &S) -> Step {
+    pub(super) fn partition<S: Sets>(self, sets: &S, checks: &mut Scan) -> Step {
         if self.current == self.prior || self.current == Members::Empty {
             return Step::Done;
         }
         match (self.current, self.prior) {
             (Members::One(x), Members::Set(k)) | (Members::Set(k), Members::One(x)) => {
-                if singleton(sets, k, x) {
+                if singleton(sets, k, x, checks) {
                     return Step::Done;
                 }
             }

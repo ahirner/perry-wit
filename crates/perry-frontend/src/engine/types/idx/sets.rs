@@ -49,21 +49,21 @@ pub(super) fn pivot(a: u32, b: u32) -> u32 {
     ensures inserted_words(old(sets).universe(),final(sets).universe(),out,words@),
     decreases words.len(),
 ))]
+#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
 pub(in crate::engine) fn intern<S: Sets>(sets: &mut S, words: &[OriginWord]) -> OriginSetId {
     if words.len() <= LEAF_WORDS {
         return sets.store(Key::Words(words));
     }
     let first = words[0].index.0;
     let last = words[words.len() - 1].index.0;
-    proof! {endpoints(words@);}
     let mid = pivot(first, last);
     let at = match sorted::locate(words, mid as u64) {
         Ok(i) | Err(i) => i,
     };
     let (a, b) = words.split_at(at);
     proof! {
-        divide_words(words@,mid,at as int);
         assert(words@ =~= a@+b@);
+        assert(0<at<words.len() && packed(a@) && packed(b@));
     }
     let left = intern(sets, a);
     proof_decl! { let ghost before=sets.universe(); }
@@ -94,7 +94,6 @@ fn add_to_leaf(
     let n = if spot.is_ok() {
         let old = words[at];
         proof! {
-            assert(words@[at as int].valid());
             crate::words::duplicate(old,word,origin);
         }
         if old.bits & word.bits != 0 {
@@ -133,7 +132,6 @@ pub(in crate::engine) fn include<S: Sets>(
     id: OriginSetId,
     origin: OriginId,
 ) -> OriginSetId {
-    proof! {sets.universe().entry(id);}
     match sets.node(id) {
         OriginNode::Words { start, end } => {
             let mut leaf = [OriginWord::empty(); LEAF_WORDS + 1];

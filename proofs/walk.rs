@@ -1,4 +1,5 @@
 verus! {
+broadcast use crate::words::position;
 // OriginWord stores a bit for each low-bit offset. Forks use the remaining bits.
 pub(super) const RADIX_HEIGHT:u32 = u32::BITS - 5;
 
@@ -50,7 +51,7 @@ impl Walk {
         &&& self.backing(u)
         &&& self.active.valid() && self.active.remaining()<=32
         &&& self.position()<=v.len() && (self.rest.is_some() ==> packed(v))
-        &&& self.active.remaining()>0 ==> forall|i:int|self.position()<=i<v.len() ==> self.active.ordinal()<#[trigger] v[i].ordinal()
+        &&& self.active.remaining()>0 ==> forall|i:int|self.position()<=i<v.len() ==> self.active.ordinal()<(#[trigger] v[i]).ordinal()
     }
 
     pub(super) closed spec fn fuel(self,u:Universe)->nat {

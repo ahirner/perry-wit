@@ -27,7 +27,7 @@ impl SourceUpdates {
 
 proof fn first_update()
     ensures (SourceUpdates{last:Set::empty(),removed:0,added:0,offers:0,
-        traversal:Traversal{regions:0,current:0,prior:0},requests:0}).valid(Set::empty()),
+        traversal:Traversal{checks:0,regions:0,current:0,prior:0},requests:0}).valid(Set::empty()),
 {}
 
 proof fn source_update<H:CatalogModel>(h:SourceUpdates,a:&H,b:&H,c:Context,m:Members,v:Visits)

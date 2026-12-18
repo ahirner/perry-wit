@@ -2,11 +2,11 @@ use crate::LEAF_WORDS;
 verus! {
 // Step::Split has one successor for each value of the branching bit.
 const BRANCHES:usize=2;
-struct Traversal { regions:nat, current:nat, prior:nat }
+struct Traversal { checks:nat, regions:nat, current:nat, prior:nat }
 
 impl Traversal {
     spec fn plus(self,b:Self)->Self {
-        Traversal{regions:self.regions+b.regions,current:self.current+b.current,prior:self.prior+b.prior}
+        Traversal{checks:self.checks+b.checks,regions:self.regions+b.regions,current:self.current+b.current,prior:self.prior+b.prior}
     }
 
     proof fn combine(self,b:Self,n:nat,a:nat,r:nat,x:nat,y:nat,h:u32)
@@ -19,6 +19,7 @@ impl Traversal {
 
     spec fn within(self,roots:nat,height:u32,added:nat,removed:nat)->bool {
         let changes=added+removed;
+        &&& self.checks<=roots
         &&& self.regions<=roots+BRANCHES*height*changes
         &&& self.current<=LEAF_WORDS*changes+added+changes
         &&& self.prior<=LEAF_WORDS*changes+removed+changes
@@ -27,7 +28,7 @@ impl Traversal {
 
 impl Visits {
     spec fn counts(self)->Traversal {
-        Traversal{regions:self.regions.probes(),current:self.current.probes(),prior:self.prior.probes()}
+        Traversal{checks:self.checks.probes(),regions:self.regions.probes(),current:self.current.probes(),prior:self.prior.probes()}
     }
 
     proof fn ceiling(self,u:Universe,d:Difference,h:u32)
@@ -39,7 +40,7 @@ impl Visits {
         assert(BRANCHES*r*m<=BRANCHES*h*m) by(nonlinear_arith) requires r<=h;
     }
     pub(super) closed spec fn bounded(self,u:Universe,d:Difference,depth:u32)->bool{
-        self.counts().within(1,depth,d.required(u).len(),d.removed(u).len())
+        self.checks.probes()==d.comparison(u) && self.counts().within(1,depth,d.required(u).len(),d.removed(u).len())
     }
 }
 
@@ -61,7 +62,7 @@ proof fn reunite<H:CatalogModel>(a:&H,b:&H,c:&H,t:InventoryId,d:Difference,h:u32
         costed() ==> ({
             let u=a.sources().sets;
             let (f,g)=(x.counts(),y.counts());
-            Traversal{regions:1+f.regions+g.regions,current:f.current+g.current,prior:f.prior+g.prior}
+            Traversal{checks:d.comparison(u)+f.checks+g.checks,regions:1+f.regions+g.regions,current:f.current+g.current,prior:f.prior+g.prior}
                 .within(1,h,d.required(u).len(),d.removed(u).len())
         }),
 {
@@ -134,7 +135,7 @@ proof fn finished_scan<H:CatalogModel>(a:&H,b:&H,t:InventoryId,d:Difference,h:u3
     ensures wired(a,b,t,d.required(a.sources().sets)),remaining(d,w,v,a.sources().sets).is_empty(),
         costed() ==> ({
             let u=a.sources().sets;
-            Traversal{regions:1,current:nw.probes(),prior:nv.probes()}.within(1,h,d.required(u).len(),d.removed(u).len())
+            Traversal{checks:d.comparison(u),regions:1,current:nw.probes(),prior:nv.probes()}.within(1,h,d.required(u).len(),d.removed(u).len())
         }),
 {
     let u=a.sources().sets;

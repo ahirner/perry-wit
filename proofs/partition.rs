@@ -15,11 +15,6 @@ pub(super) open spec fn support(u:Universe,m:Members)->Set<OriginId> {
 
 impl Universe {
     pub(super) closed spec fn items(self,k:OriginSetId)->Set<OriginId>{self.members[k]}
-
-    proof fn recognized(self,k:OriginSetId,l:OriginSetId)
-        requires self.valid(),self.contains_key(k),self.contains_key(l),self.items(k)==self.items(l),
-        ensures k==l,
-    {reveal(Universe::valid);}
 }
 
 pub(super) open spec fn within(u:Universe,m:Members,d:u32)->bool {
@@ -30,36 +25,19 @@ pub(super) open spec fn within(u:Universe,m:Members,d:u32)->bool {
 pub(super) proof fn pair(u:Universe,m:Members,p:Members)
     requires u.valid(),canonical(u,m),canonical(u,p),
     ensures (Difference{current:m,prior:p}).legal(u,RADIX_HEIGHT),
-{root(u,m);root(u,p);}
-
-pub(super) proof fn root(u:Universe,m:Members)
-    requires u.valid(),match m {Members::Set(id)=>u.contains_key(id),_=>true},
-    ensures within(u,m,RADIX_HEIGHT),
-{
-    if let Members::Set(k)=m{u.entry(k);}
-}
+{}
 
 pub(super) proof fn identify(u:Universe,m:Members,d:u32)
     requires within(u,m,d),
     ensures width(u,m)==support(u,m).map(blocks()).len(),support(u,m).len()<=32*width(u,m),
         m!=Members::Empty ==> support(u,m).len()>0,
 {
-    match m {
-        Members::Set(id)=>{
-            u.entry(id);
-            lemma_map_size_bound(support(u,m),support(u,m).map(blocks()),blocks());
-        }
-        Members::One(x)=>{
-            let s=support(u,m);
-            assert(s.map(blocks()) =~=set![group(x)]) by {
-                assert forall|i:u32| s.map(blocks()).contains(i)==(i==group(x)) by {
-                    s.lemma_map_contains(blocks(),i);
-                    assert(s.contains(x));
-                    if i==group(x){assert(i==blocks()(x));}
-                }
-            }
-        }
-        Members::Empty=>{lemma_map_size_bound(support(u,m),support(u,m).map(blocks()),blocks());}
+    let s=support(u,m);
+    lemma_map_size_bound(s,s.map(blocks()),blocks());
+    if let Members::One(x)=m {
+        assert(s.contains(x));
+        s.lemma_map_contains(blocks(),blocks()(x));
+        assert(s.map(blocks()).contains(blocks()(x)));
     }
 }
 
@@ -98,9 +76,6 @@ impl Universe {
                 partitioned(self,Members::Set(k),d,Members::Empty,Members::Set(k))
             },
     {
-        self.entry(k);
-        self.entry(l);
-        self.entry(r);
         let b=pivot.trailing_zeros();
         let mask=(u32::MAX<<((b+1) as u32));
         assert forall|x:OriginId| self.members[k].contains(x) implies
@@ -114,43 +89,33 @@ impl Universe {
     }
 }
 
-proof fn one_block(u:Universe,k:OriginSetId,x:OriginId)
-    requires u.valid(),u.contains_key(k),
-    ensures u.defined(k), u.items(k)==set![x] ==> u.words(k).len()==1,
-        u.words(k).len()==1 ==> u.words(k)[0].valid() && u.words(k)[0].remaining()>0,
-        u.words(k).len()==1 ==> forall|i:OriginId| #[trigger] u.items(k).contains(i)==u.words(k)[0].has(i),
+proof fn one_block(u:Universe,k:OriginSetId,x:OriginId,word:OriginWord)
+    requires u.valid(),u.contains_key(k),forall|p:OriginId| #[trigger] word.has(p)==(p==x),
+    ensures u.items(k)==set![x] <==> u.words(k).len()==1 && u.words(k)[0]==word,
 {
-    u.entry(k);
     let v=u.words(k);
     if u.items(k)==set![x] {
         lemma_map_size_bound(u.items(k),u.items(k).map(blocks()),blocks());
-    }
-    if v.len()==1 {
-        assert(packed(v));assert(v[0].valid());
-        assert forall|i:OriginId| #[trigger] u.items(k).contains(i)==v[0].has(i) by {
+        assert(v.len()==1);
+        assert forall|i:OriginId| #[trigger] v[0].has(i)==word.has(i) by {
+            assert(u.items(k).contains(i)==(i==x));
             if v[0].has(i){assert(suffix(v,0,i));}
         }
-    }
-}
-
-proof fn only_member(s:Set<OriginId>,x:OriginId,word:OriginWord,left:OriginWord,rest:OriginWord,first:Option<OriginId>,next:Option<OriginId>)
-    requires word.valid(),word.remaining()>0,
-        forall|i:OriginId|#[trigger] s.contains(i)==word.has(i),word.removed(left,first),left.removed(rest,next),
-    ensures (first==Some(x) && next.is_none())==(s==set![x]),
-{
-    if s==set![x] {
-        assert(s.contains(first.unwrap()));
-        if next.is_some(){assert(s.contains(next.unwrap()));}
-    }else if first==Some(x) && next.is_none(){
-        assert(s =~= set![x]) by {
-            assert forall|i:OriginId| s.contains(i)==(i==x) by {
-                assert(!left.has(i));
-            }
-        }
+        crate::words::unique(v[0],word,x);
+    }else if v.len()==1 && v[0]==word {
+        assert(word.has(x));
+        assert(u.items(k) =~= set![x]) by {assert(suffix(v,0,x));}
     }
 }
 
 impl Difference {
+    pub(super) open spec fn comparison(self,u:Universe)->nat {
+        match (self.current,self.prior) {
+            (Members::Set(k),Members::One(_))|(Members::One(_),Members::Set(k))=>(u.words(k).len()==1) as nat,
+            _=>0,
+        }
+    }
+
     spec fn unequal(self,u:Universe)->bool{
         match (self.current,self.prior) {
             (Members::Set(k),Members::One(x))|(Members::One(x),Members::Set(k))=>u.items(k)!=set![x],
@@ -181,6 +146,7 @@ impl Difference {
             Step::Split(a,b)=>{
                 &&& crate::coverage::costed() ==> (a.current!=Members::Empty || a.prior!=Members::Empty) &&
                     (b.current!=Members::Empty || b.prior!=Members::Empty)
+                &&& a.comparison(u)==0 && b.comparison(u)==0
                 &&& self.changes(u)>0 && 0<d && a.legal(u,(d-1) as u32) && b.legal(u,(d-1) as u32)
                 &&& self.required(u)==a.required(u).union(b.required(u)) && a.required(u).disjoint(b.required(u))
                 &&& self.inputs(u)==a.inputs(u).union(b.inputs(u)) && a.inputs(u).disjoint(b.inputs(u))
@@ -193,7 +159,8 @@ impl Difference {
 
     proof fn nonempty(self,u:Universe,d:u32)
         requires self.legal(u,d),self.current!=self.prior,self.current!=Members::Empty,self.unequal(u),
-        ensures self.changes(u)>0,
+        ensures self.changes(u)>0,width(u,self.current)==self.inputs(u).map(blocks()).len(),
+            width(u,self.prior)==self.previous(u).map(blocks()).len(),
     {
         identify(u,self.current,d);
         identify(u,self.prior,d);
@@ -205,7 +172,6 @@ impl Difference {
                     assert(!self.removed(u).contains(x));
                 }
             }
-            if let (Members::Set(k),Members::Set(l))=(self.current,self.prior){u.recognized(k,l);}
             if let Members::One(x)=self.current {assert(self.inputs(u).contains(x));}
         }
     }
@@ -215,8 +181,6 @@ impl Difference {
         ensures self.planned(u,d,Step::Scan),
     {
         self.nonempty(u,d);
-        identify(u,self.current,d);
-        identify(u,self.prior,d);
         change_size(self.inputs(u),self.previous(u));
         change_size(self.previous(u),self.inputs(u));
     }

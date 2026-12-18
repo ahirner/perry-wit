@@ -95,7 +95,7 @@ impl Scan {
         requires i<values.len(),
         ensures *out==values@[i as int],old(self).issued(*final(self),i),
     ))]
-    pub(crate) fn read<'a, T>(&mut self, values: &'a [T], i: usize) -> &'a T {
+    pub fn read<'a, T>(&mut self, values: &'a [T], i: usize) -> &'a T {
         &values[self.at(i).index()]
     }
 

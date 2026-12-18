@@ -103,6 +103,9 @@ EXHAUSTED = Defect(SOLVE / "origins/walk.rs", "addition",
                    "while prior.rest.is_some() && prior.active.behind(self.active) {",
                    "while prior.active.behind(self.active) {",
                    "costed() ==> old(prior).prior_reads(", GROWTH, "rechecked exhausted prior", "semantics_only")
+REREAD_WORD = Defect(SOLVE / "origins/walk.rs", "singleton", "*checks.read(sets.pool(), start) == word",
+                     "{ let _ = checks.read(sets.pool(), start); *checks.read(sets.pool(), start) == word }",
+                     "costed() ==> final(checks).probes()", GROWTH, "reread a singleton word", "semantics_only")
 LOOKUP = Path("runtime/std/src/json/properties/read.rs")
 DEFECTS = [
     Defect(Path("runtime/abi/src/join.rs"), "core::option::Option::join",
@@ -132,7 +135,7 @@ DEFECTS = [
     Defect(SLOTS, "candidates", "if a.index() > b.index() => (exact, deletion)", "if a.index()<b.index()=>(exact,deletion)",
            "self.indexed(id,query,key,exact,deletion,cursor)", "matching_deletions_keep_their_place_among_computed_writes",
            "reordered deletion"),
-    PREFIX, EXHAUSTED,
+    PREFIX, EXHAUSTED, REREAD_WORD,
     RESCAN, MIXED_RESCAN, SYMBOL_RESCAN, REVISIT_MISS, REREAD_SLOT, REREAD_PROJECT,
     Defect(SOLVE / "property.rs", "Selector::overlaps", "(Enumerated(..), Member(..)) => true,", "",
            "out==matches_slot(types,self,other)", COPY, "lost copied method"),
@@ -297,23 +300,26 @@ def witness(root, work, binary, fixture, failure=None):
 def growth(root, binary, control=None, defect=None):
     result = run(root, binary, GROWTH, "--nocapture", check_status=False)
     rows = [tuple(map(int, row)) for row in re.findall(
-        r"^source width (\d+) visits (\d+) current (\d+) prior (\d+) regions (\d+) attempts (\d+) batch (\d+) misses (\d+)$",
+        r"^source width (\d+) visits (\d+) current (\d+) prior (\d+) regions (\d+) attempts (\d+) batch (\d+) misses (\d+) comparisons (\d+)$",
         result.stdout, re.MULTILINE)]
     if ("running 1 test" not in result.stdout or [n for n, *_ in rows] != [2 ** i for i in range(3, 13)]
-            or any(calls != n or attempts != n for n, calls, _, _, _, attempts, _, _ in rows)):
+            or any(calls != n or attempts != n for n, calls, _, _, _, attempts, *_ in rows)):
         raise ValueError(f"source observations diverged {result.stdout} {result.stderr}")
     if defect is None:
-        if result.returncode or any(row[-1] for row in rows):
+        if result.returncode or any(row[-2] or row[-1] != row[0] for row in rows):
             raise ValueError(f"unmodified connection work failed {rows}")
     elif not result.returncode or defect.failure not in result.stdout + result.stderr:
         raise ValueError(f"missing work failure {rows}")
+    elif defect is REREAD_WORD:
+        if any(row[:-1] != prev[:-1] or row[-1] != 2 * prev[-1] for prev, row in zip(control, rows)):
+            raise ValueError(f"expected only duplicate comparison reads {rows}")
     elif defect is EXHAUSTED:
-        if any(row[-1] != row[0] or row[-2] != prev[-2] for prev, row in zip(control, rows)):
+        if any(row[-2] != row[0] or row[-3] != prev[-3] for prev, row in zip(control, rows)):
             raise ValueError(f"missing repeated misses {rows}")
     elif any(row[2] <= prev[2] or row[2] < row[0] * (row[0] - 1) // (2 * 32)
              for prev, row in zip(control[-3:], rows[-3:])):
         raise ValueError(f"missing prefix replay {rows}")
-    print(f"sources, requests, current and prior reads, regions, deliveries, batch reads and misses {rows}", flush=True)
+    print(f"sources, requests, current and prior reads, regions, deliveries, batch reads, misses and comparisons {rows}", flush=True)
     return rows
 
 

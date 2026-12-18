@@ -10,7 +10,7 @@ use super::{
 };
 use super::{Inventory, InventoryId, OriginId, Part, Property, Selector, property::Names};
 use super::{
-    Members, OriginSetId, Provenance, walk,
+    Members, Provenance, walk,
     walk::{Difference, Step},
 };
 #[cfg(verus_keep_ghost)]
@@ -772,9 +772,10 @@ pub(super) fn connect<H: Catalog>(host: &mut H, ctx: Context, inputs: Members) -
 }
 
 pub(super) struct Visits {
+    checks: Scan,
     regions: Scan<Difference>,
-    current: Scan<Option<OriginSetId>>,
-    prior: Scan<Option<OriginSetId>>,
+    current: Scan,
+    prior: Scan,
 }
 
 #[cfg_attr(verus_keep_ghost,verus_spec(out=>
@@ -795,8 +796,14 @@ fn attach<H: Catalog>(
     }
     proof_decl! { let ghost depth=delta.rank(host.sources().sets); }
     let mut regions = Scan::new();
-    match regions.probe(delta).index().partition(host.sets()) {
+    let mut checks = Scan::new();
+    match regions
+        .probe(delta)
+        .index()
+        .partition(host.sets(), &mut checks)
+    {
         Step::Done => Visits {
+            checks,
             regions,
             current: Scan::new(),
             prior: Scan::new(),
@@ -809,19 +816,20 @@ fn attach<H: Catalog>(
             let second = attach(host, target, kind, right);
             proof! {reunite(old(host),&mid,host,target,delta,depth,left,right,first,second);}
             Visits {
+                checks: checks.then(first.checks).then(second.checks),
                 regions: regions.then(first.regions).then(second.regions),
                 current: first.current.then(second.current),
                 prior: first.prior.then(second.prior),
             }
         }
-        Step::Scan => scan(host, target, kind, delta, regions),
+        Step::Scan => scan(host, target, kind, delta, regions, checks),
     }
 }
 
 #[cfg_attr(verus_keep_ghost,verus_spec(out=>
     requires accepts_sources(old(host),target,kind,delta,delta.rank(old(host).sources().sets)),
         delta.planned(old(host).sources().sets,delta.rank(old(host).sources().sets),Step::Scan),
-        regions.probes()==1,
+        regions.probes()==1, costed() ==> checks.probes()==delta.comparison(old(host).sources().sets),
     ensures wired(old(host),final(host),target,delta.required(old(host).sources().sets)),
         costed() ==> out.bounded(old(host).sources().sets,delta,delta.rank(old(host).sources().sets)),
 ))]
@@ -831,6 +839,7 @@ fn scan<H: Catalog>(
     kind: Inventory,
     delta: Difference,
     regions: Scan<Difference>,
+    checks: Scan,
 ) -> Visits {
     let mut requests = Scan::new();
     let mut ids = delta.current.walk();
@@ -839,7 +848,7 @@ fn scan<H: Catalog>(
     #[cfg_attr(verus_keep_ghost,verus_spec(
         invariant accepts_sources(old(host),target,kind,delta,delta.rank(old(host).sources().sets)),
             delta.planned(old(host).sources().sets,delta.rank(old(host).sources().sets),Step::Scan),
-            regions.probes()==1,scanning(old(host),host,target,delta,ids,prior),
+            regions.probes()==1, costed() ==> checks.probes()==delta.comparison(old(host).sources().sets),scanning(old(host),host,target,delta,ids,prior),
             requests.probes()+remaining(delta,ids,prior,old(host).sources().sets).len()==delta.required(old(host).sources().sets).len(),
         decreases remaining(delta,ids,prior,old(host).sources().sets).len(),
     ))]
@@ -854,6 +863,7 @@ fn scan<H: Catalog>(
             }
             proof! {finished_scan(old(host),host,target,delta,delta.rank(old(host).sources().sets),start.1,start.2,ids,prior);}
             return Visits {
+                checks,
                 regions,
                 current: ids.into_loads(),
                 prior: prior.into_loads(),

@@ -6,7 +6,7 @@ impl Order for OriginWord {
 
 pub(super) closed spec fn packed(v:Seq<OriginWord>)->bool {
     &&& 0<v.len()<=usize::MAX && sorted::ordered(v)
-    &&& forall|i:int|0<=i<v.len() ==> #[trigger] v[i].valid() && 0<v[i].remaining()<=32 && v[i].block()<=u32::MAX/32
+    &&& forall|i:int|0<=i<v.len() ==> (#[trigger] v[i]).valid() && 0<v[i].remaining()<=32
 }
 
 spec fn level(p:u32)->nat{p.trailing_zeros() as nat+1}
@@ -104,40 +104,21 @@ pub(super) closed spec fn inserted_words(u:Universe,v:Universe,k:OriginSetId,w:S
     &&& w.len()==LEAF_WORDS+1 ==> v.count()<=u.count()+3
 }
 
-proof fn endpoints(v:Seq<OriginWord>)
-    requires packed(v),v.len()>1,
-    ensures v[0].block()<v.last().block()<=u32::MAX/32,
-{
-    assert(v[0].valid() && v[v.len()-1].valid());
-}
-
-proof fn divide_words(v:Seq<OriginWord>,p:u32,i:int)
-    requires packed(v),sorted::cut(v,p as int,i),separates(v[0].block(),v.last().block(),p),v.len()>1,
-    ensures 0<i<v.len(),packed(v.take(i)),packed(v.skip(i)),
-{
-    assert forall|j:int|0<=j<i implies (#[trigger] v.take(i)[j]).valid() by {assert(v[j].valid());}
-    assert forall|j:int|0<=j<v.len()-i implies (#[trigger] v.skip(i)[j]).valid() by {assert(v[j+i].valid());}
-}
-
 proof fn combine_words(u:Universe,v:Universe,z:Universe,w:Seq<OriginWord>,a:Seq<OriginWord>,b:Seq<OriginWord>,l:OriginSetId,r:OriginSetId,p:u32)
     requires packed(w),w.len()>LEAF_WORDS,w==a+b,sorted::cut(w,p as int,a.len() as int),
         separates(w[0].block(),w.last().block(),p),inserted_words(u,v,l,a),inserted_words(v,z,r,b),
     ensures Key::Fork(p,l,r).admissible(z),
 {
-    z.entry(l);
-    z.entry(r);
     let lo=w[0].block();
     let hi=w.last().block();
     assert forall|x:OriginId| #[trigger] z.items(l).contains(x) implies group(x)<p && prefix(group(x),level(p))==prefix(p,level(p)) by {
         let i=choose|i:int|0<=i<a.len() && a[i].has(x);
         assert(w[i]==a[i]);
-        crate::words::position(a[i],x);
         enclosed(lo,group(x),hi,p);
     }
     assert forall|x:OriginId| #[trigger] z.items(r).contains(x) implies group(x)>=p && prefix(group(x),level(p))==prefix(p,level(p)) by {
         let i=choose|i:int|0<=i<b.len() && b[i].has(x);
         assert(w[a.len()+i]==b[i]);
-        crate::words::position(b[i],x);
         enclosed(lo,group(x),hi,p);
     }
 }
@@ -163,9 +144,9 @@ proof fn present(v:Seq<OriginWord>,x:OriginId,i:int)
     requires packed(v),sorted::cut(v,group(x) as int,i),
     ensures suffix(v,0,x)==(i<v.len() && v[i].block()==group(x) && v[i].has(x)),
 {
-    if suffix(v,0,x){
+    if suffix(v,0,x) {
         let j=choose|j:int|0<=j<v.len() && v[j].has(x);
-        crate::words::position(v[j],x);
+        assert(v[j].ordinal()==group(x));
     }else if i<v.len() && v[i].has(x){assert(suffix(v,0,x));}
 }
 
@@ -219,8 +200,6 @@ proof fn grew(u:Universe,v:Universe,id:OriginSetId,x:OriginId,k:OriginSetId,n:us
         expanded(u.words(id),x,buf,Some(n)),inserted_words(u,v,k,buf.take(n as int)),
     ensures included(u,v,id,x,k),
 {
-    u.entry(id);
-    v.entry(k);
     assert(v.items(k) =~= u.items(id).insert(x));
 }
 
@@ -229,7 +208,6 @@ proof fn fork_position(u:Universe,k:OriginSetId,mid:u32,index:u32)
     ensures 1<=level(mid)<=RADIX_HEIGHT,mid<=u32::MAX/32,
         (((index^mid)>>level(mid))==0)==(prefix(index,level(mid))==prefix(mid,level(mid))),
 {
-    u.entry(k);
     let v=u.items(k);
     let d=level(mid) as u32;
     lemma_map_size_bound(v,v.map(blocks()),blocks());
@@ -276,8 +254,6 @@ proof fn above(u:Universe,v:Universe,id:OriginSetId,x:OriginId,mid:u32,p:u32,one
         (l,r)==(if group(x)<mid{(one,id)}else{(id,one)}),
     ensures grafted(u,v,id,x,p,l,r),
 {
-    u.entry(id);
-    v.entry(one);
     assert(v.items(one) =~=set![x]) by {
         assert forall|y:OriginId| #[trigger] v.items(one).contains(y)==(x==y) by {
             if x==y{assert(w@[0].has(y));}
@@ -296,7 +272,6 @@ proof fn graft(u:Universe,v:Universe,z:Universe,id:OriginSetId,x:OriginId,p:u32,
     ensures included(u,z,id,x,k),
 {
     z.transitive(v,u);
-    z.entry(k);
 }
 
 proof fn below(u:Universe,v:Universe,id:OriginSetId,x:OriginId,p:u32,a:OriginSetId,b:OriginSetId,l:OriginSetId,r:OriginSetId)
@@ -305,7 +280,7 @@ proof fn below(u:Universe,v:Universe,id:OriginSetId,x:OriginId,p:u32,a:OriginSet
         if group(x)<p {included(u,v,a,x,l) && b==r}else{included(u,v,b,x,r) && a==l},
     ensures if l==a && r==b {included(u,v,id,x,id)}else{grafted(u,v,id,x,p,l,r)},
 {
-    u.entry(id);
+    assert(u.contains_key(a) && u.contains_key(b));
     assert(v.items(l).union(v.items(r)) =~= u.items(id).insert(x));
     if l==a && r==b{
         u.unchanged(id,x);
@@ -327,7 +302,6 @@ impl Universe {
         ensures within(z,m,RADIX_HEIGHT),support(self,m)==support(z,m),
     {
         if let Members::Set(k)=m {assert(self.contains_key(k));}
-        root(z,m);
     }
 }
 }
