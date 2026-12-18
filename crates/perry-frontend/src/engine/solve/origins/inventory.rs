@@ -52,10 +52,10 @@ impl Keys for PropertySet {
         self.insert(key)
     }
 
-    fn entry(&self, index: usize) -> Option<Key> {
+    fn entry(&self, index: perry_mir::worklist::Position) -> Option<Key> {
         #[cfg(test)]
         KEY_PROBES.set(KEY_PROBES.get() + 1);
-        self.get_index(index).copied()
+        self.get_index(index.index()).copied()
     }
 }
 

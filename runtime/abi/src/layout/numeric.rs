@@ -2,6 +2,7 @@ macro_rules! tags {
     ($($name:ident = $value:literal as $raw:ident),+;
         $($width:literal => $unsigned:ident = $u:literal, $signed:ident = $s:literal as $int:ident);+ $(;)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
         #[repr(i32)]
         pub enum Tag {
             $($name = $value,)+
@@ -23,6 +24,7 @@ macro_rules! tags {
         }
 
         impl Tag {
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures (out == Some(true)) == self.negative()))]
             pub fn integer_signed(self) -> Option<bool> {
                 match self {
                     Self::Signed $(| Self::$signed)+ => Some(true),
@@ -40,10 +42,13 @@ macro_rules! tags {
         }
 
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[cfg_attr(verus_keep_ghost, derive(Structural), verus_verify)]
         #[repr(u8)]
         pub enum Integer { $($unsigned = $u, $int = $s,)+ }
 
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
         impl Integer {
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.negative() == (self.range().lower < 0)))]
             pub fn kind(self) -> Tag {
                 match self {
                     $(Self::$unsigned => Tag::$unsigned, Self::$int => Tag::$signed,)+
@@ -57,14 +62,17 @@ macro_rules! tags {
                 }
             }
 
+            #[cfg_attr(verus_keep_ghost, verus_spec(returns self.domain().0))]
             pub fn bits(self) -> u32 {
                 8 << ((self as u8 - Self::U8 as u8) / 2)
             }
 
+            #[cfg_attr(verus_keep_ghost, verus_spec(returns (self.range().lower < 0)))]
             pub fn signed(self) -> bool {
                 matches!(self.kind().integer_signed(), Some(true))
             }
 
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures bounds.best(out)))]
             pub fn covering(bounds: Interval) -> Option<Self> {
                 $(
                     let candidate = if bounds.lower < 0 { Self::$int } else { Self::$unsigned };
@@ -87,6 +95,7 @@ tags! {
     64 => U64 = 12, S64 = 13 as I64;
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interval {
     pub lower: i128,
@@ -103,6 +112,7 @@ impl Interval {
         upper: 1 << 53u32,
     };
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.span(other)))]
     pub fn hull(self, other: Self) -> Self {
         Self {
             lower: self.lower.min(other.lower),
@@ -110,10 +120,12 @@ impl Interval {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.inside(limits)))]
     pub fn within(self, limits: Self) -> bool {
         self.lower >= limits.lower && self.upper <= limits.upper
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.span(domain.range()).best(out)))]
     pub fn include(self, domain: Integer) -> Option<Integer> {
         let bounds = self.hull(domain.limits());
         Integer::covering(bounds)
@@ -164,6 +176,7 @@ impl Interval {
 
 /// Wrapping arithmetic may carry the bits of a negative value in U64.
 /// Use exact_common for observed values.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl crate::join::Monotone for Integer {
     fn join(self, other: Self) -> Self {
         self.exact_common(other).unwrap_or(Self::U64)
@@ -184,6 +197,7 @@ impl Integer {
             high >> shift
         }
     }
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.range()))]
     pub fn limits(self) -> Interval {
         let end = 1i128 << (self.bits() - if self.signed() { 1 } else { 0 });
         Interval {
@@ -192,10 +206,12 @@ impl Integer {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.range().span(other.range()).best(out)))]
     pub fn exact_common(self, other: Self) -> Option<Self> {
         self.limits().include(other)
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
     pub fn register(self) -> Self {
         if self.bits() >= 32 {
             self

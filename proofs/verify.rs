@@ -1,7 +1,96 @@
-use vstd::prelude::*;
+#![crate_name = "perry"]
+#![feature(proc_macro_hygiene)]
+#![allow(dead_code)]
 
-verus! {
-proof fn smoke(n: nat)
-    ensures n < n + 1,
-{}
+macro_rules! structural_equality {
+    ($($t:ty),+) => { $(verus! {
+        impl vstd::std_specs::cmp::PartialEqSpecImpl for $t {
+            open spec fn obeys_eq_spec() -> bool { true }
+            open spec fn eq_spec(&self, rhs: &Self) -> bool { *self == *rhs }
+        }
+    })+ };
 }
+
+macro_rules! checked {
+    ($vis:vis $name:ident $([$($eq:ty),+])?, $($file:literal),+ $(,)?) => {
+        #[vstd::prelude::verus_verify]
+        #[verifier::loop_isolation(false)]
+        $vis mod $name {
+            use vstd::prelude::*;
+            $(structural_equality!($($eq),+);)?
+            $(include!($file);)+
+        }
+    };
+}
+
+mod order;
+use vstd::prelude::verus;
+verus! {
+pub open spec fn work() -> bool { !cfg!(semantics_only) }
+pub open spec fn space() -> bool { !cfg!(ignore_space) }
+}
+#[vstd::prelude::verus_verify]
+pub mod join {
+    use vstd::prelude::*;
+    use crate::order::*;
+    include!("../runtime/abi/src/join.rs");
+    verus! { broadcast use { strict, reflexive }; }
+}
+mod numeric;
+use numeric::Integer;
+
+checked!(pub worklist, "../crates/perry-mir/src/worklist/queue.rs",
+    "../crates/perry-mir/src/worklist/read.rs", "schedule.rs");
+checked!(requirements, "../crates/perry-mir/src/facts/requirements.rs", "demand.rs");
+
+use crate as engine;
+use crate as solve;
+extern crate self as perry_mir;
+
+mod coverage;
+checked!(keys, "keys.rs", "../crates/perry-frontend/src/engine/types/idx/keys.rs");
+use keys::*;
+#[verifier::loop_isolation(false)]
+mod dense {
+    use vstd::prelude::*;
+    include!("../crates/perry-frontend/src/engine/types/idx/dense.rs");
+}
+checked!(absence[Absence], "../crates/perry-mir/src/attrs/absence.rs", "absence.rs");
+pub use absence::Absence;
+checked!(shape[RegexShape], "../crates/perry-mir/src/regex/shape.rs");
+pub use shape::RegexShape;
+checked!(catalog, "../crates/perry-mir/src/types/kinds/catalog.rs");
+pub use catalog::ValueKind;
+checked!(form, "../crates/perry-frontend/src/engine/types/idx/form.rs", "numbers.rs");
+use form::{Form, CellKind};
+checked!(records[Pairing], "../crates/perry-frontend/src/engine/types/records.rs", "records.rs");
+use records::{Join, Structure};
+mod lattice;
+#[vstd::prelude::verus_verify]
+mod fields {
+    use vstd::prelude::*;
+    use crate::{lattice::*, records::*};
+    include!("../crates/perry-frontend/src/engine/types/fields.rs");
+}
+mod types { pub(crate) use crate::{ keys::*, Form, records::Structure, dense::materialize }; }
+
+checked!(execution, "../crates/perry-frontend/src/narrowing/execution.rs", "execution.rs");
+use execution::{Delivery, Execution};
+checked!(events[Reader], "../crates/perry-frontend/src/engine/solve/events.rs", "events.rs");
+use events::Reader;
+checked!(subscriptions, "../crates/perry-frontend/src/engine/solve/subscriptions.rs", "subscriptions.rs");
+mod decimal;
+pub use decimal::array_index;
+type LocalId = u32;
+checked!(property[Provenance, Members, Selector, Probe],
+    "../crates/perry-frontend/src/engine/solve/property.rs", "property.rs");
+use property::{Part, Property, Inventory, Selector, Provenance, Members, Value};
+checked!(transfer, "projection.rs", "ratchet.rs", "drain.rs",
+    "../crates/perry-frontend/src/engine/solve/origins/inventory/transfer.rs");
+
+extern crate self as perry_rt_sys;
+checked!(pub json, "../runtime/abi/src/json/tags.rs");
+checked!(lookup, "../runtime/std/src/json/properties/read.rs", "lookup.rs");
+checked!(pub protocol, "protocol.rs", "../crates/perry-frontend/src/engine/solve/protocol.rs");
+use protocol::Runtime;
+checked!(sites, "../crates/perry-frontend/src/engine/solve/sites.rs");

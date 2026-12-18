@@ -1,5 +1,10 @@
+#[cfg(not(verus_keep_ghost))]
+use core::marker::Copy as IdModel;
 pub(super) mod sealed {
+    #[cfg(verus_keep_ghost)]
+    use vstd::prelude::*;
     pub(crate) trait MintIdx: super::Idx {
+        #[cfg_attr(verus_keep_ghost, verus_spec(out => requires n <= u32::MAX, ensures out.ordinal_index() == n))]
         fn from_usize(n: usize) -> Self;
     }
     pub(crate) trait MintSpan: Copy + Eq {
@@ -8,23 +13,43 @@ pub(super) mod sealed {
     }
 }
 
-pub(crate) trait Idx: Copy + Eq {
+pub(crate) trait Idx: IdModel + Eq {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.ordinal_index()))]
     fn index(self) -> usize;
 }
 
 macro_rules! id_type {
     ($($name:ident),* $(,)?) => {
         $(
+            #[cfg(verus_keep_ghost)]
+            model_id!($name);
+            #[cfg_attr(verus_keep_ghost, derive(Structural))]
             // Byte alignment lets a tagged ID carry its discriminant without padding.
             #[repr(Rust, packed)]
-            #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+            #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
             pub(crate) struct $name(pub(super) u32);
+            impl Ord for $name {
+                #[cfg_attr(verus_keep_ghost, verus_spec(returns self.cmp_spec(other)))]
+                fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+                    let left = self.0;
+                    let right = other.0;
+                    left.cmp(&right)
+                }
+            }
+
+            impl PartialOrd for $name {
+                #[cfg_attr(verus_keep_ghost, verus_spec(returns self.partial_cmp_spec(other)))]
+                fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+                    Some(self.cmp(other))
+                }
+            }
+
             impl Idx for $name {
                 fn index(self) -> usize { self.0 as usize }
             }
             impl sealed::MintIdx for $name {
                 fn from_usize(n: usize) -> Self {
-                    assert!(n<=u32::MAX as usize, "index table overflow");
+                    assert!(n <= u32::MAX as usize, "index table overflow");
                     Self(n as u32)
                 }
             }

@@ -3,10 +3,12 @@ use super::{
     events::{Fact, KINDS, Point},
 };
 use crate::engine::types::materialize;
-
+#[cfg(not(verus_keep_ghost))]
+use core::marker::{Sized as CacheModel, Sized as Entries, Sized as Offers};
 use perry_mir::join::Monotone;
 
-pub(super) trait Cache {
+pub(super) trait Cache: CacheModel {
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self).vacant()))]
     fn clear(&mut self);
 }
 
@@ -31,15 +33,20 @@ impl<S: Cache, K: Cache, V: Cache> Cache for Memo<S, K, V> {
     }
 }
 
-pub(super) trait Notify {
+pub(super) trait Notify: Offers {
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures offers(*old(self), *final(self), seq![reader])))]
     fn insert(&mut self, reader: Reader);
 }
 
-pub(super) trait Readers: Sized {
+pub(super) trait Readers: Entries {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out@ == self.contents()))]
     fn items(&self) -> &[Reader];
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures registered(*old(self), *final(self), reader, out)))]
     fn include(&mut self, reader: Reader) -> usize;
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.contents() == seq![]))]
     fn empty() -> Self;
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self).contents() == seq![]))]
     fn clear(&mut self);
 }
 
@@ -60,6 +67,10 @@ pub(super) struct Dependency<L> {
 }
 
 impl<L: Readers> Dependency<L> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures awake(*old(self), *final(self), active), offers(*old(pending), *final(pending), old(self).readers.contents()),
+            coherent(*old(cache), *final(cache), reading(active, old(self).readers.contents()) && old(self).projected == Some(evaluation)),
+    ))]
     fn wake<B: Notify, C: Cache>(
         &mut self,
         active: Option<Reader>,
@@ -69,6 +80,10 @@ impl<L: Readers> Dependency<L> {
     ) {
         let mut current = None;
         let readers = self.readers.items();
+        #[cfg_attr(verus_keep_ghost, verus_spec(it =>
+            invariant current == if reading(active, readers@.take(it.index@)) { active } else { None },
+                offers(*old(pending), *pending, readers@.take(it.index@)),
+        ))]
         for &reader in readers {
             pending.insert(reader);
             if active == Some(reader) {
@@ -87,6 +102,7 @@ impl<L: Readers> Dependency<L> {
 }
 
 impl<L: Readers, C: Cache> Subscriptions<L, C> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures old(self).finished(*final(self))))]
     pub(super) fn finish_evaluation(&mut self) {
         self.cache.clear();
         // Reusing a number can only cause an extra invalidation.
@@ -94,6 +110,7 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
         self.active_site = None;
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns current(self.site(), owner)))]
     fn reader(&self, owner: InstanceId) -> Reader {
         match self.active_site {
             Some((active, Some(point))) if active == owner => point.reader(owner),
@@ -102,19 +119,33 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
     }
 
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        requires usize::BITS == 64,
+        ensures out.state() == old(self).dependency(fact), final(self).dependency(fact) == final(out).state(),
+            assigned(*old(self), *final(self), fact),
+    ))]
     pub(super) fn row(&mut self, fact: Fact) -> &mut Dependency<L> {
         let (kind, id) = fact.key();
-        materialize(&mut self.rows[kind], id, || -> Dependency<L> {
-            Dependency {
-                readers: L::empty(),
-                recent: 0,
-                projected: None,
-                delivery: Delivery::Never,
-            }
-        })
+        materialize(
+            &mut self.rows[kind],
+            id,
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.state() == empty()))]
+            || -> Dependency<L> {
+                Dependency {
+                    readers: L::empty(),
+                    recent: 0,
+                    projected: None,
+                    delivery: Delivery::Never,
+                }
+            },
+        )
     }
 
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        requires old(self).ready(), project ==> !(fact is Writes),
+        ensures added(*old(self), *final(self), fact, owner, project), out == old(self).dependency(fact).delivery,
+    ))]
     pub(super) fn subscribe(&mut self, owner: InstanceId, fact: Fact, project: bool) -> Delivery {
         let reader = self.reader(owner);
         let evaluation = self.evaluation;
@@ -134,6 +165,10 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
         row.delivery
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).ready(),
+        ensures marked(*old(self), *final(self), *old(pending), *final(pending), fact),
+    ))]
     pub(super) fn mark<B: Notify>(&mut self, pending: &mut B, fact: Fact) {
         if cfg!(any(test, debug_assertions)) {
             self.changed = true;
@@ -148,6 +183,10 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires old(self).ready(),
+        ensures recorded(*old(self), *final(self), *old(pending), *final(pending), fact, execution),
+    ))]
     pub(super) fn record<B: Notify>(&mut self, pending: &mut B, fact: Fact, execution: Execution) {
         if self.row(fact).delivery.advance(execution.delivery()) {
             self.mark(pending, fact);

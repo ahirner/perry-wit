@@ -92,6 +92,8 @@ pub(crate) struct IteratorTargets {
 
 pub(super) type Sites<K, V> = BTreeMap<(Option<ExprIdx>, K), V>;
 
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires usable(map), returns at_site(map@, site, key)))]
 pub(super) fn at<K: Ord + Copy, V: Copy>(
     map: &Sites<K, V>,
     site: Option<ExprIdx>,
@@ -103,13 +105,21 @@ pub(super) fn at<K: Ord + Copy, V: Copy>(
     }
 }
 
-pub(super) trait Planner: Sized {
+#[cfg(not(verus_keep_ghost))]
+use core::marker::Sized as PlanModel;
+
+pub(super) trait Planner: PlanModel {
     type Error;
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        ensures *out == old(self).routes(), *final(out) == final(self).routes(), old(self).log() == final(self).log(),
+    ))]
     fn iterations(&mut self) -> &mut Sites<InstanceId, IteratorTargets>;
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.log().active))]
     fn active(&self) -> Option<(InstanceId, Option<Point>)>;
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.log().point(caller)))]
     fn generated_site(&self, caller: InstanceId) -> Option<ExprIdx> {
         match self.active() {
             Some((owner, Some(Point::Expression(expr)))) if owner == caller => Some(expr),
@@ -117,12 +127,18 @@ pub(super) trait Planner: Sized {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        ensures linked(old(self), final(self), caller, function, out),
+    ))]
     fn resolve_runtime(
         &mut self,
         caller: InstanceId,
         function: Runtime,
     ) -> Result<InstanceId, Self::Error>;
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        requires usable(&old(self).routes()), ensures planned(old(self), final(self), caller, out),
+    ))]
     fn plan_iteration(&mut self, caller: InstanceId) -> Result<(), Self::Error> {
         let site = self.generated_site(caller);
         let targets = IteratorTargets {
@@ -139,10 +155,16 @@ pub(super) trait Planner: Sized {
 pub(super) trait Evaluate: Planner {
     type Home: Copy;
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        ensures emitted(old(self), final(self), Event::Probe(owner, source, probe, out))))]
     fn probe(&mut self, owner: InstanceId, source: Provenance, probe: Probe) -> Option<CallProbe>;
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures
+        emitted(old(self), final(self), Event::Reentry(owner, source))))]
     fn reenter(&mut self, owner: InstanceId, source: Provenance);
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        ensures emitted(old(self), final(self), imported(actuals, role, target, out))))]
     fn apply_instance(
         &mut self,
         actuals: Actuals<'_, Self::Home>,
@@ -150,6 +172,9 @@ pub(super) trait Evaluate: Planner {
         target: InstanceId,
     ) -> Provenance;
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        ensures emitted(old(self), final(self),
+            Event::Import(caller, expr, function, target, args@, out))))]
     fn apply_generated(
         &mut self,
         caller: InstanceId,
@@ -173,6 +198,9 @@ pub(super) trait Evaluate: Planner {
         )
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        requires usable(&old(self).routes()), ensures planned_iteration(old(self), final(self), owner, source, out),
+    ))]
     fn implicit_next(&mut self, owner: InstanceId, source: Provenance) -> Provenance {
         let index = self.generated_site(owner);
         let Some(targets) = at(self.iterations(), index, owner) else {

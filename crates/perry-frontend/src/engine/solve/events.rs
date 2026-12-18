@@ -27,6 +27,7 @@ pub(super) enum DynamicSource {
 }
 
 impl DynamicSource {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.bit()))]
     pub(super) fn index(self) -> usize {
         self as usize
     }
@@ -86,6 +87,7 @@ macro_rules! fact_row {
 }
 
 impl Point {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns current(Some((owner, Some(self))), owner)))]
     pub(super) fn reader(self, owner: InstanceId) -> Reader {
         match self {
             Self::Expression(_) => Reader::Body(owner),
@@ -96,6 +98,10 @@ impl Point {
 
 impl Fact {
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        requires usize::BITS == 64,
+        ensures (out.0 as int, out.1 as int) == self.address(), out.0<KINDS, out.1 < usize::MAX,
+    ))]
     pub(super) fn key(self) -> (usize, usize) {
         fact_row!(self, index, index)
     }

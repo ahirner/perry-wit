@@ -1,7 +1,11 @@
 use crate::join::Monotone;
 
 /// Absence states admitted by a statically typed value.
-#[pliron::derive::pliron_attr(name = "perry.absence", format, verifier = "succ")]
+#[cfg_attr(verus_keep_ghost, derive(Structural))]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    pliron::derive::pliron_attr(name = "perry.absence", format, verifier = "succ")
+)]
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
 pub enum Absence {
     Undefined,
@@ -16,10 +20,12 @@ impl Monotone for Absence {
 }
 
 impl Absence {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns null(Some(self))))]
     pub fn admits_null(self) -> bool {
         Self::Null.is_subset_of(self)
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns undefined(Some(self))))]
     pub fn admits_undefined(self) -> bool {
         Self::Undefined.is_subset_of(self)
     }

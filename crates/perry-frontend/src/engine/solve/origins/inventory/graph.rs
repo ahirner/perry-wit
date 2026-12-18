@@ -57,6 +57,7 @@ impl Facts {
             rows: graph.rows.as_mut_slice(),
             jobs: &mut graph.pending,
             readers: &mut self.subscriptions,
+            reads: Default::default(),
             ready: &mut self.pending,
             #[cfg(test)]
             contributions: &mut graph.contributions,

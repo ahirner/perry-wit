@@ -1,7 +1,10 @@
 use std::collections::VecDeque;
 
 mod queue;
+mod read;
+
 pub use queue::*;
+pub use read::{Position, Reads};
 
 impl<T, M> Worklist<T, M> {
     pub fn is_empty(&self) -> bool {
@@ -42,7 +45,7 @@ impl<T: Copy, M: Marks<T>> Waves<T, M> {
     }
 
     fn pack(&mut self) {
-        let Worklist { pending, marks } = &mut self.queue;
+        let Worklist { pending, marks, .. } = &mut self.queue;
         for _ in 0..pending.len() {
             if let Some(job) = pending.pop_back()
                 && marks.remove(job)

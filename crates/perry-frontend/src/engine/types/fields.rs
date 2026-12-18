@@ -20,6 +20,12 @@ pub(in crate::engine) struct Contents {
     pub(super) absent: Option<Absence>,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires canonical(old(t)), old(t).valid(ty),
+    ensures extends(old(t), final(t)), final(t).valid(out), included(final(t), ty, out),
+        ty != Ty::BOTTOM && crate::absence::null(states) ==> included(final(t), Ty::NULL, out),
+        ty != Ty::BOTTOM && crate::absence::undefined(states) ==> included(final(t), Ty::VOID, out),
+))]
 pub(super) fn with_absences<T: Structure>(t: &mut T, ty: Ty, states: Option<Absence>) -> Ty {
     match states {
         None => ty,
@@ -31,6 +37,9 @@ pub(super) fn with_absences<T: Structure>(t: &mut T, ty: Ty, states: Option<Abse
 }
 
 pub(in crate::engine) trait Storage: Join {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        requires pair(self, wide, narrow), ensures out ==> included(self, narrow, wide),
+    ))]
     fn covers(&self, wide: Ty, narrow: Ty) -> bool;
 
     fn collection_shape(&self, a: Ty, b: Ty) -> bool;
@@ -40,6 +49,9 @@ pub(in crate::engine) trait Storage: Join {
         self.contents(t).reference
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        requires pair(old(self), initial, stored), ensures joined(old(self), final(self), initial, stored, out),
+    ))]
     fn field_storage(&mut self, initial: Ty, stored: Ty) -> Ty {
         if stored == Ty::BOTTOM || initial == stored || initial == Ty::DYNAMIC {
             return initial;
