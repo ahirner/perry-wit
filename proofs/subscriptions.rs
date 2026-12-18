@@ -100,13 +100,9 @@ impl<L: Readers, C> Subscriptions<L, C> {
         &&& forall |f: Fact| #[trigger] next.dependency(f) == self.dependency(f)
     }
 
+    #[verifier::inline]
     pub(super) open spec fn ready(self) -> bool {
         usize::BITS == 64 && forall |f: Fact| (#[trigger] self.dependency(f)).valid(f)
-    }
-    pub(super) open spec fn retains(self, b: Self) -> bool { self.site() == b.site() && self.follows(b) }
-    pub(super) open spec fn follows(self, b: Self) -> bool {
-        &&& self.evaluation() == b.evaluation() && self.active() == b.active()
-        &&& forall |f: Fact| #[trigger] self.watches(f) ==> b.watches(f)
     }
     pub(super) open spec fn watches(self, f: Fact) -> bool {
         let row = self.dependency(f);
@@ -114,20 +110,20 @@ impl<L: Readers, C> Subscriptions<L, C> {
     }
 }
 
-impl<L: Readers, C: Cache> Subscriptions<L, C> {
-    pub(super) open spec fn preserves(self, b: Self) -> bool {
-        self.retains(b) && (self.memo() == b.memo() || b.memo().vacant())
-    }
+#[verifier::inline]
+pub(super) open spec fn updated<L: Readers, C>(a: Subscriptions<L, C>, b: Subscriptions<L, C>, f: Fact) -> bool {
+    &&& unchanged_except(a, b, f) && b.ready()
+    &&& forall |g: Fact| #[trigger] a.watches(g) ==> b.watches(g)
 }
 
-pub(super) open spec fn unchanged<L: Readers, C>(a: Subscriptions<L, C>, b: Subscriptions<L, C>, f: Fact) -> bool {
+pub(super) open spec fn unchanged_except<L: Readers, C>(a: Subscriptions<L, C>, b: Subscriptions<L, C>, f: Fact) -> bool {
     &&& a.evaluation() == b.evaluation()
     &&& b.site() == a.site() && b.active() == a.active()
     &&& forall |g: Fact| g != f ==> #[trigger] b.dependency(g) == a.dependency(g)
 }
 
 pub(super) open spec fn assigned<L: Readers, C>(a: Subscriptions<L, C>, b: Subscriptions<L, C>, f: Fact) -> bool {
-    &&& unchanged(a, b, f)
+    &&& unchanged_except(a, b, f)
     &&& b.memo() == a.memo()
 }
 
@@ -135,13 +131,18 @@ pub(super) open spec fn added<L: Readers, C>(
     a: Subscriptions<L, C>, b: Subscriptions<L, C>, f: Fact, owner: InstanceId, project: bool) -> bool {
     let x = a.dependency(f);
     let y = b.dependency(f);
-    &&& assigned(a, b, f)
-    &&& b.ready()
+    &&& updated(a, b, f) && a.memo() == b.memo()
     &&& y.delivery == x.delivery
     &&& y.readers.to_set() == x.readers.to_set().insert(current(a.site(), owner))
     &&& y.projected == if project { Some(a.evaluation()) } else { x.projected }
     &&& project && a.active() == Some(current(a.site(), owner)) ==> b.watches(f)
-    &&& a.retains(b)
+}
+
+#[verifier::inline]
+pub(super) open spec fn invalidated<L: Readers, C: Cache>(
+    a: Subscriptions<L, C>, b: Subscriptions<L, C>, f: Fact) -> bool {
+    &&& a.memo() == b.memo() || b.memo().vacant()
+    &&& a.watches(f) ==> b.memo().vacant()
 }
 
 #[verifier::inline]
@@ -150,12 +151,10 @@ pub(super) open spec fn marked<L: Readers, C: Cache, B: Notify>(
     let x = a.dependency(f);
     let y = b.dependency(f);
     &&& offers(p, q, x.readers)
-    &&& unchanged(a, b, f)
-    &&& b.ready()
+    &&& updated(a, b, f)
     &&& y.delivery == x.delivery
     &&& y.readers == if reading(a.active(), x.readers) { seq![a.active().unwrap()] } else { seq![] }
-    &&& a.preserves(b)
-    &&& a.watches(f) ==> b.memo().vacant()
+    &&& invalidated(a, b, f)
     &&& crate::work() && (f is Writes || !a.watches(f)) ==> b.memo() == a.memo()
 }
 
@@ -166,9 +165,9 @@ pub(super) open spec fn recorded<L: Readers, C: Cache, B: Notify>(
     let y = b.dependency(f);
     let advance = x.delivery != y.delivery;
     &&& crate::execution::delivered(x.delivery, e, y.delivery, advance)
-    &&& b.ready() && y.delivery != Delivery::Never && a.preserves(b) && unchanged(a, b, f)
+    &&& updated(a, b, f) && y.delivery != Delivery::Never
     &&& if advance {
-        offers(p, q, x.readers) && (a.watches(f) ==> b.memo().vacant())
+        offers(p, q, x.readers) && invalidated(a, b, f)
     } else { p == q && x == y && a.memo() == b.memo() }
 }
 
