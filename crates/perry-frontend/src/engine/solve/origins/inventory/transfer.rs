@@ -12,9 +12,11 @@ pub(super) type Key = (Part, Property);
 pub(super) type Contribution = (InventoryId, Key);
 pub(super) type Job = (InventoryId, Input);
 
-pub(super) trait Keys: Default + Clone {
+pub(super) trait Keys: Sized {
     type Hasher: std::hash::BuildHasher + Default;
 
+    fn empty() -> Self;
+    fn snapshot(&mut self) -> Self;
     fn offer(&mut self, key: Key) -> bool;
     fn entry(&self, index: usize) -> Option<Key>;
 }
@@ -34,24 +36,33 @@ pub(super) struct Descriptors<S> {
 
 impl<S: Keys> Descriptors<S> {
     pub(super) fn insert(&mut self, key: Key) -> Change<Key> {
-        let local = self.local.get_or_insert_default();
+        let local = match &mut self.local {
+            Some(keys) => keys,
+            None => self.local.insert(Box::new(S::empty())),
+        };
         let exported = (key.0, key.1.unresolved());
         if key != exported && self.image.is_none() {
-            self.image = Some(local.clone());
+            self.image = Some(Box::new(local.snapshot()));
         }
         if !local.offer(key) {
             return Change::Unchanged;
         }
-        if let Some(keys) = &mut self.image
-            && !keys.offer(exported)
-        {
-            return Change::Local;
+        let fresh = match &mut self.image {
+            Some(keys) => keys.offer(exported),
+            None => true,
+        };
+        if fresh {
+            Change::Forward(exported)
+        } else {
+            Change::Local
         }
-        Change::Forward(exported)
     }
 
-    pub(super) fn exported(&self) -> Option<&S> {
-        self.image.as_deref().or(self.local.as_deref())
+    pub(super) fn visible_keys(&self) -> Option<&S> {
+        match (&self.image, &self.local) {
+            (Some(keys), _) | (_, Some(keys)) => Some(keys),
+            _ => None,
+        }
     }
 }
 
@@ -62,8 +73,6 @@ pub(super) struct Row<S: Keys> {
 }
 
 impl<S: Keys> Transfer<Job> for Row<S> {
-    type Input = Job;
-
     fn accept(&mut self, (source, input): Job) -> Change<Job> {
         match input {
             Input::Descriptor(key) => match self.keys.insert(key) {
@@ -71,31 +80,36 @@ impl<S: Keys> Transfer<Job> for Row<S> {
                 Change::Local => Change::Local,
                 Change::Forward(key) => Change::Forward((source, Input::Descriptor(key))),
             },
-            Input::Inspection(target) if self.consumers.insert(target) => {
-                Change::Forward((source, input))
+            Input::Inspection(target) => {
+                if self.consumers.insert(target) {
+                    Change::Forward((source, input))
+                } else {
+                    Change::Unchanged
+                }
             }
-            Input::Inspection(_) => Change::Unchanged,
         }
     }
 }
 
 impl<S: Keys> Row<S> {
+    fn broadcast(&self, key: Key, out: &mut Vec<Contribution>) {
+        for &consumer in self.consumers.iter() {
+            out.push((consumer, key));
+        }
+    }
+
     fn contributions(&self, input: Input, out: &mut Vec<Contribution>) {
-        match input {
-            Input::Descriptor(key) => {
-                for &consumer in &self.consumers {
-                    out.push((consumer, key));
-                }
-            }
-            Input::Inspection(target) => {
-                if let Some(keys) = self.keys.exported() {
-                    let mut i = 0;
-                    while let Some(key) = keys.entry(i) {
-                        out.push((target, key));
-                        i += 1;
-                    }
-                }
-            }
+        let target = match input {
+            Input::Descriptor(key) => return self.broadcast(key, out),
+            Input::Inspection(target) => target,
+        };
+        let Some(keys) = self.keys.visible_keys() else {
+            return;
+        };
+        let mut i = 0;
+        while let Some(key) = keys.entry(i) {
+            out.push((target, key));
+            i += 1;
         }
     }
 }

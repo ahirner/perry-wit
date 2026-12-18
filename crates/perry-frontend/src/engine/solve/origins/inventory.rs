@@ -25,9 +25,9 @@ pub(in crate::engine::solve) struct ShapeReads {
     inventory: [Option<PropertySpan>; 2],
 }
 
-impl subscriptions::Store for Properties {
-    fn discard(&mut self) {
-        self.clear();
+impl subscriptions::Cache for Properties {
+    fn clear(&mut self) {
+        Pool::clear(self);
     }
 }
 
@@ -39,6 +39,14 @@ thread_local! {
 
 impl Keys for PropertySet {
     type Hasher = FxBuildHasher;
+
+    fn empty() -> Self {
+        Self::default()
+    }
+
+    fn snapshot(&mut self) -> Self {
+        self.clone()
+    }
 
     fn offer(&mut self, key: Key) -> bool {
         self.insert(key)
@@ -254,7 +262,7 @@ fn descriptor_work_tracks_the_image_and_retains_no_delivery_history() {
             assert!(
                 source_row
                     .keys
-                    .exported()
+                    .visible_keys()
                     .unwrap()
                     .iter()
                     .eq(expected.iter())

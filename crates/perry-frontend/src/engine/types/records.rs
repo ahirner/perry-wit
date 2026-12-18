@@ -38,12 +38,10 @@ pub(super) fn field_index<F: Fn(NameId) -> bool>(
     if position < fields.len() && matches(fields[position].name) {
         return Some(position);
     }
-    let mut i = 0;
-    while i < fields.len() {
-        if matches(fields[i].name) {
+    for (i, field) in fields.iter().enumerate() {
+        if matches(field.name) {
             return Some(i);
         }
-        i += 1;
     }
     None
 }
@@ -71,9 +69,7 @@ pub(super) fn paired_records<T: Structure>(
     } else {
         Vec::new()
     };
-    let mut i = 0;
-    while i < source.len() {
-        let left = source[i];
+    for (i, left) in source.iter().enumerate() {
         let index = field_index(target, i, |name: NameId| -> bool { name == left.name })?;
         let right = target[index];
         if left.optional != right.optional
@@ -85,7 +81,6 @@ pub(super) fn paired_records<T: Structure>(
         if mode == Pairing::Join {
             fields.push(right);
         }
-        i += 1;
     }
     Some(fields)
 }

@@ -43,14 +43,10 @@ impl Demand {
     }
 
     pub(super) fn register(self) -> Option<Integer> {
-        self.width().map(Integer::register)
-    }
-
-    pub(super) fn width(self) -> Option<Integer> {
-        match self {
-            Self::Truncated(Width::Fixed(i)) | Self::Observed(Some(Width::Fixed(i))) => Some(i),
-            Self::Truncated(Width::Mixed) => Some(Integer::U64),
-            _ => None,
+        match self.requirement()? {
+            Width::Fixed(integer) => Some(integer.register()),
+            Width::Mixed if matches!(self, Self::Truncated(_)) => Some(Integer::U64),
+            Width::Mixed => None,
         }
     }
 }
@@ -83,10 +79,8 @@ pub(super) enum Job<O> {
     OpenObject(O),
 }
 
-impl<O> Transfer<Job<O>> for Demand {
-    type Input = (usize, usize, Demand);
-
-    fn accept(&mut self, (child, position, incoming): Self::Input) -> Change<Job<O>> {
+impl<O> Transfer<Job<O>, (usize, usize, Demand)> for Demand {
+    fn accept(&mut self, (child, position, incoming): (usize, usize, Demand)) -> Change<Job<O>> {
         if self.advance(incoming) {
             Change::Forward(Job::ResultDemand(child, position))
         } else {

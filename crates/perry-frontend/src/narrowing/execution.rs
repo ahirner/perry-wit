@@ -18,20 +18,18 @@ pub(crate) enum Delivery {
     Immediate,
 }
 
-impl Delivery {
-    fn threshold(execution: Execution) -> Self {
-        match execution {
-            Execution::Initial => Self::Immediate,
-            Execution::Resumed | Execution::Deferred => Self::Queued,
+impl Execution {
+    pub(crate) fn delivery(self) -> Delivery {
+        match self {
+            Self::Initial => Delivery::Immediate,
+            Self::Resumed | Self::Deferred => Delivery::Queued,
         }
     }
+}
 
+impl Delivery {
     pub(crate) fn can_change(self, execution: Execution) -> bool {
-        Self::threshold(execution).is_subset_of(self)
-    }
-
-    pub(crate) fn include(&mut self, execution: Execution) -> bool {
-        self.advance(Self::threshold(execution))
+        execution.delivery().is_subset_of(self)
     }
 }
 

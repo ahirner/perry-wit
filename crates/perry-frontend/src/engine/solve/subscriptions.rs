@@ -4,18 +4,16 @@ use super::{
 };
 use crate::engine::types::materialize;
 
-pub(super) trait Store {
-    fn discard(&mut self);
-}
-
-impl<K, V, H> Store for std::collections::HashMap<K, V, H> {
-    fn discard(&mut self) {
-        self.clear();
-    }
-}
+use perry_mir::join::Monotone;
 
 pub(super) trait Cache {
     fn clear(&mut self);
+}
+
+impl<K, V, H> Cache for std::collections::HashMap<K, V, H> {
+    fn clear(&mut self) {
+        std::collections::HashMap::clear(self);
+    }
 }
 
 #[derive(Default)]
@@ -25,11 +23,11 @@ pub(super) struct Memo<S, K, V> {
     pub(super) projections: V,
 }
 
-impl<S: Store, K: Store, V: Store> Cache for Memo<S, K, V> {
+impl<S: Cache, K: Cache, V: Cache> Cache for Memo<S, K, V> {
     fn clear(&mut self) {
-        self.shapes.discard();
-        self.properties.discard();
-        self.projections.discard();
+        self.shapes.clear();
+        self.properties.clear();
+        self.projections.clear();
     }
 }
 
@@ -70,15 +68,12 @@ impl<L: Readers> Dependency<L> {
         cache: &mut C,
     ) {
         let mut current = None;
-        let mut i = 0;
         let readers = self.readers.items();
-        while i < readers.len() {
-            let reader = readers[i];
+        for &reader in readers {
             pending.insert(reader);
             if active == Some(reader) {
                 current = Some(reader);
             }
-            i += 1;
         }
         self.readers.clear();
         if let Some(reader) = current {
@@ -154,7 +149,7 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
     }
 
     pub(super) fn record<B: Notify>(&mut self, pending: &mut B, fact: Fact, execution: Execution) {
-        if self.row(fact).delivery.include(execution) {
+        if self.row(fact).delivery.advance(execution.delivery()) {
             self.mark(pending, fact);
         }
     }
