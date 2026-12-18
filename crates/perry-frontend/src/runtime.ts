@@ -376,13 +376,23 @@ export function delegateThrow(iterator: any, value: any) {
   throw new TypeError("Missing iterator method");
 }
 
-/** Open an iterator by calling `method` on `source` and snapshotting its `next`. */
-function openWithMethod(source: unknown, method: unknown): any {
-  const iterator = requireIterator(Reflect.apply(method, source, []));
-  const state: unknown = Object.create(null);
-  state.i = iterator;
-  state.n = iterator.next;
+type IteratorState = {
+  source: any;
+  next: any;
+  current: any;
+  limit: number | undefined;
+  sync: boolean;
+};
+
+function iteratorState(source: any, next: any, limit: number | undefined): IteratorState {
+  const state: IteratorState = { source, next, current: undefined, limit, sync: false };
   return state;
+}
+
+/** Open an iterator by calling `method` on `source` and snapshotting its `next`. */
+function openWithMethod(source: unknown, method: unknown): IteratorState {
+  const iterator = requireIterator(Reflect.apply(method, source, []));
+  return iteratorState(iterator, iterator.next, undefined);
 }
 
 /**
@@ -390,7 +400,7 @@ function openWithMethod(source: unknown, method: unknown): any {
  * a present method opens the iterator protocol, while a nullish method snapshots `length` in
  * array-like mode or throws `TypeError`.
  */
-export function openIterator(source: unknown, arrayLike: boolean): any {
+export function openIterator(source: unknown, arrayLike: boolean): IteratorState {
   const method: any = source[Symbol.iterator];
   if (method !== undefined && method !== null) {
     return openWithMethod(source, method);
@@ -414,7 +424,7 @@ export function nextAsyncIterator<S>(state: S) {
   return protocolStep(state, 0, undefined, false);
 }
 
-async function fromSyncResult(state: any, result: any, closeOnRejection: boolean) {
+async function fromSyncResult(state: IteratorState, result: any, closeOnRejection: boolean) {
   const step = iteratorResult(result);
   const done = !!step.done;
   const value = step.value;
@@ -440,7 +450,7 @@ export function closeAsyncIterator<S>(state: S, abrupt: boolean) {
   return closeProtocolIterator(state, abrupt);
 }
 
-async function closeProtocolIterator(state: any, abrupt: boolean) {
+async function closeProtocolIterator(state: IteratorState, abrupt: boolean) {
   try {
     await protocolStep(state, 1, undefined, false);
   } catch (error) {
@@ -458,8 +468,8 @@ export function protocolIterator(source: any) {
 }
 
 /** A loop calls next and return with no arguments. Delegation forwards even undefined. */
-async function protocolStep(state: any, op: number, value: any, supplied: boolean) {
-  const method = op === 0 ? state.n : op === 1 ? state.i.return : state.i.throw;
+async function protocolStep(state: IteratorState, op: number, value: any, supplied: boolean) {
+  const method = op === 0 ? state.next : op === 1 ? state.source.return : state.source.throw;
   if (method === undefined || method === null) {
     if (op === 1) return { done: true, value };
     if (op === 2) {
@@ -468,7 +478,7 @@ async function protocolStep(state: any, op: number, value: any, supplied: boolea
     }
     throw new TypeError("Missing iterator method");
   }
-  const result = supplied ? Reflect.apply(method, state.i, [value]) : Reflect.apply(method, state.i, []);
+  const result = supplied ? Reflect.apply(method, state.source, [value]) : Reflect.apply(method, state.source, []);
   if (state.sync) return await fromSyncResult(state, result, op !== 1);
   return iteratorResult(await result);
 }
@@ -533,36 +543,30 @@ export function asyncGenerator(step: any): any {
 }
 
 /** The iterator state of the array-like `source`, which reads its length. */
-function arrayLikeState(source: unknown): any {
-  const state: unknown = Object.create(null);
-  state.i = source;
-  state.l = lengthOf(source);
-  return state;
+function arrayLikeState(source: unknown): IteratorState {
+  return iteratorState(source, undefined, lengthOf(source));
 }
 
-/**
- * Advance an iterator state from `openIterator`, storing the yielded value in `state.v` and
- * returning `position`, or `Infinity` once exhausted.
- */
-export function stepIterator(state: unknown, position: number): number {
-  if (state.l === undefined) {
-    const step = iteratorResult(Reflect.apply(state.n, state.i, []));
+/** Save the step without touching its value getter. Infinity signals exhaustion. */
+export function stepIterator(state: IteratorState, position: number): number {
+  if (state.limit === undefined) {
+    const step = iteratorResult(Reflect.apply(state.next, state.source, []));
     if (step.done) {
       return Infinity;
     }
-    state.v = step;
+    state.current = step;
     return +position;
   }
-  if (position >= state.l) {
+  if (position >= state.limit) {
     return Infinity;
   }
-  state.v = state.i[position];
+  state.current = state.source[position];
   return position;
 }
 
 /** Read the current element from a dynamic iterator state (honoring step.value getters lazily). */
-export function iteratorValue(state: unknown): unknown {
-  return state.l === undefined ? state.v.value : state.v;
+export function iteratorValue(state: IteratorState): unknown {
+  return state.limit === undefined ? state.current.value : state.current;
 }
 
 function closeSync(iterator: any) {
@@ -570,11 +574,11 @@ function closeSync(iterator: any) {
   if (close !== undefined && close !== null) iteratorResult(Reflect.apply(close, iterator, []));
 }
 
-export function closeIterator(state: unknown, abrupt: boolean): number {
-  if (state.l === undefined) {
+export function closeIterator(state: IteratorState, abrupt: boolean): number {
+  if (state.limit === undefined) {
     if (abrupt) {
-      try { closeSync(state.i); } catch {}
-    } else closeSync(state.i);
+      try { closeSync(state.source); } catch {}
+    } else closeSync(state.source);
   }
   return 0;
 }
@@ -1041,7 +1045,7 @@ function shown(value: unknown): string {
  * `self`. With `groups`, each value joins the group under the property key `callback` returns;
  * without, the result lists what `callback` returns. A throwing `callback` closes the iterator.
  */
-function collect(state: any, callback: unknown, self: unknown, groups: unknown): unknown[] {
+function collect(state: IteratorState, callback: unknown, self: unknown, groups: unknown): unknown[] {
   const result: unknown[] = [];
   for (let k = 0; stepIterator(state, k) !== Infinity; k++) {
     const value = iteratorValue(state);
@@ -1089,7 +1093,7 @@ function notFunction<T>(value: T): TypeError {
  * `map` on `self` and defined at its index before the next is read, then `length` set, as
  * Array.from and Array.of do. A failing `map` or definition closes the iterator.
  */
-function defined(result: any, state: any, map: unknown, self: unknown): unknown {
+function defined(result: any, state: IteratorState, map: unknown, self: unknown): unknown {
   let k = 0;
   for (; stepIterator(state, k) !== Infinity; k++) {
     const value = iteratorValue(state);
@@ -1133,7 +1137,7 @@ export function arrayFrom(receiver: unknown, constructor: unknown, items: unknow
   const method: any = items[Symbol.iterator];
   if (method === undefined || method === null) {
     const state = arrayLikeState(items);
-    return defined(new receiver(state.l), state, map, self);
+    return defined(new receiver(state.limit), state, map, self);
   }
   const result: any = new receiver();
   return defined(result, openWithMethod(items, method), map, self);
