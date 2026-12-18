@@ -503,20 +503,10 @@ impl Solver<'_, '_> {
         key: Selector,
         initial: Ty,
     ) -> Ty {
-        let column = slots::Column {
-            table: &self.facts.origins.slots,
-            target: Target::Named(base),
-            head: self.facts.origins.objects[base].slots,
-        };
-        column
-            .field_layout(
-                self.types,
-                &mut self.facts.subscriptions,
-                &self.facts.values,
-                reader,
-                key,
-                initial,
-            )
+        self.facts
+            .origins
+            .selection(&self.facts.values, reader, Target::Named(base), key)
+            .field_layout(self.types, &mut self.facts.subscriptions, initial)
             .value
     }
 

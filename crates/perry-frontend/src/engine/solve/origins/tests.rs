@@ -1165,14 +1165,10 @@ fn named_field_layout_only_visits_applicable_slots() {
         let mut projected = 0;
         for (i, key) in keys.into_iter().enumerate() {
             SLOT_PROBES.set((0, 0));
-            let answer = column.field_layout(
-                &mut types,
-                &mut facts.subscriptions,
-                &facts.values,
-                reader,
-                key,
-                Ty::BOTTOM,
-            );
+            let answer = facts
+                .origins
+                .selection(&facts.values, reader, target, key)
+                .field_layout(&mut types, &mut facts.subscriptions, Ty::BOTTOM);
             assert_eq!(answer.value, if i < width { Ty::INT32 } else { Ty::BOTTOM });
             let limit =
                 usize::from(column.head.is_some()) + usize::from(i < width) + usize::from(mixed);
@@ -1186,7 +1182,7 @@ fn named_field_layout_only_visits_applicable_slots() {
                 facts.origins.slots.lookup(&(target, key)).map(|p| p.slot)
             );
             let (rows, index) = SLOT_PROBES.get();
-            excess |= rows > limit;
+            excess |= rows > limit || (width..2 * width).contains(&i) && rows > 1;
             direct += rows + index;
             SLOT_PROBES.set((0, 0));
             let (_, results) = facts.origins.projections(
@@ -1274,42 +1270,37 @@ fn a_computed_write_changes_the_layout_of_an_existing_name() {
     assert_eq!(access(&facts, &types), Some(entry));
     facts.slot(target, Selector::Absent(Property::Index));
     assert_eq!(access(&facts, &types), None, "stale slot after deletion");
-    let write = facts.slot(target, Member(Data, Property::Any));
+    let computed = Member(Data, Property::Any);
+    let write = facts.slot(target, computed);
     facts.subscriptions.active_site = Some((reader, None));
-    let before = slots::Column {
-        table: &facts.origins.slots,
-        target,
-        head: facts.origins.head(target),
+    let layout = |facts: &mut Facts, types: &mut TypeTable| {
+        facts
+            .origins
+            .selection(&facts.values, reader, target, name)
+            .field_layout(types, &mut facts.subscriptions, Ty::INT32)
+            .value
     };
-    let read = before.field_layout(
-        &mut types,
-        &mut facts.subscriptions,
-        &facts.values,
-        reader,
-        name,
-        Ty::BOTTOM,
-    );
-    assert_eq!(read.value, Ty::INT32);
+    assert_eq!(layout(&mut facts, &mut types), Ty::INT32);
     facts.pending.cancel(Reader::Body(reader));
     facts.write(&mut types, write, Ty::STRING);
     assert!(
         facts.pending.contains(Reader::Body(reader)),
         "lost overlapping write"
     );
-    let after = slots::Column {
-        table: &facts.origins.slots,
-        target,
-        head: facts.origins.head(target),
-    };
-    let read = after.field_layout(
-        &mut types,
-        &mut facts.subscriptions,
-        &facts.values,
-        reader,
-        name,
-        Ty::BOTTOM,
+    assert_ne!(
+        layout(&mut facts, &mut types),
+        Ty::INT32,
+        "lost overlapping write"
     );
-    assert_ne!(read.value, Ty::INT32, "lost overlapping write");
+    let (_, mut values) = facts.origins.projections(
+        &facts.values,
+        &types,
+        &mut facts.subscriptions,
+        reader,
+        target,
+        name,
+    );
+    assert!(values.any(|(field, value)| field == computed && value.ty == Ty::STRING));
 }
 
 #[test]

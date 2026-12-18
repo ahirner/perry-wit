@@ -603,6 +603,27 @@ impl Facts {
 }
 
 impl Origins {
+    fn selection<'a, const PROJECT: bool>(
+        &'a self,
+        values: &'a IdxVec<LocId, Value>,
+        reader: InstanceId,
+        target: Target,
+        key: Selector,
+    ) -> slots::Selection<'a, Slots, PROJECT> {
+        slots::Selection {
+            column: slots::Column {
+                table: &self.slots,
+                target,
+                head: self.head(target),
+            },
+            values,
+            reader,
+            key,
+            #[cfg(test)]
+            work: &self.work,
+        }
+    }
+
     fn projections<'a>(
         &'a self,
         values: &'a IdxVec<LocId, Value>,
@@ -612,21 +633,9 @@ impl Origins {
         target: Target,
         key: Selector,
     ) -> (Delivery, impl Iterator<Item = (Selector, Value)> + 'a) {
-        let selection = slots::Selection {
-            column: slots::Column {
-                table: &self.slots,
-                target,
-                head: self.head(target),
-            },
-            types,
-            values,
-            reader,
-            key,
-            #[cfg(test)]
-            work: &self.work,
-        };
+        let selection = self.selection::<true>(values, reader, target, key);
         let (delivery, mut cursor) = selection.projections(subscriptions);
-        let rows = std::iter::from_fn(move || selection.project(&mut cursor, subscriptions));
+        let rows = std::iter::from_fn(move || selection.project(types, &mut cursor, subscriptions));
         (delivery, rows)
     }
 }

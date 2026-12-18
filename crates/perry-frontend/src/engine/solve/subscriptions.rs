@@ -207,7 +207,7 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
         requires old(self).ready(),project ==> !(fact is Writes),
         ensures added(*old(self),*final(self),fact,owner,project),out==old(self).dependency(fact).delivery,
     ))]
-    fn subscribe(&mut self, owner: InstanceId, fact: Fact, project: bool) -> Delivery {
+    pub(super) fn subscribe(&mut self, owner: InstanceId, fact: Fact, project: bool) -> Delivery {
         let reader = self.reader(owner);
         let evaluation = self.evaluation;
         let row = self.row(fact);

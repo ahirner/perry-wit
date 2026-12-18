@@ -85,10 +85,12 @@ SYMBOL_RESCAN = Defect(SLOTS, "candidates",
                     query,
                     Member(_, Property::Symbol(_)) | Own(_, Property::Symbol(_))
                 );""", "let sparse = false;", RESCAN.obligation, FIELDS, RESCAN.failure, "semantics_only")
-REREAD_SLOT = Defect(SLOTS, "field_layout", "while let Some((rest, item)) = cursor.next(self.table, &mut visits) {",
-                     """while let Some((rest, item)) = cursor.next(self.table, &mut visits) {
-            let _ = cursor.next(self.table, &mut visits);""",
-                     "self.scanned(query,cursor,visits.probes())", FIELDS, RESCAN.failure, "semantics_only")
+REVISIT_MISS = Defect(SLOTS, "exclusive", "cursor.exact.is_none() && matches!(field, Property::Field(_))\n                    || ", "",
+                      "self.checked_guards(field,guards.log())", FIELDS, RESCAN.failure, "semantics_only")
+REREAD_SLOT = Defect(SLOTS, "field_layout", "let Some(pair) = self.project",
+                     "let first = state.value; let Some(pair) = self.project",
+                     "self.column.scanned(self.key,state.value,", FIELDS, RESCAN.failure, "semantics_only",
+                     (("let ty = pair.1.ty;", "let _ = first.next(self.column.table, &mut state.visits); let ty = pair.1.ty;"),))
 REREAD_PROJECT = Defect(SLOTS, "project", "let before = state.value;",
                         "let before = state.value;\n            let _ = before.next(self.column.table, &mut state.visits);",
                         "self.column.scanned(self.key,", FIELDS, RESCAN.failure, "semantics_only")
@@ -130,7 +132,7 @@ DEFECTS = [
            "self.indexed(id,query,key,exact,deletion,cursor)", "matching_deletions_keep_their_place_among_computed_writes",
            "reordered deletion"),
     PREFIX, EXHAUSTED,
-    RESCAN, MIXED_RESCAN, SYMBOL_RESCAN, REREAD_SLOT, REREAD_PROJECT,
+    RESCAN, MIXED_RESCAN, SYMBOL_RESCAN, REVISIT_MISS, REREAD_SLOT, REREAD_PROJECT,
     Defect(SOLVE / "property.rs", "Selector::overlaps", "(Enumerated(..), Member(..)) => true,", "",
            "out==matches_slot(types,self,other)", COPY, "lost copied method"),
     Defect(SLOTS, "accepts_caller_properties", " || delivery != Delivery::Never", "",
@@ -138,16 +140,16 @@ DEFECTS = [
     Defect(SOLVE / "events.rs", "Point::reader", "Self::Invocation(call) => Reader::Callback(call),",
            "Self::Invocation(_) => Reader::Body(owner),", "out == crate::subscriptions::current(",
            "merging_equal_layouts_resubscribes_readers_of_the_retired_location", "left: [Body("),
-    Defect(SLOTS, "projections", "readers.project(self.reader, self.column.target.fact())",
-           "readers.read(self.reader, self.column.target.fact())",
-           "self.column.target.source(),self.reader,true)", LINK, "delivery did not invalidate the receiver set"),
-    Defect(SLOTS,"project","readers.project(self.reader, Fact::Storage(row.slot));",
-           "readers.read(self.reader,Fact::Storage(row.slot));","self.yielded(",WAKE,"stale payload in an existing slot"),
-    Defect(SLOTS, "exclusive", "Selector::Member(_, k) | Selector::Absent(k) => k.overlaps", "Selector::Member(_,k)=>k.overlaps",
+    Defect(SLOTS, "projections", "readers.subscribe(self.reader, self.column.target.fact(), PROJECT)",
+           "readers.subscribe(self.reader, self.column.target.fact(), false)",
+           "self.column.target.source(),self.reader,PROJECT)", LINK, "delivery did not invalidate the receiver set"),
+    Defect(SLOTS,"project","readers.subscribe(self.reader, Fact::Storage(row.slot), PROJECT);",
+           "readers.subscribe(self.reader,Fact::Storage(row.slot),false);","assert(self.yields(",WAKE,"stale payload in an existing slot"),
+    Defect(SLOTS, "exclusive", "Selector::Member(_, k) | Selector::Absent(k) => {", "Selector::Member(_,k) => {",
            "self.checked(", "a_computed_write_changes_the_layout_of_an_existing_name","stale slot after deletion"),
-    Defect(SLOTS,"field_layout","if query.overlaps(key, types) {",
-           "if key!=Selector::Member(Part::Data,Property::Any) && query.overlaps(key,types){",
-           "self.advance(","a_computed_write_changes_the_layout_of_an_existing_name","lost overlapping write"),
+    Defect(SLOTS,"project","if !key.overlaps(field, types) {",
+           "if field==Selector::Member(Part::Data,Property::Any) || !key.overlaps(field,types){",
+           "!self.selects(types,i)","a_computed_write_changes_the_layout_of_an_existing_name","lost overlapping write"),
     Defect(MIR / "carriers.rs", "carriers::Range::widen", "span.envelope()",
            "Interval { lower: i128::MIN, upper: i128::MAX }",
            "hull.inside(i) && floor.inside(i) ==> out.inside(i)", ARRAY, "widening lost a common carrier"),
@@ -320,7 +322,10 @@ def fields(root, binary, control=None, defect=None):
                 raise ValueError(f"missing unrelated field scans {rows}")
         else:
             visited = n + 3*n*computed
-            if (x-a, y-b, z-c) != (visited*(defect is REREAD_SLOT), 0, visited*(defect is REREAD_PROJECT)):
+            projected = visited if defect is REREAD_PROJECT else 0
+            layout = n if defect is REREAD_SLOT else projected
+            own = (4 + 1) * n * computed if defect is REVISIT_MISS else 0
+            if (x-a, y-b, z-c) != (layout, own, projected):
                 raise ValueError(f"unexpected slot revisits {rows}")
     print(f"width, computed, layout probes, own-data probes, iterator probes {rows}", flush=True)
     return rows

@@ -177,7 +177,6 @@ impl<S:Rows> Column<'_,S> {
         },
         ensures self.complete(q,Cursor{rest:None,exact:None,earlier:None,sparse:false}),
     {
-        reveal(Column::complete);
         let v=self.table.records();
         previous(v,self.target,self.head);
         assert forall|i:int|0<=i<v.len() && #[trigger] v[i].address.0==self.target
@@ -187,13 +186,6 @@ impl<S:Rows> Column<'_,S> {
             }
         }
     }
-
-    proof fn scan(&self,q:Selector,rest:Option<ProjectionId>,sparse:bool)
-        requires self.well_formed(),if sparse {
-            symbol_query(q) && last(self.table.records(),self.target,true,rest,self.table.records().len())
-        } else {rest==self.head},
-        ensures self.complete(q,Cursor{rest,exact:None,earlier:None,sparse}),
-    { reveal(Column::complete); }
 
     proof fn hit(&self,id:ProjectionId,key:Selector,exact:Option<ProjectionId>)
         requires self.well_formed(),self.head==Some(id),{
@@ -231,7 +223,6 @@ impl<S:Rows> Column<'_,S> {
         ensures c.ready(self.table.records()),self.complete(query,c),
             self.indexed_scan(query,c),
     {
-        reveal(Column::complete);
         let v=self.table.records();
         let m=v[id.0 as int].parts;
         if let Selector::Member(Part::Data,n @ Property::Field(_))=query {
@@ -249,7 +240,6 @@ impl<S:Rows> Column<'_,S> {
         }
     }
 
-    #[verifier::opaque]
     pub(super) closed spec fn complete(&self,q:Selector,c:Cursor)->bool {
         let v=self.table.records();
         forall|i:int|0<=i<v.len() ==> {
@@ -289,7 +279,10 @@ impl<S:Rows> Column<'_,S> {
 
     spec fn indexed_scan(&self,q:Selector,c:Cursor)->bool {
         let v=self.table.records();
-        c.pending(v).subset_of(self.candidates_for(q))
+        &&& c.pending(v).subset_of(self.candidates_for(q))
+        &&& if let Selector::Member(Part::Data,k)=q {
+            self.misses_name(k) ==> c.limit()==0 || c.sparse && c.exact.is_none()
+        }else{true}
     }
 
     spec fn candidates_for(&self,q:Selector)->Set<int> {
@@ -301,9 +294,14 @@ impl<S:Rows> Column<'_,S> {
         self.head.is_some() as nat + self.candidates_for(q).len()
     }
 
+    pub(super) closed spec fn misses_name(&self,k:Property)->bool {
+        k is Field && !self.present(Selector::Member(Part::Data,k)) && !self.present(Selector::Absent(k))
+    }
+
     spec fn checked_guards(&self,k:Property,v:Seq<(Target,Selector)>)->bool {
         let t=self.target;
-        v.is_prefix_of(seq![(t,Selector::Prototype),(t,Selector::Integrity),
+        &&& crate::coverage::costed() && self.misses_name(k) ==> v.len()==0
+        &&& v.is_prefix_of(seq![(t,Selector::Prototype),(t,Selector::Integrity),
             (t,Selector::Member(Part::Getter,k)),(t,Selector::Member(Part::Setter,k))])
     }
 
@@ -317,51 +315,32 @@ spec fn reading_slot<L:Readers,C>(s:Subscriptions<L,C>,f:Fact,reader:InstanceId)
     s.dependency(f).readers.to_set().contains(current(s.site(),reader))
 }
 
-spec fn before_end(c:Option<Cursor>,v:Seq<Projection>,i:int)->bool{c.is_some() && c.unwrap().has(v,i)}
-
-impl<S:Rows> Column<'_,S> {
+impl<S:Rows> Selection<'_,S,false> {
     pub(super) closed spec fn gathered<T:RecordModel,L:Readers,C>(&self,initial:&T,
-        a:Subscriptions<L,C>,b:Subscriptions<L,C>,values:Seq<Value>,reader:InstanceId,q:Selector,
-        c:Option<Cursor>,t:&T,layout:Ty)->bool {
-        let v=self.table.records();
+        a:Subscriptions<L,C>,b:Subscriptions<L,C>,limit:nat,t:&T,layout:Ty)->bool {
         &&& a.retains(b) && a.memo()==b.memo()
-        &&& reading_slot(b,self.target.source(),reader)
-        &&& forall|i:int| 0<=i<v.len() && !before_end(c,v,i) && #[trigger] v[i].address.0==self.target
-            && matches_slot(initial,q,v[i].address.1) ==> {
-                let slot=v[i].slot;
-                &&& reading_slot(b,Fact::Storage(slot),reader)
-                &&& included(t,values[slot.0 as int].ty,layout)
+        &&& forall|f:Fact| #[trigger] b.dependency(f).projected==a.dependency(f).projected
+        &&& reading_slot(b,self.column.target.source(),self.reader)
+        &&& forall|i:int| limit<=i && #[trigger] self.selects(initial,i) ==> {
+            let slot=self.rows()[i].slot;
+            &&& reading_slot(b,Fact::Storage(slot),self.reader)
+            &&& included(t,self.values@[slot.0 as int].ty,layout)
         }
     }
 
-    proof fn begin<T:Names>(&self,t:&T,q:Selector,c:Cursor)
-        requires self.complete(q,c),
-        ensures ({
-            let v=self.table.records();
-            &&& forall|i:int|c.has(v,i) ==> v[i].address.0==self.target
-            &&& forall|i:int|0<=i<v.len() && #[trigger] v[i].address.0==self.target
-                && matches_slot(t,q,v[i].address.1) ==> c.has(v,i)
-        }),
+    proof fn advance<T:Storage+Names,L:Readers,C>(&self,initial:&T,a:Subscriptions<L,C>,
+        c:Cursor,t:&T,x:Subscriptions<L,C>,layout:Ty,d:Cursor,z:&T,y:Subscriptions<L,C>,out:Ty,pair:(Selector,Value))
+        requires self.column.typed(t,self.values@),t.valid(layout),self.gathered(initial,a,x,c.limit(),t,layout),
+            self.emitted(t,c,d,x,y,Some(pair)),extends(initial,t),extends(t,z),included(z,layout,out),
+            included(z,pair.1.ty,out),
+        ensures self.gathered(initial,a,y,d.limit(),z,out),
+            forall|i:int| #[trigger] self.selects(initial,i)==self.selects(z,i),
     {
-        reveal(Column::complete);
-        let v=self.table.records();
-        assert forall|i:int| 0<=i<v.len() && #[trigger] v[i].address.0==self.target && matches_slot(t,q,v[i].address.1)
-            implies c.has(v,i) by {assert(relevant(q,v[i].address.1));}
-    }
-
-    proof fn advance<T:Storage+Names,L:Readers,C>(&self,initial:&T,a:Subscriptions<L,C>,values:Seq<Value>,
-        reader:InstanceId,q:Selector,c:Cursor,t:&T,x:Subscriptions<L,C>,layout:Ty,
-        d:Cursor,z:&T,y:Subscriptions<L,C>,out:Ty,p:Projection)
-        requires self.typed(t,values),t.valid(layout),self.gathered(initial,a,x,values,reader,q,Some(c),t,layout),
-            stepped(c,d,self.table.records(),p),c.ready(self.table.records()),extends(initial,t),extends(t,z),included(z,layout,out),
-            if matches_slot(t,q,p.address.1) {
-                added(x,y,Fact::Storage(p.slot),reader,false) && included(z,values[p.slot.0 as int].ty,out)
-            }else{x==y},
-        ensures self.gathered(initial,a,y,values,reader,q,Some(d),z,out),
-    {
-        let v=self.table.records();
-        assert forall|f:Fact| reading_slot(x,f,reader) implies #[trigger] reading_slot(y,f,reader) by {
-            if f!=Fact::Storage(p.slot) {assert(y.dependency(f)==x.dependency(f));}
+        assert forall|i:int| #![trigger self.selects(initial,i)] #![trigger self.selects(z,i)]
+            self.selects(initial,i)==self.selects(t,i) && self.selects(t,i)==self.selects(z,i) by {}
+        let i=choose|i:int| self.yields(t,c,d,x,y,pair,i);
+        assert forall|f:Fact| reading_slot(x,f,self.reader) implies #[trigger] reading_slot(y,f,self.reader) by {
+            if f!=Fact::Storage(self.rows()[i].slot) {assert(y.dependency(f)==x.dependency(f));}
         }
     }
 }
@@ -400,50 +379,32 @@ impl<A,P> Object<A,P> {
 }
 
 impl<S:Rows> Column<'_,S> {
-    proof fn start<T:Names>(&self,t:&T,k:Property,c:Cursor)
-        requires self.well_formed(),self.complete(Selector::Member(Part::Data,k),c),
-            c.limit()>0,c.sparse ==> !self.present(Selector::Prototype) && !self.present(Selector::Integrity)
-                && !self.present(Selector::Member(Part::Getter,k)) && !self.present(Selector::Member(Part::Setter,k)),
-        ensures self.examined(t,k,c,None),
-    {
-        reveal(Column::complete);
-        let v=self.table.records();
-        let q=Selector::Member(Part::Data,k);
-        assert forall|i:int|0<=i<v.len() && #[trigger] v[i].address.0==self.target && !c.has(v,i)
-            implies !conflict(t,v[i].address.1,k) && !field(v,self.target,k,i) by {
-            let f=v[i].address.1;
-        }
+    spec fn guarded(&self,k:Property)->bool {
+        self.present(Selector::Prototype) || self.present(Selector::Integrity)
+            || self.present(Selector::Member(Part::Getter,k)) || self.present(Selector::Member(Part::Setter,k))
     }
 
-    proof fn denied<T:Names>(&self,t:&T,k:Property,c:Cursor)
-        requires self.complete(Selector::Member(Part::Data,k),c),
-            c.limit()==0 || self.present(Selector::Prototype) || self.present(Selector::Integrity)
-            || self.present(Selector::Member(Part::Getter,k)) || self.present(Selector::Member(Part::Setter,k)),
-        ensures unique_data(t,self.table.records(),self.target,k)==None,
+    proof fn eligible_slot<T:Names>(&self,t:&T,k:Property,c:Cursor,blocked:bool)
+        requires self.well_formed(),c.ready(self.table.records()),self.complete(Selector::Member(Part::Data,k),c),
+            c.limit()==0 || c.sparse && self.guarded(k) ==> blocked,
+            blocked ==> c.limit()==0 || c.sparse && (self.guarded(k) || k is Field && c.exact.is_none()),
+        ensures if blocked {unique_data(t,self.table.records(),self.target,k)==None}
+            else {self.examined(t,k,c,None)},
     {
-        reveal(Column::complete);
         let v=self.table.records();
-        if c.limit()==0 {
+        if c.limit()==0 || c.sparse && k is Field && c.exact.is_none() {
             assert forall|i:int| !field(v,self.target,k,i) by {
                 if field(v,self.target,k,i){assert(v[i].address.0==self.target);assert(c.has(v,i));}
             }
+        }else if !blocked{
+            assert forall|i:int|0<=i<v.len() && #[trigger] v[i].address.0==self.target && !c.has(v,i)
+                implies !conflict(t,v[i].address.1,k) && !field(v,self.target,k,i) by {}
         }
     }
 
     spec fn present(&self,k:Selector)->bool {
         let v=self.table.records();
         exists|i:int|0<=i<v.len() && v[i].address==(self.target,k)
-    }
-
-    proof fn selected<T:Names>(&self,t:&T,k:Property,c:Cursor,slot:Option<LocId>)
-        requires self.examined(t,k,c,slot),c.limit()==0,
-        ensures slot==unique_data(t,self.table.records(),self.target,k),
-    {
-        let v=self.table.records();
-        if exists|i:int| field(v,self.target,k,i) {
-            let i=choose|i:int| field(v,self.target,k,i);
-            assert(!c.has(v,i));
-        }
     }
 
     proof fn checked<T:Names>(&self,t:&T,k:Property,c:Cursor,d:Cursor,p:Projection,a:Option<LocId>,b:Option<LocId>)
@@ -468,7 +429,8 @@ impl<S:Rows> Column<'_,S> {
         let v=self.table.records();
         &&& forall|i:int|c.has(v,i) ==> v[i].address.0==self.target
         &&& forall|i:int|0<=i<v.len() && #[trigger] v[i].address.0==self.target && !c.has(v,i)
-            ==> !conflict(t,v[i].address.1,k) && (field(v,self.target,k,i) ==> slot==Some(v[i].slot))
+            ==> !conflict(t,v[i].address.1,k)
+        &&& forall|i:int|#[trigger] field(v,self.target,k,i) && !c.has(v,i) ==> slot==Some(v[i].slot)
         &&& slot.is_some() ==> exists|i:int|field(v,self.target,k,i) && slot==Some(v[i].slot)
     }
 }
@@ -488,17 +450,17 @@ pub(super) closed spec fn obscured(k:Selector,v:Value)->Value{
     }
 }
 
-impl<S:Rows,T:Names> Selection<'_,S,T> {
+impl<S:Rows,const PROJECT:bool> Selection<'_,S,PROJECT> {
     spec fn rows(&self)->Seq<Projection>{self.column.table.records()}
 
     pub(super) closed spec fn valid(&self)->bool {
         self.column.well_formed() && forall|i:int|0<=i<self.rows().len() ==> #[trigger] self.rows()[i].slot.0<self.values@.len()
     }
 
-    pub(super) closed spec fn selects(&self,i:int)->bool{
+    pub(super) closed spec fn selects<T:crate::property::NameModel>(&self,types:&T,i:int)->bool{
         let p=self.rows()[i];
         &&& 0<=i<self.rows().len() && p.address.0==self.column.target
-        &&& matches_slot(self.types,self.key,p.address.1)
+        &&& matches_slot(types,self.key,p.address.1)
     }
 
     spec fn answer(&self,i:int)->(Selector,Value) {
@@ -512,29 +474,27 @@ impl<S:Rows,T:Names> Selection<'_,S,T> {
         let v=self.rows();
         &&& c.ready(v)
         &&& forall|i:int| #[trigger] c.has(v,i) ==> v[i].address.0==self.column.target
-        &&& forall|i:int| i<c.limit() && #[trigger] self.selects(i) ==> c.has(v,i)
+        &&& forall|i:int| 0<=i<c.limit() && #[trigger] v[i].address.0==self.column.target
+            && relevant(self.key,v[i].address.1) ==> c.has(v,i)
     }
 
-    pub(super) closed spec fn emitted<L:Readers,C>(&self,a:Cursor,b:Cursor,
+    #[verifier::inline]
+    spec fn yields<T:Names,L:Readers,C>(&self,types:&T,a:Cursor,b:Cursor,
+        x:Subscriptions<L,C>,y:Subscriptions<L,C>,pair:(Selector,Value),i:int)->bool {
+        &&& b.limit()<=i<a.limit() && self.selects(types,i) && pair==self.answer(i)
+        &&& forall|j:int|b.limit()<=j<a.limit() && #[trigger] self.selects(types,j) ==> j==i
+        &&& added(x,y,Fact::Storage(self.rows()[i].slot),self.reader,PROJECT)
+    }
+
+    pub(super) closed spec fn emitted<T:Names,L:Readers,C>(&self,types:&T,a:Cursor,b:Cursor,
         x:Subscriptions<L,C>,y:Subscriptions<L,C>,out:Option<(Selector,Value)>)->bool {
         if let Some(pair)=out {
-            exists|i:int|b.limit()<=i<a.limit() && self.selects(i) && pair==self.answer(i)
-                && (forall|j:int|b.limit()<=j<a.limit() && #[trigger] self.selects(j) ==> j==i)
-                && added(x,y,Fact::Storage(self.rows()[i].slot),self.reader,true)
+            exists|i:int| self.yields(types,a,b,x,y,pair,i)
         }else{
             &&& b.limit()==0 && x==y
-            &&& forall|i:int|i<a.limit() ==> !self.selects(i)
+            &&& forall|i:int|i<a.limit() ==> !self.selects(types,i)
         }
     }
-
-    proof fn yielded<L:Readers,C>(&self,start:Cursor,a:Cursor,b:Cursor,p:Projection,x:Subscriptions<L,C>,y:Subscriptions<L,C>,pair:(Selector,Value))
-        requires stepped(a,b,self.rows(),p),a.limit()<=start.limit(),
-            self.selects(a.limit()-1),pair==self.answer(a.limit()-1),
-            forall|j:int| a.limit()<=j<start.limit() ==> !self.selects(j),
-            forall|j:int| b.limit()<=j<a.limit() && #[trigger] self.selects(j) ==> j==a.limit()-1,
-            added(x,y,Fact::Storage(p.slot),self.reader,true),
-        ensures self.emitted(start,b,x,y,Some(pair)),
-    {}
 }
 
 pub(super) closed spec fn column(v:Seq<Projection>,t:Target)->Set<int> {
