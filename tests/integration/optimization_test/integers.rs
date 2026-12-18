@@ -485,6 +485,7 @@ fn bitwise_operands_compute_in_32_bit_registers() -> Result<()> {
     for (input, expected) in [
         (-1.0, 4294967295.0),
         (2147483648.0, 2147483648.0),
+        (4294967297.0, 1.0),
         (0.0, 0.0),
     ] {
         assert_eq!(program.number("run", input), expected);

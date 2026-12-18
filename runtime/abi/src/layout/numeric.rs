@@ -29,6 +29,17 @@ macro_rules! tags {
 
         impl Tag {
             #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+                ensures out == self.signed_payload(),
+            ))]
+            pub fn integer_signed(self) -> Option<bool> {
+                match self {
+                    Self::Signed $(| Self::$signed)+ => Some(true),
+                    Self::Unsigned $(| Self::$unsigned)+ => Some(false),
+                    _ => None,
+                }
+            }
+
+            #[cfg_attr(verus_keep_ghost, verus_spec(out =>
                 ensures out.is_some() == (self as i32 >= 6),
                     out.is_none() || out.unwrap().encoding() == self as i32,
             ))]
@@ -70,12 +81,14 @@ macro_rules! tags {
 
             #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==self.width()))]
             pub fn bits(self) -> u32 {
-                match self { $(Self::$unsigned | Self::$int => $width,)+ }
+                #[cfg(verus_keep_ghost)]
+                proof! { crate::numeric_spec::powers(); }
+                8 << ((self as u8 - Self::U8 as u8) / 2)
             }
 
             #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out==(self.lower()<0)))]
             pub fn signed(self) -> bool {
-                matches!(self, $(Self::$int)|+)
+                matches!(self.kind().integer_signed(), Some(true))
             }
 
             #[cfg_attr(verus_keep_ghost, verus_spec(out =>
@@ -194,19 +207,6 @@ impl Interval {
         Self {
             lower: pick(self.lower, other.lower),
             upper: pick(self.upper, other.upper),
-        }
-    }
-}
-
-impl Tag {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures out == self.signed_payload(),
-    ))]
-    pub fn integer_signed(self) -> Option<bool> {
-        match self {
-            Self::Signed => Some(true),
-            Self::Unsigned => Some(false),
-            _ => self.fixed().map(Integer::signed),
         }
     }
 }

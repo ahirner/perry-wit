@@ -42,6 +42,7 @@ use crate::{
 };
 use pliron::{
     builtin::{
+        attributes::UnitAttr,
         op_interfaces::{OneOpdInterface, OneResultInterface},
         ops::FuncOp,
         types::{FP64Type, IntegerType, Signedness},
@@ -257,9 +258,10 @@ fn unchecked(ctx: &mut Context, op: Ptr<Operation>, kind: Object) -> Result<()> 
     let object = op.deref(ctx).get_operand(0);
     let index = op.deref(ctx).get_operand(1);
     let target = IntegerType::get(ctx, 32, Signedness::Unsigned).into();
-    let convert = NumericCastOp::new(ctx, index, target).get_operation();
-    convert.insert_before(ctx, op);
-    let index = convert.deref(ctx).get_result(0);
+    let convert = NumericCastOp::new(ctx, index, target);
+    convert.set_attr_perry_proven_index(ctx, UnitAttr::new());
+    convert.get_operation().insert_before(ctx, op);
+    let index = convert.get_result(ctx);
     if Operation::get_op::<ArraySetOp>(op, ctx).is_some() {
         let value = op.deref(ctx).get_operand(2);
         let store = ArrayStoreOp::new(ctx, object, index, value).get_operation();

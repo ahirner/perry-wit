@@ -270,9 +270,8 @@ impl FunctionLowering<'_, '_> {
             return Ok(());
         }
         if Operation::get_op::<NumericCastOp>(op, ctx).is_some() {
-            let operand = op.deref(ctx).get_operand(0);
             let target = op.deref(ctx).get_result(0).get_type(ctx);
-            let value = self.cast_operand(ctx, operand, target)?;
+            let value = self.cast_operand(ctx, op, 0, target)?;
             self.define_value(ctx, op, value);
             return Ok(());
         }

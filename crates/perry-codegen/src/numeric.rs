@@ -8,7 +8,9 @@ use crate::{
     values::is_numeric_type,
 };
 use perry_abi::layout::numeric::{FLOAT, Integer, Interval, NULL, OMITTED, UNDEFINED};
-use perry_mir::{BinaryKind, CompareKind, NumericType, integer_domain, integer_type};
+use perry_mir::{
+    BinaryKind, CompareKind, NumericCastOp, NumericType, integer_domain, integer_type,
+};
 use perry_wit_diagnostics::{Result, bail_internal, ensure_internal};
 use pliron::{
     builtin::{attributes::IntegerAttr, ops::ConstantOp, types::FP64Type},
@@ -156,15 +158,22 @@ impl FunctionLowering<'_, '_> {
     pub(super) fn cast_operand(
         &mut self,
         ctx: &mut Context,
-        operand: Value,
+        op: Ptr<Operation>,
+        index: usize,
         target: TypeHandle,
     ) -> Result<Carriers<Value>> {
+        let operand = op.deref(ctx).get_operand(index);
         let source = operand.get_type(ctx);
         let value = self.mapped_value(ctx, operand)?;
         if source.deref(ctx).is::<FP64Type>()
             && let Some(domain) = integer_domain(ctx, target)
         {
-            let bounds = self.state.program_facts.integral_interval(ctx, operand);
+            let bounds = match Operation::get_op::<NumericCastOp>(op, ctx) {
+                Some(cast) if cast.get_attr_perry_proven_index(ctx).is_some() => {
+                    Some(Integer::U32.limits())
+                }
+                _ => self.state.program_facts.integral_interval(ctx, operand),
+            };
             return Ok(Carriers::Scalar(self.number_to_integer(
                 ctx,
                 value.scalar()?,

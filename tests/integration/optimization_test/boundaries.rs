@@ -449,6 +449,29 @@ export function dated(ms: number) {
 }
 
 #[test]
+fn guarded_index_preserves_wrapping_at_loop_exit() -> Result<()> {
+    use wasmparser::Operator::{I32Add, I32Load8U, I32TruncSatF64U};
+
+    let source = r#"
+export function run(n: number) {
+    const bytes = new Uint8Array(n);
+    let sum = 0;
+    let i = 0;
+    for (; i < bytes.length; i += 4294967297) sum += bytes[i];
+    return sum + Math.clz32(i);
+}"#;
+    let core = perry_wit::compile_core(source, "guarded.ts")?;
+    assert!(inspect_wasm(&core)?.bodies.iter().any(|body| {
+        body.windows(3)
+            .any(|ops| matches!(ops, [I32TruncSatF64U, I32Add, I32Load8U { .. }]))
+    }));
+    let mut program = Program::from_wasm(core);
+    assert_eq!(program.number("run", 0.0), 32.0);
+    assert_eq!(program.number("run", 1.0), 31.0);
+    Ok(())
+}
+
+#[test]
 fn byte_extents_preserve_subview_and_index_semantics() -> Result<()> {
     for (view, start, limit, step, index, expected, checked) in [
         ("bytes", "0", "8", "1", "i", 36.0, false),

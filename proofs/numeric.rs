@@ -133,6 +133,7 @@ pub proof fn cover_pair(a:Integer,b:Integer,out:Option<Integer>)
 
 #[verifier::bit_vector]
 pub proof fn powers() ensures
+    (8u32 << 0u8)==8u32, (8u32 << 1u8)==16u32, (8u32 << 2u8)==32u32, (8u32 << 3u8)==64u32,
     (1i128 << 7u32)==128i128, (1i128 << 8u32)==256i128,
     (1i128 << 15u32)==32768i128, (1i128 << 16u32)==65536i128,
     (1i128 << 31u32)==2147483648i128, (1i128 << 32u32)==4294967296i128,
