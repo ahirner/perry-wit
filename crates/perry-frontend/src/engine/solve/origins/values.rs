@@ -26,8 +26,7 @@ impl<'h> Solver<'h, '_> {
         self.index
             .expressions
             .index(expr)
-            .and_then(|id| self.observations.operands.get(id))
-            .copied()
+            .and_then(|id| self.observations.operand(id))
             .unwrap_or(Value::pending(Ty::BOTTOM))
     }
 
@@ -702,7 +701,10 @@ impl<'h> Solver<'h, '_> {
         }
         self.constrain_references(origin, ty);
         let value = Value { ty, origin };
-        self.observations.operands.set(index, value);
+        let observed = &mut self.observations;
+        if observed.operands.slot(index).replace(value).is_none() {
+            observed.evaluated.push(index);
+        }
         value
     }
 

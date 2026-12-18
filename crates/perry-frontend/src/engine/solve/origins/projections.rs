@@ -698,7 +698,7 @@ impl Solver<'_, '_> {
         };
         let field = Property::Field(self.types.intern_name(name));
         self.own_data_slot(site.owner, base, field)?;
-        self.observations.operands.get(source).copied()
+        self.observations.operand(source)
     }
 
     pub(super) fn member_effect(

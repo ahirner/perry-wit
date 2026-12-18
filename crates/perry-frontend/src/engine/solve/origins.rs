@@ -239,15 +239,22 @@ pub(super) struct Observations {
     bindings: SiteRows<Iteration, LocalIdx>,
     alternatives: SiteRows<Iteration>,
     entries: Pool<KeySpan, (NameId, Value)>,
-    operands: SiteRows<Value>,
+    operands: IdxVec<ExprIdx, Option<Value>>,
+    evaluated: Vec<ExprIdx>,
 }
 
 impl Observations {
+    fn operand(&self, site: ExprIdx) -> Option<Value> {
+        *self.operands.get(site)?
+    }
+
     pub(super) fn clear(&mut self) {
         self.bindings.0.clear();
         self.alternatives.0.clear();
         self.entries.clear();
-        self.operands.0.clear();
+        for site in self.evaluated.drain(..) {
+            self.operands[site] = None;
+        }
     }
 }
 
