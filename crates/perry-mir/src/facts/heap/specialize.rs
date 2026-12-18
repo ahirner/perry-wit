@@ -1,4 +1,5 @@
 //! Numeric layout specialization of aggregate types from converged slot domains.
+use super::super::rewrite::{Projection, Retyping};
 use super::*;
 use pliron::identifier::Legaliser;
 use std::fmt::Write;
@@ -10,6 +11,7 @@ impl ProgramFacts {
         ctx: &Context,
         id: usize,
         value: Value,
+        source: &Retyping,
     ) -> Result<Option<TypeHandle>> {
         let ty = value.get_type(ctx);
         if ty.deref(ctx).is::<crate::SlotType>()
@@ -27,50 +29,21 @@ impl ProgramFacts {
         {
             return Ok(Some(spec));
         }
-        let state = &self.states[id];
-        if let Some(op) = value.defining_op() {
-            // A projection of a specialized base takes the projected specialized type.
-            let changed = |projected: TypeHandle| (projected != ty).then_some(projected);
-            if crate::is_any::<(
-                FieldGetOp,
-                ArrayAtOp,
-                ArrayGetOp,
-                UnwrapOp,
-                crate::optional::ToNumberOp,
-                WrapOp,
-                OptionalCastOp,
-            )>(ctx, op)
-            {
-                let base = self.specialized_value_type(ctx, id, op.deref(ctx).get_operand(0))?;
-                if let Some(base) = base {
-                    return Ok(projected_type(ctx, op, base, ty).and_then(changed));
+        match source {
+            Retyping::Keep => return Ok(None),
+            Retyping::Project(base, read) => {
+                let rule = Retyping::of(ctx, &self.states[id], *base);
+                if let Some(base) = self.specialized_value_type(ctx, id, *base, &rule)? {
+                    return Ok(read.project(ctx, base, ty).filter(|new| *new != ty));
                 }
-                if crate::is_any::<(FieldGetOp, ArrayAtOp, ArrayGetOp)>(ctx, op) {
+                if matches!(read, Projection::Field(_) | Projection::Element { .. }) {
                     return Ok(None);
                 }
             }
-            if crate::is_any::<(crate::locals::LoadOp, AwaitOp, crate::ForwardOp)>(ctx, op) {
-                return Ok(None);
-            }
-            if let Some(intrinsic) = crate::intrinsics::intrinsic_of(ctx, op) {
-                let integral = super::super::rewrite::integral_intrinsic(ctx, op, intrinsic, |v| {
-                    state.representation(v).is_some()
-                });
-                let numeric = intrinsic.preserves_integers()
-                    && op
-                        .deref(ctx)
-                        .operands()
-                        .any(|v| state.fact(v) == Fact::Numeric);
-                if !integral && !numeric {
-                    return Ok(None);
-                }
-            }
+            Retyping::Scalar | Retyping::Numeric => (),
         }
         let domain = self.definition_domain(ctx, id, value);
-        if domain == Fact::Numeric
-            || (domain.needs_lossless_64()
-                && !super::super::rewrite::can_specialize_value(ctx, state, value))
-        {
+        if domain.needs_numeric(matches!(source, Retyping::Scalar)) {
             if let Some(promise) = ty.deref(ctx).downcast_ref::<PromiseType>() {
                 return Ok(numeric_type_for(ctx, promise.value())
                     .map(|payload| PromiseType::get(ctx, payload).into()));
@@ -96,9 +69,10 @@ impl ProgramFacts {
                 .transpose()
                 .map(Option::flatten);
         }
-        if res.facts.domain == Fact::Numeric
-            || (res.facts.domain.needs_lossless_64()
-                && ty.deref(ctx).is::<crate::types::OptionalType>())
+        if res
+            .facts
+            .domain
+            .needs_numeric(!ty.deref(ctx).is::<crate::types::OptionalType>())
         {
             return Ok(numeric_type_for(ctx, ty));
         }
@@ -145,40 +119,6 @@ impl ProgramFacts {
         }
         Ok(())
     }
-}
-
-/// Projects a specialized base through the access or optional conversion that produced `ty`.
-fn projected_type(
-    ctx: &Context,
-    op: Ptr<Operation>,
-    base: TypeHandle,
-    ty: TypeHandle,
-) -> Option<TypeHandle> {
-    if let Some(get) = Operation::get_op::<FieldGetOp>(op, ctx) {
-        return base
-            .deref(ctx)
-            .downcast_ref::<RecordType>()?
-            .field(&get.field(ctx))
-            .map(|(_, ty)| ty);
-    }
-    if crate::is_any::<(ArrayAtOp, ArrayGetOp)>(ctx, op) {
-        let element = base.deref(ctx).downcast_ref::<ArrayType>()?.element();
-        return Some(if Operation::is_op::<ArrayGetOp>(op, ctx) {
-            crate::types::OptionalType::get(ctx, element).into()
-        } else {
-            element
-        });
-    }
-    if crate::is_any::<(UnwrapOp, crate::optional::ToNumberOp)>(ctx, op) {
-        return crate::optional::optional_value(ctx, base);
-    }
-    let payload = if Operation::is_op::<OptionalCastOp>(op, ctx) {
-        crate::optional::optional_value(ctx, base)?
-    } else {
-        base
-    };
-    let absence = crate::optional::absence(ctx, ty)?;
-    Some(crate::types::OptionalType::get_with(ctx, payload, absence).into())
 }
 
 /// One heap walk supplies both the specialization graph and the lossless verifier.

@@ -1,15 +1,18 @@
 use super::{
-    ArgumentDomain, Constraint, Demand, Fact, Integer, Interval, Key, MirInteger, Outcomes,
-    Presence, Range, RegexOrigin, Representation, ResultDomain, Solver, ValueFacts, Work,
-    arithmetic_range, comparison_domain, constant_range, declared, guards::orders,
-    integer_arithmetic, literal,
+    Constraint, Demand, Fact, Integer, Interval, MirInteger, Outcomes, Presence, Range,
+    Representation, ResultDomain, Solver, ValueFacts, Width, Work, arithmetic_range, binding,
+    comparison_domain, declared,
+    guards::orders,
+    integer_arithmetic, integral,
+    requirements::Returns,
+    selection::{Caller, Transition},
 };
 use crate::{
-    attrs::BinaryKind,
-    calls::AsyncCallOp,
+    attrs::{BinaryKind, Integral},
     control::CondBrOp,
     foreign::Phase,
     intrinsics::{BuiltinContract, Intrinsic},
+    join::Monotone,
     scalar::{BinaryOp, CompareOp, NumericCastOp},
     semantics::OperationKind,
     types::PromiseType,
@@ -20,7 +23,6 @@ use pliron::{
         types::IntegerType,
     },
     context::{Context, Ptr},
-    identifier::Identifier,
     op::op_cast,
     operation::Operation,
     result::Result,
@@ -35,14 +37,16 @@ fn wrapping_domain(ctx: &Context, result: Value) -> Option<Integer> {
         let user = usage.user_op();
         Operation::get_op::<NumericCastOp>(user, ctx)?;
         let integer = Integer::from_type(ctx, user.deref(ctx).get_result(0).get_type(ctx))?;
-        domain = Some(domain.map_or(integer, |domain| domain.common(integer)));
+        domain = domain.join(Some(integer));
     }
     domain
 }
 
 /// Constant operands can use scalar arithmetic when both inputs and the result fit.
 fn constant_bigint_domain(ctx: &Context, kind: BinaryKind, inputs: [Value; 2]) -> Option<Integer> {
-    let [Some(a), Some(b)] = inputs.map(|value| constant_range(ctx, value.defining_op()?)) else {
+    let [Some(a), Some(b)] =
+        inputs.map(|value| integral(ctx, value.defining_op()?).map(Integral::interval))
+    else {
         return None;
     };
     let range = match kind {
@@ -52,10 +56,7 @@ fn constant_bigint_domain(ctx: &Context, kind: BinaryKind, inputs: [Value; 2]) -
             } else {
                 a.lower.checked_rem(b.lower)?
             };
-            Interval {
-                lower: value,
-                upper: value,
-            }
+            Interval::point(value)
         }
         _ => match arithmetic_range(kind, Range::Bounds(a), Range::Bounds(b), None) {
             Range::Bounds(range) => range,
@@ -64,15 +65,14 @@ fn constant_bigint_domain(ctx: &Context, kind: BinaryKind, inputs: [Value; 2]) -
     };
     [Integer::I64, Integer::U64]
         .into_iter()
-        .find(|&domain| [a, b, range].into_iter().all(|range| range.fits(domain)))
+        .find(|&domain| a.hull(b).hull(range).within(domain.limits()))
 }
 
 impl Solver {
-    pub(super) fn operation_effects(
+    fn operation_effects(
         &mut self,
         ctx: &Context,
         id: usize,
-        index: usize,
         op: Ptr<Operation>,
         kind: OperationKind,
     ) {
@@ -103,7 +103,7 @@ impl Solver {
             OperationKind::Foreign(Phase::Start)
             | OperationKind::Return
             | OperationKind::Raise
-            | OperationKind::Call { asynchronous: true } => 0..operation.get_num_operands(),
+            | OperationKind::Call { .. } => 0..operation.get_num_operands(),
             OperationKind::Intrinsic(Intrinsic::ExceptionSetCause)
             | OperationKind::PromiseSettle(_) => 1..2,
             OperationKind::Mutate(mutation) => mutation
@@ -114,51 +114,93 @@ impl Solver {
         for index in escaping {
             self.escape(id, operation.get_operand(index));
         }
-        if let Some(callee) = crate::calls::callee(ctx, op) {
-            if let Some(child) = self.analysis.generic_context(&callee) {
-                self.analysis.states[child].callers.insert((id, index));
-                let current = self.analysis.states[id].summary.effects;
-                let effects = self.analysis.bodies[&self.analysis.keys[id].function]
-                    .effects
-                    .inherit(
-                        current,
-                        self.analysis.states[child].summary.effects,
-                        op,
-                        kind == OperationKind::Call {
-                            asynchronous: false,
-                        },
-                    );
-                if effects != current {
-                    self.analysis.states[id].summary.effects = effects;
-                    self.notify_callers(id);
-                }
-                for (position, value) in operation.operands().enumerate() {
-                    if self.analysis.states[child]
-                        .summary
-                        .escapes
-                        .contains(&position)
-                    {
-                        self.escape(id, value);
-                    }
-                }
-            } else {
-                for value in operation.operands() {
-                    self.escape(id, value);
-                }
-            }
+    }
+
+    pub(super) fn argument(
+        &mut self,
+        ctx: &Context,
+        id: usize,
+        index: usize,
+        position: usize,
+    ) -> Result<()> {
+        let Constraint::Op {
+            op,
+            kind: OperationKind::Call { asynchronous },
+        } = self.analysis.bodies[&self.analysis.keys[id].function].constraints[index]
+        else {
+            return Ok(());
+        };
+        let Some(generic) =
+            crate::calls::callee(ctx, op).and_then(|callee| self.analysis.generic_context(&callee))
+        else {
+            return Ok(());
+        };
+        let operation = op.deref(ctx);
+        let input = operation.get_operand(position);
+        #[cfg(test)]
+        {
+            self.analysis.call_work.arguments += 1;
         }
+        if input.get_type(ctx).deref(ctx).is::<PromiseType>() {
+            self.require(id, input, Demand::Original);
+        }
+        for result in operation
+            .results()
+            .filter(|value| crate::types::is_reference(ctx, value.get_type(ctx)))
+        {
+            self.propagate_origins(id, input, result);
+        }
+        if asynchronous
+            || self.analysis.states[generic]
+                .summary
+                .escapes
+                .contains(&position)
+        {
+            self.escape(id, input);
+        }
+        let specialized = self.analysis.keys[id].specialize;
+        let child = if specialized {
+            let Some(child) = self.analysis.states[id].child(op) else {
+                return Ok(());
+            };
+            child
+        } else {
+            generic
+        };
+        let body = &self.analysis.bodies[&self.analysis.keys[child].function];
+        let parameter = body.parameters[position];
+        let fixed = declared(&body.declared_args, position);
+        self.update(
+            child,
+            parameter,
+            self.analysis.states[id].value(input).parameter(),
+        );
+        self.heap_alias(
+            ctx,
+            id,
+            input,
+            child,
+            parameter,
+            Work::Argument(id, index, position),
+        )?;
+        if specialized {
+            let demand = match fixed {
+                Some(integer) => Demand::Truncated(Width::Fixed(integer)),
+                None => self.analysis.states[child].usage(parameter),
+            };
+            self.require(id, input, demand);
+        }
+        Ok(())
     }
 
     pub(super) fn update(&mut self, id: usize, value: Value, incoming: ValueFacts) {
-        let state = &mut self.analysis.states[id];
-        let (changed, widened) = state
-            .values
-            .entry(value)
-            .or_default()
-            .update(incoming, self.analysis.keys[id].specialize);
+        let entry = self.analysis.states[id].values.entry(value).or_default();
+        let before = *entry;
+        let (changed, widened) = entry.update(incoming, self.analysis.keys[id].specialize);
         self.analysis.range_widenings += usize::from(widened);
         if changed {
-            self.changed(id, value);
+            let after = *entry;
+            self.changed(id, value, Some((before, after)));
         }
     }
 
@@ -191,10 +233,15 @@ impl Solver {
         }
     }
 
-    fn require(&mut self, id: usize, value: Value, demand: Demand) {
-        if self.analysis.states[id].demand(value, demand) {
-            self.changed(id, value);
-        }
+    pub(super) fn require_result(&mut self, child: usize, position: usize, incoming: Demand) {
+        let body = &self.analysis.bodies[&self.analysis.keys[child].function];
+        self.work.request(
+            child,
+            position,
+            &body.declared_results,
+            &mut self.analysis.states[child].results[position].demand,
+            incoming,
+        );
     }
 
     fn guarded_arithmetic_ranges(
@@ -244,7 +291,11 @@ impl Solver {
             } else {
                 continue;
             };
-            let Some(bound) = bound.defining_op().and_then(|op| constant_range(ctx, op)) else {
+            let Some(bound) = bound
+                .defining_op()
+                .and_then(|op| integral(ctx, op))
+                .map(Integral::interval)
+            else {
                 continue;
             };
             *range = order.constrain(input, *range, bound);
@@ -270,8 +321,7 @@ impl Solver {
             && let Some(integer) = fact.integer()
             && matches!(self.analysis.states[id].usage(result), Demand::Observed(_))
         {
-            let fits_register = matches!(exact, Range::Bottom)
-                || matches!(exact, Range::Bounds(interval) if interval.fits(integer));
+            let fits_register = exact.fits(integer);
             let may_produce_negative_zero = kind == BinaryKind::Mul
                 && matches!((lhs, rhs), (Range::Bounds(a), Range::Bounds(b))
                     if (a.lower < 0 && b.lower <= 0 && b.upper >= 0)
@@ -279,8 +329,7 @@ impl Solver {
             if may_produce_negative_zero || (!fits_register && !self.analysis.keys[id].specialize) {
                 if inputs.iter().any(|&input| {
                     let facts = self.analysis.states[id].value(input);
-                    facts.domain == Fact::Numeric
-                        || (facts.domain.needs_lossless_64() && !facts.range.fits_exact_number())
+                    facts.domain.needs_numeric(facts.range.fits_exact_number())
                 }) {
                     fact = Fact::Numeric;
                 } else {
@@ -288,17 +337,11 @@ impl Solver {
                     fact = Fact::Original;
                 }
             } else if !fits_register {
-                let widened = match exact {
-                    Range::Bounds(interval) => interval.include(integer),
-                    Range::Bottom | Range::Unknown => None,
-                };
+                let widened = exact.interval().and_then(|i| i.include(integer));
                 fact = Fact::Integer(widened.unwrap_or_else(|| integer.unconstrained()));
             }
         }
         let range = arithmetic_range(kind, lhs, rhs, fact.integer());
-        if let Fact::Literal { negative } = &mut fact {
-            *negative |= !matches!(range, Range::Bounds(i) if i.lower >= 0);
-        }
         ValueFacts::numeric(fact, range)
     }
 
@@ -332,7 +375,7 @@ impl Solver {
                 (fact, range)
             }
             BuiltinContract::Abs | BuiltinContract::Min | BuiltinContract::Max => {
-                let required = self.analysis.states[id].usage(result).width();
+                let required = self.analysis.states[id].usage(result).requirement();
                 for input in inputs.clone() {
                     self.require(id, input, Demand::Observed(required));
                 }
@@ -373,7 +416,7 @@ impl Solver {
                             .integer()
                             .is_some_and(|integer| !integer.signed());
                         let required = if unsigned { Integer::U32 } else { Integer::I32 };
-                        self.require(id, input, Demand::Truncated(Some(required)));
+                        self.require(id, input, Demand::Truncated(Width::Fixed(required)));
                     }
                 }
                 let integer = match contract {
@@ -396,19 +439,11 @@ impl Solver {
                     match parsed.integer() {
                         Some(value) => {
                             let fact = if value as f64 as i128 == value {
-                                Fact::Literal {
-                                    negative: value < 0,
-                                }
+                                Fact::Literal
                             } else {
                                 numeric
                             };
-                            (
-                                fact,
-                                Range::Bounds(Interval {
-                                    lower: value,
-                                    upper: value,
-                                }),
-                            )
+                            (fact, Range::Bounds(Interval::point(value)))
                         }
                         None => (Fact::Original, Range::Unknown),
                     }
@@ -419,80 +454,6 @@ impl Solver {
         })
     }
 
-    /// The context a specialized call `op` of `callee` needs: declared or known integer argument
-    /// domains, numeric arguments, and the result widths its uses require.
-    fn call_key(
-        &self,
-        ctx: &Context,
-        id: usize,
-        op: Ptr<Operation>,
-        callee: &Identifier,
-        preserve_result: bool,
-    ) -> Key {
-        let state = &self.analysis.states[id];
-        let body = &self.analysis.bodies[callee];
-        let asynchronous = Operation::get_op::<AsyncCallOp>(op, ctx).is_some();
-        let operation = op.deref(ctx);
-        let args = operation
-            .operands()
-            .enumerate()
-            .map(|(position, value)| {
-                let ty = value.get_type(ctx);
-                let ty = ty.deref(ctx);
-                if let Some(declared) = declared(&body.declared_args, position) {
-                    return ArgumentDomain::Integer(declared);
-                }
-                let fact = state.fact(value);
-                if !asynchronous
-                    && !ty.is::<PromiseType>()
-                    && (fact == Fact::Numeric
-                        || (ty.is::<crate::types::OptionalType>() && fact.needs_lossless_64()))
-                {
-                    return ArgumentDomain::Numeric;
-                }
-                if ty.is::<PromiseType>() || ty.is::<crate::types::OptionalType>() {
-                    return ArgumentDomain::Original;
-                }
-                match fact {
-                    Fact::Integer(integer) => ArgumentDomain::Integer(integer),
-                    Fact::Literal { .. } => {
-                        let Range::Bounds(interval) = state.range(value) else {
-                            return ArgumentDomain::Original;
-                        };
-                        let base = if ty.is::<crate::types::BigIntType>() {
-                            Integer::I64
-                        } else {
-                            Integer::I32
-                        };
-                        interval.include(state.width(value).unwrap_or(base)).into()
-                    }
-                    _ => ArgumentDomain::Original,
-                }
-            })
-            .collect();
-        let results = operation
-            .results()
-            .enumerate()
-            .map(
-                |(position, value)| match declared(&body.declared_results, position) {
-                    _ if preserve_result => ResultDomain::Original,
-                    Some(declared) => ResultDomain::Integer(declared),
-                    None if matches!(state.usage(value), Demand::Observed(_)) => {
-                        ResultDomain::Inferred
-                    }
-                    None => state.width(value).into(),
-                },
-            )
-            .collect();
-        Key {
-            function: callee.clone(),
-            args,
-            results,
-            specialize: true,
-        }
-    }
-
-    /// Aliases carry the same requirements back to their sources.
     fn flow(&mut self, id: usize, result: Value, input: Value) {
         self.require(id, input, self.analysis.states[id].usage(result));
     }
@@ -529,7 +490,52 @@ impl Solver {
             }
             Constraint::Op { op, kind } => (op, kind),
         };
-        self.operation_effects(ctx, id, index, op, kind);
+        if let OperationKind::Call { asynchronous } = kind
+            && let Some(callee) = crate::calls::callee(ctx, op)
+            && let Some(generic) = self.analysis.generic_context(&callee)
+        {
+            let first = self.analysis.states[generic].callers.insert((id, index));
+            let current = self.analysis.states[id].summary.effects;
+            let effects = self.analysis.bodies[&self.analysis.keys[id].function]
+                .effects
+                .inherit(
+                    current,
+                    self.analysis.states[generic].summary.effects,
+                    op,
+                    !asynchronous,
+                );
+            if effects != current {
+                self.analysis.states[id].summary.effects = effects;
+                self.notify_callers(id);
+            }
+            let Transition { previous, next } = if self.analysis.keys[id].specialize {
+                self.select_call(ctx, id, op, &callee, asynchronous)?
+            } else {
+                Transition {
+                    previous: Some(generic),
+                    next: Some(generic),
+                }
+            };
+            let operation = op.deref(ctx);
+            binding::rewire(
+                &mut Caller {
+                    solver: self,
+                    operation: &operation,
+                    site: (id, index),
+                },
+                previous,
+                next,
+                first,
+                operation.get_num_operands(),
+                operation.get_num_results(),
+            );
+            if let Some(child) = next {
+                self.heap_call_results(ctx, id, index, child, op)?;
+                self.call_results(ctx, id, child, op, asynchronous);
+            }
+            return Ok(());
+        }
+        self.operation_effects(ctx, id, op, kind);
         let operation = op.deref(ctx);
         let dynamic = Operation::get_op_dyn(op, ctx);
         let branch = op_cast::<dyn BranchOpInterface>(&*dynamic);
@@ -569,7 +575,6 @@ impl Solver {
         }
         if kind == OperationKind::Return {
             let mut changed = false;
-            let is_summary = self.is_summary(id);
             for (position, value) in operation.operands().enumerate() {
                 let key = &self.analysis.keys[id];
                 let declared = declared(
@@ -582,33 +587,15 @@ impl Solver {
                         .deref(ctx)
                         .is::<crate::types::BigIntType>()
                 });
-                let required = key.results[position];
-                let demand = match required {
-                    ResultDomain::Original => Demand::Observed(None),
-                    ResultDomain::Integer(integer) => Demand::Truncated(Some(integer)),
-                    ResultDomain::Inferred => match declared {
-                        Some(integer) => Demand::Truncated(Some(integer)),
-                        None if self.analysis.bodies[&key.function].external => {
-                            Demand::Observed(None)
-                        }
-                        None if is_summary => Demand::Truncated(None),
-                        None => Demand::None,
-                    },
-                };
+                let required = key.signature.results[position];
+                let (incoming, demand) = required.return_value(
+                    self.analysis.states[id].value(value),
+                    declared,
+                    self.analysis.bodies[&key.function].external,
+                );
                 self.require(id, value, demand);
-                let fact = match (required, declared, self.analysis.states[id].fact(value)) {
-                    (ResultDomain::Original, ..) => Fact::Original,
-                    (_, Some(declared), _) => Fact::Integer(declared),
-                    (ResultDomain::Integer(req), None, fact @ Fact::Literal { .. }) => {
-                        fact.join(Fact::Integer(req))
-                    }
-                    (_, None, fact) => fact,
-                };
-                let mut incoming = self.analysis.states[id].value(value);
-                incoming.domain = fact;
                 let representation = Representation::value(
                     self.analysis.keys[id].specialize && required != ResultDomain::Original,
-                    None,
                 );
                 let (updated, widened) = self.analysis.states[id].results[position]
                     .facts
@@ -621,59 +608,6 @@ impl Solver {
             }
             return Ok(());
         }
-        if let OperationKind::Call { asynchronous } = kind
-            && let Some(callee) = crate::calls::callee(ctx, op)
-        {
-            if !self.analysis.keys[id].specialize
-                && let Some(child) = self.analysis.generic_context(&callee)
-            {
-                self.analysis.states[child].callers.insert((id, index));
-                self.heap_call(ctx, id, index, child, op)?;
-                self.call_results(ctx, id, child, op, asynchronous);
-                return Ok(());
-            }
-            if operation
-                .operands()
-                .any(|value| self.analysis.states[id].fact(value) == Fact::Bottom)
-            {
-                return Ok(());
-            }
-            if self.analysis.bodies.contains_key(&callee) {
-                let preserve_result = asynchronous
-                    && self.analysis.states[id].preserves_original(operation.get_result(0));
-                let key = self.call_key(ctx, id, op, &callee, preserve_result);
-                let child = self.context(ctx, key)?;
-                if let Some(prev) = self.analysis.states[id].calls.insert(op, child)
-                    && prev != child
-                {
-                    self.analysis.states[prev].callers.remove(&(id, index));
-                }
-                self.analysis.states[child].callers.insert((id, index));
-                self.heap_call(ctx, id, index, child, op)?;
-                for (position, value) in operation.results().enumerate() {
-                    if declared(&self.analysis.bodies[&callee].declared_results, position).is_none()
-                    {
-                        let demand = self.analysis.states[id].usage(value);
-                        for ret in 0..self.analysis.bodies[&callee].returns.len() {
-                            let ret_op = self.analysis.bodies[&callee].returns[ret];
-                            if let Some(ret_val) = ret_op.deref(ctx).operands().nth(position) {
-                                self.require(child, ret_val, demand);
-                            }
-                        }
-                    }
-                }
-                for (position, input) in operation.operands().enumerate() {
-                    let body = &self.analysis.bodies[&callee];
-                    let demand = match declared(&body.declared_args, position) {
-                        Some(integer) => Demand::Truncated(Some(integer)),
-                        None => self.analysis.states[child].usage(body.parameters[position]),
-                    };
-                    self.require(id, input, demand);
-                }
-                self.call_results(ctx, id, child, op, asynchronous);
-                return Ok(());
-            }
-        }
         if Operation::get_op::<CompareOp>(op, ctx).is_some()
             && let Some(domain) = comparison_domain(
                 ctx,
@@ -682,8 +616,8 @@ impl Solver {
             )
         {
             for input in operation.operands() {
-                if matches!(self.analysis.states[id].fact(input), Fact::Literal { .. }) {
-                    self.require(id, input, Demand::Observed(Some(domain)));
+                if matches!(self.analysis.states[id].fact(input), Fact::Literal) {
+                    self.require(id, input, Demand::Observed(Some(Width::Fixed(domain))));
                 }
             }
         }
@@ -692,7 +626,7 @@ impl Solver {
             let absence = crate::optional::literal_absence(&*dynamic);
             facts.regex = if let Some(re) = dynamic.downcast_ref::<crate::RegexConstOp>() {
                 match re.literal(ctx).shape(ctx) {
-                    Ok(shape) => RegexOrigin::Pattern(shape),
+                    Ok(shape) => Some(shape),
                     Err(error) => return pliron::input_err_noloc!(error),
                 }
             } else {
@@ -702,31 +636,17 @@ impl Solver {
                             .value(operation.get_operand(0))
                             .regex
                     }
-                    OperationKind::Intrinsic(Intrinsic::RegexExec | Intrinsic::RegexExecFrom) => {
-                        RegexOrigin::MatchArray
-                    }
-                    OperationKind::Intrinsic(Intrinsic::RegexMatch) => match self.analysis.states
-                        [id]
-                        .value(operation.get_operand(1))
-                        .regex
-                    {
-                        RegexOrigin::Pattern(shape) if shape.global == Some(false) => {
-                            RegexOrigin::MatchArray
-                        }
-                        RegexOrigin::Bottom => RegexOrigin::Bottom,
-                        _ => RegexOrigin::Other,
-                    },
-                    _ if absence.is_some() => RegexOrigin::Bottom,
+                    _ if absence.is_some() => None,
                     OperationKind::Read { .. }
                     | OperationKind::Combine(crate::Combinator::Race) => {
-                        heap_facts.map_or(RegexOrigin::Other, |facts| facts.regex)
+                        heap_facts.map_or(Some(crate::RegexShape::default()), |facts| facts.regex)
                     }
                     _ if let Some(operand) = kind.aliased_operand() => {
                         self.analysis.states[id]
                             .value(operation.get_operand(operand))
                             .regex
                     }
-                    _ => RegexOrigin::Other,
+                    _ => Some(crate::RegexShape::default()),
                 }
             };
             facts.presence = if let Some(absence) = absence {
@@ -791,7 +711,10 @@ impl Solver {
         if kind == OperationKind::ToNumber {
             // An absent operand can yield NaN even when every present value is an integer.
             let input = operation.get_operand(0);
-            let domain = self.analysis.states[id].fact(input).join(Fact::Original);
+            let value = self.analysis.states[id].value(input);
+            let domain = value
+                .domain
+                .join(Fact::Original, value.range, Range::Unknown);
             return ValueFacts::numeric(domain, Range::Unknown);
         }
         if let Some(kind) = arithmetic {
@@ -817,7 +740,7 @@ impl Solver {
                     Range::of(domain),
                 );
             }
-            let width = self.analysis.states[id].usage(result).width();
+            let width = self.analysis.states[id].usage(result).requirement();
             for input in [lhs, rhs] {
                 self.require(id, input, Demand::Observed(width));
             }
@@ -866,18 +789,9 @@ impl Solver {
         if kind == OperationKind::NumericCast {
             let operand = operation.get_operand(0);
             if let Some(integer) = Integer::from_type(ctx, result.get_type(ctx)) {
-                self.require(id, operand, Demand::Truncated(Some(integer)));
-                let range = match (
-                    self.analysis.states[id].fact(operand),
-                    self.analysis.states[id].range(operand),
-                ) {
-                    (Fact::Literal { .. } | Fact::Integer(_), Range::Bounds(interval))
-                        if interval.fits(integer) =>
-                    {
-                        Range::Bounds(interval)
-                    }
-                    _ => Range::Bounds(integer.bounds()),
-                };
+                self.require(id, operand, Demand::Truncated(Width::Fixed(integer)));
+                let input = self.analysis.states[id].value(operand);
+                let range = input.domain.cast_range(input.range, integer);
                 return ValueFacts::numeric(Fact::Integer(integer), range);
             }
             if let Some(integer) = Integer::from_type(ctx, operand.get_type(ctx)) {
@@ -898,11 +812,9 @@ impl Solver {
                 |facts| facts.outcome,
             ),
         };
-        let const_interval = constant_range(ctx, op);
-        let fact = if literal(ctx, op).is_some() {
-            Fact::Literal {
-                negative: const_interval.is_some_and(|i| i.lower < 0),
-            }
+        let number = integral(ctx, op);
+        let fact = if matches!(number, Some(Integral::Literal(_))) {
+            Fact::Literal
         } else if let Some(integer) = Integer::from_type(ctx, result.get_type(ctx)) {
             Fact::Integer(integer)
         } else if let Some(facts) = heap_facts {
@@ -912,10 +824,8 @@ impl Solver {
         };
         let range = if let Some(facts) = heap_facts {
             facts.range
-        } else if let Some(range) = const_interval {
-            // A literal keeps its exact value; a demanded width it does not fit leaves it
-            // unspecialized rather than clamped.
-            Range::clamp(range, fact.integer())
+        } else if let Some(value) = number {
+            Range::clamp(value.interval(), fact.integer())
         } else if kind == OperationKind::Length
             || kind == OperationKind::Intrinsic(Intrinsic::BytesLength)
         {
@@ -930,5 +840,33 @@ impl Solver {
         let mut facts = ValueFacts::numeric(fact, range);
         facts.outcome = outcome;
         facts
+    }
+}
+
+impl Returns<Value> for Solver {
+    fn demand(&self, child: usize, position: usize) -> Demand {
+        self.analysis.states[child].results[position].demand
+    }
+
+    fn apply(&mut self, child: usize, value: Value, demand: Demand) {
+        #[cfg(test)]
+        {
+            self.analysis.call_work.returns += 1;
+        }
+        self.require(child, value, demand);
+    }
+}
+
+impl Solver {
+    fn require(&mut self, id: usize, value: Value, demand: Demand) {
+        if demand == Demand::None {
+            return;
+        }
+        let entry = self.analysis.states[id].values.entry(value).or_default();
+        let before = *entry;
+        if entry.require(demand) {
+            let after = *entry;
+            self.changed(id, value, Some((before, after)));
+        }
     }
 }

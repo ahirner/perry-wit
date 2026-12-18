@@ -23,25 +23,6 @@ fn violation(ctx: &Context, function: &FuncOp, unwrap: &UnwrapOp) -> Diagnostic 
     crate::attach_caller_notes(ctx, function, diagnostic)
 }
 
-fn regex_violation(
-    ctx: &Context,
-    facts: &crate::ProgramFacts,
-    call: &crate::IntrinsicOp,
-) -> Option<&'static str> {
-    use crate::{Intrinsic::*, facts::RegexOrigin};
-    let operand =
-        |index| facts.regex_origin(ctx, call.get_operation().deref(ctx).get_operand(index));
-    match call.intrinsic(ctx) {
-        RegexSplitStrings if !matches!(operand(1), RegexOrigin::Pattern(shape) if shape.split() == RegexSplitStrings) => {
-            Some("string-only regex split requires a pattern without capture groups")
-        }
-        RegexIndex | RegexInput | RegexGroups if operand(0) != RegexOrigin::MatchArray => {
-            Some("regex result metadata requires an exec result or a non-global match result")
-        }
-        _ => None,
-    }
-}
-
 pub(crate) fn prove_receivers(
     root: Ptr<Operation>,
     ctx: &mut Context,
@@ -53,11 +34,16 @@ pub(crate) fn prove_receivers(
         let mut guards = None;
         for (block, op) in crate::block_operations(ctx, &function) {
             if let Some(call) = Operation::get_op::<crate::IntrinsicOp>(op, ctx)
-                && let Some(message) = regex_violation(ctx, &facts, &call)
+                && call.intrinsic(ctx) == crate::Intrinsic::RegexSplitStrings
+                && facts.regex_shape(ctx, op.deref(ctx).get_operand(1)).split()
+                    != crate::Intrinsic::RegexSplitStrings
             {
                 let span =
                     crate::source_span(ctx, &call).or_else(|| crate::source_span(ctx, &function));
-                let error = Diagnostic::unsupported(message).with_optional_span(span);
+                let error = Diagnostic::unsupported(
+                    "string-only regex split requires a pattern without capture groups",
+                )
+                .with_optional_span(span);
                 return pliron::input_err_noloc!(crate::attach_caller_notes(ctx, &function, error));
             }
             let Some(unwrap) = Operation::get_op::<UnwrapOp>(op, ctx) else {

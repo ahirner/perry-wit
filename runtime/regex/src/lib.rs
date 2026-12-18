@@ -39,12 +39,18 @@ pub use tables::compile;
 
 pub struct ParsedRegex {
     hir: Hir,
+    ranges: Ranges,
     pub captures: Captures,
+}
+
+enum Ranges {
+    Whole,
+    Program,
 }
 
 #[derive(Default)]
 pub struct Captures {
-    pub count: u32,
+    pub count: u8,
     pub names: Vec<(usize, String)>,
 }
 

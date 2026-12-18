@@ -1,5 +1,5 @@
 //! Runtime bindings of HIR import specifiers.
-use perry_mir::Intrinsic;
+use perry_mir::ValueIntrinsic as Intrinsic;
 use perry_wit_diagnostics::{Result, bail_unsupported};
 
 #[derive(Clone, Copy)]

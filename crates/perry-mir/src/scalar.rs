@@ -3,9 +3,12 @@ use crate::attrs::{BinaryKind, CompareKind};
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, ResultType, Ty};
 use pliron::{
-    builtin::op_interfaces::{
-        NOpdsInterface, OneResultInterface, SameOperandsAndResultType, SameOperandsType,
-        SameResultsType,
+    builtin::{
+        attributes::UnitAttr,
+        op_interfaces::{
+            NOpdsInterface, OneResultInterface, SameOperandsAndResultType, SameOperandsType,
+            SameResultsType,
+        },
     },
     common_traits::Verify,
     context::Context,
@@ -50,10 +53,10 @@ impl BinaryOp {
     /// Marks numeric add/sub/mul whose exact result no integer consumer constrains.
     pub(crate) fn set_unconstrained(&self, ctx: &mut Context, unconstrained: bool) {
         if unconstrained {
-            self.get_operation().deref_mut(ctx).attributes.set(
-                UNCONSTRAINED_ARITH.clone(),
-                pliron::builtin::attributes::UnitAttr::new(),
-            );
+            self.get_operation()
+                .deref_mut(ctx)
+                .attributes
+                .set(UNCONSTRAINED_ARITH.clone(), UnitAttr::new());
         } else {
             self.get_operation()
                 .deref_mut(ctx)
@@ -98,9 +101,11 @@ op_schema! {
     /// Representation conversion with explicit source and destination numeric types.
     /// Widening uses the source signedness. Narrowing wraps. Floating-point inputs
     /// use ToInt32 up to 32 bits and saturate at 64 bits.
+    /// A proven index fits u32 at this cast, even when other uses lie outside the guard.
     pub NumericCastOp(value) -> infallible;
     name = "perry.numeric_cast";
-    format = "$0 ` : ` type($0)";
+    format = "$0 ` : ` type($0) opt_attr($perry_proven_index, $UnitAttr, label($index))";
+    attributes = (perry_proven_index: UnitAttr);
     constructors { pub new(value: Value, target: TypeHandle) => explicit(target); }
     result(ctx, value: Value): impl OutputContract = {
         Accepts(move |ctx: &Context, target: TypeHandle| {

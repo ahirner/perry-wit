@@ -2,52 +2,10 @@
 //! One callback summary can be reached from more than one such expression.
 use super::origins::Property;
 use super::*;
-use crate::engine::types::{ExprIdx, InvocationId, OriginId};
+use crate::engine::types::ExprIdx;
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Point {
-    Expression(ExprIdx),
-    Invocation(InvocationId),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Write {
-    Property(Option<OriginId>, Property),
-    Reentry,
-    Local(LocalId),
-    Call(InvocationId),
-}
-
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Delivery {
-    #[default]
-    Never,
-    Queued,
-    Immediate,
-}
-
-impl Delivery {
-    pub(super) fn can_change(self, execution: Execution) -> bool {
-        match self {
-            Delivery::Never => false,
-            Delivery::Immediate => true,
-            Delivery::Queued => execution != Execution::Initial,
-        }
-    }
-
-    fn include(&mut self, execution: Execution) -> bool {
-        let next = match execution {
-            Execution::Initial => Self::Immediate,
-            Execution::Resumed | Execution::Deferred => Self::Queued,
-        };
-        if *self == Self::Immediate || *self == next {
-            return false;
-        }
-        *self = next;
-        true
-    }
-}
+type PendingWrites = indexmap::IndexSet<Write, rustc_hash::FxBuildHasher>;
 
 pub(super) type Writes = BTreeMap<(InstanceId, Point), Vec<Write>>;
 
@@ -56,11 +14,7 @@ impl<'h> Solver<'h, '_> {
         let entries = self.writes.entry((inst, point)).or_default();
         if !entries.contains(&write) {
             entries.push(write);
-            let fact = match point {
-                Point::Expression(_) => Fact::Effects(inst),
-                Point::Invocation(call) => self.facts.callback_effect(call),
-            };
-            self.facts.mark(fact);
+            self.facts.mark(Fact::Writes(point.reader(inst)));
         }
     }
 
@@ -73,15 +27,16 @@ impl<'h> Solver<'h, '_> {
             self.record_write(inst, point, write);
         } else if !self.guards.is_empty() {
             // Generated code without an expression site executes in the current body.
-            self.apply_writes(inst, [write].into_iter().collect());
+            let mut pending = PendingWrites::default();
+            pending.insert(write);
+            self.apply_writes(inst, pending);
         }
     }
 
     pub(super) fn record_timing(&mut self, fact: Fact) {
-        let row = self.facts.subscriptions.row(fact);
-        if row.delivery.include(self.guards.execution) {
-            self.facts.mark(fact);
-        }
+        self.facts
+            .subscriptions
+            .record(&mut self.facts.pending, fact, self.guards.execution);
     }
 
     pub(super) fn import_effect<R>(
@@ -89,7 +44,7 @@ impl<'h> Solver<'h, '_> {
         delivery: Delivery,
         apply: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        if delivery == Delivery::Immediate {
+        if delivery.can_change(Execution::Initial) {
             apply(self)
         } else {
             self.defer_effects(apply)
@@ -111,18 +66,14 @@ impl<'h> Solver<'h, '_> {
         if self.guards.is_empty() {
             return;
         }
-        let mut pending = indexmap::IndexSet::<_, rustc_hash::FxBuildHasher>::default();
+        let mut pending = PendingWrites::default();
         for (_, writes) in self.writes.range(range) {
             pending.extend(writes.iter().copied());
         }
         self.apply_writes(inst, pending);
     }
 
-    fn apply_writes(
-        &mut self,
-        inst: InstanceId,
-        mut pending: indexmap::IndexSet<Write, rustc_hash::FxBuildHasher>,
-    ) {
+    fn apply_writes(&mut self, inst: InstanceId, mut pending: PendingWrites) {
         if pending.is_empty() {
             return;
         }
@@ -136,7 +87,7 @@ impl<'h> Solver<'h, '_> {
                 Write::Call(call) => {
                     self.facts
                         .subscriptions
-                        .read(inst, self.facts.callback_effect(call));
+                        .read(inst, Fact::Writes(Reader::Callback(call)));
                     if let Some(writes) = self.writes.get(&(inst, Point::Invocation(call))) {
                         pending.extend(writes.iter().copied());
                     }
@@ -176,7 +127,9 @@ impl<'h> Solver<'h, '_> {
             return;
         };
         // A loop back edge or exceptional exit can bypass the guards at a write.
-        self.facts.subscriptions.read(inst, Fact::Effects(inst));
+        self.facts
+            .subscriptions
+            .read(inst, Fact::Writes(Reader::Body(inst)));
         self.invalidate_at(
             inst,
             (inst, Point::Expression(sites.start))..(inst, Point::Expression(sites.end)),

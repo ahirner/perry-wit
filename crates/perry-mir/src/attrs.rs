@@ -1,5 +1,6 @@
 //! Attributes of the `perry` dialect.
 use crate::types::NumericType;
+use perry_abi::layout::numeric::Interval;
 use pliron::{
     attribute::Attribute,
     builtin::{
@@ -30,46 +31,8 @@ pub struct OptimizationStatistics {
     pub parse_stringify_missed: u64,
 }
 
-/// Absence states admitted by a statically typed value.
-#[pliron_attr(name = "perry.absence", format, verifier = "succ")]
-#[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
-pub enum Absence {
-    Undefined,
-    Null,
-    Both,
-}
-
-impl Absence {
-    pub fn admits_null(self) -> bool {
-        self != Self::Undefined
-    }
-
-    pub fn admits_undefined(self) -> bool {
-        self != Self::Null
-    }
-
-    /// The states admitted by either side: `T | null` joined with `T | undefined` admits both.
-    pub fn join(self, other: Self) -> Self {
-        if self == other { self } else { Self::Both }
-    }
-
-    /// [`Self::join`] where `None` admits no absence.
-    pub fn join_optional(left: Option<Self>, right: Option<Self>) -> Option<Self> {
-        left.into_iter().chain(right).reduce(Self::join)
-    }
-
-    /// The states admitted here but not by `excluded`; `None` when none remain.
-    pub fn without(self, excluded: Self) -> Option<Self> {
-        let null = self.admits_null() && !excluded.admits_null();
-        let undefined = self.admits_undefined() && !excluded.admits_undefined();
-        match (null, undefined) {
-            (true, true) => Some(Self::Both),
-            (true, false) => Some(Self::Null),
-            (false, true) => Some(Self::Undefined),
-            (false, false) => None,
-        }
-    }
-}
+mod absence;
+pub use absence::Absence;
 
 /// Arithmetic on IEEE-754 doubles with ECMAScript semantics (`%` is `fmod`).
 #[pliron_attr(name = "perry.binary_kind", format, verifier = "succ")]
@@ -171,6 +134,12 @@ pub enum NumericConstant {
     Float(u64),
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Integral {
+    Literal(i128),
+    Bound(i128),
+}
+
 impl NumericConstant {
     /// The exact value of a constant attribute: an integer by its type's signedness (signless
     /// as signed), a double by its bits, or a numeric constant itself.
@@ -191,24 +160,37 @@ impl NumericConstant {
         }
     }
 
-    /// Convert an integer or double scalar attribute into a numeric constant. A double holding
-    /// a safe integer other than `-0` converts to that integer.
     pub(crate) fn from_scalar(ctx: &Context, attr: &dyn Attribute) -> Option<Self> {
-        Some(match Self::of(ctx, attr)? {
-            Self::Float(bits) => {
-                let value = f64::from_bits(bits);
-                let safe = value.is_finite()
-                    && value.fract() == 0.0
-                    && !(value == 0.0 && value.is_sign_negative())
-                    && (-9007199254740992.0..=9007199254740992.0).contains(&value);
-                if safe {
-                    Self::Signed(value as i64)
-                } else {
-                    Self::Float(bits)
-                }
-            }
-            integer => integer,
-        })
+        let scalar = Self::of(ctx, attr)?;
+        if let Self::Float(_) = scalar
+            && let Some(Integral::Literal(value)) = scalar.integral()
+            && Interval::point(value).within(Interval::CONSECUTIVE_DOUBLES)
+        {
+            return Some(Self::Signed(value as i64));
+        }
+        Some(scalar)
+    }
+
+    /// The bounds of -0 and 0 agree, but an integer replacement loses the sign.
+    pub(crate) fn integral(self) -> Option<Integral> {
+        let Self::Float(bits) = self else {
+            return self.integer().map(Integral::Literal);
+        };
+        let float = f64::from_bits(bits);
+        let min = i128::MIN as f64;
+        if !(min..-min).contains(&float) || float.fract() != 0.0 {
+            return None;
+        }
+        let value = float as i128;
+        Some(
+            if bits == (-0.0f64).to_bits()
+                || !(i64::MIN as i128..=u64::MAX as i128).contains(&value)
+            {
+                Integral::Bound(value)
+            } else {
+                Integral::Literal(value)
+            },
+        )
     }
 
     pub(crate) fn integer(self) -> Option<i128> {

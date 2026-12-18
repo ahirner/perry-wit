@@ -2,6 +2,7 @@
 mod records;
 
 use super::*;
+use perry_mir::join::Monotone;
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn literal_operation(
@@ -23,12 +24,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let set_prefix = self.i32(ctx, 2);
                     self.intrinsic_void(
                         ctx,
-                        Intrinsic::JsonSetFunctionName,
+                        VoidIntrinsic::JsonSetFunctionName,
                         vec![*get, *key, get_prefix],
                     );
                     self.intrinsic_void(
                         ctx,
-                        Intrinsic::JsonSetFunctionName,
+                        VoidIntrinsic::JsonSetFunctionName,
                         vec![*set, *key, set_prefix],
                     );
                 }
@@ -43,7 +44,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let zero = self.i32(ctx, 0);
                     self.intrinsic_void(
                         ctx,
-                        Intrinsic::JsonSetFunctionName,
+                        VoidIntrinsic::JsonSetFunctionName,
                         vec![*value, *key, zero],
                     );
                 }
@@ -69,7 +70,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let flags = self.i32(ctx, flags.into());
         self.intrinsic_void(
             ctx,
-            Intrinsic::JsonDefine,
+            VoidIntrinsic::JsonDefine,
             vec![object, key, value, setter, flags],
         );
     }
@@ -188,7 +189,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         uniform = false;
                         break;
                     }
-                    states = perry_mir::Absence::join_optional(states, absence(ctx, ty));
+                    states = states.join(absence(ctx, ty));
                 }
                 if !uniform {
                     let fields = values.iter().map(|v| v.get_type(ctx));
@@ -235,7 +236,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<()> {
         if self.shapes.specialization.freezes_objects {
             let (yes, no) = (self.boolean(ctx, true), self.boolean(ctx, false));
-            self.intrinsic_void(ctx, Intrinsic::CheckMutable, vec![array, yes, no]);
+            self.intrinsic_void(ctx, VoidIntrinsic::CheckMutable, vec![array, yes, no]);
         }
         // ArraySetLength asks for ToUint32 and then ToNumber. A guest valueOf
         // can return different values on those calls.

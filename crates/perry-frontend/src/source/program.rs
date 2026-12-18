@@ -14,11 +14,35 @@ pub(crate) enum Arguments<'s> {
     Triple(&'s Expr, &'s Expr, &'s Expr),
     Spread(&'s [perry_hir::CallArg]),
     OneSpread(&'s Expr),
-    /// The guest implementation already performed CreateListFromArrayLike.
+    /// Read by index. Boxed calls receive the result of CreateListFromArrayLike.
     Packed(&'s Expr),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArgumentMode {
+    Single,
+    Spread,
+    Indexed,
+}
+
 impl<'s> Arguments<'s> {
+    pub(crate) fn inputs(self) -> impl Iterator<Item = (&'s Expr, ArgumentMode)> {
+        let expanded = match self {
+            Self::Packed(_) => ArgumentMode::Indexed,
+            _ => ArgumentMode::Spread,
+        };
+        Self::expand(self).map(move |(arg, spread)| {
+            (
+                arg,
+                if spread {
+                    expanded
+                } else {
+                    ArgumentMode::Single
+                },
+            )
+        })
+    }
+
     fn list(args: &'s Expr) -> Self {
         match args {
             Expr::Array(items, _) => Self::Plain(items),
@@ -147,7 +171,7 @@ impl<'s> SourceCall<'s> {
         if apply {
             args = match (args.next(), args.next()) {
                 (None | Some((Expr::Undefined | Expr::Null, false)), None) => Arguments::Plain(&[]),
-                (Some((list, false)), None) => Arguments::OneSpread(list),
+                (Some((list, false)), None) => Arguments::list(list),
                 _ => return None,
             };
         }

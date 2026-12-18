@@ -1,4 +1,5 @@
 use super::*;
+use perry_abi::layout::numeric::Interval;
 
 /// Extents belong to a particular view. Every path back to its construction must retain
 /// the owner; a subview additionally requires its source extent at construction time.
@@ -8,7 +9,7 @@ pub(super) fn extent(
     view: Value,
     consumer: Ptr<Operation>,
     depth: u8,
-) -> Option<(i128, i128)> {
+) -> Option<Interval> {
     let remaining = depth.checked_sub(1)?;
     let origin = view.defining_op()?;
     if !crate::facts::paths::preserves(ctx, origin, consumer, (), |op, ()| {
@@ -22,12 +23,12 @@ pub(super) fn extent(
         Intrinsic::BytesNew => numeric.integral_interval(ctx, operand(0)),
         Intrinsic::BytesCopy => extent(ctx, numeric, operand(0), origin, remaining),
         Intrinsic::BytesSubarray => {
-            let (lower, upper) = extent(ctx, numeric, operand(0), origin, remaining)?;
+            let Interval { lower, upper } = extent(ctx, numeric, operand(0), origin, remaining)?;
             if lower != upper {
                 return None;
             }
             let relative = |value| {
-                let (a, b) = numeric.integral_interval(ctx, value)?;
+                let Interval { lower: a, upper: b } = numeric.integral_interval(ctx, value)?;
                 if a < 0 && b >= 0 {
                     return None;
                 }
@@ -42,7 +43,10 @@ pub(super) fn extent(
             };
             let (start_min, start_max) = relative(operand(1))?;
             let (end_min, end_max) = relative(operand(2))?;
-            Some(((end_min - start_max).max(0), (end_max - start_min).max(0)))
+            Some(Interval {
+                lower: (end_min - start_max).max(0),
+                upper: (end_max - start_min).max(0),
+            })
         }
         _ => None,
     }

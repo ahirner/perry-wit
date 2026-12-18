@@ -1,7 +1,7 @@
 //! Records, arrays and variants: allocation, field and element access.
 use crate::{
     function::FunctionLowering,
-    repr::{Carriers, optional_inner, repr, slot_kind},
+    repr::{Carriers, Repr, optional_inner, repr, slot_kind},
     runtime::Runtime,
     values::is_numeric_type,
 };
@@ -29,6 +29,7 @@ pub(crate) struct RecordField {
     pub(crate) index: u32,
     pub(crate) offset: u32,
     pub(crate) ty: TypeHandle,
+    repr: Repr,
 }
 
 pub(crate) struct RecordLayout {
@@ -38,6 +39,14 @@ pub(crate) struct RecordLayout {
 }
 
 impl RecordLayout {
+    pub(crate) fn pointer_offsets(&self, retains_json: bool) -> impl Iterator<Item = u32> + '_ {
+        self.fields
+            .values()
+            .filter(|field| field.repr == Repr::Ref)
+            .map(|field| field.offset)
+            .chain(retains_json.then_some(record::JSON))
+    }
+
     pub(crate) fn field(&self, ctx: &Context, name: &str) -> Result<RecordField> {
         self.fields.get(name).copied().ok_or_else(|| {
             diag!(
@@ -94,8 +103,9 @@ impl RecordLayouts {
                         index: index as u32,
                         offset: size,
                         ty: *ty,
+                        repr: repr(ctx, *ty)?,
                     };
-                    size += repr(ctx, *ty)?.elements().stride();
+                    size += field.repr.elements().stride();
                     Ok((name.clone(), field))
                 })
                 .collect::<Result<_>>()?;
@@ -264,15 +274,7 @@ impl FunctionLowering<'_, '_> {
             let record = TypedHandle::<RecordType>::from_handle(record_ty, ctx)
                 .map_err(|_| Diagnostic::internal("expected a record"))?;
             let layout = self.state.record_layouts.get(ctx, record)?;
-            let object = if let Some(&offset) = self.frame_slots.get(&op) {
-                let base = self.local_frame.ok_or_else(|| {
-                    Diagnostic::internal("frame-resident record without frame storage")
-                })?;
-                let offset = self.i32_const(ctx, offset as i32);
-                self.num(ctx, NumOpcode::I32Add, vec![base, offset])
-            } else {
-                self.record_storage(ctx, layout)?
-            };
+            let object = self.allocate_record(ctx, op, layout)?;
             let order = {
                 let order = allocation.get_attr_perry_field_order(ctx);
                 self.record_order(

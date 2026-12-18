@@ -148,7 +148,11 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                                 implicit,
                                 |b, ctx| b.class_this(ctx),
                                 |b, ctx| {
-                                    b.intrinsic_void(ctx, Intrinsic::JsonCheckObject, vec![value]);
+                                    b.intrinsic_void(
+                                        ctx,
+                                        VoidIntrinsic::JsonCheckObject,
+                                        vec![value],
+                                    );
                                     Ok(value)
                                 },
                             )?
@@ -168,6 +172,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                         self.export_adapter(ctx, *target, *wit_result, args)?
                     }
                     NativeBody::BoxedDispatcher => self.boxed_dispatch(ctx, &args)?,
+                    NativeBody::GeneratorResume => self.generator_resume_body(ctx, &args)?,
                     NativeBody::Dispatcher(dispatch) => {
                         self.dispatch_body(ctx, *dispatch, signature.parameters(), &args)?
                     }
@@ -315,7 +320,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let overwrites = match step {
             Step::Truncate(length) => {
-                return self.intrinsic_void(ctx, Intrinsic::CheckTruncate, vec![object, length]);
+                return self.intrinsic_void(
+                    ctx,
+                    VoidIntrinsic::CheckTruncate,
+                    vec![object, length],
+                );
             }
             Step::Overwrite => self.boolean(ctx, true),
             Step::Element(index) => present(self, ctx, index),
@@ -335,7 +344,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let done = applies.map(|applies| self.enter_case(ctx, applies));
         self.intrinsic_void(
             ctx,
-            Intrinsic::CheckMutable,
+            VoidIntrinsic::CheckMutable,
             vec![object, overwrites, removes],
         );
         if let Some(done) = done {
@@ -450,7 +459,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let result = self.fit_binding(ctx, value, local.writes)?;
         if local.cell.is_some() {
             let record = self.load(ctx, local.slot)?;
-            self.emit(FieldSetOp::new(ctx, record, "v".into(), result), ctx);
+            self.emit(FieldSetOp::private(ctx, record, "v".into(), result), ctx);
             return Ok(result);
         }
         let stored = self.fit(ctx, result, self.slot_type(ctx, local.slot)?)?;
@@ -465,7 +474,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<()> {
         let cell = self.load(ctx, binding.slot)?;
         let ready = self.boolean(ctx, true);
-        self.emit(FieldSetOp::new(ctx, cell, "ready".into(), ready), ctx);
+        self.emit(FieldSetOp::private(ctx, cell, "ready".into(), ready), ctx);
         Ok(())
     }
 
@@ -696,44 +705,51 @@ impl FunctionBuilder<'_, '_> {
         intrinsic: Intrinsic,
         args: Vec<Value>,
     ) -> Value {
-        if self.runtime_arm.is_some()
-            && let Some((interface, what)) = self.shapes.decls.world.missing_service(intrinsic)
-        {
-            let message = format!("{what} needs the WIT world to import {interface}");
-            return self.raise_error(ctx, ErrorKind::TypeError, &message);
-        }
-        let op = self.emit_intrinsic(ctx, intrinsic, args);
-        op.get_operation().deref(ctx).get_result(0)
-    }
-
-    pub(super) fn intrinsic_void(
-        &mut self,
-        ctx: &mut Context,
-        intrinsic: Intrinsic,
-        args: Vec<Value>,
-    ) {
-        self.emit_intrinsic(ctx, intrinsic, args);
-    }
-
-    fn emit_intrinsic(
-        &mut self,
-        ctx: &mut Context,
-        intrinsic: Intrinsic,
-        mut args: Vec<Value>,
-    ) -> IntrinsicOp {
         let intrinsic = if self.shapes.specialization.flags.error_views() {
             intrinsic
         } else {
             intrinsic.without_error_views()
         };
+        let args = match self.intrinsic_args(ctx, intrinsic.kind(), args) {
+            Ok(args) => args,
+            Err(raised) => return raised,
+        };
+        let (op, value) = intrinsic.build(ctx, args);
+        self.emit(op, ctx);
+        value
+    }
+
+    pub(super) fn intrinsic_void(
+        &mut self,
+        ctx: &mut Context,
+        intrinsic: VoidIntrinsic,
+        args: Vec<Value>,
+    ) {
+        if let Ok(args) = self.intrinsic_args(ctx, intrinsic.kind(), args) {
+            self.emit(IntrinsicOp::new(ctx, intrinsic.kind(), args), ctx);
+        }
+    }
+
+    fn intrinsic_args(
+        &mut self,
+        ctx: &mut Context,
+        intrinsic: perry_mir::Intrinsic,
+        mut args: Vec<Value>,
+    ) -> std::result::Result<Vec<Value>, Value> {
+        if self.runtime_arm.is_some()
+            && let Some((interface, what)) = self.shapes.decls.world.missing_service(intrinsic)
+        {
+            let message = format!("{what} needs the WIT world to import {interface}");
+            return Err(self.raise_error(ctx, ErrorKind::TypeError, &message));
+        }
         // Arguments reach an intrinsic boxed already, where the frontend rejects a Temporal
         // value ([super::json::dynamic_form]); this boxes the rest.
         for (index, value) in args.iter_mut().enumerate() {
-            if intrinsic.takes_json(index) && !value.get_type(ctx).deref(ctx).is::<JsonType>() {
-                *value = self.emit_value(perry_mir::JsonBoxOp::new(ctx, *value), ctx);
+            if intrinsic.takes_json(index) {
+                *value = self.json_argument(ctx, *value);
             }
         }
-        self.emit(IntrinsicOp::new(ctx, intrinsic, args), ctx)
+        Ok(args)
     }
 
     pub(super) fn choose(

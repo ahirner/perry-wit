@@ -1,6 +1,6 @@
 //! Structured source control flow expressed as ordinary typed MIR blocks.
 use super::*;
-use crate::engine::types::InstanceId;
+use crate::engine::solve::IteratorTargets;
 use crate::lower::collections::LiveCursor;
 
 mod traversal;
@@ -22,9 +22,7 @@ pub(super) enum LoopCondition<'s> {
 #[derive(Clone, Copy)]
 pub(crate) struct RuntimeIterator {
     state: Value,
-    step: InstanceId,
-    value: InstanceId,
-    close: InstanceId,
+    targets: IteratorTargets,
 }
 
 impl RuntimeIterator {
@@ -35,7 +33,7 @@ impl RuntimeIterator {
         abrupt: bool,
     ) -> Result<()> {
         let abrupt = builder.boolean(ctx, abrupt);
-        builder.call_instance(ctx, self.close, &[self.state, abrupt])?;
+        builder.call_instance(ctx, self.targets.close, &[self.state, abrupt])?;
         Ok(())
     }
 }
@@ -74,7 +72,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         match input {
             DynamicInput::Runtime(iterator) => {
                 let next = self
-                    .call_instance(ctx, iterator.step, &[iterator.state, position])?
+                    .call_instance(ctx, iterator.targets.step, &[iterator.state, position])?
                     .ok_or_else(|| internal!("stepIterator returned no position"))?;
                 self.fit(ctx, next, position.get_type(ctx))
             }
@@ -107,7 +105,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         match input {
             DynamicInput::Runtime(iterator) => self
-                .call_instance(ctx, iterator.value, &[iterator.state])?
+                .call_instance(ctx, iterator.targets.value, &[iterator.state])?
                 .ok_or_else(|| internal!("iteratorValue returned no value")),
             DynamicInput::Cursor { output, .. } => self.load(ctx, output),
             DynamicInput::Native { output, .. } => {
@@ -390,22 +388,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         array_like: bool,
     ) -> Result<DynamicInput> {
         let allow = self.boolean(ctx, array_like);
-        if let Some(state) = self.runtime_call(
-            ctx,
-            crate::engine::solve::Runtime::OpenIterator,
-            &[value, allow],
-        )? {
-            use crate::engine::solve::Runtime;
-            let target = |function| {
-                self.runtime_target(function)
-                    .ok_or_else(|| internal!("missing {function:?} for open iterator"))
-            };
-            return Ok(DynamicInput::Runtime(RuntimeIterator {
-                state,
-                step: target(Runtime::StepIterator)?,
-                value: target(Runtime::IteratorValue)?,
-                close: target(Runtime::CloseIterator)?,
-            }));
+        let plans = &self.shapes.specialization.instances;
+        if let Some(owner) = plans.runtime_owner(self.frame.owner, self.runtime_arm)
+            && let Some(targets) = plans.generated_calls.iteration(owner, self.runtime_site)
+        {
+            let state = self
+                .call_instance(ctx, targets.open, &[value, allow])?
+                .ok_or_else(|| internal!("openIterator returned no state"))?;
+            return Ok(DynamicInput::Runtime(RuntimeIterator { targets, state }));
         }
         let bound = self.intrinsic(ctx, Intrinsic::JsonIterationBound, vec![value, allow]);
         let empty = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);

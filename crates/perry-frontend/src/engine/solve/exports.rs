@@ -113,6 +113,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let result_class = output
             .and_then(|p| self.resources.get(&p.resource?))
             .is_some();
+        let mut list_result = false;
         let mut adapter = result_class || !matches!(target, Target::Function(_));
         let receiver = match target {
             Target::Method(owner, _) | Target::Destructor(owner, _) => {
@@ -129,6 +130,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ExportDeclaration::Source(_) => args = self.declared_arguments(tid)?,
                 ExportDeclaration::Destructor(_) => (),
                 ExportDeclaration::Function(..) => {
+                    // A callback can return a list with wider physical storage.
+                    // Preserve that list until the boundary converts its elements.
+                    list_result = view.explicit_return && self.types.kind(view.result).is_array();
                     for (i, &p) in inputs
                         .iter()
                         .skip(usize::from(receiver.is_some()))
@@ -154,7 +158,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             let mut request = InstanceReq::new(tid, &args, None).receiver(receiver);
-            if !adapter {
+            if !adapter && !list_result {
                 request.witness = Some(match decl {
                     ExportDeclaration::Source(name) => Export::Source(name),
                     _ => Export::Wit(result),
@@ -171,11 +175,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             && !adapter
         {
             return Ok(match result {
-                Some(result) if self.instances[id].declared_result.is_none() => Seed::Check {
-                    id,
-                    params: params(),
-                    result,
-                },
+                Some(result) if list_result || self.instances[id].declared_result.is_none() => {
+                    Seed::Check {
+                        id,
+                        params: params(),
+                        result,
+                    }
+                }
                 _ => Seed::Ready(ExportRoot::Function(id)),
             });
         }
@@ -234,7 +240,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let inferred = self.facts[self.instances[id].return_loc];
                 let inferred = self.awaited_type(id, inferred);
                 let normalized = self.resolve_tracked_arrays(inferred, &mut Vec::new());
-                let result = self.boundary_type(normalized, result);
+                let result = self.instances[id]
+                    .declared_result
+                    .unwrap_or_else(|| self.boundary_type(normalized, result));
                 if result == normalized || self.types.is_open(normalized) {
                     return ExportRoot::Function(id);
                 }
@@ -249,7 +257,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn resolve_tracked_arrays(&mut self, ty: Ty, visiting: &mut Vec<LocId>) -> Ty {
-        if let Some(loc) = self.types.tracked_array(ty) {
+        if let Some(loc) = self.types.array_storage_loc(ty) {
             let (root, elem) = self.facts.resolve(loc);
             if visiting.contains(&root) {
                 return Ty::OPEN;

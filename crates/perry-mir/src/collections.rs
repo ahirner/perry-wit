@@ -8,7 +8,7 @@ use crate::operation_schema::op_schema;
 use crate::signatures::{OutputContract, ResultType, Signature, Ty};
 use crate::{
     attrs::{ReuseOperands, Tier},
-    types::{ArrayType, OptionalType, StringType},
+    types::{ArrayType, JsonType, OptionalType, StringType},
 };
 use pliron::{
     builtin::{
@@ -306,14 +306,37 @@ op_schema! {
     error = CollectionErr::Sequence("perry.json_box");
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum JsonBoxing {
+    Identity,
+    NormalizeOmission,
+    Shared,
+    Runtime,
+}
+
 impl JsonBoxOp {
-    /// Whether the boxed value is a string, whose header is its JSON node.
-    pub fn boxes_string(&self, ctx: &Context) -> bool {
-        self.get_operation()
-            .deref(ctx)
-            .operands()
-            .next()
-            .is_some_and(|input| input.get_type(ctx).deref(ctx).is::<StringType>())
+    /// String headers are JSON nodes. Undefined is already zero, but an omitted
+    /// argument has a distinct sentinel and null needs its own node.
+    pub fn boxing(&self, ctx: &Context) -> JsonBoxing {
+        let value = self.get_operation().deref(ctx).get_operand(0);
+        let input = value.get_type(ctx);
+        let (ty, mode) = match crate::optional_parts(ctx, input) {
+            Some((ty, crate::Absence::Undefined)) => (ty, JsonBoxing::NormalizeOmission),
+            Some(_) => return JsonBoxing::Runtime,
+            None => (input, JsonBoxing::Identity),
+        };
+        if ty.deref(ctx).is::<JsonType>() || ty.deref(ctx).is::<StringType>() {
+            mode
+        } else if Ty::Bool.matches(ctx, ty)
+            || (Ty::Number.matches(ctx, input)
+                && matches!(value.defining_op().and_then(|op| crate::facts::constant(ctx, op)),
+                    Some(crate::attrs::NumericConstant::Float(bits))
+                    if perry_abi::json::shared_integer(f64::from_bits(bits)).is_some()))
+        {
+            JsonBoxing::Shared
+        } else {
+            JsonBoxing::Runtime
+        }
     }
 }
 

@@ -456,6 +456,38 @@ fn record_fields_survive_inheritance_and_intersections() -> Result<()> {
 }
 
 #[test]
+fn list_elements_widen_required_fields_at_the_wit_boundary() -> Result<()> {
+    boundary!(
+        r#"package test:projection;
+interface types { record entry { name: option<string> } }
+world boundary { use types.{entry}; export entries: func() -> list<entry>; }"#
+    );
+    for declaration in [
+        "interface Entry { name?: string }",
+        "import type { Entry } from 'test:projection/types';",
+    ] {
+        for expression in [r#"[make("x")]"#, r#"["x"].map(make)"#] {
+            let source = format!(
+                r#"
+                {declaration}
+                function make(name: string): {{ name: string }} {{ return {{ name }} }}
+                export function entries(): Entry[] {{ return {expression} }}
+            "#
+            );
+            let mut guest = Instance::compile(WIT, &source)?;
+            guest.check(
+                "entries",
+                (),
+                &vec![Entry {
+                    name: Some("x".into()),
+                }],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn named_list_callbacks_preserve_wit_record_fields() -> Result<()> {
     boundary!(
         r#"package test:tracks;

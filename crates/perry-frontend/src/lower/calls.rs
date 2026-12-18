@@ -39,6 +39,12 @@ impl CallTarget {
         if matches!(function, FunctionTarget::Boxed) {
             let callee = callee.ok_or_else(|| internal!("missing dynamic callee"))?;
             let callee = b.box_json(ctx, callee)?;
+            if let (Some(receiver), CallArguments::Expressions(Arguments::Plain(items))) =
+                (receiver, &args)
+                && let Some(result) = b.iterator_invocation(ctx, callee, receiver, items)?
+            {
+                return Ok(Some(result));
+            }
             let packed = match args {
                 CallArguments::Expressions(args) => b.pack_arguments(ctx, args)?,
                 CallArguments::Values(values) => b.packed_values(ctx, values)?,
@@ -267,6 +273,20 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         Ok(())
     }
+
+    fn call_operand(
+        &mut self,
+        ctx: &mut Context,
+        target: CallTarget,
+        expr: &'s Expr,
+    ) -> Result<Option<Value>> {
+        if target.needs_value() {
+            return self.expression(ctx, expr).map(Some);
+        }
+        self.discard_function_operand(ctx, expr)?;
+        Ok(None)
+    }
+
     pub(super) fn invoke_site(
         &mut self,
         ctx: &mut Context,
@@ -292,39 +312,31 @@ impl<'s> FunctionBuilder<'s, '_> {
             _ => return self.invoke_static_callee(ctx, target, call, args),
         };
         let throwing = target == CallTarget::ThrowTypeError;
-        let mut receiver = None;
-        let callable = if let Some((object, key)) = hir_compat::member(callee)
+        let (callable, receiver) = if let Some((object, key)) = hir_compat::member(callee)
             && (throwing || target.needs_receiver())
         {
             let value = self.expression(ctx, object)?;
-            use crate::engine::solve::SiteResolution;
             let resolution = self.site(callee)?.resolution;
-            let callable = if target.needs_value()
-                || matches!(
-                    resolution,
-                    Some(SiteResolution::DynamicMember(_) | SiteResolution::Accessor(_))
-                ) {
+            let (callable, read_base) = if target.needs_value()
+                || resolution.is_some_and(|site| site.requires_member_read())
+            {
                 self.read_member(ctx, callee, value, key, resolution)?
             } else {
+                let sites = self.shapes.specialization.instances.expressions();
                 if let hir_compat::MemberKey::Computed(index, _) = key
-                    && !self
-                        .shapes
-                        .specialization
-                        .instances
-                        .expressions()
-                        .is_dispose_key(index)
+                    && !sites.is_dispose_key(index)
                 {
                     self.effect(ctx, index)?;
                 }
-                None
+                (None, value)
             };
-            receiver = Some(self.defined(ctx, value)?);
-            callable
-        } else if target.needs_value() {
-            Some(self.expression(ctx, callee)?)
+            let base = match target {
+                CallTarget::Method(FunctionTarget::Boxed) => read_base,
+                _ => value,
+            };
+            (callable, Some(self.defined(ctx, base)?))
         } else {
-            self.discard_function_operand(ctx, callee)?;
-            None
+            (self.call_operand(ctx, target, callee)?, None)
         };
         target.invoke(self, ctx, callable, receiver, args)
     }
@@ -338,12 +350,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         receiver: Option<&'s Expr>,
         args: Arguments<'s>,
     ) -> Result<Option<Value>> {
-        let callable = if target.needs_value() {
-            Some(self.expression(ctx, function)?)
-        } else {
-            self.discard_function_operand(ctx, function)?;
-            None
-        };
+        let callable = self.call_operand(ctx, target, function)?;
         let receiver = match receiver {
             Some(expr) if target.needs_receiver() => Some(self.expression(ctx, expr)?),
             Some(expr) => {
@@ -483,13 +490,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let code = self.expression(ctx, code)?;
                     let code =
                         self.checked_number(ctx, code, "process.exitCode must be a number")?;
-                    self.intrinsic_void(ctx, Intrinsic::ExitCodeSet, vec![code]);
+                    self.intrinsic_void(ctx, VoidIntrinsic::ExitCodeSet, vec![code]);
                     Ok(None)
                 }
                 RuntimeCall::Intrinsic(op, args) => self.bridged_intrinsic(ctx, op, args),
                 RuntimeCall::Is(..)
                 | RuntimeCall::CaptureFree
-                | RuntimeCall::NativeTypedArray { .. }
+                | RuntimeCall::NativeTypedArray
+                | RuntimeCall::NativeArrayIterator
                 | RuntimeCall::RepresentedAs
                 | RuntimeCall::MatchingArrays => {
                     bail_internal!("type predicate outside a folded site")
@@ -502,8 +510,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             && matches!(**object, Expr::GlobalGet(0))
         {
             let intrinsic = match property.as_str() {
-                "log" | "info" | "debug" => Intrinsic::PrintOut,
-                "error" | "warn" => Intrinsic::PrintErr,
+                "log" | "info" | "debug" => VoidIntrinsic::PrintOut,
+                "error" | "warn" => VoidIntrinsic::PrintErr,
                 other => bail_unsupported!("console.{other} is not supported yet"),
             };
             let line = self.console_line(ctx, args)?;

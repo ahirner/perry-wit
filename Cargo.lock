@@ -1335,6 +1335,7 @@ name = "perry-frontend"
 version = "0.1.0"
 dependencies = [
  "bit-set",
+ "hashbrown 0.17.2",
  "indexmap",
  "perry-contract",
  "perry-hir",
@@ -1345,6 +1346,7 @@ dependencies = [
  "pliron",
  "rustc-hash",
  "serde_json",
+ "smallvec",
  "swc_atoms",
  "swc_common",
  "swc_ecma_parser",

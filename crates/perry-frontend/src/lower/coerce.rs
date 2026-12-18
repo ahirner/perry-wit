@@ -21,9 +21,7 @@ pub(super) fn admitting(ctx: &Context, ty: TypeHandle, state: perry_mir::Absence
     if ty.deref(ctx).is::<JsonType>() {
         return ty;
     }
-    let states = absence(ctx, ty).map_or(state, |existing| existing.join(state));
-    let inner = present_type(ctx, ty);
-    perry_mir::OptionalType::get_with(ctx, inner, states).into()
+    perry_mir::OptionalType::get_with(ctx, ty, state).into()
 }
 
 pub(super) fn result_carrier(
@@ -111,7 +109,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.emit_value(op, ctx))
     }
 
-    /// [`Self::defined`] for a property receiver; MIR rejects one that may still be `null`.
+    /// [`Self::defined`] for a property receiver; MIR diagnoses a possibly null TypeScript receiver.
     pub(super) fn receiver(
         &mut self,
         ctx: &mut Context,
@@ -123,15 +121,18 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(value);
         }
         let locations = &self.shapes.locations;
-        // An assertion waives the diagnostic. The unwrap still throws on an absent value.
         use crate::engine::types::LocalFlags;
-        let saved_assertion = if let Some((Expr::LocalGet(id), _)) = hir_compat::member(site) {
+        let dynamic_or_asserted = if let Some((Expr::LocalGet(id), _)) = hir_compat::member(site) {
             let info = self.shapes.specialization.instances.local(*id)?;
-            info.flags.contains(LocalFlags::NON_NULL_ASSERTION) && !info.reassigned()
+            info.declared_dynamic()
+                || info.flags.contains(LocalFlags::NON_NULL_ASSERTION) && !info.reassigned()
         } else {
             false
         };
-        let op = if saved_assertion || locations.asserted_receiver(byte_offset) {
+        let op = if locations.is_javascript(byte_offset)
+            || dynamic_or_asserted
+            || locations.asserted_receiver(byte_offset)
+        {
             UnwrapOp::new(ctx, value)
         } else {
             UnwrapOp::receiver(ctx, value, || locations.member_span(byte_offset))
@@ -310,7 +311,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.decode_json(ctx, value, target);
         }
         if source.deref(ctx).is::<ExceptionType>() && source != wanted {
-            let value = self.emit_value(perry_mir::JsonBoxOp::new(ctx, value), ctx);
+            let value = self.json_argument(ctx, value);
             return self.fit(ctx, value, target);
         }
         if (source.deref(ctx).is::<BigIntType>() && is_integer64(ctx, wanted))

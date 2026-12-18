@@ -108,7 +108,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if let Some((op, _)) = builtins::hir_intrinsic(expr, true) {
             for (i, (arg, &ty)) in args.iter().zip(&arg_tys).enumerate() {
-                if op.takes_json(i) {
+                if op.kind().takes_json(i) {
                     self.record_coercion(s.inst, arg, ty, Ty::DYNAMIC);
                 }
             }

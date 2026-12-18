@@ -250,10 +250,44 @@ impl NumericCastOp {
     }
 }
 
+impl CompareOp {
+    fn type_test(&self, ctx: &Context) -> Option<(Value, perry_abi::json::TypeOf)> {
+        if !matches!(
+            self.kind(ctx),
+            crate::CompareKind::Eq | crate::CompareKind::Ne
+        ) {
+            return None;
+        }
+        let op = self.get_operation().deref(ctx);
+        let lhs = op.get_operand(0).defining_op()?;
+        let rhs = op.get_operand(1).defining_op()?;
+        for (call, literal) in [(lhs, rhs), (rhs, lhs)] {
+            if crate::intrinsics::intrinsic_of(ctx, call) == Some(crate::Intrinsic::JsonTypeOf) {
+                let string = Operation::get_op::<StringConstOp>(literal, ctx)?;
+                let text = string.get_attr_perry_string_value(ctx)?;
+                let tag = perry_abi::json::TypeOf::from_text(text.as_str())?;
+                return Some((call.deref(ctx).get_operand(0), tag));
+            }
+        }
+        None
+    }
+}
+
 #[op_interface_impl]
 impl CanonicalizeInterface for CompareOp {
     fn canonicalize(&self, ctx: &mut Context, rewriter: &mut dyn Rewriter) -> IRStatus {
         let op = self.get_operation();
+        if let Some((input, tag)) = self.type_test(ctx) {
+            let (query, value) = crate::ValueIntrinsic::JsonTypeTag.build(ctx, vec![input]);
+            let constant = crate::integer_constant(ctx, 32, tag as u64);
+            rewriter.set_insertion_point_before_operation(op);
+            rewriter.insert_operation(ctx, query.get_operation());
+            rewriter.insert_operation(ctx, constant.get_operation());
+            Operation::replace_operand(op, ctx, 0, value);
+            Operation::replace_operand(op, ctx, 1, constant.get_result(ctx));
+            rewriter.notify_operation_modified(ctx, op);
+            return IRStatus::Changed;
+        }
         let integer = |index| {
             let def = op.deref(ctx).get_operand(index).defining_op()?;
             Operation::get_op::<NumericCastOp>(def, ctx)?.exact_integer(ctx)

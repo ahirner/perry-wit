@@ -4,6 +4,7 @@ use crate::engine::builtins::Binary;
 use crate::engine::types::{InstanceId, Ty};
 use crate::lower::coerce::result_carrier;
 use perry_mir::Absence;
+use perry_mir::join::Monotone;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Equality {
@@ -415,10 +416,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(self.compare(ctx, kind, order, zero));
         }
         if equality {
-            let states = Absence::join_optional(
-                absence(ctx, lhs.get_type(ctx)),
-                absence(ctx, rhs.get_type(ctx)),
-            );
+            let states = absence(ctx, lhs.get_type(ctx)).join(absence(ctx, rhs.get_type(ctx)));
             if let Some(states) = states {
                 // Strict equality with `undefined` in play: compare as `T | undefined`.
                 let left_inner = present_type(ctx, lhs.get_type(ctx));
@@ -460,11 +458,10 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     fn absence_match(&mut self, ctx: &mut Context, value: Value, states: Absence) -> Result<Value> {
-        let json = if value.get_type(ctx).deref(ctx).is::<ExceptionType>() {
-            Some(self.box_json(ctx, value)?)
-        } else {
-            self.json_operand(ctx, value)
-        };
+        let ty = value.get_type(ctx);
+        let json = (ty.deref(ctx).is::<ExceptionType>()
+            || present_type(ctx, ty).deref(ctx).is::<JsonType>())
+        .then(|| self.json_argument(ctx, value));
         let check = |b: &mut Self, ctx: &mut Context, null: bool| match json {
             Some(value) => b.intrinsic(
                 ctx,

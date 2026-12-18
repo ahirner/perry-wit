@@ -247,7 +247,7 @@ pliron::dict_key!(ERROR_VIEWS, "perry_error_views");
 
 /// Marks `module` as a program in which an error can become a dynamic value, whose own
 /// properties dynamic code can change. Elsewhere an error's struct holds all its properties,
-/// which typed reads read ([crate::Intrinsic::without_error_views]).
+/// which typed reads read ([crate::ValueIntrinsic::without_error_views]).
 pub fn mark_error_views(ctx: &mut Context, module: Ptr<Operation>) {
     let marker = pliron::builtin::attributes::UnitAttr::new();
     module
@@ -263,7 +263,7 @@ pub fn error_views(ctx: &Context, module: Ptr<Operation>) -> bool {
         .is_some()
 }
 
-impl crate::Intrinsic {
+impl crate::ValueIntrinsic {
     /// This read of an error's property in a program without error views ([error_views]): the
     /// read of the error's struct, which cannot throw.
     pub fn without_error_views(self) -> Self {

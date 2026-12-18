@@ -13,12 +13,7 @@ impl TypeTable {
     }
 
     pub(crate) fn widened(&self, ty: Ty) -> Ty {
-        match self.kind(ty) {
-            TyKind::Literal(_) => Ty::STRING,
-            TyKind::NumberLiteral(_) => Ty::NUMBER,
-            TyKind::BooleanLiteral(_) => Ty::BOOLEAN,
-            _ => ty,
-        }
+        self.kind(ty).widened(ty)
     }
 
     /// The truthiness (or, with `nullish`, the nullishness) of a literal type. Wider types
@@ -143,9 +138,8 @@ impl TypeTable {
         let mut equal = false;
         for &l in lefts {
             for &r in rights {
-                equal |=
-                    (loose && matches!(l, Ty::NULL | Ty::VOID) && matches!(r, Ty::NULL | Ty::VOID))
-                        || self.literal_equal(l, r)?;
+                equal |= (loose && l.absence().is_some() && r.absence().is_some())
+                    || self.literal_equal(l, r)?;
             }
         }
         match (equal, lefts, rights) {

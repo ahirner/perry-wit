@@ -120,11 +120,6 @@ fn named_generic_functions_specialize_through_aliases_and_builtin_callbacks() ->
 fn function_arguments_check_declared_results_and_locate_escaping_values() -> anyhow::Result<()> {
     for (source, at, needle) in [
         (
-            "export function run(): number { const o = { f: () => 1 }; o.f = () => 2; return o.f(); }",
-            "o.f = () => 2",
-            "reassigning function property 'f' on an object literal",
-        ),
-        (
             "export function run(): number { new PerformanceObserver(() => {}); return 1; }",
             "new PerformanceObserver(() => {})",
             "requires the runtime to call a guest function",

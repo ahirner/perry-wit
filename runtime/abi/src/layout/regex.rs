@@ -15,7 +15,7 @@ pub const DFA_ROWS: usize = DFA_CLASSES + 4;
 pub const GLOBAL: usize = 14;
 pub const NFA_HEADER: usize = 4;
 
-codes!(NfaOp { Fail = 0, Ranges = 1, Look = 2, Union = 3, Capture = 4, Match = 5 });
+codes!(NfaOp { Fail = 0, Ranges = 1, Look = 2, Union = 3, Capture = 4, Match = 5, Reset = 6 });
 codes!(LookCode {
     Start = 1, End = 2, StartLine = 3, EndLine = 4,
     WordBoundary = 5, NotWordBoundary = 6, WordStart = 7, WordEnd = 8,
@@ -27,6 +27,7 @@ pub enum NfaState<'a> {
     Look(LookCode, u16),
     Union(&'a [[u8; 2]]),
     Capture(u8, u16),
+    Reset(u8, u16),
     Match,
 }
 
@@ -75,6 +76,7 @@ impl<'a> NfaTable<'a> {
             ),
             NfaOp::Union => NfaState::Union(args.as_chunks().0),
             NfaOp::Capture => NfaState::Capture(args[0], u16::from_le_bytes([args[1], args[2]])),
+            NfaOp::Reset => NfaState::Reset(args[0], u16::from_le_bytes([args[1], args[2]])),
             NfaOp::Match => NfaState::Match,
         }
     }
