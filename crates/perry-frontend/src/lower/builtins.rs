@@ -2,6 +2,7 @@
 //! bytes, text coding and `console`.
 use super::*;
 use crate::engine::boundary::{BoxedBuiltin, Builtin};
+use crate::engine::builtins::{GeneratorKind, GeneratorRequest};
 
 impl<'s> FunctionBuilder<'s, '_> {
     /// Construct an Error with a supported scalar or reference cause.
@@ -341,12 +342,11 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn resume_generator(
         &mut self,
         ctx: &mut Context,
-        kind: crate::engine::builtins::GeneratorKind,
-        mode: u8,
+        kind: GeneratorKind,
+        mode: GeneratorRequest,
         receiver: Value,
         first: Value,
     ) -> Result<Value> {
-        use crate::engine::builtins::GeneratorKind;
         let asynchronous = self.boolean(ctx, kind == GeneratorKind::Async);
         let frame = self.intrinsic(
             ctx,
@@ -366,11 +366,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.emit(ReturnOp::new(ctx, vec![value]), ctx);
             self.switch_to(valid);
         }
-        let mode = self.number(ctx, f64::from(mode));
+        let mode = self.number(ctx, f64::from(mode as i32));
         if kind == GeneratorKind::Sync
             && let Some(signature) = self.signatures.solved.generator_resume()
         {
-            let mode = self.box_json(ctx, mode)?;
             return self.call_resume(ctx, signature, frame, mode, first);
         }
         let args = self.packed_values(ctx, &[mode, first])?;

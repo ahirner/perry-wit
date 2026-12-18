@@ -857,7 +857,7 @@ impl Evaluate for Solver<'_, '_> {
             let input = actuals.args.first();
             let result = self.resume_step(actuals, actuals.receiver, input, kind);
             if kind == builtins::GeneratorKind::Sync
-                && mode == 1
+                && mode == builtins::GeneratorRequest::Return
                 && let Some(&value) = input
             {
                 let completed = self.iteration_result(site, value);

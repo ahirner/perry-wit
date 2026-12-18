@@ -1,10 +1,10 @@
 //! The built-in members a dynamic value can reach, by the object that holds them.
 
-use crate::engine::builtins::GeneratorKind;
+use crate::engine::builtins::{GeneratorKind, GeneratorRequest};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BoxedBuiltin {
-    Resume(GeneratorKind, u8),
+    Resume(GeneratorKind, GeneratorRequest),
     Numeric(perry_mir::ValueIntrinsic),
     StringIterator,
     /// `Object.preventExtensions`, `Object.seal` or `Object.freeze`, by the node flag of its
@@ -841,12 +841,12 @@ builtins! {
     PromisePrototype, Name("catch"), 1, Script("promiseCatch");
     PromisePrototype, Name("finally"), 1, Script("promiseFinally");
     AsyncIteratorPrototype, Symbol("asyncIterator"), 0, Script("receiverOf");
-    AsyncGeneratorPrototype, Name("next"), 1, BoxedBuiltin::Resume(GeneratorKind::Async, 0);
-    AsyncGeneratorPrototype, Name("throw"), 1, BoxedBuiltin::Resume(GeneratorKind::Async, 2);
-    AsyncGeneratorPrototype, Name("return"), 1, BoxedBuiltin::Resume(GeneratorKind::Async, 1);
-    GeneratorPrototype, Name("next"), 1, BoxedBuiltin::Resume(GeneratorKind::Sync, 0);
-    GeneratorPrototype, Name("return"), 1, BoxedBuiltin::Resume(GeneratorKind::Sync, 1);
-    GeneratorPrototype, Name("throw"), 1, BoxedBuiltin::Resume(GeneratorKind::Sync, 2);
+    AsyncGeneratorPrototype, Name("next"), 1, BoxedBuiltin::Resume(GeneratorKind::Async, GeneratorRequest::Next);
+    AsyncGeneratorPrototype, Name("throw"), 1, BoxedBuiltin::Resume(GeneratorKind::Async, GeneratorRequest::Throw);
+    AsyncGeneratorPrototype, Name("return"), 1, BoxedBuiltin::Resume(GeneratorKind::Async, GeneratorRequest::Return);
+    GeneratorPrototype, Name("next"), 1, BoxedBuiltin::Resume(GeneratorKind::Sync, GeneratorRequest::Next);
+    GeneratorPrototype, Name("return"), 1, BoxedBuiltin::Resume(GeneratorKind::Sync, GeneratorRequest::Return);
+    GeneratorPrototype, Name("throw"), 1, BoxedBuiltin::Resume(GeneratorKind::Sync, GeneratorRequest::Throw);
     FunctionPrototype, Name("bind"), 1, Script(FUNCTION_BIND);
     FunctionPrototype, Name("call"), 1, Script("functionCall");
     FunctionPrototype, Name("apply"), 2, Script("functionApply");

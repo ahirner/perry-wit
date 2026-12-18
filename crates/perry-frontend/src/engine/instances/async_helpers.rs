@@ -52,7 +52,11 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             ),
             HelperId::Resume => function(
                 "generator_resume",
-                vec![NativeParam::Value(Ty::DYNAMIC); 3],
+                vec![
+                    NativeParam::Value(Ty::DYNAMIC),
+                    NativeParam::Value(Ty::NUMBER),
+                    NativeParam::Value(Ty::DYNAMIC),
+                ],
                 Ty::DYNAMIC,
                 false,
                 NativeBody::GeneratorResume,

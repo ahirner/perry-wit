@@ -38,6 +38,14 @@ pub(crate) enum GeneratorKind {
     Async,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub(crate) enum GeneratorRequest {
+    Next = 0,
+    Return = 1,
+    Throw = 2,
+}
+
 impl GeneratorKind {
     pub(crate) fn from_name(name: &str) -> Option<Self> {
         use perry_mir::BuiltinHome;

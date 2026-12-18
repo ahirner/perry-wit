@@ -4,6 +4,7 @@ use crate::engine::ClosureValue;
 use crate::engine::boundary::{
     BoxedBuiltin, Builtin, BuiltinKey, Constant, Home, Homes, TemplateKind,
 };
+use crate::engine::builtins::{GeneratorKind, GeneratorRequest};
 use crate::engine::solve::{ArmLink, CallTarget, Runtime, ValueCoercion};
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, Ty, func_tag};
 
@@ -23,10 +24,11 @@ enum IteratorCall {
 
 impl IteratorCall {
     fn builtin(builtin: &Builtin) -> Option<Self> {
-        use crate::engine::builtins::GeneratorKind;
         match (builtin.home, builtin.action) {
             (Home::IteratorPrototype, BoxedBuiltin::Script("receiverOf")) => Some(Self::Open),
-            (_, BoxedBuiltin::Resume(GeneratorKind::Sync, 0)) => Some(Self::Next),
+            (_, BoxedBuiltin::Resume(GeneratorKind::Sync, GeneratorRequest::Next)) => {
+                Some(Self::Next)
+            }
             _ => None,
         }
     }
@@ -177,8 +179,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                         .unwrap_or_else(|| b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]));
                     b.resume_generator(
                         ctx,
-                        crate::engine::builtins::GeneratorKind::Sync,
-                        0,
+                        GeneratorKind::Sync,
+                        GeneratorRequest::Next,
                         receiver,
                         first,
                     )
@@ -561,9 +563,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         let spec = self.shapes.specialization;
         let construct = self.boolean(ctx, false);
         let index = self.intrinsic(ctx, Intrinsic::JsonFunctionIndex, vec![callee, construct]);
-        let zero = self.number(ctx, 0.0);
-        let zero = self.box_json(ctx, zero)?;
-        let next = self.intrinsic(ctx, Intrinsic::JsonStrictEqual, vec![mode, zero]);
+        let next = self.number(ctx, f64::from(GeneratorRequest::Next as i32));
+        let next = self.compare(ctx, CompareKind::Eq, mode, next);
         let entry = self.block;
         let request = Resume {
             next,
@@ -620,9 +621,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.switch_to(request.reentry);
         self.raise_error(ctx, ErrorKind::TypeError, "Generator is already executing");
         self.switch_to(request.complete);
-        let two = self.number(ctx, 2.0);
-        let two = self.box_json(ctx, two)?;
-        let throws = self.intrinsic(ctx, Intrinsic::JsonStrictEqual, vec![mode, two]);
+        let throw = self.number(ctx, f64::from(GeneratorRequest::Throw as i32));
+        let throws = self.compare(ctx, CompareKind::Eq, mode, throw);
         let returns = self.enter_case(ctx, throws);
         let reason = self.rejection_reason(ctx, arg, None)?;
         self.raise_reason(ctx, reason);
@@ -756,6 +756,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some(frame) = frame {
             self.switch_to(frame);
             let mode = self.packed_argument(ctx, packed, 0)?;
+            let number = FP64Type::get(ctx).into();
+            let mode = self.decode_json(ctx, mode, number)?;
+            // The private resume ABI supplies an i32 operation even through the async queue.
+            let request = IntegerType::get(ctx, 32, Signedness::Signed);
+            let mode = self.wrap_integer(ctx, mode, request, number);
             let arg = self.packed_argument(ctx, packed, 1)?;
             let resume = self
                 .signatures
