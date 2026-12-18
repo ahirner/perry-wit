@@ -8,6 +8,9 @@ use perry_mir::JsonSchema;
 /// prototype reaches its methods, and `JSON.stringify` cannot call its `toJSON`.
 fn dynamic_form(ctx: &Context, ty: TypeHandle) -> Result<()> {
     use perry_mir::ValueKind as Kind;
+    if ty.deref(ctx).is::<JsonType>() {
+        return Ok(());
+    }
     let temporal = perry_mir::nested_types(ctx, [ty]).any(|ty| {
         matches!(
             Kind::of(ctx, ty),
@@ -85,7 +88,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let primitive = self.primitive_operand(ctx, value, "number")?;
                 return Ok(self.intrinsic(ctx, op, vec![primitive]));
             }
-            _ if let Some(function) = Runtime::implementation(op) => function,
+            _ if let Some(function) = Runtime::implementation(op.kind()) => function,
             _ => return Ok(self.intrinsic(ctx, op, values)),
         };
         let Some(target) = self.runtime_target(function) else {
@@ -101,13 +104,13 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn bridged_intrinsic(
         &mut self,
         ctx: &mut Context,
-        op: Intrinsic,
+        op: perry_mir::Intrinsic,
         args: &'s [Expr],
     ) -> Result<Option<Value>> {
         if args.len() != op.arity() {
             bail_internal!("{op:?} takes {} operands", op.arity());
         }
-        if op == Intrinsic::NewCollectionEntry {
+        if op == perry_mir::Intrinsic::NewCollectionEntry {
             let collection = self.defined_operand(ctx, &args[0])?;
             if let Some(layout) = self.shapes.collection_box(ctx, collection.get_type(ctx)) {
                 let [key_ty, value_ty] = layout.fields.key_value();
@@ -132,11 +135,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             let sequence = self.number_operand(ctx, &args[3])?;
             return Ok(Some(self.intrinsic(
                 ctx,
-                op,
+                Intrinsic::NewCollectionEntry,
                 vec![collection, key, value, sequence],
             )));
         }
-        if op == Intrinsic::RetireCollectionEntry {
+        if op == perry_mir::Intrinsic::RetireCollectionEntry {
             let entry = self.defined_operand(ctx, &args[0])?;
             if let Some(record) = perry_mir::typed::<RecordType>(ctx, entry.get_type(ctx)) {
                 let fields = record.deref(ctx).fields().to_diag(ctx)?.to_vec();
@@ -146,7 +149,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             } else {
                 let entry = self.box_json(ctx, entry)?;
-                self.intrinsic_void(ctx, op, vec![entry]);
+                self.intrinsic_void(ctx, VoidIntrinsic::RetireCollectionEntry, vec![entry]);
             }
             return Ok(None);
         }
@@ -154,7 +157,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let receiver = self.defined_operand(ctx, &args[0])?;
             if let Some(record) = perry_mir::typed::<RecordType>(ctx, receiver.get_type(ctx)) {
                 let name = format!("_{slot}");
-                if op == Intrinsic::CollectionSlot {
+                if op == perry_mir::Intrinsic::CollectionSlot {
                     return self.record_field(ctx, receiver, &name).map(Some);
                 }
                 let (_, ty) = record
@@ -168,11 +171,19 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             let receiver = self.box_json(ctx, receiver)?;
             let index = self.number(ctx, slot as f64);
-            if op == Intrinsic::CollectionSlot {
-                return Ok(Some(self.intrinsic(ctx, op, vec![receiver, index])));
+            if op == perry_mir::Intrinsic::CollectionSlot {
+                return Ok(Some(self.intrinsic(
+                    ctx,
+                    Intrinsic::CollectionSlot,
+                    vec![receiver, index],
+                )));
             }
             let value = self.dynamic_operand(ctx, &args[2])?;
-            self.intrinsic_void(ctx, op, vec![receiver, index, value]);
+            self.intrinsic_void(
+                ctx,
+                VoidIntrinsic::SetCollectionSlot,
+                vec![receiver, index, value],
+            );
             return Ok(None);
         }
         let mut values = Vec::with_capacity(args.len());
@@ -192,11 +203,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             };
             values.push(value);
         }
-        if op.result_kinds().is_empty() {
-            self.intrinsic_void(ctx, op, values);
-            return Ok(None);
+        match op.call() {
+            perry_mir::IntrinsicCall::Void(op) => {
+                self.intrinsic_void(ctx, op, values);
+                Ok(None)
+            }
+            perry_mir::IntrinsicCall::Value(op) => self.guest_intrinsic(ctx, op, values).map(Some),
         }
-        self.guest_intrinsic(ctx, op, values).map(Some)
     }
 
     pub(super) fn stringify_operand(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
@@ -267,7 +280,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         let zero = self.i32(ctx, 0);
                         self.intrinsic_void(
                             ctx,
-                            Intrinsic::JsonSetFunctionName,
+                            VoidIntrinsic::JsonSetFunctionName,
                             vec![val, key, zero],
                         );
                     }
@@ -287,7 +300,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                             .map_or(json, |(_, ty)| ty)
                     };
                     let value = self.expression_with(ctx, expr, Some(hint))?;
-                    self.intrinsic_void(ctx, Intrinsic::JsonSet, vec![object, key, value]);
+                    self.intrinsic_void(ctx, VoidIntrinsic::JsonSet, vec![object, key, value]);
                 }
                 ObjectPart::Spread(expr) => {
                     let input = self.expression_with(ctx, expr, Some(json))?;
@@ -315,20 +328,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             if !excluded.is_empty() {
                 return Err(internal!("missing filtered property copy"));
             }
-            self.intrinsic_void(ctx, Intrinsic::JsonSpreadProperties, vec![object, source]);
+            self.intrinsic_void(
+                ctx,
+                VoidIntrinsic::JsonSpreadProperties,
+                vec![object, source],
+            );
         }
         Ok(())
-    }
-
-    pub(super) fn json_operand(&mut self, ctx: &mut Context, value: Value) -> Option<Value> {
-        let ty = value.get_type(ctx);
-        let json = present_type(ctx, ty).deref(ctx).is::<JsonType>();
-        let boxed = !ty.deref(ctx).is::<JsonType>();
-        // An optional JSON value, which no Temporal value is, boxes with its absence.
-        json.then(|| match boxed {
-            true => self.emit_value(perry_mir::JsonBoxOp::new(ctx, value), ctx),
-            false => value,
-        })
     }
 
     pub(super) fn dynamic_operand(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
@@ -337,16 +343,21 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::Undefined => Ok(self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
             _ => {
                 let value = self.expression(ctx, expr)?;
-                Ok(self.box_json(ctx, value)?)
+                self.box_json(ctx, value)
             }
         }
     }
 
     pub(super) fn box_json(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        if value.get_type(ctx).deref(ctx).is::<JsonType>() {
-            return Ok(value);
-        }
         dynamic_form(ctx, value.get_type(ctx))?;
-        Ok(self.emit_value(perry_mir::JsonBoxOp::new(ctx, value), ctx))
+        Ok(self.json_argument(ctx, value))
+    }
+
+    pub(super) fn json_argument(&mut self, ctx: &mut Context, value: Value) -> Value {
+        if value.get_type(ctx).deref(ctx).is::<JsonType>() {
+            value
+        } else {
+            self.emit_value(perry_mir::JsonBoxOp::new(ctx, value), ctx)
+        }
     }
 }

@@ -149,11 +149,7 @@ impl FunctionLowering<'_, '_> {
         let value = match intrinsic {
             Intrinsic::RegexMatch => {
                 let pattern = op.deref(ctx).get_operand(1);
-                let global = self
-                    .state
-                    .program_facts
-                    .regex_shape(ctx, pattern)
-                    .and_then(|shape| shape.global);
+                let global = self.state.program_facts.regex_shape(ctx, pattern).global;
                 let helper = match global {
                     Some(true) => Runtime::StdRegexMatchGlobal,
                     Some(false) => Runtime::StdRegexExec,
@@ -444,7 +440,7 @@ impl FunctionLowering<'_, '_> {
                 })
             }
         };
-        if intrinsic.throws() && intrinsic != Intrinsic::JsonParse {
+        if intrinsic != Intrinsic::JsonParse && perry_mir::may_throw(ctx, op) {
             let status = self.runtime(ctx, Runtime::Status, vec![]);
             self.throw_status_if(ctx, status, status);
         }

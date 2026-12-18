@@ -115,7 +115,7 @@ op_schema! {
 }
 
 op_schema! {
-    /// Pass a private resolution job directly to the async return without a second reaction.
+    /// Forward the promise outcome to the async return without scheduling another reaction.
     pub ForwardOp(promise) -> fallible;
     name = "perry.forward";
     format = "$0 ` : ` type($0)";

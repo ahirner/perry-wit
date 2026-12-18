@@ -16,6 +16,11 @@ pub mod record {
     }
 }
 
+pub fn typed_array_bytes(length: impl TryInto<u32>, width: u32) -> Option<u32> {
+    let bytes = length.try_into().ok()?.checked_mul(width)?;
+    (bytes <= 1 << 30).then_some(bytes)
+}
+
 pub mod array {
     #[repr(C)]
     pub struct Header {
@@ -530,7 +535,7 @@ pub mod descriptor {
             use super::numeric::Tag;
             let tag = match repr {
                 Repr::F64 => Tag::Float,
-                Repr::Integer(domain) => Tag::try_from(domain.tag()).ok()?,
+                Repr::Integer(domain) => domain.kind(),
                 Repr::Numeric => Tag::try_from(self.tag).ok()?,
                 Repr::Ref | Repr::Bool => return None,
             };
@@ -638,119 +643,7 @@ pub mod descriptor {
 #[path = "layout/regex.rs"]
 pub mod regex;
 
-pub mod numeric {
-    macro_rules! tags {
-        ($($name:ident = $value:literal as $raw:ident),+ $(,)?) => {
-            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-            #[repr(i32)]
-            pub enum Tag { $($name = $value),+ }
-            $(pub const $raw: i32 = Tag::$name as i32;)+
-            impl TryFrom<i32> for Tag {
-                type Error = i32;
-                fn try_from(tag: i32) -> Result<Self, i32> {
-                    match tag { $($value => Ok(Self::$name),)+ other => Err(other) }
-                }
-            }
-        }
-    }
-    tags! {
-        Float = 0 as FLOAT, Signed = 1 as SIGNED, Unsigned = 2 as UNSIGNED,
-        Undefined = 3 as UNDEFINED, Null = 4 as NULL, Omitted = 5 as OMITTED,
-        U8 = 6 as U8, S8 = 7 as S8, U16 = 8 as U16, S16 = 9 as S16,
-        U32 = 10 as U32, S32 = 11 as S32, U64 = 12 as U64, S64 = 13 as S64,
-    }
-
-    impl Tag {
-        pub fn fixed(self) -> Option<Integer> {
-            ((self as i32) >= U8).then_some(Integer(self as u8))
-        }
-
-        pub fn integer_signed(self) -> Option<bool> {
-            match self {
-                Self::Signed => Some(true),
-                Self::Unsigned => Some(false),
-                _ => self.fixed().map(Integer::signed),
-            }
-        }
-    }
-
-    /// The eight fixed-width integer carriers, in ABI tag order.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-    pub struct Integer(u8);
-
-    impl Integer {
-        pub const U8: Self = Self(U8 as u8);
-        pub const I8: Self = Self(S8 as u8);
-        pub const U16: Self = Self(U16 as u8);
-        pub const I16: Self = Self(S16 as u8);
-        pub const U32: Self = Self(U32 as u8);
-        pub const I32: Self = Self(S32 as u8);
-        pub const U64: Self = Self(U64 as u8);
-        pub const I64: Self = Self(S64 as u8);
-
-        pub fn new(bits: u32, signed: bool) -> Option<Self> {
-            let unsigned = match bits {
-                8 => U8,
-                16 => U16,
-                32 => U32,
-                64 => U64,
-                _ => return None,
-            };
-            Some(Self(unsigned as u8 + u8::from(signed)))
-        }
-
-        pub fn tag(self) -> i32 {
-            i32::from(self.0)
-        }
-        pub fn bits(self) -> u32 {
-            8 << ((self.0 - U8 as u8) / 2)
-        }
-        pub fn signed(self) -> bool {
-            self.0 & 1 != 0
-        }
-
-        pub fn normalize(self, bits: u64) -> u64 {
-            let shift = 64 - self.bits();
-            let high = bits << shift;
-            if self.signed() {
-                ((high as i64) >> shift) as u64
-            } else {
-                high >> shift
-            }
-        }
-
-        pub fn limits(self) -> (i128, i128) {
-            let end = 1i128 << (self.bits() - u32::from(self.signed()));
-            (if self.signed() { -end } else { 0 }, end - 1)
-        }
-
-        pub fn covers(self, (lower, upper): (i128, i128)) -> bool {
-            let (min, max) = self.limits();
-            lower >= min && upper <= max
-        }
-
-        pub fn common(self, other: Self) -> Self {
-            let wider = self.max(other);
-            if self.signed() == other.signed() {
-                return wider;
-            }
-            let unsigned = if self.signed() { other } else { self };
-            if unsigned == Self::U64 {
-                return unsigned;
-            }
-            // The next wider signed tag follows the unsigned tag by three.
-            wider.max(Self(unsigned.0 + 3))
-        }
-
-        pub fn register(self) -> Self {
-            self.max(if self.signed() { Self::I32 } else { Self::U32 })
-        }
-
-        pub fn unconstrained(self) -> Self {
-            if self.signed() { Self::I64 } else { Self::U64 }
-        }
-    }
-}
+pub mod numeric;
 
 /// Signed magnitude with higher little-endian words following the inline magnitude.
 #[repr(C)]

@@ -52,7 +52,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             ctx,
         );
         let signal = self.record_field(ctx, timer, "signal")?;
-        self.intrinsic_void(ctx, Intrinsic::AbortAbort, vec![signal]);
+        self.intrinsic_void(ctx, VoidIntrinsic::AbortAbort, vec![signal]);
         self.jump(ctx, done);
         self.switch_to(done);
         Ok(())

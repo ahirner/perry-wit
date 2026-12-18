@@ -70,10 +70,12 @@ fn replace_with_scalar(
     original: Ptr<Operation>,
     op: Ptr<Operation>,
 ) -> bool {
-    let result = original.deref(ctx).results().next();
-    if let Some(value) = result
-        && can_specialize_value(ctx, state, value)
-        && let Some(domain) = state.representation(value)
+    let Some(result) = op.deref(ctx).results().next() else {
+        return false;
+    };
+    let ty = result.get_type(ctx);
+    let integer = Integer::from_type(ctx, ty);
+    if let Some(domain) = integer
         && let Some(bits) = literal(ctx, original)
     {
         let constant = domain.constant(ctx, bits).get_operation();
@@ -90,11 +92,9 @@ fn replace_with_scalar(
         && (Integer::from_type(ctx, value.get_type(ctx)).is_some()
             || state.representation(orig_arg).is_some())
         && (intrinsic == crate::intrinsics::Intrinsic::BigIntToNumber
-            || intrinsic.policy().numeric == Some(crate::intrinsics::BuiltinContract::Round))
-        && (intrinsic == crate::intrinsics::Intrinsic::BigIntToNumber
-            || Integer::from_type(ctx, op.deref(ctx).get_result(0).get_type(ctx)).is_some())
+            || (integer.is_some()
+                && intrinsic.policy().numeric == Some(crate::intrinsics::BuiltinContract::Round)))
     {
-        let ty = op.deref(ctx).get_result(0).get_type(ctx);
         let cast = NumericCastOp::new(ctx, value, ty).get_operation();
         rewriter.insert_operation(ctx, cast);
         rewriter.replace_operation(ctx, op, cast);
@@ -102,10 +102,8 @@ fn replace_with_scalar(
     }
     if intrinsic == crate::intrinsics::Intrinsic::BigIntNegate
         && let Some(value) = first_arg
-        && let Some(res) = result
-        && let Some(domain) = state.representation(res)
+        && let Some(domain) = integer
     {
-        let ty = domain.ty(ctx);
         let zero = domain.constant(ctx, 0);
         rewriter.insert_operation(ctx, zero.get_operation());
         let value = if value.get_type(ctx) == ty {
@@ -124,8 +122,7 @@ fn replace_with_scalar(
     if intrinsic == crate::intrinsics::Intrinsic::ParseInt
         && let Some(parsed) = super::super::domains::const_parsed_int(ctx, original)
     {
-        let res_ty = op.deref(ctx).get_result(0).get_type(ctx);
-        let constant = ConstantOp::new(ctx, parsed_constant(ctx, res_ty, parsed)).get_operation();
+        let constant = ConstantOp::new(ctx, parsed_constant(ctx, ty, parsed)).get_operation();
         rewriter.insert_operation(ctx, constant);
         rewriter.replace_operation(ctx, op, constant);
         return true;
@@ -217,7 +214,7 @@ fn operand_types(
 ) -> Result<()> {
     let operand_ty = |ctx: &Context, index: usize| op.deref(ctx).get_operand(index).get_type(ctx);
     let result_ty = |ctx: &Context| op.deref(ctx).get_result(0).get_type(ctx);
-    if let Some(&child) = state.calls.get(&original) {
+    if let Some(child) = state.child(original) {
         let callee = implementations.of(child);
         let name = IdentifierAttr::new(callee.function.get_symbol_name(ctx));
         let asynchronous = if let Some(call) = Operation::get_op::<AsyncCallOp>(op, ctx) {
@@ -365,12 +362,7 @@ fn operand_types(
             expected.fill(inputs[0].get_type(ctx));
         } else {
             let (l_ty, r_ty) = (operand_ty(ctx, 0), operand_ty(ctx, 1));
-            let is_num = |t: TypeHandle| {
-                let inner = crate::optional::present_type(ctx, t);
-                inner.deref(ctx).is::<crate::types::NumericType>()
-                    || Integer::from_type(ctx, inner).is_some_and(|int| int.bits() == 64)
-            };
-            if is_num(l_ty) || is_num(r_ty) {
+            if is_lossless_type(ctx, l_ty) || is_lossless_type(ctx, r_ty) {
                 let numeric = crate::types::NumericType::get(ctx).into();
                 let target = match crate::optional::absence(ctx, l_ty)
                     .or_else(|| crate::optional::absence(ctx, r_ty))
@@ -440,11 +432,11 @@ fn coerce_operands(
         }
         let mut value = value;
         if ty.deref(ctx).is::<crate::types::NumericType>()
-            && let Some(&child) = state.calls.get(&original)
+            && let Some(child) = state.child(original)
             && let Some(val_int) = Integer::from_type(ctx, value.get_type(ctx))
             && analysis.bodies[&analysis.keys[child].function]
                 .parameters
-                .get(index)
+                .get_index(index)
                 .is_some_and(|&p| analysis.states[child].is_constrained(p))
             && let Some(orig_res) = result
         {
@@ -454,12 +446,9 @@ fn coerce_operands(
                 .width(orig_res)
                 .or_else(|| state.representation(orig_res))
             {
-                let common = val_int.common(req_int);
-                if val_int.signed() && !common.signed() {
-                    val_int.unconstrained()
-                } else {
-                    common
-                }
+                val_int
+                    .exact_common(req_int)
+                    .unwrap_or_else(|| val_int.unconstrained())
             } else {
                 val_int
             };

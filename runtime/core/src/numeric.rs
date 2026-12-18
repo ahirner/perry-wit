@@ -1,4 +1,5 @@
 use perry_abi::{
+    join::Monotone,
     layout::numeric::{self, Tag},
     number::{Number, Relation},
 };
@@ -122,9 +123,7 @@ impl Arithmetic {
         };
         let fixed = match (at.fixed(), bt.fixed()) {
             (Some(a), Some(b)) if matches!(self, Self::Rem) => Some(a.max(b)),
-            (Some(a), Some(b)) => Some(a.common(b)),
-            (Some(width), _) | (_, Some(width)) => Some(width),
-            _ => None,
+            (left, right) => left.join(right),
         };
         let both_signed = left_signed && right_signed;
         let bits = match self {

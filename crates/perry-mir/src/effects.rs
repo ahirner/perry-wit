@@ -52,8 +52,18 @@ impl Failure {
     }
 }
 
+/// Only the initializer may install edges in the permanent instance graph.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Retention {
+    #[default]
+    Stable,
+    StoresReference,
+    Unknown,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Effects {
+    retention: Retention,
     pub allocates: bool,
     pub atomic_construction: bool,
     /// A safepoint is required when this module uses collection, including in callees.
@@ -121,6 +131,14 @@ impl Effects {
             }
     }
 
+    pub fn fixed_state(&self, initializer: bool) -> bool {
+        match self.retention {
+            Retention::Unknown => false,
+            Retention::StoresReference if !initializer => false,
+            _ => !initializer || self.failure == Failure::None && !self.host_work,
+        }
+    }
+
     pub fn requires_task(&self) -> bool {
         self.task_state
             || self.allocates
@@ -164,6 +182,7 @@ impl LocalEffects {
         current.host_work |= callee.host_work;
         current.writes_record |= callee.writes_record;
         current.writes_state |= callee.writes_state;
+        current.retention = current.retention.max(callee.retention);
         current.shrinks_arrays |= callee.shrinks_arrays;
         current.writes_operands |= callee.writes_operands;
         current.task_state |= callee.task_state;
@@ -355,8 +374,48 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
             effects.writes_record |= writes_record;
             effects.writes_state |= matches!(kind, OperationKind::Mutate(_)) || foreign;
             effects.shrinks_arrays |= kind == OperationKind::Mutate(Mutation::Truncate);
-            effects.writes_operands |= writes_operands(ctx, op, kind);
+            let opaque_write = writes_operands(ctx, op, kind);
+            effects.writes_operands |= opaque_write;
             let operation = op.deref(ctx);
+            // The destination may be an alias of any retained child. Extension
+            // can replace the backing allocation even for scalar arrays.
+            let retention = match kind {
+                OperationKind::Mutate(
+                    m @ (Mutation::Local | Mutation::Field { .. } | Mutation::InBoundsElement),
+                ) if m.stored_operand().is_some_and(|i| {
+                    !crate::types::is_reference(ctx, operation.get_operand(i).get_type(ctx))
+                }) && allocation == Allocation::None =>
+                {
+                    Retention::Stable
+                }
+                OperationKind::Mutate(_) => Retention::StoresReference,
+                OperationKind::Intrinsic(
+                    crate::Intrinsic::BytesSet
+                    | crate::Intrinsic::BytesLength
+                    | crate::Intrinsic::BytesGet
+                    | crate::Intrinsic::BytesNew,
+                ) => Retention::Stable,
+                OperationKind::Intrinsic(i)
+                    if i.policy().effect != crate::intrinsics::ServiceEffect::Pure
+                        || operation
+                            .operands()
+                            .any(|v| crate::types::is_reference(ctx, v.get_type(ctx))) =>
+                {
+                    Retention::Unknown
+                }
+                OperationKind::PromiseSettle(_) | OperationKind::Foreign(_) => Retention::Unknown,
+                _ if opaque_write
+                    || crate::is_any::<(
+                        crate::NativeJsonOp,
+                        crate::JsonBoxOp,
+                        crate::InstallCallableMetaOp,
+                    )>(ctx, op) =>
+                {
+                    Retention::Unknown
+                }
+                _ => Retention::Stable,
+            };
+            effects.retention = effects.retention.max(retention);
             effects.task_state |= intrinsic
                 .is_some_and(|i| i.policy().effect != crate::intrinsics::ServiceEffect::Pure)
                 || operation
@@ -364,9 +423,9 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
                     .chain(operation.results())
                     .any(|value| {
                         crate::types::is_reference(ctx, value.get_type(ctx))
-                            && value
-                                .defining_op()
-                                .is_none_or(|def| !Operation::is_op::<StringConstOp>(def, ctx))
+                            && value.defining_op().is_none_or(|def| {
+                                !crate::is_any::<(StringConstOp, crate::GlobalOp)>(ctx, def)
+                            })
                     });
             if !call && !wait {
                 let throws = crate::intrinsics::may_throw(ctx, op);
@@ -400,7 +459,9 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
                         .is::<crate::types::PromiseType>()
                 });
             effects.unknown_helper_bound |= foreign
-                || intrinsic.is_some_and(|i| i.policy().allocation == Allocation::Conservative)
+                || intrinsic.is_some_and(|i| {
+                    i.policy().allocation == Allocation::Conservative && !i.bounded_buffer(ctx, op)
+                })
                 || matches!(kind, OperationKind::Stringify | OperationKind::JsonDecode);
             if let Some(target) = target {
                 callees[index].push(target);
@@ -417,6 +478,7 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
                     shrinks_arrays: true,
                     writes_operands: true,
                     task_state: true,
+                    retention: Retention::Unknown,
                     unknown_helper_bound: true,
                     ..effects
                 };

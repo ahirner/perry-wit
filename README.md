@@ -48,6 +48,7 @@ The handbook's Authoring chapter covers commands, HTTP handlers and the project 
 
 Enter the pinned development shell with `direnv allow` or `nix develop`.
 It provides Rust, Node.js, TypeScript, Wasmtime and `wasm-tools`, sets `WASI_WIT_PATH` to the WASI 0.3 packages, and shares runtime builds through `PERRY_RUNTIME_TARGET_DIR`.
+The [Verus crate](proofs/README.md) checks selected production decisions and their work bounds independently of Cargo.
 
 ```sh
 cargo fetch --manifest-path runtime/Cargo.toml --locked    # once: runtime builds run offline

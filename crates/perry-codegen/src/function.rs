@@ -71,8 +71,7 @@ pub(crate) struct FunctionLowering<'s, 'e> {
     pub(crate) root_stack: Option<Value>,
     /// Bounded activation storage of the frame-tier records, if any.
     pub(crate) local_frame: Option<Value>,
-    /// Offset of each frame-tier allocation in [Self::local_frame].
-    pub(crate) frame_slots: HashMap<Ptr<Operation>, u32>,
+    pub(crate) record_slots: HashMap<Ptr<Operation>, crate::memory::RecordStorage>,
     /// While lowering canonical arguments: allocations are roots until the call returns.
     pub(crate) canonical_borrows: bool,
     /// Rollback state for the active canonical lowering transaction.
@@ -102,7 +101,7 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
             root_frame: RootFrame::default(),
             root_stack: None,
             local_frame: None,
-            frame_slots: HashMap::new(),
+            record_slots: HashMap::new(),
             canonical_borrows: false,
             boundary_tx: BoundaryRollback::default(),
         }
@@ -137,7 +136,7 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
         lowering.results = results;
         lowering.map_blocks(ctx, mir, Some(entry))?;
         lowering.enter_roots(ctx, mir, effects.may_collect)?;
-        lowering.prepare_frame_storage(ctx, mir)?;
+        lowering.prepare_record_storage(ctx, mir)?;
         lowering
             .blocks
             .insert(mir.get_entry_block(ctx), lowering.block);

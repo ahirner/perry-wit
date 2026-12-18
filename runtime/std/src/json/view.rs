@@ -327,11 +327,7 @@ pub(super) fn array_length(value: Json) -> Option<u32> {
 fn to_length_with(value: Json, inherited: bool) -> u64 {
     indexed_length(value).map(u64::from).unwrap_or_else(|| {
         let name = Name::from_bytes(b"length");
-        let length = if inherited {
-            properties::read(value, name, false)
-        } else {
-            properties::read_own(value, name)
-        };
+        let length = properties::read(value, name, Read::data(inherited));
         let n = json_to_number(length, inherited);
         (n as u64).min((1 << 53) - 1)
     })
@@ -828,15 +824,11 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
                 (index < count && order::field_present(origin, count, index, name))
                     .then(|| field(origin, schema, index))
             }
-            kind @ (d::JSON_BYTES | d::JSON_INT32_ARRAY) => elements(origin, kind)?
-                .get(array_index(name)?)
-                .map(std_json_from_number),
-            d::ARRAY | d::JSON_TUPLE => {
-                let length = array_length(value)?;
-                if name == b"length" {
-                    return Some(std_json_from_number(f64::from(length)));
-                }
-                indexed_slot(origin, schema, array_index(name).filter(|&i| i < length)?)
+            d::ARRAY | d::JSON_TUPLE if name == b"length" => {
+                Some(std_json_from_number(f64::from(array_length(value)?)))
+            }
+            d::JSON_BYTES | d::JSON_INT32_ARRAY | d::ARRAY | d::JSON_TUPLE => {
+                own_element(value, array_index(name)?)
             }
             d::JSON_DICTIONARY => {
                 let schema = node(count);
@@ -1060,7 +1052,7 @@ pub(crate) extern "C" fn std_json_snapshot(value: Json) -> *mut u8 {
             OBJECT,
             own_keys(value, Keys::Enumerable)
                 .values()
-                .map(|name| (properties::read_own(value, Name::of(name)), name)),
+                .map(|name| (properties::read(value, Name::of(name), Read::Own), name)),
         )
     }
 }

@@ -38,8 +38,7 @@ impl FunctionLowering<'_, '_> {
         let mut args = Vec::with_capacity(2);
         let count = op.deref(ctx).get_num_operands();
         for index in 0..count {
-            let operand = op.deref(ctx).get_operand(index);
-            args.push(self.cast_operand(ctx, operand, integer_ty)?.scalar()?);
+            args.push(self.cast_operand(ctx, op, index, integer_ty)?.scalar()?);
         }
         if intrinsic == Intrinsic::BitNot {
             args.push(self.i32_const(ctx, -1));

@@ -42,21 +42,11 @@ impl Shapes<'_> {
 
 impl Shapes<'_, Preparing<'_>> {
     pub(super) fn callable_type(&mut self, ctx: &Context, ty: Ty) -> Result<Option<TypeHandle>> {
-        let types = &*self.types.source;
-        let mut cases = Vec::new();
-        let mut absent = None;
-        for &member in types.alternatives(&ty) {
-            if let TyKind::Func(identity) = types.kind(member) {
-                cases.push((func_tag(identity), self.callable_environment(identity)));
-            } else if let Some(state) = member.absence() {
-                absent = perry_mir::Absence::join_optional(absent, Some(state));
-            } else {
-                return Ok(None);
-            }
-        }
-        if cases.is_empty() {
+        let Some((cases, absent)) = self.types.source.functions::<_, Vec<_>>(ty, |identity| {
+            Some((func_tag(identity), self.callable_environment(identity)))
+        }) else {
             return Ok(None);
-        }
+        };
         let union = cases.len() > 1;
         let fields = cases
             .into_iter()

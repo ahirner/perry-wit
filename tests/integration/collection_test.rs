@@ -2,6 +2,14 @@
 use crate::node_oracle::assert_numbers;
 
 #[test]
+fn handler_lookup_precedes_arguments_and_delegation_saves_only_next() -> anyhow::Result<()> {
+    assert_numbers(
+        include_str!("../fixtures/observations/delegation.ts"),
+        &[("run", &[1.], 52.), ("run", &[0.], 3.)],
+    )
+}
+
+#[test]
 fn generator_callback_yields_through_its_declared_type() -> anyhow::Result<()> {
     assert_numbers(
         r#"
@@ -95,8 +103,15 @@ export function captured() {
         value = 2;
         yield value;
     }
-    const it = sequence();
-    return it.next().value === undefined && it.next().value === null && it.next().value === 2 ? 1 : 0;
+    const it: any = sequence();
+    const next = it.next;
+    try { next.call(Object.create(it)); return -1; }
+    catch (error) { if (!(error instanceof TypeError)) return -2; }
+    if (it.next().value !== undefined) return -3;
+    for (let i = 0; i < 16; i++) it["field" + i] = i;
+    delete it.field4;
+    Object.freeze(it);
+    return next.call(it).value === null && it.next().value === 2 && it.field12 === 12 ? 1 : 0;
 }
 
 export function pattern() {
@@ -839,6 +854,23 @@ export function tupleJoinAliases() {
 fn iteration_binds_each_value_after_reading_the_live_source() -> anyhow::Result<()> {
     assert_numbers(
         r#"
+export function modes(flag: number) {
+    const source = [1], alias: any = source;
+    const key: any = flag ? Symbol.iterator : "extra";
+    alias[key] = () => [7].values();
+    function first(...args: number[]) { return args[0]; }
+    function read(items: number[]) {
+        for (const n of items) return n;
+        return -1;
+    }
+    function* relay() { yield* source; }
+    const iterated = read(source);
+    if (source[Symbol.iterator]().next().value !== iterated) return -1;
+    if (Array.from(source)[0] !== iterated) return -2;
+    return first.apply(null, source) * 1000 + first(...source) * 100
+        + iterated * 10 + Number(relay().next().value);
+}
+
 export function run() {
     const values = [1, 2];
     const alias = values;
@@ -901,6 +933,8 @@ export function saved() {
 "#,
         &[
             ("run", &[], 314.0),
+            ("modes", &[1.], 1777.),
+            ("modes", &[0.], 1111.),
             ("closed", &[], 1.0),
             ("saved", &[], 7.0),
             ("projected", &[], 1.0),

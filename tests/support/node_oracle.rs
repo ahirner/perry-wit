@@ -5,6 +5,14 @@ use wasmtime::Val;
 
 /// Run the same numeric export calls in Node and a memory-checked Wasm instance.
 pub(crate) fn assert_numbers(source: &str, cases: &[(&str, &[f64], f64)]) -> Result<()> {
+    assert_exports("oracle.ts", source, cases)
+}
+
+pub(crate) fn assert_exports(
+    file: &str,
+    source: &str,
+    cases: &[(&str, &[f64], f64)],
+) -> Result<()> {
     let mut script = tempfile::Builder::new().suffix(".mts").tempfile()?;
     writeln!(script, "{source}")?;
     for (export, args, _) in cases {
@@ -27,7 +35,7 @@ pub(crate) fn assert_numbers(source: &str, cases: &[(&str, &[f64], f64)]) -> Res
     );
     let stdout = String::from_utf8(output.stdout).context("Node oracle stdout is not UTF-8")?;
     let mut lines = stdout.lines();
-    let mut program = Program::checked(source, "oracle.ts");
+    let mut program = Program::checked(source, file);
     program.stress_collection(true);
     for (export, args, expected) in cases {
         let oracle = lines
@@ -37,7 +45,11 @@ pub(crate) fn assert_numbers(source: &str, cases: &[(&str, &[f64], f64)]) -> Res
         assert_eq!(oracle, *expected, "Node {export}({args:?})");
         let args: Vec<_> = args.iter().map(|value| Val::F64(value.to_bits())).collect();
         let (results, _) = program.call(export, &args);
-        assert_eq!(results[0].unwrap_f64(), oracle, "Wasm {export}({args:?})");
+        assert_eq!(
+            results[0].f64(),
+            Some(oracle),
+            "Wasm {file} {export}({args:?}) {results:?}"
+        );
         assert!(matches!(results.len(), 1 | 2), "{export}: {results:?}");
         if let Some(status) = results.get(1) {
             assert_eq!(status.unwrap_i32(), 0, "{export}: unexpected throw");

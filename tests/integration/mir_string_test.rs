@@ -425,6 +425,13 @@ export function named(n: number) {
   if (splitBy('ax', /x/)[0].toUpperCase() !== 'A') return -25;
   const many = splitBy('x'.repeat(32), skipped);
   if (many.length !== 97 || many[1] !== undefined || many[94] !== undefined || many[95] !== 'x' || many[96] !== '') return -26;
+  const absent = /(?<absent>y){0}x/;
+  if (absent.exec("x")?.groups?.absent !== undefined || "x".replace(absent, "[$1]") !== "[]") return -37;
+  const repeated = /(?:a(?<last>b)?)+/;
+  if (repeated.exec("aba")?.groups?.last !== undefined || "aba".split(repeated).join("|") !== "||") return -38;
+  if ("ab".replace(/((a)|(b))+/, "$1:$2:$3") !== "b::b") return -39;
+  const whole = /((((((((((ab))))))))))/;
+  if ("ab".replace(whole, "$10") !== "ab" || splitBy("xabz", whole).length !== 12) return -40;
   const fixed = /aé|猫/u.exec('é猫');
   if (fixed === null || fixed.index !== 1 || fixed[0] !== '猫') return -27;
   const variable = /[a猫]/u.exec('é猫');

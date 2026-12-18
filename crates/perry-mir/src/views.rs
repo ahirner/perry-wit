@@ -1,4 +1,5 @@
 //! Alias-preserving widening of closed aggregates with identical storage layouts.
+use crate::join::Monotone;
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract};
 use crate::types::{ArrayType, ByteInputType, BytesType, OptionalType, RecordType, VariantType};
@@ -69,9 +70,7 @@ impl Relation {
             b.downcast_ref::<OptionalType>(),
         ) {
             let (from, to) = (a.absence(), b.absence());
-            return (!from.admits_null() || to.admits_null())
-                && (!from.admits_undefined() || to.admits_undefined())
-                && self.accepts(ctx, a.value(), b.value(), seen);
+            return from.is_subset_of(to) && self.accepts(ctx, a.value(), b.value(), seen);
         }
         if let (Some(a), Some(b)) = (a.downcast_ref::<ArrayType>(), b.downcast_ref::<ArrayType>()) {
             return self.accepts(ctx, a.element(), b.element(), seen);

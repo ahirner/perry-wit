@@ -423,6 +423,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             || idx_ty == Ty::SYMBOL
             || matches!(index, Expr::WellKnownSymbol(_))
         {
+            if let Some(value) = indexed
+                && self.may_index(idx_ty)
+            {
+                self.make_dynamic(value);
+            }
             self.reach_homes(receiver);
             self.record_key(s.inst, receiver, (key, idx_ty), MemberRead::Exact);
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
@@ -592,9 +597,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && let Some(path) = crate::narrowing::path(site)
             {
                 let narrowed = self.guarded_read(&path, ty);
-                if narrowed != ty
-                    && !matches!(narrowed, Ty::BOTTOM | Ty::NEVER | Ty::VOID | Ty::NULL)
-                {
+                if narrowed != ty && narrowed != Ty::BOTTOM && !narrowed.is_nullish_or_never() {
                     self.narrow_read(s.inst, site, narrowed)?;
                     return Ok(narrowed);
                 }
@@ -872,7 +875,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_key(s.inst, obj_ty, (key, ty), MemberRead::Integrity);
         }
         if let hir_compat::MemberKey::Computed(index, _) = key {
-            self.note_symbol_key(s.inst, obj_ty, Some(index), ty);
+            self.note_symbol_key(s.inst, Some(index), ty);
         }
         // A delete from an error removes an own property of its dynamic view.
         if self.types.alternatives(&obj_ty).iter().any(|&a| {

@@ -8,7 +8,8 @@ export function initializeMap<I>(this: unknown, entries: I): void {
   if (entries === null || entries === undefined) { return; }
   for (const entry of entries) {
     if (!isObject(entry)) { throw new TypeError("Iterator value is not an entry object"); }
-    this.set(entry[0], entry[1]);
+    const pair = entry!;
+    this.set(pair[0], pair[1]);
   }
 }
 

@@ -46,7 +46,7 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     pub(super) fn json_put(&mut self, ctx: &mut Context, object: Value, name: &str, value: Value) {
         let key = self.string(ctx, name);
-        self.intrinsic_void(ctx, Intrinsic::JsonSet, vec![object, key, value]);
+        self.intrinsic_void(ctx, VoidIntrinsic::JsonSet, vec![object, key, value]);
     }
 
     /// The heritage of a class whose `extends` clause is `parent`: a built-in constructor that a
@@ -77,9 +77,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             Heritage::Class(parent) => (parent, self.json_get(ctx, parent, "prototype")),
             Heritage::Value { parent, prototype } => (parent, prototype),
         };
-        self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![proto, base]);
+        self.intrinsic_void(ctx, VoidIntrinsic::JsonLinkPrototype, vec![proto, base]);
         let Heritage::Value { .. } = heritage else {
-            self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![class, parent]);
+            self.intrinsic_void(ctx, VoidIntrinsic::JsonLinkPrototype, vec![class, parent]);
             return Ok(());
         };
         let null = self.is_null(ctx, parent)?;
@@ -87,7 +87,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let linked = self.new_block(ctx, "linked");
         self.branch(ctx, null, linked, link);
         self.switch_to(link);
-        self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![class, parent]);
+        self.intrinsic_void(ctx, VoidIntrinsic::JsonLinkPrototype, vec![class, parent]);
         self.jump(ctx, linked);
         self.switch_to(linked);
         Ok(())
@@ -559,7 +559,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let prefix = self.i32(ctx, prefix);
             self.intrinsic_void(
                 ctx,
-                Intrinsic::JsonSetFunctionName,
+                VoidIntrinsic::JsonSetFunctionName,
                 vec![func, member.key, prefix],
             );
         }

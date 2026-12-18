@@ -21,29 +21,35 @@ use pliron::{
     pass::{Analysis, AnalysisManager},
     result::Result,
     r#type::{TypeHandle, Typed, TypedHandle},
-    utils::table::{HMap, HSet, IMap},
+    utils::table::{HMap, HSet, IMap, ISet},
     value::Value,
 };
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 
+mod carriers;
 mod domains;
+use carriers::{ArgumentDomain, Fact, Range, ResultDomain};
+use perry_abi::layout::numeric::{Integer, Interval};
 pub(crate) mod guards;
 mod heap;
 pub(crate) mod paths;
+mod ports;
 mod rewrite;
+mod selection;
+use ports::{Argument, Contract, Delta, Port, declared};
+mod binding;
+use binding::Signature;
+use binding::{Binding, Family};
+use selection::{Callee, Dependency};
 mod transfer;
-use domains::{
-    Fact, Integer, Interval, MirInteger, Range, ResultDomain, arithmetic_range, comparison_domain,
-    constant_range, integer_arithmetic, literal,
-};
+use domains::{MirInteger, arithmetic_range, comparison_domain, integer_arithmetic, integral};
+pub(crate) use domains::{constant, literal};
 #[cfg(test)]
 pub(crate) use rewrite::verify_lossless_module;
 pub(crate) use rewrite::{specialize, verify_lossless_operations};
 mod value;
-pub(crate) use value::RegexOrigin;
-use value::{Demand, Presence, Representation, ValueFacts, ValueState};
+use value::{Demand, Outcomes, Presence, Representation, ValueFacts, ValueState, Width};
 mod outcomes;
-use outcomes::Outcomes;
 pub(crate) use outcomes::project_fulfilled;
 
 pliron::dict_key!(WIT_SIGNATURE, "perry_wit_signature");
@@ -102,11 +108,6 @@ fn integer_signature(
     )
 }
 
-/// The declared WIT integer domain at `position`, if the signature has one there.
-fn declared(domains: &[Option<Integer>], position: usize) -> Option<Integer> {
-    domains.get(position).copied().flatten()
-}
-
 /// Functions the host or the runtime enters: exports, the module initializer and `main`.
 fn is_entry(ctx: &Context, function: &FuncOp) -> bool {
     let name = function.get_symbol_name(ctx);
@@ -126,37 +127,7 @@ pub fn specialized_implementation(ctx: &Context, function: &FuncOp) -> Identifie
         .unwrap_or_else(|| function.get_symbol_name(ctx))
 }
 
-/// Each context argument has exactly one representation constraint.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum ArgumentDomain {
-    Original,
-    Integer(Integer),
-    Numeric,
-}
-
-impl ArgumentDomain {
-    fn integer(self) -> Option<Integer> {
-        match self {
-            Self::Integer(integer) => Some(integer),
-            Self::Original | Self::Numeric => None,
-        }
-    }
-}
-
-impl From<Option<Integer>> for ArgumentDomain {
-    fn from(integer: Option<Integer>) -> Self {
-        integer.map_or(Self::Original, Self::Integer)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Key {
-    function: Identifier,
-    args: Vec<ArgumentDomain>,
-    results: Vec<ResultDomain>,
-    /// Whether this context represents a specialized clone of `function`.
-    specialize: bool,
-}
+type Key = binding::ContextKey<Identifier>;
 
 impl Key {
     /// The context of `function` for integer argument and result domains, no numeric arguments.
@@ -168,8 +139,10 @@ impl Key {
     ) -> Self {
         Self {
             function,
-            args: args.into_iter().map(ArgumentDomain::from).collect(),
-            results: results.into_iter().map(ResultDomain::from).collect(),
+            signature: Signature {
+                args: args.into_iter().map(ArgumentDomain::from).collect(),
+                results: results.into_iter().map(ResultDomain::from).collect(),
+            },
             specialize,
         }
     }
@@ -192,9 +165,9 @@ struct Body {
     /// The function's own type, resolved once so later phases need not re-check it.
     signature: TypedHandle<FunctionType>,
     constraints: Vec<Constraint>,
-    dependents: HMap<Value, Vec<usize>>,
-    parameters: Vec<Value>,
-    returns: Vec<Ptr<Operation>>,
+    dependents: HMap<Value, Vec<Dependency>>,
+    parameters: ISet<Value>,
+    returns: Vec<ISet<Value>>,
     declared_args: Vec<Option<Integer>>,
     declared_results: Vec<Option<Integer>>,
     effects: crate::effects::LocalEffects,
@@ -203,11 +176,25 @@ struct Body {
 }
 
 impl Body {
+    fn contract(&self, asynchronous: bool) -> Contract<'_> {
+        Contract {
+            args: &self.declared_args,
+            results: &self.declared_results,
+            asynchronous,
+        }
+    }
+
     fn new(ctx: &Context, function: FuncOp, effects: crate::effects::LocalEffects) -> Result<Self> {
         let fn_ty = function.get_type(ctx);
         let mut constraints = Vec::new();
-        let mut dependents: HMap<Value, Vec<usize>> = HMap::new();
-        let mut returns = Vec::new();
+        let mut dependents: HMap<Value, Vec<Dependency>> = HMap::new();
+        let mut listen = |value, constraint, port| {
+            dependents
+                .entry(value)
+                .or_insert_with(|| Vec::with_capacity(2))
+                .push(Dependency { constraint, port });
+        };
+        let mut returns = Vec::<ISet<Value>>::new();
         let signature = wit_function_type(ctx, &function)?;
         let exported = crate::calls::is_exported(ctx, &function);
         let mut has_integer_constraints = !exported && signature.is_some();
@@ -219,7 +206,12 @@ impl Body {
             }
             constraints.push(Constraint::Op { op, kind });
             if kind == OperationKind::Return {
-                returns.push(op);
+                for (pos, value) in op.deref(ctx).operands().enumerate() {
+                    if pos == returns.len() {
+                        returns.push(ISet::default());
+                    }
+                    returns[pos].insert(value);
+                }
             }
             if !has_integer_constraints
                 && ((Operation::get_op::<NumericCastOp>(op, ctx).is_some()
@@ -237,15 +229,30 @@ impl Body {
             {
                 has_integer_constraints = true;
             }
-            for value in op.deref(ctx).operands().chain(op.deref(ctx).results()) {
-                dependents.entry(value).or_default().push(index);
+            if let OperationKind::Call { .. } = kind {
+                for (position, value) in op.deref(ctx).operands().enumerate() {
+                    listen(
+                        value,
+                        index,
+                        Port::Input(position, Argument::of(ctx, value)),
+                    );
+                }
+                for (position, value) in op.deref(ctx).results().enumerate() {
+                    listen(value, index, Port::Output(position));
+                }
+            } else if op.deref(ctx).get_num_successors() == 0 {
+                // Branch conditions have a fixed demand. Changes to forwarded values
+                // already reach their destinations through the edge constraints.
+                for value in op.deref(ctx).operands().chain(op.deref(ctx).results()) {
+                    listen(value, index, Port::Local);
+                }
             }
             for (position, to) in pliron_control::forwarded_arguments(ctx, op) {
                 let from = op.deref(ctx).get_operand(position);
                 let index = constraints.len();
                 constraints.push(Constraint::Edge { from, to });
-                dependents.entry(from).or_default().push(index);
-                dependents.entry(to).or_default().push(index);
+                listen(from, index, Port::Local);
+                listen(to, index, Port::Local);
             }
         }
         let (declared_args, declared_results) = match signature {
@@ -309,7 +316,7 @@ impl FactLimits {
 #[derive(Default)]
 struct State {
     values: IMap<Value, ValueState>,
-    calls: IMap<Ptr<Operation>, usize>,
+    calls: IMap<Ptr<Operation>, Binding>,
     results: Vec<ResultFact>,
     callers: BTreeSet<(usize, usize)>,
     origins: IMap<Value, BTreeSet<usize>>,
@@ -320,12 +327,13 @@ struct State {
 #[derive(Clone, Copy, Default)]
 struct ResultFact {
     facts: ValueFacts,
+    demand: Demand,
     heap: Option<heap::CellId>,
 }
 
 impl State {
-    fn demand(&mut self, value: Value, incoming: Demand) -> bool {
-        incoming != Demand::None && self.values.entry(value).or_default().require(incoming)
+    fn child(&self, op: Ptr<Operation>) -> Option<usize> {
+        self.calls.get(&op).and_then(|link| link.child())
     }
 
     fn value(&self, value: Value) -> ValueFacts {
@@ -351,27 +359,28 @@ impl State {
         self.usage(value) == Demand::Original
     }
     fn width(&self, value: Value) -> Option<Integer> {
-        self.usage(value).width().map(Integer::register)
+        self.usage(value).register()
     }
 
     fn representation(&self, value: Value) -> Option<Integer> {
         match self.fact(value) {
             Fact::Integer(integer) => Some(integer),
             // A literal takes a demanded width only when every value it can hold fits.
-            Fact::Literal { .. } => {
-                let facts = self.value(value);
-                self.width(value).filter(|&required| {
-                    !facts.inexact
-                        && match facts.range {
-                            Range::Bounds(interval) => interval.fits(required),
-                            Range::Bottom => true,
-                            Range::Unknown => false,
-                        }
-                })
-            }
+            Fact::Literal => self
+                .width(value)
+                .filter(|&required| self.range(value).fits(required)),
             _ => None,
         }
     }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CallWork {
+    pub(crate) decisions: usize,
+    pub(crate) slots: usize,
+    pub(crate) arguments: usize,
+    pub(crate) returns: usize,
 }
 
 /// Cached analysis result for an unchanged module. Domain propagation implements Perry
@@ -383,9 +392,11 @@ pub struct ProgramFacts {
     roots: Vec<(FuncOp, usize)>,
     generic: HMap<Ptr<Operation>, usize>,
     pub(crate) constraint_visits: usize,
+    #[cfg(test)]
+    pub(crate) call_work: CallWork,
     /// Alias sets collapsed to a typed summary after exceeding 32 allocation sites.
     pub(crate) summarized_heap_sets: usize,
-    /// Specialized call contexts collapsed to a summary context after exceeding 32 precise contexts per function.
+    /// Requests served by the shared summary after a function reaches its precision limit.
     pub(crate) summarized_contexts: usize,
     /// Value or result intervals widened to domain bounds after expanding more than once.
     range_widenings: usize,
@@ -402,8 +413,14 @@ impl ProgramFacts {
     /// contributed to a monotone join, which can be wider than the final return domain.
     fn definition_domain(&self, ctx: &Context, id: usize, value: Value) -> Fact {
         let state = &self.states[id];
-        if let Some(child) = value.defining_op().and_then(|op| state.calls.get(&op))
-            && let Some(result) = self.states[*child].results.get(value.find_index(ctx))
+        // Await projects the payload of the selected call, including after
+        // a wider provisional producer has been replaced.
+        let producer = match value.defining_op() {
+            Some(op) if Operation::is_op::<AwaitOp>(op, ctx) => op.deref(ctx).get_operand(0),
+            _ => value,
+        };
+        if let Some(child) = producer.defining_op().and_then(|op| state.child(op))
+            && let Some(result) = self.states[child].results.get(producer.find_index(ctx))
         {
             result.facts.domain
         } else {
@@ -441,11 +458,8 @@ impl ProgramFacts {
     /// The interval `value` lies in under every call context of its function, when proven.
     /// A bounded value is integral even if its type is a number: intervals start from integer
     /// constants and grow only through `+`, `-` and `*` of bounded operands.
-    pub fn integral_interval(&self, ctx: &Context, value: Value) -> Option<(i128, i128)> {
-        match self.range(ctx, value) {
-            Range::Bounds(Interval { lower, upper }) => Some((lower, upper)),
-            Range::Bottom | Range::Unknown => None,
-        }
+    pub fn integral_interval(&self, ctx: &Context, value: Value) -> Option<Interval> {
+        self.range(ctx, value).interval()
     }
 
     /// Whether every observed value is an integer exactly representable as a number.
@@ -459,22 +473,16 @@ impl ProgramFacts {
             .map_or(Range::Unknown, |facts| facts.range)
     }
 
-    pub fn regex_shape(&self, ctx: &Context, value: Value) -> Option<crate::RegexShape> {
-        match self.regex_origin(ctx, value) {
-            RegexOrigin::Pattern(shape) => Some(shape),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn regex_origin(&self, ctx: &Context, value: Value) -> RegexOrigin {
+    pub fn regex_shape(&self, ctx: &Context, value: Value) -> crate::RegexShape {
         self.value_facts(ctx, value)
-            .map_or(RegexOrigin::Other, |facts| facts.regex)
+            .and_then(|facts| facts.regex)
+            .unwrap_or_default()
     }
 
     /// Whether a reachable value can only be null or undefined.
     pub fn definitely_absent(&self, ctx: &Context, value: Value) -> bool {
         let states = self.presence(ctx, value);
-        !states.is_empty() && states.intersect(Presence::PRESENT).is_empty()
+        states.absent.is_some() && !states.present
     }
 
     fn presence(&self, ctx: &Context, value: Value) -> Presence {
@@ -523,131 +531,66 @@ impl ProgramFacts {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum Work {
-    Operation(usize, usize),
-    OpenObject(heap::ObjectId),
-}
+mod requirements;
+type Work = requirements::Job<heap::ObjectId>;
+type Worklist = requirements::Queue<heap::ObjectId, HSet<Work>>;
 
-#[derive(Default)]
-struct Worklist {
-    pending: VecDeque<Work>,
-    queued: HSet<Work>,
-}
-
-impl Worklist {
-    fn insert(&mut self, work: Work) {
-        if self.queued.insert(work) {
-            self.pending.push_back(work);
-        }
+impl crate::worklist::Marks<Work> for HSet<Work> {
+    fn enable(&mut self, item: Work) -> bool {
+        self.insert(item)
     }
-
-    fn pop(&mut self) -> Option<Work> {
-        let work = self.pending.pop_front()?;
-        self.queued.remove(&work);
-        Some(work)
+    fn disable(&mut self, item: Work) -> bool {
+        self.remove(&item)
+    }
+    fn marked(&self, item: Work) -> bool {
+        self.contains(&item)
     }
 }
 
 struct Solver {
     limits: FactLimits,
     analysis: ProgramFacts,
-    contexts: HMap<Key, usize>,
-    precise_counts: HMap<Identifier, usize>,
-    summary_contexts: HMap<Identifier, usize>,
+    families: HMap<Identifier, Family>,
     work: Worklist,
 }
 
 impl Solver {
-    /// Whether context `id` is the shared summary of its function's surplus specializations.
-    fn is_summary(&self, id: usize) -> bool {
-        self.summary_contexts.get(&self.analysis.keys[id].function) == Some(&id)
-    }
-
-    fn summary_key(&self, ctx: &Context, key: &Key) -> Key {
-        let body = &self.analysis.bodies[&key.function];
-        let is_async = crate::calls::is_async(ctx, &body.function);
-        let args = body
-            .parameters
-            .iter()
-            .enumerate()
-            .map(|(idx, param)| {
-                let ty = param.get_type(ctx);
-                if let Some(integer) =
-                    declared(&body.declared_args, idx).or_else(|| Integer::from_type(ctx, ty))
-                {
-                    return ArgumentDomain::Integer(integer);
-                }
-                // Unconstrained numbers stay lossless unless an async payload keeps its carrier.
-                let number = crate::optional::present_type(ctx, ty);
-                if !is_async && number.deref(ctx).is::<pliron::builtin::types::FP64Type>() {
-                    ArgumentDomain::Numeric
-                } else {
-                    ArgumentDomain::Original
-                }
-            })
-            .collect();
-        let res_types = body.signature.deref(ctx).res_types();
-        let results = (0..key.results.len())
-            .map(|idx| {
-                let integer = declared(&body.declared_results, idx)
-                    .or_else(|| Integer::from_type(ctx, *res_types.get(idx)?));
-                let unknown = if is_async {
-                    ResultDomain::Original
-                } else {
-                    ResultDomain::Inferred
-                };
-                integer.map_or(unknown, ResultDomain::Integer)
-            })
-            .collect();
-        Key {
-            function: key.function.clone(),
-            args,
-            results,
-            specialize: true,
+    fn install(
+        &mut self,
+        ctx: &Context,
+        callee: &Identifier,
+        admission: binding::Admission,
+    ) -> Result<usize> {
+        if admission.summarized {
+            self.analysis.summarized_contexts += 1;
         }
-    }
-
-    fn context(&mut self, ctx: &Context, key: Key) -> Result<usize> {
-        if let Some(&id) = self.contexts.get(&key) {
-            return Ok(id);
+        match admission.added {
+            None => Ok(admission.id),
+            Some(signature) => self.allocate_context(
+                ctx,
+                Key {
+                    function: callee.clone(),
+                    signature,
+                    specialize: true,
+                },
+            ),
         }
-        if key.specialize {
-            if let Some(&id) = self.summary_contexts.get(&key.function) {
-                self.analysis.summarized_contexts += 1;
-                self.contexts.insert(key, id);
-                return Ok(id);
-            }
-            let count = self.precise_counts.entry(key.function.clone()).or_insert(0);
-            if *count >= self.limits.max_precise_contexts {
-                self.analysis.summarized_contexts += 1;
-                let summary = self.summary_key(ctx, &key);
-                let id = match self.contexts.get(&summary).copied() {
-                    Some(id) => id,
-                    None => self.allocate_context(ctx, summary)?,
-                };
-                self.summary_contexts.insert(key.function.clone(), id);
-                self.contexts.insert(key, id);
-                return Ok(id);
-            }
-            *count += 1;
-        }
-        self.allocate_context(ctx, key)
     }
 
     fn allocate_context(&mut self, ctx: &Context, key: Key) -> Result<usize> {
         let id = self.analysis.keys.len();
-        self.contexts.insert(key.clone(), id);
         let body = &self.analysis.bodies[&key.function];
         let mut state = State {
-            results: vec![ResultFact::default(); key.results.len()],
+            results: vec![ResultFact::default(); key.signature.results.len()],
             summary: crate::effects::Summary {
                 effects: body.effects.effects,
                 ..Default::default()
             },
             ..State::default()
         };
-        for (position, (&parameter, domain)) in body.parameters.iter().zip(&key.args).enumerate() {
+        for (position, (&parameter, domain)) in
+            body.parameters.iter().zip(&key.signature.args).enumerate()
+        {
             if crate::types::is_reference(ctx, parameter.get_type(ctx)) {
                 state.origins.insert(parameter, BTreeSet::from([position]));
             }
@@ -664,11 +607,11 @@ impl Solver {
                     } else {
                         Range::Bottom
                     },
-                    |domain| Range::Bounds(domain.bounds()),
+                    |domain| Range::Bounds(domain.limits()),
                 ),
             );
             if body.external {
-                facts.regex = RegexOrigin::Other;
+                facts.regex = Some(crate::RegexShape::default());
                 facts.outcome = Outcomes::unknown(ctx, parameter.get_type(ctx));
             }
             facts.presence = Presence::declared(ctx, parameter.get_type(ctx));
@@ -686,15 +629,49 @@ impl Solver {
         Ok(id)
     }
 
-    fn changed(&mut self, id: usize, value: Value) {
+    fn changed(&mut self, id: usize, value: Value, change: Option<(ValueState, ValueState)>) {
         let body = &self.analysis.bodies[&self.analysis.keys[id].function];
         let dependents = body.dependents.get(&value).into_iter().flatten();
-        let parameter = body.parameters.contains(&value);
-        for &constraint in dependents {
+        let parameter = body.parameters.get_index_of(&value);
+        let mut request = None;
+        for &Dependency { constraint, port } in dependents {
             self.work.insert(Work::Operation(id, constraint));
+            if let Some(position) = port.argument(change) {
+                self.work.insert(Work::Argument(id, constraint, position));
+            }
+            if let Some((before, after)) = change
+                && let Constraint::Op {
+                    op,
+                    kind: OperationKind::Call { asynchronous },
+                } = body.constraints[constraint]
+                && let Some(link) = self.analysis.states[id].calls.get_mut(&op)
+                && let Some(child) = link.child()
+            {
+                let function = &self.analysis.keys[child].function;
+                let callee = &self.analysis.bodies[function];
+                if let Some((position, demand)) = link.refresh(
+                    port,
+                    callee.contract(asynchronous),
+                    before,
+                    after,
+                    &self.families[function],
+                    &self.analysis.keys,
+                ) {
+                    request = Some((child, position, demand));
+                }
+            }
         }
-        if parameter {
-            self.notify_callers(id);
+        if self.analysis.keys[id].specialize
+            && let Some(position) = parameter
+            && change.is_some_and(|(before, after)| before.demand() != after.demand())
+            && declared(&body.declared_args, position).is_none()
+        {
+            for &(caller, index) in &self.analysis.states[id].callers {
+                self.work.insert(Work::Argument(caller, index, position));
+            }
+        }
+        if let Some((child, position, demand)) = request {
+            self.require_result(child, position, demand);
         }
     }
 
@@ -716,19 +693,18 @@ impl Solver {
         let previous = target.len();
         target.extend(from.iter().copied());
         if previous != target.len() {
-            self.changed(id, to);
+            self.changed(id, to, None);
         }
     }
 
     fn escape(&mut self, id: usize, value: Value) {
         let state = &mut self.analysis.states[id];
-        let previous = state.summary.escapes.len();
-        state
-            .summary
-            .escapes
-            .extend(state.origins.get(&value).into_iter().flatten().copied());
-        if previous != state.summary.escapes.len() {
-            self.notify_callers(id);
+        for &position in state.origins.get(&value).into_iter().flatten() {
+            if state.summary.escapes.insert(position) && !self.analysis.keys[id].specialize {
+                for &(caller, index) in &state.callers {
+                    self.work.insert(Work::Argument(caller, index, position));
+                }
+            }
         }
     }
 }
@@ -765,6 +741,8 @@ impl Analysis for ProgramFacts {
                 roots: Vec::new(),
                 generic: HMap::new(),
                 constraint_visits: 0,
+                #[cfg(test)]
+                call_work: CallWork::default(),
                 summarized_heap_sets: 0,
                 summarized_contexts: 0,
                 range_widenings: 0,
@@ -782,10 +760,8 @@ impl Analysis for ProgramFacts {
                     })
                 }),
             },
-            contexts: HMap::new(),
-            precise_counts: HMap::new(),
-            summary_contexts: HMap::new(),
-            work: Worklist::default(),
+            families: HMap::new(),
+            work: Worklist::new(HSet::default()),
         };
         let persistent = solver
             .analysis
@@ -800,7 +776,8 @@ impl Analysis for ProgramFacts {
             let name = function.get_symbol_name(ctx);
             let ty = solver.analysis.bodies[&name].signature;
             let (args, results) = integer_signature(ctx, ty);
-            let generic = solver.context(ctx, Key::new(name.clone(), args, results, false))?;
+            let generic =
+                solver.allocate_context(ctx, Key::new(name.clone(), args, results, false))?;
             solver
                 .analysis
                 .generic
@@ -820,18 +797,32 @@ impl Analysis for ProgramFacts {
             }
             let (args, results) = integer_signature(ctx, signature.unwrap_or(ty));
             let mut key = Key::new(name, args, results, true);
-            for result in &mut key.results {
+            for result in &mut key.signature.results {
                 if *result == ResultDomain::Inferred {
                     *result = ResultDomain::Original;
                 }
             }
-            let id = solver.context(ctx, key)?;
+            let family = solver.families.entry(key.function.clone()).or_default();
+            let admission = family.admit(
+                &solver.analysis.keys,
+                solver.limits.max_precise_contexts,
+                key.signature,
+                &Callee {
+                    ctx,
+                    body: &solver.analysis.bodies[&key.function],
+                },
+            );
+            let id = solver.install(ctx, &key.function, admission)?;
             solver.analysis.roots.push((function, id));
         }
         while let Some(item) = solver.work.pop() {
             solver.analysis.constraint_visits += 1;
             match item {
                 Work::Operation(id, index) => solver.process(ctx, id, index)?,
+                Work::Argument(id, index, position) => solver.argument(ctx, id, index, position)?,
+                Work::ResultDemand(id, position) => {
+                    requirements::deliver(&mut solver, id, position)
+                }
                 Work::OpenObject(object) => solver.open_object(ctx, object)?,
             }
         }

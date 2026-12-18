@@ -464,7 +464,32 @@ builtin.module @loop {
 /// special values, and ordered or equality comparisons with `NaN` other than `!=` fold to false.
 #[test]
 fn sccp_folds_scalar_constants() {
+    use crate::attrs::{Integral, NumericConstant as N};
     let ctx = &mut Context::new();
+    let number = |x: f64| N::Float(x.to_bits());
+    let limit = -(i128::MIN as f64);
+    for value in [limit, f64::MAX, -f64::MAX, f64::NAN, f64::INFINITY, 0.5] {
+        assert!(
+            number(value).integral().is_none(),
+            "spurious interval for {value}"
+        );
+    }
+    assert!(matches!(
+        number(-limit).integral(),
+        Some(Integral::Bound(i128::MIN))
+    ));
+    assert!(matches!(number(-0.0).integral(), Some(Integral::Bound(0))));
+    let wide = 9007199254740994.0;
+    assert!(matches!(
+        number(wide).integral(),
+        Some(Integral::Literal(9007199254740994))
+    ));
+    for value in [-0.0, wide] {
+        assert_eq!(
+            N::from_scalar(ctx, &FPDoubleAttr::from(value)),
+            Some(number(value))
+        );
+    }
     for width in [8, 16, 32, 64] {
         for signedness in [Signedness::Signed, Signedness::Unsigned] {
             let ty = IntegerType::get(ctx, width, signedness);
