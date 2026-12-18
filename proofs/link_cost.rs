@@ -100,7 +100,6 @@ proof fn initial<H:CatalogModel>(a:&H,t:InventoryId,k:Inventory,d:Difference,h:u
     let u=a.sources().sets;
     let all=d.required(u);
     assert(all.difference(all) =~= Set::<OriginId>::empty());
-    idle(a,t,all.difference(all));
     assert(remaining(d,w,v,u) =~= all);
 }
 
@@ -122,7 +121,7 @@ proof fn attached<H:CatalogModel>(a:&H,t:InventoryId,k:Inventory,d:Difference,h:
     let all=d.required(u);
     let rest=remaining(d,w,v,u);
     let sent=all.difference(rest);
-    one_source(x,t,s,y,id,z);
+    assert(wired(x,z,t,set![s]));
     wired_twice(a,x,z,t,sent,set![s]);
     assert(remaining(d,nw,nv,u) =~= rest.remove(s));
     assert(all.difference(rest.remove(s)) =~= sent.insert(s));

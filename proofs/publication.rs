@@ -23,6 +23,7 @@ impl<S:Keys> Inventories<S> {
         }
     }
 
+    #[verifier::spinoff_prover]
     proof fn published_next<L:Readers,C:Cache,B:Marks>(self,r:Subscriptions<L,C>,p:Pending<B>,a:Self,x:Subscriptions<L,C>,u:Pending<B>,
         b:Self,y:Subscriptions<L,C>,v:Pending<B>,source:OriginId,k:Key,kind:Inventory,n:int)
         requires self.published(a,r,x,p,u,source,k,n),0<=n<2,kind==if n==0{Inventory::Own}else{Inventory::Accessors},
@@ -39,13 +40,10 @@ impl<S:Keys> Inventories<S> {
         let end=wave(b@,y,v);
         if a!=b || x!=y || u!=v {start.consecutive(before,end);}
         let orig=self.problem@;
-        if a!=b {chain(orig,a.problem@,b.problem@);}
-        assert forall|i:int|0<=i<orig.base.len() implies {
+        assert forall|i:int| 0<=i<orig.base.len() implies {
             let item=#[trigger] orig.base[i];
             b.problem@.base[i]==if announced(item.address,source,k,n+1) {Premise{keys:item.keys.insert(k),..item}}else{item}
-        } by {
-            assert(a.problem@.represents(i,a@.rows[i]));
-        }
+        } by {assert(a@.rows[i].address==orig.base[i].address);}
     }
 }
 }

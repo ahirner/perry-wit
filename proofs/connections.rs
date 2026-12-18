@@ -54,7 +54,7 @@ spec fn advanced_to<H:CatalogModel>(a:&H,b:&H,t:InventoryId,ids:Set<OriginId>)->
     &&& y@.rows[t.0 as int].address==x@.rows[t.0 as int].address
     &&& y@.rows.len()<=x@.rows.len()+ids.len()
     &&& r.preserves(s)
-    &&& forall|i:InventoryId| i.0<x@.rows.len() && r.watches(Fact::Inventory(i))
+    &&& forall|i:InventoryId| i.0<x@.rows.len() && #[trigger] r.watches(Fact::Inventory(i))
         && x.local(i)!=y.local(i) ==> s.memo().vacant()
     &&& y.problem@.extends(x.problem@) && y.problem@.scoped(x.problem@,t,ids)
     &&& forall|k:Key| x.problem@.seeds(t.0 as int).contains(k)==y.problem@.seeds(t.0 as int).contains(k)
@@ -77,16 +77,6 @@ pub(super) closed spec fn connected<H:CatalogModel>(a:&H,b:&H,c:Context,m:Member
     &&& forall|s:OriginId| #[trigger] support(u,m).contains(s) ==> y.problem@.receives(s,c.1)
 }
 
-proof fn chain(a:Problem,b:Problem,c:Problem)
-    requires c.extends(b), b.extends(a),
-    ensures c.extends(a),
-{
-    assert forall |i:int| 0 <= i < a.base.len() implies #[trigger] c.preserves(a,i) by {
-        assert(b.preserves(a,i));
-        assert(c.preserves(b,i));
-    }
-}
-
 spec fn recorded<H:CatalogModel>(a:&H,b:&H,c:Context,m:Members)->bool{
     &&& connectable(a,c,m) && access(b) && a.sources()==b.sources() && a.subscriptions()==b.subscriptions()
     &&& a.graph().problem==b.graph().problem && a.graph()@.rows==b.graph()@.rows
@@ -97,18 +87,7 @@ proof fn begin_links<H:CatalogModel>(a:&H,b:&H,c:Context,m:Members,d:Difference,
     requires recorded(a,b,c,m),d==change(a,c,m),k==a.graph()@.rows[c.1.0 as int].address.1,
     ensures accepts_sources(b,c.1,k,d,walk::RADIX_HEIGHT),
 {
-    let u=a.sources().sets;
-    if d.prior!=Members::Empty {assert(a.graph().connected@.contains_key(c));}
-    walk::pair(u,d.current,d.prior);
-}
-proof fn still_receives(p:Problem,q:Problem,s:OriginId,t:InventoryId)
-    requires q.extends(p),t.0<p.base.len(),p.receives(s,t),
-    ensures q.receives(s,t),
-{
-    let h=(s,p.base[t.0 as int].address.1);
-    let i=choose|i:int|0<=i<p.base.len() && p.base[i].address==h && p.outgoing(i).contains(t);
-    assert(q.preserves(p,t.0 as int));
-    assert(q.preserves(p,i));
+    walk::pair(a.sources().sets,d.current,d.prior);
 }
 
 proof fn linked_sources<H:CatalogModel>(a:&H,x:&H,b:&H,c:Context,m:Members)
@@ -117,31 +96,11 @@ proof fn linked_sources<H:CatalogModel>(a:&H,x:&H,b:&H,c:Context,m:Members)
 {
     let d=change(a,c,m);
     let u=a.sources().sets;
-    begin_links(a,x,c,m,d,a.graph()@.rows[c.1.0 as int].address.1);
     vstd::set_lib::lemma_len_subset(d.required(u),d.inputs(u));
-    let g=a.graph().problem@;
     let end=b.graph().problem@;
     assert forall|s:OriginId| #[trigger] d.inputs(u).contains(s) implies end.receives(s,c.1) by {
-        if d.previous(u).contains(s){
-            still_receives(g,end,s,c.1);
-        }else{assert(d.required(u).contains(s));}
+        assert(d.previous(u).contains(s) || d.required(u).contains(s));
     }
-    let links=b.graph().connected@;
-    assert forall|k:Context| #[trigger] links.contains_key(k) implies k.1.0<end.base.len() && canonical(u,links[k]) &&
-            forall|s:OriginId| #[trigger] support(u,links[k]).contains(s) ==> end.receives(s,k.1) by {
-        if k!=c {
-            assert forall|s:OriginId| #[trigger] support(u,links[k]).contains(s) implies end.receives(s,k.1) by {
-                still_receives(g,end,s,k.1);
-            }
-        }
-    }
-}
-
-proof fn idle<H:CatalogModel>(a:&H,t:InventoryId,ids:Set<OriginId>)
-    requires access(a),a.graph().has(t),ids.is_empty(),
-    ensures wired(a,a,t,ids),
-{
-    let p=a.graph().problem@;
 }
 
 proof fn wired_twice<H:CatalogModel>(a:&H,b:&H,c:&H,t:InventoryId,x:Set<OriginId>,y:Set<OriginId>)
@@ -149,41 +108,5 @@ proof fn wired_twice<H:CatalogModel>(a:&H,b:&H,c:&H,t:InventoryId,x:Set<OriginId
     ensures wired(a,c,t,x.union(y)),
 {
     vstd::set_lib::lemma_set_disjoint_lens(x,y);
-    let g=a.graph().problem@;
-    let p=b.graph().problem@;
-    let r=c.graph().problem@;
-    chain(g,p,r);
-    assert(p.preserves(g,t.0 as int));
-    assert forall|s:OriginId| #[trigger] x.union(y).contains(s) implies r.receives(s,t) by {
-        if x.contains(s){still_receives(p,r,s,t);}
-    }
-    assert forall|i:int,e:InventoryId|0<=i<r.base.len() && #[trigger] r.outgoing(i).contains(e) implies
-            (i<g.base.len() && g.outgoing(i).contains(e)) ||
-            (e==t && r.base[i].address.1==g.base[t.0 as int].address.1 && x.union(y).contains(r.base[i].address.0)) by {
-        if i<p.base.len(){assert(r.preserves(p,i));}
-    }
-}
-
-proof fn one_source<H:CatalogModel>(x:&H,t:InventoryId,s:OriginId,y:&H,id:InventoryId,z:&H)
-    requires access(x),x.graph().has(t),
-        requested(x,y,(s,x.graph()@.rows[t.0 as int].address.1),id),z.sources()==x.sources(),
-        y.graph().propagated(z.graph(),y.subscriptions(),z.subscriptions(),y.worklist(),z.worklist(),id,Input::Inspection(t)),
-    ensures wired(x,z,t,set![s]),
-{
-    let p=x.graph().problem@;
-    let q=y.graph().problem@;
-    let r=z.graph().problem@;
-    let k=p.base[t.0 as int].address.1;
-    assert(p.represents(t.0 as int,x.graph()@.rows[t.0 as int]));
-    chain(p,q,r);
-    assert(q.represents(id.0 as int,y.graph()@.rows[id.0 as int]));
-    assert(r.base[id.0 as int].address==(s,k));
-    assert(r.represents(t.0 as int,z.graph()@.rows[t.0 as int]));
-    assert forall|i:InventoryId|i.0<x.graph()@.rows.len() && x.subscriptions().watches(Fact::Inventory(i))
-        && x.graph().local(i)!=z.graph().local(i) implies z.subscriptions().memo().vacant() by {
-        if y.graph().local(i)!=z.graph().local(i) {
-            assert(wave(y.graph()@,y.subscriptions(),y.worklist()).changes(wave(z.graph()@,z.subscriptions(),z.worklist()),i));
-        }
-    }
 }
 }

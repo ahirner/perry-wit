@@ -280,8 +280,7 @@ spec fn keys_fixed<H:CatalogModel>(a:&H,b:&H)->bool {
 proof fn kept_answer<H:CatalogModel>(a:&H,b:&H,r:InstanceId,q:Query,keys:Seq<Key>)
     requires justified(a,r,q,keys),access(a),access(b),a.subscriptions().follows(b.subscriptions()),
         b.sources().sets==a.sources().sets || b.sources().sets.extends(a.sources().sets),
-        a.sources().ancestors==b.sources().ancestors || a.sources().selected(r,q)==b.sources().selected(r,q)
-            && a.sources().depends(r,q)==b.sources().depends(r,q),
+        q.1==Inventory::Own || (a.sources().ancestors)(r,q.0)==(b.sources().ancestors)(r,q.0),
         keys_fixed(a,b),
     ensures justified(b,r,q,keys),
 {
@@ -289,6 +288,7 @@ proof fn kept_answer<H:CatalogModel>(a:&H,b:&H,r:InstanceId,q:Query,keys:Seq<Key
     v.sets.retained(b.sources().sets,q.0.sources());
     let read=v.selected(r,q);
     assert(v.depends(r,q)==b.sources().depends(r,q));
+    assert(read==b.sources().selected(r,q));
 
     let ids=choose |ids:Seq<OriginId>| #[trigger] read.approved(a.graph()@,a.subscriptions(),ids)
         && read.read(a.graph()@,ids).keys==keys;
@@ -311,7 +311,6 @@ proof fn gathered_answer<H:CatalogModel>(a:&H,b:&H,c:&H,r:InstanceId,q:Query,inp
 {
     let v=a.sources();
     v.sets.retained(c.sources().sets,q.0.sources());
-    assert(v.depends(r,q)==c.sources().depends(r,q));
 }
 
 pub(super) closed spec fn cacheable<H:CatalogModel>(a:&H,r:InstanceId,q:Query)->bool {
@@ -381,31 +380,15 @@ proof fn update_history<H:CatalogModel>(a:&H,b:&H,r:InstanceId,event:Change)
     requires access(a),access(b),accurate(a,r),transition(a,b,r,event),
     ensures accurate(b,r),
 {
-    let (g,x,p,u)=state(a);
-    let (h,y,t,v)=state(b);
+    let (_,x,_,u)=state(a);
+    let (_,y,_,v)=state(b);
     if y.memo().vacant() {y.memo().cleared(x.memo());return;}
-    assert(keys_fixed(a,b)) by {
-        assert forall|i:InventoryId| i.0<g@.rows.len() && #[trigger] x.watches(Fact::Inventory(i))
-            implies i.0<h@.rows.len() && g@.rows[i.0 as int].address==h@.rows[i.0 as int].address
-                && g.local(i)==h.local(i) by {
-            let j=i.0 as int;
-            if event is Register {assert(g@.rows.is_prefix_of(h@.rows));}
-            else if g!=h {
-                assert(g.problem@.represents(j,g@.rows[j]));
-                assert(h.problem@.represents(j,h@.rows[j]));
-                assert(h.problem@.preserves(g.problem@,j));
-                if !(event is Link) {assert(!wave(g@,x,p).changes(wave(h@,y,t),i));}
-            }
-        }
-    }
     assert forall|q:Query| (#[trigger] archive(b).entry(q)).is_some() implies
         justified(b,r,q,archive(b).result(q).unwrap()) by {
         let keys=x.memo().result(q).unwrap();
-        if u.ancestors!=v.ancestors && q.1==Inventory::Accessors && (u.ancestors)(r,q.0)!=(v.ancestors)(r,q.0) {
-            let f=event->Mark_0;
-            assert(u.depends(r,q).contains(f));
+        if q.1==Inventory::Accessors && (u.ancestors)(r,q.0)!=(v.ancestors)(r,q.0) {
+            assert(u.depends(r,q).contains(event->Mark_0));
         }
-        if q.1==Inventory::Own {u.sets.retained(v.sets,q.0.sources());}
         kept_answer(a,b,r,q,keys);
     }
 }

@@ -78,7 +78,7 @@ TARGETS = {
     "subscriptions::Memo": "cached remember clear",
     "transfer::Problem": "supported",
     "transfer::Input": "exact membership",
-    "transfer::Keys": "key append_keys",
+    "transfer::Keys": "append_keys",
     "transfer::Descriptors": "new insert exported seed first scanned",
     "transfer::Row": "new admit broadcast contributions",
     "transfer::Inventories": "new find register read offer propagate publish_property",

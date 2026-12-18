@@ -21,7 +21,7 @@ impl<S:Keys> Inventories<S> {
 
     spec fn draining<L:Readers,C:Cache,B:Marks>(self,z:Self,a:Wave<L,C,B>,b:Wave<L,C,B>,
             source:InventoryId,input:Input,remaining:int)->bool {
-        &&& self.established() && self@==a.g && z@==b.g && z.valid()
+        &&& self.established() && self@.rows==a.rows && z@.rows==b.rows && z.valid()
         &&& z.problem@==self.problem@.add(source,input) && z.problem@.extends(self.problem@)
         &&& z@.index==self@.index && z.connected@==self.connected@
         &&& z@.total().inspections==self@.total().inspections+(input is Inspection) as nat

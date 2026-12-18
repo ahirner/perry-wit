@@ -56,10 +56,10 @@ RESELECT = Defect(MIR / "binding.rs", "resolve",
 """, "", "costed() ==> selection_reads(", DEMAND, "reselected without new evidence", "semantics_only")
 TRANSFER = SOLVE / "origins/inventory/transfer.rs"
 REREAD = Defect(TRANSFER, "contributions",
-                "while let Some(key) = scan.key(&mut out.reads, i) {",
-                """while let Some(key) = scan.key(&mut out.reads, i) {
+                "while let Some(key) = scan.entry(out.reads.at(i)) {",
+                """while let Some(key) = scan.entry(out.reads.at(i)) {
                     for j in 0..i {
-                        let _ = scan.key(&mut out.reads, j);
+                        let _ = scan.entry(out.reads.at(j));
                     }""", "costed() ==> out.reads.traversed(", MATRIX, "redundant key traversal", "semantics_only")
 REPLAY = Defect(TRANSFER, "contributions", "out.items.push((target, key));", "self.broadcast(key,out);",
                 "costed() ==> out.items@.len()", MATRIX, "repeated descriptor derivation", "semantics_only")

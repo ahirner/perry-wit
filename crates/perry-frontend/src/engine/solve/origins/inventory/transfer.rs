@@ -50,14 +50,6 @@ pub(crate) trait Keys: KeyView {
     ))]
     fn entry(&self, index: Position) -> Option<Key>;
 
-    #[cfg_attr(verus_keep_ghost,verus_spec(out=>
-        ensures out==if index<self.entries().len(){Some(self.entries()[index as int])}else{None},
-            old(scan).issued(*final(scan),index),
-    ))]
-    fn key(&self, scan: &mut Scan, index: usize) -> Option<Key> {
-        self.entry(scan.at(index))
-    }
-
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires source.entries().len()<=usize::MAX,
         ensures final(self).entries()==ordered_union(old(self).entries(),source.entries()),
@@ -73,7 +65,7 @@ pub(crate) trait Keys: KeyView {
             decreases source.entries().len()-i,
         ))]
         loop {
-            let Some(key) = source.key(reads, i) else {
+            let Some(key) = source.entry(reads.at(i)) else {
                 return;
             };
             self.offer(offers.probe(key));
@@ -295,6 +287,7 @@ impl<S: Keys> Row<S> {
             if let Input::Inspection(target)=input {delivered_keys(final(out).items@,target)==self.view().visible}else{true},
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn contributions(&self, input: Input, out: &mut Batch) {
         match input {
             Input::Descriptor(key) => {
@@ -315,7 +308,7 @@ impl<S: Keys> Row<S> {
                         costed() ==> out.items@.len()==i,
                     decreases scan.entries().len()-i,
                 ))]
-                while let Some(key) = scan.key(&mut out.reads, i) {
+                while let Some(key) = scan.entry(out.reads.at(i)) {
                     proof! {inspect_key(scan.entries(),self.view(),i as int,target,out.items@);}
                     out.items.push((target, key));
                     i += 1;
@@ -467,7 +460,7 @@ impl<S: Keys> Inventories<S> {
             let a=old(self)@;
             let b=self@;
             assert(b.rows =~= a.rows.update(source.0 as int,b.rows[source.0 as int]));
-            wave(a,*old(readers),*old(pending)).notified(wave(b,*readers,*pending),source,input);
+            wave(a,*old(readers),*old(pending)).notified(wave(b,*readers,*pending),a,b,source,input);
         }
     }
 
@@ -486,8 +479,9 @@ impl<S: Keys> Inventories<S> {
         proof_decl! { let ghost a=wave(self@,*readers,*pending); }
         self.offer(readers, pending, source, input);
         proof! {
-            assert(a.g.frontier().since(a.g.frontier(),0));
-            learn(self.problem@,a.g,self@,source,input,seq![],0);
+            let initial=old(self)@;
+            assert(initial.frontier().since(initial.frontier(),0));
+            learn(self.problem@,initial,self@,source,input,seq![],0);
             self.problem@=self.problem@.add(source,input);
         }
         let mut batch = Batch {
@@ -507,19 +501,12 @@ impl<S: Keys> Inventories<S> {
             proof_decl! { let ghost start=self@; }
             let Some((origin, delta)) = self.pops.pop_last(&mut self.pending) else {
                 self.buffer = batch.items;
-                proof! {
-                    solve(self.problem@,self@);
-                }
+                proof! {solve(self.problem@,self@);}
                 return;
             };
-            proof! {
-                a.rearrange(wave(start,*readers,*pending),wave(self@,*readers,*pending));
-            }
             self.rows.at(origin).contributions(delta, &mut batch);
 
-            proof! {
-                discharge(old(self).problem@,self.problem@,a.g,start,self@,origin,delta,batch.items@);
-            }
+            proof! {discharge(old(self).problem@,self.problem@,old(self)@,start,self@,origin,delta,batch.items@);}
             #[cfg_attr(verus_keep_ghost,verus_spec(it=>
                 invariant
                     a==wave(old(self)@,*old(readers),*old(pending)),
@@ -536,11 +523,11 @@ impl<S: Keys> Inventories<S> {
                 {
                     self.contributions += 1;
                 }
-                proof_decl! { let ghost b=wave(self@,*readers,*pending); }
+                proof_decl! { let ghost before=(self@,*readers,*pending); }
                 self.offer(readers, pending, target, Input::Descriptor(key));
                 proof! {
-                    a.consecutive(b,wave(self@,*readers,*pending));
-                    learn(self.problem@,b.g,self@,target,Input::Descriptor(key),batch.items@,it.index@);
+                    a.consecutive(wave(before.0,before.1,before.2),wave(self@,*readers,*pending));
+                    learn(self.problem@,before.0,self@,target,Input::Descriptor(key),batch.items@,it.index@);
                 }
             }
             batch.items.clear();
@@ -809,14 +796,11 @@ fn attach<H: Catalog>(
     proof_decl! { let ghost depth=delta.rank(host.sources().sets); }
     let mut regions = Scan::new();
     match regions.probe(delta).index().partition(host.sets()) {
-        Step::Done => {
-            proof! {idle(host,target,delta.required(host.sources().sets));}
-            Visits {
-                regions,
-                current: Scan::new(),
-                prior: Scan::new(),
-            }
-        }
+        Step::Done => Visits {
+            regions,
+            current: Scan::new(),
+            prior: Scan::new(),
+        },
         Step::Split(left, right) => {
             proof! {descend(host,host,target,kind,delta,depth,left);}
             let first = attach(host, target, kind, left);
