@@ -193,8 +193,7 @@ impl Integer {
     }
 
     pub fn exact_common(self, other: Self) -> Option<Self> {
-        let out = self.limits().include(other);
-        out
+        self.limits().include(other)
     }
 
     pub fn register(self) -> Self {
