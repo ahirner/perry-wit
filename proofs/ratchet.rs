@@ -227,27 +227,24 @@ impl Batch {
 
 }
 
-proof fn selector(scan:Seq<Key>,s:Snapshot,i:int)
+proof fn inspect_key(scan:Seq<Key>,s:Snapshot,i:int,t:InventoryId,b:Seq<Contribution>)
     requires s.valid(), summary(scan)==s.visible,0<=i<scan.len(),
-    ensures s.visible.contains(cross(scan[i])),scan==s.visible ==> cross(scan[i])==scan[i],
+        s.consumers.contains(t),sound(s,b),delivered_keys(b,t)==summary(scan.take(i)),
+    ensures ({
+        let k=cross(scan[i]);
+        let next=b.push((t,k));
+        &&& s.visible.contains(k)
+        &&& scan==s.visible ==> k==scan[i]
+        &&& sound(s,next)
+        &&& delivered_keys(next,t)==summary(scan.take(i+1))
+        &&& delivered_keys(next,t)==add(delivered_keys(b,t),k)
+    }),
 {
     let key=scan[i];
     received(seq![],scan,cross(key));
     assert(scan.to_set().contains(key));
-    if scan==s.visible {
-        received(seq![],scan,key);
-    }
-}
-
-proof fn expanded(s:Snapshot,scan:Seq<Key>,i:int,t:InventoryId,b:Seq<Contribution>,a:Seq<Contribution>)
-    requires 0<=i<scan.len(),s.visible.contains(cross(scan[i])),s.consumers.contains(t),
-        sound(s,b),a==b.push((t,cross(scan[i]))) || sends(b,a,cross(scan[i]),s.consumers) && sound(s,a),
-    ensures sound(s,a),
-        delivered_keys(b,t)==summary(scan.take(i)) ==> delivered_keys(a,t)==summary(scan.take(i+1)),
-{
-    if a==b.push((t,cross(scan[i]))) {
-        sending(s,b,b,cross(scan[i]),Set::empty(),t);
-    }
+    if scan==s.visible {received(seq![],scan,key);}
+    sending(s,b,b,cross(key),Set::empty(),t);
 }
 
 spec fn destination(t:InventoryId)->spec_fn(Contribution)->Option<Key> {

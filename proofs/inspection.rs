@@ -256,20 +256,6 @@ pub(super) closed spec fn selected<H:CatalogModel>(a:&H,b:&H,r:InstanceId,q:Quer
     &&& v.selected(r,q)==scope(b.sources().sets,q.1,out.0,out.1)
 }
 
-impl Scope {
-    proof fn transported<L:Readers,C>(self,a:State,r:Subscriptions<L,C>,b:State,s:Subscriptions<L,C>,keys:Seq<Key>)
-        requires self.answers(a,r,keys),a.ready(),b.ready(),r.follows(s),
-            forall |i:InventoryId| i.0<a.rows.len() && #[trigger] r.watches(Fact::Inventory(i)) ==>
-                i.0<b.rows.len() && a.rows[i.0 as int].address==b.rows[i.0 as int].address
-                    && a.rows[i.0 as int].local==b.rows[i.0 as int].local,
-        ensures self.answers(b,s,keys),
-    {
-        let ids=choose |ids:Seq<OriginId>| #[trigger] self.approved(a,r,ids) && self.read(a,ids).keys==keys;
-        self.stable(a,b,ids);
-        assert(self.approved(b,s,ids));
-    }
-}
-
 spec fn justified<H:CatalogModel>(h:&H,r:InstanceId,q:Query,keys:Seq<Key>)->bool {
     let v=h.sources();
     &&& walk::within(v.sets,q.0.sources(),walk::RADIX_HEIGHT)
@@ -304,7 +290,10 @@ proof fn kept_answer<H:CatalogModel>(a:&H,b:&H,r:InstanceId,q:Query,keys:Seq<Key
     let read=v.selected(r,q);
     assert(v.depends(r,q)==b.sources().depends(r,q));
 
-    read.transported(a.graph()@,a.subscriptions(),b.graph()@,b.subscriptions(),keys);
+    let ids=choose |ids:Seq<OriginId>| #[trigger] read.approved(a.graph()@,a.subscriptions(),ids)
+        && read.read(a.graph()@,ids).keys==keys;
+    read.stable(a.graph()@,b.graph()@,ids);
+    assert(read.approved(b.graph()@,b.subscriptions(),ids));
 }
 
 spec fn learned<H:CatalogModel>(a:&H,b:&H,r:InstanceId,q:Query,keys:Seq<Key>)->bool {
@@ -387,6 +376,7 @@ spec fn transition<H:CatalogModel>(a:&H,b:&H,r:InstanceId,event:Change)->bool {
     }
 }
 
+#[verifier::spinoff_prover]
 proof fn update_history<H:CatalogModel>(a:&H,b:&H,r:InstanceId,event:Change)
     requires access(a),access(b),accurate(a,r),transition(a,b,r,event),
     ensures accurate(b,r),

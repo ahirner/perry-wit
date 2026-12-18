@@ -3,7 +3,7 @@ verus! {
 pub(super) trait KeyView:Sized { spec fn entries(&self)->Seq<Key>; }
 
 pub(super) open spec fn cross(key:Key)->Key {
-    (key.0,if key.1 is Argument {Property::Any}else{key.1})
+    (key.0,crate::property::unknown(key.1))
 }
 
 // Consumers can keep their own precise keys, subscribe late and extend
@@ -77,22 +77,17 @@ proof fn extend_summary(keys:Seq<Key>,key:Key)
         summary(add(keys,key)).len()<=add(keys,key).len(),
         image(add(keys,key).to_set(),summary(add(keys,key)).to_set()),
         keys.contains(key) ==> summary(keys).contains(cross(key)),
+        keys.contains(key) && summary(keys)==keys ==> cross(key)==key,
 {
     if keys.contains(key) {
         received(seq![],keys,cross(key));
+        received(seq![],keys,key);
         assert(keys.to_set().contains(key));
     } else {
         assert(keys.push(key).drop_last()==keys);
     }
     inserted(keys,key,add(keys,key));
     exact_image(add(keys,key));
-}
-
-proof fn unprojected(keys:Seq<Key>,key:Key)
-    requires summary(keys)==keys,cross(key)!=key,
-    ensures !keys.contains(key),
-{
-    received(seq![],keys,key);
 }
 
 spec fn summarized(local:Seq<Key>,visible:Seq<Key>,overhead:nat)->bool {
@@ -150,24 +145,17 @@ pub(super) open spec fn observes<T:NameModel>(t:&T,q:Selector,s:Seq<Key>)->bool 
     exists |k:Key| #[trigger] s.to_set().contains(k) && matches_slot(t,q,Selector::Member(k.0,k.1))
 }
 
-proof fn same_query<T:NameModel>(t:&T,q:Selector,k:Key)
-    ensures matches_slot(t,q,Selector::Member(k.0,k.1))==
-        matches_slot(t,q,Selector::Member(cross(k).0,cross(k).1)),
-{}
-
 proof fn factor_lookup<T:NameModel>(t:&T,q:Selector,s:Seq<Key>)
     ensures observes(t,q,s)==observes(t,q,summary(s)),
 {
     exact_image(s);
     if observes(t,q,s) {
         let k=choose|k:Key| #[trigger] s.to_set().contains(k) && matches_slot(t,q,Selector::Member(k.0,k.1));
-        same_query(t,q,k);
         assert(summary(s).to_set().contains(cross(k)));
     }
     if observes(t,q,summary(s)) {
         let y=choose|y:Key| #[trigger] summary(s).to_set().contains(y) && matches_slot(t,q,Selector::Member(y.0,y.1));
         let k=choose|k:Key| #[trigger] s.to_set().contains(k) && cross(k)==y;
-        same_query(t,q,k);
     }
 }
 }

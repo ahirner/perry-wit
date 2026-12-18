@@ -73,6 +73,7 @@ impl<L:Readers,C:Cache,B:Marks> Wave<L,C,B> {
         }
     }
 
+    #[verifier::spinoff_prover]
     proof fn notified(self,b:Self,id:InventoryId,input:Input)
         requires self.g.ready(),self.g.accepts(id,input),advanced(self.g,b.g,id,input),
             self.readers.ready(),self.pending.ready(),

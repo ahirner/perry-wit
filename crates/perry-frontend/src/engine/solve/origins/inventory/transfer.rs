@@ -133,7 +133,6 @@ impl<S: Keys> Descriptors<S> {
         proof! {extend_summary(self.local.entries(),key);}
         let projected = forwarded(key);
         if key != projected && self.image.is_none() {
-            proof! {unprojected(self.local.entries(),key);}
             self.image = Some(Box::new(S::snapshot(self.copies.borrow(&self.local))));
         }
         if !self.local.offer(self.attempts.probe(key)) {
@@ -225,7 +224,6 @@ impl<S: Keys> Row<S> {
     ))]
     fn new(address: Address, keys: Descriptors<S>) -> Self {
         let consumers = HashSet::default();
-        proof! {assert(consumers@.len()==0);}
         Self {
             kind: address.1,
             keys,
@@ -301,7 +299,6 @@ impl<S: Keys> Row<S> {
         match input {
             Input::Descriptor(key) => {
                 self.broadcast(key, out);
-                proof! {assert(old(out).items@ =~= seq![]);}
             }
             Input::Inspection(target) => {
                 let scan = self.keys.exported();
@@ -319,10 +316,8 @@ impl<S: Keys> Row<S> {
                     decreases scan.entries().len()-i,
                 ))]
                 while let Some(key) = scan.key(&mut out.reads, i) {
-                    proof_decl! { let ghost prev=out.items@; }
-                    proof! {selector(scan.entries(),self.view(),i as int);}
+                    proof! {inspect_key(scan.entries(),self.view(),i as int,target,out.items@);}
                     out.items.push((target, key));
-                    proof! {expanded(self.view(),scan.entries(),i as int,target,prev,out.items@);}
                     i += 1;
                 }
             }
@@ -423,13 +418,6 @@ impl<S: Keys> Inventories<S> {
             let g=self@;
             let prior=old(self)@;
             assert(g.rows.drop_last() =~= prior.rows);
-            assert forall|i:OriginId| i!=address.0 implies #[trigger] at(g.index,i)==at(prior.index,i) by {
-                if i.0<g.index.len() {
-                    if i.0<prior.index.len() {
-                        assert(g.index[i.0 as int]==prior.index[i.0 as int]);
-                    } else {assert(g.index[i.0 as int]==[None,None]);}
-                }
-            }
             registration(prior,g,old(self).problem@,address,keys.local.entries().to_set(),id);
             self.location(address);
         }
@@ -520,14 +508,12 @@ impl<S: Keys> Inventories<S> {
             let Some((origin, delta)) = self.pops.pop_last(&mut self.pending) else {
                 self.buffer = batch.items;
                 proof! {
-                    assert(self@==start);
                     solve(self.problem@,self@);
                 }
                 return;
             };
             proof! {
                 a.rearrange(wave(start,*readers,*pending),wave(self@,*readers,*pending));
-                assert(valid_at(start.rows,origin.0 as int));
             }
             self.rows.at(origin).contributions(delta, &mut batch);
 
@@ -551,7 +537,6 @@ impl<S: Keys> Inventories<S> {
                     self.contributions += 1;
                 }
                 proof_decl! { let ghost b=wave(self@,*readers,*pending); }
-                proof! {assert((target,key)==batch.items@[it.index@]);}
                 self.offer(readers, pending, target, Input::Descriptor(key));
                 proof! {
                     a.consecutive(b,wave(self@,*readers,*pending));
@@ -884,7 +869,6 @@ fn scan<H: Catalog>(
                 counts.1 += prior.probes;
             }
             proof! {finished_scan(old(host),host,target,delta,delta.rank(old(host).sources().sets),start.1,start.2,ids,prior);}
-            proof! {assert(requests.probes()==delta.required(old(host).sources().sets).len());}
             return Visits {
                 regions,
                 current: ids.into_loads(),
