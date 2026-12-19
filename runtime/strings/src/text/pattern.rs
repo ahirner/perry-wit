@@ -74,17 +74,23 @@ impl View {
         &self,
         mut matches: impl Iterator<Item = (usize, usize)>,
         global: bool,
+        replacement: &[u8],
         mut substitute: impl FnMut(&mut runtime::Buffer, usize, usize),
     ) -> *mut u8 {
         let Some(first) = matches.next() else {
             return self.string;
         };
+        let template = replacement.contains(&b'$');
         let mut out = runtime::Buffer::new();
         let text = self.text.as_bytes();
         let mut previous = 0;
         for (start, end) in core::iter::once(first).chain(matches) {
             out.extend_from_slice(&text[previous..start]);
-            substitute(&mut out, start, end);
+            if template {
+                substitute(&mut out, start, end);
+            } else {
+                out.extend_from_slice(replacement);
+            }
             previous = end;
             if !global {
                 break;

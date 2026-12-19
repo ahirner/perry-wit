@@ -204,13 +204,7 @@ impl<'a> Nfa<'a> {
     }
 }
 
-unsafe fn extract_captures(program: *const u8, text: &[u8], start: usize, end: usize) -> Slots {
-    let nfa_offset = unsafe { read_u32(program.add(CAPTURE_PROGRAM)) } as usize;
-    assert!(nfa_offset != 0, "missing regex capture program");
-    let bytes = unsafe {
-        let end = read_u32(program.add(NAMES_OFFSET)) as usize;
-        core::slice::from_raw_parts(program.add(nfa_offset), end - nfa_offset)
-    };
+fn extract_captures(bytes: &[u8], text: &[u8], start: usize, end: usize) -> Slots {
     let mut nfa = Nfa {
         table: NfaTable::read(bytes),
         text,
@@ -381,16 +375,22 @@ impl Captures {
     unsafe fn for_match(program: *const u8, text: &[u8], start: usize, end: usize) -> Self {
         let count = unsafe { group_count(program) } - 1;
         if count == 0 {
-            Self::None
-        } else if unsafe { read_u32(program.add(CAPTURE_PROGRAM)) } == 0 {
+            return Self::None;
+        }
+        let offset = unsafe { read_u32(program.add(CAPTURE_PROGRAM)) } as usize;
+        if offset == 0 {
             Self::Whole {
                 count,
                 range: start..end,
             }
         } else {
+            let bytes = unsafe {
+                let names = read_u32(program.add(NAMES_OFFSET)) as usize;
+                core::slice::from_raw_parts(program.add(offset), names - offset)
+            };
             Self::Groups {
                 count,
-                slots: unsafe { extract_captures(program, text, start, end) },
+                slots: extract_captures(bytes, text, start, end),
             }
         }
     }
@@ -468,10 +468,6 @@ fn substitute(
     captures: &Captures,
     names: Option<Names>,
 ) {
-    if !replacement.contains(&b'$') {
-        out.extend_from_slice(replacement);
-        return;
-    }
     let group_count = captures.count();
     let mut index = 0;
     while let Some(&ch) = replacement.get(index) {
@@ -508,26 +504,24 @@ fn substitute(
                     index += close + 3;
                 }
                 b'0'..=b'9' if group_count > 0 => {
-                    let d1 = (next - b'0') as usize;
-                    if let Some(&d2_ch @ b'0'..=b'9') = replacement.get(index + 2) {
-                        let two = d1 * 10 + (d2_ch - b'0') as usize;
-                        if two >= 1 && two <= group_count {
-                            if let Some(range) = captures.range(two) {
-                                out.extend_from_slice(&text[range]);
-                            }
-                            index += 3;
-                            continue;
-                        }
-                    }
-                    if d1 >= 1 && d1 <= group_count {
-                        if let Some(range) = captures.range(d1) {
-                            out.extend_from_slice(&text[range]);
-                        }
-                        index += 2;
+                    let first = (next - b'0') as usize;
+                    let (group, length) = if let Some(&second @ b'0'..=b'9') =
+                        replacement.get(index + 2)
+                        && let n = first * 10 + (second - b'0') as usize
+                        && (1..=group_count).contains(&n)
+                    {
+                        (n, 3)
+                    } else if (1..=group_count).contains(&first) {
+                        (first, 2)
                     } else {
                         out.push(b'$');
                         index += 1;
+                        continue;
+                    };
+                    if let Some(range) = captures.range(group) {
+                        out.extend_from_slice(&text[range]);
                     }
+                    index += length;
                 }
                 _ => {
                     out.push(b'$');
@@ -573,12 +567,9 @@ pub(crate) unsafe extern "C" fn std_regex_replace(
     view.replace(
         unsafe { matches(text, program) },
         global,
+        rep,
         |out, start, end| {
-            let captures = if rep.contains(&b'$') {
-                unsafe { Captures::for_match(program, text, start, end) }
-            } else {
-                Captures::default()
-            };
+            let captures = unsafe { Captures::for_match(program, text, start, end) };
             substitute(out, text, start, end, rep, &captures, names);
         },
     )

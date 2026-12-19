@@ -401,6 +401,7 @@ fn replace_string(
     view.replace(
         literal_matches(text, needle),
         replace_all,
+        rep,
         |out, start, end| {
             crate::regex::push_substitution(out, text, start, end, rep);
         },
