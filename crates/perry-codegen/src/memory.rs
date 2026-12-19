@@ -180,7 +180,7 @@ impl FunctionLowering<'_, '_> {
         use perry_mir::{AllocOp, Tier};
         use pliron::builtin::op_interfaces::OneResultInterface;
         let mut bytes = 0;
-        let mut cells = indexmap::IndexMap::new();
+        let mut cells = indexmap::IndexMap::<_, Vec<_>>::new();
         for (block, op) in perry_mir::block_operations(ctx, function) {
             let Some(allocation) = Operation::get_op::<AllocOp>(op, ctx) else {
                 continue;
@@ -199,16 +199,17 @@ impl FunctionLowering<'_, '_> {
                 && env.tier(ctx) != Tier::Frame
                 && env.get_attr_perry_capture_cell(ctx).is_none()
             {
-                let (_, _, members) = cells
+                cells
                     .entry((usage.user_op(), env.get_result(ctx)))
-                    .or_insert_with(|| (op, value, Vec::new()));
-                members.push((op, value));
+                    .or_default()
+                    .push((op, value));
             }
         }
         // The first cell is live up to the environment allocation. The collector
         // zeroes the whole payload and marks the owner of any interior root.
-        for (environment, (first, owner, mut members)) in cells {
+        for (environment, mut members) in cells {
             members.push(environment);
+            let (first, owner) = members[0];
             let mut size = 0u32;
             let mut offsets = Vec::new();
             for (member, value) in members {
@@ -232,15 +233,14 @@ impl FunctionLowering<'_, '_> {
                 .insert(first, RecordStorage::Combined { size, shape });
         }
         if bytes != 0 {
-            let size = self.i32_const(ctx, bytes as i32);
             let frame = if self.state.collectible {
-                let shape = self.i32_const(ctx, 0);
-                let frame = self.runtime(ctx, Runtime::GcAlloc, vec![size, shape]);
+                let frame = self.managed_record(ctx, bytes, 0);
                 if !self.atomic_construction {
                     self.publish_root(ctx, frame);
                 }
                 frame
             } else {
+                let size = self.i32_const(ctx, bytes as i32);
                 self.alloc(ctx, size)
             };
             self.local_frame = Some(frame);
@@ -727,19 +727,15 @@ impl FunctionLowering<'_, '_> {
         capacity: Value,
         element: TypeHandle,
     ) -> Result<Value> {
-        let elem_kind = repr(ctx, element)?.elements();
-        if self.state.collectible {
-            let references = self.i32_const(ctx, elem_kind as i32);
-            Ok(self.runtime(
-                ctx,
-                Runtime::ArrayNewCollectible,
-                vec![capacity, references],
-            ))
-        } else if elem_kind == array::Elements::Numeric {
-            let references = self.i32_const(ctx, elem_kind as i32);
-            Ok(self.runtime(ctx, Runtime::ArrayNewTyped, vec![capacity, references]))
+        let elements = repr(ctx, element)?.elements();
+        let allocator = if self.state.collectible {
+            Runtime::ArrayNewCollectible
+        } else if elements == array::Elements::Numeric {
+            Runtime::ArrayNewTyped
         } else {
-            Ok(self.runtime(ctx, Runtime::ArrayNew, vec![capacity]))
-        }
+            return Ok(self.runtime(ctx, Runtime::ArrayNew, vec![capacity]));
+        };
+        let kind = self.i32_const(ctx, elements as i32);
+        Ok(self.runtime(ctx, allocator, vec![capacity, kind]))
     }
 }
