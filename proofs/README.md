@@ -26,7 +26,7 @@
 | [Key conversion](lookup.rs) | R2 | A nullish base faults before object-key conversion. | Lowering invokes the check after evaluating the operands. |
 | [Runtime lookup](../runtime/std/src/json/properties/read.rs) | R3 | The nearest present slot wins. Own `undefined` shadows inherited slots. A getter receives the original receiver. The own-data shortcut agrees with lookup. | The heap supplies tags, keys, builtins, storage and a descending prototype chain. Getter execution lies outside dispatch. |
 
-[Command fixtures](../tests/fixtures/observations) exercise boxed results. The [raw Wasm harness](../tests/support/node_oracle.rs) requires an `f64` result and rejects a boxed export before execution.
+[Command fixtures](../tests/fixtures/observations) exercise boxed results. The [numeric harness](../tests/support/node_oracle.rs) checks for an `f64` after the Wasm call. The [raw probes](../tests/integration/object_test.rs) explicitly convert numeric values that would otherwise return as boxed `i32` handles.
 
 ### Scheduling
 
@@ -64,7 +64,7 @@ From empty rows the drain takes O(A + Σᵢ Kᵢ + ΔR + ΔP) work with expected
 
 ## Verification
 
-Run the [Verus crate](verify.rs) from the repository root. [CI](../.github/workflows/ci.yml) supplies the [pinned tools](verus.nix) through `nix shell .#verus -c`. Cargo builds the same executable bodies without Verus.
+Run the [Verus crate](verify.rs) from the repository root. [CI](../.github/workflows/ci.yml) supplies the [pinned tools](verus.nix) through `nix shell .#verus -c`. Cargo builds the same executable bodies without Verus. Append `--compile --emit=dep-info=perry.d` to list the source files included in verification.
 
 ```sh
 rust_verify --no-cheating --rlimit 30 --edition=2024 --crate-type lib proofs/verify.rs
