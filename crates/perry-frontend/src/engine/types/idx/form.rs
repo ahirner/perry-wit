@@ -111,9 +111,7 @@ impl<N, H, F, C> Form<N, H, F, C> {
             _ => return None,
         })
     }
-}
 
-impl<N, H, F, C> Form<N, H, F, C> {
     pub(crate) fn widened(self, ty: Ty) -> Ty {
         match self {
             Self::Literal(_) => Ty::STRING,

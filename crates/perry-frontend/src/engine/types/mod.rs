@@ -1118,7 +1118,6 @@ fn scalar_bounds_preserve_bits_and_context() {
         assert_eq!(types.join_bounded(value, one), (bound, false));
         assert_eq!(types.union(&[value, one, Ty::NEVER, value]), bound);
         assert_eq!(types.join(Ty::INT32, value), bound);
-        assert!(types.covers_alternatives(Ty::NUMBER, Ty::INT32));
         assert_eq!(
             types.covers_alternatives(Ty::INT32, value),
             bound == Ty::INT32
@@ -1130,6 +1129,7 @@ fn scalar_bounds_preserve_bits_and_context() {
             bound == Ty::INT32,
         );
     }
+    assert!(types.covers_alternatives(Ty::NUMBER, Ty::INT32));
     let nested = types.union(&[one, Ty::NULL]);
     let nullable = types.union(&[Ty::INT32, Ty::NULL]);
     assert_eq!(types.join(nested, Ty::INT32), nullable);

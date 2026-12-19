@@ -163,12 +163,20 @@ impl NumericConstant {
     pub(crate) fn from_scalar(ctx: &Context, attr: &dyn Attribute) -> Option<Self> {
         let scalar = Self::of(ctx, attr)?;
         if let Self::Float(_) = scalar
-            && let Some(Integral::Literal(value)) = scalar.integral()
+            && let Some(value) = scalar.integer_literal()
             && Interval::point(value).within(Interval::CONSECUTIVE_DOUBLES)
         {
             return Some(Self::Signed(value as i64));
         }
         Some(scalar)
+    }
+
+    /// An integer that can replace the constant without changing its value or the sign of zero.
+    pub fn integer_literal(self) -> Option<i128> {
+        match self.integral()? {
+            Integral::Literal(value) => Some(value),
+            Integral::Bound(_) => None,
+        }
     }
 
     /// The bounds of -0 and 0 agree, but an integer replacement loses the sign.

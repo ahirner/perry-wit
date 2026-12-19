@@ -130,25 +130,13 @@ pub(super) fn covers(types: &TypeTable, wide: Ty, narrow: Ty) -> bool {
     true
 }
 
-// A binary64 is an i32 exactly when its significand is divisible by the
-// denominator, with separate cases for positive zero and -2^31.
-fn integer_literal(bits: u64) -> bool {
-    if bits == 0 || bits == 0xc1e0_0000_0000_0000 {
-        return true;
-    }
-    let exponent = (bits >> 52) & 2047;
-    if !(1023..1054).contains(&exponent) {
-        return false;
-    }
-    let shift = 1075 - exponent;
-    bits & ((1u64 << shift) - 1) == 0
-}
-
 impl super::TyKind {
     fn fits_int32(self) -> bool {
         match self {
             Self::Int32 => true,
-            Self::NumberLiteral(bits) => integer_literal(bits),
+            Self::NumberLiteral(bits) => perry_mir::NumericConstant::Float(bits)
+                .integer_literal()
+                .is_some_and(|n| i32::try_from(n).is_ok()),
             _ => false,
         }
     }

@@ -13,13 +13,6 @@ struct Structure<'a, 'h> {
 }
 
 impl Structure<'_, '_> {
-    fn storage(&self, loc: LocId) -> Option<Ty> {
-        match self.usage {
-            Use::Result(read) => read(loc),
-            Use::Storage => None,
-        }
-    }
-
     fn resolve(&self, types: &mut TypeTable, ty: Ty) -> Ty {
         shapes::generics::Resolver::new(self.ctx, self.decls, types)
             .plain(ty)
@@ -230,17 +223,12 @@ impl TypeTable {
         context: Option<&Structure<'_, '_>>,
         visiting: &mut Vec<(Ty, Ty)>,
     ) -> bool {
-        let usage = match context {
-            Some(Structure {
-                usage: Use::Result(_),
-                ..
-            }) => algebra::Context::Result,
-            Some(Structure {
-                usage: Use::Storage,
-                ..
-            }) => algebra::Context::Storage,
-            None => algebra::Context::Inferred,
+        let (usage, read) = match context.map(|c| &c.usage) {
+            Some(Use::Result(read)) => (algebra::Context::Result, Some(*read)),
+            Some(Use::Storage) => (algebra::Context::Storage, None),
+            None => (algebra::Context::Inferred, None),
         };
+        let storage = |loc| read.and_then(|get| get(loc));
         if let Some(accepted) = algebra::accepts(self, expected, actual, usage) {
             return accepted;
         }
@@ -310,13 +298,13 @@ impl TypeTable {
                 let mut fields = ChildPairs::fields(required, props);
                 while let Some((field, value)) = fields.next_left(self) {
                     let fits = match value {
-                        Some(value) if shared => {
-                            field.optional == value.optional
-                                && field.readonly == value.readonly
-                                && accepts(self, field.ty, value.ty)
-                        }
                         Some(value) => {
-                            (field.optional || !value.optional) && accepts(self, field.ty, value.ty)
+                            let compatible = if shared {
+                                field.optional == value.optional && field.readonly == value.readonly
+                            } else {
+                                field.optional || !value.optional
+                            };
+                            compatible && accepts(self, field.ty, value.ty)
                         }
                         None => !shared && field.optional,
                     };
@@ -329,23 +317,23 @@ impl TypeTable {
             (TyKind::Array(wanted), TyKind::Array(element)) => {
                 let actual = self
                     .tracked_array(actual)
-                    .and_then(|loc| context.and_then(|c| c.storage(loc)))
+                    .and_then(storage)
                     .unwrap_or(element);
                 accepts(self, wanted, actual)
             }
             (TyKind::Promise(wanted, _), TyKind::Promise(element, _)) if !shared => {
                 accepts(self, wanted, element)
             }
-            (TyKind::Array(wanted), TyKind::Cell { loc, kind }) if kind.is_array() => context
-                .and_then(|c| c.storage(loc))
-                .is_some_and(|value| accepts(self, wanted, value)),
+            (TyKind::Array(wanted), TyKind::Cell { loc, kind }) if kind.is_array() => {
+                storage(loc).is_some_and(|value| accepts(self, wanted, value))
+            }
             (
                 TyKind::Promise(wanted, _),
                 TyKind::Cell {
                     loc,
                     kind: CellKind::Promise,
                 },
-            ) => context.and_then(|c| c.storage(loc)).is_some_and(|element| {
+            ) => storage(loc).is_some_and(|element| {
                 accepts(
                     self,
                     wanted,
