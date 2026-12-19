@@ -28,7 +28,7 @@ pub(crate) open spec fn joined<T: RecordModel>(t: &T, z: &T, a: Ty, b: Ty, r: Ty
 }
 
 pub(crate) open spec fn covers_both<T: RecordModel>(t: &T, a: Ty, b: Ty, c: Ty) -> bool {
-    t.values(a).union(t.values(b)).subset_of(t.values(c))
+    included(t, a, c) && included(t, b, c)
 }
 
 pub(crate) open spec fn extends<T: RecordModel>(before: &T, after: &T) -> bool {
@@ -49,11 +49,12 @@ pub(crate) open spec fn well_formed<T: RecordModel>(t: &T, fields: Seq<ObjectPro
     forall |i: int| 0 <= i < fields.len() ==> t.valid(#[trigger] fields[i].ty)
 }
 
-#[verifier::prophetic]
-pub(crate) open spec fn located<F: Fn(NameId) -> bool>(f: Seq<ObjectProp>, matches: F, found: Option<usize>) -> bool {
-    match found {
-        Some(i) => i < f.len() && matches.ensures((f[i as int].name, ), true),
-        None => forall |i: int| 0 <= i < f.len() ==> matches.ensures((#[trigger] f[i].name, ), false),
+pub(crate) open spec fn located(f: Seq<ObjectProp>, hint: usize, name: NameId, found: Option<usize>) -> bool {
+    if hint < f.len() && f[hint as int].name == name { found == Some(hint) }
+    else {
+        &&& found matches Some(i) ==> i < f.len() && f[i as int].name == name
+        &&& forall |j: int| 0 <= j < f.len() && (found.is_none() || j < found.unwrap())
+            ==> #[trigger] f[j].name != name
     }
 }
 
@@ -80,14 +81,6 @@ pub(crate) open spec fn aligned<T: RecordModel>(
         fits(t, #[trigger] x[i], #[trigger] y[j], mode) && (mode == Pairing::Join ==> f[i] == y[j])
 }
 
-pub(crate) open spec fn eligible<T: RecordModel>(t: &T, a: Ty, b: Ty, mode: Pairing) -> bool {
-    let x = t.fields(a).unwrap();
-    let y = t.fields(b).unwrap();
-    &&& t.fields(a).is_some() && t.fields(b).is_some() && x.len() == y.len()
-    &&& forall |i: int| 0 <= i < x.len() ==>
-        exists |j: int| 0 <= j < y.len() && fits(t, #[trigger] x[i], #[trigger] y[j], mode)
-}
-
 pub(crate) open spec fn distinct(f: Seq<ObjectProp>) -> bool {
     forall |i: int, j: int| 0 <= i < j < f.len() ==> #[trigger] f[i].name != #[trigger] f[j].name
 }
@@ -97,7 +90,9 @@ pub(crate) open spec fn paired<T: RecordModel>(
     let x = t.fields(a).unwrap();
     let y = t.fields(b).unwrap();
     match out {
-        None => distinct(y) ==> !eligible(t, a, b, mode),
+        None => t.fields(a).is_some() && t.fields(b).is_some() && x.len() == y.len()
+            && distinct(y) ==> !(forall |i: int| 0 <= i < x.len() ==>
+                exists |j: int| 0 <= j < y.len() && fits(t, #[trigger] x[i], #[trigger] y[j], mode)),
         Some(f) => valid_pair(t, a, b, x, y) && aligned(t, x, y, mode, f@, x.len() as int),
     }
 }
@@ -118,7 +113,7 @@ pub(crate) open spec fn merging<T: RecordModel>(pre: &T, t: &T, a: Ty, b: Ty, f:
 #[verifier::inline]
 pub(crate) open spec fn record_bound<T: RecordModel>(pre: &T, t: &T, a: Ty, b: Ty, out: Option<Ty>) -> bool {
     match out {
-        None => distinct(pre.fields(b).unwrap()) ==> !eligible(pre, a, b, Pairing::Join),
+        None => paired(pre, a, b, Pairing::Join, None),
         Some(c) => {
             let f = t.fields(c).unwrap();
             t.valid(c) && t.fields(c).is_some() && merging(pre, t, a, b, f, f.len() as int)
@@ -135,9 +130,8 @@ spec fn projects<T: RecordModel>(t: &T, r: Ty, n: NameId, v: Observation) -> boo
 
 proof fn projection<T: RecordModel>(pre: &T, t: &T, a: Ty, b: Ty, c: Ty, n: NameId, v: Observation)
     requires record_bound(pre, t, a, b, Some(c)), distinct(pre.fields(a).unwrap()),
-        pre.fields(a).is_some(),
-    ensures pre.fields(b).is_some(),
-        pre.fields(b).is_some() && (projects(pre, a, n, v) || projects(pre, b, n, v)) ==> projects(t, c, n, v),
+    ensures pre.fields(a).is_some(), pre.fields(b).is_some(),
+        projects(pre, a, n, v) || projects(pre, b, n, v) ==> projects(t, c, n, v),
 {
     let x = pre.fields(a).unwrap();
     let y = pre.fields(b).unwrap();
@@ -166,7 +160,7 @@ proof fn projection<T: RecordModel>(pre: &T, t: &T, a: Ty, b: Ty, c: Ty, n: Name
 }
 
 pub(crate) proof fn lift_fields<T: RecordModel>(pre: &T, t: &T, a: Ty, b: Ty, c: Ty)
-    requires super::lattice::canonical(pre), extends(pre, t), pre.valid(a), pre.valid(b),
+    requires pair(pre, a, b), extends(pre, t),
         record_bound(pre, t, a, b, Some(c)),
     ensures covers_both(t, a, b, c),
 {

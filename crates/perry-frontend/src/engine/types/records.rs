@@ -50,27 +50,15 @@ pub(crate) trait Structure: RecordModel {
     fn rebuild_record(&mut self, ty: Ty, fields: &[ObjectProp]) -> Ty;
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(found =>
-    requires forall |n: NameId| #[trigger] matches.requires((n,)),
-    ensures located(fields@, matches, found),
-))]
-pub(super) fn field_index<F: Fn(NameId) -> bool>(
-    fields: &[ObjectProp],
-    position: usize,
-    matches: F,
-) -> Option<usize> {
-    if position < fields.len() && matches(fields[position].name) {
+#[cfg_attr(verus_keep_ghost, verus_spec(i => ensures located(fields@, position, name, i)))]
+pub(super) fn field_index(fields: &[ObjectProp], position: usize, name: NameId) -> Option<usize> {
+    if position < fields.len() && fields[position].name == name {
         return Some(position);
     }
-    #[cfg_attr(verus_keep_ghost, verus_spec(it =>
-        invariant forall |j: int| 0 <= j < it.index@ ==> matches.ensures((#[trigger] fields@[j].name,), false),
-    ))]
-    for (i, field) in fields.iter().enumerate() {
-        if matches(field.name) {
-            return Some(i);
-        }
-    }
-    None
+    fields.iter().position(
+        #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (field.name == name)))]
+        |field: &ObjectProp| -> bool { field.name == name },
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -103,12 +91,7 @@ pub(super) fn paired_records<T: Structure>(
         invariant aligned(types, source@, target@, mode, fields@, it.index@),
     ))]
     for (i, left) in source.iter().enumerate() {
-        let index = field_index(
-            target,
-            i,
-            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == (name == left.name)))]
-            |name: NameId| -> bool { name == left.name },
-        )?;
+        let index = field_index(target, i, left.name)?;
         let right = target[index];
         if left.optional != right.optional
             || left.readonly != right.readonly

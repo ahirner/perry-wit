@@ -153,11 +153,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut props: Vec<crate::engine::types::ObjectProp> = Vec::new();
         for (position, (name, expr)) in pairs.enumerate() {
             let context = fields
-                .and_then(|props| {
-                    self.types
-                        .matching_field(props, position, |id| self.types.name_str(id) == name)
-                })
-                .map(|field| field.ty)
+                .and_then(|props| self.types.named_field(props, position, name))
+                .map(|(_, field)| field.ty)
                 .filter(|&ty| self.types.fixes_layout(ty));
             let ty = self.eval_expected(s, expr, context)?;
             let ty = context

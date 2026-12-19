@@ -137,7 +137,8 @@ pub(in crate::engine) struct FieldPairs {
 
 impl FieldPairs {
     fn lookup(&self, types: &TypeTable, i: usize, name: NameId) -> Option<ObjectProp> {
-        types.matching_field(self.right, i, |n| n == name).copied()
+        let (_, field) = types.matching_field(self.right, i, name)?;
+        Some(*field)
     }
 
     pub(in crate::engine) fn next_left(

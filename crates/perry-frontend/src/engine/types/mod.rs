@@ -183,24 +183,31 @@ impl TypeTable {
     pub(crate) fn take_unions(&mut self) -> Vec<Ty> {
         std::mem::take(&mut self.unions)
     }
+
+    pub(in crate::engine) fn named_field(
+        &self,
+        props: PropertiesId,
+        position: usize,
+        name: &str,
+    ) -> Option<(usize, &ObjectProp)> {
+        let id = match self.object_slice(props).get(position) {
+            Some(field) if self.name_str(field.name) == name => field.name,
+            _ => self.names.id(name)?,
+        };
+        self.matching_field(props, position, id)
+    }
+
     pub(in crate::engine) fn matching_field(
         &self,
         props: PropertiesId,
         position: usize,
-        matches: impl Fn(NameId) -> bool,
-    ) -> Option<&ObjectProp> {
-        let index = self.matching_field_index(props, position, matches)?;
-        self.object_slice(props).get(index)
+        name: NameId,
+    ) -> Option<(usize, &ObjectProp)> {
+        let fields = self.object_slice(props);
+        let at = records::field_index(fields, position, name)?;
+        Some((at, &fields[at]))
     }
 
-    pub(in crate::engine) fn matching_field_index(
-        &self,
-        props: PropertiesId,
-        position: usize,
-        matches: impl Fn(NameId) -> bool,
-    ) -> Option<usize> {
-        records::field_index(self.object_slice(props), position, matches)
-    }
     pub(crate) fn name_str(&self, id: NameId) -> &str {
         &self.names[id]
     }
@@ -1118,16 +1125,12 @@ fn scalar_bounds_preserve_bits_and_context() {
         assert_eq!(types.join_bounded(value, one), (bound, false));
         assert_eq!(types.union(&[value, one, Ty::NEVER, value]), bound);
         assert_eq!(types.join(Ty::INT32, value), bound);
-        assert_eq!(
-            types.covers_alternatives(Ty::INT32, value),
-            bound == Ty::INT32
-        );
+        let fits = bound == Ty::INT32;
+        assert_eq!(types.covers_alternatives(Ty::INT32, value), fits);
         assert!(!types.accepts(bound, value));
-        assert!(types.accepts_result(&ctx, &declarations, bound, value, |_| None));
-        assert_eq!(
-            types.accepts_result(&ctx, &declarations, Ty::INT32, value, |_| None),
-            bound == Ty::INT32,
-        );
+        let mut accepts = |ty| types.accepts_result(&ctx, &declarations, ty, value, |_| None);
+        assert_eq!(accepts(Ty::INT32), fits);
+        assert!(accepts(Ty::NUMBER));
     }
     assert!(types.covers_alternatives(Ty::NUMBER, Ty::INT32));
     let nested = types.union(&[one, Ty::NULL]);
