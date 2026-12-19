@@ -1,3 +1,6 @@
+use vstd::std_specs::iter::IteratorSpec;
+checked!(sites, "../crates/perry-mir/src/facts/requirements/sites.rs", "sites.rs");
+
 structural_equality!(Width, Demand);
 use crate::{order::*, work, worklist::Transition};
 

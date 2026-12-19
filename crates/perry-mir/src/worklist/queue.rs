@@ -8,9 +8,11 @@ pub enum Change<T> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-pub trait Transition<T, I> {}
+pub trait Model<T, I = ()> {}
 #[cfg(not(verus_keep_ghost))]
-impl<F, T, I> Transition<T, I> for F {}
+impl<F, T, I> Model<T, I> for F {}
+#[cfg(not(verus_keep_ghost))]
+use {Model as Active, Model as Transition};
 
 pub trait Transfer<T, I = T>: Transition<T, I> {
     #[cfg_attr(verus_keep_ghost, verus_spec(change =>
@@ -19,11 +21,6 @@ pub trait Transfer<T, I = T>: Transition<T, I> {
     ))]
     fn accept(&mut self, input: I) -> Change<T>;
 }
-
-#[cfg(not(verus_keep_ghost))]
-pub trait Active<T> {}
-#[cfg(not(verus_keep_ghost))]
-impl<M, T> Active<T> for M {}
 
 pub trait Marks<T>: Active<T> {
     const STACK: bool = false;

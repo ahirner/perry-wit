@@ -53,7 +53,6 @@ pub(crate) enum Read {
     Resolve,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Read {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns if inherited { Self::Data } else { Self::Own }))]
     pub(crate) fn data(inherited: bool) -> Self {

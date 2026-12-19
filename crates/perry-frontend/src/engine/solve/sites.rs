@@ -45,7 +45,6 @@ pub(super) struct Site<H> {
     pub(super) context: Option<(EdgeId, Option<EdgeId>)>,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<H> Site<H> {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns (Site { owner, operation, context: None })))]
     pub(super) fn new(owner: InstanceId, operation: Operation<H>) -> Self {

@@ -1,7 +1,7 @@
 use super::transfer::{Address, Contribution, Drain, Job, Row};
 use super::walk::{Difference, Step};
 use super::*;
-use perry_mir::worklist::Worklist;
+use perry_mir::worklist::{Reads, Worklist};
 
 type Context = (EdgeId, InventoryId);
 type Demands = [Option<InventoryId>; 2];
@@ -57,7 +57,7 @@ impl Facts {
             rows: graph.rows.as_mut_slice(),
             jobs: &mut graph.pending,
             readers: &mut self.subscriptions,
-            reads: Default::default(),
+            reads: Reads::EMPTY,
             ready: &mut self.pending,
             #[cfg(test)]
             contributions: &mut graph.contributions,

@@ -1,7 +1,11 @@
+#[cfg(not(verus_keep_ghost))]
+mod sites;
+pub(super) use sites::{Rows, rows};
+
 use super::Integer;
 use crate::{
     join::Monotone,
-    worklist::{Change, Marks, Reads, Transfer, Worklist},
+    worklist::{Change, Marks, Transfer, Worklist},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,9 +119,7 @@ impl<O: Copy, S: Marks<Job<O>>> Queue<O, S> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-pub(super) trait Delivery<V> {}
-#[cfg(not(verus_keep_ghost))]
-impl<V, S> Delivery<V> for S {}
+use crate::worklist::Model as Delivery;
 
 pub(super) trait Returns<V>: Delivery<V> {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.current(child, position)))]
@@ -129,24 +131,25 @@ pub(super) trait Returns<V>: Delivery<V> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ensures
-    delivered(old(sink), final(sink), child, position, sites@)))]
+    delivered(old(sink), final(sink), child, position, start.values(position))))]
 pub(super) fn deliver<V: Copy, S: Returns<V>>(
     sink: &mut S,
     child: usize,
     position: usize,
-    sites: &[V],
+    start: sites::Pass<Vec<V>>,
 ) {
-    let demand = sink.demand(child, position);
-    let mut reads = Reads::default();
-    #[cfg_attr(verus_keep_ghost, verus_spec(it =>
-        invariant delivered(old(sink), sink, child, position, sites@.take(it.index@)),
-            work() ==> reads.traversed(seq![], it.index@ as nat),
-    ))]
-    for i in 0..sites.len() {
-        let value = sites[reads.at(i).index()];
-        sink.apply(child, value, demand);
+    let mut pass = start;
+    if let Some(sites) = pass.select(position, IntoIterator::into_iter) {
+        let demand = sink.demand(child, position);
+        #[cfg_attr(verus_keep_ghost, verus_spec(it =>
+            invariant it.iter.obeys_prophetic_iter_laws(), it.iter.decrease().is_some(),
+                delivered(old(sink), sink, child, position, it.seq().unref().take(it.index@)),
+        ))]
+        for &value in sites {
+            sink.apply(child, value, demand);
+        }
     }
-    proof! { assert(work() ==> reads.traversed(seq![], sites@.len())); }
+    proof! { assert(work() ==> pass.opened_rows() == start.opened_rows().push(position)); }
 }
 
 #[test]
@@ -161,12 +164,13 @@ fn stronger_return_demand_during_service_starts_a_new_pass() {
     }
     impl Sink {
         fn request(&mut self, demand: Demand) {
-            self.jobs.request(7, 0, &[None], &mut self.demand, demand);
+            self.jobs
+                .request(7, 1, &[None, None], &mut self.demand, demand);
         }
     }
     impl Returns<usize> for Sink {
         fn demand(&self, child: usize, position: usize) -> Demand {
-            assert_eq!((child, position), (7, 0));
+            assert_eq!((child, position), (7, 1));
             self.demand
         }
 
@@ -180,8 +184,8 @@ fn stronger_return_demand_during_service_starts_a_new_pass() {
     let mut sink = Sink::default();
     sink.jobs.request(
         7,
-        0,
-        &[Some(Integer::I32)],
+        1,
+        &[None, Some(Integer::I32)],
         &mut sink.demand,
         Demand::Original,
     );
@@ -192,9 +196,12 @@ fn stronger_return_demand_during_service_starts_a_new_pass() {
     sink.jobs.insert(Work::Operation(2, 1));
     sink.request(Demand::Observed(Some(Width::Fixed(Integer::I8))));
     let first = Demand::Observed(Some(Width::Fixed(Integer::I16)));
+    let sites = rows([vec![100], vec![9, 3]].into());
+    deliver(&mut sink, 7, 2, sites.begin());
+    assert!(sink.visits.is_empty());
     for expected in [first, Demand::Original] {
-        assert_eq!(sink.jobs.pop(), Some(Work::ResultDemand(7, 0)));
-        deliver(&mut sink, 7, 0, &[9, 3]);
+        assert_eq!(sink.jobs.pop(), Some(Work::ResultDemand(7, 1)));
+        deliver(&mut sink, 7, 1, sites.begin());
         assert_eq!(sink.visits, [(9, expected), (3, expected)]);
         sink.visits.clear();
         if expected == first {

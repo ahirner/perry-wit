@@ -24,7 +24,7 @@ use pliron::{
     utils::table::{HMap, HSet, IMap, ISet},
     value::Value,
 };
-use std::{collections::BTreeSet, rc::Rc};
+use std::collections::BTreeSet;
 
 mod carriers;
 mod domains;
@@ -38,7 +38,7 @@ mod rewrite;
 mod selection;
 use ports::{Argument, Contract, Delta, Port};
 mod requirements;
-use requirements::{Demand, Width, declared};
+use requirements::{Demand, Rows, Width, declared};
 mod binding;
 use binding::Signature;
 use binding::{Binding, Family};
@@ -169,7 +169,7 @@ struct Body {
     constraints: Vec<Constraint>,
     dependents: HMap<Value, Vec<Dependency>>,
     parameters: ISet<Value>,
-    returns: Vec<Rc<[Value]>>,
+    returns: Rows<Vec<Value>>,
     declared_args: Vec<Option<Integer>>,
     declared_results: Vec<Option<Integer>>,
     effects: crate::effects::LocalEffects,
@@ -279,10 +279,12 @@ impl Body {
                 .deref(ctx)
                 .arguments()
                 .collect(),
-            returns: returns
-                .into_iter()
-                .map(|sites| sites.into_iter().collect())
-                .collect(),
+            returns: requirements::rows(
+                returns
+                    .into_iter()
+                    .map(|sites| sites.into_iter().collect())
+                    .collect(),
+            ),
             declared_args,
             declared_results,
             has_integer_constraints,
@@ -824,9 +826,8 @@ impl Analysis for ProgramFacts {
                 Work::Argument(id, index, position) => solver.argument(ctx, id, index, position)?,
                 Work::ResultDemand(id, position) => {
                     let body = &solver.analysis.bodies[&solver.analysis.keys[id].function];
-                    if let Some(sites) = body.returns.get(position).cloned() {
-                        requirements::deliver(&mut solver, id, position, &sites);
-                    }
+                    let pass = body.returns.begin();
+                    requirements::deliver(&mut solver, id, position, pass);
                 }
                 Work::OpenObject(object) => solver.open_object(ctx, object)?,
             }

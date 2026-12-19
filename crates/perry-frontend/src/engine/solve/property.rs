@@ -170,7 +170,6 @@ pub(super) struct Value {
     pub(super) origin: Provenance,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Value {
     pub(super) fn pending(ty: Ty) -> Self {
         Self {

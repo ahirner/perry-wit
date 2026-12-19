@@ -13,18 +13,13 @@ pub struct Reads {
     log: Ghost<Seq<usize>>,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Default for Reads {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.positions() == seq![]))]
-    fn default() -> Self {
-        Self {
-            #[cfg(verus_keep_ghost)]
-            log: verus_exec_expr!(Ghost(Seq::empty())),
-        }
-    }
-}
-
 impl Reads {
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures Self::EMPTY.positions() == seq![]))]
+    pub const EMPTY: Self = Self {
+        #[cfg(verus_keep_ghost)]
+        log: verus_exec_expr!(Ghost(Seq::empty())),
+    };
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
         ensures out.offset() == index, final(self).positions() == old(self).positions().push(index),
     ))]

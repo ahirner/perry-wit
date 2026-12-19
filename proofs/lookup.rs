@@ -1,10 +1,8 @@
 verus! {
+#[verifier::bit_vector]
 proof fn stack_flags(a: u32)
     ensures (a & ERROR_STACK == ERROR_STACK) == (a & ACCESSOR != 0 && a & NATIVE_FIELD != 0),
-{
-    assert(ERROR_STACK == 10u32) by(compute);
-    assert(a & 10u32 == 10u32 <==> (a & 2u32 != 0 && a & 8u32 != 0)) by(bit_vector);
-}
+{}
 
 impl Entry {
     pub(super) open spec fn is_accessor(self) -> bool { self.attributes & ACCESSOR != 0 }
