@@ -25,14 +25,14 @@ impl<R> Rows<R> {
 
 impl<R> Pass<R> {
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires old(self).can_open(position, open),
-        ensures old(self).opened(*final(self), position, open, out),
+        ensures old(self).opened(*final(self), position, out),
     ))]
-    pub(super) fn select<'a, I: Iterator>(
-        &'a mut self,
-        position: usize,
-        open: impl FnOnce(&'a R) -> I,
-    ) -> Option<impl Iterator<Item = I::Item>> {
-        self.rows.get(self.reads.at(position).index()).map(open)
+    pub(super) fn select<'a, T>(&'a mut self, position: usize) -> Option<impl Iterator<Item = T>>
+    where
+        &'a R: IntoIterator<Item = T>,
+    {
+        self.rows
+            .get(self.reads.at(position).index())
+            .map(IntoIterator::into_iter)
     }
 }

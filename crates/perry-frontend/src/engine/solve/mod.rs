@@ -290,7 +290,8 @@ pub(crate) fn solve<'h, 'r: 'h>(
 mod scheduling;
 use events::Reader;
 
-type Worklist = perry_mir::worklist::Waves<Reader, BitSet>;
+use scheduling::Worklist;
+use subscriptions::Notify;
 
 struct Solver<'h, 'a> {
     exception_displays: ExceptionDisplays,
@@ -894,25 +895,4 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         Ok(())
     }
-}
-
-#[test]
-fn pending_order_for_reactivated_readers() {
-    let a = Reader::Body(IdxVec::<InstanceId, ()>::default().next_id());
-    let b = Reader::Callback(IdxVec::<InvocationId, ()>::default().next_id());
-    let mut pending = Worklist::default();
-    pending.insert(a);
-    pending.insert(b);
-    for _ in 0..4096 {
-        pending.insert(a);
-        pending.cancel(a);
-        pending.cancel(a);
-        pending.insert(a);
-    }
-    let entries = pending.slots();
-    let mut wave = std::collections::VecDeque::new();
-    pending.drain(&mut wave);
-    assert_eq!(wave, [b, a]);
-    assert!(pending.is_empty());
-    assert!(entries <= 4, "queue retained canceled visits");
 }

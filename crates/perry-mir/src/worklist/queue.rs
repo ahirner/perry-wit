@@ -1,4 +1,7 @@
-use std::collections::VecDeque;
+use std::{
+    collections::{HashSet, VecDeque},
+    hash::{BuildHasher, Hash},
+};
 
 /// A local change can leave everything visible to downstream consumers unchanged.
 pub enum Change<T> {
@@ -23,42 +26,61 @@ pub trait Transfer<T, I = T>: Transition<T, I> {
 }
 
 pub trait Marks<T>: Active<T> {
-    const STACK: bool = false;
+    const STACK: bool;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures update(old(self), final(self), job, true, ok)))]
-    fn insert(&mut self, job: T) -> bool;
+    #[cfg_attr(verus_keep_ghost, verus_spec(m =>
+        ensures if Self::STACK { m.active().is_none() } else { m.active() == Some(Set::empty()) },
+    ))]
+    fn empty() -> Self;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures update(old(self), final(self), job, false, ok)))]
-    fn remove(&mut self, job: T) -> bool;
+    #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+        requires Self::lawful(), Self::STACK || old(self).active().is_some(),
+        ensures update(old(self), final(self), job, pending, ok),
+    ))]
+    fn set(&mut self, job: T, pending: bool) -> bool;
 }
 
 /// Each change already identifies a distinct job.
 impl<T> Marks<T> for () {
     const STACK: bool = true;
 
-    fn insert(&mut self, _: T) -> bool {
-        true
-    }
+    fn empty() {}
 
-    fn remove(&mut self, _: T) -> bool {
+    fn set(&mut self, _: T, _: bool) -> bool {
         true
     }
 }
 
+impl<T: Eq + Hash, S: BuildHasher + Default> Marks<T> for HashSet<T, S> {
+    const STACK: bool = false;
+
+    fn empty() -> Self {
+        Self::default()
+    }
+
+    fn set(&mut self, job: T, pending: bool) -> bool {
+        if pending {
+            self.insert(job)
+        } else {
+            self.remove(&job)
+        }
+    }
+}
+
 pub struct Worklist<T, M = ()> {
-    pub(super) pending: VecDeque<T>,
-    pub(super) marks: M,
+    pending: VecDeque<T>,
+    marks: M,
     #[cfg(verus_keep_ghost)]
     events: Ghost<Seq<Event<T>>>,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl<T, M: Default> Default for Worklist<T, M> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.empty()))]
+impl<T: Copy, M: Marks<T>> Default for Worklist<T, M> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.empty(), out.ready()))]
     fn default() -> Self {
         Self {
             pending: VecDeque::new(),
-            marks: M::default(),
+            marks: M::empty(),
             #[cfg(verus_keep_ghost)]
             events: verus_exec_expr!(Ghost(Seq::empty())),
         }
@@ -67,7 +89,7 @@ impl<T, M: Default> Default for Worklist<T, M> {
 
 impl<T: Copy, M: Marks<T>> Worklist<T, M> {
     #[cfg_attr(verus_keep_ghost, verus_spec(changed =>
-        requires old(self).ready(), old(fact).valid(),
+        requires old(self).ready(), M::lawful(), old(fact).valid(),
         ensures old(self).submitted(*final(self), old(fact), final(fact), input, changed),
     ))]
     pub fn submit<I, F: Transfer<T, I>>(&mut self, fact: &mut F, input: I) -> bool {
@@ -81,28 +103,28 @@ impl<T: Copy, M: Marks<T>> Worklist<T, M> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires old(self).ready(),
+        requires old(self).ready(), M::lawful(),
         ensures old(self).admitted(*final(self), Some(job), false),
     ))]
     pub fn insert(&mut self, job: T) {
         proof! { self.events@ = self.events@.push(Event::Insert(job)); }
         if M::STACK {
             self.pending.push_front(job);
-        } else if self.marks.insert(job) {
+        } else if self.marks.set(job, true) {
             self.pending.push_back(job);
         }
     }
 
     /// Release the job before the consumer runs, so it can schedule a stronger request.
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires old(self).ready(), M::STACK ==> old(self).jobs().no_duplicates(),
+        requires old(self).ready(), M::lawful(), M::STACK ==> old(self).jobs().no_duplicates(),
         ensures old(self).served(*final(self), out),
     ))]
     pub fn pop(&mut self) -> Option<T> {
         let job = self.pending.pop_front();
         proof! { self.events@ = self.events@.push(Event::Poll(job)); }
         let job = job?;
-        self.marks.remove(job);
+        self.marks.set(job, false);
         Some(job)
     }
 }

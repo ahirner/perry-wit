@@ -5,7 +5,11 @@ pub(super) use sites::{Rows, rows};
 use super::Integer;
 use crate::{
     join::Monotone,
-    worklist::{Change, Marks, Transfer, Worklist},
+    worklist::{Change, Transfer, Worklist},
+};
+use std::{
+    collections::HashSet,
+    hash::{BuildHasher, Hash},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,11 +101,11 @@ impl<O> Transfer<Job<O>, (usize, usize, Demand)> for Demand {
     }
 }
 
-pub(super) type Queue<O, S> = Worklist<Job<O>, S>;
+pub(super) type Queue<O, S> = Worklist<Job<O>, HashSet<Job<O>, S>>;
 
-impl<O: Copy, S: Marks<Job<O>>> Queue<O, S> {
+impl<O: Copy + Eq + Hash, S: BuildHasher + Default> Queue<O, S> {
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires old(self).ready(), !S::STACK,
+        requires old(self).ready(), HashSet::<Job<O>, S>::lawful(),
         ensures old(self).requested(*final(self), child, position, domains@, *old(demand), *final(demand), incoming),
     ))]
     pub(super) fn request(
@@ -139,7 +143,7 @@ pub(super) fn deliver<V: Copy, S: Returns<V>>(
     start: sites::Pass<Vec<V>>,
 ) {
     let mut pass = start;
-    if let Some(sites) = pass.select(position, IntoIterator::into_iter) {
+    if let Some(sites) = pass.select(position) {
         let demand = sink.demand(child, position);
         #[cfg_attr(verus_keep_ghost, verus_spec(it =>
             invariant it.iter.obeys_prophetic_iter_laws(), it.iter.decrease().is_some(),
@@ -190,7 +194,7 @@ fn stronger_return_demand_during_service_starts_a_new_pass() {
         Demand::Original,
     );
     assert_eq!(sink.demand, Demand::None);
-    assert!(sink.jobs.is_empty());
+    assert_eq!(sink.jobs.pop(), None);
 
     sink.request(Demand::Truncated(Width::Fixed(Integer::U8)));
     sink.jobs.insert(Work::Operation(2, 1));
@@ -208,8 +212,9 @@ fn stronger_return_demand_during_service_starts_a_new_pass() {
             assert_eq!(sink.jobs.pop(), Some(Work::Operation(2, 1)));
         }
     }
-    assert!(
-        sink.jobs.is_empty(),
+    assert_eq!(
+        sink.jobs.pop(),
+        None,
         "unchanged demand scheduled another pass"
     );
 }

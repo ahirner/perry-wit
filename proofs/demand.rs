@@ -2,10 +2,10 @@ use vstd::std_specs::iter::IteratorSpec;
 checked!(sites, "../crates/perry-mir/src/facts/requirements/sites.rs", "sites.rs");
 
 structural_equality!(Width, Demand);
-use crate::{order::*, work, worklist::Transition};
+use crate::{order::*, work, worklist::{Transition, Active}};
 
 verus! {
-broadcast use { crate::numeric::pair, crate::coverage::prefixes, reflexive, chain };
+broadcast use { crate::worklist::fifo, crate::numeric::pair, crate::coverage::prefixes, reflexive, chain };
 impl Order for Width {
     open(crate) spec fn le(self, b: Self) -> bool {
         match (self, b) {
@@ -68,7 +68,7 @@ pub(super) open spec fn delivered<V, T: Delivery<V>>(
     b.sent() =~= a.sent() + sites.map_values(|v: V| (c, v, a.current(c, p)))
 }
 
-impl<O: Copy, S: Marks<Job<O>>> Queue<O, S> {
+impl<O: Copy + Eq + Hash, S: BuildHasher + Default> Queue<O, S> {
     pub(super) open spec fn requested(self, z: Self, c: usize, p: usize, domains: Seq<Option<Integer>>,
         d: Demand, t: Demand, incoming: Demand) -> bool {
         if fixed(domains, p).is_some() { d == t && self == z }
@@ -76,14 +76,14 @@ impl<O: Copy, S: Marks<Job<O>>> Queue<O, S> {
     }
 
     spec fn consistent(self, j: Job<O>, current: Demand, sent: Demand, requests: Set<Demand>) -> bool {
-        &&& !S::STACK && self.ready() && summary(current, requests) && sent.le(current)
+        &&& self.ready() && summary(current, requests) && sent.le(current)
         &&& !self.jobs().to_set().contains(j) ==> sent == current
         &&& work() ==> (self.jobs().to_set().contains(j) ==> sent != current)
             && self.used(Some(j)) <= current.level() <= Demand::Original.level()
     }
 
     proof fn initial(self, j: Job<O>)
-        requires !S::STACK, self.ready(), self.empty(),
+        requires self.ready(), self.empty(),
         ensures self.consistent(j, Demand::None, Demand::None, Set::empty()),
     {}
 

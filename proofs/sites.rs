@@ -12,17 +12,15 @@ impl<R> Pass<R> {
         self.rows() == table.rows() && self.opened_rows() == seq![]
     }
     #[verifier::prophetic]
-    pub(crate) open spec fn can_open<'a, I, F: FnOnce(&'a R) -> I>(self, i: usize, f: F) -> bool where R: 'a {
-        i < self.rows().len() ==> f.requires((&self.rows()[i as int],))
-    }
-    #[verifier::prophetic]
-    pub(crate) open spec fn opened<'a, I: Iterator, F: FnOnce(&'a R) -> I, J: Iterator<Item=I::Item>>(
-        &self, z: Self, i: usize, f: F, out: Option<J>,
-    ) -> bool where R: 'a {
+    pub(crate) open spec fn opened<'a, J: Iterator>(
+        &self, z: Self, i: usize, out: Option<J>,
+    ) -> bool where R: 'a, &'a R: IntoIterator<Item = J::Item> {
+        let open = <&'a R as IntoIterator>::into_iter;
         &&& z.rows() == self.rows()
         &&& crate::work() ==> z.opened_rows() == self.opened_rows().push(i)
         &&& out.is_some() == (i < self.rows().len())
-        &&& out matches Some(it) ==> exists |raw: I| #[trigger] f.ensures((&self.rows()[i as int],), raw)
+        &&& out matches Some(it) ==> exists |raw: <&'a R as IntoIterator>::IntoIter|
+            #[trigger] open.ensures((&self.rows()[i as int],), raw)
             && it.obeys_prophetic_iter_laws() == raw.obeys_prophetic_iter_laws()
             && it.decrease() == raw.decrease() && it.remaining() == raw.remaining()
     }

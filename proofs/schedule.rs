@@ -1,4 +1,5 @@
 use crate::work;
+use vstd::std_specs::hash::{builds_valid_hashers, obeys_key_model, hash_set_inv};
 verus! {
 pub trait Transition<T, I>: Sized {
     spec fn valid(&self) -> bool;
@@ -15,9 +16,17 @@ pub open spec fn advanced<T, I, F: Transition<T, I>>(a: &F, b: &F, i: I, c: Chan
 
 pub trait Active<T>: Sized {
     spec fn active(&self) -> Option<Set<T>>;
+    spec fn lawful() -> bool;
 }
 impl<T> Active<T> for () {
     open spec fn active(&self) -> Option<Set<T>> { None }
+    open spec fn lawful() -> bool { true }
+}
+impl<T: Eq + Hash, S> Active<T> for HashSet<T, S> {
+    open spec fn active(&self) -> Option<Set<T>> { if hash_set_inv(self) { Some(self@) } else { None } }
+    open spec fn lawful() -> bool {
+        obeys_key_model::<T>() && vstd::laws_eq::obeys_concrete_eq::<T>() && builds_valid_hashers::<S>()
+    }
 }
 
 pub open spec fn update<T, M: Active<T>>(a: &M, b: &M, t: T, insert: bool, changed: bool) -> bool {
@@ -44,6 +53,8 @@ impl<T, M> Worklist<T, M> {
 }
 
 pub broadcast proof fn stack<T>() ensures #[trigger] <() as Marks<T>>::STACK {}
+pub broadcast proof fn fifo<T: Eq + Hash, S: BuildHasher + Default>()
+    ensures !(#[trigger] <HashSet<T, S> as Marks<T>>::STACK) {}
 
 broadcast use {
     Seq::<_>::lemma_filter_push, Seq::<_>::lemma_push_to_set_commute,

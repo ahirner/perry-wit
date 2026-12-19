@@ -21,7 +21,7 @@ use pliron::{
     pass::{Analysis, AnalysisManager},
     result::Result,
     r#type::{TypeHandle, Typed, TypedHandle},
-    utils::table::{HMap, HSet, IMap, ISet},
+    utils::table::{FxHasher, HMap, IMap, ISet},
     value::Value,
 };
 use std::collections::BTreeSet;
@@ -534,17 +534,7 @@ impl ProgramFacts {
 }
 
 type Work = requirements::Job<heap::ObjectId>;
-type Worklist = requirements::Queue<heap::ObjectId, HSet<Work>>;
-
-impl crate::worklist::Marks<Work> for HSet<Work> {
-    fn insert(&mut self, job: Work) -> bool {
-        self.insert(job)
-    }
-
-    fn remove(&mut self, job: Work) -> bool {
-        self.remove(&job)
-    }
-}
+type Worklist = requirements::Queue<heap::ObjectId, std::hash::BuildHasherDefault<FxHasher>>;
 
 struct Solver {
     limits: FactLimits,
