@@ -35,14 +35,11 @@ mod heap;
 pub(crate) mod paths;
 mod ports;
 mod rewrite;
-mod selection;
-use ports::{Argument, Contract, Delta, Port};
+use ports::{Argument, Contract, Dependency, Port};
 mod requirements;
 use requirements::{Demand, Rows, Width, declared};
 mod binding;
-use binding::Signature;
-use binding::{Binding, Family};
-use selection::{Callee, Dependency};
+use binding::{Binding, Family, Key, Signature};
 mod transfer;
 use domains::{MirInteger, arithmetic_range, comparison_domain, integer_arithmetic, integral};
 pub(crate) use domains::{constant, literal};
@@ -128,8 +125,6 @@ pub fn specialized_implementation(ctx: &Context, function: &FuncOp) -> Identifie
         .map(|name| name.clone().into())
         .unwrap_or_else(|| function.get_symbol_name(ctx))
 }
-
-type Key = binding::ContextKey<Identifier>;
 
 impl Key {
     /// The context of `function` for integer argument and result domains, no numeric arguments.
@@ -559,28 +554,6 @@ struct Solver {
 }
 
 impl Solver {
-    fn install(
-        &mut self,
-        ctx: &Context,
-        callee: &Identifier,
-        admission: binding::Admission,
-    ) -> Result<usize> {
-        if admission.summarized {
-            self.analysis.summarized_contexts += 1;
-        }
-        match admission.added {
-            None => Ok(admission.id),
-            Some(signature) => self.allocate_context(
-                ctx,
-                Key {
-                    function: callee.clone(),
-                    signature,
-                    specialize: true,
-                },
-            ),
-        }
-    }
-
     fn allocate_context(&mut self, ctx: &Context, key: Key) -> Result<usize> {
         let id = self.analysis.keys.len();
         let body = &self.analysis.bodies[&key.function];
@@ -806,17 +779,7 @@ impl Analysis for ProgramFacts {
                     *result = ResultDomain::Original;
                 }
             }
-            let family = solver.families.entry(key.function.clone()).or_default();
-            let admission = family.admit(
-                &solver.analysis.keys,
-                solver.limits.max_precise_contexts,
-                key.signature,
-                &Callee {
-                    ctx,
-                    body: &solver.analysis.bodies[&key.function],
-                },
-            );
-            let id = solver.install(ctx, &key.function, admission)?;
+            let id = solver.admit(ctx, &key.function, key.signature)?;
             solver.analysis.roots.push((function, id));
         }
         while let Some(item) = solver.work.pop() {

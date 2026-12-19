@@ -1,5 +1,6 @@
 use super::*;
-use crate::{ArraySetOp, RecordType, heap::AllocOp};
+use crate::{ArraySetOp, RecordType, heap::AllocOp, integer_type};
+use perry_abi::layout::numeric::Integer as I;
 
 /// The returned value of a single-return function.
 fn returned(ctx: &Context, function: &FuncOp, index: usize) -> Value {
@@ -1081,7 +1082,26 @@ fn thrown_aggregates_and_their_recovered_receivers_share_numeric_storage() -> Re
     Ok(())
 }
 
-fn measure_calls(ctx: &mut Context, module: Ptr<Operation>) -> Result<crate::facts::CallWork> {
+fn measure_calls(
+    inputs: &[I],
+    text: &str,
+    limits: Option<FactLimits>,
+) -> Result<crate::facts::CallWork> {
+    let ctx = &mut Context::new();
+    let module = parse(ctx, text);
+    verify_operation(module, ctx)?;
+    let run = function(ctx, module, "run");
+    let mut args: Vec<TypeHandle> = inputs
+        .iter()
+        .map(|&i| integer_type(ctx, i).into())
+        .collect();
+    args.push(IntegerType::get(ctx, 1, Signedness::Signless).into());
+    let output = FP64Type::get(ctx).into();
+    constrain_signature(ctx, &run, args, vec![output]);
+    set_exported(ctx, &run);
+    if let Some(limits) = limits {
+        limits.set(ctx, module);
+    }
     let mut analyses = AnalysisManager::default();
     let work = analyses
         .get_analysis::<ProgramFacts>(module, ctx)?
@@ -1093,9 +1113,7 @@ fn measure_calls(ctx: &mut Context, module: Ptr<Operation>) -> Result<crate::fac
 
 #[test]
 fn call_selection_and_return_demand_ratchet() -> Result<()> {
-    let mut excess = 0;
     for size in [8, 16, 32, 64, 128, 256] {
-        let ctx = &mut Context::new();
         let mut text = String::from(
             r#"builtin.module @pressure { ^module():
                builtin.func @id: builtin.function <(builtin.fp64, builtin.integer i1) -> (builtin.fp64)> {
@@ -1108,12 +1126,8 @@ fn call_selection_and_return_demand_ratchet() -> Result<()> {
             }
             writeln!(
                 text,
-                "k{i} = builtin.constant <builtin.double {i}.0> : builtin.fp64;"
-            )
-            .unwrap();
-            writeln!(
-                text,
-                "a{i} = perry.binary Add x, k{i} : builtin.fp64; perry.return a{i}"
+                "k{i} = builtin.constant <builtin.double {i}.0> : builtin.fp64;
+                       a{i} = perry.binary Add x, k{i} : builtin.fp64; perry.return a{i}"
             )
             .unwrap();
             if i + 1 < size {
@@ -1128,21 +1142,10 @@ fn call_selection_and_return_demand_ratchet() -> Result<()> {
             writeln!(text,"v{i} = perry.call id (n, b) : builtin.fp64; o{i} = perry.binary Add v{i}, n : builtin.fp64;").unwrap();
         }
         writeln!(text, "perry.return o{} }} }}", size - 1).unwrap();
-        let module = parse(ctx, &text);
-        verify_operation(module, ctx)?;
-        let run = function(ctx, module, "run");
-        let byte = IntegerType::get(ctx, 8, Signedness::Unsigned).into();
-        let boolean = IntegerType::get(ctx, 1, Signedness::Signless).into();
-        let output = FP64Type::get(ctx).into();
-        constrain_signature(ctx, &run, vec![byte, boolean], vec![output]);
-        set_exported(ctx, &run);
-
-        let work = measure_calls(ctx, module)?;
+        let work = measure_calls(&[I::U8], &text, None)?;
         assert_eq!(work.returns, size);
-        assert!(work.decisions >= size);
-        excess += work.decisions - size;
+        assert_eq!(work.decisions, size, "reselected without new evidence");
     }
-    assert_eq!(excess, 0, "reselected without new evidence");
     Ok(())
 }
 
@@ -1150,7 +1153,6 @@ fn call_selection_and_return_demand_ratchet() -> Result<()> {
 fn staggered_loop_arguments_only_revisit_changed_positions() -> Result<()> {
     for size in [8, 64, 512] {
         for reverse in [false, true] {
-            let ctx = &mut Context::new();
             let fields = |f: fn(usize) -> String| (0..size).map(f).collect::<Vec<_>>().join(", ");
             let types = fields(|_| "builtin.fp64".into());
             let params = fields(|i| format!("a{i}: builtin.fp64"));
@@ -1181,23 +1183,12 @@ fn staggered_loop_arguments_only_revisit_changed_positions() -> Result<()> {
            }}
         }}"#
             );
-            let module = parse(ctx, &text);
-            verify_operation(module, ctx)?;
-            let run = function(ctx, module, "run");
-            let u = IntegerType::get(ctx, 8, Signedness::Unsigned).into();
-            let i = IntegerType::get(ctx, 16, Signedness::Signed).into();
-            let boolean = IntegerType::get(ctx, 1, Signedness::Signless).into();
-            let output = FP64Type::get(ctx).into();
-            constrain_signature(ctx, &run, vec![u, i, boolean], vec![output]);
-            set_exported(ctx, &run);
             let cap = 2;
-            FactLimits {
+            let limits = FactLimits {
                 max_origins: 2,
                 max_precise_contexts: cap,
-            }
-            .set(ctx, module);
-
-            let work = measure_calls(ctx, module)?;
+            };
+            let work = measure_calls(&[I::U8, I::I16], &text, Some(limits))?;
             let specialized = cap + 1;
             let activations = 1 + specialized;
             let changes = size;
@@ -1211,16 +1202,6 @@ fn staggered_loop_arguments_only_revisit_changed_positions() -> Result<()> {
 
 #[test]
 fn share_contexts_with_the_narrowest_compatible_parameter() -> Result<()> {
-    use perry_abi::layout::numeric::Integer as I;
-
-    let ty = |ctx: &mut Context, i: I| -> TypeHandle {
-        let sign = if i.signed() {
-            Signedness::Signed
-        } else {
-            Signedness::Unsigned
-        };
-        IntegerType::get(ctx, i.bits(), sign).into()
-    };
     for (domains, expected) in [
         ([I::U64, I::U32, I::I64], [I::U64, I::U64, I::I64]),
         ([I::U64, I::I16, I::U8], [I::U64, I::I16, I::I16]),
@@ -1250,8 +1231,8 @@ fn share_contexts_with_the_narrowest_compatible_parameter() -> Result<()> {
         verify_operation(module, ctx)?;
         for (i, &integer) in domains.iter().enumerate() {
             let run = function(ctx, module, &format!("e{i}"));
-            let arg = ty(ctx, integer);
-            let res = ty(ctx, I::I32);
+            let arg = integer_type(ctx, integer).into();
+            let res = integer_type(ctx, I::I32).into();
             constrain_signature(ctx, &run, vec![arg], vec![res]);
             set_exported(ctx, &run);
         }
@@ -1268,7 +1249,7 @@ fn share_contexts_with_the_narrowest_compatible_parameter() -> Result<()> {
             let signature = target.get_type(ctx).deref(ctx).arg_types();
             assert_eq!(
                 signature,
-                [ty(ctx, integer)],
+                [TypeHandle::from(integer_type(ctx, integer))],
                 "expected the nearest lossless parameter for {domains:?}"
             );
             assert_eq!(
@@ -1315,10 +1296,8 @@ fn return_ranges_include_each_converted_branch() -> Result<()> {
             set_exported(ctx, &run);
             let analysis = facts(ctx, module)?;
             let actual = analysis.integral_interval(ctx, returned(ctx, &run, 0));
-            let perry_abi::layout::numeric::Interval {
-                lower: lo,
-                upper: hi,
-            } = actual.unwrap();
+            let range = actual.unwrap();
+            let (lo, hi) = (range.lower, range.upper);
             for value in [a, b] {
                 assert!(
                     (lo..=hi).contains(&i128::from(value as u8)),

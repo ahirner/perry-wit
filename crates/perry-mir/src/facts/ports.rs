@@ -1,4 +1,4 @@
-use super::{ArgumentDomain, Demand, Fact, Integer, Range, ResultDomain, ValueState, declared};
+use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Argument {
@@ -9,6 +9,20 @@ pub(super) enum Argument {
 }
 
 impl Argument {
+    pub(super) fn of(ctx: &Context, value: Value) -> Self {
+        let ty = value.get_type(ctx);
+        let ty = ty.deref(ctx);
+        if ty.is::<PromiseType>() {
+            Self::Promise
+        } else if ty.is::<crate::types::OptionalType>() {
+            Self::Optional
+        } else if ty.is::<crate::types::BigIntType>() {
+            Self::BigInt
+        } else {
+            Self::Number
+        }
+    }
+
     fn project(
         self,
         value: ValueState,
@@ -58,10 +72,7 @@ impl Demand {
         } else if matches!(self, Self::Observed(_)) {
             ResultDomain::Inferred
         } else {
-            match self.register() {
-                Some(i) => ResultDomain::Integer(i),
-                None => ResultDomain::Inferred,
-            }
+            self.register().into()
         }
     }
 }
@@ -103,39 +114,10 @@ impl Port {
             _ => Some(i),
         }
     }
-
-    pub(super) fn change(
-        self,
-        contract: Contract<'_>,
-        before: ValueState,
-        after: ValueState,
-    ) -> Option<Delta> {
-        match self {
-            Self::Local => None,
-            Self::Input(position, kind) => {
-                let old = contract.input(position, kind, before);
-                let new = contract.input(position, kind, after);
-                if old == new {
-                    None
-                } else {
-                    Some(Delta::Input(position, old, new))
-                }
-            }
-            Self::Output(position) => {
-                let old = contract.output(position, before.demand());
-                let new = contract.output(position, after.demand());
-                if old == new {
-                    None
-                } else {
-                    Some(Delta::Output(position, old, new))
-                }
-            }
-        }
-    }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Delta {
-    Input(usize, ArgumentDomain, ArgumentDomain),
-    Output(usize, ResultDomain, ResultDomain),
+#[derive(Clone, Copy)]
+pub(super) struct Dependency {
+    pub(super) constraint: usize,
+    pub(super) port: Port,
 }

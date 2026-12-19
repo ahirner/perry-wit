@@ -44,29 +44,17 @@ fn combine(existing: &[ArgumentDomain], requested: &[ArgumentDomain]) -> Option<
 /// Choose the narrowest common signature. Ties prefer less widening of
 /// existing callers, then the earliest reachable context.
 pub(super) fn place(groups: &mut Vec<Group>, requested: &[ArgumentDomain], next: usize) -> usize {
-    let mut best: Option<(usize, Fit)> = None;
-    for (i, group) in groups.iter().enumerate() {
-        if let Some(fit) = combine(&group.signature, requested) {
-            let improves = match &best {
-                None => true,
-                Some((_, old)) => {
-                    fit.width < old.width || fit.width == old.width && fit.growth < old.growth
-                }
-            };
-            if improves {
-                best = Some((i, fit));
-            }
-        }
-    }
-    if let Some((i, fit)) = best {
-        let chosen = &mut groups[i];
+    let best = groups
+        .iter_mut()
+        .filter_map(|group| Some((combine(&group.signature, requested)?, group)))
+        .min_by_key(|(fit, _)| (fit.width, fit.growth));
+    if let Some((fit, chosen)) = best {
         chosen.signature = fit.signature;
         chosen.implementation
     } else {
-        let signature = requested.to_vec();
         groups.push(Group {
             implementation: next,
-            signature,
+            signature: requested.to_vec(),
         });
         next
     }

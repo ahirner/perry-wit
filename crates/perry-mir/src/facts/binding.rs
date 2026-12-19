@@ -1,6 +1,5 @@
-use super::{
-    Argument, ArgumentDomain, Contract, Delta, Demand, Fact, Port, ResultDomain, ValueState,
-};
+//! Call bindings retain one mismatch count per candidate. A changed port adjusts only its coordinate.
+use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Signature {
@@ -9,8 +8,8 @@ pub(super) struct Signature {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct ContextKey<F> {
-    pub(super) function: F,
+pub(super) struct Key {
+    pub(super) function: Identifier,
     pub(super) signature: Signature,
     pub(super) specialize: bool,
 }
@@ -27,55 +26,12 @@ impl Signature {
     fn distance(&self, other: &Self) -> usize {
         mismatches(&self.args, &other.args) + mismatches(&self.results, &other.results)
     }
-
-    fn adjust(&self, distance: usize, delta: Delta) -> usize {
-        let (was, now) = match delta {
-            Delta::Input(position, old, new) => {
-                let wanted = self.args.get(position);
-                (wanted == Some(&old), wanted == Some(&new))
-            }
-            Delta::Output(position, old, new) => {
-                let wanted = self.results.get(position);
-                (wanted == Some(&old), wanted == Some(&new))
-            }
-        };
-        match (was, now) {
-            (true, false) => distance + 1,
-            (false, true) => distance - 1,
-            _ => distance,
-        }
-    }
-}
-
-pub(super) trait Operands {
-    fn input_count(&self) -> usize;
-    fn output_count(&self) -> usize;
-    fn state(&self, i: usize) -> ValueState;
-    fn argument(&self, i: usize) -> (Argument, ValueState);
-    fn demand(&self, i: usize) -> Demand;
-}
-
-fn missing<S: Operands>(call: &S, start: usize) -> Option<usize> {
-    (start..call.input_count()).find(|&i| call.state(i).facts().domain == Fact::Bottom)
-}
-
-fn signature<S: Operands>(call: &S, contract: Contract<'_>) -> Signature {
-    let args = (0..call.input_count())
-        .map(|i| {
-            let (kind, state) = call.argument(i);
-            contract.input(i, kind, state)
-        })
-        .collect();
-    let results = (0..call.output_count())
-        .map(|i| contract.output(i, call.demand(i)))
-        .collect();
-    Signature { args, results }
 }
 
 #[derive(Default)]
 pub(super) struct Family {
-    pub(super) precise: Vec<usize>,
-    pub(super) summary: Option<usize>,
+    precise: Vec<usize>,
+    summary: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -85,8 +41,6 @@ enum Status {
     Stale(usize),
 }
 
-/// One mismatch count per inspected signature. New units append to the family.
-/// A value change adjusts just its coordinate in each count.
 pub(super) struct Binding {
     status: Status,
     distances: Vec<usize>,
@@ -109,172 +63,213 @@ impl Binding {
         }
     }
 
-    fn observe<F>(&mut self, units: &[usize], keys: &[ContextKey<F>], delta: Delta) {
+    fn ready(&mut self, call: &Operation, values: &IMap<Value, ValueState>) -> bool {
+        let start = match self.status {
+            Status::Current(_) => return false,
+            Status::Stale(_) => return true,
+            Status::Waiting(start) => start,
+        };
+        for i in start..call.get_num_operands() {
+            if values
+                .get(&call.get_operand(i))
+                .is_none_or(|v| v.facts().domain == Fact::Bottom)
+            {
+                self.status = Status::Waiting(i);
+                return false;
+            }
+        }
+        true
+    }
+
+    fn observe<T: Eq>(
+        &mut self,
+        family: &Family,
+        keys: &[Key],
+        before: T,
+        after: T,
+        expected: impl Fn(&Signature) -> Option<&T>,
+    ) {
+        if before == after {
+            return;
+        }
         let Some(child) = self.child() else { return };
-        for (i, distance) in self.distances.iter_mut().enumerate() {
-            *distance = keys[units[i]].signature.adjust(*distance, delta);
+        for (&id, distance) in family.precise.iter().zip(&mut self.distances) {
+            let wanted = expected(&keys[id].signature);
+            *distance += usize::from(wanted == Some(&before));
+            *distance -= usize::from(wanted == Some(&after));
         }
         self.status = Status::Stale(child);
     }
-}
 
-pub(super) trait Summary {
-    fn summary(&self, results: usize) -> Signature;
-}
-
-pub(super) struct Admission {
-    pub(super) id: usize,
-    pub(super) added: Option<Signature>,
-    pub(super) summarized: bool,
-}
-
-impl Family {
-    pub(super) fn admit<F, S: Summary>(
-        &mut self,
-        keys: &[ContextKey<F>],
-        limit: usize,
-        proposal: Signature,
-        source: &S,
-    ) -> Admission {
-        let fresh = keys.len();
-        if self.precise.len() < limit {
-            self.precise.push(fresh);
-            return Admission {
-                id: fresh,
-                added: Some(proposal),
-                summarized: false,
-            };
-        }
-        let summary = source.summary(proposal.results.len());
-        if let Some(id) = self
-            .precise
-            .iter()
-            .copied()
-            .find(|&id| keys[id].signature == summary)
-        {
-            self.summary = Some(id);
-            return Admission {
-                id,
-                added: None,
-                summarized: true,
-            };
-        }
-        self.summary = Some(fresh);
-        Admission {
-            id: fresh,
-            added: Some(summary),
-            summarized: true,
-        }
-    }
-}
-
-impl Binding {
-    pub(super) fn resolve<T: Operands, S: Summary, F>(
-        &mut self,
-        call: &T,
-        contract: Contract<'_>,
-        family: &mut Family,
-        keys: &[ContextKey<F>],
-        limit: usize,
-        source: &S,
-    ) -> Option<Admission> {
-        if matches!(self.status, Status::Current(_)) {
-            return None;
-        }
-        let incomplete = match self.status {
-            Status::Waiting(start) => missing(call, start),
-            _ => None,
-        };
-        if let Some(position) = incomplete {
-            self.status = Status::Waiting(position);
-            return None;
-        }
-        let additions = &family.precise[self.distances.len()..];
-        let proposed = (!additions.is_empty()).then(|| {
-            let key = signature(call, contract);
-            self.distances.extend(
-                additions
-                    .iter()
-                    .map(|&id| key.distance(&keys[id].signature)),
-            );
-            key
-        });
-        let matched = self
-            .distances
-            .iter()
-            .position(|&d| d == 0)
-            .map(|i| family.precise[i]);
-        let admission = match (matched, family.summary) {
-            (Some(id), _) | (None, Some(id)) => Admission {
-                id,
-                added: None,
-                summarized: matched.is_none(),
-            },
-            (None, None) => family.admit(
-                keys,
-                limit,
-                proposed.unwrap_or_else(|| signature(call, contract)),
-                source,
-            ),
-        };
-        self.status = Status::Current(admission.id);
-        Some(admission)
-    }
-
-    pub(super) fn refresh<F>(
+    pub(super) fn refresh(
         &mut self,
         port: Port,
         contract: Contract<'_>,
         before: ValueState,
         after: ValueState,
         family: &Family,
-        keys: &[ContextKey<F>],
+        keys: &[Key],
     ) -> Option<(usize, Demand)> {
-        let change = port.change(contract, before, after);
-        if let Some(delta) = change {
-            self.observe(&family.precise, keys, delta);
-        }
         match port {
-            Port::Output(i) if before.demand() != after.demand() => Some((i, after.demand())),
-            _ => None,
+            Port::Local => {}
+            Port::Input(i, kind) => {
+                let input = |value| contract.input(i, kind, value);
+                self.observe(family, keys, input(before), input(after), |s| s.args.get(i));
+            }
+            Port::Output(i) if before.demand() != after.demand() => {
+                let output = |v: ValueState| contract.output(i, v.demand());
+                self.observe(family, keys, output(before), output(after), |s| {
+                    s.results.get(i)
+                });
+                return Some((i, after.demand()));
+            }
+            Port::Output(_) => {}
         }
+        None
     }
 }
 
-pub(super) trait Links {
-    fn retire(&mut self, child: usize);
-
-    fn listen(&mut self, child: usize);
-
-    fn submit(&mut self, child: usize, position: usize);
-
-    fn revisit(&mut self, position: usize);
+impl Body {
+    fn summary(&self, ctx: &Context, result_count: usize) -> Signature {
+        let is_async = crate::calls::is_async(ctx, &self.function);
+        let args = self
+            .parameters
+            .iter()
+            .enumerate()
+            .map(|(idx, param)| {
+                let ty = param.get_type(ctx);
+                if let Some(integer) =
+                    declared(&self.declared_args, idx).or_else(|| Integer::from_type(ctx, ty))
+                {
+                    return ArgumentDomain::Integer(integer);
+                }
+                // Unconstrained numbers stay lossless unless an async payload keeps its carrier.
+                let number = crate::optional::present_type(ctx, ty);
+                if !is_async && number.deref(ctx).is::<pliron::builtin::types::FP64Type>() {
+                    ArgumentDomain::Numeric
+                } else {
+                    ArgumentDomain::Original
+                }
+            })
+            .collect();
+        let res_types = self.signature.deref(ctx).res_types();
+        let results = (0..result_count)
+            .map(|idx| {
+                let integer = declared(&self.declared_results, idx)
+                    .or_else(|| Integer::from_type(ctx, *res_types.get(idx)?));
+                let unknown = if is_async {
+                    ResultDomain::Original
+                } else {
+                    ResultDomain::Inferred
+                };
+                integer.map_or(unknown, ResultDomain::Integer)
+            })
+            .collect();
+        Signature { args, results }
+    }
 }
 
-pub(super) fn rewire<L: Links>(
-    links: &mut L,
-    prior: Option<usize>,
-    next: Option<usize>,
-    first: bool,
-    arguments: usize,
-    results: usize,
-) {
-    let changed = match next {
-        Some(child) if prior != next => Some(child),
-        _ => None,
-    };
-    if let Some(child) = changed {
-        if let Some(prev) = prior {
-            links.retire(prev);
-        }
-        links.listen(child);
-        for i in 0..results {
-            links.submit(child, i);
-        }
+impl Solver {
+    pub(super) fn admit(
+        &mut self,
+        ctx: &Context,
+        callee: &Identifier,
+        proposed: Signature,
+    ) -> Result<usize> {
+        let family = self.families.entry(callee.clone()).or_default();
+        let fresh = self.analysis.keys.len();
+        let signature = if family.precise.len() < self.limits.max_precise_contexts {
+            family.precise.push(fresh);
+            proposed
+        } else {
+            self.analysis.summarized_contexts += 1;
+            let summary = self.analysis.bodies[callee].summary(ctx, proposed.results.len());
+            let prior = family
+                .precise
+                .iter()
+                .copied()
+                .find(|&id| self.analysis.keys[id].signature == summary);
+            family.summary = Some(prior.unwrap_or(fresh));
+            if let Some(id) = prior {
+                return Ok(id);
+            }
+            summary
+        };
+        self.allocate_context(
+            ctx,
+            Key {
+                function: callee.clone(),
+                signature,
+                specialize: true,
+            },
+        )
     }
-    if first || changed.is_some() {
-        for i in 0..arguments {
-            links.revisit(i);
+
+    pub(super) fn select_call(
+        &mut self,
+        ctx: &Context,
+        id: usize,
+        op: Ptr<Operation>,
+        callee: &Identifier,
+        asynchronous: bool,
+    ) -> Result<Option<usize>> {
+        let operation = op.deref(ctx);
+        let state = &mut self.analysis.states[id];
+        let link = state.calls.entry(op).or_default();
+        if !link.ready(&operation, &state.values) {
+            return Ok(link.child());
         }
+        #[cfg(test)]
+        {
+            self.analysis.call_work.decisions += 1;
+        }
+
+        let contract = self.analysis.bodies[callee].contract(asynchronous);
+        #[cfg(test)]
+        let slots = std::cell::Cell::new(0);
+        let value = |v| {
+            #[cfg(test)]
+            slots.update(|count| count + 1);
+            state.values.get(&v).copied().unwrap_or_default()
+        };
+        let signature = || {
+            let args = operation
+                .operands()
+                .enumerate()
+                .map(|(i, v)| contract.input(i, Argument::of(ctx, v), value(v)))
+                .collect();
+            let results = operation
+                .results()
+                .enumerate()
+                .map(|(i, v)| contract.output(i, value(v).demand()))
+                .collect();
+            Signature { args, results }
+        };
+        let family = self.families.entry(callee.clone()).or_default();
+        let additions = &family.precise[link.distances.len()..];
+        let proposal = (!additions.is_empty()).then(|| {
+            let requested = signature();
+            link.distances.extend(
+                additions
+                    .iter()
+                    .map(|&id| requested.distance(&self.analysis.keys[id].signature)),
+            );
+            requested
+        });
+        let next = if let Some(row) = link.distances.iter().position(|&n| n == 0) {
+            family.precise[row]
+        } else if let Some(summary) = family.summary {
+            self.analysis.summarized_contexts += 1;
+            summary
+        } else {
+            let proposed = proposal.unwrap_or_else(signature);
+            self.admit(ctx, callee, proposed)?
+        };
+        #[cfg(test)]
+        {
+            self.analysis.call_work.slots += slots.get();
+        }
+        self.analysis.states[id].calls[&op].status = Status::Current(next);
+        Ok(Some(next))
     }
 }

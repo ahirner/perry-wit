@@ -1,11 +1,8 @@
 use super::{
     Constraint, Demand, Fact, Integer, Interval, MirInteger, Outcomes, Presence, Range,
-    Representation, ResultDomain, Solver, ValueFacts, Width, Work, arithmetic_range, binding,
-    comparison_domain, declared,
-    guards::orders,
-    integer_arithmetic, integral,
+    Representation, ResultDomain, Solver, ValueFacts, Width, Work, arithmetic_range,
+    comparison_domain, declared, guards::orders, integer_arithmetic, integral,
     requirements::Returns,
-    selection::{Caller, Transition},
 };
 use crate::{
     attrs::{BinaryKind, Integral},
@@ -508,27 +505,32 @@ impl Solver {
                 self.analysis.states[id].summary.effects = effects;
                 self.notify_callers(id);
             }
-            let Transition { previous, next } = if self.analysis.keys[id].specialize {
-                self.select_call(ctx, id, op, &callee, asynchronous)?
-            } else {
-                Transition {
-                    previous: Some(generic),
-                    next: Some(generic),
-                }
-            };
             let operation = op.deref(ctx);
-            binding::rewire(
-                &mut Caller {
-                    solver: self,
-                    operation: &operation,
-                    site: (id, index),
-                },
-                previous,
-                next,
-                first,
-                operation.get_num_operands(),
-                operation.get_num_results(),
-            );
+            let mut revisit = first;
+            let next = if self.analysis.keys[id].specialize {
+                let previous = self.analysis.states[id].child(op);
+                let next = self.select_call(ctx, id, op, &callee, asynchronous)?;
+                if let Some(child) = next
+                    && next != previous
+                {
+                    if let Some(old) = previous {
+                        self.analysis.states[old].callers.remove(&(id, index));
+                    }
+                    self.analysis.states[child].callers.insert((id, index));
+                    for (i, value) in operation.results().enumerate() {
+                        self.require_result(child, i, self.analysis.states[id].usage(value));
+                    }
+                    revisit = true;
+                }
+                next
+            } else {
+                Some(generic)
+            };
+            if revisit {
+                for position in 0..operation.get_num_operands() {
+                    self.work.insert(Work::Argument(id, index, position));
+                }
+            }
             if let Some(child) = next {
                 self.heap_call_results(ctx, id, index, child, op)?;
                 self.call_results(ctx, id, child, op, asynchronous);
