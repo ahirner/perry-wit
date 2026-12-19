@@ -211,39 +211,41 @@ impl ValueFacts {
     ))]
     pub(super) fn join(&mut self, other: Self, representation: Representation) -> (bool, bool) {
         let common = self.joined_domain(other);
-        let use_original = match representation {
-            Representation::Value { specialize } => !specialize && common == Fact::Numeric,
+        let (use_original, widen) = match representation {
+            Representation::Value { specialize } => {
+                (!specialize && common == Fact::Numeric, self.expanded)
+            }
             // A common integer can be wider than every input (e.g. I32 and U32).
-            Representation::Storage => {
+            Representation::Storage => (
                 common.needs_lossless_64()
                     && !self.domain.needs_lossless_64()
-                    && !other.domain.needs_lossless_64()
-            }
+                    && !other.domain.needs_lossless_64(),
+                true,
+            ),
         };
+        let before = *self;
+        self.domain = if use_original { Fact::Original } else { common };
+        self.presence = self.presence.join(other.presence);
+        self.regex = self.regex.join(other.regex);
+        self.outcome = self.outcome.join(other.outcome);
+
         let hull = self.range.join(other.range);
-        let mut joined = Self {
-            domain: if use_original { Fact::Original } else { common },
-            range: hull,
-            presence: self.presence.join(other.presence),
-            regex: self.regex.join(other.regex),
-            outcome: self.outcome.join(other.outcome),
-            expanded: self.expanded,
-        };
-        if let (Range::Bounds(old), Range::Bounds(next)) = (self.range, &mut joined.range) {
-            let moving = old != *next;
-            joined.expanded |= moving;
-            if moving && (self.expanded || matches!(representation, Representation::Storage)) {
-                let (_, limits) = next.coverage();
-                if next.lower < old.lower {
-                    next.lower = limits.lower;
+        self.range = match (self.range, hull) {
+            (Range::Bounds(old), Range::Bounds(mut next)) if old != next => {
+                if widen {
+                    let (_, limits) = next.coverage();
+                    if next.lower < old.lower {
+                        next.lower = limits.lower;
+                    }
+                    if next.upper > old.upper {
+                        next.upper = limits.upper;
+                    }
                 }
-                if next.upper > old.upper {
-                    next.upper = limits.upper;
-                }
+                self.expanded = true;
+                Range::Bounds(next)
             }
-        }
-        let changed = *self != joined;
-        *self = joined;
-        (changed, self.range != hull)
+            _ => hull,
+        };
+        (*self != before, self.range != hull)
     }
 }

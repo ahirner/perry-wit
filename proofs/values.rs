@@ -1,4 +1,7 @@
-use crate::order::*;
+use crate::{numeric::endpoints, order::*, worklist::Worklist};
+use std::hash::{BuildHasher, Hash};
+use vstd::set_lib::lemma_len_subset;
+
 structural_equality!(Presence, ValueFacts, Outcomes, Fact);
 verus! {
 impl Order for Presence {
@@ -14,6 +17,28 @@ impl ValueState {
         &&& self.facts.grew(i, false, z.facts, (self.facts != z.facts, out.1))
         &&& self.facts().grew(i, false, z.facts(), out)
     }
+
+    proof fn forward_progress<T: Copy + Eq + Hash, S: BuildHasher + Default>(
+        self, z: Self, i: ValueFacts, out: (bool, bool),
+        job: T, q: Worklist<T, S, 1>, t: Worklist<T, S, 1>,
+    )
+        requires
+            self.updated(z, i, out),
+            if out.0 { q.admitted(t, Some(job), false) } else { q == t },
+        ensures
+            q.progress(t, 0, out.0 as int, 0),
+            ({
+                let a = self.facts();
+                let b = z.facts();
+                let other = a.range == b.range && (a.domain != b.domain || a.presence != b.presence
+                    || a.outcome != b.outcome || a.regex != b.regex);
+                &&& t.used(Some(job)) + a.range_rank() <= q.used(Some(job)) + b.range_rank() + other as nat
+                &&& out.0 as nat + a.range_rank() <= b.range_rank() + other as nat
+            }),
+    {
+        self.facts().convergence(i, false, z.facts(), out);
+    }
+
     pub(super) closed spec fn required(self, z: Self, d: Demand, changed: bool) -> bool {
         &&& self.facts == z.facts && advanced(self.demand(), d, z.demand(), changed)
         &&& z.facts() == if z.demand() is Original {
@@ -22,6 +47,40 @@ impl ValueState {
     }
 }
 impl ValueFacts {
+    spec fn reached(self) -> Set<i128> {
+        match self.range {
+            Range::Bottom => Set::empty(),
+            Range::Bounds(i) => endpoints().filter(|x: i128| if x <= 0 { i.lower <= x } else { x <= i.upper }),
+            Range::Unknown => endpoints(),
+        }
+    }
+
+    spec fn range_rank(self) -> nat {
+        let phase = match self.range {
+            Range::Bottom => 0,
+            Range::Bounds(_) => 1 + self.expanded as nat,
+            Range::Unknown => 3,
+        };
+        phase + self.reached().len()
+    }
+
+    proof fn convergence(self, input: Self, storage: bool, z: Self, out: (bool, bool))
+        requires self.grew(input, storage, z, out),
+        ensures
+            self.reached().subset_of(z.reached()),
+            self.reached().len() + out.1 as nat <= z.reached().len() <= endpoints().len(),
+            self.range_rank() + (self.range != z.range) as nat <= z.range_rank() <= 3 + endpoints().len(),
+    {
+        lemma_len_subset(self.reached(), z.reached());
+        lemma_len_subset(z.reached(), endpoints());
+        if let (Range::Bounds(a), Range::Bounds(b)) = (self.range, z.range) {
+            if out.1 || self.expanded && a != b {
+                let cut = if a.lower != b.lower { b.lower } else { b.upper };
+                self.reached().lemma_subset_not_in_lt(z.reached(), cut);
+            }
+        }
+    }
+
     pub(super) open spec fn fits(self, i: Integer) -> bool {
         match self.domain {
             Fact::Bottom => true,
@@ -53,11 +112,9 @@ impl ValueFacts {
             &&& out.1 == (result.range != h)
             &&& if !grows || !(self.expanded || storage) { result.range == h } else {
                 (self.range, h, result.range) matches (Range::Bounds(old), Range::Bounds(span), Range::Bounds(r))
-                    && span.preserves(r)
-                    && forall |x: crate::Interval| #[trigger] span.preserves(x) ==> {
-                        &&& if span.lower == old.lower { r.lower == old.lower } else { r.lower <= x.lower }
-                        &&& if span.upper == old.upper { r.upper == old.upper } else { x.upper <= r.upper }
-                    }
+                    && exists |limits| #[trigger] span.maximal(limits)
+                        && r.lower == if span.lower == old.lower { old.lower } else { limits.lower }
+                        && r.upper == if span.upper == old.upper { old.upper } else { limits.upper }
             }
         }
     }

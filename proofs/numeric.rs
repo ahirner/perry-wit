@@ -50,6 +50,13 @@ impl Integer {
             ==> out.is_some() && out.unwrap().range().inside(x.range())
     }
 }
+pub open spec fn endpoints() -> Set<i128> {
+    set![i128::MIN, Integer::I64.range().lower, Integer::I32.range().lower,
+        Integer::I16.range().lower, Integer::I8.range().lower, Integer::U8.range().lower,
+        Integer::I8.range().upper, Integer::U8.range().upper, Integer::I16.range().upper,
+        Integer::U16.range().upper, Integer::I32.range().upper, Integer::U32.range().upper,
+        Integer::I64.range().upper, Integer::U64.range().upper, i128::MAX]
+}
 impl Interval {
     pub open spec fn inside(self, x: Self) -> bool { x.lower <= self.lower && self.upper <= x.upper }
     pub open spec fn span(self, r: Self) -> Self {
@@ -61,7 +68,9 @@ impl Interval {
         &&& forall |i: Integer| #[trigger] self.inside(i.range()) ==> result.inside(i.range())
     }
     pub open spec fn maximal(self, result: Self) -> bool {
-        self.preserves(result) && forall |x: Self| #[trigger] self.preserves(x) ==> x.inside(result)
+        &&& endpoints().contains(result.lower) && result.lower <= 0
+        &&& endpoints().contains(result.upper) && result.upper > 0
+        &&& self.preserves(result) && forall |x: Self| #[trigger] self.preserves(x) ==> x.inside(result)
     }
     pub open spec fn best(self, out: Option<Integer>) -> bool {
         &&& out.is_some() ==>
