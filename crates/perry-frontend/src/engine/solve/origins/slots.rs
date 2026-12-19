@@ -1,11 +1,5 @@
-use super::{
-    Delivery, Execution, Idx, IdxVec, InstanceId, InvocationId, LocId, Members, OriginId, Part,
-    ProjectionId, Property, Provenance, Selector, Storage, Ty, Value,
-    events::Fact,
-    property::{CallProbe, Candidates, Names},
-    subscriptions::{Cache, Readers, Subscriptions},
-};
-use super::{Port, Site, Slots, Worklist};
+use super::property::Candidates;
+use super::*;
 use perry_mir::join::Monotone;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -29,13 +23,8 @@ pub(super) struct Projection {
     pub(super) slot: LocId,
     pub(super) next: Option<ProjectionId>,
     pub(super) indirect: Option<ProjectionId>,
-    pub(super) parts: u8,
-}
-
-pub(super) struct Column<'a> {
-    pub(super) table: &'a Slots,
-    pub(super) target: Target,
-    pub(super) head: Option<ProjectionId>,
+    parts: inventory::Parts,
+    deleted: bool,
 }
 
 impl Selector {
@@ -61,19 +50,6 @@ impl Selector {
         }
         value
     }
-
-    fn member_part(self) -> u8 {
-        match self {
-            Self::Member(part, _) | Self::Own(part, _) => match part {
-                Part::Data => 1,
-                Part::Getter => 2,
-                Part::Setter => 4,
-            },
-            Self::Absent(Property::Field(_)) => 9,
-            Self::Absent(_) => 1,
-            _ => 0,
-        }
-    }
 }
 
 impl Projection {
@@ -95,25 +71,29 @@ pub(super) fn link(
     slot: LocId,
     next: Option<ProjectionId>,
 ) -> ProjectionId {
-    let (prior, indirect) = match next {
+    let (mut parts, deleted, indirect) = match next {
         Some(id) => {
             let row = table.row(id);
-            (row.parts, row.computed(id))
+            (row.parts, row.deleted, row.computed(id))
         }
-        None => (0, None),
+        None => (inventory::Parts::default(), false, None),
     };
-    let parts = key.member_part() | prior;
-    let item = Projection {
+    match key {
+        Selector::Member(part, _) | Selector::Own(part, _) => parts.include(part),
+        Selector::Absent(_) => parts.include(Part::Data),
+        _ => {}
+    }
+    table.insert(Projection {
         address: (target, key),
         slot,
         next,
         indirect,
         parts,
-    };
-    table.insert(item)
+        deleted: deleted || matches!(key, Selector::Absent(Property::Field(_))),
+    })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Default)]
 pub(super) struct Cursor {
     exact: Option<ProjectionId>,
     earlier: Option<ProjectionId>,
@@ -122,97 +102,195 @@ pub(super) struct Cursor {
 }
 
 impl Cursor {
-    pub(super) fn all(head: Option<ProjectionId>) -> Self {
+    pub(super) fn all(rest: Option<ProjectionId>) -> Self {
         Self {
-            exact: None,
-            earlier: None,
-            rest: head,
-            sparse: false,
+            rest,
+            ..Self::default()
         }
     }
 
+    // Merge matching writes and deletions with computed writes, newest first.
     pub(super) fn entry(&mut self, table: &Slots) -> Option<(Selector, LocId)> {
-        let (rest, row) = self.next(table)?;
-        *self = rest;
+        let row = if self.exact > self.rest {
+            table.row(std::mem::replace(&mut self.exact, self.earlier.take())?)
+        } else {
+            let row = table.row(self.rest?);
+            self.rest = if self.sparse { row.indirect } else { row.next };
+            row
+        };
         Some((row.address.1, row.slot))
     }
 
-    // Values, deletions and computed writes share the original newest-first order.
-    pub(super) fn next(mut self, table: &Slots) -> Option<(Self, Projection)> {
-        match (self.exact, self.rest) {
-            (Some(id), Some(computed)) if computed.index() > id.index() => {}
-            (Some(id), _) => {
-                self.exact = self.earlier.take();
-                return Some((self, table.row(id)));
+    fn matching(
+        &mut self,
+        origins: &Origins,
+        types: &TypeTable,
+        key: Selector,
+    ) -> Option<(Selector, LocId)> {
+        while let Some((field, slot)) = self.entry(&origins.slots) {
+            #[cfg(test)]
+            origins.work.visit_projection();
+            if key.overlaps(field, types) {
+                return Some((field, slot));
             }
-            _ => {}
         }
-        let id = self.rest?;
-        let row = table.row(id);
-        self.rest = if self.sparse { row.indirect } else { row.next };
-        Some((self, row))
+        None
     }
 }
 
-impl Column<'_> {
-    fn candidates(&self, query: Selector) -> Cursor {
-        use Selector::{Member, Own};
-        let Some(id) = self.head else {
-            return Cursor::all(None);
+impl Origins {
+    fn candidates(&self, target: Target, query: Selector) -> Cursor {
+        use Selector::{Absent, Enumerated, Has, Holes, Member, Own};
+        let Some(id) = self.head(target) else {
+            return Cursor::default();
         };
-        let head = self.table.row(id);
-        if matches!(query, Member(..) | Own(..)) && head.parts & query.member_part() == 0 {
-            return Cursor::all(None);
+        let head = self.slots.row(id);
+        if let Member(part, _) | Own(part, _) = query
+            && !head.parts.has(part)
+        {
+            return Cursor::default();
         }
-        let (key, rest, sparse) = match query {
+        let mut cursor = Cursor::default();
+        let key = match query {
             Member(p, n @ Property::Field(_)) | Own(p, n @ Property::Field(_)) => {
-                (Member(p, n), head.computed(id), true)
+                cursor.sparse = true;
+                cursor.rest = head.computed(id);
+                Member(p, n)
             }
-            Member(..)
-            | Own(..)
-            | Selector::Enumerated(..)
-            | Selector::Absent(_)
-            | Selector::Has(_)
-            | Selector::Holes => {
-                let sparse = matches!(
-                    query,
-                    Member(_, Property::AnySymbol | Property::Symbol(_))
-                        | Own(_, Property::AnySymbol | Property::Symbol(_))
-                        | Selector::Has(Property::AnySymbol | Property::Symbol(_))
-                );
-                let rest = if sparse { head.computed(id) } else { self.head };
+            Member(_, Property::AnySymbol | Property::Symbol(_))
+            | Own(_, Property::AnySymbol | Property::Symbol(_))
+            | Has(Property::AnySymbol | Property::Symbol(_)) => {
                 return Cursor {
-                    rest,
-                    sparse,
-                    ..Cursor::all(None)
+                    rest: head.computed(id),
+                    sparse: true,
+                    ..cursor
                 };
             }
-            _ => (query, None, false),
+            Member(..) | Own(..) | Enumerated(..) | Absent(_) | Has(_) | Holes => {
+                return Cursor::all(Some(id));
+            }
+            _ => query,
         };
         let exact = if head.address.1 == key {
             Some(id)
         } else if head.next.is_some() {
-            self.table.locate((self.target, key))
+            self.slots.locate((target, key))
         } else {
             None
         };
         let deletion = match query {
-            Member(Part::Data, n @ Property::Field(_)) if head.parts & 8 != 0 => {
-                self.table.locate((self.target, Selector::Absent(n)))
+            Member(Part::Data, n @ Property::Field(_)) if head.deleted => {
+                self.slots.locate((target, Absent(n)))
             }
             _ => None,
         };
-        let (first, earlier) = match (exact, deletion) {
-            (Some(a), Some(b)) if a.index() > b.index() => (exact, deletion),
-            (_, Some(_)) => (deletion, exact),
-            _ => (exact, None),
-        };
-        Cursor {
-            exact: first,
-            earlier,
-            rest,
-            sparse,
+        cursor.exact = exact.max(deletion);
+        cursor.earlier = exact.min(deletion);
+        cursor
+    }
+
+    pub(super) fn exclusive(
+        &self,
+        types: &TypeTable,
+        target: Target,
+        field: Property,
+    ) -> Option<LocId> {
+        let cursor = self.candidates(target, Member(Data, field));
+        if cursor.exact.is_none() && cursor.rest.is_none() {
+            return None;
         }
+        let blocked = |key| self.slots.locate((target, key)).is_some();
+        if cursor.sparse
+            && (cursor.exact.is_none() && matches!(field, Property::Field(_))
+                || blocked(Selector::Prototype)
+                || blocked(Selector::Integrity)
+                || blocked(Member(Getter, field))
+                || blocked(Member(Setter, field)))
+        {
+            return None;
+        }
+        (&self.slots, cursor).exclusive_data(types, field)
+    }
+
+    pub(super) fn projections<'a>(
+        &'a self,
+        values: &'a IdxVec<LocId, Value>,
+        types: &'a TypeTable,
+        subscriptions: &'a mut Subscriptions,
+        reader: InstanceId,
+        target: Target,
+        key: Selector,
+    ) -> (Delivery, impl Iterator<Item = (Selector, Value)> + 'a) {
+        let delivery = subscriptions.project(reader, target.fact());
+        let mut cursor = self.candidates(target, key);
+        let rows = std::iter::from_fn(move || {
+            let (field, slot) = cursor.matching(self, types, key)?;
+            subscriptions.project(reader, Fact::Storage(slot));
+            let value = values[slot];
+            Some((
+                field,
+                match target {
+                    Target::Named(_) => value,
+                    Target::Residual(_) if matches!(key, Selector::Enumerated(..)) => {
+                        field.residual(value)
+                    }
+                    Target::Residual(_) => key.residual(value),
+                },
+            ))
+        });
+        (delivery, rows)
+    }
+}
+
+impl Candidates for (&Slots, Cursor) {
+    fn next_slot(&mut self) -> Option<(Selector, LocId)> {
+        self.1.entry(self.0)
+    }
+}
+
+impl Facts {
+    pub(super) fn presence(
+        &mut self,
+        types: &TypeTable,
+        reader: InstanceId,
+        target: Target,
+        key: Selector,
+    ) -> (Delivery, Option<CallProbe>) {
+        let delivery = self.subscriptions.read(reader, target.fact());
+        let mut cursor = self.origins.candidates(target, key);
+        let mut found = None;
+        while let Some((field, _)) = cursor.matching(&self.origins, types, key) {
+            if matches!(target, Target::Named(_)) || !field.erases_origin() {
+                return (delivery, Some(CallProbe::Known));
+            }
+            found = Some(CallProbe::Opaque);
+        }
+        (delivery, found)
+    }
+
+    pub(super) fn field_layout(
+        &mut self,
+        types: &mut TypeTable,
+        reader: InstanceId,
+        base: OriginId,
+        key: Selector,
+        mut layout: Ty,
+    ) -> Ty {
+        self.subscriptions.read(reader, Fact::Origin(base));
+        let mut cursor = self.origins.candidates(Target::Named(base), key);
+        while let Some((_, slot)) = cursor.matching(&self.origins, types, key) {
+            self.subscriptions.read(reader, Fact::Storage(slot));
+            let ty = self.values[slot].ty;
+            layout = if matches!(key, Selector::CollectionKey | Selector::CollectionValue)
+                && types.may_reference(layout)
+                && !types.collection_shape(layout, ty)
+            {
+                Ty::DYNAMIC
+            } else {
+                types.field_storage(layout, ty)
+            };
+        }
+        layout
     }
 }
 
@@ -237,7 +315,7 @@ impl Visibility {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Interest {
     Idle,
     Waiting,
@@ -246,11 +324,7 @@ pub(super) enum Interest {
 
 impl Monotone for Interest {
     fn join(self, other: Self) -> Self {
-        if self as u8 > other as u8 {
-            self
-        } else {
-            other
-        }
+        self.max(other)
     }
 }
 
@@ -261,190 +335,8 @@ pub(super) struct Object {
     pub(super) slots: Option<ProjectionId>,
 }
 
-pub(super) struct OwnRead {
-    pub(super) reader: InstanceId,
-    pub(super) execution: Execution,
-    pub(super) base: OriginId,
-    pub(super) class: bool,
-}
-
 impl Object {
-    pub(super) fn note<L: Readers, C: Cache>(
-        &mut self,
-        id: OriginId,
-        which: CallProbe,
-        offer: Interest,
-        subs: &mut Subscriptions<L, C>,
-        pending: &mut Worklist,
-    ) -> Interest {
-        let state = &mut self.calls[which as usize];
-        if state.advance(offer) {
-            subs.mark(pending, Fact::Origin(id));
-        }
-        *state
-    }
-
     pub(super) fn accepts_caller_properties(&self, delivery: Delivery) -> bool {
         !matches!(self.name, Origin::Alloc(_)) || delivery != Delivery::Never
-    }
-
-    pub(super) fn own_data_slot<T: Names, L: Readers, C: Cache>(
-        &self,
-        types: &T,
-        slots: &Slots,
-        readers: &mut Subscriptions<L, C>,
-        site: OwnRead,
-        field: Property,
-    ) -> Option<LocId> {
-        let OwnRead {
-            reader,
-            base,
-            execution,
-            class,
-        } = site;
-        let delivery = readers.subscribe(reader, Fact::Origin(base), false);
-        if !matches!(self.name, Origin::Alloc(_))
-            || delivery.can_change(execution)
-            || self.visibility.exposed()
-            || class
-        {
-            return None;
-        }
-        let column = Column {
-            table: slots,
-            target: Target::Named(base),
-            head: self.slots,
-        };
-        column.exclusive(types, field)
-    }
-}
-
-impl Column<'_> {
-    fn contains(&self, key: Selector) -> bool {
-        self.table.locate((self.target, key)).is_some()
-    }
-
-    pub(super) fn exclusive<T: Names>(&self, types: &T, field: Property) -> Option<LocId> {
-        let cursor = self.candidates(Selector::Member(Part::Data, field));
-        let blocked = cursor.exact.is_none() && cursor.rest.is_none()
-            || cursor.sparse
-                && (cursor.exact.is_none() && matches!(field, Property::Field(_))
-                    || self.contains(Selector::Prototype)
-                    || self.contains(Selector::Integrity)
-                    || self.contains(Selector::Member(Part::Getter, field))
-                    || self.contains(Selector::Member(Part::Setter, field)));
-        if blocked {
-            return None;
-        }
-        (self.table, cursor).exclusive_data(types, field)
-    }
-}
-
-impl Candidates for (&Slots, Cursor) {
-    fn next_slot(&mut self) -> Option<(Selector, LocId)> {
-        self.1.entry(self.0)
-    }
-}
-
-pub(super) struct Selection<'a, const PROJECT: bool> {
-    pub(super) column: Column<'a>,
-    pub(super) values: &'a IdxVec<LocId, Value>,
-    pub(super) reader: InstanceId,
-    pub(super) key: Selector,
-    #[cfg(test)]
-    pub(super) work: &'a super::tests::Work,
-}
-
-impl<const PROJECT: bool> Selection<'_, PROJECT> {
-    pub(super) fn projections<L: Readers, C: Cache>(
-        &self,
-        readers: &mut Subscriptions<L, C>,
-    ) -> (Delivery, Cursor) {
-        let delivery = readers.subscribe(self.reader, self.column.target.fact(), PROJECT);
-        (delivery, self.column.candidates(self.key))
-    }
-
-    fn next_slot<T: Names>(&self, types: &T, state: &mut Cursor) -> Option<Projection> {
-        let key = self.key;
-        loop {
-            let (rest, row) = state.next(self.column.table)?;
-            *state = rest;
-            #[cfg(test)]
-            self.work.visit_projection();
-            let field = row.address.1;
-            if !key.overlaps(field, types) {
-                continue;
-            }
-            return Some(row);
-        }
-    }
-
-    pub(super) fn project<T: Names, L: Readers, C: Cache>(
-        &self,
-        types: &T,
-        state: &mut Cursor,
-        readers: &mut Subscriptions<L, C>,
-    ) -> Option<(Selector, Value)> {
-        let row = self.next_slot(types, state)?;
-        let key = self.key;
-        let field = row.address.1;
-        readers.subscribe(self.reader, Fact::Storage(row.slot), PROJECT);
-        let value = *self.values.at(row.slot);
-        let result = match self.column.target {
-            Target::Named(_) => value,
-            Target::Residual(_) if matches!(key, Selector::Enumerated(..)) => field.residual(value),
-            Target::Residual(_) => key.residual(value),
-        };
-        Some((field, result))
-    }
-}
-
-impl Selection<'_, false> {
-    pub(super) fn presence<T: Names, L: Readers, C: Cache>(
-        &self,
-        types: &T,
-        readers: &mut Subscriptions<L, C>,
-    ) -> (Delivery, Option<CallProbe>) {
-        let (delivery, mut state) = self.projections(readers);
-        let mut value = None;
-        while !matches!(value, Some(CallProbe::Known)) {
-            let Some(row) = self.next_slot(types, &mut state) else {
-                break;
-            };
-            value = Some(
-                if matches!(self.column.target, Target::Residual(_))
-                    && row.address.1.erases_origin()
-                {
-                    CallProbe::Opaque
-                } else {
-                    CallProbe::Known
-                },
-            );
-        }
-        (delivery, value)
-    }
-
-    pub(super) fn field_layout<T: Storage + Names, L: Readers, C: Cache>(
-        &self,
-        types: &mut T,
-        readers: &mut Subscriptions<L, C>,
-        initial: Ty,
-    ) -> Ty {
-        let (_, mut state) = self.projections(readers);
-        let mut layout = initial;
-        while let Some((_, value)) = self.project(types, &mut state, readers) {
-            let ty = value.ty;
-            layout = if matches!(
-                self.key,
-                Selector::CollectionKey | Selector::CollectionValue
-            ) && types.may_reference(layout)
-                && !types.collection_shape(layout, ty)
-            {
-                Ty::DYNAMIC
-            } else {
-                types.field_storage(layout, ty)
-            };
-        }
-        layout
     }
 }

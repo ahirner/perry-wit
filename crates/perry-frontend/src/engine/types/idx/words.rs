@@ -51,26 +51,8 @@ impl OriginWord {
 
 pub(in crate::engine) const LEAF_WORDS: usize = 16;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::engine) enum OriginNode {
-    Words {
-        start: usize,
-        end: usize,
-    },
-    Fork {
-        pivot: u32,
-        count: usize,
-        left: OriginSetId,
-        right: OriginSetId,
-    },
-}
-
-impl OriginNode {
-    #[inline]
-    pub(in crate::engine) fn len(self) -> usize {
-        match self {
-            Self::Words { start, end } => end - start,
-            Self::Fork { count, .. } => count,
-        }
-    }
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(in crate::engine) enum OriginNode<W = (usize, usize)> {
+    Words(W),
+    Fork(u32, [OriginSetId; 2]),
 }

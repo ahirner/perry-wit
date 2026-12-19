@@ -487,12 +487,10 @@ impl Solver<'_, '_> {
         let mut answer = None;
         let mut ids = objects.members().walk();
         while let Some(base) = ids.next(&self.facts.origins.sets) {
+            let (delivery, found) =
+                self.facts
+                    .presence(self.types, reader, Target::Named(base), key);
             let object = &self.facts.origins.objects[base];
-            let (delivery, found) = self
-                .facts
-                .origins
-                .selection::<false>(&self.facts.values, reader, Target::Named(base), key)
-                .presence(self.types, &mut self.facts.subscriptions);
             residual |= object.visibility.exposed();
             if found.is_some() || opaque && residual {
                 return Some(Known);
@@ -510,9 +508,7 @@ impl Solver<'_, '_> {
         if residual {
             let (_, found) = self
                 .facts
-                .origins
-                .selection::<false>(&self.facts.values, reader, Target::Residual(reader), key)
-                .presence(self.types, &mut self.facts.subscriptions);
+                .presence(self.types, reader, Target::Residual(reader), key);
             answer = found.or(answer);
         }
         if matches!(key, Selector::Has(_)) && answer != Some(Known) {
@@ -529,9 +525,7 @@ impl Solver<'_, '_> {
         initial: Ty,
     ) -> Ty {
         self.facts
-            .origins
-            .selection(&self.facts.values, reader, Target::Named(base), key)
-            .field_layout(self.types, &mut self.facts.subscriptions, initial)
+            .field_layout(self.types, reader, base, key, initial)
     }
 
     pub(in crate::engine::solve) fn projected_fields<'a>(
@@ -664,20 +658,18 @@ impl Solver<'_, '_> {
         base: OriginId,
         field: Property,
     ) -> Option<LocId> {
-        let class = self.origin_class(base).is_some();
-        let facts = &mut self.facts;
-        facts.origins.objects[base].own_data_slot(
-            self.types,
-            &facts.origins.slots,
-            &mut facts.subscriptions,
-            slots::OwnRead {
-                reader,
-                base,
-                execution: self.guards.execution,
-                class,
-            },
-            field,
-        )
+        let delivery = self.facts.subscriptions.read(reader, Fact::Origin(base));
+        let object = &self.facts.origins.objects[base];
+        if !matches!(object.name, Origin::Alloc(_))
+            || delivery.can_change(self.guards.execution)
+            || object.visibility.exposed()
+            || self.origin_class(base).is_some()
+        {
+            return None;
+        }
+        self.facts
+            .origins
+            .exclusive(self.types, Target::Named(base), field)
     }
 
     pub(super) fn reaching_value(&mut self, site: Site, expr: &Expr, ty: Ty) -> Option<Value> {

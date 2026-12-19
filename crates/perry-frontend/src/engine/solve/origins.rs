@@ -5,6 +5,7 @@ use crate::engine::types::{
     EdgeId, ExprIdx, Interned, InvocationId, KeySpan, NameId, OriginId, OriginNode, OriginSetId,
     OriginSets, OriginUnion, OriginWord, ProjectionId, PropertySpan, SubstitutionId,
 };
+use perry_mir::join::Monotone;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::hash::BuildHasher;
 
@@ -380,7 +381,7 @@ impl Origins {
                     (members, next)
                     && inputs.peek().is_none()
                 {
-                    members = Members::Set(self.sets.include(id, x));
+                    members = Members::Set(self.sets.include(id, OriginWord::one(x)));
                     break;
                 }
                 self.scratch.start();
@@ -572,7 +573,11 @@ impl Facts {
     }
 
     fn call_interest(&mut self, id: OriginId, which: CallProbe, offer: Interest) -> Interest {
-        self.origins.objects[id].note(id, which, offer, &mut self.subscriptions, &mut self.pending)
+        let state = &mut self.origins.objects[id].calls[which as usize];
+        if state.advance(offer) {
+            self.subscriptions.mark(&mut self.pending, Fact::Origin(id));
+        }
+        *state
     }
 
     fn publish(&mut self, id: OriginId) {
@@ -605,43 +610,5 @@ impl Facts {
         self.write(types, slot, value.ty);
         self.write_origin(slot, value.origin);
         old != self.values[slot]
-    }
-}
-
-impl Origins {
-    fn selection<'a, const PROJECT: bool>(
-        &'a self,
-        values: &'a IdxVec<LocId, Value>,
-        reader: InstanceId,
-        target: Target,
-        key: Selector,
-    ) -> slots::Selection<'a, PROJECT> {
-        slots::Selection {
-            column: slots::Column {
-                table: &self.slots,
-                target,
-                head: self.head(target),
-            },
-            values,
-            reader,
-            key,
-            #[cfg(test)]
-            work: &self.work,
-        }
-    }
-
-    fn projections<'a>(
-        &'a self,
-        values: &'a IdxVec<LocId, Value>,
-        types: &'a TypeTable,
-        subscriptions: &'a mut Subscriptions,
-        reader: InstanceId,
-        target: Target,
-        key: Selector,
-    ) -> (Delivery, impl Iterator<Item = (Selector, Value)> + 'a) {
-        let selection = self.selection::<true>(values, reader, target, key);
-        let (delivery, mut cursor) = selection.projections(subscriptions);
-        let rows = std::iter::from_fn(move || selection.project(types, &mut cursor, subscriptions));
-        (delivery, rows)
     }
 }

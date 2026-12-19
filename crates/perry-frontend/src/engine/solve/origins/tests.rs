@@ -56,6 +56,14 @@ fn binding(solver: &Solver<'_, '_>, owner: InstanceId, name: &str) -> Value {
     solver.facts.values[solver.local_location(owner, local).unwrap()]
 }
 
+fn call_edge(s: &mut Solver<'_, '_>, owner: InstanceId, index: usize) -> EdgeId {
+    s.facts.origins.edges.insert(Edge {
+        caller: owner,
+        operation: Operation::Recursive,
+        role: Role::Call(index),
+    })
+}
+
 fn single(origin: Provenance) -> OriginId {
     let Provenance::Known(Members::One(id)) = origin else {
         panic!("expected one origin, got {origin:?}");
@@ -85,10 +93,8 @@ fn a_missing_member_wakes_the_reader_and_changes_the_current_lookup() {
     inspect(
         "const box = {}, other = {}, item = [1]; const alias = box; console.log(alias, other, item)",
         |s, owner| {
-            let receiver = binding(s, owner, "box");
-            let alias = binding(s, owner, "alias");
-            let other = binding(s, owner, "other");
-            let item = binding(s, owner, "item");
+            let [receiver, alias, other, item] =
+                ["box", "alias", "other", "item"].map(|name| binding(s, owner, name));
             let site = Site::new(owner, Operation::Recursive);
             let reader = Reader::Body(owner);
             let key = Member(Data, Property::Field(s.types.intern_name("child")));
@@ -173,11 +179,7 @@ fn accessor_connections_follow_growth_on_the_same_call_edge() {
         let [prior, other, added] =
             [100, 101, 102].map(|i| s.facts.input(owner, Port::Parameter(i)));
         s.facts.subscriptions.active_site = Some((owner, None));
-        let edge = s.facts.origins.edges.insert(Edge {
-            caller: owner,
-            operation: Operation::Recursive,
-            role: Role::Call(0),
-        });
+        let edge = call_edge(s, owner, 0);
         let name = Property::Field(s.types.intern_name("existing"));
         let target = Target::Named(single(prior));
         s.facts.slot(target, Member(Data, Property::Any));
@@ -238,7 +240,7 @@ fn accessor_connections_follow_growth_on_the_same_call_edge() {
 
 #[test]
 fn descriptor_derivations_survive_late_consumers_cycles_and_evictions() {
-    let attempts = [8, 16, 32].map(|count| {
+    for count in [8, 16, 32] {
         inspect("const obj = {}; console.log(obj)", |s, owner| {
             let source = binding(s, owner, "obj").origin;
             let [early, late] = [100, 101].map(|i| s.facts.input(owner, Port::Parameter(i)));
@@ -247,38 +249,35 @@ fn descriptor_derivations_survive_late_consumers_cycles_and_evictions() {
             for base in [early, late] {
                 s.inspect_properties(owner, base, kind);
             }
-            let edge = s.facts.origins.edges.insert(Edge {
-                caller: owner,
-                operation: Operation::Recursive,
-                role: Role::Call(0),
-            });
+            let edge = call_edge(s, owner, 0);
             s.facts.origins.inventories.contributions = 0;
             s.connect_demands(edge, single(early), source);
-            let mut keys = PropertySet::default();
+            let mut keys = Vec::new();
             for index in 0..count {
                 if index == count / 2 {
                     s.connect_demands(edge, single(late), early);
                     s.connect_demands(edge, single(early), late);
                 }
                 let key = Property::Field(s.types.intern_name(&format!("p{index}")));
-                keys.insert((Data, key));
+                keys.push((Data, key));
                 s.facts
                     .slot(Target::Named(single(source)), Member(Data, key));
                 let inspected = s.inspect_properties(owner, early, kind);
-                assert!(
-                    inspected.keys.iter().copied().eq(keys.iter().copied()),
+                assert_eq!(
+                    inspected.keys, keys,
                     "late property missing from early inspection"
                 );
                 s.facts.subscriptions.read_cache(owner).clear();
                 s.connect_demands(edge, single(early), source);
             }
-            let attempts = s.facts.origins.inventories.contributions;
-            let inspected = s.inspect_properties(owner, late, kind);
-            assert!(inspected.keys.iter().copied().eq(keys.iter().copied()));
-            attempts
-        })
-    });
-    assert_eq!(attempts, [24, 48, 96], "repeated descriptor derivation");
+            assert_eq!(s.inspect_properties(owner, late, kind).keys, keys);
+            assert_eq!(
+                s.facts.origins.inventories.contributions,
+                3 * count,
+                "repeated descriptor derivation"
+            );
+        });
+    }
 }
 
 #[test]
@@ -321,18 +320,17 @@ console.log(beforeJob, afterJob, stable)
 console.log(first, second, old, current, joined, conditional, after)
 "#,
         |s, owner| {
-            let a = binding(s, owner, "a").origin;
-            let b = binding(s, owner, "b").origin;
+            let [a, b] = ["a", "b"].map(|name| binding(s, owner, name).origin);
             assert_ne!(a, b);
-            assert_eq!(binding(s, owner, "first").origin, a);
-            assert_eq!(binding(s, owner, "second").origin, b);
-            assert_eq!(binding(s, owner, "old").origin, a);
-            assert_eq!(binding(s, owner, "current").origin, b);
             let both = s.facts.origins.join(a, b);
-            assert_eq!(binding(s, owner, "beforeJob").origin, a);
-            assert_eq!(binding(s, owner, "stable").origin, a);
-            for name in ["joined", "conditional", "after", "afterJob"] {
-                assert_eq!(binding(s, owner, name).origin, both, "{name}");
+            for (origin, names) in [
+                (a, &["first", "old", "beforeJob", "stable"][..]),
+                (b, &["second", "current"]),
+                (both, &["joined", "conditional", "after", "afterJob"]),
+            ] {
+                for &name in names {
+                    assert_eq!(binding(s, owner, name).origin, origin, "{name}");
+                }
             }
             assert_eq!(s.facts.origins.join(b, a), both);
             assert_eq!(s.facts.origins.join(both, a), both);
@@ -1161,17 +1159,50 @@ console.log(text, num, before, after)
     );
 }
 
+fn slots() -> (TypeTable, Facts, InstanceId) {
+    let mut facts = Facts::new(IdxVec::new());
+    let reader = facts.origins.scopes.push(Scope::default());
+    (TypeTable::new(), facts, reader)
+}
+
+fn projections<'a>(
+    facts: &'a mut Facts,
+    types: &'a TypeTable,
+    reader: InstanceId,
+    target: Target,
+    key: Selector,
+) -> impl Iterator<Item = (Selector, Value)> + 'a {
+    let Facts {
+        origins,
+        values,
+        subscriptions,
+        ..
+    } = facts;
+    origins
+        .projections(values, types, subscriptions, reader, target, key)
+        .1
+}
+
+fn check_probes<T>(rows: usize, keys: usize, read: impl FnOnce() -> T) -> T {
+    SLOT_PROBES.set((0, 0));
+    let result = read();
+    let (visited, indexed) = SLOT_PROBES.get();
+    assert!(
+        visited <= rows && indexed <= keys,
+        "used {visited} slot visits and {indexed} lookups, expected at most {rows} and {keys}"
+    );
+    result
+}
+
 #[test]
 fn named_field_layout_only_visits_applicable_slots() {
-    let mut excess = false;
     for (width, mixed) in [8, 16, 32, 64, 128, 256]
         .into_iter()
         .flat_map(|n| [(n, false), (n, true)])
     {
-        let mut types = TypeTable::new();
-        let mut facts = Facts::new(IdxVec::new());
-        let reader = facts.origins.scopes.push(Scope::default());
-        let target = Target::Named(single(facts.input(reader, Port::Receiver)));
+        let (mut types, mut facts, reader) = slots();
+        let base = single(facts.input(reader, Port::Receiver));
+        let target = Target::Named(base);
         let keys: Vec<_> = (0..width * 3)
             .map(|i| {
                 let name = types.intern_name(&format!("field_{i}"));
@@ -1196,67 +1227,35 @@ fn named_field_layout_only_visits_applicable_slots() {
             let removed = types.intern_name(&format!("deleted_{i}"));
             facts.slot(target, Selector::Absent(Property::Field(removed)));
         }
-        let column = slots::Column {
-            table: &facts.origins.slots,
-            target,
-            head: facts.origins.head(target),
-        };
         for (i, key) in keys.into_iter().enumerate() {
             let field = key.property().unwrap();
-            let candidates = [key, Selector::Absent(field)];
-            let blockers = [
-                Selector::Prototype,
-                Selector::Integrity,
-                Member(Part::Getter, field),
-                Member(Part::Setter, field),
-            ];
-            SLOT_PROBES.set((0, 0));
-            let answer = facts
-                .origins
-                .selection(&facts.values, reader, target, key)
-                .field_layout(&mut types, &mut facts.subscriptions, Ty::BOTTOM);
-            assert_eq!(answer, if i < width { Ty::INT32 } else { Ty::BOTTOM });
-            let limit =
-                usize::from(column.head.is_some()) + usize::from(i < width) + usize::from(mixed);
-            let (rows, index) = SLOT_PROBES.get();
-            assert!(index <= candidates.len());
-            excess |= rows > limit;
-            SLOT_PROBES.set((0, 0));
-            let selected = column.exclusive(&types, field);
-            assert_eq!(
-                selected,
-                facts.origins.slots.lookup(&(target, key)).map(|p| p.slot)
-            );
-            let (rows, index) = SLOT_PROBES.get();
-            assert!(index <= candidates.len() + blockers.len());
-            excess |= rows > limit || (width..2 * width).contains(&i) && rows > 1;
-            SLOT_PROBES.set((0, 0));
-            let (_, results) = facts.origins.projections(
-                &facts.values,
-                &types,
-                &mut facts.subscriptions,
-                reader,
-                target,
-                key,
-            );
-            assert!(
-                results
-                    .map(|(k, v)| (k, v.ty))
-                    .eq((i < width).then_some((key, Ty::INT32)))
-            );
-            let (rows, index) = SLOT_PROBES.get();
-            assert!(index <= candidates.len());
-            excess |= rows > limit;
+            let expected = if i < width { Ty::INT32 } else { Ty::BOTTOM };
+            // Head, exact match and at most one computed write. Probe the key and its deletion.
+            let rows = 1 + usize::from(i < width) + usize::from(mixed);
+            let layout = check_probes(rows, 2, || {
+                facts.field_layout(&mut types, reader, base, key, Ty::BOTTOM)
+            });
+            assert_eq!(layout, expected);
+            let missing = (width..2 * width).contains(&i);
+            let selected = check_probes(if missing { 1 } else { rows }, 2 + 4, || {
+                facts.origins.exclusive(&types, target, field)
+            });
+            assert_eq!(selected, facts.origins.lookup(base, key));
+            check_probes(rows, 2, || {
+                let results = projections(&mut facts, &types, reader, target, key);
+                assert!(
+                    results
+                        .map(|(k, v)| (k, v.ty))
+                        .eq((i < width).then_some((key, expected)))
+                );
+            });
         }
     }
-    assert!(!excess, "replayed unrelated named slots");
 }
 
 #[test]
 fn matching_deletions_keep_their_place_among_computed_writes() {
-    let mut types = TypeTable::new();
-    let mut facts = Facts::new(IdxVec::new());
-    let reader = facts.origins.scopes.push(Scope::default());
+    let (mut types, mut facts, reader) = slots();
     let x = Property::Field(types.intern_name("x"));
     let y = Property::Field(types.intern_name("y"));
     let value = Member(Data, x);
@@ -1272,14 +1271,7 @@ fn matching_deletions_keep_their_place_among_computed_writes() {
             facts.slot(target, field);
         }
         facts.slot(target, Selector::Absent(y));
-        let (_, read) = facts.origins.projections(
-            &facts.values,
-            &types,
-            &mut facts.subscriptions,
-            reader,
-            target,
-            value,
-        );
+        let read = projections(&mut facts, &types, reader, target, value);
         assert!(
             read.map(|(key, _)| key).eq(events.into_iter().rev()),
             "reordered deletion"
@@ -1289,22 +1281,14 @@ fn matching_deletions_keep_their_place_among_computed_writes() {
 
 #[test]
 fn a_computed_write_changes_the_layout_of_an_existing_name() {
-    let mut types = TypeTable::new();
-    let mut facts = Facts::new(IdxVec::new());
-    let reader = facts.origins.scopes.push(Scope::default());
-    let target = Target::Named(single(facts.input(reader, Port::Receiver)));
+    let (mut types, mut facts, reader) = slots();
+    let base = single(facts.input(reader, Port::Receiver));
+    let target = Target::Named(base);
     let name = Member(Data, Property::Field(types.intern_name("child")));
     let entry = facts.slot(target, name);
     facts.write(&mut types, entry, Ty::INT32);
     let field = name.property().unwrap();
-    let access = |facts: &Facts, types: &TypeTable| {
-        slots::Column {
-            table: &facts.origins.slots,
-            target,
-            head: facts.origins.head(target),
-        }
-        .exclusive(types, field)
-    };
+    let access = |facts: &Facts, types: &TypeTable| facts.origins.exclusive(types, target, field);
     assert_eq!(access(&facts, &types), Some(entry));
     let unrelated = types.intern_name("sibling");
     facts.slot(target, Selector::Absent(Property::Field(unrelated)));
@@ -1315,10 +1299,7 @@ fn a_computed_write_changes_the_layout_of_an_existing_name() {
     let write = facts.slot(target, computed);
     facts.subscriptions.active_site = Some((reader, None));
     let layout = |facts: &mut Facts, types: &mut TypeTable| {
-        facts
-            .origins
-            .selection(&facts.values, reader, target, name)
-            .field_layout(types, &mut facts.subscriptions, Ty::INT32)
+        facts.field_layout(types, reader, base, name, Ty::INT32)
     };
     assert_eq!(layout(&mut facts, &mut types), Ty::INT32);
     facts.pending.cancel(Reader::Body(reader));
@@ -1332,42 +1313,28 @@ fn a_computed_write_changes_the_layout_of_an_existing_name() {
         Ty::INT32,
         "lost overlapping write"
     );
-    let (_, mut values) = facts.origins.projections(
-        &facts.values,
-        &types,
-        &mut facts.subscriptions,
-        reader,
-        target,
-        name,
-    );
+    let mut values = projections(&mut facts, &types, reader, target, name);
     assert!(values.any(|(field, value)| field == computed && value.ty == Ty::STRING));
 }
 
 #[test]
 fn growing_source_sets_deliver_only_changed_members() {
     use crate::engine::types::LEAF_WORDS;
-    let (mut excess, mut repeated, mut duplicate) = (false, false, false);
     for width in [8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096] {
         inspect("const obj={}; console.log(obj)", |s, owner| {
             let origins: Vec<_> = (0..width)
                 .map(|i| s.facts.input(owner, Port::Parameter(i)))
                 .collect();
             let receiver = s.facts.input(owner, Port::Receiver);
-            let edge = s.facts.origins.edges.insert(Edge {
-                caller: owner,
-                operation: Operation::Recursive,
-                role: Role::Call(0),
-            });
+            let edge = call_edge(s, owner, 0);
             s.facts.subscriptions.active_site = Some((owner, None));
             let kind = Inventory::Own;
+            let target = single(receiver);
             s.inspect_properties(owner, receiver, kind);
-            let graph = &s.facts.origins.inventories;
-            let (mut calls, before, mut partitions, mut attempts) = (
-                graph.origins_examined,
-                graph.words_examined,
-                graph.partitions,
-                graph.contributions,
-            );
+            let graph = &mut s.facts.origins.inventories;
+            assert_eq!((graph.origins_examined, graph.contributions), (0, 0));
+            graph.words_examined = (0, 0);
+            graph.partitions = 0;
             let mut bases = Provenance::EMPTY;
             let mut submissions = 0;
             let n = width as usize;
@@ -1381,7 +1348,7 @@ fn growing_source_sets_deliver_only_changed_members() {
                 let offers = if i == 0 { n } else { 2 };
                 for _ in 0..offers {
                     submissions += 1;
-                    s.connect_demands(edge, single(receiver), bases);
+                    s.connect_demands(edge, target, bases);
                 }
                 if i == 0 {
                     let one = s
@@ -1398,12 +1365,12 @@ fn growing_source_sets_deliver_only_changed_members() {
                         .take(n)
                     {
                         submissions += 1;
-                        s.connect_demands(edge, single(receiver), same);
+                        s.connect_demands(edge, target, same);
                     }
                     let graph = &s.facts.origins.inventories;
                     assert_eq!((graph.origins_examined, graph.words_examined), before);
                     let comparisons = s.facts.origins.sets.pool_reads.get() - start;
-                    duplicate |= comparisons != n;
+                    assert_eq!(comparisons, n, "reread a singleton word");
                 }
             }
             assert_eq!(s.facts.origins.union(&origins), bases);
@@ -1414,32 +1381,34 @@ fn growing_source_sets_deliver_only_changed_members() {
                     .eq((0..n).map(|i| (Data, Property::item(i))))
             );
             let graph = &s.facts.origins.inventories;
-            calls = graph.origins_examined - calls;
-            let (new, old) = graph.words_examined;
-            let (current, prior) = (new - before.0, old - before.1);
-            partitions = graph.partitions - partitions;
-            attempts = graph.contributions - attempts;
-            let batch = s.facts.origins.edges.insert(Edge {
-                caller: owner,
-                operation: Operation::Recursive,
-                role: Role::Call(1),
-            });
-            s.connect_demands(batch, single(receiver), bases);
+            let (current, prior) = graph.words_examined;
+            let height = (u32::BITS - u32::BITS.ilog2()) as usize;
+            let scan = (LEAF_WORDS + 1) * n;
+            assert_eq!(graph.origins_examined, n);
+            assert_eq!(graph.contributions, n);
+            assert!(
+                current <= scan + n && prior <= scan,
+                "replayed earlier sources"
+            );
+            assert!(graph.partitions <= submissions + 2 * height * n);
+            let batch = call_edge(s, owner, 1);
+            s.connect_demands(batch, target, bases);
             let graph = &s.facts.origins.inventories;
-            let Provenance::Known(Members::Set(set)) = bases else {
-                unreachable!()
-            };
-            let words = s.facts.origins.sets.node(set).len();
-            let batch_reads = graph.words_examined.0 - new;
-            let misses = graph.words_examined.1 - old;
-            assert_eq!(batch_reads, words + 1);
-            repeated |= misses != 0;
-            assert_eq!(graph.origins_examined, calls + n);
+            let words = origins
+                .iter()
+                .map(|&r| single(r).index() / u32::BITS as usize)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
             assert_eq!(
-                graph.contributions, attempts,
+                graph.words_examined,
+                (current + words + 1, prior),
+                "rescanned old sources"
+            );
+            assert_eq!(graph.origins_examined, 2 * n);
+            assert_eq!(
+                graph.contributions, n,
                 "second caller replayed established descriptors"
             );
-            assert_eq!(attempts, n);
             let late = Property::item(n);
             s.facts
                 .slot(Target::Named(single(origins[0])), Member(Data, late));
@@ -1448,15 +1417,6 @@ fn growing_source_sets_deliver_only_changed_members() {
                     .keys
                     .contains(&(Data, late))
             );
-            let height = (u32::BITS - u32::BITS.ilog2()) as usize;
-            let scan = LEAF_WORDS * n + n;
-            excess |= calls != n
-                || current > scan + n
-                || prior > scan
-                || partitions > submissions + 2 * height * n;
         });
     }
-    assert!(!duplicate, "reread a singleton word");
-    assert!(!repeated, "rechecked exhausted prior");
-    assert!(!excess, "replayed earlier sources");
 }

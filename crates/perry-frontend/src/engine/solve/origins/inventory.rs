@@ -65,20 +65,19 @@ pub(super) struct Inspection<'a> {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Parts([bool; 3]);
+pub(crate) struct Parts(u8);
 
 impl Parts {
     pub(crate) fn single(part: Part) -> Self {
-        let mut parts = Self([false; 3]);
-        parts.include(part);
-        parts
+        Self(1 << part as u8)
     }
+
     pub(crate) fn has(self, part: Part) -> bool {
-        self.0[part as usize]
+        self.0 & Self::single(part).0 != 0
     }
 
     pub(crate) fn include(&mut self, part: Part) {
-        self.0[part as usize] = true;
+        self.0 |= Self::single(part).0;
     }
 
     pub(crate) fn reflects_field(self, part: Part) -> bool {

@@ -116,9 +116,10 @@ impl Solver<'_, '_> {
         }
         match delta.partition(&self.facts.origins.sets) {
             Step::Done => return,
-            Step::Split(left, right) => {
-                self.attach_sources(target, kind, left);
-                self.attach_sources(target, kind, right);
+            Step::Split(halves) => {
+                for half in halves {
+                    self.attach_sources(target, kind, half);
+                }
                 return;
             }
             Step::Scan => {}

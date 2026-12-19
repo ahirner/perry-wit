@@ -1,5 +1,6 @@
 //! Canonical sparse origin sets. A fork separates words at the highest differing bit.
-use super::{IdxVec, LEAF_WORDS, OriginId, OriginNode, OriginSetId, OriginUnion, OriginWord};
+use super::{IdxVec, LEAF_WORDS, OriginNode, OriginSetId, OriginUnion, OriginWord};
+use OriginNode::{Fork, Words};
 use hashbrown::{HashTable, hash_table::Entry};
 use rustc_hash::FxBuildHasher;
 use std::hash::BuildHasher;
@@ -21,10 +22,8 @@ impl OriginSets {
     #[inline]
     pub(in crate::engine) fn accumulate(&self, id: OriginSetId, scratch: &mut OriginUnion) {
         match self.nodes[id] {
-            OriginNode::Words { start, end } => {
-                scratch.extend(self.words[start..end].iter().copied())
-            }
-            OriginNode::Fork { left, right, .. } => {
+            Words((start, end)) => scratch.extend(self.words[start..end].iter().copied()),
+            Fork(_, [left, right]) => {
                 self.accumulate(left, scratch);
                 self.accumulate(right, scratch);
             }
@@ -43,7 +42,7 @@ impl OriginSets {
         &self.words
     }
 
-    fn store(&mut self, key: Key<'_>) -> OriginSetId {
+    fn store(&mut self, key: OriginNode<&[OriginWord]>) -> OriginSetId {
         let Self {
             nodes,
             words,
@@ -51,36 +50,24 @@ impl OriginSets {
             ..
         } = self;
         let stored = |id: OriginSetId| match nodes[id] {
-            OriginNode::Words { start, end } => Key::Words(&words[start..end]),
-            OriginNode::Fork {
-                pivot, left, right, ..
-            } => Key::Fork(pivot, left, right),
+            Words((start, end)) => Words(&words[start..end]),
+            Fork(pivot, children) => Fork(pivot, children),
         };
-        let entry = index.entry(
+        match index.entry(
             FxBuildHasher.hash_one(key),
             |&id| stored(id) == key,
             |&id| FxBuildHasher.hash_one(stored(id)),
-        );
-        match entry {
+        ) {
             Entry::Occupied(e) => *e.get(),
             Entry::Vacant(e) => {
-                let node = match key {
-                    Key::Words(data) => {
+                let id = nodes.push(match key {
+                    Words(data) => {
                         let start = words.len();
                         words.extend_from_slice(data);
-                        OriginNode::Words {
-                            start,
-                            end: words.len(),
-                        }
+                        Words((start, words.len()))
                     }
-                    Key::Fork(pivot, left, right) => OriginNode::Fork {
-                        pivot,
-                        left,
-                        right,
-                        count: nodes[left].len() + nodes[right].len(),
-                    },
-                };
-                let id = nodes.push(node);
+                    Fork(pivot, children) => Fork(pivot, children),
+                });
                 e.insert(id);
                 id
             }
@@ -89,94 +76,55 @@ impl OriginSets {
 
     pub(in crate::engine) fn intern(&mut self, words: &[OriginWord]) -> OriginSetId {
         if words.len() <= LEAF_WORDS {
-            return self.store(Key::Words(words));
+            return self.store(Words(words));
         }
         let first = words[0].index.0;
         let last = words[words.len() - 1].index.0;
         let mid = pivot(first, last);
         let at = words.partition_point(|word| word.index.0 < mid);
-        let (a, b) = words.split_at(at);
-        let left = self.intern(a);
-        let right = self.intern(b);
-        self.store(Key::Fork(mid, left, right))
+        let children = [self.intern(&words[..at]), self.intern(&words[at..])];
+        self.store(Fork(mid, children))
     }
 
     /// Adding one origin changes at most one leaf and its path to the root.
-    pub(in crate::engine) fn include(&mut self, id: OriginSetId, origin: OriginId) -> OriginSetId {
+    pub(in crate::engine) fn include(&mut self, id: OriginSetId, word: OriginWord) -> OriginSetId {
+        let index = word.index.0;
         match self.node(id) {
-            OriginNode::Words { start, end } => {
-                let mut leaf = [OriginWord::empty(); LEAF_WORDS + 1];
+            Words((start, end)) => {
                 let data = &self.pool()[start..end];
-                let Some(len) = add_to_leaf(data, origin, &mut leaf) else {
-                    return id;
-                };
+                let mut leaf = [OriginWord::empty(); LEAF_WORDS + 1];
+                let mut len = data.len();
+                leaf[..len].copy_from_slice(data);
+                match data.binary_search_by_key(&word.index, |w| w.index) {
+                    Ok(i) if leaf[i].bits & word.bits == word.bits => return id,
+                    Ok(i) => leaf[i].bits |= word.bits,
+                    Err(i) => {
+                        leaf.copy_within(i..len, i + 1);
+                        leaf[i] = word;
+                        len += 1;
+                    }
+                }
                 self.intern(&leaf[..len])
             }
-            OriginNode::Fork {
-                pivot: mid,
-                left,
-                right,
-                ..
-            } => {
-                let index = origin.0 / u32::BITS;
-                let (p, l, r) = if (index ^ mid) >> (mid.trailing_zeros() + 1) != 0 {
-                    let p = pivot(mid, index);
-                    let words = [OriginWord::one(origin)];
-                    let one = self.store(Key::Words(&words));
-                    let (l, r) = if index < mid { (one, id) } else { (id, one) };
-                    (p, l, r)
-                } else {
-                    let (l, r) = if index < mid {
-                        (self.include(left, origin), right)
-                    } else {
-                        (left, self.include(right, origin))
-                    };
-                    if (l, r) == (left, right) {
-                        return id;
-                    }
-                    (mid, l, r)
-                };
-                self.store(Key::Fork(p, l, r))
+            Fork(mid, mut children) => {
+                if (index ^ mid) >> (mid.trailing_zeros() + 1) != 0 {
+                    let one = self.store(Words(&[word]));
+                    let roots = if index < mid { [one, id] } else { [id, one] };
+                    return self.store(Fork(pivot(index, mid), roots));
+                }
+                let child = &mut children[usize::from(index >= mid)];
+                let updated = self.include(*child, word);
+                if updated == *child {
+                    return id;
+                }
+                *child = updated;
+                self.store(Fork(mid, children))
             }
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Key<'a> {
-    Words(&'a [OriginWord]),
-    Fork(u32, OriginSetId, OriginSetId),
 }
 
 fn pivot(a: u32, b: u32) -> u32 {
     let high = 31 - (a ^ b).leading_zeros();
     a.max(b) & (u32::MAX << high)
-}
-
-fn add_to_leaf(
-    words: &[OriginWord],
-    origin: OriginId,
-    buf: &mut [OriginWord; LEAF_WORDS + 1],
-) -> Option<usize> {
-    let word = OriginWord::one(origin);
-    let len = words.len();
-    let spot = words.binary_search_by_key(&word.index, |w| w.index);
-    let at = match spot {
-        Ok(i) | Err(i) => i,
-    };
-    let n = if spot.is_ok() {
-        let old = words[at];
-        if old.bits & word.bits != 0 {
-            return None;
-        }
-        buf[..len].copy_from_slice(words);
-        buf[at].bits |= word.bits;
-        len
-    } else {
-        buf[..at].copy_from_slice(&words[..at]);
-        buf[at] = word;
-        buf[at + 1..len + 1].copy_from_slice(&words[at..]);
-        len + 1
-    };
-    Some(n)
 }
