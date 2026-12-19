@@ -56,7 +56,7 @@ fn binding(solver: &Solver<'_, '_>, owner: InstanceId, name: &str) -> Value {
     solver.facts.values[solver.local_location(owner, local).unwrap()]
 }
 
-fn call_edge(s: &mut Solver<'_, '_>, owner: InstanceId, index: usize) -> EdgeId {
+pub(super) fn call_edge(s: &mut Solver<'_, '_>, owner: InstanceId, index: usize) -> EdgeId {
     s.facts.origins.edges.insert(Edge {
         caller: owner,
         operation: Operation::Recursive,
@@ -104,10 +104,7 @@ fn a_missing_member_wakes_the_reader_and_changes_the_current_lookup() {
             s.mutate(owner, other, key, item);
             assert_eq!(s.load(site, receiver.origin, key), missing);
             s.mutate(owner, alias, key, item);
-            assert!(
-                reader.pending(&s.facts.pending),
-                "alias did not wake reader"
-            );
+            assert!(reader.pending(&s.facts.pending), "no wakeup");
             assert_eq!(
                 s.load(site, receiver.origin, key),
                 item.origin,
@@ -124,49 +121,43 @@ fn a_missing_member_wakes_the_reader_and_changes_the_current_lookup() {
     );
 }
 
+fn assert_accessors(
+    s: &mut Solver<'_, '_>,
+    owner: InstanceId,
+    bases: Provenance,
+    expected: &[(Part, Property)],
+) {
+    let accessors = s.inspect_properties(owner, bases, Inventory::Accessors);
+    assert_eq!(accessors.keys, expected, "{bases:?}");
+}
+
 #[test]
 fn a_late_inspection_slot_cannot_detach_an_earlier_alias() {
-    inspect("const obj = {}; console.log(obj)", |s, owner| {
-        let [a, b] = [100, 101].map(|i| s.facts.input(owner, Port::Parameter(i)));
+    inspect("", |s, owner| {
+        let [a, b, child] = [100, 101, 102].map(|i| s.facts.input(owner, Port::Parameter(i)));
         s.facts.subscriptions.active_site = Some((owner, None));
         let both = s.facts.origins.join(a, b);
-        let child = s.facts.input(owner, Port::Parameter(102));
         let reader = Reader::Body(owner);
         assert_eq!(s.lookup_chain(owner, child), child);
         s.facts.pending.cancel(reader);
         s.store(owner, child, Selector::Prototype, Value::dynamic(b));
-        assert!(
-            reader.pending(&s.facts.pending),
-            "first prototype did not wake reader"
-        );
+        assert!(reader.pending(&s.facts.pending), "first prototype");
         assert_eq!(s.lookup_chain(owner, child), s.facts.origins.join(child, b));
-        let kind = Inventory::Accessors;
-        assert!(s.inspect_properties(owner, a, kind).keys.is_empty());
-        assert!(s.inspect_properties(owner, both, kind).keys.is_empty());
+        assert_accessors(s, owner, a, &[]);
+        assert_accessors(s, owner, both, &[]);
         let name = Property::Field(s.types.intern_name("late"));
         let target = Target::Named(single(a));
         s.facts.slot(target, Member(Getter, name));
-        assert_eq!(
-            s.inspect_properties(owner, both, kind).keys,
-            &[(Getter, name)],
-            "stale aggregate after registering the second origin"
-        );
+        let getter = (Getter, name);
+        assert_accessors(s, owner, both, &[getter]);
         s.store(owner, child, Selector::Prototype, Value::dynamic(a));
-        assert_eq!(
-            s.inspect_properties(owner, child, kind).keys,
-            &[(Getter, name)],
-            "stale inherited accessor"
-        );
-        let args = [Property::Argument(0), Property::Argument(1)];
-        s.facts.slot(target, Member(Setter, args[0]));
-        let first = s.inspect_properties(owner, a, kind);
-        assert!(first.keys.contains(&(Setter, args[0])));
-        s.facts.publish_property(single(a), Setter, args[1]);
-        let local = s.inspect_properties(owner, a, kind);
-        assert!(
-            local.keys.contains(&(Setter, args[1])),
-            "coalescing hid local key"
-        );
+        assert_accessors(s, owner, child, &[getter]);
+
+        let [x, y] = [0, 1].map(Property::Argument);
+        s.facts.slot(target, Member(Setter, x));
+        assert_accessors(s, owner, a, &[getter, (Setter, x)]);
+        s.facts.publish_property(single(a), Setter, y);
+        assert_accessors(s, owner, a, &[getter, (Setter, x), (Setter, y)]);
     });
 }
 
@@ -186,13 +177,7 @@ fn accessor_connections_follow_growth_on_the_same_call_edge() {
         s.facts.slot(target, Member(Getter, name));
         let own = s.inspect_properties(owner, prior, Inventory::Own);
         assert!(own.keys.contains(&(Data, Property::Any)));
-        let kind = Inventory::Accessors;
-        let inspected = s.inspect_properties(owner, prior, kind);
-        assert_eq!(
-            inspected.keys,
-            &[(Getter, name)],
-            "missed accessor at first inspection"
-        );
+        assert_accessors(s, owner, prior, &[(Getter, name)]);
 
         let initial = s.facts.origins.join(prior, other);
         let larger = s.facts.origins.join(initial, added);
@@ -209,32 +194,17 @@ fn accessor_connections_follow_growth_on_the_same_call_edge() {
         assert_eq!(deferred(s, Data), other);
         assert_eq!(deferred(s, Getter), other);
         s.defer_effects(|s| s.record_timing(Fact::Origin(single(receiver))));
-        assert_eq!(
-            deferred(s, Setter),
-            mixed,
-            "delivery did not invalidate the receiver set"
-        );
+        assert_eq!(deferred(s, Setter), mixed, "stale receiver set");
         let subscriber = s.facts.origins.scopes.push(Scope::default());
-        s.facts
-            .subscriptions
-            .read(subscriber, Fact::Origin(single(receiver)));
-        s.inspect_properties(owner, receiver, kind);
-        assert!(
-            Reader::Body(subscriber).pending(&s.facts.pending),
-            "caller missed demand"
-        );
-        s.connect_demands(edge, single(receiver), initial);
-        let inspected = s.inspect_properties(owner, receiver, kind);
-        assert_eq!(inspected.keys, &[(Getter, name)]);
-
+        let target = single(receiver);
+        s.facts.subscriptions.read(subscriber, Fact::Origin(target));
+        assert_accessors(s, owner, receiver, &[]);
+        assert!(Reader::Body(subscriber).pending(&s.facts.pending));
+        s.connect_demands(edge, target, initial);
+        assert_accessors(s, owner, receiver, &[(Getter, name)]);
         s.facts.subscriptions.read_cache(owner).clear();
-        s.connect_demands(edge, single(receiver), larger);
-        let inspected = s.inspect_properties(owner, receiver, kind);
-        assert_eq!(
-            inspected.keys,
-            &[(Getter, name), (Setter, name)],
-            "expanded source set lost setter"
-        );
+        s.connect_demands(edge, target, larger);
+        assert_accessors(s, owner, receiver, &[(Getter, name), (Setter, name)]);
     });
 }
 
@@ -250,8 +220,9 @@ fn descriptor_derivations_survive_late_consumers_cycles_and_evictions() {
                 s.inspect_properties(owner, base, kind);
             }
             let edge = call_edge(s, owner, 0);
-            s.facts.origins.inventories.contributions = 0;
-            s.connect_demands(edge, single(early), source);
+            let target = single(early);
+            let before = s.facts.origins.inventories.contributions;
+            s.connect_demands(edge, target, source);
             let mut keys = Vec::new();
             for index in 0..count {
                 if index == count / 2 {
@@ -263,18 +234,14 @@ fn descriptor_derivations_survive_late_consumers_cycles_and_evictions() {
                 s.facts
                     .slot(Target::Named(single(source)), Member(Data, key));
                 let inspected = s.inspect_properties(owner, early, kind);
-                assert_eq!(
-                    inspected.keys, keys,
-                    "late property missing from early inspection"
-                );
+                assert_eq!(inspected.keys, keys, "publish #{index}");
                 s.facts.subscriptions.read_cache(owner).clear();
-                s.connect_demands(edge, single(early), source);
+                s.connect_demands(edge, target, source);
             }
             assert_eq!(s.inspect_properties(owner, late, kind).keys, keys);
             assert_eq!(
-                s.facts.origins.inventories.contributions,
-                3 * count,
-                "repeated descriptor derivation"
+                s.facts.origins.inventories.contributions - before,
+                3 * count
             );
         });
     }
@@ -1165,22 +1132,22 @@ fn slots() -> (TypeTable, Facts, InstanceId) {
     (TypeTable::new(), facts, reader)
 }
 
-fn projections<'a>(
-    facts: &'a mut Facts,
-    types: &'a TypeTable,
+fn projected_types(
+    facts: &mut Facts,
+    types: &TypeTable,
     reader: InstanceId,
     target: Target,
     key: Selector,
-) -> impl Iterator<Item = (Selector, Value)> + 'a {
-    let Facts {
-        origins,
-        values,
-        subscriptions,
-        ..
-    } = facts;
-    origins
-        .projections(values, types, subscriptions, reader, target, key)
-        .1
+) -> Vec<(Selector, Ty)> {
+    let (_, entries) = facts.origins.projections(
+        &facts.values,
+        types,
+        &mut facts.subscriptions,
+        reader,
+        target,
+        key,
+    );
+    entries.map(|(field, value)| (field, value.ty)).collect()
 }
 
 fn check_probes<T>(rows: usize, keys: usize, read: impl FnOnce() -> T) -> T {
@@ -1203,21 +1170,18 @@ fn named_field_layout_only_visits_applicable_slots() {
         let (mut types, mut facts, reader) = slots();
         let base = single(facts.input(reader, Port::Receiver));
         let target = Target::Named(base);
-        let keys: Vec<_> = (0..width * 3)
+        let fields: Vec<_> = (0..3 * width)
             .map(|i| {
                 let name = types.intern_name(&format!("field_{i}"));
-                Member(
-                    Data,
-                    if i < 2 * width {
-                        Property::Field(name)
-                    } else {
-                        Property::Symbol(name)
-                    },
-                )
+                if i < 2 * width {
+                    Property::Field(name)
+                } else {
+                    Property::Symbol(name)
+                }
             })
             .collect();
-        for &key in &keys[..width] {
-            let slot = facts.slot(target, key);
+        for &field in &fields[..width] {
+            let slot = facts.slot(target, Member(Data, field));
             facts.write(&mut types, slot, Ty::INT32);
         }
         if mixed {
@@ -1227,8 +1191,8 @@ fn named_field_layout_only_visits_applicable_slots() {
             let removed = types.intern_name(&format!("deleted_{i}"));
             facts.slot(target, Selector::Absent(Property::Field(removed)));
         }
-        for (i, key) in keys.into_iter().enumerate() {
-            let field = key.property().unwrap();
+        for (i, field) in fields.into_iter().enumerate() {
+            let key = Member(Data, field);
             let expected = if i < width { Ty::INT32 } else { Ty::BOTTOM };
             // Head, exact match and at most one computed write. Probe the key and its deletion.
             let rows = 1 + usize::from(i < width) + usize::from(mixed);
@@ -1241,14 +1205,10 @@ fn named_field_layout_only_visits_applicable_slots() {
                 facts.origins.exclusive(&types, target, field)
             });
             assert_eq!(selected, facts.origins.lookup(base, key));
-            check_probes(rows, 2, || {
-                let results = projections(&mut facts, &types, reader, target, key);
-                assert!(
-                    results
-                        .map(|(k, v)| (k, v.ty))
-                        .eq((i < width).then_some((key, expected)))
-                );
+            let found = check_probes(rows, 2, || {
+                projected_types(&mut facts, &types, reader, target, key)
             });
+            assert!(found.into_iter().eq((i < width).then_some((key, expected))));
         }
     }
 }
@@ -1256,14 +1216,16 @@ fn named_field_layout_only_visits_applicable_slots() {
 #[test]
 fn matching_deletions_keep_their_place_among_computed_writes() {
     let (mut types, mut facts, reader) = slots();
-    let x = Property::Field(types.intern_name("x"));
-    let y = Property::Field(types.intern_name("y"));
+    let [x, y] = ["x", "y"].map(|name| Property::Field(types.intern_name(name)));
     let value = Member(Data, x);
     let unknown = Member(Data, Property::Any);
     let absent = Selector::Absent(x);
     for (i, events) in (0..).zip([
         [value, unknown, absent],
+        [value, absent, unknown],
+        [absent, value, unknown],
         [absent, unknown, value],
+        [unknown, value, absent],
         [unknown, absent, value],
     ]) {
         let target = Target::Named(single(facts.input(reader, Port::Parameter(i))));
@@ -1271,11 +1233,9 @@ fn matching_deletions_keep_their_place_among_computed_writes() {
             facts.slot(target, field);
         }
         facts.slot(target, Selector::Absent(y));
-        let read = projections(&mut facts, &types, reader, target, value);
-        assert!(
-            read.map(|(key, _)| key).eq(events.into_iter().rev()),
-            "reordered deletion"
-        );
+        let read = projected_types(&mut facts, &types, reader, target, value);
+        let keys: Vec<_> = read.into_iter().map(|(key, _)| key).collect();
+        assert_eq!(keys, events.into_iter().rev().collect::<Vec<_>>());
     }
 }
 
@@ -1284,10 +1244,10 @@ fn a_computed_write_changes_the_layout_of_an_existing_name() {
     let (mut types, mut facts, reader) = slots();
     let base = single(facts.input(reader, Port::Receiver));
     let target = Target::Named(base);
-    let name = Member(Data, Property::Field(types.intern_name("child")));
+    let field = Property::Field(types.intern_name("child"));
+    let name = Member(Data, field);
     let entry = facts.slot(target, name);
     facts.write(&mut types, entry, Ty::INT32);
-    let field = name.property().unwrap();
     let access = |facts: &Facts, types: &TypeTable| facts.origins.exclusive(types, target, field);
     assert_eq!(access(&facts, &types), Some(entry));
     let unrelated = types.intern_name("sibling");
@@ -1304,24 +1264,17 @@ fn a_computed_write_changes_the_layout_of_an_existing_name() {
     assert_eq!(layout(&mut facts, &mut types), Ty::INT32);
     facts.pending.cancel(Reader::Body(reader));
     facts.write(&mut types, write, Ty::STRING);
-    assert!(
-        Reader::Body(reader).pending(&facts.pending),
-        "lost overlapping write"
-    );
-    assert_ne!(
-        layout(&mut facts, &mut types),
-        Ty::INT32,
-        "lost overlapping write"
-    );
-    let mut values = projections(&mut facts, &types, reader, target, name);
-    assert!(values.any(|(field, value)| field == computed && value.ty == Ty::STRING));
+    assert!(Reader::Body(reader).pending(&facts.pending));
+    assert_ne!(layout(&mut facts, &mut types), Ty::INT32);
+    let found = projected_types(&mut facts, &types, reader, target, name);
+    assert!(found.contains(&(computed, Ty::STRING)));
 }
 
 #[test]
 fn growing_source_sets_deliver_only_changed_members() {
     use crate::engine::types::LEAF_WORDS;
     for width in [8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096] {
-        inspect("const obj={}; console.log(obj)", |s, owner| {
+        inspect("", |s, owner| {
             let origins: Vec<_> = (0..width)
                 .map(|i| s.facts.input(owner, Port::Parameter(i)))
                 .collect();
@@ -1331,65 +1284,45 @@ fn growing_source_sets_deliver_only_changed_members() {
             let kind = Inventory::Own;
             let target = single(receiver);
             s.inspect_properties(owner, receiver, kind);
-            let graph = &mut s.facts.origins.inventories;
+            let n = origins.len();
+            let keys: Vec<_> = (0..n).map(|i| (Data, Property::item(i))).collect();
+            let graph = &s.facts.origins.inventories;
             assert_eq!((graph.origins_examined, graph.contributions), (0, 0));
-            graph.words_examined = (0, 0);
-            graph.partitions = 0;
-            let mut bases = Provenance::EMPTY;
-            let mut submissions = 0;
-            let n = width as usize;
-            for i in 0..n {
+            let (mut bases, mut submissions) = (Provenance::EMPTY, 0);
+            for (i, &(part, key)) in keys.iter().enumerate() {
                 let source = origins[(i * 17) % n];
-                s.facts.slot(
-                    Target::Named(single(source)),
-                    Member(Data, Property::item(i)),
-                );
+                let id = single(source);
+                s.facts.slot(Target::Named(id), Member(part, key));
                 bases = s.facts.origins.join(bases, source);
                 let offers = if i == 0 { n } else { 2 };
                 for _ in 0..offers {
-                    submissions += 1;
                     s.connect_demands(edge, target, bases);
                 }
+                submissions += offers;
                 if i == 0 {
-                    let one = s
-                        .facts
-                        .origins
-                        .sets
-                        .intern(&[OriginWord::one(single(source))]);
+                    let one = s.facts.origins.sets.intern(&[OriginWord::one(id)]);
+                    let same = [Provenance::Known(Members::Set(one)), source];
                     let graph = &s.facts.origins.inventories;
                     let before = (graph.origins_examined, graph.words_examined);
                     let start = s.facts.origins.sets.pool_reads.get();
-                    for same in [Provenance::Known(Members::Set(one)), source]
-                        .into_iter()
-                        .cycle()
-                        .take(n)
-                    {
-                        submissions += 1;
-                        s.connect_demands(edge, target, same);
+                    for base in same.into_iter().cycle().take(n) {
+                        s.connect_demands(edge, target, base);
                     }
+                    submissions += n;
                     let graph = &s.facts.origins.inventories;
                     assert_eq!((graph.origins_examined, graph.words_examined), before);
-                    let comparisons = s.facts.origins.sets.pool_reads.get() - start;
-                    assert_eq!(comparisons, n, "reread a singleton word");
+                    assert_eq!(s.facts.origins.sets.pool_reads.get() - start, n);
                 }
             }
             assert_eq!(s.facts.origins.union(&origins), bases);
-            let keys = s.inspect_properties(owner, receiver, kind).keys;
-            assert!(
-                keys.iter()
-                    .copied()
-                    .eq((0..n).map(|i| (Data, Property::item(i))))
-            );
+            assert_eq!(s.inspect_properties(owner, receiver, kind).keys, keys);
             let graph = &s.facts.origins.inventories;
             let (current, prior) = graph.words_examined;
             let height = (u32::BITS - u32::BITS.ilog2()) as usize;
             let scan = (LEAF_WORDS + 1) * n;
             assert_eq!(graph.origins_examined, n);
             assert_eq!(graph.contributions, n);
-            assert!(
-                current <= scan + n && prior <= scan,
-                "replayed earlier sources"
-            );
+            assert!(current <= scan + n && prior <= scan);
             assert!(graph.partitions <= submissions + 2 * height * n);
             let batch = call_edge(s, owner, 1);
             s.connect_demands(batch, target, bases);
@@ -1399,24 +1332,14 @@ fn growing_source_sets_deliver_only_changed_members() {
                 .map(|&r| single(r).index() / u32::BITS as usize)
                 .collect::<std::collections::BTreeSet<_>>()
                 .len();
-            assert_eq!(
-                graph.words_examined,
-                (current + words + 1, prior),
-                "rescanned old sources"
-            );
+            assert_eq!(graph.words_examined, (current + words + 1, prior));
             assert_eq!(graph.origins_examined, 2 * n);
-            assert_eq!(
-                graph.contributions, n,
-                "second caller replayed established descriptors"
-            );
-            let late = Property::item(n);
-            s.facts
-                .slot(Target::Named(single(origins[0])), Member(Data, late));
-            assert!(
-                s.inspect_properties(owner, receiver, kind)
-                    .keys
-                    .contains(&(Data, late))
-            );
+            assert_eq!(graph.contributions, n, "replayed prior deliveries");
+            let late = (Data, Property::item(n));
+            let first = Target::Named(single(origins[0]));
+            s.facts.slot(first, Member(late.0, late.1));
+            let updated = s.inspect_properties(owner, receiver, kind);
+            assert_eq!(updated.keys.last(), Some(&late));
         });
     }
 }

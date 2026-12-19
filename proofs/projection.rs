@@ -64,7 +64,7 @@ spec fn exported(s: Set<Key>, v: Key) -> bool {
 
 proof fn received(local: Seq<Key>, s: Seq<Key>, key: Key)
     ensures receive(local, s).contains(key) <==>
-        local.contains(key) || exists |k: Key| #[trigger] s.to_set().contains(k) && cross(k) == key,
+        local.contains(key) || exported(s.to_set(), key),
 {
     accumulated(local, s, |k: Key| Some(cross(k)));
     assert(receive(local, s).to_set().contains(key) == receive(local, s).contains(key));
@@ -211,8 +211,6 @@ impl Snapshot {
     spec fn applies(self, p: Contribution) -> bool {
         self.visible.to_set().contains(p.1) && self.consumers.contains(p.0)
     }
-    spec fn q(self) -> nat { self.visible.len() }
-    spec fn d(self) -> nat { self.consumers.len() }
     spec fn plan(self, x: Input) -> Option<Input> {
         match x {
             Input::Descriptor(k) => if self.visible.contains(cross(k)) { None }
@@ -235,7 +233,7 @@ impl Snapshot {
 }
 impl<S: Keys> Transition<Job, Job> for Row<S> {
     closed spec fn valid(&self) -> bool { self.view().valid() }
-    closed spec fn rank(&self) -> nat { self.view().q() + self.view().d() }
+    closed spec fn rank(&self) -> nat { self.view().visible.len() + self.consumers@.len() }
     closed spec fn step(&self, z: &Self, j: Job, c: Change<Job>) -> bool {
         &&& self.view().admits(z.view(), j.1)
         &&& c == if let Some(delta) = self.view().plan(j.1) { Change::Forward((j.0, delta)) }

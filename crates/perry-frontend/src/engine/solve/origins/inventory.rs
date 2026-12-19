@@ -207,111 +207,79 @@ fn descriptor_work_tracks_the_image_and_retains_no_delivery_history() {
             (width, false, true),
             (width, true, true),
         ] {
-            let item = |i| {
-                (
-                    Data,
-                    if distinct {
-                        Property::Item(i)
-                    } else {
-                        Property::Argument(i)
-                    },
-                )
+            let property = if distinct {
+                Property::Item
+            } else {
+                Property::Argument
             };
-            let mut facts = Facts::new(IdxVec::default());
+            let local: Vec<_> = (0..height).map(|i| (Data, property(i))).collect();
+            let exports = if distinct {
+                &local[..]
+            } else {
+                &[(Data, Property::Any)]
+            };
+            let mut facts = Facts::new(IdxVec::new());
             let owner = facts.origins.scopes.push(Scope::default());
-            let source = facts.intern(Origin::Input(owner, Port::Receiver));
-            let kind = Inventory::Own;
-            let row_id = facts
-                .origins
-                .inventories
-                .register((source, kind), Descriptors::default());
+            let register = |facts: &mut Facts, port| {
+                let origin = facts.intern(Origin::Input(owner, port));
+                let id = facts
+                    .origins
+                    .inventories
+                    .register((origin, Inventory::Own), Descriptors::default());
+                (origin, id)
+            };
+            let (origin, source) = register(&mut facts, Port::Receiver);
             KEY_PROBES.set(0);
             ADMISSIONS.set(0);
-            for keys in [late, !late] {
-                let count = if keys { height } else { width };
-                for i in 0..count {
-                    if keys {
-                        let (part, key) = item(i);
-                        facts.slot(Target::Named(source), Member(part, key));
-                    } else {
-                        let target = facts.intern(Origin::Input(owner, Port::Parameter(i)));
-                        let target = facts
-                            .origins
-                            .inventories
-                            .register((target, kind), Descriptors::default());
-                        facts.propagate(row_id, Input::Inspection(target));
+            for publish in [late, !late] {
+                if publish {
+                    for &(part, key) in &local {
+                        facts.slot(Target::Named(origin), Member(part, key));
+                    }
+                } else {
+                    for i in 0..width {
+                        let (_, target) = register(&mut facts, Port::Parameter(i));
+                        facts.propagate(source, Input::Inspection(target));
                     }
                 }
             }
-            let repeats = width * height;
-            for _ in 0..repeats {
-                facts.propagate(row_id, Input::Descriptor(item(0)));
-            }
-            let graph = &facts.origins.inventories;
-            let source_row = &graph.rows[row_id];
-            let expected: PropertySet = if distinct {
-                (0..height).map(item).collect()
-            } else {
-                [(Data, Property::Any)].into_iter().collect()
-            };
+
             let width = width as usize;
-            let height = height as usize;
-            let entries = source_row.keys.local.as_ref().unwrap();
-            assert!(entries.iter().copied().eq((0..height as u32).map(item)));
-            assert!(
-                source_row
-                    .keys
-                    .visible_keys()
-                    .unwrap()
-                    .iter()
-                    .eq(expected.iter())
-            );
-            assert_eq!(source_row.consumers.len(), width);
-            assert!(graph.pending.is_empty());
-            assert!(graph.batch.is_empty());
-            for &target in &source_row.consumers {
-                let row = &graph.rows[target];
-                assert!(row.keys.local.as_ref().unwrap().iter().eq(expected.iter()));
+            let repeats = width * local.len();
+            for _ in 0..repeats {
+                facts.propagate(source, Input::Descriptor(local[0]));
             }
-            let records: usize = graph
-                .rows
-                .iter()
-                .map(|row| {
-                    let transfer::Row {
-                        keys: Descriptors { local, image },
-                        consumers,
-                        kind: _,
-                    } = row;
-                    consumers.len()
-                        + [local, image]
-                            .iter()
-                            .filter_map(|s| s.as_ref())
-                            .map(|s| s.len())
-                            .sum::<usize>()
-                })
-                .sum();
-            let attempts = graph.contributions;
-            let internal = ADMISSIONS.get() - height - width - repeats as usize;
-            assert_eq!(internal, attempts, "duplicate destination admission");
+            let graph = &mut facts.origins.inventories;
+            let consumers = &graph.rows[source].consumers;
+            assert_eq!(consumers.len(), width);
+            assert_eq!(graph.rows.len(), width + 1);
+            for (id, row) in graph.rows.iter_enumerated() {
+                let transfer::Row {
+                    keys,
+                    consumers: edges,
+                    kind: _,
+                } = row;
+                let Descriptors {
+                    local: entries,
+                    image,
+                } = keys;
+                let expected = if id == source { &local[..] } else { exports };
+                assert!(entries.as_ref().unwrap().iter().eq(expected));
+                assert!(keys.visible_keys().unwrap().iter().eq(exports));
+                assert_eq!(image.is_some(), id == source && !distinct);
+                if id != source {
+                    assert!(consumers.contains(&id) && edges.is_empty());
+                }
+            }
+            assert!(graph.pending.pop().is_none() && graph.batch.is_empty());
+            let internal = ADMISSIONS.get() - local.len() - width - repeats;
+            let probes = if late { width * (exports.len() + 1) } else { 0 };
             assert_eq!(
-                attempts,
-                expected.len() * width,
-                "repeated descriptor derivation"
+                internal, graph.contributions,
+                "duplicate destination admission"
             );
-            assert_eq!(
-                records,
-                height + (1 + expected.len()) * width + usize::from(!distinct),
-                "retained deliveries"
-            );
-            assert_eq!(
-                KEY_PROBES.get(),
-                if late {
-                    width * (expected.len() + 1)
-                } else {
-                    0
-                },
-                "redundant key traversal"
-            );
+            assert_eq!(graph.contributions, exports.len() * width);
+            assert_eq!(KEY_PROBES.get(), probes, "redundant key traversal");
         }
     }
 }

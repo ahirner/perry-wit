@@ -5,12 +5,12 @@ type Derivation = (InventoryId, Contribution);
 spec fn free(rows: Seq<Snapshot>) -> nat
     decreases rows.len(),
 {
-    if rows.len() == 0 { 0 } else { free(rows.drop_last()) + (usize::MAX - rows.last().q()) as nat }
+    if rows.len() == 0 { 0 } else { free(rows.drop_last()) + (usize::MAX - rows.last().visible.len()) as nat }
 }
 
 proof fn replace(rows: Seq<Snapshot>, i: int, r: Snapshot)
     requires 0 <= i < rows.len(), rows[i].valid(), r.valid(),
-    ensures free(rows.update(i, r)) + r.q() == free(rows) + rows[i].q(),
+    ensures free(rows.update(i, r)) + r.visible.len() == free(rows) + rows[i].visible.len(),
     decreases rows.len(),
 {
     if i + 1 == rows.len() {
@@ -50,10 +50,8 @@ impl Graph {
         &&& forall |i: int| #![trigger self.rows[i]] #![trigger self.valid_row(i)]
             0 <= i < self.rows.len() ==> self.valid_row(i)
         &&& self.queue.ready() && self.jobs().no_duplicates() && (self.jobs().len() <= 1 || self.broadcasts_only())
-        &&& forall |j: Job| #[trigger] self.jobs().to_set().contains(j) ==> self.enabled(j)
-    }
-    spec fn enabled(self, j: Job) -> bool {
-        j.0.0 < self.rows.len() && j.1.valid(self.row(j.0))
+        &&& forall |j: Job| #[trigger] self.jobs().to_set().contains(j) ==>
+            j.0.0 < self.rows.len() && j.1.valid(self.row(j.0))
     }
     spec fn accepts(self, s: InventoryId, x: Input) -> bool {
         s.0 < self.rows.len() && self.row(s).valid() && match x {
@@ -62,7 +60,7 @@ impl Graph {
         }
     }
 
-    spec fn transition(self, b: Self, s: InventoryId, x: Input) -> bool {
+    spec fn advanced(self, b: Self, s: InventoryId, x: Input) -> bool {
         let u = self.row(s);
         let v = b.row(s);
         &&& b.ready() && self.issued() == b.issued()
@@ -75,7 +73,12 @@ impl Graph {
         &&& b.rows == self.rows.update(s.0 as int, v) && u.admits(v, x)
         &&& forall |c: Contribution| c.0.0 < self.rows.len() ==> (#[trigger] b.received(c) <==>
             self.received(c) || (s == c.0 && x == Input::Descriptor(c.1)))
-        &&& x is Descriptor ==> b.broadcasts_only() && b.remaining() == self.remaining()
+        &&& x is Descriptor ==> b.remaining() == self.remaining()
+        &&& if let Input::Descriptor(k) = x {
+            &&& forall |p: Extension| #[trigger] p.fits(self) && p.needed((s, k)) ==> p.fits(b)
+            &&& forall |v: Seq<Contribution>| #[trigger] self.covered(v) ==>
+                b.covered(v) && (v.len() > 0 && v[0] == (s, k) ==> b.covered(v.skip(1)))
+        } else { true }
     }
 
     #[verifier::inline]
@@ -84,15 +87,6 @@ impl Graph {
     spec fn covered(self, buffer: Seq<Contribution>) -> bool {
         forall |d: Derivation| #[trigger] self.issued().contains(d) ==>
             self.received(d.1) || buffer.to_set().contains(d.1)
-    }
-
-    spec fn advanced(self, b: Graph, s: InventoryId, x: Input) -> bool {
-        &&& self.transition(b, s, x)
-        &&& if let Input::Descriptor(k) = x {
-            &&& forall |p: Extension| #[trigger] p.fits(self) && p.needed((s, k)) ==> p.fits(b)
-            &&& forall |v: Seq<Contribution>| #[trigger] self.covered(v) ==>
-                b.covered(v) && (v.len() > 0 && v[0] == (s, k) ==> b.covered(v.skip(1)))
-        } else { true }
     }
 }
 
@@ -139,9 +133,7 @@ impl Extension {
 
     spec fn counts(self, s: InventoryId, r: Snapshot) -> bool {
         &&& forall |k: Key| #[trigger] r.local.to_set().contains(k) <==> self.needed((s, k))
-        &&& projected(r.local, r.visible)
-        &&& r.local.len() == r.local.to_set().len() && r.q() == r.visible.to_set().len()
-        &&& r.consumers == self.edges(s)
+        &&& r.local.len() == r.local.to_set().len() && r.visible.len() == r.visible.to_set().len()
     }
 
     spec fn least(self, g: Graph) -> bool {
@@ -160,17 +152,16 @@ impl Extension {
     spec fn edge(self) -> bool {
         self.root.1 is Inspection && self.base.row(self.root.0).plan(self.root.1).is_some()
     }
-    spec fn growth(self, g: Graph) -> int { free(self.base.rows) - free(g.rows) + self.edge() as int }
-
     spec fn balance(self, g: Graph, left: nat, done: bool) -> bool {
-        &&& self.base.queue.progress(g.queue, 1 + self.fresh(g).len() - left, self.growth(g), done as int)
+        let growth = free(self.base.rows) - free(g.rows) + self.edge() as int;
+        &&& self.base.queue.progress(g.queue, 1 + self.fresh(g).len() - left, growth, done as int)
         &&& self.base.issued().subset_of(g.issued()) && self.fresh(g).finite()
         &&& g.probes <= self.base.probes + self.fresh(g).len() + self.edge() as int - (!g.broadcasts_only()) as int
     }
 }
 
 proof fn begin(p: Extension, g: Graph)
-    requires p.base.transition(g, p.root.0, p.root.1), p.base.ready(), p.base.covered(seq![]),
+    requires p.base.advanced(g, p.root.0, p.root.1), p.base.ready(), p.base.covered(seq![]),
         p.base.jobs().len() == 0, p.base.accepts(p.root.0, p.root.1),
     ensures p.progress(g, seq![]),
 {
@@ -213,8 +204,8 @@ proof fn service(p: Extension, a: Graph, g: Graph, j: Job, items: Seq<Contributi
         &&& a.ready() && p.progress(a, seq![])
         &&& a.rows == g.rows && a.queue.served(g.queue, Some(j))
         &&& j.1.batch(r, items)
-        &&& work() ==> items.len() == j.1.count(r) &&
-            g.probes <= a.probes + if j.1 is Inspection { r.q() + 1 } else { 0nat }
+        &&& work() ==>
+            g.probes <= a.probes + if j.1 is Inspection { r.visible.len() + 1 } else { 0nat }
     }),
     ensures ({
         let r = g.row(j.0);
@@ -222,7 +213,7 @@ proof fn service(p: Extension, a: Graph, g: Graph, j: Job, items: Seq<Contributi
         &&& g.ready() && g.broadcasts_only() && p.progress(g, items)
         &&& g.remaining() < a.remaining() && g.queue.starts(None) == a.queue.starts(None) + 1
         &&& work() ==> p.fresh(g).len() == p.fresh(a).len() + items.len()
-        &&& work() ==> items.len() == if j.1 is Descriptor { r.d() } else { r.q() }
+        &&& work() ==> items.len() == if j.1 is Descriptor { r.consumers.len() } else { r.visible.len() }
         &&& work() ==> items.no_duplicates() && a.issued().disjoint(fresh) && g.issued() == a.issued().union(fresh)
     }),
 {
@@ -236,7 +227,6 @@ proof fn service(p: Extension, a: Graph, g: Graph, j: Job, items: Seq<Contributi
         explain(p, g, s, items[i]);
     }
     if work() {
-        j.1.exact(r, items);
         let fresh = ISet::new(|d: Derivation| d.0 == j.0 && items.to_set().contains(d.1));
         assert(g.issued() =~= a.issued().union(fresh));
         let f = |c: Contribution| (j.0, c);
@@ -301,7 +291,7 @@ impl<S: Keys, L: Readers, C: Cache, B: Notify> Drain<'_, S, L, C, B> {
     spec fn admission(&self, z: &Self, s: InventoryId, x: Input) -> bool {
         &&& z.ready() && self.graph().advanced(z.graph(), s, x)
         &&& if matches!(x, Input::Descriptor(k) if !self.graph().received((s, k))) {
-            crate::subscriptions::marked(*self.readers, *z.readers, *self.ready, *z.ready, Fact::Inventory(s))
+            crate::subscriptions::announced(*self.readers, *z.readers, *self.ready, *z.ready, Fact::Inventory(s), None)
         } else { self.readers == z.readers && self.ready == z.ready }
     }
 }

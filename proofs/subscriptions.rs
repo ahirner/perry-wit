@@ -40,14 +40,6 @@ pub(super) open spec fn coherent<C: Cache>(a: C, b: C, stale: bool) -> bool {
     if stale { b.vacant() } else { b == a }
 }
 
-spec fn awake<L: Readers>(a: Dependency<L>, b: Dependency<L>, active: Option<Reader>) -> bool {
-    &&& b.readers.contents() =~= if reading(active, a.readers.contents()) { seq![active.unwrap()] } else { seq![] }
-    &&& reading(active, a.readers.contents()) ==> reading(active, b.readers.contents())
-    &&& b.readers.contents().no_duplicates()
-    &&& b.projected == a.projected
-    &&& b.delivery == a.delivery
-}
-
 pub(super) struct Registered {
     pub(super) readers: Seq<Reader>,
     pub(super) projected: Option<u16>,
@@ -55,6 +47,13 @@ pub(super) struct Registered {
 }
 
 impl Registered {
+    pub(super) open spec fn notified<B: Offers>(self, next: Self, active: Option<Reader>, p: B, q: B) -> bool {
+        &&& offers(p, q, self.readers)
+        &&& next.readers =~= if reading(active, self.readers) { seq![active.unwrap()] } else { seq![] }
+        &&& next.readers.no_duplicates() && next.projected == self.projected
+        &&& reading(active, self.readers) ==> reading(active, next.readers)
+    }
+
     pub(super) open spec fn valid(self, f: Fact) -> bool {
         self.readers.no_duplicates() && (f is Writes ==> self.projected.is_none())
     }
@@ -70,10 +69,6 @@ impl<L: Readers> Dependency<L> {
     }
 }
 
-spec fn at<L: Readers>(x: Seq<Dependency<L>>, i: int) -> Registered {
-    if 0 <= i < x.len() { x[i].state() } else { empty() }
-}
-
 pub(super) open spec fn current(site: Option<(InstanceId, Option<Point>)>, owner: InstanceId) -> Reader {
     if let Some((id, Some(Point::Invocation(call)))) = site {
         if id == owner { Reader::Callback(call) } else { Reader::Body(owner) }
@@ -83,17 +78,18 @@ pub(super) open spec fn current(site: Option<(InstanceId, Option<Point>)>, owner
 impl<L: Readers, C> Subscriptions<L, C> {
     pub(super) closed spec fn dependency(self, f: Fact) -> Registered {
         let (kind, i) = f.address();
-        at(self.rows@[kind]@, i)
+        let rows = self.rows@[kind]@;
+        if 0 <= i < rows.len() { rows[i].state() } else { empty() }
     }
     pub(super) closed spec fn evaluation(self) -> u16 { self.evaluation }
     pub(super) closed spec fn site(self) -> Option<(InstanceId, Option<Point>)> { self.active_site }
+    pub(super) closed spec fn memo(self) -> C { self.cache }
     pub(super) closed spec fn active(self) -> Option<Reader> {
-        match self.active_site {
-            Some((owner, _)) => Some(current(self.active_site, owner)),
+        match self.site() {
+            Some((owner, _)) => Some(current(self.site(), owner)),
             None => None,
         }
     }
-    pub(super) closed spec fn memo(self) -> C { self.cache }
     pub(super) open spec fn finished(self, next: Self) -> bool where C: Cache {
         &&& next.site().is_none() && next.active().is_none() && next.memo().vacant()
         &&& next.evaluation() == (self.evaluation() + 1)%65536
@@ -122,11 +118,6 @@ pub(super) open spec fn unchanged_except<L: Readers, C>(a: Subscriptions<L, C>, 
     &&& forall |g: Fact| g != f ==> #[trigger] b.dependency(g) == a.dependency(g)
 }
 
-pub(super) open spec fn assigned<L: Readers, C>(a: Subscriptions<L, C>, b: Subscriptions<L, C>, f: Fact) -> bool {
-    &&& unchanged_except(a, b, f)
-    &&& b.memo() == a.memo()
-}
-
 pub(super) open spec fn added<L: Readers, C>(
     a: Subscriptions<L, C>, b: Subscriptions<L, C>, f: Fact, owner: InstanceId, project: bool) -> bool {
     let x = a.dependency(f);
@@ -139,36 +130,19 @@ pub(super) open spec fn added<L: Readers, C>(
 }
 
 #[verifier::inline]
-pub(super) open spec fn invalidated<L: Readers, C: Cache>(
-    a: Subscriptions<L, C>, b: Subscriptions<L, C>, f: Fact) -> bool {
-    &&& a.memo() == b.memo() || b.memo().vacant()
-    &&& a.watches(f) ==> b.memo().vacant()
-}
-
-#[verifier::inline]
-pub(super) open spec fn marked<L: Readers, C: Cache, B: Notify>(
-    a: Subscriptions<L, C>, b: Subscriptions<L, C>, p: B, q: B, f: Fact) -> bool {
-    let x = a.dependency(f);
-    let y = b.dependency(f);
-    &&& offers(p, q, x.readers)
-    &&& updated(a, b, f)
-    &&& y.delivery == x.delivery
-    &&& y.readers == if reading(a.active(), x.readers) { seq![a.active().unwrap()] } else { seq![] }
-    &&& invalidated(a, b, f)
-    &&& crate::work() && (f is Writes || !a.watches(f)) ==> b.memo() == a.memo()
-}
-
-#[verifier::inline]
-pub(super) open spec fn recorded<L: Readers, C: Cache, B: Notify>(
-    a: Subscriptions<L, C>, b: Subscriptions<L, C>, p: B, q: B, f: Fact, e: Execution) -> bool {
+pub(super) open spec fn announced<L: Readers, C: Cache, B: Notify>(
+    a: Subscriptions<L, C>, b: Subscriptions<L, C>, p: B, q: B, f: Fact, phase: Option<Execution>) -> bool {
     let x = a.dependency(f);
     let y = b.dependency(f);
     let advance = x.delivery != y.delivery;
-    &&& crate::execution::delivered(x.delivery, e, y.delivery, advance)
-    &&& updated(a, b, f) && y.delivery != Delivery::Never
-    &&& if advance {
-        offers(p, q, x.readers) && invalidated(a, b, f)
+    &&& updated(a, b, f)
+    &&& match phase {
+        Some(e) => crate::execution::delivered(x.delivery, e, y.delivery, advance),
+        None => !advance,
+    }
+    &&& if phase.is_none() || advance {
+        &&& x.notified(y, a.active(), p, q)
+        &&& coherent(a.memo(), b.memo(), a.watches(f)) || !crate::work() && b.memo().vacant()
     } else { p == q && x == y && a.memo() == b.memo() }
 }
-
 }

@@ -110,7 +110,7 @@ impl<S: Keys> Transfer<Job> for Row<S> {
 impl<S: Keys> Row<S> {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires self.valid(), self.view().visible.contains(key), sound(self.view(), old(out)@),
-        ensures sent(self.view(), old(out)@, final(out)@, key, self.consumers@, self.view().d() as int),
+        ensures sent(self.view(), old(out)@, final(out)@, key, self.consumers@, self.consumers@.len() as int),
     ))]
     fn broadcast(&self, key: Key, out: &mut Vec<Contribution>) {
         #[cfg_attr(verus_keep_ghost, verus_spec(it =>
@@ -136,7 +136,7 @@ impl<S: Keys> Row<S> {
         };
         let mut i = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant inspected(self.view(), keys.index().items, target, i, out@),
+            invariant inspected(self.view(), keys.index().items, target, i as int, out@),
                 work() ==> reads.traversed(old(reads).positions(), i as nat),
             decreases keys.index().items.len() - i,
         ))]

@@ -1012,11 +1012,7 @@ fn recursive_set_includes_each_back_edge_once() {
         super::tests::inspect("", |s, owner| {
             let site = Site::new(owner, Operation::Recursive);
             s.facts.subscriptions.active_site = Some((owner, None));
-            let edge = s.facts.origins.edges.insert(Edge {
-                caller: owner,
-                operation: site.operation,
-                role: Role::Call(0),
-            });
+            let edge = super::tests::call_edge(s, owner, 0);
             let mut sites = IdxVec::<ExprIdx, _>::new();
             let mut expected = Vec::new();
             let mut bases = Vec::new();
@@ -1034,13 +1030,12 @@ fn recursive_set_includes_each_back_edge_once() {
             }
             let sources = s.facts.origins.union(&loads);
             for base in bases {
-                s.store(owner, base, Selector::CollectionKey, Value::dynamic(base));
-                s.store(
-                    owner,
-                    base,
-                    Selector::CollectionValue,
-                    Value::dynamic(sources),
-                );
+                for (key, value) in [
+                    (Selector::CollectionKey, base),
+                    (Selector::CollectionValue, sources),
+                ] {
+                    s.store(owner, base, key, Value::dynamic(value));
+                }
             }
             let actuals = Actuals {
                 site,

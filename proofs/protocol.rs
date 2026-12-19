@@ -32,8 +32,6 @@ impl Log {
     pub(super) closed spec fn point(self, c: InstanceId) -> Option<ExprIdx> {
         match self.active { Some((owner, Some(Point::Expression(i)))) if owner == c => Some(i), _ => None }
     }
-
-    pub(super) closed spec fn record(self, e: Event) -> Self { Log { events: self.events.push(e), ..self } }
 }
 
 pub(super) trait PlanModel: Sized {
@@ -47,7 +45,8 @@ pub(super) closed spec fn emitted<P: PlanModel>(a: &P, b: &P, e: Event) -> bool 
 
 pub(super) closed spec fn linked<P: PlanModel, E>(
     a: &P, b: &P, c: InstanceId, f: Runtime, out: Result<InstanceId, E>) -> bool {
-    if let Ok(t) = out { b.routes() == a.routes() && b.log() == a.log().record(Event::Link(c, f, t)) } else { true }
+    out matches Ok(t) ==> b.routes() == a.routes() && b.log().active == a.log().active
+        && emitted(a, b, Event::Link(c, f, t))
 }
 
 pub(super) closed spec fn planned<P: PlanModel, E>(a: &P, b: &P, c: InstanceId, out: Result<(), E>) -> bool {

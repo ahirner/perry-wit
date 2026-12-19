@@ -35,26 +35,18 @@ pub(super) open spec fn changes<T: NameModel>(t: &T, w: Write, base: OriginId, f
     }
 }
 
-pub(super) open spec fn deleted(a: Selector, b: Selector, common: spec_fn(Property, Property) -> bool) -> bool {
-    matches!((a, b), (Selector::Absent(k), Selector::Member(Data, Property::Field(n))) if common(k, Property::Field(n)))
-}
-
-pub(super) open spec fn touches(a: Selector, b: Selector, common: spec_fn(Property, Property) -> bool) -> bool {
-    (a == b && !matches!(a, Selector::Has(_)|Selector::Holes)) || deleted(a, b, common) || deleted(b, a, common) ||
-        match b {
-            Selector::Member(p, k) => match a {
-                Selector::Member(q, l)|Selector::Own(q, l) => p == q && common(k, l),
-                Selector::Enumerated(..) => true,
-                Selector::Has(l) => common(k, l),
-                _ => false,
-            },
-            Selector::Absent(k) => a is Holes && common(k, Property::Element),
-            _ => false,
-        }
-}
-
 pub(super) open spec fn matches_slot<T: NameModel>(t: &T, a: Selector, b: Selector) -> bool {
-    touches(a, b, |x: Property, y: Property| intersects(t, x, y))
+    use Selector::*;
+    ||| a == b && !matches!(a, Has(_) | Holes)
+    ||| match (a, b) {
+        (Absent(k), Member(Data, Property::Field(n))) |
+        (Member(Data, Property::Field(n)), Absent(k)) => intersects(t, k, Property::Field(n)),
+        (Member(q, l) | Own(q, l), Member(p, k)) => p == q && intersects(t, k, l),
+        (Enumerated(..), Member(..)) => true,
+        (Has(l), Member(_, k)) => intersects(t, k, l),
+        (Holes, Absent(k)) => intersects(t, k, Property::Element),
+        _ => false,
+    }
 }
 
 pub(super) trait LiteralModel: crate::records::RecordModel {

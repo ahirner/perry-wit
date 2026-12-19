@@ -68,7 +68,8 @@ pub(super) struct Dependency<L> {
 
 impl<L: Readers> Dependency<L> {
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        ensures awake(*old(self), *final(self), active), offers(*old(pending), *final(pending), old(self).readers.contents()),
+        ensures old(self).state().notified(final(self).state(), active, *old(pending), *final(pending)),
+            final(self).delivery == old(self).delivery,
             coherent(*old(cache), *final(cache), reading(active, old(self).readers.contents()) && old(self).projected == Some(evaluation)),
     ))]
     fn wake<B: Notify, C: Cache>(
@@ -122,9 +123,9 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
         requires usize::BITS == 64,
         ensures out.state() == old(self).dependency(fact), final(self).dependency(fact) == final(out).state(),
-            assigned(*old(self), *final(self), fact),
+            unchanged_except(*old(self), *final(self), fact), old(self).cache == final(self).cache,
     ))]
-    pub(super) fn row(&mut self, fact: Fact) -> &mut Dependency<L> {
+    fn row(&mut self, fact: Fact) -> &mut Dependency<L> {
         let (kind, id) = fact.key();
         materialize(
             &mut self.rows[kind],
@@ -165,9 +166,10 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
         row.delivery
     }
 
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires old(self).ready(),
-        ensures marked(*old(self), *final(self), *old(pending), *final(pending), fact),
+        ensures announced(*old(self), *final(self), *old(pending), *final(pending), fact, None),
     ))]
     pub(super) fn mark<B: Notify>(&mut self, pending: &mut B, fact: Fact) {
         if cfg!(any(test, debug_assertions)) {
@@ -185,7 +187,7 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires old(self).ready(),
-        ensures recorded(*old(self), *final(self), *old(pending), *final(pending), fact, execution),
+        ensures announced(*old(self), *final(self), *old(pending), *final(pending), fact, Some(execution)),
     ))]
     pub(super) fn record<B: Notify>(&mut self, pending: &mut B, fact: Fact, execution: Execution) {
         if self.row(fact).delivery.advance(execution.delivery()) {
