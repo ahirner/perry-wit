@@ -187,18 +187,18 @@ function pair(start: number) {
   return { write, read: () => current.value };
 }
 export function privateCells(count: number) {
-  let sum = 0;
+  let add = counter(0), sum = 0;
   for (let i = 0; i < count; i++) {
-    const add = counter(i);
+    if (i > 0) add = counter(i);
     sum += add(1) + add(2);
   }
   return sum;
 }
 export function shared(start: number) {
-  const a = pair(start), b = pair(start);
-  a.write(start + 1);
-  b.write(start + 2);
-  return 10 * a.read() + b.read();
+  const pairs = [pair(start), pair(start)];
+  pairs[0].write(start + 1);
+  pairs[1].write(start + 2);
+  return 10 * pairs[0].read() + pairs[1].read();
 }
 "#,
         "captures.ts",
