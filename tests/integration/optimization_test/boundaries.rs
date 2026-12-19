@@ -62,17 +62,10 @@ fn fixed_globals_survive_post_return_and_alias_replacement_keeps_collection() ->
         "let count=0; export function run(a:number) { try { count+=a; return count; } catch { return -1; } }",
         "func(a:f64)->f64",
     )?;
-    assert!(
-        counter
-            .allocation_report
-            .lines()
-            .any(|line| line == "Linked helper functions: 0")
-    );
-    assert!(
-        !inspect_wasm(&counter.core)?
-            .exports
-            .contains(&"cabi_post_run")
-    );
+    let mut report = counter.allocation_report.lines();
+    assert!(report.any(|line| line == "Linked helper functions: 0"));
+    let wasm = inspect_wasm(&counter.core)?;
+    assert!(!wasm.exports.contains(&"cabi_post_run"));
     let mut program = Program::from_wasm(counter.core);
     for n in 1..=128 {
         assert_eq!(program.number("run", 1.), n as f64);
@@ -87,11 +80,8 @@ fn fixed_globals_survive_post_return_and_alias_replacement_keeps_collection() ->
            }"#,
         "func(a:f64)->f64",
     )?;
-    assert!(
-        state
-            .allocation_report
-            .contains("instance (precise collection)")
-    );
+    let report = &state.allocation_report;
+    assert!(report.contains("instance (precise collection)"));
     let engine = wasmtime::Engine::default();
     let (mut store, instance) =
         crate::world::instantiate(&engine, &state.component.unwrap().stripped)?;
@@ -115,10 +105,8 @@ fn fixed_byte_view_keeps_its_address_and_observes_every_step() -> Result<()> {
            }"#,
     )?;
     assert!(buffer.allocation_report.contains("fixed instance state"));
-    let engine = wasmtime::Engine::default();
-    let module = wasmtime::Module::new(&engine, &buffer.core)?;
-    let mut store = wasmtime::Store::new(&engine, ());
-    let guest = wasmtime::Instance::new(&mut store, &module, &[])?;
+    let program = Program::from_wasm(buffer.core);
+    let (guest, mut store) = (program.instance, program.store);
     let memory = guest
         .get_memory(&mut store, "memory")
         .context("missing memory")?;
@@ -141,11 +129,9 @@ fn fixed_byte_view_keeps_its_address_and_observes_every_step() -> Result<()> {
         let region = (ptr, memory.data_size(&store));
         assert_eq!(*first.get_or_insert(region), region);
         let data = &memory.data(&store)[ptr..ptr + 65536];
-        assert!(
-            data.iter()
-                .enumerate()
-                .all(|(i, &v)| v == n.wrapping_mul(i as u8))
-        );
+        for (i, &byte) in data.iter().enumerate() {
+            assert_eq!(byte, n.wrapping_mul(i as u8), "step {n}, byte {i}");
+        }
     }
     Ok(())
 }

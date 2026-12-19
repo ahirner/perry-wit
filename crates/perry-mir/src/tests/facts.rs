@@ -767,60 +767,66 @@ fn aggregate_summary_bounds_preserve_existing_alias_soundness() -> Result<()> {
     Ok(())
 }
 
-/// Verify precise per-arity context accounting while integration tests check that summarized
-/// compilation remains sound.
-#[test]
-fn context_summarization_bounds_mixed_integer_and_float_arguments() -> Result<()> {
-    // Every u8/f64 mix of two parameters: 4 distinct contexts, twice the precise budget of 2.
-    let arity = 2;
-    let ctx = &mut Context::new();
-    let mut text = String::from(
-        r#"builtin.module @test { ^module():
-              builtin.func @helper: builtin.function <(builtin.fp64, builtin.fp64) -> (builtin.fp64)> {
-              ^entry(p0: builtin.fp64, p1: builtin.fp64):
-                acc = perry.binary Add p0, p1 : builtin.fp64;
-                perry.return acc
-              }"#,
+const TWO_CONTEXTS: FactLimits = FactLimits {
+    max_origins: 2,
+    max_precise_contexts: 2,
+};
+
+// All callers use the same source types. Only their WIT parameter domains differ.
+fn call_family<const N: usize>(
+    ctx: &mut Context,
+    inputs: &[[TypeHandle; N]],
+    result: &str,
+    body: &str,
+) -> Result<Ptr<Operation>> {
+    let names = std::array::from_fn::<_, N, _>(|i| format!("p{i}"));
+    let types = ["builtin.fp64"; N].join(", ");
+    let args = names.join(", ");
+    let params = names.map(|n| format!("{n}: builtin.fp64")).join(", ");
+    let header = format!("builtin.function <({types}) -> ({result})> {{\n^entry({params}):");
+    let mut text = format!(
+        "builtin.module @contexts {{ ^module():\n builtin.func @helper: {header}\n {body} }}"
     );
-    let combos = 1usize << arity;
-    for mask in 0..combos {
+    for i in 0..inputs.len() {
         writeln!(
             text,
-            r#"; builtin.func @e{mask}: builtin.function <(builtin.fp64, builtin.fp64) -> (builtin.fp64)> {{
-                  ^entry(p0: builtin.fp64, p1: builtin.fp64):
-                    res = perry.call helper (p0, p1) : builtin.fp64;
-                    perry.return res
-                }}"#
-        )
-        .unwrap();
+            "; builtin.func @e{i}: {header}
+            value = perry.call helper ({args}) : {result};
+            perry.return value }}"
+        )?;
     }
     text.push('}');
     let module = parse(ctx, &text);
     verify_operation(module, ctx)?;
-    for mask in 0..combos {
-        let entry = function(ctx, module, &format!("e{mask}"));
+    for (i, input) in inputs.iter().enumerate() {
+        let entry = function(ctx, module, &format!("e{i}"));
+        let results = entry.get_type(ctx).deref(ctx).res_types();
+        constrain_signature(ctx, &entry, input.to_vec(), results);
         set_exported(ctx, &entry);
-        let args = (0..arity)
-            .map(|bit| {
-                if (mask & (1 << bit)) != 0 {
-                    IntegerType::get(ctx, 8, Signedness::Unsigned).into()
-                } else {
-                    FP64Type::get(ctx).into()
-                }
-            })
-            .collect();
-        let results = vec![FP64Type::get(ctx).into()];
-        constrain_signature(ctx, &entry, args, results);
     }
-    FactLimits {
-        max_origins: 2,
-        max_precise_contexts: 2,
-    }
-    .set(ctx, module);
+    Ok(module)
+}
+
+#[test]
+fn context_summarization_bounds_mixed_integer_and_float_arguments() -> Result<()> {
+    let ctx = &mut Context::new();
+    let byte = integer_type(ctx, I::U8).into();
+    let float = FP64Type::get(ctx).into();
+    let domains = [[float, float], [byte, float], [float, byte], [byte, byte]];
+    let module = call_family(
+        ctx,
+        &domains,
+        "builtin.fp64",
+        "acc = perry.binary Add p0, p1 : builtin.fp64; perry.return acc",
+    )?;
+    TWO_CONTEXTS.set(ctx, module);
     let facts = facts(ctx, module)?;
-    // One generic context, 2 precise ones and one shared summary.
-    assert_eq!(facts.context_counts(&pliron::ident!("helper")), (1, 3));
-    assert_eq!(facts.summarized_contexts, combos - 2);
+    let precise = TWO_CONTEXTS.max_precise_contexts;
+    assert_eq!(
+        facts.context_counts(&pliron::ident!("helper")),
+        (1, precise + 1)
+    );
+    assert_eq!(facts.summarized_contexts, domains.len() - precise);
     Ok(())
 }
 
@@ -1122,16 +1128,15 @@ fn call_selection_and_return_demand_ratchet() -> Result<()> {
         );
         for i in 0..size {
             if i + 1 < size {
-                writeln!(text, "perry.cond_br if flag ^p{i}() else ^q{i}()\n^p{i}():").unwrap();
+                writeln!(text, "perry.cond_br if flag ^p{i}() else ^q{i}()\n^p{i}():")?;
             }
             writeln!(
                 text,
                 "k{i} = builtin.constant <builtin.double {i}.0> : builtin.fp64;
                        a{i} = perry.binary Add x, k{i} : builtin.fp64; perry.return a{i}"
-            )
-            .unwrap();
+            )?;
             if i + 1 < size {
-                writeln!(text, "^q{i}():").unwrap();
+                writeln!(text, "^q{i}():")?;
             }
         }
         text.push_str(r#"};
@@ -1139,9 +1144,12 @@ fn call_selection_and_return_demand_ratchet() -> Result<()> {
                 ^entry(n: builtin.fp64, b: builtin.integer i1):
         "#);
         for i in 0..size {
-            writeln!(text,"v{i} = perry.call id (n, b) : builtin.fp64; o{i} = perry.binary Add v{i}, n : builtin.fp64;").unwrap();
+            writeln!(
+                text,
+                "v{i} = perry.call id (n, b) : builtin.fp64; o{i} = perry.binary Add v{i}, n : builtin.fp64;"
+            )?;
         }
-        writeln!(text, "perry.return o{} }} }}", size - 1).unwrap();
+        writeln!(text, "perry.return o{} }} }}", size - 1)?;
         let work = measure_calls(&[I::U8], &text, None)?;
         assert_eq!(work.returns, size);
         assert_eq!(work.decisions, size, "reselected without new evidence");
@@ -1157,17 +1165,16 @@ fn staggered_loop_arguments_only_revisit_changed_positions() -> Result<()> {
             let types = fields(|_| "builtin.fp64".into());
             let params = fields(|i| format!("a{i}: builtin.fp64"));
             let header = fields(|i| format!("v{i}: builtin.fp64"));
-            let values = fields(|i| format!("v{i}"));
             let start = fields(|_| "n".into());
-            let step = (0..size)
-                .map(|i| match (reverse, i) {
-                    (false, 0) => "y".into(),
-                    (false, i) => format!("v{}", i - 1),
-                    (true, i) if i + 1 == size => "y".into(),
-                    (true, i) => format!("v{}", i + 1),
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
+            let mut step: Vec<_> = (0..size).map(|i| format!("v{i}")).collect();
+            let values = step.join(", ");
+            step.push("y".into());
+            if reverse {
+                step.rotate_left(1);
+            } else {
+                step.rotate_right(1);
+            }
+            let step = step[..size].join(", ");
             let text = format!(
                 r#"builtin.module @pressure {{ ^module():
            builtin.func @id: builtin.function <({types}) -> (builtin.fp64)> {{
@@ -1183,18 +1190,12 @@ fn staggered_loop_arguments_only_revisit_changed_positions() -> Result<()> {
            }}
         }}"#
             );
-            let cap = 2;
-            let limits = FactLimits {
-                max_origins: 2,
-                max_precise_contexts: cap,
-            };
-            let work = measure_calls(&[I::U8, I::I16], &text, Some(limits))?;
-            let specialized = cap + 1;
-            let activations = 1 + specialized;
-            let changes = size;
+            let specialized = TWO_CONTEXTS.max_precise_contexts + 1;
+            let work = measure_calls(&[I::U8, I::I16], &text, Some(TWO_CONTEXTS))?;
             assert!(work.slots <= specialized * (size + 1));
             assert!(work.returns <= specialized);
-            assert!(work.arguments <= activations * size + changes);
+            // One argument scan per activation plus one change at each position.
+            assert!(work.arguments <= (1 + specialized) * size + size);
         }
     }
     Ok(())
@@ -1211,31 +1212,13 @@ fn share_contexts_with_the_narrowest_compatible_parameter() -> Result<()> {
         ([I::U8, I::I16, I::U32], [I::I64, I::I64, I::I64]),
     ] {
         let ctx = &mut Context::new();
-        let mut text = String::from(
-            r#"builtin.module @contexts { ^module():
-           builtin.func @low: builtin.function <(builtin.fp64) -> (builtin.integer si32)> {
-             ^entry(x: builtin.fp64):
-               value = perry.numeric_cast x : builtin.integer si32;
-               perry.return value
-           }"#,
-        );
-        for i in 0..domains.len() {
-            writeln!(text,r#"; builtin.func @e{i}: builtin.function <(builtin.fp64) -> (builtin.integer si32)> {{
-               ^entry(number: builtin.fp64):
-                  low = perry.call low (number) : builtin.integer si32;
-                  perry.return low
-            }}"#).unwrap();
-        }
-        text.push('}');
-        let module = parse(ctx, &text);
-        verify_operation(module, ctx)?;
-        for (i, &integer) in domains.iter().enumerate() {
-            let run = function(ctx, module, &format!("e{i}"));
-            let arg = integer_type(ctx, integer).into();
-            let res = integer_type(ctx, I::I32).into();
-            constrain_signature(ctx, &run, vec![arg], vec![res]);
-            set_exported(ctx, &run);
-        }
+        let inputs = domains.map(|domain| [integer_type(ctx, domain).into()]);
+        let module = call_family(
+            ctx,
+            &inputs,
+            "builtin.integer si32",
+            "value = perry.numeric_cast p0 : builtin.integer si32; perry.return value",
+        )?;
         specialize(module, ctx, &mut AnalysisManager::default())?;
         verify_operation(module, ctx)?;
         let mut representatives = std::collections::BTreeMap::new();
@@ -1247,17 +1230,12 @@ fn share_contexts_with_the_narrowest_compatible_parameter() -> Result<()> {
             let name = crate::calls::callee(ctx, call).unwrap();
             let target = function(ctx, module, name.as_ref());
             let signature = target.get_type(ctx).deref(ctx).arg_types();
-            assert_eq!(
-                signature,
-                [TypeHandle::from(integer_type(ctx, integer))],
-                "expected the nearest lossless parameter for {domains:?}"
-            );
-            assert_eq!(
-                representatives
-                    .entry(integer)
-                    .or_insert_with(|| name.clone()),
-                &name
-            );
+            let parameter = TypeHandle::from(integer_type(ctx, integer));
+            assert_eq!(signature, [parameter], "caller {i} of {domains:?}");
+            let first = representatives
+                .entry(integer)
+                .or_insert_with(|| name.clone());
+            assert_eq!(*first, name);
         }
     }
     Ok(())
@@ -1295,18 +1273,18 @@ fn return_ranges_include_each_converted_branch() -> Result<()> {
             constrain_signature(ctx, &pick, vec![boolean], vec![byte]);
             set_exported(ctx, &run);
             let analysis = facts(ctx, module)?;
-            let actual = analysis.integral_interval(ctx, returned(ctx, &run, 0));
-            let range = actual.unwrap();
-            let (lo, hi) = (range.lower, range.upper);
-            for value in [a, b] {
+            let result = returned(ctx, &run, 0);
+            let range = analysis.integral_interval(ctx, result).unwrap();
+            let actual = range.lower..=range.upper;
+            for value in [first, second] {
                 assert!(
-                    (lo..=hi).contains(&i128::from(value as u8)),
-                    "lost converted branch {value} in {actual:?}"
+                    actual.contains(&i128::from(value as u8)),
+                    "{value} in {actual:?}"
                 );
             }
-            assert!(lo >= 0 && hi <= 255);
+            assert!(range.lower >= 0 && range.upper <= 255);
             if (a, b) == (1, 2) {
-                assert_eq!((lo, hi), (1, 2));
+                assert_eq!(actual, 1..=2);
             }
         }
     }

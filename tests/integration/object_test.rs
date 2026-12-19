@@ -2,22 +2,13 @@ use crate::node_oracle::assert_numbers;
 
 #[test]
 fn property_reads_preserve_identity_effects_and_absence() -> anyhow::Result<()> {
+    let lookup = include_str!("../fixtures/observations/lookup.js");
+    let storage = include_str!("../fixtures/observations/storage.js");
+    let tools = include_str!("../fixtures/observations/tools.js");
     for (name, source, expected) in [
-        (
-            "lookup.js",
-            include_str!("../fixtures/observations/lookup.js"),
-            9.,
-        ),
-        (
-            "storage.js",
-            include_str!("../fixtures/observations/storage.js"),
-            23.,
-        ),
-        (
-            "tools.js",
-            include_str!("../fixtures/observations/tools.js"),
-            5.,
-        ),
+        ("lookup.js", lookup, 9.),
+        ("storage.js", storage, 23.),
+        ("tools.js", tools, 5.),
     ] {
         // The raw Core export must have a numeric ABI even when run() reads a dynamic field.
         let probe = format!(

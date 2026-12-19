@@ -9,6 +9,7 @@
 | [Join laws](order.rs) | R1 | Least joins are idempotent, commutative, associative and monotone. Strict growth increases rank. | Each domain supplies its order and rank. |
 | [Monotone updates](../runtime/abi/src/join.rs) | R2 | An update extends the least summary. An input already covered leaves it unchanged. | The initial summary is least. Instances include [absence](absence.rs), [execution phase](execution.rs), [regex shape](lattice.rs) and [demand](demand.rs). |
 | [Integer carriers](numeric.rs) | R2 | Exact join finds the least fixed range covering both operands when one exists. The wrapping join uses U64 as its top element. | The two orders differ for signed values. Layout and emitted conversions require separate checks. |
+| [Field selection](../crates/perry-frontend/src/engine/types/records.rs) | R2 | A matching hint wins. Otherwise the first matching name wins. A miss means the name is absent. | [The interner](../crates/perry-frontend/src/engine/types/mod.rs) supplies name IDs. |
 | [Record fields](records.rs) | R3 | Pairing aligns names, optionality and mutability. The resulting fields and record cover both inputs. | The [table](lattice.rs) supplies canonical types, compatibility, recursive joins and interning. |
 | [Field storage](../crates/perry-frontend/src/engine/types/fields.rs) | R2 | The carrier includes initial values, stores and required absences. | The table implements union and join. The model groups arrays together. |
 | [Forward ranges](../crates/perry-mir/src/facts/value.rs) | R0 | Widening covers both inputs and preserves every viable fixed carrier independently of backward demand. | [MIR tests](../crates/perry-mir/src/tests/facts.rs) and [Wasm tests](../tests/integration/optimization_test/boundaries.rs) exercise this path. |
@@ -35,7 +36,7 @@ A row keeps local (descriptor part, property) pairs. Its export Q replaces argum
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
 | [Projection](projection.rs) | R1 | Q distributes over ordered union. Forwarding through Q preserves overlap and the result of later extensions. | The consumer observes forwarded keys. |
-| [Admission](../crates/perry-mir/src/worklist/queue.rs) | R2 | Only strict rank growth forwards a job. Local changes remain observable. Polling releases a marked job before service. | Transfers establish their step and rank. Marked queues supply set insertion and removal. |
+| [Admission](../crates/perry-mir/src/worklist/queue.rs) | R2 | Transfers forward jobs only on strict growth. Local changes remain observable. Marked queues start empty and release each job before service. | Transfers establish their step and rank. [Hash sets](schedule.rs) require lawful equality, keys and hashers. |
 | [Descriptor drain](drain.rs) | R3 | Each new local pair marks the inventory. Forwarding reaches the least closure of prior facts and the submission, including cycles. | [Registration](../crates/perry-frontend/src/engine/solve/origins/inventory/graph.rs) supplies stable IDs and quiescent rows. Subscriptions require a 64-bit host. Keys preserve insertion order and hash consistently. |
 | [Return demand](../crates/perry-mir/src/facts/requirements.rs) | R2 | Declared widths stay fixed. Other requests take the least join. | MIR supplies the signature and current demand. |
 | [Return delivery](sites.rs) | R2 | A pass delivers the demand captured before the first callback to every site in order. A missing row delivers nothing. | MIR builds fixed rows. The sink reports the current demand and records each application. |
@@ -50,7 +51,7 @@ A row keeps local (descriptor part, property) pairs. Its export Q replaces argum
 | [Queue](schedule.rs) | R2 | The increase in starts plus pending is at most the increase in rank. Unit changes on the stack give equality. | Count marked jobs per key and stack jobs in total. Direct insertions count separately. |
 | [Descriptor delivery](ratchet.rs) | R3 | Exactly ΔP internal offers, A + ΔP total submissions, ΔR starts and A terminal misses. Late consumers scan exports in order. Indexed probes total at most ΔP + Σᵢ ΔDᵢ. | Each drain starts quiescent. [The driver](../crates/perry-frontend/src/engine/solve/origins/inventory/transfer.rs) processes one external submission at a time. |
 | [Return scheduling](demand.rs) | R1 | From bottom, starts plus pending per result never exceed its demand rank. A service of T distinct sites accounts for T applications. | The history follows the admission and polling rules. Each incoming request costs an additional check. |
-| [Return sites](../crates/perry-mir/src/facts/requirements/sites.rs) | R2 | Each pass selects one row, including a miss. A present row supplies a single forward iterator. | The proof counts selections through the private accessor. The standard iterator supplies linear traversal. Dispatch, raw memory accesses and callback work lie outside this bound. |
+| [Return sites](../crates/perry-mir/src/facts/requirements/sites.rs) | R2 | Each pass selects one row, including a miss. A present row yields one forward iterator. | The proof counts selections through the private accessor. Linear traversal relies on the standard vector iterator. Dispatch, individual loads and callback work lie outside this bound. |
 
 From empty rows the drain takes O(A + Σᵢ Kᵢ + ΔR + ΔP) work with expected constant-time lookups, linear iteration and snapshots, and amortized vector growth. Linearity in submissions, facts and edges requires ΔP to be linear in those inputs. Reader fan-out, cross-context imports, specialization and reactivation have separate costs.
 
@@ -60,7 +61,7 @@ From empty rows the drain takes O(A + Σᵢ Kᵢ + ΔR + ΔP) work with expected
 | --- | --- | --- | --- |
 | [Rows](projection.rs) | R2 | Each row holds Kᵢ local entries, Dᵢ consumers and at most Qᵢ extra export entries. | Key stores implement the specified sequence. |
 | [Drain](drain.rs) | R3 | At most ΔR pending jobs. One batch holds at most Dᵢ entries for a broadcast or Qᵢ for an inspection. Both buffers finish empty. | Counts exclude capacity, interned history and process memory. Verus erases event and position traces. |
-| [Marked queue](schedule.rs) | R2 | At most one pending entry per job. | The mark set matches the queue. Reader waves with cancellation have a separate invariant. |
+| [Marked queue](schedule.rs) | R2 | At most one pending entry per job. | Marks match pending jobs exactly. [Cancelable reader waves](../crates/perry-frontend/src/engine/solve/scheduling.rs) can retain stale entries and have only execution coverage. |
 
 ## Verification
 
