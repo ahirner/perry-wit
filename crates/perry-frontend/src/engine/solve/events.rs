@@ -27,7 +27,8 @@ pub(super) enum DynamicSource {
 }
 
 impl DynamicSource {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.bit()))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.index()))]
     pub(super) fn index(self) -> usize {
         self as usize
     }
@@ -63,29 +64,6 @@ pub(super) enum Flag {
 /// The number of [Fact] kinds.
 pub(super) const KINDS: usize = 15;
 
-macro_rules! fact_row {
-    ($fact:expr,$id:ident,$bit:ident) => {
-        match $fact {
-            Self::Flag(Flag::Escape(id)) => (0, id.$id()),
-            Self::Storage(id) => (1, id.$id()),
-            Self::Flag(Flag::Dynamic(id)) => (2, id.$id()),
-            Self::Flag(Flag::EscapedConstructor(id)) => (3, id.0 as usize),
-            Self::Flag(Flag::Identity(id)) => (4, id.$id()),
-            Self::Flag(Flag::Source(source)) => (5, source.$bit()),
-            Self::Exception(ty) => (6, ty.$id()),
-            Self::Origin(id) => (7, id.$id()),
-            Self::Effects(id) => (8, id.$id()),
-            Self::Prototypes(id) => (14, id.$id()),
-            Self::EscapedAccessor(None) => (9, 0),
-            Self::EscapedAccessor(Some(id)) => (9, id.$id() + 1),
-            Self::ClassInstances(id) => (10, id.0 as usize),
-            Self::Inventory(id) => (11, id.$id()),
-            Self::Writes(Reader::Body(id)) => (12, id.$id()),
-            Self::Writes(Reader::Callback(id)) => (13, id.$id()),
-        }
-    };
-}
-
 impl Point {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns current(Some((owner, Some(self))), owner)))]
     pub(super) fn reader(self, owner: InstanceId) -> Reader {
@@ -98,11 +76,29 @@ impl Point {
 
 impl Fact {
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec(address), open))]
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
         requires usize::BITS == 64,
-        ensures (out.0 as int, out.1 as int) == self.address(), out.0<KINDS, out.1 < usize::MAX,
+        ensures out == self.address(), out.0 < KINDS, out.1 < usize::MAX,
     ))]
     pub(super) fn key(self) -> (usize, usize) {
-        fact_row!(self, index, index)
+        match self {
+            Self::Flag(Flag::Escape(id)) => (0, id.index()),
+            Self::Storage(id) => (1, id.index()),
+            Self::Flag(Flag::Dynamic(id)) => (2, id.index()),
+            Self::Flag(Flag::EscapedConstructor(id)) => (3, id.0 as usize),
+            Self::Flag(Flag::Identity(id)) => (4, id.index()),
+            Self::Flag(Flag::Source(source)) => (5, source.index()),
+            Self::Exception(ty) => (6, ty.index()),
+            Self::Origin(id) => (7, id.index()),
+            Self::Effects(id) => (8, id.index()),
+            Self::Prototypes(id) => (14, id.index()),
+            Self::EscapedAccessor(None) => (9, 0),
+            Self::EscapedAccessor(Some(id)) => (9, id.index() + 1),
+            Self::ClassInstances(id) => (10, id.0 as usize),
+            Self::Inventory(id) => (11, id.index()),
+            Self::Writes(Reader::Body(id)) => (12, id.index()),
+            Self::Writes(Reader::Callback(id)) => (13, id.index()),
+        }
     }
 }

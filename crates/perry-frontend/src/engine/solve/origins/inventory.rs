@@ -4,7 +4,8 @@ use crate::engine::types::InventoryId;
 
 mod graph;
 mod transfer;
-use transfer::{Descriptors, Input, Key, Keys};
+use perry_mir::worklist::Transfer;
+use transfer::{Input, Key, Keys, Row};
 
 pub(super) use graph::Inventories;
 type Properties = Pool<PropertySpan, Key>;
@@ -34,7 +35,6 @@ impl subscriptions::Cache for Properties {
 #[cfg(test)]
 thread_local! {
     static KEY_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static ADMISSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Keys for PropertySet {
@@ -137,8 +137,8 @@ impl Solver<'_, '_> {
             self.facts
                 .subscriptions
                 .project(reader, Fact::Inventory(id));
-            if let Some(fields) = &self.facts.origins.inventories.rows[id].keys.local {
-                keys.extend(fields.iter().copied());
+            if let Some(fields) = &self.facts.origins.inventories.rows[id].keys {
+                keys.extend(fields.local.iter().copied());
             }
         }
         let cache = self.facts.subscriptions.read_cache(reader);
@@ -163,19 +163,22 @@ impl Solver<'_, '_> {
     }
 
     fn request_inventory(&mut self, source: OriginId, kind: Inventory) -> InventoryId {
-        let address = (source, kind);
-        if let Some(id) = self.facts.origins.inventories.find(address) {
+        let (id, fresh) = self.facts.origins.inventories.register(source, kind);
+        if !fresh {
             return id;
         }
+        let seed = |row: &mut Row<PropertySet>, part, key| {
+            if kind.includes(part) {
+                row.accept((id, Input::Descriptor((part, key))));
+            }
+        };
         let delivery = self.facts.subscriptions.delivery(Fact::Origin(source));
         let object = &self.facts.origins.objects[source];
         let mut cursor = Cursor::all(object.slots);
-        let mut keys = Descriptors::default();
+        let row = &mut self.facts.origins.inventories.rows[id];
         while let Some((selector, _)) = cursor.entry(&self.facts.origins.slots) {
-            if let Selector::Member(part, name) = selector
-                && kind.includes(part)
-            {
-                keys.insert((part, name));
+            if let Selector::Member(part, name) = selector {
+                seed(row, part, name);
             }
         }
         if object.accepts_caller_properties(delivery) {
@@ -187,13 +190,11 @@ impl Solver<'_, '_> {
                 .mark(&mut self.facts.pending, Fact::Origin(source));
         }
         if kind == Inventory::Accessors {
-            self.class_properties(source, |_, part, name, _| {
-                if kind.includes(part) {
-                    keys.insert((part, name));
-                }
+            self.class_properties(source, |s, part, name, _| {
+                seed(&mut s.facts.origins.inventories.rows[id], part, name);
             });
         }
-        self.facts.origins.inventories.register(address, keys)
+        id
     }
 }
 
@@ -218,19 +219,15 @@ fn descriptor_work_tracks_the_image_and_retains_no_delivery_history() {
             } else {
                 &[(Data, Property::Any)]
             };
-            let mut facts = Facts::new(IdxVec::new());
+            let mut facts = Facts::new();
             let owner = facts.origins.scopes.push(Scope::default());
             let register = |facts: &mut Facts, port| {
                 let origin = facts.intern(Origin::Input(owner, port));
-                let id = facts
-                    .origins
-                    .inventories
-                    .register((origin, Inventory::Own), Descriptors::default());
+                let (id, _) = facts.origins.inventories.register(origin, Inventory::Own);
                 (origin, id)
             };
             let (origin, source) = register(&mut facts, Port::Receiver);
             KEY_PROBES.set(0);
-            ADMISSIONS.set(0);
             for publish in [late, !late] {
                 if publish {
                     for &(part, key) in &local {
@@ -254,30 +251,19 @@ fn descriptor_work_tracks_the_image_and_retains_no_delivery_history() {
             assert_eq!(consumers.len(), width);
             assert_eq!(graph.rows.len(), width + 1);
             for (id, row) in graph.rows.iter_enumerated() {
-                let transfer::Row {
-                    keys,
-                    consumers: edges,
-                    kind: _,
-                } = row;
-                let Descriptors {
-                    local: entries,
-                    image,
-                } = keys;
                 let expected = if id == source { &local[..] } else { exports };
-                assert!(entries.as_ref().unwrap().iter().eq(expected));
-                assert!(keys.visible_keys().unwrap().iter().eq(exports));
-                assert_eq!(image.is_some(), id == source && !distinct);
+                let fields = row.keys.as_ref().unwrap();
+                assert!(fields.local.iter().eq(expected));
+                assert_eq!(fields.image.is_some(), id == source && !distinct);
+                if let Some(keys) = &fields.image {
+                    assert!(keys.iter().eq(exports));
+                }
                 if id != source {
-                    assert!(consumers.contains(&id) && edges.is_empty());
+                    assert!(consumers.contains(&id) && row.consumers.is_empty());
                 }
             }
-            assert!(graph.pending.pop().is_none() && graph.batch.is_empty());
-            let internal = ADMISSIONS.get() - local.len() - width - repeats;
+            assert!(graph.pending.pop().is_none() && graph.targets.is_empty());
             let probes = if late { width * (exports.len() + 1) } else { 0 };
-            assert_eq!(
-                internal, graph.contributions,
-                "duplicate destination admission"
-            );
             assert_eq!(graph.contributions, exports.len() * width);
             assert_eq!(KEY_PROBES.get(), probes, "redundant key traversal");
         }

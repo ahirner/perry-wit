@@ -78,8 +78,8 @@ pub(super) open spec fn current(site: Option<(InstanceId, Option<Point>)>, owner
 impl<L: Readers, C> Subscriptions<L, C> {
     pub(super) closed spec fn dependency(self, f: Fact) -> Registered {
         let (kind, i) = f.address();
-        let rows = self.rows@[kind]@;
-        if 0 <= i < rows.len() { rows[i].state() } else { empty() }
+        let rows = self.rows@[kind as int]@;
+        if i < rows.len() { rows[i as int].state() } else { empty() }
     }
     pub(super) closed spec fn evaluation(self) -> u16 { self.evaluation }
     pub(super) closed spec fn site(self) -> Option<(InstanceId, Option<Point>)> { self.active_site }

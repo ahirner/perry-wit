@@ -59,74 +59,10 @@ pub open spec fn add<T>(s: Seq<T>, x: T) -> Seq<T> {
     if s.contains(x) { s } else { s.push(x) }
 }
 
-// Retain the first position of every observable result, even if several
-// premises have the same image. A projection may hide a premise entirely.
-pub open spec fn accumulate<S, T>(order: Seq<T>, input: Seq<S>, observe: spec_fn(S) -> Option<T>) -> Seq<T>
-    decreases input.len(),
-{
-    if input.len() == 0 { order } else {
-        let prev = accumulate(order, input.drop_last(), observe);
-        match observe(input.last()) { Some(v) => add(prev, v), None => prev }
-    }
-}
-
 pub broadcast group prefixes {
     Seq::<_>::lemma_take_succ_push,
     Seq::<_>::lemma_push_to_set_commute,
     Seq::<_>::lemma_take_len,
     vstd::seq_lib::lemma_seq_skip_nothing,
-}
-
-pub proof fn concatenate<S, T>(s: Seq<T>, a: Seq<S>, b: Seq<S>, f: spec_fn(S) -> Option<T>)
-    ensures accumulate(s, a + b, f) == accumulate(accumulate(s, a, f), b, f),
-    decreases b.len(),
-{
-    if b.len() > 0 {
-        assert((a + b).drop_last() =~= a + b.drop_last());
-        concatenate(s, a, b.drop_last(), f);
-    } else { assert(a + b == a); }
-}
-
-pub proof fn last_witness<S>(s: Seq<S>, p: spec_fn(S) -> bool)
-    requires s.len() > 0,
-    ensures (exists |x: S| #[trigger] s.to_set().contains(x) && p(x)) <==>
-        p(s.last()) || (exists |x: S| #[trigger] s.drop_last().to_set().contains(x) && p(x)),
-{
-    let b = s.drop_last();
-    assert(b.push(s.last()) =~= s);
-    inserted(b, s.last(), s);
-    assert(s.to_set().contains(s.last()));
-}
-
-pub proof fn accumulated<S, T>(start: Seq<T>, s: Seq<S>, f: spec_fn(S) -> Option<T>)
-    ensures
-        forall |w: T| #[trigger] accumulate(start, s, f).to_set().contains(w) <==>
-            start.to_set().contains(w) || (exists |k: S| #[trigger] s.to_set().contains(k) && f(k) == Some(w)),
-        start.no_duplicates() ==> accumulate(start, s, f).no_duplicates(),
-        accumulate(start, s, f).len() <= start.len() + s.len(),
-    decreases s.len(),
-{
-    if s.len() == 0 { assert(s.to_set() =~= Set::empty()); return; }
-    let p = s.drop_last();
-    let k = s.last();
-    let r = accumulate(start, p, f);
-    accumulated(start, p, f);
-    if let Some(x) = f(k) { inserted(r, x, add(r, x)); }
-    assert forall |w: T| #[trigger] accumulate(start, s, f).to_set().contains(w) <==>
-        start.to_set().contains(w) || (exists |a: S| #[trigger] s.to_set().contains(a) && f(a) == Some(w)) by {
-        last_witness(s, |x: S| f(x) == Some(w));
-    }
-}
-
-pub(crate) proof fn inserted<T>(s: Seq<T>, v: T, r: Seq<T>)
-    requires r == s.push(v) || (s.contains(v) && r == s),
-    ensures r.contains(v), r.to_set() == s.to_set().insert(v), s.to_set().subset_of(r.to_set()),
-        s.no_duplicates() && !s.contains(v) ==> r.no_duplicates(),
-{
-    if s.contains(v) && r == s { assert(r.to_set() =~= s.to_set().insert(v)); }
-    else {
-        assert(r[s.len() as int] == v);
-        s.lemma_push_to_set_commute(v);
-    }
 }
 }

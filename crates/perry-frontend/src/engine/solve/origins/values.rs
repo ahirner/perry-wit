@@ -743,7 +743,8 @@ impl<'h> Solver<'h, '_> {
     fn read_scalar(&mut self, reader: InstanceId, bases: Members, name: NameId) -> Option<Ty> {
         let key = Member(Data, Property::Field(name));
         let mut scalar = None;
-        for base in self.facts.origins.ids(Provenance::Known(bases)) {
+        let mut ids = bases.walk();
+        while let Some(base) = ids.next(&self.facts.origins.sets) {
             let object = &self.facts.origins.objects[base];
             let SiteResolution::ClassNew(class) = self.allocation_site(base)? else {
                 return None;
@@ -755,14 +756,9 @@ impl<'h> Solver<'h, '_> {
             {
                 return None;
             }
-            let (_, mut fields) = self.facts.origins.projections(
-                &self.facts.values,
-                self.types,
-                &mut self.facts.subscriptions,
-                reader,
-                Target::Named(base),
-                key,
-            );
+            let (_, mut fields) =
+                self.facts
+                    .projections(self.types, reader, Target::Named(base), key);
             let (field, value) = fields.next()?;
             if field != key || fields.next().is_some() {
                 return None;

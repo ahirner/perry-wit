@@ -1,4 +1,4 @@
-use super::transfer::{Address, Contribution, Drain, Job, Row};
+use super::transfer::{Drain, Job};
 use super::walk::{Difference, Step};
 use super::*;
 use perry_mir::worklist::{Reads, Worklist};
@@ -8,11 +8,11 @@ type Demands = [Option<InventoryId>; 2];
 
 #[derive(Default)]
 pub(in crate::engine::solve::origins) struct Inventories {
-    pub(super) index: IdxVec<OriginId, Demands>,
+    index: IdxVec<OriginId, Demands>,
     pub(super) rows: IdxVec<InventoryId, Row<PropertySet>>,
     pub(super) pending: Worklist<Job>,
-    pub(super) batch: Vec<Contribution>,
-    pub(super) connected: FxHashMap<Context, Members>,
+    pub(super) targets: Vec<InventoryId>,
+    connected: FxHashMap<Context, Members>,
     #[cfg(test)]
     pub(crate) contributions: usize,
     #[cfg(test)]
@@ -24,23 +24,21 @@ pub(in crate::engine::solve::origins) struct Inventories {
 }
 
 impl Inventories {
-    pub(super) fn find(&self, address: Address) -> Option<InventoryId> {
-        self.index.get(address.0)?[address.1 as usize]
+    fn registered(
+        &self,
+        source: OriginId,
+    ) -> impl Iterator<Item = (Inventory, InventoryId)> + use<> {
+        let demands = self.index.get(source).copied().unwrap_or_default();
+        [Inventory::Own, Inventory::Accessors]
+            .into_iter()
+            .filter_map(move |kind| Some((kind, demands[kind as usize]?)))
     }
 
-    pub(super) fn register(
-        &mut self,
-        address: Address,
-        keys: Descriptors<PropertySet>,
-    ) -> InventoryId {
-        let id = self.rows.push(Row {
-            kind: address.1,
-            keys,
-            consumers: Default::default(),
-        });
-        let demands = self.index.slot_with(address.0, || [None, None]);
-        demands[address.1 as usize] = Some(id);
-        id
+    pub(super) fn register(&mut self, source: OriginId, kind: Inventory) -> (InventoryId, bool) {
+        let entry = &mut self.index.slot(source)[kind as usize];
+        let fresh = entry.is_none();
+        let id = *entry.get_or_insert_with(|| self.rows.push(Row::default()));
+        (id, fresh)
     }
 }
 
@@ -62,7 +60,11 @@ impl Facts {
             #[cfg(test)]
             contributions: &mut graph.contributions,
         }
-        .propagate(&mut graph.batch, (source, input));
+        .propagate(&mut graph.targets, (source, input));
+        #[cfg(test)]
+        {
+            graph.contributions -= 1; // Exclude the external submission.
+        }
     }
 
     pub(in crate::engine::solve::origins) fn publish_property(
@@ -71,10 +73,8 @@ impl Facts {
         part: Part,
         key: Property,
     ) {
-        for kind in [Inventory::Own, Inventory::Accessors] {
-            if kind.includes(part)
-                && let Some(id) = self.origins.inventories.find((source, kind))
-            {
+        for (kind, id) in self.origins.inventories.registered(source) {
+            if kind.includes(part) {
                 self.propagate(id, Input::Descriptor((part, key)));
             }
         }
@@ -88,12 +88,8 @@ impl Solver<'_, '_> {
         target: OriginId,
         bases: Provenance,
     ) {
-        let Some(&demands) = self.facts.origins.inventories.index.get(target) else {
-            return;
-        };
-        for id in demands.into_iter().flatten() {
+        for (kind, id) in self.facts.origins.inventories.registered(target) {
             let reader = self.facts.origins.edges[edge].caller;
-            let kind = self.facts.origins.inventories.rows[id].kind;
             let (current, unknown) = self.inventory_sources(reader, bases, kind);
             if let Some(key) = unknown {
                 self.facts.propagate(id, Input::Descriptor(key));

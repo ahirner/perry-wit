@@ -1126,19 +1126,20 @@ fn call_selection_and_return_demand_ratchet() -> Result<()> {
                  ^entry(x: builtin.fp64, flag: builtin.integer i1):
             "#,
         );
-        for i in 0..size {
-            if i + 1 < size {
-                writeln!(text, "perry.cond_br if flag ^p{i}() else ^q{i}()\n^p{i}():")?;
-            }
+        let arm = |i| {
+            format!(
+                "k{i} = builtin.constant <builtin.double {i}.0> : builtin.fp64;
+                 a{i} = perry.binary Add x, k{i} : builtin.fp64; perry.return a{i}"
+            )
+        };
+        for i in 0..size - 1 {
             writeln!(
                 text,
-                "k{i} = builtin.constant <builtin.double {i}.0> : builtin.fp64;
-                       a{i} = perry.binary Add x, k{i} : builtin.fp64; perry.return a{i}"
+                "perry.cond_br if flag ^p{i}() else ^q{i}()\n^p{i}(): {}\n^q{i}():",
+                arm(i)
             )?;
-            if i + 1 < size {
-                writeln!(text, "^q{i}():")?;
-            }
         }
+        text.push_str(&arm(size - 1));
         text.push_str(r#"};
             builtin.func @run: builtin.function <(builtin.fp64, builtin.integer i1) -> (builtin.fp64)> {
                 ^entry(n: builtin.fp64, b: builtin.integer i1):
@@ -1160,21 +1161,17 @@ fn call_selection_and_return_demand_ratchet() -> Result<()> {
 #[test]
 fn staggered_loop_arguments_only_revisit_changed_positions() -> Result<()> {
     for size in [8, 64, 512] {
-        for reverse in [false, true] {
-            let fields = |f: fn(usize) -> String| (0..size).map(f).collect::<Vec<_>>().join(", ");
-            let types = fields(|_| "builtin.fp64".into());
-            let params = fields(|i| format!("a{i}: builtin.fp64"));
-            let header = fields(|i| format!("v{i}: builtin.fp64"));
-            let start = fields(|_| "n".into());
-            let mut step: Vec<_> = (0..size).map(|i| format!("v{i}")).collect();
-            let values = step.join(", ");
-            step.push("y".into());
-            if reverse {
-                step.rotate_left(1);
-            } else {
-                step.rotate_right(1);
-            }
-            let step = step[..size].join(", ");
+        let fields = |f: fn(usize) -> String| (0..size).map(f).collect::<Vec<_>>().join(", ");
+        let types = fields(|_| "builtin.fp64".into());
+        let params = fields(|i| format!("a{i}: builtin.fp64"));
+        let header = fields(|i| format!("v{i}: builtin.fp64"));
+        let start = fields(|_| "n".into());
+        let vars: Vec<_> = (0..size).map(|i| format!("v{i}")).collect();
+        let values = vars.join(", ");
+        for step in [
+            format!("y, {}", vars[..size - 1].join(", ")),
+            format!("{}, y", vars[1..].join(", ")),
+        ] {
             let text = format!(
                 r#"builtin.module @pressure {{ ^module():
            builtin.func @id: builtin.function <({types}) -> (builtin.fp64)> {{

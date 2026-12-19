@@ -1,31 +1,27 @@
 use vstd::std_specs::iter::IteratorSpec;
 
 verus! {
-impl<R> Rows<R> {
-    pub(crate) closed spec fn rows(&self) -> Seq<R> { (*self.0)@ }
+impl<V> Rows<V> {
+    pub(crate) closed spec fn rows(&self) -> Seq<Vec<V>> { (*self.0)@ }
 }
 
-impl<R> Pass<R> {
-    pub(crate) closed spec fn rows(&self) -> Seq<R> { (*self.rows)@ }
+impl<V> Pass<V> {
+    pub(crate) closed spec fn rows(&self) -> Seq<Vec<V>> { (*self.rows)@ }
     pub(crate) closed spec fn opened_rows(&self) -> Seq<usize> { self.reads.positions() }
-    pub(crate) open spec fn start(self, table: Rows<R>) -> bool {
+    pub(crate) open spec fn start(self, table: Rows<V>) -> bool {
         self.rows() == table.rows() && self.opened_rows() == seq![]
     }
     #[verifier::prophetic]
-    pub(crate) open spec fn opened<'a, J: Iterator>(
+    pub(crate) open spec fn opened<'a, J: Iterator<Item = &'a V>>(
         &self, z: Self, i: usize, out: Option<J>,
-    ) -> bool where R: 'a, &'a R: IntoIterator<Item = J::Item> {
-        let open = <&'a R as IntoIterator>::into_iter;
+    ) -> bool where V: 'a {
         &&& z.rows() == self.rows()
         &&& crate::work() ==> z.opened_rows() == self.opened_rows().push(i)
         &&& out.is_some() == (i < self.rows().len())
-        &&& out matches Some(it) ==> exists |raw: <&'a R as IntoIterator>::IntoIter|
-            #[trigger] open.ensures((&self.rows()[i as int],), raw)
-            && it.obeys_prophetic_iter_laws() == raw.obeys_prophetic_iter_laws()
-            && it.decrease() == raw.decrease() && it.remaining() == raw.remaining()
+        &&& out matches Some(it) ==> it.obeys_prophetic_iter_laws() && it.decrease().is_some()
+            && it.remaining().len() <= usize::MAX
+            && it.remaining() == self.values(i).as_ref()
     }
-}
-impl<V> Pass<Vec<V>> {
     pub(crate) open spec fn values(&self, i: usize) -> Seq<V> {
         if i < self.rows().len() { self.rows()[i as int]@ } else { seq![] }
     }

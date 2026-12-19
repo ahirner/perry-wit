@@ -47,7 +47,7 @@ use eval::first_type_var_name;
 pub(crate) use facts::ProgramFlags;
 mod events;
 use events::{DynamicSource, Fact, Flag, Point};
-use facts::{Facts, Subscriptions};
+use facts::Facts;
 pub(crate) use ir::*;
 use layouts::ArgumentKey;
 use origins::{Origins, Provenance, Selector, Value};
@@ -244,46 +244,12 @@ pub(crate) fn solve<'h, 'r: 'h>(
         Vec<hir_compat::SourceWitness<'r>>,
         hir_compat::ResourceClasses<ClassId>,
     ),
-    (index, location_types): (&ModuleIndex<'h>, IdxVec<LocId, Ty>),
+    index: &ModuleIndex<'h>,
     decls: &Declarations,
     types: &mut TypeTable,
 ) -> Result<(Solved, hir_compat::Witnesses<'r, ExportRoot>)> {
-    let mut solver = Solver::new(ctx, hir, index, location_types, decls, types);
-    let (init_inst, exports) = solver.seed_roots(witnesses, resources)?;
-    solver.run_worklist()?;
-    let live = solver.analysis_instances();
-    if !solver.instances.iter_enumerated().any(|(id, inst)| {
-        live.contains(id.index())
-            && matches!(
-                index.view(inst.template).kind,
-                TemplateKind::Function | TemplateKind::Closure(_)
-            )
-    }) {
-        // The program's own functions, not the runtime module's, which only generated code
-        // calls. One that reads `this` runs on any receiver.
-        for (tid, view) in index.views.iter_enumerated() {
-            if view.kind == TemplateKind::Function
-                && !index.in_runtime(tid)
-                && !view.is_generator
-                && view.type_params.is_empty()
-                && view.params.iter().all(|p| !matches!(p.ty, HirType::Any))
-                && view.result != Ty::OPEN
-            {
-                let args = solver.declared_arguments(tid)?;
-                let receiver = view.takes_receiver();
-                let request = InstanceReq::new(tid, &args, None)
-                    .receiver(receiver.then_some(Receiver::Object(Ty::DYNAMIC)));
-                solver.request_instance(request)?;
-            }
-        }
-        solver.run_worklist()?;
-    }
-    while solver.settle_empty_storage() {
-        solver.run_worklist()?;
-    }
-    solver.verify_fixed_point()?;
-    solver.verify_contracts()?;
-    let exports = solver.boundary_adapters(exports);
+    let mut solver = Solver::new(ctx, hir, index, decls, types);
+    let (init_inst, exports) = solver.infer(witnesses, resources)?;
     Ok((solver.finish(init_inst), exports))
 }
 
@@ -382,14 +348,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         ctx: &'a Context,
         hir: &'h SourceModule<'h>,
         index: &'a ModuleIndex<'h>,
-        mut values: IdxVec<LocId, Ty>,
         decls: &'a Declarations<'a>,
         types: &'a mut TypeTable,
     ) -> Self {
-        if values.is_empty() {
-            values.push(Ty::VOID);
+        let mut facts = Facts::new();
+        if index.locations.is_empty() {
+            facts.alloc(Ty::VOID);
+        } else {
+            facts.alloc_locations(std::iter::repeat_n(Ty::BOTTOM, index.locations.len()));
         }
-        let mut facts = Facts::new(values);
         if hir.sparse_arrays {
             facts.observe_dynamic_source(DynamicSource::SparseArrays);
         }
@@ -447,6 +414,47 @@ impl<'h, 'a> Solver<'h, 'a> {
             places_dynamic: false,
             raised: Value::pending(Ty::BOTTOM),
         }
+    }
+
+    fn infer<'r: 'h>(
+        &mut self,
+        witnesses: Vec<hir_compat::SourceWitness<'r>>,
+        resources: hir_compat::ResourceClasses<ClassId>,
+    ) -> Result<(InstanceId, hir_compat::Witnesses<'r, ExportRoot>)> {
+        let (init_inst, exports) = self.seed_roots(witnesses, resources)?;
+        self.run_worklist()?;
+        let live = self.analysis_instances();
+        if !self.instances.iter_enumerated().any(|(id, inst)| {
+            live.contains(id.index())
+                && matches!(
+                    self.index.view(inst.template).kind,
+                    TemplateKind::Function | TemplateKind::Closure(_)
+                )
+        }) {
+            // Seed declared guest functions when the entry points reach none.
+            for (tid, view) in self.index.views.iter_enumerated() {
+                if view.kind == TemplateKind::Function
+                    && !self.index.in_runtime(tid)
+                    && !view.is_generator
+                    && view.type_params.is_empty()
+                    && view.params.iter().all(|p| !matches!(p.ty, HirType::Any))
+                    && view.result != Ty::OPEN
+                {
+                    let args = self.declared_arguments(tid)?;
+                    let receiver = view.takes_receiver();
+                    let request = InstanceReq::new(tid, &args, None)
+                        .receiver(receiver.then_some(Receiver::Object(Ty::DYNAMIC)));
+                    self.request_instance(request)?;
+                }
+            }
+            self.run_worklist()?;
+        }
+        while self.settle_empty_storage() {
+            self.run_worklist()?;
+        }
+        self.verify_fixed_point()?;
+        self.verify_contracts()?;
+        Ok((init_inst, self.boundary_adapters(exports)))
     }
 
     fn storage_site(

@@ -164,7 +164,7 @@ struct Body {
     constraints: Vec<Constraint>,
     dependents: HMap<Value, Vec<Dependency>>,
     parameters: ISet<Value>,
-    returns: Rows<Vec<Value>>,
+    returns: Rows<Value>,
     declared_args: Vec<Option<Integer>>,
     declared_results: Vec<Option<Integer>>,
     effects: crate::effects::LocalEffects,

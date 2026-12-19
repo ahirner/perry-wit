@@ -1,21 +1,21 @@
 use crate::worklist::Reads;
 use std::rc::Rc;
 
-pub(crate) struct Rows<R>(Rc<[R]>);
+pub(crate) struct Rows<V>(Rc<[Vec<V>]>);
 
-pub(crate) struct Pass<R> {
-    rows: Rc<[R]>,
+pub(crate) struct Pass<V> {
+    rows: Rc<[Vec<V>]>,
     reads: Reads,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.rows() == (*items)@))]
-pub(crate) fn rows<R>(items: Rc<[R]>) -> Rows<R> {
+pub(crate) fn rows<V>(items: Rc<[Vec<V>]>) -> Rows<V> {
     Rows(items)
 }
 
-impl<R> Rows<R> {
+impl<V> Rows<V> {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.start(*self)))]
-    pub(crate) fn begin(&self) -> Pass<R> {
+    pub(crate) fn begin(&self) -> Pass<V> {
         Pass {
             rows: Rc::clone(&self.0),
             reads: Reads::EMPTY,
@@ -23,16 +23,12 @@ impl<R> Rows<R> {
     }
 }
 
-impl<R> Pass<R> {
+impl<V> Pass<V> {
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
         ensures old(self).opened(*final(self), position, out),
     ))]
-    pub(super) fn select<'a, T>(&'a mut self, position: usize) -> Option<impl Iterator<Item = T>>
-    where
-        &'a R: IntoIterator<Item = T>,
-    {
-        self.rows
-            .get(self.reads.at(position).index())
-            .map(IntoIterator::into_iter)
+    pub(super) fn select(&mut self, position: usize) -> Option<impl Iterator<Item = &V>> {
+        let row = self.rows.get(self.reads.at(position).index())?;
+        Some(row.iter())
     }
 }

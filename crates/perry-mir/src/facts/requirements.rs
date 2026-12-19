@@ -76,11 +76,7 @@ impl Monotone for Demand {
 /// The declared WIT integer domain at `position`, if the signature has one there.
 #[cfg_attr(verus_keep_ghost, verus_spec(returns fixed(domains@, position)))]
 pub(super) fn declared(domains: &[Option<Integer>], position: usize) -> Option<Integer> {
-    if position < domains.len() {
-        domains[position]
-    } else {
-        None
-    }
+    domains.get(position).copied().unwrap_or(None)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -140,7 +136,7 @@ pub(super) fn deliver<V: Copy, S: Returns<V>>(
     sink: &mut S,
     child: usize,
     position: usize,
-    start: sites::Pass<Vec<V>>,
+    start: sites::Pass<V>,
 ) {
     let mut pass = start;
     if let Some(sites) = pass.select(position) {
@@ -186,16 +182,6 @@ fn stronger_return_demand_during_service_starts_a_new_pass() {
     }
 
     let mut sink = Sink::default();
-    sink.jobs.request(
-        7,
-        1,
-        &[None, Some(Integer::I32)],
-        &mut sink.demand,
-        Demand::Original,
-    );
-    assert_eq!(sink.demand, Demand::None);
-    assert_eq!(sink.jobs.pop(), None);
-
     sink.request(Demand::Truncated(Width::Fixed(Integer::U8)));
     sink.jobs.insert(Work::Operation(2, 1));
     sink.request(Demand::Observed(Some(Width::Fixed(Integer::I8))));

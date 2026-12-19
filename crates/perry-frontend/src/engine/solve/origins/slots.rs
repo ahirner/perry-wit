@@ -211,22 +211,28 @@ impl Origins {
         }
         (&self.slots, cursor).exclusive_data(types, field)
     }
+}
 
+impl Candidates for (&Slots, Cursor) {
+    fn next_slot(&mut self) -> Option<(Selector, LocId)> {
+        self.1.entry(self.0)
+    }
+}
+
+impl Facts {
     pub(super) fn projections<'a>(
-        &'a self,
-        values: &'a IdxVec<LocId, Value>,
+        &'a mut self,
         types: &'a TypeTable,
-        subscriptions: &'a mut Subscriptions,
         reader: InstanceId,
         target: Target,
         key: Selector,
     ) -> (Delivery, impl Iterator<Item = (Selector, Value)> + 'a) {
-        let delivery = subscriptions.project(reader, target.fact());
-        let mut cursor = self.candidates(target, key);
+        let delivery = self.subscriptions.project(reader, target.fact());
+        let mut cursor = self.origins.candidates(target, key);
         let rows = std::iter::from_fn(move || {
-            let (field, slot) = cursor.matching(self, types, key)?;
-            subscriptions.project(reader, Fact::Storage(slot));
-            let value = values[slot];
+            let (field, slot) = cursor.matching(&self.origins, types, key)?;
+            self.subscriptions.project(reader, Fact::Storage(slot));
+            let value = self.values[slot];
             Some((
                 field,
                 match target {
@@ -240,15 +246,7 @@ impl Origins {
         });
         (delivery, rows)
     }
-}
 
-impl Candidates for (&Slots, Cursor) {
-    fn next_slot(&mut self) -> Option<(Selector, LocId)> {
-        self.1.entry(self.0)
-    }
-}
-
-impl Facts {
     pub(super) fn presence(
         &mut self,
         types: &TypeTable,

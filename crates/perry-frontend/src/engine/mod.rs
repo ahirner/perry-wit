@@ -285,31 +285,20 @@ pub(crate) fn lower_module<'r>(
     world: &crate::wit::WorldTypes<'_>,
 ) -> Result<crate::LoweredProgram<'r>> {
     let mut types = TypeTable::new();
-    let decls = crate::shapes::Declarations::new(
-        ctx,
-        &source.declarations.interfaces,
-        &source.declarations.type_aliases,
-        &source.declarations.imports,
-        &source.bodies.classes,
-        world,
-        &source.locations,
-    )?;
-    types.bind_imports(ctx, &decls);
-    let mut index = ModuleIndex::build(
+    let (mut index, decls) = ModuleIndex::build(
         ctx,
         &source.bodies,
         &source.declarations,
         &source.locations,
-        &decls,
+        world,
         &mut types,
-    );
+    )?;
     let resources = std::mem::take(&mut source.resources);
-    let location_types = std::mem::take(&mut index.location_types);
     let (solved, exports) = solve::solve(
         ctx,
         &source,
         (exports, resources),
-        (&index, location_types),
+        &index,
         &decls,
         &mut types,
     )?;

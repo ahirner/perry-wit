@@ -34,20 +34,15 @@ impl Solver<'_, '_> {
         {
             return chain;
         }
-        let origins = &self.facts.origins;
         let mut parents = Vec::new();
         let mut next = 0;
         let mut current = bases;
         loop {
-            for target in origins.targets(reader, current) {
-                let (_, values) = self.facts.origins.projections(
-                    &self.facts.values,
-                    self.types,
-                    &mut self.facts.subscriptions,
-                    reader,
-                    target,
-                    Selector::Prototype,
-                );
+            let mut targets = current.targets(reader);
+            while let Some(target) = targets.next(&self.facts.origins) {
+                let (_, values) =
+                    self.facts
+                        .projections(self.types, reader, target, Selector::Prototype);
                 for (_, parent) in values {
                     if parent.origin != bases && !parents.contains(&parent.origin) {
                         parents.push(parent.origin);
@@ -156,15 +151,9 @@ impl Solver<'_, '_> {
         if bases.is_open() {
             sources.push(Provenance::UNKNOWN);
         }
-        for target in self.facts.origins.targets(reader, bases) {
-            let (delivery, rows) = self.facts.origins.projections(
-                &self.facts.values,
-                self.types,
-                &mut self.facts.subscriptions,
-                reader,
-                target,
-                key,
-            );
+        let mut targets = bases.targets(reader);
+        while let Some(target) = targets.next(&self.facts.origins) {
+            let (delivery, rows) = self.facts.projections(self.types, reader, target, key);
             for (field, value) in rows {
                 if enumerate && let Member(part, name) = field {
                     let mut include = |k| {

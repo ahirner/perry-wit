@@ -59,14 +59,8 @@ impl ProgramFlags {
 }
 
 impl Facts {
-    pub(super) fn new(values: IdxVec<LocId, Ty>) -> Self {
-        let mut parents = IdxVec::default();
-        for id in values.ids() {
-            parents.push(id);
-        }
+    pub(super) fn new() -> Self {
         Self {
-            values: values.map(|&ty| Value::pending(ty)),
-            parents,
             // Every object reaches `Object.prototype`, and the runtime makes arrays and strings
             // from dynamic values, as `JSON.parse` and string concatenation do.
             flags: ProgramFlags {
@@ -575,7 +569,7 @@ impl Subscriptions {
 #[test]
 fn incompatible_array_alternatives_leave_storage_unchanged() {
     let mut types = TypeTable::new();
-    let mut facts = Facts::new(IdxVec::default());
+    let mut facts = Facts::new();
     let numbers = facts.alloc(Ty::NUMBER);
     facts.declared_arrays.insert(numbers.index());
     let array = types.tracked_array_ty(Ty::NUMBER, numbers);
@@ -595,7 +589,7 @@ fn incompatible_array_alternatives_leave_storage_unchanged() {
 #[test]
 fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
     let mut types = TypeTable::new();
-    let mut facts = Facts::new(IdxVec::default());
+    let mut facts = Facts::new();
     let earlier = facts.alloc(Ty::NUMBER);
     let left = facts.alloc(Ty::NUMBER);
     let right = facts.alloc(Ty::NUMBER);
@@ -630,7 +624,7 @@ fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
 #[test]
 fn nested_array_joins_reach_a_fixed_point_in_one_pass() {
     let mut types = TypeTable::new();
-    let mut facts = Facts::new(IdxVec::default());
+    let mut facts = Facts::new();
     let [a, b] = [(); 2].map(|_| {
         let row = types.tracked_array_ty(Ty::NUMBER, facts.alloc(Ty::NUMBER));
         types.tracked_array_ty(row, facts.alloc(row))

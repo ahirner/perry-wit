@@ -281,7 +281,7 @@ pub(crate) struct ModuleIndex<'h> {
     pub(crate) locals: hir_compat::Locals<'h>,
     pub(crate) capture_free_templates: BitSet,
     pub(crate) returns_empty_list: BitSet,
-    pub(crate) location_types: IdxVec<LocId, Ty>,
+    pub(super) locations: IdxVec<LocId, ()>,
     pub(crate) max_func_id: FuncId,
 }
 
@@ -564,10 +564,6 @@ impl<'h> ModuleIndex<'h> {
         tid
     }
 
-    fn add_location(&mut self, initial: Ty) -> LocId {
-        self.location_types.push(initial)
-    }
-
     fn ensure_local(
         &mut self,
         id: LocalId,
@@ -579,7 +575,7 @@ impl<'h> ModuleIndex<'h> {
             return existing;
         }
         let storage = if flags.contains(LocalFlags::MODULE) {
-            LocalStorage::Module(self.add_location(Ty::BOTTOM))
+            LocalStorage::Module(self.locations.push(()))
         } else {
             let layout = &mut self.layouts[owner];
             let slot = layout.activation_slots;

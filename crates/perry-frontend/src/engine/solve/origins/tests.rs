@@ -10,34 +10,18 @@ pub(super) fn inspect<R>(
     let loaded = crate::modules::load(source, "origins.ts", &files, world.foreign()).unwrap();
     let (mut source, exports) = hir_compat::lower(loaded, "origins.ts", None).unwrap();
     let mut types = TypeTable::new();
-    let decls = Declarations::new(
-        &ctx,
-        &source.declarations.interfaces,
-        &source.declarations.type_aliases,
-        &source.declarations.imports,
-        &source.bodies.classes,
-        &world,
-        &source.locations,
-    )
-    .unwrap();
-    types.bind_imports(&ctx, &decls);
-    let mut index = ModuleIndex::build(
+    let (index, decls) = ModuleIndex::build(
         &ctx,
         &source.bodies,
         &source.declarations,
         &source.locations,
-        &decls,
+        &world,
         &mut types,
-    );
-    let locations = std::mem::take(&mut index.location_types);
+    )
+    .unwrap();
     let resources = std::mem::take(&mut source.resources);
-    let mut solver = Solver::new(&ctx, &source, &index, locations, &decls, &mut types);
-    let (init, _) = solver.seed_roots(exports, resources).unwrap();
-    solver.run_worklist().unwrap();
-    while solver.settle_empty_storage() {
-        solver.run_worklist().unwrap();
-    }
-    solver.verify_fixed_point().unwrap();
+    let mut solver = Solver::new(&ctx, &source, &index, &decls, &mut types);
+    let (init, _) = solver.infer(exports, resources).unwrap();
     check(&mut solver, init)
 }
 
@@ -73,7 +57,7 @@ fn single(origin: Provenance) -> OriginId {
 
 #[test]
 fn overlapping_sets_have_one_key_across_sparse_word_boundaries() {
-    let mut facts = Facts::new(IdxVec::default());
+    let mut facts = Facts::new();
     let owner = facts.origins.scopes.push(Scope::default());
     for i in 0..=4096 {
         facts.input(owner, Port::Parameter(i));
@@ -685,26 +669,25 @@ console.log(first, second, left, right, missing, saved, request, response, other
                 }
             }
             s.facts.subscriptions.active_site = Some((owner, None));
-            let mut contains = |object, part, field| {
-                let base = binding(s, owner, object).origin;
-                let key = Property::Field(s.types.intern_name(field));
-                s.inspect_properties(owner, base, Inventory::Own)
-                    .keys
-                    .contains(&(part, key))
-            };
-            assert!(contains("plain", Data, "value"));
-            assert!(!contains("plain", Data, "get"));
-            assert!(!contains("plain", Data, "set"));
-            assert!(contains("computed", Data, "get"));
-            assert!(
-                contains("computed", Data, "set"),
-                "getter descriptor omitted its setter field"
-            );
-            assert!(!contains("computed", Data, "value"));
-            assert!(contains("restored", Data, "plain"));
-            assert!(contains("restored", Getter, "computed"));
-            assert!(!contains("restored", Getter, "plain"));
-            assert!(!contains("restored", Setter, "plain"));
+            let [value, get, set, plain, computed] = ["value", "get", "set", "plain", "computed"]
+                .map(|n| Property::Field(s.types.intern_name(n)));
+            for (name, expected) in [("plain", &[value][..]), ("computed", &[get, set])] {
+                let base = binding(s, owner, name).origin;
+                let keys = s.inspect_properties(owner, base, Inventory::Own).keys;
+                for key in [value, get, set] {
+                    assert_eq!(
+                        keys.contains(&(Data, key)),
+                        expected.contains(&key),
+                        "{name}.{key:?}"
+                    );
+                }
+            }
+            let base = binding(s, owner, "restored").origin;
+            let keys = s.inspect_properties(owner, base, Inventory::Own).keys;
+            assert!(keys.contains(&(Data, plain)));
+            assert!(keys.contains(&(Getter, computed)));
+            assert!(!keys.contains(&(Getter, plain)));
+            assert!(!keys.contains(&(Setter, plain)));
         },
     );
 }
@@ -1127,27 +1110,9 @@ console.log(text, num, before, after)
 }
 
 fn slots() -> (TypeTable, Facts, InstanceId) {
-    let mut facts = Facts::new(IdxVec::new());
+    let mut facts = Facts::new();
     let reader = facts.origins.scopes.push(Scope::default());
     (TypeTable::new(), facts, reader)
-}
-
-fn projected_types(
-    facts: &mut Facts,
-    types: &TypeTable,
-    reader: InstanceId,
-    target: Target,
-    key: Selector,
-) -> Vec<(Selector, Ty)> {
-    let (_, entries) = facts.origins.projections(
-        &facts.values,
-        types,
-        &mut facts.subscriptions,
-        reader,
-        target,
-        key,
-    );
-    entries.map(|(field, value)| (field, value.ty)).collect()
 }
 
 fn check_probes<T>(rows: usize, keys: usize, read: impl FnOnce() -> T) -> T {
@@ -1183,6 +1148,7 @@ fn named_field_layout_only_visits_applicable_slots() {
         for &field in &fields[..width] {
             let slot = facts.slot(target, Member(Data, field));
             facts.write(&mut types, slot, Ty::INT32);
+            assert_eq!(facts.origins.exclusive(&types, target, field), Some(slot));
         }
         if mixed {
             facts.slot(target, Member(Data, Property::Item(0)));
@@ -1191,7 +1157,7 @@ fn named_field_layout_only_visits_applicable_slots() {
             let removed = types.intern_name(&format!("deleted_{i}"));
             facts.slot(target, Selector::Absent(Property::Field(removed)));
         }
-        for (i, field) in fields.into_iter().enumerate() {
+        for (i, &field) in fields.iter().enumerate() {
             let key = Member(Data, field);
             let expected = if i < width { Ty::INT32 } else { Ty::BOTTOM };
             // Head, exact match and at most one computed write. Probe the key and its deletion.
@@ -1205,11 +1171,37 @@ fn named_field_layout_only_visits_applicable_slots() {
                 facts.origins.exclusive(&types, target, field)
             });
             assert_eq!(selected, facts.origins.lookup(base, key));
-            let found = check_probes(rows, 2, || {
-                projected_types(&mut facts, &types, reader, target, key)
+            check_probes(rows, 2, || {
+                let (_, found) = facts.projections(&types, reader, target, key);
+                assert!(
+                    found
+                        .map(|(k, v)| (k, v.ty))
+                        .eq((i < width).then_some((key, expected)))
+                );
             });
-            assert!(found.into_iter().eq((i < width).then_some((key, expected))));
         }
+
+        let field = fields[0];
+        let name = Member(Data, field);
+        facts.slot(target, Selector::Absent(Property::Index));
+        assert_eq!(
+            facts.origins.exclusive(&types, target, field),
+            None,
+            "stale slot after deletion"
+        );
+        let computed = Member(Data, Property::Any);
+        let write = facts.slot(target, computed);
+        facts.subscriptions.active_site = Some((reader, None));
+        let layout = |facts: &mut Facts, types: &mut TypeTable| {
+            facts.field_layout(types, reader, base, name, Ty::INT32)
+        };
+        assert_eq!(layout(&mut facts, &mut types), Ty::INT32);
+        facts.pending.cancel(Reader::Body(reader));
+        facts.write(&mut types, write, Ty::STRING);
+        assert!(Reader::Body(reader).pending(&facts.pending));
+        assert_ne!(layout(&mut facts, &mut types), Ty::INT32);
+        let (_, mut found) = facts.projections(&types, reader, target, name);
+        assert!(found.any(|(k, v)| k == computed && v.ty == Ty::STRING));
     }
 }
 
@@ -1233,41 +1225,12 @@ fn matching_deletions_keep_their_place_among_computed_writes() {
             facts.slot(target, field);
         }
         facts.slot(target, Selector::Absent(y));
-        let read = projected_types(&mut facts, &types, reader, target, value);
-        let keys: Vec<_> = read.into_iter().map(|(key, _)| key).collect();
-        assert_eq!(keys, events.into_iter().rev().collect::<Vec<_>>());
+        let (_, read) = facts.projections(&types, reader, target, value);
+        assert!(
+            read.map(|(key, _)| key).eq(events.into_iter().rev()),
+            "{events:?}"
+        );
     }
-}
-
-#[test]
-fn a_computed_write_changes_the_layout_of_an_existing_name() {
-    let (mut types, mut facts, reader) = slots();
-    let base = single(facts.input(reader, Port::Receiver));
-    let target = Target::Named(base);
-    let field = Property::Field(types.intern_name("child"));
-    let name = Member(Data, field);
-    let entry = facts.slot(target, name);
-    facts.write(&mut types, entry, Ty::INT32);
-    let access = |facts: &Facts, types: &TypeTable| facts.origins.exclusive(types, target, field);
-    assert_eq!(access(&facts, &types), Some(entry));
-    let unrelated = types.intern_name("sibling");
-    facts.slot(target, Selector::Absent(Property::Field(unrelated)));
-    assert_eq!(access(&facts, &types), Some(entry));
-    facts.slot(target, Selector::Absent(Property::Index));
-    assert_eq!(access(&facts, &types), None, "stale slot after deletion");
-    let computed = Member(Data, Property::Any);
-    let write = facts.slot(target, computed);
-    facts.subscriptions.active_site = Some((reader, None));
-    let layout = |facts: &mut Facts, types: &mut TypeTable| {
-        facts.field_layout(types, reader, base, name, Ty::INT32)
-    };
-    assert_eq!(layout(&mut facts, &mut types), Ty::INT32);
-    facts.pending.cancel(Reader::Body(reader));
-    facts.write(&mut types, write, Ty::STRING);
-    assert!(Reader::Body(reader).pending(&facts.pending));
-    assert_ne!(layout(&mut facts, &mut types), Ty::INT32);
-    let found = projected_types(&mut facts, &types, reader, target, name);
-    assert!(found.contains(&(computed, Ty::STRING)));
 }
 
 #[test]

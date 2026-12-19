@@ -84,7 +84,7 @@ pub use decimal::array_index;
 type LocalId = u32;
 checked!(property[Provenance, Members, Selector, Probe],
     "../crates/perry-frontend/src/engine/solve/property.rs", "property.rs");
-use property::{Part, Property, Inventory, Selector, Provenance, Members, Value};
+use property::{Part, Property, Selector, Provenance, Members, Value};
 checked!(transfer, "projection.rs", "ratchet.rs", "drain.rs",
     "../crates/perry-frontend/src/engine/solve/origins/inventory/transfer.rs");
 

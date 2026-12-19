@@ -270,6 +270,36 @@ pub(super) struct Origins {
     requests: FxHashMap<InvocationKey, InvocationId>,
 }
 
+struct Targets {
+    ids: walk::Walk,
+    reader: InstanceId,
+    residual: bool,
+}
+
+impl Provenance {
+    fn targets(self, reader: InstanceId) -> Targets {
+        Targets {
+            ids: self.members().walk(),
+            reader,
+            residual: self.is_open(),
+        }
+    }
+}
+
+impl Targets {
+    /// Exposed objects can also observe writes made through an unknown receiver.
+    fn next(&mut self, origins: &Origins) -> Option<Target> {
+        if let Some(id) = self.ids.next(&origins.sets) {
+            let object = &origins.objects[id];
+            debug_assert_eq!(origins.owner(object.name), self.reader);
+            self.residual |= object.visibility.exposed();
+            Some(Target::Named(id))
+        } else {
+            std::mem::take(&mut self.residual).then_some(Target::Residual(self.reader))
+        }
+    }
+}
+
 impl Origins {
     pub(super) fn sizes(&self) -> [usize; 5] {
         [
@@ -320,22 +350,6 @@ impl Origins {
     fn ids(&self, origin: Provenance) -> impl Iterator<Item = OriginId> {
         let mut ids = origin.members().walk();
         std::iter::from_fn(move || ids.next(&self.sets))
-    }
-
-    /// Exposed objects can also observe writes made through an unknown receiver.
-    fn targets(&self, reader: InstanceId, bases: Provenance) -> impl Iterator<Item = Target> {
-        let mut ids = self.ids(bases);
-        let mut residual = bases.is_open();
-        std::iter::from_fn(move || {
-            if let Some(id) = ids.next() {
-                let object = &self.objects[id];
-                debug_assert_eq!(self.owner(object.name), reader);
-                residual |= object.visibility.exposed();
-                Some(Target::Named(id))
-            } else {
-                std::mem::take(&mut residual).then_some(Target::Residual(reader))
-            }
-        })
     }
 
     pub(super) fn join(&mut self, a: Provenance, b: Provenance) -> Provenance {
@@ -524,12 +538,12 @@ impl Facts {
                     return None;
                 }
                 let owner = origins.owner(origins.objects[object].name);
-                for (key, slot) in origins
-                    .targets(owner, Provenance::one(object))
-                    .flat_map(|target| origins.entries(origins.head(target)))
-                {
-                    if key.overlaps(Member(Data, Property::Element), types) {
-                        element = types.join(element, self.values[slot].ty);
+                let mut targets = Provenance::one(object).targets(owner);
+                while let Some(target) = targets.next(origins) {
+                    for (key, slot) in origins.entries(origins.head(target)) {
+                        if key.overlaps(Member(Data, Property::Element), types) {
+                            element = types.join(element, self.values[slot].ty);
+                        }
                     }
                 }
             }

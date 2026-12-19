@@ -14,6 +14,10 @@ pub(super) mod sealed {
 }
 
 pub(crate) trait Idx: IdModel + Eq {
+    #[cfg(verus_keep_ghost)]
+    verus! { open spec fn ordinal(self) -> usize { self.ordinal_index() } }
+
+    #[cfg_attr(verus_keep_ghost, verifier::when_used_as_spec(ordinal))]
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.ordinal_index()))]
     fn index(self) -> usize;
 }
