@@ -70,19 +70,9 @@ pub open spec fn accumulate<S, T>(order: Seq<T>, input: Seq<S>, observe: spec_fn
     }
 }
 
-pub broadcast proof fn prefix<T>(v: Seq<T>, i: int)
-    requires 0 <= i < v.len(),
-    ensures
-        #![trigger v.take(i), v[i]]
-        v.take(i + 1).drop_last() == v.take(i), v.take(i + 1).last() == v[i],
-        v.take(i + 1) == v.take(i).push(v[i]), v.take(i + 1).to_set() == v.take(i).to_set().insert(v[i]),
-{
-    assert(v.take(i + 1) =~= v.take(i).push(v[i]));
-    inserted(v.take(i), v[i], v.take(i + 1));
-}
-
 pub broadcast group prefixes {
-    prefix,
+    Seq::<_>::lemma_take_succ_push,
+    Seq::<_>::lemma_push_to_set_commute,
     Seq::<_>::lemma_take_len,
     vstd::seq_lib::lemma_seq_skip_nothing,
 }

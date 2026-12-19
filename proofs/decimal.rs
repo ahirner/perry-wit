@@ -25,6 +25,8 @@ broadcast proof fn decimal_step(s: Seq<u8>, n: int)
     assert forall |i: int| 0 <= i < n + 1 implies 48 <= #[trigger] s.take(n + 1)[i] <= 57 by {
         if i < n { assert(s.take(n + 1)[i] == s.take(n)[i]); }
     }
+    assert(s.take(n + 1).drop_last() =~= s.take(n));
+    assert(s.take(n + 1).last() == s[n]);
     reveal_with_fuel(scale, 12);
 }
 

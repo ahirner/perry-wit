@@ -65,7 +65,7 @@ proof fn sending(row: Snapshot, base: Seq<Contribution>, trace: Seq<Contribution
         sent(row, base, trace, key, v.take(i).to_set(), i),
     ensures sent(row, base, trace.push((v[i], key)), key, v.take(i + 1).to_set(), i + 1),
 {
-    crate::coverage::prefix(v, i);
+    broadcast use crate::coverage::prefixes;
     let t = v[i];
     let prior = v.take(i).to_set();
     let next = trace.push((t, key));
@@ -107,7 +107,8 @@ proof fn inspect_key(scan: Seq<Key>, s: Snapshot, i: int, t: InventoryId, b: Seq
         &&& delivered_keys(next, t) == add(delivered_keys(b, t), k)
     }),
 {
-    crate::coverage::prefix(scan, i);
+    assert(scan.take(i + 1).drop_last() =~= scan.take(i));
+    assert(scan.take(i + 1).last() == scan[i]);
     let key = scan[i];
     received(seq![], scan, cross(key));
     assert(scan.to_set().contains(key));
