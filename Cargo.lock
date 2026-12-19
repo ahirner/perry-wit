@@ -77,9 +77,9 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "autocfg"
-version = "1.5.1"
+version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
+checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "awint"
@@ -241,9 +241,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.14.0"
+version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2c83b047f9bcb5587644e37662f4d130495e397921920a78a9f7508bb9f9fc9"
+checksum = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
 dependencies = [
  "find-msvc-tools",
  "shlex",
@@ -340,18 +340,18 @@ dependencies = [
 
 [[package]]
 name = "cranelift-assembler-x64"
-version = "0.137.4"
+version = "0.137.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f38bf5d4505bbdbb7b5703a5a9fe33479f1de3bfe5784848df0851c1d8e8964a"
+checksum = "20475465ce390e487927632b78f47dd9d6a6a8731dbf5c1e035018ea85eff5a9"
 dependencies = [
  "cranelift-assembler-x64-meta",
 ]
 
 [[package]]
 name = "cranelift-assembler-x64-meta"
-version = "0.137.4"
+version = "0.137.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2306010ef312ac5b75914520f48f530ec1f9b2e5cde66535c99777e96b3b7ef"
+checksum = "e0524952e1d39721dc2c13804bd0422addfcaab232df4e675030702ce8c589fc"
 dependencies = [
  "cranelift-srcgen",
 ]
@@ -423,15 +423,15 @@ dependencies = [
 
 [[package]]
 name = "cranelift-codegen-shared"
-version = "0.137.4"
+version = "0.137.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d551c69e6c47a3dcf7eb14311b33536cada4d77ada4b5c051f6691ff09f44e9c"
+checksum = "6f89939fcd7d8d0049449f77eb0d6346d15f8a395505fc5d60ced4a8bf6077e0"
 
 [[package]]
 name = "cranelift-control"
-version = "0.137.4"
+version = "0.137.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a86cc0d0b3efcbc0b58f32b42e4a62fb7407564c5e73044afae9201670442cbb"
+checksum = "7ecba8a21b0195975ecbd0db79de93bbc04237107a84c459997a5ad73fa69353"
 dependencies = [
  "arbitrary",
 ]
@@ -481,9 +481,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-srcgen"
-version = "0.137.4"
+version = "0.137.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b83f46d2bed8db39aaca16b85570e4da8f1e4b6ecf7df77bd18cf4452b42b014"
+checksum = "c5653ff7634b55963190c93f9cf5580810fdae3f59d483e9fcbdcb74dafe9ead"
 
 [[package]]
 name = "crc32fast"
@@ -863,9 +863,9 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "httpdate"
-version = "1.0.3"
+version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
+checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
 
 [[package]]
 name = "hyper"
@@ -1013,9 +1013,9 @@ dependencies = [
 
 [[package]]
 name = "inventory"
-version = "0.3.25"
+version = "0.3.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6928282826c822ad91bf1c9a1cb90a30ba1c26770749929b4656cd6be829cd7c"
+checksum = "5e1441be27a32db5bbd5cc938e6f105fb6b3b89a00b89640c85faed43d1287fe"
 dependencies = [
  "rustversion",
 ]
@@ -1067,18 +1067,18 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "linkme"
-version = "0.3.38"
+version = "0.3.40"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10a4e12fd3f6b22d5bc28beccac0f53bb35db4a897c6ddb709c4a0161f72eb6e"
+checksum = "a32418c0e069ee13344374f84c2bb831175c60d6c4d0441a61a8797ced9c2387"
 dependencies = [
  "linkme-impl",
 ]
 
 [[package]]
 name = "linkme-impl"
-version = "0.3.38"
+version = "0.3.40"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22cd04c256b1cd686a45898c8fd150c79b801d96a3eb7bae1075f9eb3b4b85c1"
+checksum = "727a35e5aafc17c085ffc275143ba03972fc5678d0736301cf8bb477e6b35d2e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1261,12 +1261,12 @@ version = "0.1.0"
 [[package]]
 name = "perry-abi"
 version = "0.5.1663"
-source = "git+https://github.com/PerryTS/perry?rev=f2e113e9b19f7cab65c782e341e3f43387faeed3#f2e113e9b19f7cab65c782e341e3f43387faeed3"
+source = "git+https://github.com/PerryTS/perry?rev=47c9390bf8d45726b2208070f5a994b9c651f2ab#47c9390bf8d45726b2208070f5a994b9c651f2ab"
 
 [[package]]
 name = "perry-api-manifest"
 version = "0.5.1663"
-source = "git+https://github.com/PerryTS/perry?rev=f2e113e9b19f7cab65c782e341e3f43387faeed3#f2e113e9b19f7cab65c782e341e3f43387faeed3"
+source = "git+https://github.com/PerryTS/perry?rev=47c9390bf8d45726b2208070f5a994b9c651f2ab#47c9390bf8d45726b2208070f5a994b9c651f2ab"
 
 [[package]]
 name = "perry-codegen"
@@ -1319,7 +1319,7 @@ dependencies = [
 [[package]]
 name = "perry-diagnostics"
 version = "0.5.1663"
-source = "git+https://github.com/PerryTS/perry?rev=f2e113e9b19f7cab65c782e341e3f43387faeed3#f2e113e9b19f7cab65c782e341e3f43387faeed3"
+source = "git+https://github.com/PerryTS/perry?rev=47c9390bf8d45726b2208070f5a994b9c651f2ab#47c9390bf8d45726b2208070f5a994b9c651f2ab"
 dependencies = [
  "serde",
  "serde_json",
@@ -1328,7 +1328,7 @@ dependencies = [
 [[package]]
 name = "perry-dispatch"
 version = "0.5.1663"
-source = "git+https://github.com/PerryTS/perry?rev=f2e113e9b19f7cab65c782e341e3f43387faeed3#f2e113e9b19f7cab65c782e341e3f43387faeed3"
+source = "git+https://github.com/PerryTS/perry?rev=47c9390bf8d45726b2208070f5a994b9c651f2ab#47c9390bf8d45726b2208070f5a994b9c651f2ab"
 
 [[package]]
 name = "perry-frontend"
@@ -1357,13 +1357,14 @@ dependencies = [
 [[package]]
 name = "perry-hir"
 version = "0.5.1663"
-source = "git+https://github.com/PerryTS/perry?rev=f2e113e9b19f7cab65c782e341e3f43387faeed3#f2e113e9b19f7cab65c782e341e3f43387faeed3"
+source = "git+https://github.com/PerryTS/perry?rev=47c9390bf8d45726b2208070f5a994b9c651f2ab#47c9390bf8d45726b2208070f5a994b9c651f2ab"
 dependencies = [
  "anyhow",
  "perry-abi 0.5.1663",
  "perry-api-manifest",
  "perry-diagnostics",
  "perry-dispatch",
+ "perry-math",
  "perry-parser",
  "perry-runtime-manifest",
  "perry-ui-model",
@@ -1375,6 +1376,14 @@ dependencies = [
  "swc_ecma_ast",
  "swc_ecma_transforms_base",
  "swc_ecma_visit",
+]
+
+[[package]]
+name = "perry-math"
+version = "0.5.1663"
+source = "git+https://github.com/PerryTS/perry?rev=47c9390bf8d45726b2208070f5a994b9c651f2ab#47c9390bf8d45726b2208070f5a994b9c651f2ab"
+dependencies = [
+ "libm",
 ]
 
 [[package]]
@@ -1393,7 +1402,7 @@ dependencies = [
 [[package]]
 name = "perry-parser"
 version = "0.5.1663"
-source = "git+https://github.com/PerryTS/perry?rev=f2e113e9b19f7cab65c782e341e3f43387faeed3#f2e113e9b19f7cab65c782e341e3f43387faeed3"
+source = "git+https://github.com/PerryTS/perry?rev=47c9390bf8d45726b2208070f5a994b9c651f2ab#47c9390bf8d45726b2208070f5a994b9c651f2ab"
 dependencies = [
  "anyhow",
  "perry-diagnostics",
@@ -1426,7 +1435,7 @@ dependencies = [
 [[package]]
 name = "perry-runtime-manifest"
 version = "0.5.1663"
-source = "git+https://github.com/PerryTS/perry?rev=f2e113e9b19f7cab65c782e341e3f43387faeed3#f2e113e9b19f7cab65c782e341e3f43387faeed3"
+source = "git+https://github.com/PerryTS/perry?rev=47c9390bf8d45726b2208070f5a994b9c651f2ab#47c9390bf8d45726b2208070f5a994b9c651f2ab"
 dependencies = [
  "perry-abi 0.5.1663",
  "perry-dispatch",
@@ -1435,7 +1444,7 @@ dependencies = [
 [[package]]
 name = "perry-transform"
 version = "0.5.1663"
-source = "git+https://github.com/PerryTS/perry?rev=f2e113e9b19f7cab65c782e341e3f43387faeed3#f2e113e9b19f7cab65c782e341e3f43387faeed3"
+source = "git+https://github.com/PerryTS/perry?rev=47c9390bf8d45726b2208070f5a994b9c651f2ab#47c9390bf8d45726b2208070f5a994b9c651f2ab"
 dependencies = [
  "perry-hir",
 ]
@@ -1443,7 +1452,7 @@ dependencies = [
 [[package]]
 name = "perry-ui-model"
 version = "0.5.1663"
-source = "git+https://github.com/PerryTS/perry?rev=f2e113e9b19f7cab65c782e341e3f43387faeed3#f2e113e9b19f7cab65c782e341e3f43387faeed3"
+source = "git+https://github.com/PerryTS/perry?rev=47c9390bf8d45726b2208070f5a994b9c651f2ab#47c9390bf8d45726b2208070f5a994b9c651f2ab"
 
 [[package]]
 name = "perry-wit"
@@ -1534,7 +1543,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 [[package]]
 name = "pliron"
 version = "0.20.0"
-source = "git+https://github.com/pliron-org/pliron?rev=f3c018e5569ceeec2b8d4446f03c659b2ffbd374#f3c018e5569ceeec2b8d4446f03c659b2ffbd374"
+source = "git+https://github.com/pliron-org/pliron?rev=c5276ff3d66b9f1fb63a4bfb3963f0388f7564da#c5276ff3d66b9f1fb63a4bfb3963f0388f7564da"
 dependencies = [
  "awint",
  "combine",
@@ -1566,7 +1575,7 @@ dependencies = [
 [[package]]
 name = "pliron-derive"
 version = "0.20.0"
-source = "git+https://github.com/pliron-org/pliron?rev=f3c018e5569ceeec2b8d4446f03c659b2ffbd374#f3c018e5569ceeec2b8d4446f03c659b2ffbd374"
+source = "git+https://github.com/pliron-org/pliron?rev=c5276ff3d66b9f1fb63a4bfb3963f0388f7564da#c5276ff3d66b9f1fb63a4bfb3963f0388f7564da"
 dependencies = [
  "combine",
  "convert_case",
@@ -1820,9 +1829,9 @@ checksum = "b74b56ffa8bb2830709a538c2cbcae9aa062db0d2a42563bfb09bdaae44020eb"
 
 [[package]]
 name = "rustc-hash"
-version = "2.1.4"
+version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336"
+checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "rustc_apfloat"
@@ -1915,15 +1924,6 @@ name = "ryu-js"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1f232fd0249f55adbe7f15bee58bbbd3d40708000b84e6482066d2ba599e08a9"
-
-[[package]]
-name = "safe_arch"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42c6efa15875e6ecb39ca61fb0b0c1a40b84fac5a5ffe71eef7d1000c8eb3f5f"
-dependencies = [
- "bytemuck",
-]
 
 [[package]]
 name = "scoped-tls"
@@ -2181,9 +2181,9 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_transforms_base"
-version = "52.0.4"
+version = "52.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "791a21270a38f42dd567901f6525eea52e39d2703446894a7f58238327288526"
+checksum = "b9f7a1a4cd799f6bcdb8dece90c60b7d5031526c119b82fb6c934b1ed5e5c896"
 dependencies = [
  "better_scoped_tls",
  "indexmap",
@@ -2419,9 +2419,9 @@ dependencies = [
 
 [[package]]
 name = "toml_edit"
-version = "0.25.21+spec-1.1.0"
+version = "0.25.22+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88497dab46de5bf343ec66b05c251e48c6213f3e9170c70a70a823f7abe886a4"
+checksum = "6b9e2f174230a9e221833335599d494f42b5888d57ba05bad4ea1eea52708a79"
 dependencies = [
  "indexmap",
  "toml_datetime",
@@ -2440,9 +2440,9 @@ dependencies = [
 
 [[package]]
 name = "tracing"
-version = "0.1.44"
+version = "0.1.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
+checksum = "9261c4c33832b1ab2d4467efefbcb48b616461db0bc85dbbb398ef8058d71e77"
 dependencies = [
  "pin-project-lite",
  "tracing-attributes",
@@ -2975,12 +2975,11 @@ dependencies = [
 
 [[package]]
 name = "wide"
-version = "1.7.1"
+version = "1.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d920ac99c3c8edce110cb8d07dbb324d6d026011dce85b1e9355b70f0adacc4f"
+checksum = "bbd369bff78f02972ae98b7c4f78e737b626266f55d779fb1e40e91babb72a09"
 dependencies = [
  "bytemuck",
- "safe_arch",
 ]
 
 [[package]]
