@@ -23,7 +23,7 @@ pub(in crate::engine) enum Slot {
 
 impl ChildPairs {
     pub(in crate::engine) fn new(left: TyKind, right: TyKind) -> Option<Self> {
-        use TyKind::*;
+        use crate::engine::types::Form::*;
         let (positions, terminal) = match (left, right) {
             (Array(a), Array(b)) | (Promise(a, _), Promise(b, _)) => {
                 (Positions::Terminal, Some((a, b)))
@@ -137,7 +137,8 @@ pub(in crate::engine) struct FieldPairs {
 
 impl FieldPairs {
     fn lookup(&self, types: &TypeTable, i: usize, name: NameId) -> Option<ObjectProp> {
-        types.matching_field(self.right, i, |n| n == name).copied()
+        let (_, field) = types.matching_field(self.right, i, name)?;
+        Some(*field)
     }
 
     pub(in crate::engine) fn next_left(
@@ -207,13 +208,19 @@ pub(in crate::engine) fn try_map_slots<C: TypeContext + ?Sized, E>(
         }
         _ => {}
     }
-    Ok(if original == kind {
-        ty
-    } else if let Some(loc) = ctx.types().entries[ty].layout {
-        ctx.types().intern(super::TypeKey::Layout(kind, loc))
-    } else {
-        ctx.types().intern_kind(kind)
-    })
+    Ok(ctx.types().rebuild(ty, original, kind))
+}
+
+impl TypeTable {
+    pub(super) fn rebuild(&mut self, ty: Ty, original: TyKind, kind: TyKind) -> Ty {
+        if original == kind {
+            ty
+        } else if let Some(loc) = self.entries[ty].layout {
+            self.intern(super::TypeKey::Layout(kind, loc))
+        } else {
+            self.intern_kind(kind)
+        }
+    }
 }
 
 impl TypeContext for TypeTable {
@@ -296,6 +303,7 @@ fn unmatched_parameters_never_consume_a_result() {
 
 #[test]
 fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
+    use super::Join;
     let mut types = TypeTable::new();
     let id = types.property("id", Ty::NUMBER, false);
     let label = types.property("label", Ty::STRING, true);
@@ -304,6 +312,26 @@ fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
     let right = types.object(&[label, id], None);
     assert!(types.same_shape(left, right, false));
     assert_eq!(types.join(left, right), left);
+    let missing_label = types.property("label", Ty::NULL, true);
+    let missing_id = types.property("id", Ty::NULL, false);
+    let a = types.object(&[id, missing_label], None);
+    let b = types.object(&[label, missing_id], None);
+    for (first, second) in [(a, b), (b, a)] {
+        let joined = types.join(first, second);
+        let props = types.closed_record(joined).unwrap();
+        let fields = types.object_slice(props);
+        for expected in [label, id] {
+            let actual = fields.iter().find(|f| f.name == expected.name).unwrap();
+            assert_eq!(actual.optional, expected.optional);
+            let cases = types.alternatives(&actual.ty);
+            assert!(
+                cases.contains(&expected.ty),
+                "lost present field {expected:?} in {cases:?}"
+            );
+            assert!(cases.contains(&Ty::NULL), "lost absent field in {cases:?}");
+        }
+    }
+
     let more = types.object(&[extra, label, id], None);
     assert!(!types.same_shape(left, more, true));
     let mut required = label;

@@ -42,7 +42,7 @@ declare function data_view_set_u32(view: DataView, offset: number, value: number
 declare function data_view_set_f64(view: DataView, offset: number, value: number, little: boolean, outside: string): void;
 declare function json_typed_array_bytes(value: unknown): Uint8Array | undefined;
 declare function nativeTypedArray(value: unknown): boolean;
-declare function nativeTypedArrayIterator(value: unknown): boolean;
+declare function nativeArrayIterator(value: unknown): boolean;
 declare function json_typed_array_subarray<A>(view: A, start: number, end: number): A;
 declare function json_typed_array_copy<A>(view: A): A;
 declare function json_typed_array_fill(view: unknown, value: number, start: number, end: number): void;

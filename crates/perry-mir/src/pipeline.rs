@@ -138,6 +138,10 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     });
     let mut preparation = Passes::default();
     preparation.add_pass(Mem2RegPass);
+    preparation.add_pass(FnPass(
+        "prove-initialized",
+        crate::globals::prove_initialized,
+    ));
     preparation.add_pass(FnPass("prove-receivers", crate::receivers::prove_receivers));
     preparation.add_pass(FnPass(
         "specialize-numeric-domains",

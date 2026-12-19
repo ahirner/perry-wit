@@ -174,6 +174,47 @@ export async function run(n: number) { return await compute(n); }
 }
 
 #[test]
+fn private_capture_cells_share_storage_and_shared_cells_keep_their_identity() {
+    let mut program = Program::checked(
+        r#"
+function counter(start: number) {
+  let value = start, sum = start * 2;
+  return (n: number) => { value += n; sum += value; return sum; };
+}
+function pair(start: number) {
+  let current = { value: start };
+  const write = (value: number) => { current = { value }; };
+  return { write, read: () => current.value };
+}
+export function privateCells(count: number) {
+  let add = counter(0), sum = 0;
+  for (let i = 0; i < count; i++) {
+    if (i > 0) add = counter(i);
+    sum += add(1) + add(2);
+  }
+  return sum;
+}
+export function shared(start: number) {
+  const pairs = [pair(start), pair(start)];
+  pairs[0].write(start + 1);
+  pairs[1].write(start + 2);
+  return 10 * pairs[0].read() + pairs[1].read();
+}
+"#,
+        "captures.ts",
+    );
+    program.stress_collection(true);
+    assert_eq!(program.number("shared", 5.0), 67.0);
+    let before = program.counter(Counter::Allocations);
+    assert_eq!(program.number("privateCells", 8.0), 236.0);
+    let allocated = program.counter(Counter::Allocations) - before;
+    assert!(
+        allocated <= 16,
+        "allocated {allocated} objects for eight closures"
+    );
+}
+
+#[test]
 fn proven_frame_records_reuse_storage_across_calls_and_iterations() {
     let source = r#"
 interface Cell { value: number }

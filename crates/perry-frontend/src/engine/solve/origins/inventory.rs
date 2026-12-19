@@ -1,0 +1,271 @@
+//! Descriptor facts move from a caller's origin to a callee that inspects it.
+use super::*;
+use crate::engine::types::InventoryId;
+
+mod graph;
+mod transfer;
+use perry_mir::worklist::Transfer;
+use transfer::{Input, Key, Keys, Row};
+
+pub(super) use graph::Inventories;
+type Properties = Pool<PropertySpan, Key>;
+type Projections = FxHashMap<(Provenance, Selector), (Provenance, Members)>;
+pub(super) type ReadCache =
+    subscriptions::Memo<FxHashMap<Provenance, ShapeReads>, Properties, Projections>;
+
+#[derive(Clone, Copy)]
+pub(in crate::engine::solve) struct PropertyReads {
+    pub(in crate::engine::solve) deferred: Members,
+    pub(in crate::engine::solve) missing: Option<Provenance>,
+}
+
+#[derive(Default)]
+pub(in crate::engine::solve) struct ShapeReads {
+    pub(in crate::engine::solve) chain: Option<Provenance>,
+    pub(in crate::engine::solve) reads: Option<PropertyReads>,
+    inventory: [Option<PropertySpan>; 2],
+}
+
+impl subscriptions::Cache for Properties {
+    fn clear(&mut self) {
+        Pool::clear(self);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static KEY_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Keys for PropertySet {
+    type Hasher = FxBuildHasher;
+
+    fn empty() -> Self {
+        Self::default()
+    }
+
+    fn snapshot(&mut self) -> Self {
+        self.clone()
+    }
+
+    fn offer(&mut self, key: Key) -> bool {
+        self.insert(key)
+    }
+
+    fn entry(&self, index: perry_mir::worklist::Position) -> Option<Key> {
+        #[cfg(test)]
+        KEY_PROBES.set(KEY_PROBES.get() + 1);
+        self.get_index(index.index()).copied()
+    }
+}
+
+pub(super) struct Inspection<'a> {
+    pub(super) keys: &'a [Key],
+    types: &'a TypeTable,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Parts(u8);
+
+impl Parts {
+    pub(crate) fn single(part: Part) -> Self {
+        Self(1 << part as u8)
+    }
+
+    pub(crate) fn has(self, part: Part) -> bool {
+        self.0 & Self::single(part).0 != 0
+    }
+
+    pub(crate) fn include(&mut self, part: Part) {
+        self.0 |= Self::single(part).0;
+    }
+
+    pub(crate) fn reflects_field(self, part: Part) -> bool {
+        match part {
+            Part::Data => self.has(Part::Data),
+            _ => self.has(Part::Getter) || self.has(Part::Setter),
+        }
+    }
+}
+
+impl Inspection<'_> {
+    pub(super) fn parts(&self, key: Property) -> Parts {
+        let mut found = Parts::default();
+        for &(part, name) in self.keys {
+            if key.overlaps(name, self.types) {
+                found.include(part);
+            }
+        }
+        found
+    }
+}
+
+impl Solver<'_, '_> {
+    pub(super) fn inspect_properties(
+        &mut self,
+        reader: InstanceId,
+        bases: Provenance,
+        kind: Inventory,
+    ) -> Inspection<'_> {
+        let span = self.inventory_span(reader, bases, kind);
+        Inspection {
+            keys: &self.facts.subscriptions.cache.properties[span],
+            types: self.types,
+        }
+    }
+
+    fn inventory_span(
+        &mut self,
+        reader: InstanceId,
+        bases: Provenance,
+        kind: Inventory,
+    ) -> PropertySpan {
+        let cache = self.facts.subscriptions.read_cache(reader);
+        if let Some(span) = cache
+            .shapes
+            .get(&bases)
+            .and_then(|row| row.inventory[kind as usize])
+        {
+            return span;
+        }
+        let (sources, unknown) = self.inventory_sources(reader, bases, kind);
+        let mut keys = PropertySet::default();
+        keys.extend(unknown);
+        let mut members = sources.walk();
+        while let Some(source) = members.next(&self.facts.origins.sets) {
+            let id = self.request_inventory(source, kind);
+            self.facts
+                .subscriptions
+                .project(reader, Fact::Inventory(id));
+            if let Some(fields) = &self.facts.origins.inventories.rows[id].keys {
+                keys.extend(fields.local.iter().copied());
+            }
+        }
+        let cache = self.facts.subscriptions.read_cache(reader);
+        let span = cache.properties.extend(keys);
+        cache.shapes.entry(bases).or_default().inventory[kind as usize] = Some(span);
+        span
+    }
+
+    fn inventory_sources(
+        &mut self,
+        reader: InstanceId,
+        bases: Provenance,
+        kind: Inventory,
+    ) -> (Members, Option<Key>) {
+        match kind {
+            Inventory::Own => (
+                bases.members(),
+                bases.is_open().then_some((Part::Data, Property::Any)),
+            ),
+            Inventory::Accessors => (self.lookup_chain(reader, bases).members(), None),
+        }
+    }
+
+    fn request_inventory(&mut self, source: OriginId, kind: Inventory) -> InventoryId {
+        let (id, fresh) = self.facts.origins.inventories.register(source, kind);
+        if !fresh {
+            return id;
+        }
+        let seed = |row: &mut Row<PropertySet>, part, key| {
+            if kind.includes(part) {
+                row.accept((id, Input::Descriptor((part, key))));
+            }
+        };
+        let delivery = self.facts.subscriptions.delivery(Fact::Origin(source));
+        let object = &self.facts.origins.objects[source];
+        let mut cursor = Cursor::all(object.slots);
+        let row = &mut self.facts.origins.inventories.rows[id];
+        while let Some((selector, _)) = cursor.entry(&self.facts.origins.slots) {
+            if let Selector::Member(part, name) = selector {
+                seed(row, part, name);
+            }
+        }
+        if object.accepts_caller_properties(delivery) {
+            if !matches!(object.name, Origin::Invoke(_)) {
+                self.facts.publish(source);
+            }
+            self.facts
+                .subscriptions
+                .mark(&mut self.facts.pending, Fact::Origin(source));
+        }
+        if kind == Inventory::Accessors {
+            self.class_properties(source, |s, part, name, _| {
+                seed(&mut s.facts.origins.inventories.rows[id], part, name);
+            });
+        }
+        id
+    }
+}
+
+#[test]
+fn descriptor_work_tracks_the_image_and_retains_no_delivery_history() {
+    for width in [8, 16, 32, 64, 128, 256] {
+        for (height, late, distinct) in [
+            (1, true, false),
+            (width, false, false),
+            (width, true, false),
+            (width, false, true),
+            (width, true, true),
+        ] {
+            let property = if distinct {
+                Property::Item
+            } else {
+                Property::Argument
+            };
+            let local: Vec<_> = (0..height).map(|i| (Data, property(i))).collect();
+            let exports = if distinct {
+                &local[..]
+            } else {
+                &[(Data, Property::Any)]
+            };
+            let mut facts = Facts::new();
+            let owner = facts.origins.scopes.push(Scope::default());
+            let register = |facts: &mut Facts, port| {
+                let origin = facts.intern(Origin::Input(owner, port));
+                let (id, _) = facts.origins.inventories.register(origin, Inventory::Own);
+                (origin, id)
+            };
+            let (origin, source) = register(&mut facts, Port::Receiver);
+            KEY_PROBES.set(0);
+            for publish in [late, !late] {
+                if publish {
+                    for &(part, key) in &local {
+                        facts.slot(Target::Named(origin), Member(part, key));
+                    }
+                } else {
+                    for i in 0..width {
+                        let (_, target) = register(&mut facts, Port::Parameter(i));
+                        facts.propagate(source, Input::Inspection(target));
+                    }
+                }
+            }
+
+            let width = width as usize;
+            let repeats = width * local.len();
+            for _ in 0..repeats {
+                facts.propagate(source, Input::Descriptor(local[0]));
+            }
+            let graph = &mut facts.origins.inventories;
+            let consumers = &graph.rows[source].consumers;
+            assert_eq!(consumers.len(), width);
+            assert_eq!(graph.rows.len(), width + 1);
+            for (id, row) in graph.rows.iter_enumerated() {
+                let expected = if id == source { &local[..] } else { exports };
+                let fields = row.keys.as_ref().unwrap();
+                assert!(fields.local.iter().eq(expected));
+                assert_eq!(fields.image.is_some(), id == source && !distinct);
+                if let Some(keys) = &fields.image {
+                    assert!(keys.iter().eq(exports));
+                }
+                if id != source {
+                    assert!(consumers.contains(&id) && row.consumers.is_empty());
+                }
+            }
+            assert!(graph.pending.pop().is_none() && graph.targets.is_empty());
+            let probes = if late { width * (exports.len() + 1) } else { 0 };
+            assert_eq!(graph.contributions, exports.len() * width);
+            assert_eq!(KEY_PROBES.get(), probes, "redundant key traversal");
+        }
+    }
+}

@@ -1,5 +1,5 @@
 //! Worklist monomorphization and storage-join solver over dense indices.
-use crate::source::{Arguments, ClassHome, MemberKind, SourceCall, SourceModule};
+use crate::source::{ArgumentMode, Arguments, ClassHome, MemberKind, SourceCall, SourceModule};
 mod activation;
 mod arrays;
 mod callbacks;
@@ -22,7 +22,10 @@ mod members;
 mod methods;
 mod origins;
 mod promises;
+mod protocol;
 mod runtime;
+mod sites;
+mod subscriptions;
 mod unify;
 mod writes;
 use super::BitSet;
@@ -32,17 +35,19 @@ use super::boundary::{
 use super::builtins;
 use super::types::{
     BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
-    InstanceId, InvocationId, LocId, LocalIdx, LocationSpan, ObjectProp, Pool, Rebinding,
-    TemplateId, Ty, TyKind, TypeContext, TypeTable,
+    InstanceId, InvocationId, Join, LocId, LocalIdx, LocationSpan, ObjectProp, Pool, Rebinding,
+    Storage, TemplateId, Ty, TyKind, TypeContext, TypeTable,
 };
 use crate::{
     Absence, hir_compat,
-    narrowing::{Execution, Guards},
+    narrowing::{Delivery, Execution, Guards},
     shapes::{self, Declarations},
 };
 use eval::first_type_var_name;
 pub(crate) use facts::ProgramFlags;
-use facts::{DynamicSource, Fact, Facts, Flag, Subscriptions};
+mod events;
+use events::{DynamicSource, Fact, Flag, Point};
+use facts::Facts;
 pub(crate) use ir::*;
 use layouts::ArgumentKey;
 use origins::{Origins, Provenance, Selector, Value};
@@ -52,9 +57,13 @@ use perry_hir::{
 };
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
-pub(crate) use runtime::{GeneratedCalls, Runtime};
+use protocol::{Evaluate, Planner};
+pub(crate) use protocol::{IteratorTargets, Runtime};
+pub(crate) use runtime::GeneratedCalls;
 use std::collections::HashMap;
-use writes::{Delivery, Point, Write, Writes};
+mod property;
+use property::Write;
+use writes::Writes;
 
 const INSTANCE_BUDGET: u16 = 256;
 
@@ -235,98 +244,20 @@ pub(crate) fn solve<'h, 'r: 'h>(
         Vec<hir_compat::SourceWitness<'r>>,
         hir_compat::ResourceClasses<ClassId>,
     ),
-    (index, location_types): (&ModuleIndex<'h>, IdxVec<LocId, Ty>),
+    index: &ModuleIndex<'h>,
     decls: &Declarations,
     types: &mut TypeTable,
 ) -> Result<(Solved, hir_compat::Witnesses<'r, ExportRoot>)> {
-    let mut solver = Solver::new(ctx, hir, index, location_types, decls, types);
-    let (init_inst, exports) = solver.seed_roots(witnesses, resources)?;
-    solver.run_worklist()?;
-    let live = solver.analysis_instances();
-    if !solver.instances.iter_enumerated().any(|(id, inst)| {
-        live.contains(id.index())
-            && matches!(
-                index.view(inst.template).kind,
-                TemplateKind::Function | TemplateKind::Closure(_)
-            )
-    }) {
-        // The program's own functions, not the runtime module's, which only generated code
-        // calls. One that reads `this` runs on any receiver.
-        for (tid, view) in index.views.iter_enumerated() {
-            if view.kind == TemplateKind::Function
-                && !index.in_runtime(tid)
-                && !view.is_generator
-                && view.type_params.is_empty()
-                && view.params.iter().all(|p| !matches!(p.ty, HirType::Any))
-                && view.result != Ty::OPEN
-            {
-                let args = solver.declared_arguments(tid)?;
-                let receiver = view.takes_receiver();
-                let request = InstanceReq::new(tid, &args, None)
-                    .receiver(receiver.then_some(Receiver::Object(Ty::DYNAMIC)));
-                solver.request_instance(request)?;
-            }
-        }
-        solver.run_worklist()?;
-    }
-    while solver.settle_empty_storage() {
-        solver.run_worklist()?;
-    }
-    solver.verify_fixed_point()?;
-    solver.verify_contracts()?;
-    let exports = solver.boundary_adapters(exports);
+    let mut solver = Solver::new(ctx, hir, index, decls, types);
+    let (init_inst, exports) = solver.infer(witnesses, resources)?;
     Ok((solver.finish(init_inst), exports))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Reader {
-    Body(InstanceId),
-    Callback(InvocationId),
-}
+mod scheduling;
+use events::Reader;
 
-impl Reader {
-    fn index(self) -> usize {
-        match self {
-            Self::Body(id) => 2 * id.index(),
-            Self::Callback(id) => 2 * id.index() + 1,
-        }
-    }
-}
-
-#[derive(Default)]
-struct Worklist {
-    order: Vec<Reader>,
-    scheduled: BitSet,
-}
-
-impl Worklist {
-    fn insert(&mut self, reader: Reader) {
-        if self.scheduled.insert(reader.index()) {
-            self.order.push(reader);
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.order.is_empty() || self.scheduled.is_empty()
-    }
-
-    fn cancel(&mut self, reader: Reader) {
-        self.scheduled.remove(reader.index());
-    }
-
-    fn contains(&self, reader: Reader) -> bool {
-        self.scheduled.contains(reader.index())
-    }
-
-    fn drain(&mut self) -> impl Iterator<Item = Reader> {
-        // Dispatch can cancel a pending visit. If the reader wakes again,
-        // only its last position belongs to the new wave.
-        self.order.reverse();
-        self.order
-            .retain(|reader| self.scheduled.remove(reader.index()));
-        self.order.drain(..).rev()
-    }
-}
+use scheduling::Worklist;
+use subscriptions::Notify;
 
 struct Solver<'h, 'a> {
     exception_displays: ExceptionDisplays,
@@ -340,7 +271,6 @@ struct Solver<'h, 'a> {
     types: &'a mut TypeTable,
     facts: Facts,
     worklist: Worklist,
-    iterator_views: crate::engine::plans::SiteRows<LocId>,
     instances: IdxVec<InstanceId, Instance>,
     list_exports: HashMap<TemplateId, Option<Ty>>,
     instance_index: HashMap<InstanceKey, InstanceId>,
@@ -366,8 +296,7 @@ struct Solver<'h, 'a> {
     /// Types of fresh callback results before writable fields widen their literals.
     callback_results: HashMap<InstanceId, Ty>,
     last_func_id: perry_hir::types::FuncId,
-    generated_calls: IdxVec<InstanceId, GeneratedCalls>,
-    shared_calls: std::collections::BTreeMap<Runtime, InstanceId>,
+    generated_calls: GeneratedCalls,
     /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
     places_dynamic: bool,
     raised: Value,
@@ -419,14 +348,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         ctx: &'a Context,
         hir: &'h SourceModule<'h>,
         index: &'a ModuleIndex<'h>,
-        mut values: IdxVec<LocId, Ty>,
         decls: &'a Declarations<'a>,
         types: &'a mut TypeTable,
     ) -> Self {
-        if values.is_empty() {
-            values.push(Ty::VOID);
+        let mut facts = Facts::new();
+        if index.locations.is_empty() {
+            facts.alloc(Ty::VOID);
+        } else {
+            facts.alloc_locations(std::iter::repeat_n(Ty::BOTTOM, index.locations.len()));
         }
-        let mut facts = Facts::new(values);
         if hir.sparse_arrays {
             facts.observe_dynamic_source(DynamicSource::SparseArrays);
         }
@@ -455,7 +385,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             types,
             facts,
             worklist: Worklist::default(),
-            iterator_views: Default::default(),
             exception_displays: Default::default(),
             payload_uses: Default::default(),
             instances: IdxVec::default(),
@@ -481,11 +410,51 @@ impl<'h, 'a> Solver<'h, 'a> {
             promise_rejections: Default::default(),
             callback_results: HashMap::new(),
             last_func_id: index.max_func_id,
-            generated_calls: IdxVec::default(),
-            shared_calls: Default::default(),
+            generated_calls: GeneratedCalls::default(),
             places_dynamic: false,
             raised: Value::pending(Ty::BOTTOM),
         }
+    }
+
+    fn infer<'r: 'h>(
+        &mut self,
+        witnesses: Vec<hir_compat::SourceWitness<'r>>,
+        resources: hir_compat::ResourceClasses<ClassId>,
+    ) -> Result<(InstanceId, hir_compat::Witnesses<'r, ExportRoot>)> {
+        let (init_inst, exports) = self.seed_roots(witnesses, resources)?;
+        self.run_worklist()?;
+        let live = self.analysis_instances();
+        if !self.instances.iter_enumerated().any(|(id, inst)| {
+            live.contains(id.index())
+                && matches!(
+                    self.index.view(inst.template).kind,
+                    TemplateKind::Function | TemplateKind::Closure(_)
+                )
+        }) {
+            // Seed declared guest functions when the entry points reach none.
+            for (tid, view) in self.index.views.iter_enumerated() {
+                if view.kind == TemplateKind::Function
+                    && !self.index.in_runtime(tid)
+                    && !view.is_generator
+                    && view.type_params.is_empty()
+                    && view.params.iter().all(|p| !matches!(p.ty, HirType::Any))
+                    && view.result != Ty::OPEN
+                {
+                    let args = self.declared_arguments(tid)?;
+                    let receiver = view.takes_receiver();
+                    let request = InstanceReq::new(tid, &args, None)
+                        .receiver(receiver.then_some(Receiver::Object(Ty::DYNAMIC)));
+                    self.request_instance(request)?;
+                }
+            }
+            self.run_worklist()?;
+        }
+        while self.settle_empty_storage() {
+            self.run_worklist()?;
+        }
+        self.verify_fixed_point()?;
+        self.verify_contracts()?;
+        Ok((init_inst, self.boundary_adapters(exports)))
     }
 
     fn storage_site(
@@ -673,8 +642,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                 builtin_by_reader[arm.target].push(self.boxed[parent].target);
             }
         }
-        for (caller, calls) in self.generated_calls.iter_enumerated() {
+        for (caller, calls) in self.generated_calls.by_body.iter_enumerated() {
             builtin_by_reader[caller].extend(calls.values().copied());
+        }
+        for (&(_, caller), targets) in &self.generated_calls.iterations {
+            builtin_by_reader[caller].extend([
+                targets.open,
+                targets.step,
+                targets.value,
+                targets.close,
+            ]);
         }
         let mut head = 0usize;
         while let Some(&caller) = queue.get(head) {
@@ -731,7 +708,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn run_worklist(&mut self) -> Result<()> {
-        let mut wave = Worklist::default();
+        let mut wave = std::collections::VecDeque::new();
         let mut waves = 0usize;
         let mut reached = 0;
         loop {
@@ -743,9 +720,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 reached = self.instances.len();
             }
             if !self.worklist.is_empty() {
-                std::mem::swap(&mut wave, &mut self.worklist);
+                self.worklist.drain(&mut wave);
             } else if !self.facts.pending.is_empty() {
-                std::mem::swap(&mut wave, &mut self.facts.pending);
+                self.facts.pending.drain(&mut wave);
             } else {
                 return Ok(());
             }
@@ -756,7 +733,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ));
             }
             waves += 1;
-            for reader in wave.drain() {
+            for &reader in &wave {
                 self.evaluate_reader(reader)?;
             }
             self.activate_builtins()?;
@@ -827,14 +804,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         let prev_loc_count = self.facts.len();
         let origin_sizes = self.facts.origins.sizes();
         let prev_collapsed = self.collapsed_closures.clone();
-        self.facts.changed = false;
+        self.facts.subscriptions.changed = false;
         let observed = self.facts.subscriptions.count();
         let mut readers = Worklist::default();
         for id in self.instances.ids().filter(|id| live.contains(id.index())) {
             readers.insert(Reader::Body(id));
         }
         self.facts.include_callbacks(&mut readers);
-        for reader in readers.drain() {
+        let mut wave = std::collections::VecDeque::new();
+        readers.drain(&mut wave);
+        for reader in wave {
             self.evaluate_reader(reader)?;
         }
         if self.facts.subscriptions.count() != observed {
@@ -867,7 +846,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 "fixed-point check mutated a local frame slot",
             ));
         }
-        if self.facts.changed || !self.facts.pending.is_empty() {
+        if self.facts.subscriptions.changed || !self.facts.pending.is_empty() {
             return Err(Diagnostic::internal(
                 "fixed-point check changed a solver fact",
             ));

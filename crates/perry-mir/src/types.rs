@@ -1,4 +1,5 @@
 //! Types of the `perry` dialect.
+use crate::join::Monotone;
 use pliron::{
     builtin::attributes::StringAttr,
     combine::{Parser, between, optional, token},
@@ -457,22 +458,7 @@ pub struct OptionalType {
 
 impl OptionalType {
     pub fn get(ctx: &Context, value: TypeHandle) -> TypedHandle<Self> {
-        let existing = value
-            .deref(ctx)
-            .downcast_ref::<Self>()
-            .map(|v| (v.value, v.absence));
-        let (value, absence) = match existing {
-            Some((inner, kind)) => (
-                inner,
-                if kind.admits_null() {
-                    crate::attrs::Absence::Both
-                } else {
-                    kind
-                },
-            ),
-            None => (value, crate::attrs::Absence::Undefined),
-        };
-        Self::get_with(ctx, value, absence)
+        Self::get_with(ctx, value, crate::Absence::Undefined)
     }
 
     pub fn get_with(
@@ -480,6 +466,10 @@ impl OptionalType {
         value: TypeHandle,
         absence: crate::attrs::Absence,
     ) -> TypedHandle<Self> {
+        let (value, absence) = match crate::optional_parts(ctx, value) {
+            Some((inner, states)) => (inner, states.join(absence)),
+            None => (value, absence),
+        };
         Type::instantiate(Self { value, absence }, ctx)
     }
 

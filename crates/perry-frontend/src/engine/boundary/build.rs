@@ -7,9 +7,19 @@ impl<'h> ModuleIndex<'h> {
         bodies: &'h crate::source::Bodies,
         declarations: &'h crate::source::ModuleDeclarations,
         locations: &crate::hir_compat::Locations<'_>,
-        decls: &crate::shapes::Declarations<'h>,
+        world: &'h crate::wit::WorldTypes<'h>,
         types: &mut TypeTable,
-    ) -> Self {
+    ) -> perry_wit_diagnostics::Result<(Self, crate::shapes::Declarations<'h>)> {
+        let decls = crate::shapes::Declarations::new(
+            ctx,
+            &declarations.interfaces,
+            &declarations.type_aliases,
+            &declarations.imports,
+            &bodies.classes,
+            world,
+            locations,
+        )?;
+        types.bind_imports(ctx, &decls);
         let local_ids = declarations.locals.len().max(1);
         let mut idx = Self {
             functions: Vec::with_capacity(bodies.functions.len() + 1),
@@ -34,7 +44,7 @@ impl<'h> ModuleIndex<'h> {
         }
         let mut scan = ScanCtx {
             locations,
-            decls,
+            decls: &decls,
             static_uses: Vec::new(),
             static_home: None,
             per_evaluation: Vec::new(),
@@ -244,8 +254,8 @@ impl<'h> ModuleIndex<'h> {
                 .iter()
                 .filter(|f| f.key_expr.is_none());
             class.static_fields = idx
-                .location_types
-                .append_locations(std::iter::repeat_n(Ty::BOTTOM, fields.clone().count()));
+                .locations
+                .append_locations(std::iter::repeat_n((), fields.clone().count()));
             for (field, loc) in fields.zip(class.static_fields.locations()) {
                 let declared = scan.types.intern_hir(scan.ctx, &field.ty, true);
                 let id = idx.locals.next_id();
@@ -323,6 +333,6 @@ impl<'h> ModuleIndex<'h> {
         for local in idx.locals.rows.as_mut_slice() {
             local.span = declarations.local(local.id).map(|d| d.span);
         }
-        idx
+        Ok((idx, decls))
     }
 }

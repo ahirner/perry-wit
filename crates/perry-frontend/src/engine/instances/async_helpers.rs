@@ -50,6 +50,18 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 false,
                 NativeBody::BoxedDispatcher,
             ),
+            HelperId::Resume => function(
+                "generator_resume",
+                vec![
+                    NativeParam::Value(Ty::DYNAMIC),
+                    NativeParam::Value(Ty::NUMBER),
+                    NativeParam::Value(Ty::NUMBER),
+                    NativeParam::Value(Ty::DYNAMIC),
+                ],
+                Ty::DYNAMIC,
+                false,
+                NativeBody::GeneratorResume,
+            ),
             HelperId::Dispatcher(id) => {
                 let dispatch = helpers.dispatchers[id];
                 let args = self

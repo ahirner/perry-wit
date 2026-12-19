@@ -269,13 +269,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let mut refined: Option<Vec<_>> = None;
         for (i, (name, operand)) in pairs.enumerate() {
-            let Some(at) = self
-                .types
-                .matching_field_index(props, i, |id| self.types.name_str(id) == name)
-            else {
+            let Some((at, field)) = self.types.named_field(props, i, name) else {
                 continue;
             };
-            let ty = self.types.object_slice(props)[at].ty;
+            let ty = field.ty;
             let value = self.fresh_result_type(operand, ty);
             if value != ty || refined.is_some() {
                 refined.get_or_insert_with(|| self.types.object_slice(props).to_vec())[at].ty =

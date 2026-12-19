@@ -3,6 +3,10 @@
 //! Dialect `perry` is built on [pliron]. Values of [RecordType] are references to
 //! closed-shape records, and every allocation carries a memory [Tier] that passes refine
 //! from `Unassigned`. Control-flow ops use shared dialect definitions from `pliron-control`.
+macro_rules! proof {
+    ($($tokens:tt)*) => {};
+}
+
 mod aggregates;
 mod append;
 mod attrs;
@@ -38,11 +42,13 @@ mod regex;
 mod scalar;
 mod semantics;
 mod signatures;
+pub use perry_abi::join;
 pub use signatures::Ty as SignatureType;
 mod types;
 mod unwraps;
 mod variants;
 mod views;
+pub mod worklist;
 
 #[cfg(test)]
 mod tests;
@@ -112,8 +118,8 @@ pub use calls::{
 pub use collections::{
     ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayIsDenseOp, ArrayLenOp, ArrayNewOp,
     ArrayPresentOp, ArrayPushOp, ArraySetOp, ArrayStoreOp, ArrayTruncateOp, CallableEnvironmentOp,
-    ConcatOp, ConcatReuseOp, ConcatSegmentsOp, InstallCallableMetaOp, JsonBoxOp, NativeJsonOp,
-    StringConstOp, StringLenOp,
+    ConcatOp, ConcatReuseOp, ConcatSegmentsOp, InstallCallableMetaOp, JsonBoxOp, JsonBoxing,
+    NativeJsonOp, StringConstOp, StringLenOp,
 };
 pub use constants::{integer_constant, is_constant};
 pub use control::{BrOp, BrTableOp, CondBrOp, ReturnOp};
@@ -134,9 +140,10 @@ pub use globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp, INITIALIZER};
 pub use heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp};
 pub use integers::{BigIntConstOp, integer_domain, integer_type};
 pub use intrinsics::{
-    AsyncResultOp, Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp, JsonStringifyOp,
-    MONOTONIC_CLOCK, PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp,
-    PromiseSettleOp, PromiseValueOp, SYSTEM_CLOCK, SettleKind, TypedArrayOps, may_throw,
+    AsyncResultOp, Combinator, Intrinsic, IntrinsicCall, IntrinsicOp, JsonCopyOp, JsonDecodeOp,
+    JsonStringifyOp, MONOTONIC_CLOCK, PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp,
+    PromiseResolvedOp, PromiseSettleOp, PromiseValueOp, SYSTEM_CLOCK, SettleKind, TypedArrayOps,
+    ValueIntrinsic, VoidIntrinsic, may_throw,
 };
 pub use json_copy::{CopySlot, JsonCopyPlan};
 pub use json_schema::JsonSchema;

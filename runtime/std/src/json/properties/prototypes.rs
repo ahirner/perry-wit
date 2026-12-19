@@ -78,10 +78,8 @@ pub(in crate::json) fn object_to_string(value: Json, check_proto: bool) -> *mut 
             let mut found = None;
             for holder in ancestors(value) {
                 let storage = existing_storage(holder);
-                if let Some(member) = own(storage, name) {
-                    let entry = Entry::member(storage, member);
-                    if entry.attributes & ACCESSOR == 0 {
-                        let tag_val = entry.value();
+                if let Some(entry) = Store.stored_entry(storage, name) {
+                    if let Some(tag_val) = Store.data_value(entry) {
                         found = (tag(tag_val) == STRING).then_some(tag_val);
                     } else {
                         let getter = TYPED_ARRAY_TAG_GETTER.load(Relaxed);
@@ -226,7 +224,7 @@ fn prototype_entry(registry: Json, name: &[u8]) -> (Json, bool) {
         _ => INTRINSIC,
     };
     // SAFETY: an `OBJECT` or `FUNCTION` has a flags word.
-    unsafe { set_word(result, NODE_FLAGS, flags) };
+    unsafe { set_word(result, NODE_FLAGS, word(result, NODE_FLAGS) | flags) };
     // The name may live in a temporary buffer, so the key is a copy.
     // SAFETY: a copy of UTF-8 bytes.
     let key = unsafe { crate::runtime::Buffer::join([name], b"").into_string() };
@@ -373,7 +371,7 @@ pub(super) fn freeze_members(holder: Json, global: Json, depth: u32) {
 }
 
 pub(super) fn prototype(value: Json) -> Json {
-    if matches!(tag(value), NULL | UNDEFINED | ABSENT) {
+    if read::nullish(tag(value)).is_some() {
         return null_mut();
     }
     explicit_prototype(value).unwrap_or_else(|| default_prototype(value))
@@ -421,36 +419,20 @@ fn seed_error_prototype(object: Json, name: Json, dom: bool) {
     }
 }
 
-/// What the prototype chain of `array` holds at `index`, which the array itself lacks, as
-/// [[Get]] reads it without calling a getter. Keys compare with the index's digits, so the walk
-/// parses no key.
 pub(in crate::json) fn inherited_element(array: Json, index: u32) -> Json {
     if view::typed_array_length(array).is_some() {
         return null_mut();
     }
-    let mut digits = [0; 66];
-    let name = Name::from_bytes(index_digits(index, &mut digits));
-    for holder in ancestors(prototype(array)) {
-        if view::typed_array_length(holder).is_some() {
-            return view::own_element(holder, index).unwrap_or(null_mut());
-        }
-        if tag(holder) == ARRAY || view::array_length(holder).is_some() {
-            if let Some(value) = view::own_element(holder, index) {
-                return value;
-            }
-            continue;
-        }
-        let storage = existing_storage(holder);
-        if let Some(member) = own(storage, name) {
-            let entry = Entry::member(storage, member);
-            return if entry.attributes & ACCESSOR == 0 {
-                entry.value()
-            } else {
-                null_mut()
-            };
-        }
+    let start = prototype(array);
+    if read::nullish(tag(start)).is_some() {
+        return null_mut();
     }
-    null_mut()
+    let mut digits = [0; 66];
+    read(
+        start,
+        Name::from_bytes(index_digits(index, &mut digits)),
+        Read::Data,
+    )
 }
 
 pub(in crate::json) fn ancestors(value: Json) -> impl Iterator<Item = Json> {

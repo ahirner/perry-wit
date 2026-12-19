@@ -7,6 +7,7 @@ extern crate std;
 pub mod builtin;
 pub mod collections;
 pub mod ephemeron;
+pub mod join;
 pub mod json;
 pub mod layout;
 pub mod messages;

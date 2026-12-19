@@ -137,11 +137,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .find(|&(guard, _)| guard == class)
         {
             Some((_, true)) => present,
-            Some((_, false)) => match absent {
-                Absence::Null => Ty::NULL,
-                Absence::Undefined => Ty::VOID,
-                Absence::Both => self.types.join(Ty::NULL, Ty::VOID),
-            },
+            Some((_, false)) => self.types.with_absences(Ty::NEVER, absent),
             None => ty,
         }
     }
@@ -379,7 +375,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.identify(template);
                     }
                 }
-            } else if !matches!(l, Ty::NULL | Ty::VOID) && !matches!(r, Ty::NULL | Ty::VOID) {
+            } else if l.absence().is_none() && r.absence().is_none() {
                 self.read_dynamic(s.inst, left, l);
                 self.read_dynamic(s.inst, right, r);
             }

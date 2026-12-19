@@ -153,11 +153,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut props: Vec<crate::engine::types::ObjectProp> = Vec::new();
         for (position, (name, expr)) in pairs.enumerate() {
             let context = fields
-                .and_then(|props| {
-                    self.types
-                        .matching_field(props, position, |id| self.types.name_str(id) == name)
-                })
-                .map(|field| field.ty)
+                .and_then(|props| self.types.named_field(props, position, name))
+                .map(|(_, field)| field.ty)
                 .filter(|&ty| self.types.fixes_layout(ty));
             let ty = self.eval_expected(s, expr, context)?;
             let ty = context
@@ -353,17 +350,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(Ty::NEVER);
                 };
                 let template = self.index.runtime_template(function)?;
-                let result = self.member_call(s.inst, call.site, template, None, arg_tys)?;
-                return Ok(
-                    if matches!(callee, crate::source::Callee::Constructor(_))
-                        && builtins::typed_array(self.ctx, self.decls, self.types.kind(result))
-                            .is_some()
-                    {
-                        self.view_storage(expr, result)
-                    } else {
-                        result
-                    },
-                );
+                return self.member_call(s.inst, call.site, template, None, arg_tys);
             }
             crate::source::Callee::Static { method, .. } => {
                 let arg_tys = self.call_argument_types(s, call.args)?;
@@ -473,12 +460,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.append_slot(s.inst, array, value);
                         return Ok(Ty::VOID);
                     }
-                    NativeTypedArray { .. }
+                    NativeTypedArray
+                    | NativeArrayIterator
                     | Intrinsic(perry_mir::Intrinsic::JsonIsTypedArray, _) => {
-                        let [receiver] = arg_tys.as_slice() else {
-                            return Err(Diagnostic::internal(
-                                "typed-array test takes one receiver",
-                            ));
+                        let ([operand], [receiver]) = (args, arg_tys.as_slice()) else {
+                            return Err(Diagnostic::internal("array test takes one receiver"));
                         };
                         let ty = self.resolve_cell_read(s.inst, *receiver);
                         if ty == Ty::BOTTOM {
@@ -500,9 +486,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.record_site(s.inst, expr, SiteResolution::ResolvedIntrinsic(op));
                             return self.eval_bridged_intrinsic(s, op, args, &arg_tys);
                         }
-                        let known = native.is_some()
-                            && !(matches!(runtime_call, NativeTypedArray { iterator: true })
-                                && self.iterator_overridden(s.inst, ty));
+                        let known = if matches!(runtime_call, NativeArrayIterator) {
+                            self.native_sequence(ty)
+                                && !self.iterator_overridden(s.inst, ty, operand)
+                        } else {
+                            native.is_some()
+                        };
                         self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                         return Ok(self.types.boolean_literal(known));
                     }
@@ -735,7 +724,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(builtins::signature_result(
                         self.ctx,
                         self.types,
-                        op.result_kinds(),
+                        op.kind().result_kinds(),
                     ));
                 }
                 Some(Imported::WriteFile) => return Ok(self.types.promise(Ty::VOID)),
@@ -757,6 +746,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return self.resource_call(s, call, owner, key);
                 }
                 if matches!(index, Expr::WellKnownSymbol("iterator"))
+                    && !self.iterator_overridden(s.inst, receiver, object)
                     && let Some(template) =
                         self.member_function(receiver, BuiltinKey::Symbol("iterator"))?
                 {
@@ -931,9 +921,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         if callee == Ty::BOTTOM || inputs.contains(&Ty::BOTTOM) {
             return Ok((Ty::BOTTOM, None));
         }
-        let (target, result) = if matches!(callee, Ty::NEVER | Ty::NULL | Ty::VOID) {
+        let (target, result) = if callee.is_nullish_or_never() {
             (CallTarget::ThrowTypeError, Ty::NEVER)
-        } else if let Some(identities) = self.types.func_dispatch_members(callee, true) {
+        } else if self.types.alternatives(&callee).len() > 1
+            && let Some(identities) = self.types.function_choices(callee)
+        {
             let (helper, receiver, result) =
                 self.callback_dispatcher(s, callee, &identities, inputs, receiver, invocation)?;
             (FunctionTarget::Dispatcher(helper).call(receiver), result)
@@ -994,8 +986,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         args: Arguments<'h>,
     ) -> Result<(Vec<Ty>, Option<usize>)> {
         let mut inputs = (Vec::new(), None);
-        for (expr, spread) in Arguments::expand(args) {
-            self.push_input(s, &mut inputs, expr, spread, None)?;
+        for (expr, mode) in args.inputs() {
+            self.push_input(s, &mut inputs, expr, mode, None)?;
         }
         Ok(inputs)
     }
@@ -1007,8 +999,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         context: Option<(TemplateId, Ty)>,
     ) -> Result<Option<(Vec<Ty>, Option<usize>)>> {
         let mut inputs = (Vec::new(), None);
-        for (index, (expr, spread)) in Arguments::expand(call.args).enumerate() {
-            if self.push_input(s, &mut inputs, expr, spread, context)? == Ty::NEVER {
+        for (index, (expr, mode)) in call.args.inputs().enumerate() {
+            if self.push_input(s, &mut inputs, expr, mode, context)? == Ty::NEVER {
                 self.record_site(s.inst, call.site, SiteResolution::DivergingArgument(index));
                 return Ok(None);
             }
@@ -1022,7 +1014,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         s: &mut EvalState,
         inputs: &mut (Vec<Ty>, Option<usize>),
         expr: &'h Expr,
-        spread: bool,
+        mode: ArgumentMode,
         context: Option<(TemplateId, Ty)>,
     ) -> Result<Ty> {
         let target = context.and_then(|(template, receiver)| {
@@ -1044,22 +1036,27 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.complete_value(s.inst, expr, literal);
                 literal
             }
-            None if !spread && let Some(target) = target => {
+            None if mode == ArgumentMode::Single
+                && let Some(target) = target =>
+            {
                 self.contextual_literal(s, expr, target)?
             }
             None => self.eval_expr(s, expr)?,
         };
         let (expanded, first_spread) = inputs;
-        if spread && ty != Ty::BOTTOM {
+        if mode != ArgumentMode::Single && ty != Ty::BOTTOM {
             let (present, _) = self.types.strip_nullish(ty);
             let present = self.resolve_cell_read(s.inst, present);
             match self.types.kind(present) {
                 TyKind::Tuple(span) => expanded.extend_from_slice(self.types.ty_slice(span)),
                 _ => {
                     first_spread.get_or_insert(expanded.len());
-                    let element = self
-                        .iterated_element_of(s.inst, present, expr)?
-                        .unwrap_or(Ty::OPEN);
+                    let element = if mode == ArgumentMode::Indexed {
+                        self.types.listed(present)
+                    } else {
+                        self.iterated_element_of(s.inst, present, expr)?
+                    }
+                    .unwrap_or(Ty::OPEN);
                     let element = if target.is_none_or(|ty| self.types.may_be_undefined(ty)) {
                         self.element_read(s.inst, expr, present, element)
                     } else {
@@ -1179,12 +1176,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 continue;
             };
             // Each function the argument may be checks against the parameter.
-            let idents: Vec<FuncIdentity> = match self.types.is_function_set(actual) {
-                true => self.types.func_members(&actual).collect(),
-                false => Vec::new(),
-            };
-            // A function object, as a function that dynamic storage holds is, calls dynamically.
-            if idents.is_empty() {
+            let Some(idents) = self.types.function_choices(actual) else {
                 if !self.types.is_open(actual) && actual != Ty::DYNAMIC {
                     return Err(self.hir.locations.annotate_call(
                         diag!(
@@ -1196,7 +1188,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     ));
                 }
                 continue;
-            }
+            };
             let expected_inputs: Vec<_> = self
                 .types
                 .object_slice(params)

@@ -42,6 +42,7 @@ use crate::{
 };
 use pliron::{
     builtin::{
+        attributes::UnitAttr,
         op_interfaces::{OneOpdInterface, OneResultInterface},
         ops::FuncOp,
         types::{FP64Type, IntegerType, Signedness},
@@ -170,31 +171,26 @@ pub(crate) fn prove_bounds(
                 None
             };
             let count = numeric.is_count(ctx, &function, index);
-            if !count && !index_bounds.is_some_and(|(lower, _)| lower >= 0) {
-                continue;
-            }
-            let proven = (kind == Object::Array
-                && index_bounds.is_some_and(|(lower, upper)| {
-                    lower >= 0
-                        && numeric
-                            .array_length(&function, object)
-                            .is_some_and(|(length, _)| upper < i128::from(length))
-                }))
-                || (kind == Object::Bytes
-                    && index_bounds.is_some_and(|(lower, upper)| {
-                        lower >= 0
-                            && bytes::extent(ctx, numeric, object, op, 32)
-                                .is_some_and(|(length, _)| upper < length)
-                    }))
-                || (count
-                    && intervals
-                        .orders_at(dominance, block, index)
-                        .filter(|order| order.strict && order.smaller == index)
-                        .filter_map(|order| kind.length_read(ctx, order.larger))
-                        .any(|read| {
-                            read.deref(ctx).get_operand(0) == object
-                                && stable_length(ctx, numeric, &function, kind, read, op)
-                        }));
+            let proven = index_bounds.filter(|i| i.lower >= 0).is_some_and(|i| {
+                let minimum = match kind {
+                    Object::Array => numeric
+                        .array_length(&function, object)
+                        .map(|(length, _)| i128::from(length)),
+                    Object::Bytes => {
+                        bytes::extent(ctx, numeric, object, op, 32).map(|extent| extent.lower)
+                    }
+                    Object::String => None,
+                };
+                minimum.is_some_and(|length| i.upper < length)
+            }) || (count
+                && intervals
+                    .orders_at(dominance, block, index)
+                    .filter(|order| order.strict && order.smaller == index)
+                    .filter_map(|order| kind.length_read(ctx, order.larger))
+                    .any(|read| {
+                        read.deref(ctx).get_operand(0) == object
+                            && stable_length(ctx, numeric, &function, kind, read, op)
+                    }));
             if proven {
                 proved_store |= Operation::is_op::<ArraySetOp>(op, ctx);
                 let proof = if Operation::is_op::<ArrayPresentOp>(op, ctx) {
@@ -262,9 +258,10 @@ fn unchecked(ctx: &mut Context, op: Ptr<Operation>, kind: Object) -> Result<()> 
     let object = op.deref(ctx).get_operand(0);
     let index = op.deref(ctx).get_operand(1);
     let target = IntegerType::get(ctx, 32, Signedness::Unsigned).into();
-    let convert = NumericCastOp::new(ctx, index, target).get_operation();
-    convert.insert_before(ctx, op);
-    let index = convert.deref(ctx).get_result(0);
+    let convert = NumericCastOp::new(ctx, index, target);
+    convert.set_attr_perry_proven_index(ctx, UnitAttr::new());
+    convert.get_operation().insert_before(ctx, op);
+    let index = convert.get_result(ctx);
     if Operation::get_op::<ArraySetOp>(op, ctx).is_some() {
         let value = op.deref(ctx).get_operand(2);
         let store = ArrayStoreOp::new(ctx, object, index, value).get_operation();

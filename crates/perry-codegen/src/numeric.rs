@@ -7,8 +7,10 @@ use crate::{
     runtime::Runtime,
     values::is_numeric_type,
 };
-use perry_abi::layout::numeric::{FLOAT, Integer, NULL, OMITTED, UNDEFINED};
-use perry_mir::{BinaryKind, CompareKind, NumericType, integer_domain, integer_type};
+use perry_abi::layout::numeric::{FLOAT, Integer, Interval, NULL, OMITTED, UNDEFINED};
+use perry_mir::{
+    BinaryKind, CompareKind, NumericCastOp, NumericType, integer_domain, integer_type,
+};
 use perry_wit_diagnostics::{Result, bail_internal, ensure_internal};
 use pliron::{
     builtin::{attributes::IntegerAttr, ops::ConstantOp, types::FP64Type},
@@ -22,7 +24,7 @@ use pliron_wasm::attrs::{MemKind, NumOpcode};
 use pliron_wasm::ops::{LoadOp, NumOp};
 
 /// Bounds guaranteed by the producing instruction, independent of source-level types.
-fn produced_range(ctx: &Context, value: Value) -> Option<(i128, i128)> {
+fn produced_range(ctx: &Context, value: Value) -> Option<Interval> {
     let constant = |value: Value| {
         let op = Operation::get_op::<ConstantOp>(value.defining_op()?, ctx)?;
         let attr = op.get_attr_builtin_constant_value(ctx)?;
@@ -31,7 +33,7 @@ fn produced_range(ctx: &Context, value: Value) -> Option<(i128, i128)> {
         ))
     };
     if let Some(value) = constant(value) {
-        return Some((value, value));
+        return Some(Interval::point(value));
     }
     let op = value.defining_op()?;
     if let Some(load) = Operation::get_op::<LoadOp>(op, ctx) {
@@ -49,7 +51,10 @@ fn produced_range(ctx: &Context, value: Value) -> Option<(i128, i128)> {
         NumOpcode::I32Extend16S => Some(Integer::I16.limits()),
         NumOpcode::I32And => op.deref(ctx).operands().find_map(|value| {
             let mask = constant(value)?;
-            (mask >= 0).then_some((0, mask))
+            (mask >= 0).then_some(Interval {
+                lower: 0,
+                upper: mask,
+            })
         }),
         _ => None,
     }
@@ -64,10 +69,10 @@ impl FunctionLowering<'_, '_> {
         ctx: &mut Context,
         x: Value,
         target: Integer,
-        bounds: Option<(i128, i128)>,
+        bounds: Option<Interval>,
     ) -> Value {
         let x = match bounds {
-            Some(range) if target.register().covers(range) => {
+            Some(range) if range.within(target.register().limits()) => {
                 let truncate = if target.signed() {
                     NumOpcode::I32TruncSatF64S
                 } else {
@@ -75,7 +80,7 @@ impl FunctionLowering<'_, '_> {
                 };
                 return self.num(ctx, truncate, vec![x]);
             }
-            Some((lower, upper)) if lower >= -(1 << 62) && upper <= 1 << 62 => x,
+            Some(Interval { lower, upper }) if lower >= -(1 << 62) && upper <= 1 << 62 => x,
             _ => {
                 let scale_down = self.f64_const(ctx, 1.0 / 4_294_967_296.0);
                 let scale_up = self.f64_const(ctx, 4_294_967_296.0);
@@ -98,7 +103,7 @@ impl FunctionLowering<'_, '_> {
         if target.bits() >= 32 {
             return value;
         }
-        if produced_range(ctx, value).is_some_and(|range| target.covers(range)) {
+        if produced_range(ctx, value).is_some_and(|range| range.within(target.limits())) {
             return value;
         }
         if target.signed() {
@@ -109,7 +114,7 @@ impl FunctionLowering<'_, '_> {
             };
             self.num(ctx, extend, vec![value])
         } else {
-            let mask = self.i32_const(ctx, target.limits().1 as i32);
+            let mask = self.i32_const(ctx, target.limits().upper as i32);
             self.num(ctx, NumOpcode::I32And, vec![value, mask])
         }
     }
@@ -136,7 +141,7 @@ impl FunctionLowering<'_, '_> {
         ctx: &mut Context,
         value: Value,
         target: Integer,
-        bounds: Option<(i128, i128)>,
+        bounds: Option<Interval>,
     ) -> Value {
         if target.bits() == 64 {
             let truncate = if target.signed() {
@@ -153,15 +158,22 @@ impl FunctionLowering<'_, '_> {
     pub(super) fn cast_operand(
         &mut self,
         ctx: &mut Context,
-        operand: Value,
+        op: Ptr<Operation>,
+        index: usize,
         target: TypeHandle,
     ) -> Result<Carriers<Value>> {
+        let operand = op.deref(ctx).get_operand(index);
         let source = operand.get_type(ctx);
         let value = self.mapped_value(ctx, operand)?;
         if source.deref(ctx).is::<FP64Type>()
             && let Some(domain) = integer_domain(ctx, target)
         {
-            let bounds = self.state.program_facts.integral_interval(ctx, operand);
+            let bounds = match Operation::get_op::<NumericCastOp>(op, ctx) {
+                Some(cast) if cast.get_attr_perry_proven_index(ctx).is_some() => {
+                    Some(Integer::U32.limits())
+                }
+                _ => self.state.program_facts.integral_interval(ctx, operand),
+            };
             return Ok(Carriers::Scalar(self.number_to_integer(
                 ctx,
                 value.scalar()?,
@@ -193,7 +205,7 @@ impl FunctionLowering<'_, '_> {
         match (integer_domain(ctx, source), integer_domain(ctx, target)) {
             (Some(from), Some(to)) if to.bits() == 64 => Ok(self.integer_payload(ctx, value, from)),
             (Some(from), Some(to)) => {
-                if to.covers(from.limits()) {
+                if from.limits().within(to.limits()) {
                     return Ok(value);
                 }
                 let bits = if from.bits() == 64 {

@@ -109,7 +109,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 hir_compat::RecordExpr::RequireObject(value) => {
                     let v = self.defined_operand(ctx, value)?;
                     if v.get_type(ctx).deref(ctx).is::<JsonType>() {
-                        self.intrinsic_void(ctx, Intrinsic::JsonRequireCoercible, vec![v]);
+                        self.intrinsic_void(ctx, VoidIntrinsic::JsonRequireCoercible, vec![v]);
                     }
                     Ok(v)
                 }
@@ -635,7 +635,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// Raises the integrity level of `value` to the one the node flag `level` records.
     pub(super) fn set_integrity(&mut self, ctx: &mut Context, value: Value, level: u32) {
         let level = self.i32(ctx, u64::from(level));
-        self.intrinsic_void(ctx, Intrinsic::JsonSetIntegrity, vec![value, level]);
+        self.intrinsic_void(ctx, VoidIntrinsic::JsonSetIntegrity, vec![value, level]);
     }
 
     fn intern_symbol(&mut self, ctx: &mut Context, name: Value, registered: bool) -> Result<Value> {

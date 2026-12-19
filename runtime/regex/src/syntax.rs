@@ -1,10 +1,11 @@
 //! Maps the supported ECMAScript literal syntax to Rust regex syntax.
 
-use super::{Captures, Error, ParsedRegex, Result};
-use alloc::{format, string::String};
+use super::{Captures, Error, ParsedRegex, Ranges, Result};
+use alloc::{boxed::Box, format, string::String};
+use perry_abi::layout::regex::MAX_CAPTURES;
 use regex_syntax::{
     ast::{self, Ast, GroupKind},
-    hir::translate::Translator,
+    hir::{HirKind, translate::Translator},
 };
 
 const SPACE: &str =
@@ -186,40 +187,85 @@ pub fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
             _ => output.push(character),
         }
     }
-    let ast = ast::parse::Parser::new()
+    let mut ast = ast::parse::Parser::new()
         .parse(&output)
         .map_err(Error::build)?;
-    let captures = ast::visit(&ast, Captures::default())?;
+    let mut captures = Captures::default();
+    captures.collect(&mut ast)?;
     let hir = Translator::new()
         .translate(&output, &ast)
         .map_err(Error::build)?;
-    Ok(ParsedRegex { hir, captures })
+    let mut body = &hir;
+    let mut outer = 0;
+    while let HirKind::Capture(group) = body.kind() {
+        outer += 1;
+        body = &group.sub;
+    }
+    // When every group encloses the whole pattern, the DFA already gives all ranges.
+    let ranges = if outer == captures.count {
+        Ranges::Whole
+    } else {
+        require!(
+            usize::from(captures.count) <= MAX_CAPTURES,
+            "Regex has {} capture groups; at most {MAX_CAPTURES} are supported",
+            captures.count
+        );
+        Ranges::Program
+    };
+    Ok(ParsedRegex {
+        hir,
+        ranges,
+        captures,
+    })
 }
 
-impl ast::Visitor for Captures {
-    type Output = Self;
-    type Err = Error;
-
-    fn visit_pre(&mut self, ast: &Ast) -> Result<()> {
-        if let Ast::Group(group) = ast
-            && let Some(slot) = group.capture_index()
-        {
-            self.count = self.count.max(slot);
-            if let GroupKind::CaptureName { name, .. } = &group.kind {
-                self.names.push((slot as usize, name.name.clone()));
+impl Captures {
+    fn collect(&mut self, ast: &mut Ast) -> Result<()> {
+        use ast::{RepetitionKind::*, RepetitionRange::*};
+        let children = match ast {
+            Ast::Group(group) => {
+                if let Some(slot) = group.capture_index() {
+                    self.count = u8::try_from(slot).map_err(|_| {
+                        Error::Unsupported("Regex has more than 255 capture groups".into())
+                    })?;
+                    if let GroupKind::CaptureName { name, .. } = &group.kind {
+                        self.names.push((slot as usize, name.name.clone()));
+                    }
+                }
+                return self.collect(&mut group.ast);
             }
+            Ast::Repetition(rep) => {
+                let first = self.count;
+                self.collect(&mut rep.ast)?;
+                // RepeatMatcher clears all enclosed groups on entry, even for (?:...).
+                // A synthetic capture carries the bit mask through Thompson compilation.
+                if !matches!(
+                    rep.op.kind,
+                    ZeroOrOne | Range(Exactly(0..=1) | Bounded(_, 0..=1))
+                ) && first < self.count
+                    && usize::from(self.count) <= MAX_CAPTURES
+                    && !(first + 1 == self.count
+                        && matches!(&*rep.ast, Ast::Group(g) if g.is_capturing()))
+                {
+                    let mask = (1u32 << self.count) - (1u32 << first);
+                    let span = *rep.ast.span();
+                    let body = core::mem::replace(&mut *rep.ast, Ast::empty(span));
+                    *rep.ast = Ast::group(ast::Group {
+                        span,
+                        kind: GroupKind::CaptureIndex(MAX_CAPTURES as u32 + mask),
+                        ast: Box::new(body),
+                    });
+                }
+                return Ok(());
+            }
+            Ast::Alternation(alt) => &mut alt.asts,
+            Ast::Concat(seq) => &mut seq.asts,
+            _ => return Ok(()),
+        };
+        for child in children {
+            self.collect(child)?;
         }
         Ok(())
-    }
-
-    fn finish(self) -> Result<Self> {
-        let limit = perry_abi::layout::regex::MAX_CAPTURES;
-        require!(
-            self.count as usize <= limit,
-            "Regex has {} capture groups; at most {limit} are supported",
-            self.count
-        );
-        Ok(self)
     }
 }
 

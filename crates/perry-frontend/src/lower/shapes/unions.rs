@@ -22,13 +22,7 @@ impl Shapes<'_, Preparing<'_>> {
     ) -> Result<TypeHandle> {
         let mut members = Resolver::new(ctx, self.decls, self.types.source).flatten(types, 0);
         let mut absence = None;
-        members.retain(|ty| {
-            let Some(state) = ty.absence() else {
-                return true;
-            };
-            absence = perry_mir::Absence::join_optional(absence, Some(state));
-            false
-        });
+        members.retain(Ty::excluding(perry_mir::Absence::Both, &mut absence));
         let classes = &self.specialization.bodies.classes;
         let family = Resolver::new(ctx, self.decls, self.types.source)
             .union_family(&members, |id| classes[id].mode.reflective());
@@ -179,7 +173,7 @@ impl Shapes<'_, Preparing<'_>> {
             let mut resolver = Resolver::new(ctx, self.decls, self.types.source);
             records.clear();
             for member in resolver.flatten(&[ty], 0) {
-                if matches!(member, Ty::VOID | Ty::NULL) {
+                if member.absence().is_some() {
                     continue;
                 }
                 let Some(record) = resolver.record(member, 0) else {

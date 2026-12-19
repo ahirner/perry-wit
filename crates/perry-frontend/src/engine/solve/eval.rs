@@ -676,7 +676,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let initial = self.eval_operand(s, init_expr, (!is_inferred).then_some(declared))?;
             self.bind_value(s.inst, lidx, initial);
             if !local.reassigned() || matches!(local.role, Some(hir_compat::Binding::Temporary)) {
-                self.bind_keys(lidx, init_expr);
+                self.bind_keys(lidx, init_expr, origins::KeySource::Initializer);
             }
             if !local.reassigned()
                 && local.owner == self.instances[s.inst].template
@@ -739,7 +739,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 self.write_local_value(s, lidx, stored)?;
             } else if !is_i64_cast && needs_context {
-                let stored = if self.types.widened(init_ty) != init_ty && !local.reassigned() {
+                let stored = if !local.reassigned()
+                    && (self.types.widened(init_ty) != init_ty
+                        || self.types.alternatives(&init_ty).contains(&Ty::SYMBOL))
+                {
                     init_ty
                 } else if matches!(init_expr, Expr::Undefined) && local.starts_undefined() {
                     Ty::BOTTOM
@@ -784,7 +787,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 if let Some(local) = self.index.local_idx(element.id) {
                     self.bind_value(s.inst, local, self.operand(element.value));
-                    self.bind_keys(local, element.value);
+                    self.bind_keys(local, element.value, origins::KeySource::Initializer);
                     self.write_local_value(s, local, ty)?;
                 }
                 remaining = tail;
@@ -828,7 +831,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                             .iterated_element_of(inst, ty, source)?
                             .unwrap_or(Ty::OPEN);
                         let ty = solver.element_read(inst, source, ty, elem);
-                        let origin = solver.iterated_origin(inst, lidx, source);
+                        let origin =
+                            solver.bind_keys(lidx, source, origins::KeySource::Element(inst));
                         Ok(Value { ty, origin })
                     })?;
                     self.bind_value(inst, lidx, item);
@@ -1232,7 +1236,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             flags: facts.flags,
             builtins,
             generated_calls: self.generated_calls,
-            shared_calls: self.shared_calls,
         }
     }
 

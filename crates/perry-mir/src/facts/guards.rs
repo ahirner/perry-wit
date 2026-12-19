@@ -1,4 +1,5 @@
 use super::{Integer, Interval, MirInteger, Presence, ProgramFacts, Range, arithmetic_range};
+use crate::join::Monotone;
 use crate::{
     attrs::CompareKind,
     control::CondBrOp,
@@ -356,12 +357,7 @@ impl<'a> GuardedFacts<'a> {
                 Presence::default()
             }
         } else if let Some((tested, absence)) = absence_test(ctx, condition) {
-            let absent = Presence::absent(absence);
-            let holds = if truth {
-                absent
-            } else {
-                Presence::ANY.without(absent)
-            };
+            let holds = Presence::test(absence, truth);
             self.test(dominance, tested, holds, value, depth - 1)
         } else {
             // A boolean block argument (`&&`, `||`): join what each feasible incoming edge allows.
@@ -380,12 +376,9 @@ impl<'a> GuardedFacts<'a> {
         dominance: &mut DomInfo,
         consumer: Ptr<Operation>,
         value: Value,
-    ) -> Option<(i128, i128)> {
+    ) -> Option<Interval> {
         let block = consumer.deref(self.ctx).get_parent_block()?;
-        match self.range(dominance, block, value, 32) {
-            Range::Bounds(Interval { lower, upper }) => Some((lower, upper)),
-            Range::Bottom | Range::Unknown => None,
-        }
+        self.range(dominance, block, value, 32).interval()
     }
 
     fn range(
@@ -418,7 +411,7 @@ impl<'a> GuardedFacts<'a> {
                 derived.fits_exact_number()
             } else {
                 Integer::from_type(ctx, ty).is_some_and(
-                    |domain| matches!(derived, Range::Bounds(interval) if interval.fits(domain)),
+                    |domain| matches!(derived, Range::Bounds(interval) if interval.within(domain.limits())),
                 )
             };
             if fits {

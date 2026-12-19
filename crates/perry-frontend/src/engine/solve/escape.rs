@@ -588,12 +588,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             // Refresh field conversions even when the shapes now agree. An earlier pass
             // may have seen only the nullish branch of a field initializer.
             for (i, (name, value)) in fields.enumerate() {
-                if let Some(from) = self
-                    .types
-                    .matching_field(source, i, |id| self.types.name_str(id) == name)
-                    && let Some(to) = self
-                        .types
-                        .matching_field(destination, i, |id| id == from.name)
+                if let Some((_, from)) = self.types.named_field(source, i, name)
+                    && let Some((_, to)) = self.types.matching_field(destination, i, from.name)
                 {
                     self.record_coercion(inst_id, value, from.ty, to.ty);
                 }

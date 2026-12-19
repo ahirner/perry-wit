@@ -152,8 +152,21 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 new_classes.push(self.plan_class(id, None)?);
             }
         }
+        use crate::engine::solve::HelperId;
         for &id in &self.solved.live_helpers {
             self.prepare_helper(id)?;
+        }
+        if self.plans.targets.has_boxed_dispatcher()
+            && self.solved.boxed.iter().any(|arm| {
+                self.solved.live_instances.contains(arm.target.index())
+                    && self
+                        .index
+                        .view(arm.identity.template)
+                        .generator_controls
+                        .is_some()
+            })
+        {
+            self.prepare_helper(HelperId::Resume)?;
         }
         let mut exports = Vec::with_capacity(roots.len());
         for (i, witness) in roots.into_iter().enumerate() {

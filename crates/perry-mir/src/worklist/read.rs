@@ -1,0 +1,30 @@
+/// One position in an ordered traversal. The callee consumes it, including for a miss.
+pub struct Position(usize);
+
+impl Position {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.offset()))]
+    pub fn index(self) -> usize {
+        self.0
+    }
+}
+
+pub struct Reads {
+    #[cfg(verus_keep_ghost)]
+    log: Ghost<Seq<usize>>,
+}
+
+impl Reads {
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures Self::EMPTY.positions() == seq![]))]
+    pub const EMPTY: Self = Self {
+        #[cfg(verus_keep_ghost)]
+        log: verus_exec_expr!(Ghost(Seq::empty())),
+    };
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        ensures out.offset() == index, final(self).positions() == old(self).positions().push(index),
+    ))]
+    pub fn at(&mut self, index: usize) -> Position {
+        proof! { self.log@ = self.log@.push(index); }
+        Position(index)
+    }
+}

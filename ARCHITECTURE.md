@@ -91,6 +91,8 @@ A property read can select a data slot or call a getter. The solver tracks both 
 
 A named read checks its indexed slot and any overlapping computed writes or deletions. When a loop iterates a known set of names, the solver keeps each name paired with the values derived from that iteration. Copying a descriptor under the same name preserves that association. Two properties can still refer to the same function. A reassigned key or an unknown set of names requires the union of possible values.
 
+A descriptor inventory keeps precise keys for local reads. Across a call, an unresolved argument key becomes an unknown key with the same descriptor part. A local change wakes readers even when this exported key already exists.
+
 Checking presence, inspecting a descriptor and deleting a key do not read the property value. Copying takes a snapshot of own keys, checks each key’s current enumerability and then reads it. A getter can delete a later key. `Object.assign` writes through a target setter. Object spread creates an own data property.
 
 ### Narrowing
@@ -149,7 +151,7 @@ Dictionaries lower to arrays of key-value entry records, allowing MIR heap analy
 
 ## Optimization
 
-`ProgramFacts` computes interprocedural numeric refinements (integer domains and intervals with two-step loop widening), purity and allocation effects, parameter escape provenance, receiver presence, regex origins, promise outcomes, and heap summaries across recursive call cycles. The numeric analysis propagates ranges forward and bitwidth demand backward [[3]](#ref-3).
+`ProgramFacts` computes interprocedural numeric refinements (integer domains and intervals), purity and allocation effects, parameter escape provenance, receiver presence, promise outcomes, and heap summaries across recursive call cycles. The numeric analysis propagates ranges forward and bitwidth demand backward [[3]](#ref-3). For shared storage, widening preserves every integer representation that fits the combined range. A stronger demand on a result without a declared integer width schedules a pass over its return sites. Requests that arrive before the pass starts share it.
 Refinements select native `i32`, `i64`, `f64`, or lossless tagged 64-bit `perry.numeric` representations and specialize synchronous and asynchronous callees for known integer arguments. Numeric ranges and heap facts eliminate redundant access checks.
 
 A MIR heap cell shares layout constraints with cells that can hold the same value. Object references travel forward along value flow. Sharing a layout never adds the other cell’s objects to the source. This also applies to the fulfillment slot of a promise.
@@ -180,7 +182,8 @@ Code generation emits core export wrappers for `<export>` (plus `cabi_post_<expo
 
 A component has one linear memory backed by the `talc` allocator. `perry-wit --explain-tiers` reports its module-wide heap strategy and per-function statistics.
 
-- **Task regions** apply with memory checks off when emitted MIR contains no resource types or module initializer and `ProgramFacts` proves bounded allocation without suspension or reentry. Each task-scoped export bump-allocates in chunks growing from 4 KiB to 64 KiB, gives allocations above 16 KiB a dedicated chunk, and frees its region in bulk on exit (`cabi_post_<export>` for synchronous exports, while pure scalar exports bypass task setup).
+- **Task regions** apply with memory checks off when emitted MIR contains no resource types and `ProgramFacts` proves bounded allocation without suspension or reentry. Each task-scoped export bump-allocates in chunks growing from 4 KiB to 64 KiB, gives allocations above 16 KiB a dedicated chunk, and frees its region in bulk on exit (`cabi_post_<export>` for synchronous exports, while pure scalar exports bypass task setup).
+- **Fixed instance state** keeps a separate region for a bounded module initializer if later calls preserve all retained references. An export can overwrite bytes in a permanent buffer. Replacing a retained child through an alias requires collection.
 - **Precise collection** otherwise. Small objects allocate from non-moving, size-classed pages with mark bitmaps, swept after each marking, while larger objects receive dedicated pages that are marked during tracing and freed immediately upon collection when dead. Each record type carries a static pointer-offset descriptor so tracing skips opaque byte buffers and scalar payloads. Each activation keeps its references in a root frame on a chunked root stack whose frames never move: a reference is stored where it is defined, in a slot assigned over SSA interference, and slots of dead references are zeroed before the next safe point, so a collection mid-call sees exactly the live roots. Safe points also clear dead references in suspended frames. Task-end collection requires an empty root stack, no live host pins, and no registered tasks. It then runs if forced or due, or if all global roots are null.
 
 Non-escaping scalar records in synchronous functions that still require an address pack into one per-function activation frame (up to 448 bytes), reusing slots across loop iterations. Under precise collection the frame frees on return, while under task regions it reclaims with the task.

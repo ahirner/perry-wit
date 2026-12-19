@@ -2,8 +2,6 @@ declare function regex_split(text: string, regex: RegExp): (string | undefined)[
 declare function regex_replace(text: string, regex: RegExp, replacement: string): string;
 declare function regex_exec_from(text: string, regex: RegExp, start: number): (string | undefined)[] | null;
 declare function regex_set_last_index(regex: RegExp, value: number): void;
-declare function regex_index(match: (string | undefined)[]): number;
-declare function regex_groups(match: (string | undefined)[]): any;
 declare function regex_test(text: string, regex: RegExp): boolean;
 declare function regex_exec(text: string, regex: RegExp): (string | undefined)[] | null;
 declare function regex_match(text: string, regex: RegExp): (string | undefined)[] | null;
@@ -11,13 +9,8 @@ declare function regex_search(text: string, regex: RegExp): number;
 declare function regex_flags(regex: RegExp): string;
 declare function regex_source(regex: RegExp): string;
 
-declare function regex_input(match: (string | undefined)[]): string;
 declare function captureFree<T>(pattern: T): boolean;
 declare function regex_split_strings(text: string, regex: RegExp): string[];
-
-export function matchIndex(this: unknown): number { return regex_index(this); }
-export function matchInput(this: unknown): string { return regex_input(this); }
-export function matchGroups(this: unknown) { return regex_groups(this); }
 
 export function regexTest<T>(this: unknown, value: T): boolean {
   return regex_test(textOr(value, "undefined"), this);
@@ -78,8 +71,8 @@ function replaced<T, S, R>(receiver: T, search: S, replacement: R, all: boolean)
     for (let start = 0; start <= value.length;) {
       const match = regex_exec_from(value, search, start);
       if (match === null) { break; }
-      const at = regex_index(match);
-      const group = regex_groups(match);
+      const at = match.index;
+      const group = match.groups;
       const args: any[] = [];
       for (let i = 0; i < match.length; i++) { args.push(match[i]); }
       args.push(at, value);

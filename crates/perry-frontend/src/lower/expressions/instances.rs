@@ -328,18 +328,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return self.bridged_intrinsic(ctx, op, args);
             }
             (Generator { driver }, Expr::LinkGeneratorPrototype { obj, .. }) => {
-                use crate::engine::builtins::GeneratorKind;
-                let step = self.dynamic_operand(ctx, obj)?;
-                let (resume, kind) = match driver {
-                    Some(target) => {
-                        let resume = self
-                            .call_instance(ctx, target, &[step])?
-                            .ok_or_else(|| internal!("missing generator resume function"))?;
-                        (resume, GeneratorKind::Async)
-                    }
-                    None => (step, GeneratorKind::Sync),
-                };
-                self.generator_object(ctx, resume, kind)?
+                self.generator_object(ctx, obj, driver)?
             }
             (Literal(value), _) => return self.source_operand(ctx, value, expected, required),
             (Regex(None), _) => {
@@ -493,7 +482,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         )
                     }
                     Some(context)
-                        if !(spread && ty == crate::engine::types::Ty::DYNAMIC
+                        if !(spread && ty == Ty::DYNAMIC
                             || self.shapes.types.source.is_promise_ty(ty))
                             && matches!(
                                 Kind::of(ctx, present_type(ctx, context)),
@@ -627,11 +616,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 args,
             )?,
             (TimerClear { arg_ty }, Expr::Call { args, .. }) => {
-                self.clear_timer_args(
-                    ctx,
-                    arg_ty.is_some_and(|t| !matches!(t, Ty::VOID | Ty::NULL)),
-                    args,
-                )?;
+                self.clear_timer_args(ctx, arg_ty.is_some_and(|t| t.absence().is_none()), args)?;
                 if !required {
                     return Ok(None);
                 }

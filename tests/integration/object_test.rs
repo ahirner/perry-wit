@@ -1,6 +1,53 @@
 use crate::node_oracle::assert_numbers;
 
 #[test]
+fn property_reads_preserve_identity_effects_and_absence() -> anyhow::Result<()> {
+    let lookup = include_str!("../fixtures/observations/lookup.js");
+    let storage = include_str!("../fixtures/observations/storage.js");
+    let tools = include_str!("../fixtures/observations/tools.js");
+    for (name, source, expected) in [
+        ("lookup.js", lookup, 9.),
+        ("storage.js", storage, 23.),
+        ("tools.js", tools, 5.),
+    ] {
+        // The raw Core export must have a numeric ABI even when run() reads a dynamic field.
+        let probe = format!(
+            "{source}\nexport function probe() {{ const value = run(); return typeof value === 'number' ? +value : NaN }}"
+        );
+        crate::node_oracle::assert_exports(name, &probe, &[("probe", &[], expected)])?;
+    }
+    assert_numbers(
+        r#"
+        function position(match: any) { return match.index; }
+        export function run(found: number) {
+            try { return +position(/b/.exec(found ? "ab" : "a")); }
+            catch (e) { return e instanceof TypeError ? -1 : -2; }
+        }
+        function read(this: Counter) { return this.count }
+        class Counter {
+            count = 0
+            get next() { this.count++; return read }
+        }
+        export function calls() {
+            const cell = new Counter()
+            return 10 * cell.next() + cell.next.call(cell)
+        }
+        "#,
+        &[("run", &[1.], 1.), ("run", &[0.], -1.), ("calls", &[], 12.)],
+    )?;
+    for source in [
+        include_str!("../fixtures/observations/iterator.ts"),
+        include_str!("../fixtures/observations/reentry.ts"),
+    ] {
+        assert_numbers(
+            source,
+            &[("run", &[1.], 1.), ("run", &[0.], 7.), ("run", &[-1.], 7.)],
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn recursive_union_stabilizes_a_fold_accumulator() -> anyhow::Result<()> {
     assert_numbers(
         r#"

@@ -3,6 +3,10 @@ use perry_wit_diagnostics::Result;
 use pliron::context::Context;
 use std::collections::BTreeMap;
 
+macro_rules! proof {
+    ($($tokens:tt)*) => {};
+}
+
 mod lower;
 pub use lower::{ExportTarget, LoweredProgram, MAIN};
 mod completion;

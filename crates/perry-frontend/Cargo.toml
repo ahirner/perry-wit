@@ -15,8 +15,10 @@ perry-wit-diagnostics.workspace = true
 perry-contract.workspace = true
 wit-parser.workspace = true
 pliron.workspace = true
+hashbrown = { version = "0.17", default-features = false }
 indexmap = "2"
 rustc-hash = "2"
+smallvec = { version = "1", features = ["union"] }
 serde_json.workspace = true
 swc_ecma_utils = "37.1"
 swc_ecma_visit = "31.0"

@@ -68,6 +68,7 @@ pub(crate) enum NativeBody {
     },
     Settle(solve::Settler),
     BoxedDispatcher,
+    GeneratorResume,
     Dispatcher(solve::Dispatcher),
     Timer(TimerSchedule, solve::CallTarget),
 }
@@ -149,6 +150,10 @@ impl<T: Copy> CallTargets<T> {
         self.helpers.contains_key(&solve::HelperId::Boxed)
     }
 
+    pub(crate) fn generator_resume(&self) -> Option<T> {
+        self.helpers.get(&solve::HelperId::Resume).copied()
+    }
+
     pub(crate) fn helper(&self, id: solve::HelperId) -> Result<T> {
         self.helpers
             .get(&id)
@@ -168,8 +173,7 @@ impl<T: Copy> CallTargets<T> {
 
 #[derive(Default)]
 pub(crate) struct InstancePlans<'s> {
-    pub(crate) generated_calls: types::IdxVec<types::InstanceId, solve::GeneratedCalls>,
-    shared_calls: std::collections::BTreeMap<solve::Runtime, types::InstanceId>,
+    pub(crate) generated_calls: solve::GeneratedCalls,
     pub(crate) boxed: indexmap::IndexMap<types::BoxedId, solve::DispatchArm>,
     pub(crate) builtin_value_reads: BitSet,
     pub(crate) dispatch_arms: solve::DispatchArms,
@@ -253,7 +257,8 @@ impl<'s> Specialization<'s> {
             || self.flags.reads_to_string_tag
             || self
                 .instances
-                .shared_calls
+                .generated_calls
+                .shared
                 .contains_key(&solve::Runtime::StackAccessors)
     }
 
@@ -280,31 +285,20 @@ pub(crate) fn lower_module<'r>(
     world: &crate::wit::WorldTypes<'_>,
 ) -> Result<crate::LoweredProgram<'r>> {
     let mut types = TypeTable::new();
-    let decls = crate::shapes::Declarations::new(
-        ctx,
-        &source.declarations.interfaces,
-        &source.declarations.type_aliases,
-        &source.declarations.imports,
-        &source.bodies.classes,
-        world,
-        &source.locations,
-    )?;
-    types.bind_imports(ctx, &decls);
-    let mut index = ModuleIndex::build(
+    let (mut index, decls) = ModuleIndex::build(
         ctx,
         &source.bodies,
         &source.declarations,
         &source.locations,
-        &decls,
+        world,
         &mut types,
-    );
+    )?;
     let resources = std::mem::take(&mut source.resources);
-    let location_types = std::mem::take(&mut index.location_types);
     let (solved, exports) = solve::solve(
         ctx,
         &source,
         (exports, resources),
-        (&index, location_types),
+        &index,
         &decls,
         &mut types,
     )?;
@@ -319,7 +313,6 @@ pub(crate) fn lower_module<'r>(
     )?;
     drop(solved.inst_sites);
     instances.generated_calls = solved.generated_calls;
-    instances.shared_calls = solved.shared_calls;
     instances.boxed = solved
         .boxed
         .iter_enumerated()
@@ -356,10 +349,10 @@ pub(crate) fn lower_module<'r>(
 }
 
 impl<'s> InstancePlans<'s> {
-    pub(crate) fn boxed_arm(&self, id: types::BoxedId) -> Result<(usize, &solve::DispatchArm)> {
+    pub(crate) fn boxed_arm(&self, id: types::BoxedId) -> Result<(u64, &solve::DispatchArm)> {
         self.boxed
             .get_full(&id)
-            .map(|(index, _, arm)| (index, arm))
+            .map(|(index, _, arm)| (perry_mir::function::arm(index), arm))
             .ok_or_else(|| perry_wit_diagnostics::internal!("unreachable function object"))
     }
 
@@ -410,11 +403,16 @@ impl<'s> InstancePlans<'s> {
         site: Option<types::ExprIdx>,
         function: solve::Runtime,
     ) -> Option<types::InstanceId> {
-        if let Some(&target) = self.shared_calls.get(&function) {
-            return Some(target);
-        }
-        let id = arm.or_else(|| self.decisions.instance(owner))?;
-        function.generated(&self.generated_calls[id], site)
+        self.generated_calls
+            .target(self.runtime_owner(owner, arm), site, function)
+    }
+
+    pub(crate) fn runtime_owner(
+        &self,
+        owner: BodyOwner,
+        arm: Option<types::InstanceId>,
+    ) -> Option<types::InstanceId> {
+        arm.or_else(|| self.decisions.instance(owner))
     }
 
     pub(crate) fn site(
@@ -430,7 +428,7 @@ impl<'s> InstancePlans<'s> {
 
 #[cfg(test)]
 mod tests {
-    use super::types::{TemplateId, Ty, TypeTable};
+    use super::types::{Join, TemplateId, Ty, TypeTable};
     use crate::Absence;
     use perry_hir::types::Type as HirType;
     use pliron::context::Context;
@@ -455,7 +453,8 @@ mod tests {
         let absent = table.union(&[Ty::NULL, Ty::VOID]);
         assert_eq!(
             table.strip_nullish(absent),
-            (Ty::NEVER, Some(Absence::Both))
+            (Ty::NEVER, Some(Absence::Both)),
+            "lost an absent alternative"
         );
 
         let (defined, abs) = table.strip_nullish(u3);
@@ -468,6 +467,27 @@ mod tests {
         let f1 = table.func(TemplateId::test_id(1).uncaptured());
         let f2 = table.func(TemplateId::test_id(2).uncaptured());
         assert_ne!(f1, f2);
+        let nullable_fn = table.union(&[f1, Ty::NULL]);
+        let mixed = table.union(&[f1, Ty::STRING]);
+        assert!(table.is_function_set(nullable_fn));
+        assert!(!table.is_function_set(absent));
+        assert!(!table.is_function_set(mixed));
+
+        let captures = Some((1, true));
+        let pattern = table.regex(perry_mir::RegexShape {
+            global: Some(true),
+            captures,
+        });
+        let single = table.regex(perry_mir::RegexShape {
+            global: Some(false),
+            captures,
+        });
+        let common = table.regex(perry_mir::RegexShape {
+            global: None,
+            captures,
+        });
+        let optional = table.union(&[common, Ty::VOID]);
+        assert_eq!(table.union(&[single, Ty::VOID, pattern]), optional);
 
         let a = table.property("a", Ty::NUMBER, false);
         let b = table.property("b", Ty::STRING, false);

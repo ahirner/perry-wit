@@ -93,13 +93,15 @@ pub enum Exports {
 /// Lower a canonicalized MIR module and encode it as a core Wasm module that still imports
 /// runtime and standard-library functions from `HELPER_MODULE`.
 pub fn compile(
-    ctx: &mut Context,
-    mir: &ModuleOp,
+    mut context: Context,
+    mir: ModuleOp,
     exports: &Exports,
-    analyses: &mut AnalysisManager,
+    analyses: AnalysisManager,
     allocation_report: Option<&mut String>,
 ) -> Result<Vec<u8>> {
-    let (wasm, data, memory) = module::lower(ctx, mir, exports, analyses, allocation_report)?;
+    let ctx = &mut context;
+    let (wasm, data, memory) = module::lower(ctx, &mir, exports, analyses, allocation_report)?;
+    pliron::operation::Operation::erase(mir.get_operation(), ctx);
     let mut cleanup = Passes::default();
     cleanup.add_pass(SimplifyCFGPass);
     cleanup.add_pass(DCEPass);

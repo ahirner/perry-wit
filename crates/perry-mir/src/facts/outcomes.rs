@@ -2,24 +2,7 @@ use super::*;
 use crate::{ForeignOp, PromiseResolvedOp, PromiseValueOp, foreign::FulfilledInputs};
 use pliron::{builtin::op_interfaces::OneResultInterface, irbuild::IRStatus, pass::PassResult};
 
-/// Promise states possible now or after settlement. No bits means no producer reached the value.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Outcomes(u8);
-
 impl Outcomes {
-    pub(super) const PENDING: Self = Self(1);
-    pub(super) const FULFILLED: Self = Self(2);
-    pub(super) const REJECTED: Self = Self(4);
-    pub(super) const ANY: Self = Self(7);
-
-    pub(super) fn join(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    pub(super) fn may_reject(self) -> bool {
-        self.0 & Self::REJECTED.0 != 0
-    }
-
     pub(super) fn unknown(ctx: &Context, mut ty: TypeHandle) -> Self {
         while let Some(inner) = crate::optional::optional_value(ctx, ty) {
             ty = inner;
