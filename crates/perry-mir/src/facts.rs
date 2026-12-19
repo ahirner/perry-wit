@@ -28,14 +28,14 @@ use std::collections::BTreeSet;
 
 mod carriers;
 mod domains;
-use carriers::{ArgumentDomain, Fact, Range, ResultDomain};
+use carriers::{Fact, Range};
 use perry_abi::layout::numeric::{Integer, Interval};
 pub(crate) mod guards;
 mod heap;
 pub(crate) mod paths;
 mod ports;
 mod rewrite;
-use ports::{Argument, Contract, Dependency, Port};
+use ports::{Argument, ArgumentDomain, Contract, Dependency, Port, ResultDomain};
 mod requirements;
 use requirements::{Demand, Rows, Width, declared};
 mod binding;
@@ -79,32 +79,36 @@ pub fn wit_signature(ctx: &Context, function: &FuncOp) -> Option<TypeHandle> {
         .map(|attr| attr.get_type(ctx))
 }
 
-/// The attached WIT signature as the function type `set_wit_signature` stores.
-fn wit_function_type(
-    ctx: &Context,
-    function: &FuncOp,
-) -> Result<Option<TypedHandle<FunctionType>>> {
-    wit_signature(ctx, function)
-        .map(|signature| TypedHandle::<FunctionType>::from_handle(signature, ctx))
-        .transpose()
-}
+type Declared = Signature<Option<Integer>, Option<Integer>>;
 
-/// The integer domains of `signature`'s arguments and results (`None` where not an integer).
-fn integer_signature(
-    ctx: &Context,
-    signature: TypedHandle<FunctionType>,
-) -> (Vec<Option<Integer>>, Vec<Option<Integer>>) {
-    let signature = signature.deref(ctx);
-    let integers = |types: Vec<TypeHandle>| {
-        types
-            .into_iter()
-            .map(|ty| Integer::from_type(ctx, ty))
-            .collect()
-    };
-    (
-        integers(signature.arg_types()),
-        integers(signature.res_types()),
-    )
+impl Declared {
+    fn of(ctx: &Context, ty: TypedHandle<FunctionType>) -> Self {
+        let ty = ty.deref(ctx);
+        let domains = |types: Vec<TypeHandle>| {
+            types
+                .into_iter()
+                .map(|t| Integer::from_type(ctx, t))
+                .collect()
+        };
+        Self {
+            args: domains(ty.arg_types()),
+            results: domains(ty.res_types()),
+        }
+    }
+
+    fn bind(&self, external: bool) -> Signature {
+        Signature {
+            args: self.args.iter().map(|&a| a.into()).collect(),
+            results: self
+                .results
+                .iter()
+                .map(|&r| match r {
+                    None if external => ResultDomain::Original,
+                    _ => r.into(),
+                })
+                .collect(),
+        }
+    }
 }
 
 /// Functions the host or the runtime enters: exports, the module initializer and `main`.
@@ -126,57 +130,49 @@ pub fn specialized_implementation(ctx: &Context, function: &FuncOp) -> Identifie
         .unwrap_or_else(|| function.get_symbol_name(ctx))
 }
 
-impl Key {
-    /// The context of `function` for integer argument and result domains, no numeric arguments.
-    fn new(
-        function: Identifier,
-        args: Vec<Option<Integer>>,
-        results: Vec<Option<Integer>>,
-        specialize: bool,
-    ) -> Self {
-        Self {
-            function,
-            signature: Signature {
-                args: args.into_iter().map(ArgumentDomain::from).collect(),
-                results: results.into_iter().map(ResultDomain::from).collect(),
-            },
-            specialize,
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 enum Constraint {
     Op {
         op: Ptr<Operation>,
         kind: OperationKind,
     },
-    Edge {
-        from: Value,
-        to: Value,
-    },
+    Edge(usize),
+}
+
+struct Edge {
+    from: Value,
+    to: Value,
+    promise: bool,
 }
 
 struct Body {
     function: FuncOp,
     /// The function's own type, resolved once so later phases need not re-check it.
     signature: TypedHandle<FunctionType>,
-    constraints: Vec<Constraint>,
+    constraints: Box<[Constraint]>,
+    edges: Box<[Edge]>,
     dependents: HMap<Value, Vec<Dependency>>,
     parameters: ISet<Value>,
     returns: Rows<Value>,
-    declared_args: Vec<Option<Integer>>,
-    declared_results: Vec<Option<Integer>>,
+    wit: Option<Declared>,
     effects: crate::effects::LocalEffects,
     external: bool,
     has_integer_constraints: bool,
 }
 
 impl Body {
+    fn declared_args(&self) -> &[Option<Integer>] {
+        self.wit.as_ref().map_or(&[], |w| &w.args)
+    }
+
+    fn declared_results(&self) -> &[Option<Integer>] {
+        self.wit.as_ref().map_or(&[], |w| &w.results)
+    }
+
     fn contract(&self, asynchronous: bool) -> Contract<'_> {
         Contract {
-            args: &self.declared_args,
-            results: &self.declared_results,
+            args: self.declared_args(),
+            results: self.declared_results(),
             asynchronous,
         }
     }
@@ -184,6 +180,7 @@ impl Body {
     fn new(ctx: &Context, function: FuncOp, effects: crate::effects::LocalEffects) -> Result<Self> {
         let fn_ty = function.get_type(ctx);
         let mut constraints = Vec::new();
+        let mut edges = Vec::new();
         let mut dependents: HMap<Value, Vec<Dependency>> = HMap::new();
         let mut listen = |value, constraint, port| {
             dependents
@@ -192,9 +189,12 @@ impl Body {
                 .push(Dependency { constraint, port });
         };
         let mut returns = Vec::<ISet<Value>>::new();
-        let signature = wit_function_type(ctx, &function)?;
+        let wit = wit_signature(ctx, &function)
+            .map(|ty| TypedHandle::<FunctionType>::from_handle(ty, ctx))
+            .transpose()?
+            .map(|ty| Declared::of(ctx, ty));
         let exported = crate::calls::is_exported(ctx, &function);
-        let mut has_integer_constraints = !exported && signature.is_some();
+        let mut has_integer_constraints = !exported && wit.is_some();
         for (_, op) in crate::block_operations(ctx, &function) {
             let index = constraints.len();
             let kind = OperationKind::classify(ctx, op);
@@ -226,48 +226,48 @@ impl Body {
             {
                 has_integer_constraints = true;
             }
-            if let OperationKind::Call { .. } = kind {
-                for (position, value) in op.deref(ctx).operands().enumerate() {
+            // Branch conditions have fixed demand. Edge constraints handle forwarded values.
+            let call = matches!(kind, OperationKind::Call { .. });
+            if call || op.deref(ctx).get_num_successors() == 0 {
+                for (i, value) in op.deref(ctx).operands().enumerate() {
+                    let port = if call {
+                        Port::Input(i, Argument::of(ctx, value))
+                    } else {
+                        Port::Operand
+                    };
+                    listen(value, index, port);
+                }
+                for (i, value) in op.deref(ctx).results().enumerate() {
                     listen(
                         value,
                         index,
-                        Port::Input(position, Argument::of(ctx, value)),
+                        if call { Port::Output(i) } else { Port::Demand },
                     );
-                }
-                for (position, value) in op.deref(ctx).results().enumerate() {
-                    listen(value, index, Port::Output(position));
-                }
-            } else if op.deref(ctx).get_num_successors() == 0 {
-                // Branch conditions have a fixed demand. Changes to forwarded values
-                // already reach their destinations through the edge constraints.
-                for value in op.deref(ctx).operands().chain(op.deref(ctx).results()) {
-                    listen(value, index, Port::Local);
                 }
             }
             for (position, to) in pliron_control::forwarded_arguments(ctx, op) {
                 let from = op.deref(ctx).get_operand(position);
                 let index = constraints.len();
-                constraints.push(Constraint::Edge { from, to });
-                listen(from, index, Port::Local);
-                listen(to, index, Port::Local);
+                let promise = from.get_type(ctx).deref(ctx).is::<PromiseType>();
+                constraints.push(Constraint::Edge(edges.len()));
+                edges.push(Edge { from, to, promise });
+                listen(from, index, Port::Operand);
+                let port = if promise {
+                    Port::JoinedPromise
+                } else {
+                    Port::Demand
+                };
+                listen(to, index, port);
             }
         }
-        let (declared_args, declared_results) = match signature {
-            Some(signature) => integer_signature(ctx, signature),
-            None => {
-                let ty = fn_ty.deref(ctx);
-                (
-                    vec![None; ty.arg_types().len()],
-                    vec![None; ty.res_types().len()],
-                )
-            }
-        };
         Ok(Self {
-            external: exported || signature.is_some(),
+            external: exported || wit.is_some(),
+            wit,
             function,
             signature: fn_ty,
             effects,
-            constraints,
+            constraints: constraints.into(),
+            edges: edges.into(),
             dependents,
             parameters: function
                 .get_entry_block(ctx)
@@ -280,8 +280,6 @@ impl Body {
                     .map(|sites| sites.into_iter().collect())
                     .collect(),
             ),
-            declared_args,
-            declared_results,
             has_integer_constraints,
         })
     }
@@ -601,9 +599,19 @@ impl Solver {
         let dependents = body.dependents.get(&value).into_iter().flatten();
         let parameter = body.parameters.get_index_of(&value);
         let mut request = None;
+        let demanded = change.is_some_and(|(before, after)| before.demand() != after.demand());
+        let forward =
+            !demanded || change.is_some_and(|(a, b)| a.facts().domain != b.facts().domain);
         for &Dependency { constraint, port } in dependents {
+            match port {
+                Port::Demand | Port::Output(_) if !demanded => continue,
+                Port::Operand if !forward => continue,
+                _ => {}
+            }
             self.work.insert(Work::Operation(id, constraint));
-            if let Some(position) = port.argument(change) {
+            if let Port::Input(position, _) = port
+                && change.is_none_or(|(a, b)| a.facts().parameter() != b.facts().parameter())
+            {
                 self.work.insert(Work::Argument(id, constraint, position));
             }
             if let Some((before, after)) = change
@@ -630,8 +638,8 @@ impl Solver {
         }
         if self.analysis.keys[id].specialize
             && let Some(position) = parameter
-            && change.is_some_and(|(before, after)| before.demand() != after.demand())
-            && declared(&body.declared_args, position).is_none()
+            && demanded
+            && declared(body.declared_args(), position).is_none()
         {
             for &(caller, index) in &self.analysis.states[id].callers {
                 self.work.insert(Work::Argument(caller, index, position));
@@ -735,16 +743,20 @@ impl Analysis for ProgramFacts {
             .bodies
             .keys()
             .any(|name| name.as_ref() == crate::globals::INITIALIZER);
-        let has_integer_constraints = solver.analysis.bodies.values().any(|body| {
-            body.has_integer_constraints
-                || persistent && wit_signature(ctx, &body.function).is_some()
-        });
+        let has_integer_constraints = solver
+            .analysis
+            .bodies
+            .values()
+            .any(|body| body.has_integer_constraints || persistent && body.wit.is_some());
         for function in functions {
             let name = function.get_symbol_name(ctx);
-            let ty = solver.analysis.bodies[&name].signature;
-            let (args, results) = integer_signature(ctx, ty);
-            let generic =
-                solver.allocate_context(ctx, Key::new(name.clone(), args, results, false))?;
+            let declared = Declared::of(ctx, solver.analysis.bodies[&name].signature);
+            let key = Key {
+                function: name.clone(),
+                signature: declared.bind(false),
+                specialize: false,
+            };
+            let generic = solver.allocate_context(ctx, key)?;
             solver
                 .analysis
                 .generic
@@ -758,18 +770,12 @@ impl Analysis for ProgramFacts {
             {
                 continue;
             }
-            let signature = wit_function_type(ctx, &function)?;
-            if signature.is_none() && !(has_integer_constraints && is_entry(ctx, &function)) {
+            let wit = solver.analysis.bodies[&name].wit.as_ref();
+            if wit.is_none() && !(has_integer_constraints && is_entry(ctx, &function)) {
                 continue;
             }
-            let (args, results) = integer_signature(ctx, signature.unwrap_or(ty));
-            let mut key = Key::new(name, args, results, true);
-            for result in &mut key.signature.results {
-                if *result == ResultDomain::Inferred {
-                    *result = ResultDomain::Original;
-                }
-            }
-            let id = solver.admit(ctx, &key.function, key.signature)?;
+            let signature = wit.unwrap_or(&declared).bind(true);
+            let id = solver.admit(ctx, &name, signature)?;
             solver.analysis.roots.push((function, id));
         }
         while let Some(item) = solver.work.pop() {

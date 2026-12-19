@@ -565,10 +565,10 @@ impl Facts {
                 Target::Named(id) => self.origins.owner(self.origins.objects[id].name),
                 Target::Residual(owner) => owner,
             };
-            self.subscriptions.record(
+            self.subscriptions.announce(
                 &mut self.pending,
                 Fact::Prototypes(owner),
-                Execution::Initial,
+                Some(Execution::Initial),
             );
         }
         match target {
@@ -588,10 +588,12 @@ impl Facts {
 
     fn call_interest(&mut self, id: OriginId, which: CallProbe, offer: Interest) -> Interest {
         let state = &mut self.origins.objects[id].calls[which as usize];
-        if state.advance(offer) {
-            self.subscriptions.mark(&mut self.pending, Fact::Origin(id));
+        let changed = state.advance(offer);
+        let delivery = *state;
+        if changed {
+            self.mark(Fact::Origin(id));
         }
-        *state
+        delivery
     }
 
     fn publish(&mut self, id: OriginId) {

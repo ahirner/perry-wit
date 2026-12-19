@@ -1,4 +1,4 @@
-use super::{Demand, Fact, Integer, Range, ResultDomain, Width};
+use super::{Demand, Fact, Integer, Range};
 use crate::{Absence, join::Monotone};
 
 /// Promise states possible now or after settlement. No bits means no producer reached the value.
@@ -22,6 +22,7 @@ impl Outcomes {
 
 /// Possible present, null and undefined states; the empty set is an unreachable value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(Structural))]
 pub(crate) struct Presence {
     pub(super) present: bool,
     pub(super) absent: Option<Absence>,
@@ -101,27 +102,33 @@ impl ValueState {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.facts()))]
     pub(super) fn facts(&self) -> ValueFacts {
-        self.facts
+        match self.demand {
+            Demand::Original => ValueFacts {
+                domain: Fact::Original,
+                ..self.facts
+            },
+            _ => self.facts,
+        }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
     pub(super) fn demand(&self) -> Demand {
         self.demand
     }
 
-    pub(super) fn require(&mut self, incoming: Demand) -> bool {
-        if !self.demand.advance(incoming) {
-            return false;
-        }
-        if self.demand == Demand::Original {
-            self.facts.domain = Fact::Original;
-        }
-        true
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures old(self).required(*final(self), d, out)))]
+    pub(super) fn require(&mut self, d: Demand) -> bool {
+        self.demand.advance(d)
     }
 
-    pub(super) fn update(&mut self, incoming: ValueFacts, specialize: bool) -> (bool, bool) {
-        let representation = Representation::value(specialize && self.demand != Demand::Original);
-        self.facts.join(incoming, representation)
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures old(self).updated(*final(self), input, out)))]
+    pub(super) fn update(&mut self, input: ValueFacts, specialize: bool) -> (bool, bool) {
+        let before = self.facts();
+        let (_, widened) = self.facts.join(input, Representation::Value { specialize });
+        (before != self.facts(), widened)
     }
 }
 
@@ -137,21 +144,10 @@ pub(super) struct ValueFacts {
     pub(super) expanded: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub(super) enum Representation {
-    Original,
-    Specialized,
+    Value { specialize: bool },
     Storage,
-}
-
-impl Representation {
-    pub(super) fn value(specialize: bool) -> Self {
-        if specialize {
-            Self::Specialized
-        } else {
-            Self::Original
-        }
-    }
 }
 
 impl ValueFacts {
@@ -178,80 +174,76 @@ impl ValueFacts {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        self.carrier(other, out, false),
+        self.domain.wide() || other.domain.wide() ==> out.wide(),
+    ))]
     pub(super) fn joined_domain(self, other: Self) -> Fact {
-        self.domain.join(other.domain, self.range, other.range)
+        let (integer, extra) = match (self.domain, other.domain) {
+            (Fact::Bottom, fact) | (fact, Fact::Bottom) => return fact,
+            (Fact::Numeric, _) | (_, Fact::Numeric) => return Fact::Numeric,
+            (Fact::Original, fact) | (fact, Fact::Original) => {
+                return if fact.needs_lossless_64() {
+                    Fact::Numeric
+                } else {
+                    Fact::Original
+                };
+            }
+            (Fact::Literal, Fact::Literal) => return Fact::Literal,
+            (Fact::Literal, Fact::Integer(i)) => (i, self.range),
+            (Fact::Integer(i), Fact::Literal) => (i, other.range),
+            (Fact::Integer(a), Fact::Integer(b)) => (a, Range::Bounds(b.limits())),
+        };
+        match extra {
+            Range::Bottom => Fact::Integer(integer),
+            Range::Unknown => Fact::Numeric,
+            Range::Bounds(interval) => match interval.include(integer) {
+                Some(domain) => Fact::Integer(domain),
+                None => Fact::Numeric,
+            },
+        }
     }
 
     /// Returns whether facts changed and whether an interval widened. Storage joins widen
     /// immediately, while SSA values and return summaries allow one exact expansion first.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        old(self).grew(other, representation is Storage, *final(self), out),
+    ))]
     pub(super) fn join(&mut self, other: Self, representation: Representation) -> (bool, bool) {
         let common = self.joined_domain(other);
-        let domain = if representation == Representation::Original && common == Fact::Numeric {
-            Fact::Original
-        } else {
-            common
+        let use_original = match representation {
+            Representation::Value { specialize } => !specialize && common == Fact::Numeric,
+            // A common integer can be wider than every input (e.g. I32 and U32).
+            Representation::Storage => {
+                common.needs_lossless_64()
+                    && !self.domain.needs_lossless_64()
+                    && !other.domain.needs_lossless_64()
+            }
         };
-        let mut hull = self.range;
-        let expanded = hull.advance(other.range)
-            && matches!(
-                (self.range, other.range),
-                (Range::Bounds(_), Range::Bounds(_))
-            );
-        let range = if expanded && (self.expanded || representation == Representation::Storage) {
-            let floor = match (representation, domain) {
-                (Representation::Storage, _) | (Representation::Specialized, Fact::Literal) => {
-                    Range::Bottom
-                }
-                (_, Fact::Integer(i)) => Range::Bounds(i.limits()),
-                _ => Range::Unknown,
-            };
-            self.range.widen(hull, floor)
-        } else {
-            hull
-        };
-        let joined = Self {
-            domain,
-            range,
+        let hull = self.range.join(other.range);
+        let mut joined = Self {
+            domain: if use_original { Fact::Original } else { common },
+            range: hull,
             presence: self.presence.join(other.presence),
             regex: self.regex.join(other.regex),
             outcome: self.outcome.join(other.outcome),
-            expanded: self.expanded || expanded,
+            expanded: self.expanded,
         };
+        if let (Range::Bounds(old), Range::Bounds(next)) = (self.range, &mut joined.range) {
+            let moving = old != *next;
+            joined.expanded |= moving;
+            if moving && (self.expanded || matches!(representation, Representation::Storage)) {
+                let (_, limits) = next.coverage();
+                if next.lower < old.lower {
+                    next.lower = limits.lower;
+                }
+                if next.upper > old.upper {
+                    next.upper = limits.upper;
+                }
+            }
+        }
         let changed = *self != joined;
         *self = joined;
-        (changed, range != hull)
-    }
-}
-
-impl ResultDomain {
-    pub(super) fn return_value(
-        self,
-        mut value: ValueFacts,
-        declared: Option<Integer>,
-        external: bool,
-    ) -> (ValueFacts, Demand) {
-        let demand = match (self, declared) {
-            (Self::Original, _) => {
-                value.domain = Fact::Original;
-                Demand::Observed(None)
-            }
-            (_, Some(width)) => {
-                value.range = value.domain.cast_range(value.range, width);
-                value.domain = Fact::Integer(width);
-                Demand::Truncated(Width::Fixed(width))
-            }
-            (Self::Integer(width), None) => {
-                if value.domain == Fact::Literal {
-                    value.domain =
-                        value
-                            .domain
-                            .join(Fact::Integer(width), value.range, Range::Bottom);
-                }
-                Demand::Truncated(Width::Fixed(width))
-            }
-            (Self::Inferred, None) if external => Demand::Observed(None),
-            (Self::Inferred, None) => Demand::None,
-        };
-        (value, demand)
+        (changed, self.range != hull)
     }
 }

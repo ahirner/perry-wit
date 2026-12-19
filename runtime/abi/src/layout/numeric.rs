@@ -1,6 +1,6 @@
 macro_rules! tags {
     ($($name:ident = $value:literal as $raw:ident),+;
-        $($width:literal => $unsigned:ident = $u:literal, $signed:ident = $s:literal as $int:ident);+ $(;)?) => {
+        $($ud:ident, $sd:ident => $unsigned:ident = $u:literal, $signed:ident = $s:literal as $int:ident);+ $(;)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         #[cfg_attr(verus_keep_ghost, verus_verify)]
         #[repr(i32)]
@@ -57,7 +57,7 @@ macro_rules! tags {
 
             pub fn new(bits: u32, signed: bool) -> Option<Self> {
                 match bits {
-                    $($width => Some(if signed { Self::$int } else { Self::$unsigned }),)+
+                    $($ud::BITS => Some(if signed { Self::$int } else { Self::$unsigned }),)+
                     _ => None,
                 }
             }
@@ -72,15 +72,43 @@ macro_rules! tags {
                 matches!(self.kind().integer_signed(), Some(true))
             }
 
-            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures bounds.best(out)))]
-            pub fn covering(bounds: Interval) -> Option<Self> {
+            #[cfg_attr(verus_keep_ghost, verus_spec(returns self.range()))]
+            pub fn limits(self) -> Interval {
+                match self {
+                    $(Self::$unsigned => Interval { lower: 0, upper: $ud::MAX as i128 },
+                      Self::$int => Interval { lower: $sd::MIN as i128, upper: $sd::MAX as i128 },)+
+                }
+            }
+
+            pub fn register(self) -> Self {
+                if self.bits() >= 32 {
+                    self
+                } else if self.signed() {
+                    Self::I32
+                } else {
+                    Self::U32
+                }
+            }
+        }
+
+        impl Interval {
+            /// The narrowest matching integer and the largest interval preserving all matches.
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.best(out.0), self.maximal(out.1)))]
+            pub fn coverage(self) -> (Option<Integer>, Self) {
                 $(
-                    let candidate = if bounds.lower < 0 { Self::$int } else { Self::$unsigned };
-                    if bounds.within(candidate.limits()) {
-                        return Some(candidate);
+                    let unsigned = Integer::$unsigned.limits();
+                    let signed = Integer::$int.limits();
+                    match (self.within(unsigned), self.within(signed)) {
+                        (true, true) => {
+                            let both = Self { lower: unsigned.lower, upper: signed.upper };
+                            return (Some(Integer::$unsigned), both);
+                        }
+                        (true, false) => return (Some(Integer::$unsigned), unsigned),
+                        (false, true) => return (Some(Integer::$int), signed),
+                        _ => {}
                     }
                 )+
-                None
+                (None, Interval::FULL)
             }
         }
     }
@@ -89,27 +117,29 @@ macro_rules! tags {
 tags! {
     Float = 0 as FLOAT, Signed = 1 as SIGNED, Unsigned = 2 as UNSIGNED,
     Undefined = 3 as UNDEFINED, Null = 4 as NULL, Omitted = 5 as OMITTED;
-    8 => U8 = 6, S8 = 7 as I8;
-    16 => U16 = 8, S16 = 9 as I16;
-    32 => U32 = 10, S32 = 11 as I32;
-    64 => U64 = 12, S64 = 13 as I64;
+    u8, i8 => U8 = 6, S8 = 7 as I8;
+    u16, i16 => U16 = 8, S16 = 9 as I16;
+    u32, i32 => U32 = 10, S32 = 11 as I32;
+    u64, i64 => U64 = 12, S64 = 13 as I64;
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, derive(Structural), verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interval {
     pub lower: i128,
     pub upper: i128,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Interval {
     pub const FULL: Self = Self {
         lower: i128::MIN,
         upper: i128::MAX,
     };
+    /// Every integer in [-2^53, 2^53] is exactly representable in an f64.
     pub const CONSECUTIVE_DOUBLES: Self = Self {
-        lower: -1 << 53u32,
-        upper: 1 << 53u32,
+        lower: -9_007_199_254_740_992,
+        upper: 9_007_199_254_740_992,
     };
 
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.span(other)))]
@@ -127,49 +157,13 @@ impl Interval {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.span(domain.range()).best(out)))]
     pub fn include(self, domain: Integer) -> Option<Integer> {
-        let bounds = self.hull(domain.limits());
-        Integer::covering(bounds)
-    }
-
-    /// Largest interval that preserves every available fixed-width representation.
-    pub fn envelope(self) -> Self {
-        let Some(domain) = Integer::covering(self) else {
-            return Self::FULL;
-        };
-        let mut limits = domain.limits();
-        // Nonnegative values can also fit the signed type of the same width.
-        if !domain.signed() && self.upper <= limits.upper / 2 {
-            limits.upper /= 2;
-        }
-        limits
+        self.hull(domain.limits()).coverage().0
     }
 
     pub fn point(value: i128) -> Self {
         Self {
             lower: value,
             upper: value,
-        }
-    }
-
-    /// `Math.abs` over the interval when both endpoint magnitudes are representable.
-    pub fn checked_abs(self) -> Option<Self> {
-        let (lower, upper) = (self.lower.checked_abs()?, self.upper.checked_abs()?);
-        Some(Self {
-            lower: if self.lower <= 0 && self.upper >= 0 {
-                0
-            } else {
-                lower.min(upper)
-            },
-            upper: lower.max(upper),
-        })
-    }
-
-    /// `Math.min` (`max: false`) or `Math.max` of values from both intervals.
-    pub fn extreme(self, other: Self, max: bool) -> Self {
-        let pick = |a: i128, b: i128| if max { a.max(b) } else { a.min(b) };
-        Self {
-            lower: pick(self.lower, other.lower),
-            upper: pick(self.upper, other.upper),
         }
     }
 }
@@ -197,29 +191,9 @@ impl Integer {
             high >> shift
         }
     }
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.range()))]
-    pub fn limits(self) -> Interval {
-        let end = 1i128 << (self.bits() - if self.signed() { 1 } else { 0 });
-        Interval {
-            lower: if self.signed() { -end } else { 0 },
-            upper: end - 1,
-        }
-    }
-
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.range().span(other.range()).best(out)))]
     pub fn exact_common(self, other: Self) -> Option<Self> {
         self.limits().include(other)
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub fn register(self) -> Self {
-        if self.bits() >= 32 {
-            self
-        } else if self.signed() {
-            Self::I32
-        } else {
-            Self::U32
-        }
     }
 
     pub fn unconstrained(self) -> Self {

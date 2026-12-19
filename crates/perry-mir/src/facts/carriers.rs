@@ -2,6 +2,7 @@ use super::{Integer, Interval};
 use crate::join::Monotone;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, derive(Structural))]
 pub(super) enum Range {
     #[default]
     Bottom,
@@ -33,14 +34,6 @@ impl Range {
         }
     }
 
-    fn include(self, domain: Integer) -> Option<Integer> {
-        match self {
-            Self::Bottom => Some(domain),
-            Self::Bounds(interval) => interval.include(domain),
-            Self::Unknown => None,
-        }
-    }
-
     fn within(self, limits: Interval) -> bool {
         match self {
             Self::Bottom => true,
@@ -57,44 +50,15 @@ impl Range {
         self.within(Interval::CONSECUTIVE_DOUBLES)
     }
 
-    /// The bounds of `domain`, or no bound without one.
     pub(super) fn of(domain: Option<Integer>) -> Self {
-        domain.map_or(Self::Unknown, |domain| Self::Bounds(domain.limits()))
+        Self::Unknown.clamp(domain)
     }
 
-    pub(super) fn converted(self, domain: Integer) -> Self {
-        if self.fits(domain) {
-            self
-        } else {
-            Self::Bounds(domain.limits())
-        }
-    }
-
-    pub(super) fn clamp(interval: Interval, domain: Option<Integer>) -> Self {
-        let range = Self::Bounds(interval);
+    pub(super) fn clamp(self, domain: Option<Integer>) -> Self {
         match domain {
-            Some(width) => range.converted(width),
-            None => range,
+            Some(width) if !self.fits(width) => Self::Bounds(width.limits()),
+            _ => self,
         }
-    }
-
-    /// Only moving endpoints advance to the next representation boundary.
-    pub(super) fn widen(self, hull: Self, floor: Self) -> Self {
-        let (Self::Bounds(old), Self::Bounds(mut next)) = (self, hull) else {
-            return hull;
-        };
-        let required = hull.join(floor);
-        let limits = match required {
-            Self::Bounds(span) => span.envelope(),
-            _ => Interval::FULL,
-        };
-        if next.lower < old.lower {
-            next.lower = limits.lower;
-        }
-        if next.upper > old.upper {
-            next.upper = limits.upper;
-        }
-        Self::Bounds(next)
     }
 }
 
@@ -124,31 +88,7 @@ impl Fact {
     pub(super) fn cast_range(self, range: Range, domain: Integer) -> Range {
         match self {
             Self::Original | Self::Numeric => Range::Bounds(domain.limits()),
-            _ => range.converted(domain),
-        }
-    }
-
-    pub(super) fn join(self, other: Self, left: Range, right: Range) -> Self {
-        let combined = match (self, other) {
-            (Self::Bottom, fact) | (fact, Self::Bottom) => return fact,
-            (Self::Numeric, _) | (_, Self::Numeric) => return Self::Numeric,
-            (Self::Original, fact @ Self::Integer(_))
-            | (fact @ Self::Integer(_), Self::Original) => {
-                return if fact.needs_lossless_64() {
-                    Self::Numeric
-                } else {
-                    Self::Original
-                };
-            }
-            (Self::Original, _) | (_, Self::Original) => return Self::Original,
-            (Self::Literal, Self::Literal) => return Self::Literal,
-            (Self::Literal, Self::Integer(integer)) => left.include(integer),
-            (Self::Integer(integer), Self::Literal) => right.include(integer),
-            (Self::Integer(a), Self::Integer(b)) => a.exact_common(b),
-        };
-        match combined {
-            Some(domain) => Self::Integer(domain),
-            None => Self::Numeric,
+            _ => range.clamp(Some(domain)),
         }
     }
 
@@ -160,54 +100,18 @@ impl Fact {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self is Numeric || (!preserves_integer && self.wide())))]
     pub(super) fn needs_numeric(self, preserves_integer: bool) -> bool {
         match self {
             Self::Integer(i) => {
-                !preserves_integer && !Range::Bounds(i.limits()).fits_exact_number()
+                !preserves_integer && !i.limits().within(Interval::CONSECUTIVE_DOUBLES)
             }
             _ => self == Self::Numeric,
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.wide()))]
     pub(super) fn needs_lossless_64(self) -> bool {
         self.needs_numeric(false)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum ResultDomain {
-    Inferred,
-    Integer(Integer),
-    /// Escaping promises keep their declared payload representation, while their callees may
-    /// still specialize arithmetic using known argument domains.
-    Original,
-}
-
-impl From<Option<Integer>> for ResultDomain {
-    fn from(integer: Option<Integer>) -> Self {
-        integer.map_or(Self::Inferred, Self::Integer)
-    }
-}
-
-/// Each context argument has exactly one representation constraint.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum ArgumentDomain {
-    Original,
-    Integer(Integer),
-    Numeric,
-}
-
-impl ArgumentDomain {
-    pub(super) fn integer(self) -> Option<Integer> {
-        match self {
-            Self::Integer(integer) => Some(integer),
-            Self::Original | Self::Numeric => None,
-        }
-    }
-}
-
-impl From<Option<Integer>> for ArgumentDomain {
-    fn from(integer: Option<Integer>) -> Self {
-        integer.map_or(Self::Original, Self::Integer)
     }
 }

@@ -40,8 +40,6 @@ impl Entry {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.stack()))]
     pub(super) fn is_error_stack(self) -> bool {
-        #[cfg(verus_keep_ghost)]
-        proof! { stack_flags(self.attributes); }
         self.attributes & ERROR_STACK == ERROR_STACK
     }
 }

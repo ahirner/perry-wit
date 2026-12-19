@@ -2,9 +2,9 @@
 use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct Signature {
-    pub(super) args: Vec<ArgumentDomain>,
-    pub(super) results: Vec<ResultDomain>,
+pub(super) struct Signature<A = ArgumentDomain, R = ResultDomain> {
+    pub(super) args: Box<[A]>,
+    pub(super) results: Box<[R]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -111,19 +111,18 @@ impl Binding {
         keys: &[Key],
     ) -> Option<(usize, Demand)> {
         match port {
-            Port::Local => {}
+            Port::Operand | Port::JoinedPromise | Port::Demand => {}
             Port::Input(i, kind) => {
                 let input = |value| contract.input(i, kind, value);
                 self.observe(family, keys, input(before), input(after), |s| s.args.get(i));
             }
-            Port::Output(i) if before.demand() != after.demand() => {
+            Port::Output(i) => {
                 let output = |v: ValueState| contract.output(i, v.demand());
                 self.observe(family, keys, output(before), output(after), |s| {
                     s.results.get(i)
                 });
                 return Some((i, after.demand()));
             }
-            Port::Output(_) => {}
         }
         None
     }
@@ -139,7 +138,7 @@ impl Body {
             .map(|(idx, param)| {
                 let ty = param.get_type(ctx);
                 if let Some(integer) =
-                    declared(&self.declared_args, idx).or_else(|| Integer::from_type(ctx, ty))
+                    declared(self.declared_args(), idx).or_else(|| Integer::from_type(ctx, ty))
                 {
                     return ArgumentDomain::Integer(integer);
                 }
@@ -155,7 +154,7 @@ impl Body {
         let res_types = self.signature.deref(ctx).res_types();
         let results = (0..result_count)
             .map(|idx| {
-                let integer = declared(&self.declared_results, idx)
+                let integer = declared(self.declared_results(), idx)
                     .or_else(|| Integer::from_type(ctx, *res_types.get(idx)?));
                 let unknown = if is_async {
                     ResultDomain::Original

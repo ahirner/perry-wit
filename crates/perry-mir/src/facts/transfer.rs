@@ -65,6 +65,19 @@ fn constant_bigint_domain(ctx: &Context, kind: BinaryKind, inputs: [Value; 2]) -
         .find(|&domain| a.hull(b).hull(range).within(domain.limits()))
 }
 
+fn magnitude(i: Interval) -> Option<Interval> {
+    let a = i.lower.checked_abs()?;
+    let b = i.upper.checked_abs()?;
+    Some(Interval {
+        lower: if i.lower <= 0 && i.upper >= 0 {
+            0
+        } else {
+            a.min(b)
+        },
+        upper: a.max(b),
+    })
+}
+
 impl Solver {
     fn operation_effects(
         &mut self,
@@ -166,7 +179,7 @@ impl Solver {
         };
         let body = &self.analysis.bodies[&self.analysis.keys[child].function];
         let parameter = body.parameters[position];
-        let fixed = declared(&body.declared_args, position);
+        let fixed = declared(body.declared_args(), position);
         self.update(
             child,
             parameter,
@@ -235,7 +248,7 @@ impl Solver {
         self.work.request(
             child,
             position,
-            &body.declared_results,
+            body.declared_results(),
             &mut self.analysis.states[child].results[position].demand,
             incoming,
         );
@@ -382,25 +395,31 @@ impl Solver {
                 {
                     fact = Fact::Original;
                 }
-                let max = contract == BuiltinContract::Max;
+                let choose = |a: i128, b: i128| {
+                    if contract == BuiltinContract::Max {
+                        a.max(b)
+                    } else {
+                        a.min(b)
+                    }
+                };
                 let range = inputs
                     .map(|input| range(self, input))
                     .reduce(|a, b| match (a, b) {
                         (Range::Bottom, _) | (_, Range::Bottom) => Range::Bottom,
-                        (Range::Bounds(a), Range::Bounds(b)) => Range::Bounds(a.extreme(b, max)),
-                        _ => Range::Unknown,
-                    });
-                let range = match range {
-                    Some(Range::Bottom) => Range::Bottom,
-                    Some(Range::Bounds(interval)) if contract == BuiltinContract::Abs => interval
-                        .checked_abs()
-                        .map_or(Range::of(fact.integer()), |interval| {
-                            Range::clamp(interval, fact.integer())
+                        (Range::Bounds(a), Range::Bounds(b)) => Range::Bounds(Interval {
+                            lower: choose(a.lower, b.lower),
+                            upper: choose(a.upper, b.upper),
                         }),
-                    Some(Range::Bounds(interval)) => Range::clamp(interval, fact.integer()),
-                    None | Some(Range::Unknown) => Range::of(fact.integer()),
+                        _ => Range::Unknown,
+                    })
+                    .unwrap_or(Range::Unknown);
+                let range = match range {
+                    Range::Bounds(i) if contract == BuiltinContract::Abs => {
+                        magnitude(i).map_or(Range::Unknown, Range::Bounds)
+                    }
+                    r => r,
                 };
-                (fact, range)
+                (fact, range.clamp(fact.integer()))
             }
             BuiltinContract::UnsignedCount
             | BuiltinContract::ByteValue
@@ -456,30 +475,25 @@ impl Solver {
     }
 
     pub(super) fn process(&mut self, ctx: &Context, id: usize, index: usize) -> Result<()> {
-        let constraint = self.analysis.bodies[&self.analysis.keys[id].function].constraints[index];
-        let (op, kind) = match constraint {
-            Constraint::Edge { from, to } => {
+        let body = &self.analysis.bodies[&self.analysis.keys[id].function];
+        let (op, kind) = match body.constraints[index] {
+            Constraint::Edge(edge) => {
+                let super::Edge { from, to, promise } = body.edges[edge];
                 self.heap_alias(ctx, id, from, id, to, Work::Operation(id, index))?;
                 self.propagate_origins(id, from, to);
-                // Joined promises share one payload representation, and no cast converts a
-                // promise; incompatible payloads keep the declared representation.
-                let state = &self.analysis.states[id];
-                let (source, target) = (state.fact(from), state.fact(to));
-                if from.get_type(ctx).deref(ctx).is::<PromiseType>()
-                    && (state.preserves_original(from)
-                        || state.preserves_original(to)
-                        || source == Fact::Original
-                        || target == Fact::Original
-                        || (source != Fact::Bottom
-                            && target != Fact::Bottom
-                            && (source == Fact::Numeric) != (target == Fact::Numeric))
-                        || source
-                            .integer()
-                            .zip(target.integer())
-                            .is_some_and(|(source, target)| source != target))
-                {
-                    self.require(id, from, Demand::Original);
-                    self.require(id, to, Demand::Original);
+                // Promises cannot cast their payload. The target's demand flows back to each input.
+                if promise {
+                    let state = &self.analysis.states[id];
+                    let (a, b) = (state.fact(from), state.fact(to));
+                    if a == Fact::Original
+                        || b == Fact::Original
+                        || (a != Fact::Bottom
+                            && b != Fact::Bottom
+                            && (a == Fact::Numeric) != (b == Fact::Numeric))
+                        || a.integer().zip(b.integer()).is_some_and(|(x, y)| x != y)
+                    {
+                        self.require(id, to, Demand::Original);
+                    }
                 }
                 self.flow(id, to, from);
                 self.update(id, to, self.analysis.states[id].value(from));
@@ -580,7 +594,7 @@ impl Solver {
             for (position, value) in operation.operands().enumerate() {
                 let key = &self.analysis.keys[id];
                 let declared = declared(
-                    &self.analysis.bodies[&key.function].declared_results,
+                    self.analysis.bodies[&key.function].declared_results(),
                     position,
                 )
                 .filter(|_| {
@@ -596,12 +610,11 @@ impl Solver {
                     self.analysis.bodies[&key.function].external,
                 );
                 self.require(id, value, demand);
-                let representation = Representation::value(
-                    self.analysis.keys[id].specialize && required != ResultDomain::Original,
-                );
+                let specialize =
+                    self.analysis.keys[id].specialize && required != ResultDomain::Original;
                 let (updated, widened) = self.analysis.states[id].results[position]
                     .facts
-                    .join(incoming, representation);
+                    .join(incoming, Representation::Value { specialize });
                 changed |= updated;
                 self.analysis.range_widenings += usize::from(widened);
             }
@@ -714,9 +727,7 @@ impl Solver {
             // An absent operand can yield NaN even when every present value is an integer.
             let input = operation.get_operand(0);
             let value = self.analysis.states[id].value(input);
-            let domain = value
-                .domain
-                .join(Fact::Original, value.range, Range::Unknown);
+            let domain = value.joined_domain(ValueFacts::numeric(Fact::Original, Range::Unknown));
             return ValueFacts::numeric(domain, Range::Unknown);
         }
         if let Some(kind) = arithmetic {
@@ -827,7 +838,7 @@ impl Solver {
         let range = if let Some(facts) = heap_facts {
             facts.range
         } else if let Some(value) = number {
-            Range::clamp(value.interval(), fact.integer())
+            Range::Bounds(value.interval()).clamp(fact.integer())
         } else if kind == OperationKind::Length
             || kind == OperationKind::Intrinsic(Intrinsic::BytesLength)
         {

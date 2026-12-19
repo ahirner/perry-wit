@@ -152,7 +152,7 @@ pub(super) fn arithmetic_range(
         }
         _ => return Range::Unknown,
     };
-    Range::clamp(interval, domain)
+    Range::Bounds(interval).clamp(domain)
 }
 
 /// The sum of two interval ends. Without a domain, `unbounded` (`i128::MIN` for lower ends,

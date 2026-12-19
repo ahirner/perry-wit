@@ -118,6 +118,7 @@ pub(super) open spec fn unchanged_except<L: Readers, C>(a: Subscriptions<L, C>, 
     &&& forall |g: Fact| g != f ==> #[trigger] b.dependency(g) == a.dependency(g)
 }
 
+#[verifier::inline]
 pub(super) open spec fn added<L: Readers, C>(
     a: Subscriptions<L, C>, b: Subscriptions<L, C>, f: Fact, owner: InstanceId, project: bool) -> bool {
     let x = a.dependency(f);

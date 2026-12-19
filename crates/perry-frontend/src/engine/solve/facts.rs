@@ -94,7 +94,7 @@ impl Facts {
     }
 
     pub(super) fn mark(&mut self, fact: Fact) {
-        self.subscriptions.mark(&mut self.pending, fact);
+        self.subscriptions.announce(&mut self.pending, fact, None);
     }
 
     pub(super) fn mark_dynamic(&mut self, template: Option<TemplateId>) {

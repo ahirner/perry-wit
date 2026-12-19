@@ -185,9 +185,7 @@ impl Solver<'_, '_> {
             if !matches!(object.name, Origin::Invoke(_)) {
                 self.facts.publish(source);
             }
-            self.facts
-                .subscriptions
-                .mark(&mut self.facts.pending, Fact::Origin(source));
+            self.facts.mark(Fact::Origin(source));
         }
         if kind == Inventory::Accessors {
             self.class_properties(source, |s, part, name, _| {

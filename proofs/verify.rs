@@ -37,8 +37,11 @@ pub mod join {
     verus! { broadcast use { strict, reflexive }; }
 }
 mod numeric;
-use numeric::Integer;
-
+use numeric::{Integer, Interval};
+checked!(carriers[Range], "../crates/perry-mir/src/facts/carriers.rs", "ranges.rs");
+use carriers::{Range, Fact};
+use requirements::Demand;
+checked!(value, "../crates/perry-mir/src/facts/value.rs", "values.rs");
 checked!(pub worklist, "../crates/perry-mir/src/worklist/queue.rs",
     "../crates/perry-mir/src/worklist/read.rs", "schedule.rs");
 checked!(requirements, "../crates/perry-mir/src/facts/requirements.rs", "demand.rs");
@@ -85,7 +88,7 @@ type LocalId = u32;
 checked!(property[Provenance, Members, Selector, Probe],
     "../crates/perry-frontend/src/engine/solve/property.rs", "property.rs");
 use property::{Part, Property, Selector, Provenance, Members, Value};
-checked!(transfer, "projection.rs", "ratchet.rs", "drain.rs",
+checked!(transfer[Input], "projection.rs", "ratchet.rs", "drain.rs",
     "../crates/perry-frontend/src/engine/solve/origins/inventory/transfer.rs");
 
 extern crate self as perry_rt_sys;

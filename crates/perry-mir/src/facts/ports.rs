@@ -1,5 +1,74 @@
 use super::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum ResultDomain {
+    Inferred,
+    Integer(Integer),
+    /// Escaping promises keep their declared payload representation, while their callees may
+    /// still specialize arithmetic using known argument domains.
+    Original,
+}
+
+impl From<Option<Integer>> for ResultDomain {
+    fn from(integer: Option<Integer>) -> Self {
+        integer.map_or(Self::Inferred, Self::Integer)
+    }
+}
+
+/// Each context argument has exactly one representation constraint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum ArgumentDomain {
+    Original,
+    Integer(Integer),
+    Numeric,
+}
+
+impl ArgumentDomain {
+    pub(super) fn integer(self) -> Option<Integer> {
+        match self {
+            Self::Integer(integer) => Some(integer),
+            Self::Original | Self::Numeric => None,
+        }
+    }
+}
+
+impl From<Option<Integer>> for ArgumentDomain {
+    fn from(integer: Option<Integer>) -> Self {
+        integer.map_or(Self::Original, Self::Integer)
+    }
+}
+
+impl ResultDomain {
+    pub(super) fn return_value(
+        self,
+        mut value: ValueFacts,
+        declared: Option<Integer>,
+        external: bool,
+    ) -> (ValueFacts, Demand) {
+        let demand = match (self, declared) {
+            (Self::Original, _) => {
+                value.domain = Fact::Original;
+                Demand::Observed(None)
+            }
+            (_, Some(width)) => {
+                value.range = value.domain.cast_range(value.range, width);
+                value.domain = Fact::Integer(width);
+                Demand::Truncated(Width::Fixed(width))
+            }
+            (Self::Integer(width), None) => {
+                if value.domain == Fact::Literal {
+                    let declared = ValueFacts::numeric(Fact::Integer(width), Range::Bottom);
+                    value.domain = value.joined_domain(declared);
+                }
+                Demand::Truncated(Width::Fixed(width))
+            }
+            (Self::Inferred, None) if external => Demand::Observed(None),
+            (Self::Inferred, None) => Demand::None,
+        };
+        (value, demand)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Argument {
     Number,
@@ -79,7 +148,9 @@ impl Demand {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Port {
-    Local,
+    Operand,
+    JoinedPromise,
+    Demand,
     Input(usize, Argument),
     Output(usize),
 }
@@ -103,16 +174,6 @@ impl Contract<'_> {
 
     pub(super) fn output(self, position: usize, demand: Demand) -> ResultDomain {
         demand.result(self.asynchronous, declared(self.results, position))
-    }
-}
-
-impl Port {
-    pub(super) fn argument(self, change: Option<(ValueState, ValueState)>) -> Option<usize> {
-        let Self::Input(i, _) = self else { return None };
-        match change {
-            Some((a, b)) if a.facts().parameter() == b.facts().parameter() => None,
-            _ => Some(i),
-        }
     }
 }
 

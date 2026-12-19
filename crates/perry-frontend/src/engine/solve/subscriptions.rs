@@ -66,6 +66,16 @@ pub(super) struct Dependency<L> {
     pub(super) delivery: Delivery,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.state() == empty()))]
+fn empty_dependency<L: Readers>() -> Dependency<L> {
+    Dependency {
+        readers: L::empty(),
+        recent: 0,
+        projected: None,
+        delivery: Delivery::Never,
+    }
+}
+
 impl<L: Readers> Dependency<L> {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         ensures old(self).state().notified(final(self).state(), active, *old(pending), *final(pending)),
@@ -120,29 +130,7 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
     }
 
     #[inline]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires usize::BITS == 64,
-        ensures out.state() == old(self).dependency(fact), final(self).dependency(fact) == final(out).state(),
-            unchanged_except(*old(self), *final(self), fact), old(self).cache == final(self).cache,
-    ))]
-    fn row(&mut self, fact: Fact) -> &mut Dependency<L> {
-        let (kind, id) = fact.key();
-        materialize(
-            &mut self.rows[kind],
-            id,
-            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.state() == empty()))]
-            || -> Dependency<L> {
-                Dependency {
-                    readers: L::empty(),
-                    recent: 0,
-                    projected: None,
-                    delivery: Delivery::Never,
-                }
-            },
-        )
-    }
-
-    #[inline]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
         requires old(self).ready(), project ==> !(fact is Writes),
         ensures added(*old(self), *final(self), fact, owner, project), out == old(self).dependency(fact).delivery,
@@ -150,7 +138,8 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
     pub(super) fn subscribe(&mut self, owner: InstanceId, fact: Fact, project: bool) -> Delivery {
         let reader = self.reader(owner);
         let evaluation = self.evaluation;
-        let row = self.row(fact);
+        let (kind, id) = fact.key();
+        let row = materialize(&mut self.rows[kind], id, empty_dependency);
         let readers = &mut row.readers;
         let hint = row.recent as usize;
         if readers.items().get(hint) != Some(&reader) {
@@ -169,29 +158,35 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
     #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires old(self).ready(),
-        ensures announced(*old(self), *final(self), *old(pending), *final(pending), fact, None),
+        ensures announced(*old(self), *final(self), *old(pending), *final(pending), fact, phase),
     ))]
-    pub(super) fn mark<B: Notify>(&mut self, pending: &mut B, fact: Fact) {
-        if cfg!(any(test, debug_assertions)) {
-            self.changed = true;
-        }
+    pub(super) fn announce<B: Notify>(
+        &mut self,
+        pending: &mut B,
+        fact: Fact,
+        phase: Option<Execution>,
+    ) {
         let mut active = None;
         if let Some((owner, _)) = self.active_site {
             active = Some(self.reader(owner));
         }
         let (kind, id) = fact.key();
-        if let Some(row) = self.rows[kind].get_mut(id) {
-            row.wake(active, self.evaluation, pending, &mut self.cache);
+        let entries = &mut self.rows[kind];
+        let row = match phase {
+            Some(execution) => {
+                let row = materialize(entries, id, empty_dependency);
+                if !row.delivery.advance(execution.delivery()) {
+                    return;
+                }
+                Some(row)
+            }
+            None => entries.get_mut(id),
+        };
+        if cfg!(any(test, debug_assertions)) {
+            self.changed = true;
         }
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires old(self).ready(),
-        ensures announced(*old(self), *final(self), *old(pending), *final(pending), fact, Some(execution)),
-    ))]
-    pub(super) fn record<B: Notify>(&mut self, pending: &mut B, fact: Fact, execution: Execution) {
-        if self.row(fact).delivery.advance(execution.delivery()) {
-            self.mark(pending, fact);
+        if let Some(row) = row {
+            row.wake(active, self.evaluation, pending, &mut self.cache);
         }
     }
 }

@@ -7,10 +7,7 @@ use crate::{
     join::Monotone,
     worklist::{Change, Transfer, Worklist},
 };
-use std::{
-    collections::HashSet,
-    hash::{BuildHasher, Hash},
-};
+use std::hash::{BuildHasher, Hash};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(verus_keep_ghost, derive(Structural))]
@@ -97,11 +94,11 @@ impl<O> Transfer<Job<O>, (usize, usize, Demand)> for Demand {
     }
 }
 
-pub(super) type Queue<O, S> = Worklist<Job<O>, HashSet<Job<O>, S>>;
+pub(super) type Queue<O, S> = Worklist<Job<O>, S, 1>;
 
 impl<O: Copy + Eq + Hash, S: BuildHasher + Default> Queue<O, S> {
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires old(self).ready(), HashSet::<Job<O>, S>::lawful(),
+        requires old(self).ready(), Self::lawful(),
         ensures old(self).requested(*final(self), child, position, domains@, *old(demand), *final(demand), incoming),
     ))]
     pub(super) fn request(
@@ -119,7 +116,7 @@ impl<O: Copy + Eq + Hash, S: BuildHasher + Default> Queue<O, S> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-use crate::worklist::Model as Delivery;
+use crate::worklist::Transition as Delivery;
 
 pub(super) trait Returns<V>: Delivery<V> {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.current(child, position)))]
@@ -136,7 +133,7 @@ pub(super) fn deliver<V: Copy, S: Returns<V>>(
     sink: &mut S,
     child: usize,
     position: usize,
-    start: sites::Pass<V>,
+    start: Rows<V, crate::worklist::Reads>,
 ) {
     let mut pass = start;
     if let Some(sites) = pass.select(position) {
@@ -186,7 +183,7 @@ fn stronger_return_demand_during_service_starts_a_new_pass() {
     sink.jobs.insert(Work::Operation(2, 1));
     sink.request(Demand::Observed(Some(Width::Fixed(Integer::I8))));
     let first = Demand::Observed(Some(Width::Fixed(Integer::I16)));
-    let sites = rows([vec![100], vec![9, 3]].into());
+    let sites = rows([Box::from([100]), Box::from([9, 3])].into());
     deliver(&mut sink, 7, 2, sites.begin());
     assert!(sink.visits.is_empty());
     for expected in [first, Demand::Original] {

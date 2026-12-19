@@ -295,7 +295,6 @@ impl<S: Keys, L: Readers, C: Cache, B: Notify> Drain<'_, S, L, C, B> {
     {
         let g = self.graph();
         let scan = self.rows@[s.0 as int].scan();
-        factor(was.row(t).local, scan);
         received(was.row(t).local, scan);
         let due = exports(was.row(s), t);
         assert forall |d: Derivation| #[trigger] g.issued().contains(d) implies g.received(d.1) by {

@@ -29,7 +29,7 @@ pub(super) trait Keys: KeyView {
     fn entry(&self, index: Position) -> Option<Key>;
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Input {
     Descriptor(Key),
     Inspection(InventoryId),
@@ -121,11 +121,12 @@ impl<S: Keys, L: Readers, C: Cache, B: Notify> Drain<'_, S, L, C, B> {
         {
             *self.contributions += 1;
         }
-        let changed = self
+        let change = self
             .jobs
             .submit(&mut self.rows[source.index()], (source, input));
-        if changed && matches!(input, Input::Descriptor(_)) {
-            self.readers.mark(self.ready, Fact::Inventory(source));
+        if !matches!(change, Change::Unchanged) && matches!(input, Input::Descriptor(_)) {
+            self.readers
+                .announce(self.ready, Fact::Inventory(source), None);
         }
         proof! { advance(old(self).graph(), self.graph(), source, input); }
     }

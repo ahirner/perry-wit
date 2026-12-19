@@ -3,11 +3,12 @@ use crate::order::Order;
 
 mod abi {
     use vstd::prelude::*;
-    verus! { broadcast use { super::width, super::magnitude, super::pair }; }
+    verus! { broadcast use { super::width, super::pair }; }
     include!("../runtime/abi/src/layout/numeric.rs");
 }
 pub(crate) use abi::Integer;
-use abi::{Interval, Tag};
+pub(crate) use abi::Interval;
+use abi::Tag;
 
 verus! {
 impl Tag {
@@ -41,15 +42,6 @@ pub broadcast proof fn width(rank: u8)
         if rank == 0 { 8u32 } else { 16u32 }
     } else if rank == 2 { 32u32 } else { 64u32 },
 {}
-#[verifier::bit_vector]
-pub broadcast proof fn magnitude(n: u32)
-    ensures
-        n == 7 ==> #[trigger] (1i128 << n) == 128, n == 8 ==> (1i128 << n) == 256,
-        n == 15 ==> (1i128 << n) == 32768, n == 16 ==> (1i128 << n) == 65536,
-        n == 31 ==> (1i128 << n) == 2147483648, n == 32 ==> (1i128 << n) == 4294967296,
-        n == 63 ==> (1i128 << n) == 9223372036854775808,
-        n == 64 ==> (1i128 << n) == 18446744073709551616,
-{}
 
 impl Integer {
     pub open spec fn common(self, b: Self, out: Option<Self>) -> bool {
@@ -64,10 +56,17 @@ impl Interval {
         Self { lower: if self.lower < r.lower { self.lower } else { r.lower },
             upper: if self.upper > r.upper { self.upper } else { r.upper } }
     }
+    pub open spec fn preserves(self, result: Self) -> bool {
+        &&& self.inside(result)
+        &&& forall |i: Integer| #[trigger] self.inside(i.range()) ==> result.inside(i.range())
+    }
+    pub open spec fn maximal(self, result: Self) -> bool {
+        self.preserves(result) && forall |x: Self| #[trigger] self.preserves(x) ==> x.inside(result)
+    }
     pub open spec fn best(self, out: Option<Integer>) -> bool {
         &&& out.is_some() ==>
             self.inside(out.unwrap().range()) && (self.lower < 0) == (out.unwrap().range().lower < 0)
-        &&& forall |x: Integer| #[trigger] self.inside(x.range()) ==>
+        &&& forall |x: Integer| self.inside(#[trigger] x.range()) ==>
             out.is_some() && out.unwrap().height() <= x.height()
     }
 }

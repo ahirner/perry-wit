@@ -2,10 +2,10 @@ use vstd::std_specs::iter::IteratorSpec;
 checked!(sites, "../crates/perry-mir/src/facts/requirements/sites.rs", "sites.rs");
 
 structural_equality!(Width, Demand);
-use crate::{order::*, work, worklist::{Transition, Active}};
+use crate::{order::*, work, worklist::Transition};
 
 verus! {
-broadcast use { crate::worklist::fifo, crate::numeric::pair, crate::coverage::prefixes, reflexive, chain };
+broadcast use { crate::numeric::pair, crate::coverage::prefixes, reflexive, chain };
 impl Order for Width {
     open(crate) spec fn le(self, b: Self) -> bool {
         match (self, b) {
@@ -72,7 +72,7 @@ impl<O: Copy + Eq + Hash, S: BuildHasher + Default> Queue<O, S> {
     pub(super) open spec fn requested(self, z: Self, c: usize, p: usize, domains: Seq<Option<Integer>>,
         d: Demand, t: Demand, incoming: Demand) -> bool {
         if fixed(domains, p).is_some() { d == t && self == z }
-        else { exists |b: bool| #[trigger] self.submitted(z, &d, &t, (c, p, incoming), b) }
+        else { exists |change| #[trigger] self.submitted(z, &d, &t, (c, p, incoming), change) }
     }
 
     spec fn consistent(self, j: Job<O>, current: Demand, sent: Demand, requests: Set<Demand>) -> bool {

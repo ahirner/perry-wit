@@ -556,9 +556,7 @@ impl Solver {
         else {
             return;
         };
-        let joined = length.widen(length.join(range), Range::of(Some(Integer::U32)));
-        if joined != *length {
-            *length = joined;
+        if length.advance(range) {
             for &reader in readers.iter() {
                 self.work.insert(reader);
             }

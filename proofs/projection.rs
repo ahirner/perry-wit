@@ -69,6 +69,7 @@ proof fn concatenate(local: Seq<Key>, a: Seq<Key>, b: Seq<Key>)
 
 proof fn received(local: Seq<Key>, keys: Seq<Key>)
     ensures
+        receive(local, keys) == receive(local, summary(keys)),
         forall |k: Key| #![trigger receive(local, keys).to_set().contains(k)]
             #![trigger receive(local, keys).contains(k)]
             receive(local, keys).to_set().contains(k) <==>
@@ -83,6 +84,11 @@ proof fn received(local: Seq<Key>, keys: Seq<Key>)
     let k = keys.last();
     received(local, p);
     assert(p.push(k) =~= keys);
+    if summary(p).contains(cross(k)) {
+        received(seq![], p);
+    } else {
+        assert(summary(keys).drop_last() == summary(p) && summary(keys).last() == cross(k));
+    }
     assert(p.to_set().subset_of(keys.to_set()));
     assert forall |y: Key| #[trigger] exported(keys.to_set(), y)
         <==> (cross(k) == y || exported(p.to_set(), y)) by {
@@ -94,26 +100,7 @@ proof fn exact_image(s: Seq<Key>)
     ensures projected(s, summary(s)),
 {
     received(seq![], s);
-    factor(seq![], s);
     summary(s).unique_seq_to_set();
-}
-
-proof fn factor(local: Seq<Key>, raw: Seq<Key>)
-    ensures receive(local, raw) == receive(local, summary(raw)),
-    decreases raw.len(),
-{
-    if raw.len() > 0 {
-        let p = raw.drop_last();
-        let k = cross(raw.last());
-        let q = summary(p);
-        factor(local, p);
-        if q.contains(k) {
-            received(seq![], p);
-            received(local, p);
-        } else {
-            assert(summary(raw).drop_last() == q && summary(raw).last() == k);
-        }
-    }
 }
 
 // Any prefix and future suffix, including a late consumer whose prefix is empty.
@@ -125,10 +112,10 @@ proof fn incremental(local: Seq<Key>, before: Seq<Key>, delta: Seq<Key>, future:
             receive(local, before + delta + future) == receive(local, before + future),
 {
     concatenate(seq![], before, delta);
-    factor(summary(before), delta);
+    received(summary(before), delta);
     concatenate(local, before + delta, future);
-    factor(local, before + delta);
-    factor(local, before);
+    received(local, before + delta);
+    received(local, before);
     concatenate(local, before, future);
 }
 
@@ -210,11 +197,8 @@ impl Snapshot {
         self.visible.to_set().contains(p.1) && self.consumers.contains(p.0)
     }
     spec fn plan(self, x: Input) -> Option<Input> {
-        match x {
-            Input::Descriptor(k) => if self.visible.contains(cross(k)) { None }
-                else { Some(Input::Descriptor(cross(k))) },
-            Input::Inspection(t) => if self.consumers.contains(t) { None } else { Some(x) },
-        }
+        let job = if let Input::Descriptor(k) = x { Input::Descriptor(cross(k)) } else { x };
+        if job.valid(self) { None } else { Some(job) }
     }
     spec fn admits(self, z: Self, x: Input) -> bool {
         &&& work() ==> self.copies.len() <= z.copies.len() && self.updates <= z.updates
