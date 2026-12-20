@@ -54,7 +54,15 @@ export async function run(url: string) {
   const text = await posted.text();
   let used = false;
   try { await posted.bytes(); } catch (e) { if (e instanceof TypeError) used = true; }
-  const got = await send(url + '/bytes');
+  let conversions = 0;
+  const resource = endpoint(url, '/missing');
+  Object.defineProperty(resource, Symbol.toPrimitive, {
+    value(hint: string) {
+      if (hint !== "string" || ++conversions !== 1) throw new Error("unexpected conversion");
+      return url + '/bytes';
+    }
+  });
+  const got = await send(resource);
   const bytes = await got.bytes();
   const streamed = await fetch(url + '/bytes', { headers: {} });
   const body = streamed.body;

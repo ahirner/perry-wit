@@ -88,6 +88,21 @@ export function run(n: number) {
 }
 
 #[test]
+fn boxed_url_uses_its_prototype_conversion() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+export function run() {
+    const url = new URL("https://a.example/path");
+    const input = Object(url);
+    url.pathname = "/changed";
+    return new URL(input).href === "https://a.example/changed" ? 0 : 1;
+}
+"#,
+        &[("run", &[], 0.0)],
+    )
+}
+
+#[test]
 fn same_value_evaluates_once_and_preserves_optional_numbers() -> anyhow::Result<()> {
     let source = r#"
 let calls = 0;

@@ -735,10 +735,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             .alternatives(&stripped)
             .iter()
             .any(|&a| matches!(self.types.kind(a), TyKind::ClassConstructor(_)));
-        if stripped == Ty::DYNAMIC || constructor {
+        let dynamic_receiver = constructor
+            || self.regex_annotation(stripped)
+                && self
+                    .facts
+                    .query(inst, Flag::Source(DynamicSource::RegexWrite))
+                && self
+                    .member_function(stripped, BuiltinKey::Getter(property))?
+                    .is_some();
+        if stripped == Ty::DYNAMIC || dynamic_receiver {
             let homes = self.member_homes(stripped);
             self.dynamic_property_plan(inst, site, homes, property)?;
-            if constructor {
+            if dynamic_receiver {
                 self.make_dynamic(stripped);
             }
             return Ok(Some(Ty::DYNAMIC));
@@ -881,9 +889,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         if obj_ty == Ty::DYNAMIC {
             self.record_key(s.inst, obj_ty, (key, ty), MemberRead::Integrity);
         }
-        if let hir_compat::MemberKey::Computed(index, _) = key {
-            self.note_symbol_key(s.inst, Some(index), ty);
-        }
+        let index = match key {
+            hir_compat::MemberKey::Computed(index, _) => Some(index),
+            hir_compat::MemberKey::Named(..) => None,
+        };
+        self.note_protocol_write(s.inst, index, ty);
         // A delete from an error removes an own property of its dynamic view.
         if self.types.alternatives(&obj_ty).iter().any(|&a| {
             matches!(

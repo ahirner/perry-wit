@@ -699,7 +699,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     b.intrinsic(ctx, display, args)
                 }
                 // Node inspects a Temporal value, which has no own properties, by its tag.
-                kind @ (Kind::Instant | Kind::PlainDate | Kind::PlainDateTime) => {
+                kind if kind.is_temporal() => {
                     b.string(ctx, &format!("Object [{}] {{}}", kind.label()))
                 }
                 _ => {

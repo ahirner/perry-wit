@@ -170,13 +170,17 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn make_dynamic(&mut self, ty: Ty) {
         let mut pending = vec![ty];
         let mut visited = Vec::new();
-        let mut dated = false;
+        let mut converts = false;
         while let Some(ty) = pending.pop() {
             for i in 0..self.types.alternatives(&ty).len() {
                 let alternative = self.types.alternatives(&ty)[i];
                 let kind = self.types.kind(alternative);
                 let homes = self.direct_homes(kind);
-                dated |= homes.intersects(Homes::of(&[Home::DatePrototype]));
+                converts |= homes.intersects(Homes::of(&[
+                    Home::DatePrototype,
+                    Home::RegExpPrototype,
+                    Home::URLPrototype,
+                ]));
                 self.facts.flags.homes.insert(homes);
                 let template = match kind {
                     // A dynamic read reaches every field, index value, element, tuple item and
@@ -268,9 +272,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.facts.mark_dynamic(template);
             }
         }
-        // A dynamic date converts to a string only through its `builtins.ts` `toString`.
-        if dated {
-            self.facts.observe_dynamic_source(DynamicSource::DateValue);
+        if converts {
+            self.facts
+                .observe_dynamic_source(DynamicSource::PrototypeConversion);
         }
     }
 

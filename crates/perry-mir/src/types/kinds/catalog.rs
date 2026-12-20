@@ -102,3 +102,9 @@ macro_rules! kinds {
 }
 
 catalog!(kinds);
+
+impl ValueKind {
+    pub fn is_temporal(self) -> bool {
+        matches!(self, Self::Instant | Self::PlainDate | Self::PlainDateTime)
+    }
+}

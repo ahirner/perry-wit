@@ -18,8 +18,38 @@ export function regexTest<T>(this: unknown, value: T): boolean {
 export function regexExec<T>(this: unknown, value: T) {
   return regex_exec(textOr(value, "undefined"), this);
 }
-export function regexFlags(this: unknown): string { return regex_flags(this); }
-export function regexSource(this: unknown): string { return regex_source(this); }
+export function regexFlags(this: unknown): string {
+  if (representedAs<RegExp>(this)) return regex_flags(this);
+  if (!isObject(this)) throw new TypeError("RegExp.prototype.flags requires an object receiver");
+  return (this.hasIndices ? "d" : "") +
+    (this.global ? "g" : "") +
+    (this.ignoreCase ? "i" : "") +
+    (this.multiline ? "m" : "") +
+    (this.dotAll ? "s" : "") +
+    (this.unicode ? "u" : "") +
+    (this.unicodeSets ? "v" : "") +
+    (this.sticky ? "y" : "");
+}
+function regexFlag<T>(value: T, flag: string) {
+  if (!representedAs<RegExp>(value) && value === RegExp.prototype) return undefined;
+  return regex_flags(value).includes(flag);
+}
+export function regexHasIndices(this: unknown) { return regexFlag(this, "d"); }
+export function regexGlobal(this: unknown) { return regexFlag(this, "g"); }
+export function regexIgnoreCase(this: unknown) { return regexFlag(this, "i"); }
+export function regexMultiline(this: unknown) { return regexFlag(this, "m"); }
+export function regexDotAll(this: unknown) { return regexFlag(this, "s"); }
+export function regexUnicode(this: unknown) { return regexFlag(this, "u"); }
+export function regexUnicodeSets(this: unknown) { return regexFlag(this, "v"); }
+export function regexSticky(this: unknown) { return regexFlag(this, "y"); }
+export function regexSource(this: unknown): string {
+  if (!representedAs<RegExp>(this) && this === RegExp.prototype) return "(?:)";
+  return regex_source(this);
+}
+export function regexToString(this: unknown): string {
+  if (!isObject(this)) throw new TypeError("RegExp.prototype.toString requires an object receiver");
+  return `/${this.source}/${this.flags}`;
+}
 
 export function stringMatch<T>(this: unknown, pattern: T) {
   const value = stringThis(this, "match");

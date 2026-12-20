@@ -17,9 +17,11 @@ pub(super) enum Point {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum DynamicSource {
     CallableProperty,
-    DateValue,
+    PrototypeConversion,
     IteratorProtocol,
     ThenWrite,
+    ConversionWrite,
+    RegexWrite,
     BoxedCall,
     DynamicArray,
     DynamicElementWrite,

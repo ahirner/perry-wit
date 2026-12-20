@@ -11,12 +11,9 @@ fn dynamic_form(ctx: &Context, ty: TypeHandle) -> Result<()> {
     if ty.deref(ctx).is::<JsonType>() {
         return Ok(());
     }
-    let temporal = perry_mir::nested_types(ctx, [ty]).any(|ty| {
-        matches!(
-            Kind::of(ctx, ty),
-            Some(Kind::Instant | Kind::PlainDate | Kind::PlainDateTime)
-        )
-    });
+    let temporal = perry_mir::nested_types(ctx, [ty])
+        .filter_map(|ty| Kind::of(ctx, ty))
+        .any(Kind::is_temporal);
     ensure_diag!(
         !temporal,
         codes::UNSUPPORTED_CONSTRUCT,

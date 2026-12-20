@@ -155,6 +155,40 @@ fn unused_host_imports_do_not_root_the_allocator() -> Result<()> {
 }
 
 #[test]
+fn fetching_a_url_keeps_only_the_href_path() -> Result<()> {
+    let wit = "package test:client;
+        world client {
+            import wasi:http/types@0.3.0;
+            import wasi:http/client@0.3.0;
+            export status: async func(input: string) -> result<u32, string>;
+        }";
+    let source = "export async function status(input: string): Promise<number> {
+        const url = new URL(input);
+        return (await fetch(url)).status;
+    }";
+    let compiled = Standard.compile(wit, "client", "fetch.ts", source)?;
+    let href = Standard.component(
+        wit,
+        "client",
+        "fetch.ts",
+        &source.replace("fetch(url)", "fetch(url.href)"),
+    )?;
+    assert!(compiled.component.unwrap().stripped == href);
+    let names = crate::world::function_names(&compiled.core)?;
+    for helper in [
+        "fetchRequest",
+        "primitive",
+        "joinElements",
+        "std_json_to_number",
+        "std_json_to_object",
+        "std_json_display",
+    ] {
+        assert!(!names.contains(&helper), "{helper}");
+    }
+    Ok(())
+}
+
+#[test]
 fn unreachable_functions_do_not_add_code_or_host_requirements() -> Result<()> {
     let source = r#"
 function recur(n: number): number { if (n <= 0) return 2; return recur(n - 1) + 1; }

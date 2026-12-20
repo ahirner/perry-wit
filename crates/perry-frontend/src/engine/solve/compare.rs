@@ -80,6 +80,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    pub(super) fn fold_bool(&mut self, inst: InstanceId, expr: &Expr, value: bool) -> Ty {
+        self.record_site(inst, expr, SiteResolution::FoldBool(value));
+        self.types.boolean_literal(value)
+    }
+
     /// `Array.isArray(value)`, `isUint8Array(value)` or `value instanceof class` at `expr` for
     /// the built-in `class`, folded where the types decide it.
     pub(super) fn eval_brand_test(
@@ -92,10 +97,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.clear_site(s.inst, expr);
         let ty = self.eval_expr(s, value)?;
         Ok(match self.types.instance_test(self.ctx, ty, class) {
-            Some(known) => {
-                self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
-                self.types.boolean_literal(known)
-            }
+            Some(known) => self.fold_bool(s.inst, expr, known),
             None => Ty::BOOLEAN,
         })
     }
@@ -195,8 +197,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let Some(known) = self.types.instance_test(self.ctx, value, class) else {
                 return Ok(Ty::BOOLEAN);
             };
-            self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
-            return Ok(self.types.boolean_literal(known));
+            return Ok(self.fold_bool(s.inst, expr, known));
         }
         let (present, _) = self.types.strip_nullish(value);
         if self.types.closed_record(present).is_some()
@@ -204,8 +205,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .optional_native_class(s.inst, value)
                 .is_some_and(|(_, name, _)| name != class)
         {
-            self.record_site(s.inst, expr, SiteResolution::FoldBool(false));
-            return Ok(self.types.boolean_literal(false));
+            return Ok(self.fold_bool(s.inst, expr, false));
         }
         Ok(match self.types.kind(value) {
             TyKind::ClassInst(id) => {
@@ -242,8 +242,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             && !self.reflective_instance(s.inst, instance)
         {
             if check && (!name.field() || info.direct_constructor) {
-                self.record_site(s.inst, expr, SiteResolution::FoldBool(true));
-                return Ok(self.types.boolean_literal(true));
+                return Ok(self.fold_bool(s.inst, expr, true));
             }
             if name.field() {
                 self.record_site(s.inst, expr, SiteResolution::NativeSlot);

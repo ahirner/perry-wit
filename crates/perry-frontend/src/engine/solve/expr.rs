@@ -1018,9 +1018,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_coerced(s, target, Ty::DYNAMIC)?;
                 for expr in sources {
                     let ty = self.eval_coerced(s, expr, Ty::DYNAMIC)?;
-                    if !self.runs_natively(s.inst) {
-                        self.note_assigned_keys(expr, ty);
-                    }
+                    self.note_assigned_keys(s.inst, expr, ty);
                 }
                 self.plan_runtime_call(s.inst, Runtime::Assign)?;
                 Ok(Ty::DYNAMIC)
