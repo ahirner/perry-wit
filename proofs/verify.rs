@@ -63,7 +63,7 @@ pub use absence::Absence;
 checked!(flags, "../runtime/regex/src/flags.rs", "flags.rs");
 checked!(shape[RegexShape], "../crates/perry-mir/src/regex/shape.rs");
 pub use shape::RegexShape;
-checked!(catalog, "../crates/perry-mir/src/types/kinds/catalog.rs");
+checked!(catalog[ValueKind], "../crates/perry-mir/src/types/kinds/catalog.rs");
 pub use catalog::ValueKind;
 pub use json::{Absent, TypeOf, ValueClass};
 checked!(form, "../crates/perry-frontend/src/engine/types/idx/form.rs", "numbers.rs");

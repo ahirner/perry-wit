@@ -2,10 +2,10 @@
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, Signature, Ty};
 use crate::{
-    Absence, OptionalType,
+    Absence, OptionalType, ValueKind,
     join::{Monotone, NoConsensus, consensus},
     optional::optional_parts,
-    types::{StringType, VariantType},
+    types::VariantType,
 };
 use pliron::{
     builtin::{attributes::StringAttr, op_interfaces::OneResultInterface},
@@ -44,27 +44,16 @@ pub fn variant_cases(ctx: &Context, ty: TypeHandle) -> Result<Vec<(String, Optio
 }
 
 pub fn value_tag(ctx: &Context, ty: TypeHandle) -> Option<&'static str> {
-    let ty = ty.deref(ctx);
-    if ty.is::<pliron::builtin::types::FP64Type>() {
-        Some("number")
-    } else if ty.is::<crate::BigIntType>() {
-        Some("bigint")
-    } else if ty.is::<StringType>() {
-        Some("string")
-    } else if ty
-        .downcast_ref::<pliron::builtin::types::IntegerType>()
-        .is_some_and(|ty| ty.width() == 1)
-    {
-        Some("boolean")
-    } else if ty.is::<crate::BytesType>()
-        || ty
-            .downcast_ref::<crate::RecordType>()
-            .is_some_and(|ty| ty.kind() == crate::RecordKind::Object)
-    {
-        Some("object")
-    } else {
-        None
-    }
+    let kind = ValueKind::of(ctx, ty)?;
+    let class = kind.class()?;
+    let supported = match kind {
+        ValueKind::Record => {
+            ty.deref(ctx).downcast_ref::<crate::RecordType>()?.kind() == crate::RecordKind::Object
+        }
+        ValueKind::Bytes => true,
+        _ => class.constant_truth().is_none() && crate::integer_domain(ctx, ty).is_none(),
+    };
+    supported.then_some(class.type_of().name())
 }
 
 #[derive(Debug, thiserror::Error)]

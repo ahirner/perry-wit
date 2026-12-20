@@ -15,7 +15,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         if Kind::of(ctx, value.get_type(ctx)) == Some(Kind::String) {
             return Ok(value);
         }
-        let undefined = self.is_undefined(ctx, value)?;
+        let undefined = self.absence_match(ctx, value, Absence::Undefined)?;
         self.choose_string(
             ctx,
             undefined,
@@ -272,7 +272,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let instance =
                     self.dispatch_packed(ctx, base, packed, Invocation::Super(allocation))?;
                 let current = self.load(ctx, slot)?;
-                let missing = self.is_undefined(ctx, current)?;
+                let missing = self.absence_match(ctx, current, Absence::Undefined)?;
                 let duplicate = self.not(ctx, missing);
                 let next = self.enter_case(ctx, duplicate);
                 self.raise_error(
@@ -487,7 +487,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                             || self.shapes.types.source.is_promise_ty(ty))
                             && matches!(
                                 Kind::of(ctx, present_type(ctx, context)),
-                                Some(Kind::Record | Kind::Variant | Kind::ValueUnion | Kind::Array)
+                                Some(
+                                    Kind::Record
+                                        | Kind::Callable
+                                        | Kind::Variant
+                                        | Kind::ValueUnion
+                                        | Kind::Array
+                                )
                             ) =>
                     {
                         context
@@ -554,7 +560,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let value = self.expression(ctx, operand)?;
                 let value = self.box_json(ctx, value)?;
                 let input = self.intrinsic(ctx, Intrinsic::JsonPromiseOrigin, vec![value]);
-                let plain = self.is_nullish(ctx, input)?;
+                let plain = self.absence_match(ctx, input, Absence::Both)?;
                 let ty = JsonType::get(ctx).into();
                 self.choose(
                     ctx,
@@ -621,7 +627,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 if !required {
                     return Ok(None);
                 }
-                self.absent_literal(ctx, false, expected)?
+                self.absent_literal(ctx, Absent::Undefined, expected)?
             }
             (Static(method), Expr::Call { args, .. }) => {
                 self.static_call(ctx, method, args, expected)?
@@ -649,7 +655,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                     )));
                 }
                 return if required {
-                    self.absent_literal(ctx, false, expected).map(Some)
+                    self.absent_literal(ctx, Absent::Undefined, expected)
+                        .map(Some)
                 } else {
                     Ok(None)
                 };
@@ -697,24 +704,24 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 self.boolean(ctx, value)
             }
-            (FoldBool(value), Expr::Compare { left, right, .. }) => {
+            (FoldBool(value), Expr::Compare { left, right, .. } | Expr::ObjectIs(left, right)) => {
                 self.discard_function_operand(ctx, left)?;
                 self.discard_function_operand(ctx, right)?;
                 self.boolean(ctx, value)
             }
-            (FuncTypeOf(ty), Expr::TypeOf(operand)) => match ty {
-                Some(ty) => self.callable_typeof(ctx, operand, ty)?,
-                None => {
-                    self.discard_function_operand(ctx, operand)?;
-                    self.string(ctx, "function")
-                }
-            },
+            (FixedTypeOf(tag), Expr::TypeOf(operand)) => {
+                self.discard_function_operand(ctx, operand)?;
+                self.string(ctx, tag.name())
+            }
             (
                 FunctionEquality { ty, shared },
                 Expr::Compare {
                     op, left, right, ..
                 },
             ) => self.function_comparison(ctx, op, [left, right], [ty, shared])?,
+            (FunctionEquality { ty, shared }, Expr::ObjectIs(left, right)) => {
+                self.function_comparison(ctx, &CompareOp::Eq, [left, right], [ty, shared])?
+            }
             (
                 Primitive {
                     conversions,

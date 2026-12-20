@@ -247,6 +247,19 @@ export function toPrimitive(value, hint: string): any {
   return primitive(value, hint);
 }
 
+declare function json_order(a: unknown, b: unknown): number;
+
+export function looseEqual(left: unknown, right: unknown): boolean {
+  if (left == null || right == null) return left == null && right == null;
+  const a = isObject(left);
+  const b = isObject(right);
+  if (a && b) return left === right;
+  const x = a ? primitive(left, "default") : left;
+  const y = b ? primitive(right, "default") : right;
+  if (typeof x === typeof y) return x === y;
+  return x != null && y != null && typeof x !== "symbol" && typeof y !== "symbol" && json_order(x, y) === 0;
+}
+
 /** ToPrimitive, while the arrays of `joining` are being joined. */
 function primitive(value: unknown, hint: unknown, joining?: unknown[]): any {
   if (!isObject(value)) {

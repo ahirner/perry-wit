@@ -34,6 +34,7 @@ runtime_functions! {
     UpdateGlobal = "updateGlobal",
     /// `toPrimitive(value, hint)`, ToPrimitive with hint `"default"`, `"number"` or `"string"`.
     ToPrimitive = "toPrimitive",
+    LooseEqual = "looseEqual",
     AssimilateThenable = "assimilateThenable",
     ReadPromise = "readPromise",
     PromiseResolve = "promiseResolve",

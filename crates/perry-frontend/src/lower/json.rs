@@ -34,11 +34,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some(target) = self.runtime_target(Runtime::Stringify) {
             let replacer = match replacer {
                 Some(value) => value,
-                None => self.absent_literal(ctx, false, None)?,
+                None => self.absent_literal(ctx, Absent::Undefined, None)?,
             };
             let space = match space {
                 Some(value) => value,
-                None => self.absent_literal(ctx, false, None)?,
+                None => self.absent_literal(ctx, Absent::Undefined, None)?,
             };
             return self
                 .call_instance(ctx, target, &[value, replacer, space])?

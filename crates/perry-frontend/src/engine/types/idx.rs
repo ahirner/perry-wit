@@ -295,7 +295,7 @@ impl TemplateId {
 }
 
 mod form;
-pub(crate) use form::{CellKind, Form, initial_forms};
+pub(crate) use form::{CellKind, Form, ScalarEquality, initial_forms, scalar_equality};
 
 pub(crate) type TyKind =
     Form<shapes::TypeName, pliron::r#type::TypeHandle, FuncIdentity, crate::source::ClassId>;

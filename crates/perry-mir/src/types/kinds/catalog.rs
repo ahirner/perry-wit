@@ -97,13 +97,40 @@ macro_rules! kinds {
     ) => {
         /// Language-level value family of a concrete MIR type.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub enum ValueKind { Number, Boolean, $($variant,)* $($family,)* }
+        pub enum ValueKind { Number, Boolean, Callable, $($variant,)* $($family,)* }
     }
 }
 
 catalog!(kinds);
 
 impl ValueKind {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        ensures out.is_none() == matches!(self, Self::Json | Self::Exception | Self::ValueUnion),
+        returns self.class(),
+    ))]
+    pub fn class(self) -> Option<crate::ValueClass> {
+        use crate::ValueClass as T;
+        match self {
+            Self::Number => Some(T::Number),
+            Self::Boolean => Some(T::Boolean),
+            Self::BigInt => Some(T::BigInt),
+            Self::String => Some(T::String),
+            Self::Callable => Some(T::Function),
+            Self::Json | Self::Exception | Self::ValueUnion => None,
+            _ => Some(T::Object),
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.scalar()))]
+    pub fn scalar(self) -> Option<Self> {
+        match self.class() {
+            Some(class) if class.constant_truth().is_none() => Some(self),
+            _ => None,
+        }
+    }
+
     pub fn is_temporal(self) -> bool {
         matches!(self, Self::Instant | Self::PlainDate | Self::PlainDateTime)
     }

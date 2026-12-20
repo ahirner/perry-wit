@@ -71,13 +71,7 @@ impl<'h> Solver<'h, '_> {
             } else {
                 ty
             };
-            self.record_coercion(s.inst, item, ty, stored);
-            if self
-                .types
-                .is_zero_sized_func(stored, &self.index.capture_free_templates)
-            {
-                self.record_conversion(s.inst, item, ValueCoercion::Zero);
-            }
+            self.store_element(s.inst, item, ty, stored);
             elem_tys.push(stored);
         }
         Ok(self.types.tuple(&elem_tys))

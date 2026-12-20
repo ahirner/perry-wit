@@ -422,15 +422,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         let TyKind::Array(elem_ty) = self.types.kind(array) else {
             return;
         };
-        if self
-            .types
-            .is_zero_sized_func(elem_ty, &self.index.capture_free_templates)
+        for (expr, &ty) in args.iter().zip(arg_tys) {
+            self.store_element(inst_id, expr, ty, elem_ty);
+        }
+    }
+
+    pub(super) fn store_element(&mut self, inst: InstanceId, expr: &Expr, ty: Ty, stored: Ty) {
+        if let Some(id) = self.types.kind(stored).function()
+            && id.zero_sized(&self.index.capture_free_templates)
         {
-            for a in args {
-                self.record_conversion(inst_id, a, ValueCoercion::Zero);
-            }
+            self.record_conversion(inst, expr, ValueCoercion::Tag(id, stored));
         } else {
-            self.coerce_arguments(inst_id, args, arg_tys, elem_ty);
+            self.record_coercion(inst, expr, ty, stored);
         }
     }
 
@@ -719,8 +722,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 impl Facts {
     fn escape(&mut self, index: &ModuleIndex<'_>, identity: FuncIdentity) {
         let template = identity.template;
-        if identity.capture_owner.is_none()
-            && index.capture_free_templates.contains(template.index())
+        if identity.zero_sized(&index.capture_free_templates)
             || !self.escaping.insert(template.index())
         {
             return;

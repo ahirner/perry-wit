@@ -21,7 +21,7 @@ impl Structure<'_, '_> {
 }
 
 impl FuncIdentity {
-    fn zero_sized(self, capture_free: &BitSet) -> bool {
+    pub(in crate::engine) fn zero_sized(self, capture_free: &BitSet) -> bool {
         self.capture_owner.is_none() && capture_free.contains(self.template.index())
     }
 }

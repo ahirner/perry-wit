@@ -134,6 +134,10 @@ function capture() {
   catch (reason) { return { reason, inner: [{ reason }] }; }
 }
 export async function run() {
+  try { return (Object(Symbol("wrapped")) + "").length + 6; }
+  catch (error) { if (!(error instanceof TypeError)) return 7; }
+  try { return Object(Symbol("numeric")) - 1; }
+  catch (error) { if (!(error instanceof TypeError)) return 8; }
   const captured = capture();
   if (typeof captured.reason !== "symbol" || String(captured.inner[0].reason) !== "Symbol(nested)") return 5;
   try {

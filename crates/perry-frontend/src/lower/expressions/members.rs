@@ -84,7 +84,7 @@ impl<'a> Member<'a> {
             }
             Self::Accessors { call, .. } => match call.getter() {
                 Some(get) => b.read_accessor(ctx, object, get)?,
-                None => b.absent_literal(ctx, false, None)?,
+                None => b.absent_literal(ctx, Absent::Undefined, None)?,
             },
             Self::Dictionary(key, v) => b.kv_get(ctx, object, key, v)?,
             Self::Element(index, _) => {
@@ -271,7 +271,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             std::iter::once(object),
         )? {
             Some(value) => Ok(value),
-            None => self.absent_literal(ctx, false, None),
+            None => self.absent_literal(ctx, Absent::Undefined, None),
         }
     }
 
@@ -423,7 +423,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let result = match resolution {
             Some(SiteResolution::MissingProperty) => {
                 self.receiver(ctx, site, value, key.offset())?;
-                self.absent_literal(ctx, false, None).map(Some)
+                self.absent_literal(ctx, Absent::Undefined, None).map(Some)
             }
             Some(SiteResolution::Accessor(MemberCall::Get(getter))) => {
                 let object = self.defined(ctx, value)?;

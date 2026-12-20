@@ -1026,6 +1026,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::Compare {
                 op, left, right, ..
             } => self.eval_compare(s, expr, *op, left, right),
+            Expr::ObjectIs(a, b) => self.eval_compare(s, expr, CompareOp::Eq, a, b),
             Expr::ArrayPush {
                 array_id, value, ..
             }

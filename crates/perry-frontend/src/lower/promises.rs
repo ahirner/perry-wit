@@ -31,9 +31,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         if target.get_type(ctx) != present_type(ctx, value.get_type(ctx)) {
             return Ok(());
         }
-        let no = |b: &mut Self, ctx: &mut Context| Ok(b.boolean(ctx, false));
-        let ty = IntegerType::get(ctx, 1, Signedness::Signless).into();
-        let same = self.map_present(ctx, value, ty, no, no, |b, ctx, v| {
+        let same = self.test_present(ctx, value, |b, ctx, v| {
             Ok(b.compare(ctx, CompareKind::Eq, target, v))
         })?;
         let next = self.enter_case(ctx, same);
@@ -69,7 +67,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let expected = matches!(body, Settler::Resolve(_)).then_some(settled);
         let value = match values {
             [value] => *value,
-            [] => self.absent_literal(ctx, false, expected)?,
+            [] => self.absent_literal(ctx, Absent::Undefined, expected)?,
             _ => bail_internal!("too many promise settlement arguments"),
         };
         use perry_mir::SettleKind;
@@ -269,16 +267,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let settled = super::coerce::admitting(ctx, promise.deref(ctx).value(), states);
         let target = PromiseType::get(ctx, settled).into();
-        let absent = |b: &mut Self, ctx: &mut Context, null| {
-            let item = b.absent_literal(ctx, null, Some(settled))?;
-            Ok(b.emit_value(PromiseResolvedOp::new(ctx, item), ctx))
-        };
         self.map_present(
             ctx,
             value,
             target,
-            |b, ctx| absent(b, ctx, !states.admits_undefined()),
-            |b, ctx| absent(b, ctx, states.admits_null()),
+            |b, ctx, state| {
+                let item = b.absent_literal(ctx, state, Some(settled))?;
+                Ok(b.emit_value(PromiseResolvedOp::new(ctx, item), ctx))
+            },
             |b, ctx, promise| b.fit(ctx, promise, target),
         )
     }
