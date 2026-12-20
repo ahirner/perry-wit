@@ -574,7 +574,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         let loaded = self.emit_value(op, ctx);
         let ty = loaded.get_type(ctx);
         let loaded = if optional_value(ctx, ty).is_some() && admits_undefined(ctx, ty) {
-            let is_undef = self.emit_value(IsUndefinedOp::new(ctx, loaded), ctx);
+            let is_undef = self.emit_value(
+                IsAbsentOp::new(ctx, perry_mir::Absence::Undefined, loaded),
+                ctx,
+            );
             let undef = self.emit_value(UndefinedOp::with_type(ctx, ty), ctx);
             self.choose(ctx, ty, is_undef, |_, _| Ok(undef), |_, _| Ok(loaded))?
         } else {

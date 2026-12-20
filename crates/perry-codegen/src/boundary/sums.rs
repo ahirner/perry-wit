@@ -1,7 +1,7 @@
 //! Canonical discriminants and payloads for closed WIT sums.
 use super::*;
 use crate::variants::Tag;
-use perry_mir::{absence, optional_value, present_type};
+use perry_mir::{Absence, absence, optional_value, present_type};
 
 type AbiCase = (String, Option<AbiField>);
 type IndexedCase<'a> = (usize, (&'a str, Option<&'a AbiField>));
@@ -533,7 +533,7 @@ impl<'e> FunctionLowering<'_, 'e> {
     ) -> Result<Value> {
         Ok(match sum {
             NativeSum::Optional { mir, .. } => {
-                let absent = self.is_absent(ctx, value, *mir)?;
+                let absent = self.absence_test(ctx, value, *mir, Absence::Both)?;
                 self.num(ctx, NumOpcode::I32Eqz, vec![absent])
             }
             NativeSum::Result(layout) => {
@@ -568,7 +568,7 @@ impl<'e> FunctionLowering<'_, 'e> {
         };
         let value = self.load_slot_value(ctx, value.scalar()?, offset, field)?;
         if payload.mir != field {
-            let absent = self.is_absent(ctx, value, field)?;
+            let absent = self.absence_test(ctx, value, field, Absence::Both)?;
             self.trap_if(ctx, absent);
         }
         Ok((payload.mir, value))

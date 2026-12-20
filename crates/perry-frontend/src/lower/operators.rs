@@ -473,9 +473,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 vec![value],
             ),
             None if b.is_optional(ctx, value) && null => {
-                b.emit_value(IsNullOp::new(ctx, value), ctx)
+                b.emit_value(IsAbsentOp::new(ctx, perry_mir::Absence::Null, value), ctx)
             }
-            None if b.is_optional(ctx, value) => b.emit_value(IsUndefinedOp::new(ctx, value), ctx),
+            None if b.is_optional(ctx, value) => b.emit_value(
+                IsAbsentOp::new(ctx, perry_mir::Absence::Undefined, value),
+                ctx,
+            ),
             None => b.boolean(ctx, false),
         };
         if states != Absence::Both {

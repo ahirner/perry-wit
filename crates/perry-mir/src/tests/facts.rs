@@ -886,7 +886,7 @@ fn empty_array_projection_shares_the_fallback_layout_across_calls() -> Result<()
         r#"builtin.module @empty_projection { ^module():
             builtin.func @missing: builtin.function <(perry.optional <perry.record <Row { notes: perry.array <builtin.fp64> }>,Undefined>) -> (builtin.integer i1)> {
               ^entry(row: perry.optional <perry.record <Row>,Undefined>):
-                absent = perry.is_undefined row : builtin.integer i1;
+                absent = perry.is_absent Undefined row : builtin.integer i1;
                 perry.return absent
             };
             builtin.func @run: builtin.function <(perry.string) -> (perry.array <builtin.fp64>)> {

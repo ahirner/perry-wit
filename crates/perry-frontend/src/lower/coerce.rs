@@ -169,9 +169,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             };
         }
-        let is_undefined = self.emit_value(IsUndefinedOp::new(ctx, value), ctx);
+        let is_undefined = self.emit_value(
+            IsAbsentOp::new(ctx, perry_mir::Absence::Undefined, value),
+            ctx,
+        );
         self.choose(ctx, target, is_undefined, undefined, |b, ctx| {
-            let is_null = b.emit_value(IsNullOp::new(ctx, value), ctx);
+            let is_null = b.emit_value(IsAbsentOp::new(ctx, perry_mir::Absence::Null, value), ctx);
             b.choose(ctx, target, is_null, null, |b, ctx| {
                 let defined = b.defined(ctx, value)?;
                 present(b, ctx, defined)

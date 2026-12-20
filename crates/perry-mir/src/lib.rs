@@ -150,14 +150,16 @@ pub use json_schema::JsonSchema;
 pub use liveness::{LiveSet, LiveValues};
 pub use locals::{LoadOp, LocalOp, StoreOp, UndefOp};
 pub use optional::{
-    IsNullOp, IsUndefinedOp, NullOp, OmittedOp, OptionalCastOp, ToNumberOp, ToStringOp,
-    UndefinedOp, UnwrapOp, WrapOp, absence, admits_undefined, field_order_may_change,
-    optional_parts, optional_value, present_type, void_type,
+    IsAbsentOp, NullOp, OmittedOp, OptionalCastOp, ToNumberOp, ToStringOp, UndefinedOp, UnwrapOp,
+    WrapOp, absence, admits_undefined, field_order_may_change, new_absent, optional_parts,
+    optional_value, present_type, stored_absence, void_type,
 };
 pub use perry_abi::builtin::Home as BuiltinHome;
 pub use perry_abi::collections as iteration;
 pub use perry_abi::json::function;
-pub use perry_abi::json::{PrivateAccess, array_index, member as property_flags, numeric_index};
+pub use perry_abi::json::{
+    Absent, PrivateAccess, TypeOf, ValueClass, array_index, member as property_flags, numeric_index,
+};
 pub use perry_abi::layout::exception::error_statuses;
 /// The node flags of the integrity levels `Object.preventExtensions`, `Object.seal` and
 /// `Object.freeze` raise an object to.

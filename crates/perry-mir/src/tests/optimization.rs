@@ -262,10 +262,11 @@ fn local_folds_revisit_users_and_keep_caught_unwraps() -> Result<()> {
         status = perry.caught : builtin.integer i32;
         omitted = perry.omitted : perry.optional <builtin.fp64,Both>;
         nullish = perry.null : perry.optional <builtin.fp64,Both>;
-        missing = perry.is_undefined omitted : builtin.integer i1;
-        isnull = perry.is_null nullish : builtin.integer i1;
-        distinct = perry.is_undefined nullish : builtin.integer i1;
-        present = perry.is_null alias : builtin.integer i1;
+        missing = perry.is_absent Undefined omitted : builtin.integer i1;
+        isnull = perry.is_absent Null nullish : builtin.integer i1;
+        distinct = perry.is_absent Undefined nullish : builtin.integer i1;
+        present = perry.is_absent Null alias : builtin.integer i1;
+        either = perry.is_absent Both omitted : builtin.integer i1;
         sum = perry.binary Add value, checked : builtin.fp64;
         "#,
         ),
@@ -292,7 +293,7 @@ fn local_folds_revisit_users_and_keep_caught_unwraps() -> Result<()> {
             Some(attr.downcast_ref::<IntegerAttr>()?.value().to_u64())
         })
         .collect();
-    assert_eq!(predicates, [1, 1, 0, 0], "{ir}");
+    assert_eq!(predicates, [1, 1, 0, 0, 1], "{ir}");
     assert_eq!(
         apply_match_rewrite(ctx, &mut CanonicalizeRewrite, Default::default(), module)?,
         IRStatus::Unchanged

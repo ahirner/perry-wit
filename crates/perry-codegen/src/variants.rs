@@ -1,11 +1,11 @@
 //! Compact finite variants: tag string, traced payload owner, and one eight-byte value slot.
 use crate::{
     function::FunctionLowering,
-    repr::{Repr, i32_type, optional_inner, repr, slot_kind},
+    repr::{Repr, i32_type, repr, slot_kind},
     runtime::Runtime,
 };
 use perry_abi::layout::variant;
-use perry_mir::{PlironResultExt as _, admits_payload};
+use perry_mir::{CompareKind, PlironResultExt as _, admits_payload};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{context::Context, r#type::TypeHandle, value::Value};
 use pliron_wasm::attrs::{MemKind, NumOpcode};
@@ -50,15 +50,6 @@ impl FunctionLowering<'_, '_> {
     ) -> Result<Value> {
         let result_type = i32_type(ctx);
         let done = self.new_block(ctx, vec![result_type]);
-        if optional_inner(ctx, ty).is_some() {
-            let absent_a = self.is_absent(ctx, a, ty)?;
-            let absent_b = self.is_absent(ctx, b, ty)?;
-            let either = self.num(ctx, NumOpcode::I32Or, vec![absent_a, absent_b]);
-            let same = self.num(ctx, NumOpcode::I32Eq, vec![a, b]);
-            let present = self.new_block(ctx, vec![]);
-            self.cond_br(ctx, either, (done, vec![same]), (present, vec![]));
-            self.block = present;
-        }
         let tag_a = self.load(ctx, MemKind::I32, a, variant::TAG);
         let tag_b = self.load(ctx, MemKind::I32, b, variant::TAG);
         let same_tag = self.num(ctx, NumOpcode::I32Eq, vec![tag_a, tag_b]);
@@ -66,34 +57,19 @@ impl FunctionLowering<'_, '_> {
         let no = self.i32_const(ctx, 0);
         self.cond_br(ctx, same_tag, (same, vec![]), (done, vec![no]));
         self.block = same;
-        let inner = optional_inner(ctx, ty).unwrap_or(ty);
-        let cases = perry_mir::variant_cases(ctx, inner).to_diag(ctx)?;
+        let cases = perry_mir::variant_cases(ctx, ty).to_diag(ctx)?;
         for (index, (tag, payload)) in cases.iter().enumerate() {
             let payload =
                 payload.ok_or_else(|| Diagnostic::internal("value union without a payload"))?;
-            let next = if index + 1 < cases.len() {
+            let next = (index + 1 < cases.len()).then(|| {
                 let tag = self.state.data.string(tag);
                 let tag = self.i32_const(ctx, tag as i32);
                 let matches = self.num(ctx, NumOpcode::I32Eq, vec![tag_a, tag]);
-                let next = self.enter_if(ctx, matches);
-                Some(next)
-            } else {
-                None
-            };
+                self.enter_if(ctx, matches)
+            });
             let kind = slot_kind(ctx, payload)?;
-            let a = self.load(ctx, kind, a, variant::VALUE);
-            let b = self.load(ctx, kind, b, variant::VALUE);
-            let equal = if payload.deref(ctx).is::<perry_mir::StringType>() {
-                let order = self.runtime(ctx, Runtime::StringCompare, vec![a, b]);
-                self.num(ctx, NumOpcode::I32Eqz, vec![order])
-            } else {
-                let opcode = if repr(ctx, payload)? == Repr::F64 {
-                    NumOpcode::F64Eq
-                } else {
-                    NumOpcode::I32Eq
-                };
-                self.num(ctx, opcode, vec![a, b])
-            };
+            let values = [a, b].map(|v| self.load(ctx, kind, v, variant::VALUE));
+            let equal = self.compare_payload(ctx, payload, CompareKind::Eq, values, None)?;
             self.br(ctx, done, vec![equal]);
             if let Some(next) = next {
                 self.block = next;

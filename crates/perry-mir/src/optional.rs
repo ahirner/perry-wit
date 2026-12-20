@@ -5,13 +5,15 @@
 //! concatenation as `"undefined"`, strict equality compares definedness first. A boundary that
 //! is typed `T` (parameter, return, field, element) unwraps and throws a catchable `TypeError`
 //! on `undefined`, as does property access on `undefined`.
+use crate::join::Monotone;
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OptionalPayload, OutputContract, ResultType, Ty};
 use crate::{attrs::Absence, types::OptionalType};
+use perry_abi::layout::descriptor::Absent;
 use pliron::{
     builtin::attributes::UnitAttr,
     common_traits::Verify,
-    context::Context,
+    context::{Context, Ptr},
     op::Op,
     operation::Operation,
     result::Result,
@@ -26,17 +28,6 @@ pub(crate) enum OptionalErr {
     NotOptional(&'static str),
     #[error("{0} result type does not match its operand")]
     Result(&'static str),
-}
-
-/// Omission and explicit undefined compare alike, but retain distinct storage sentinels.
-pub(crate) fn literal_absence(op: &dyn Op) -> Option<Absence> {
-    if op.is::<NullOp>() {
-        Some(Absence::Null)
-    } else if op.is::<UndefinedOp>() || op.is::<OmittedOp>() {
-        Some(Absence::Undefined)
-    } else {
-        None
-    }
 }
 
 /// A void result carries only `undefined`.
@@ -87,29 +78,47 @@ fn inner(ctx: &Context, value: Value, op: &'static str) -> Result<TypeHandle> {
     }
 }
 
-op_schema! {
-    /// The `undefined` value of an optional type.
-    pub UndefinedOp() -> infallible;
-    name = "perry.undefined";
-    format = "` : ` type($0)";
-    constructors { pub new(value: TypeHandle) => explicit(OptionalType::get(ctx, value).into());
-        pub with_type(ty: TypeHandle) => explicit(ty); }
-    result(ctx): impl OutputContract = Accepts(|ctx: &Context, ty| {
-        absence(ctx, ty).is_some_and(Absence::admits_undefined)
-    });
-    error = OptionalErr::Result("perry.undefined");
+// Storage preserves omitted properties. A read observes them as undefined.
+macro_rules! absent_literals {
+    ($($op:ident::$make:ident = $name:literal, $storage:ident;)*) => {
+        $(op_schema! {
+            pub $op() -> infallible;
+            name = $name;
+            format = "` : ` type($0)";
+            constructors { pub $make(ty: TypeHandle) => explicit(ty); }
+            result(ctx): impl OutputContract = Accepts(|ctx: &Context, ty| {
+                absence(ctx, ty).is_some_and(|states| Absence::matching(Absent::$storage, false).is_subset_of(states))
+            });
+            error = OptionalErr::Result($name);
+        })*
+
+        pub fn stored_absence(ctx: &Context, op: Ptr<Operation>) -> Option<Absent> {
+            $(if Operation::is_op::<$op>(op, ctx) { return Some(Absent::$storage); })*
+            None
+        }
+
+        pub fn new_absent(ctx: &mut Context, kind: Absent, ty: TypeHandle) -> Ptr<Operation> {
+            match kind {
+                $(Absent::$storage => $op::$make(ctx, ty).get_operation(),)*
+            }
+        }
+    };
 }
 
-op_schema! {
-    /// The omitted-property sentinel of an optional record field.
-    pub OmittedOp() -> infallible;
-    name = "perry.omitted";
-    format = "` : ` type($0)";
-    constructors { pub with_type(ty: TypeHandle) => explicit(ty); }
-    result(ctx): impl OutputContract = Accepts(|ctx: &Context, ty| {
-        absence(ctx, ty).is_some_and(Absence::admits_undefined)
-    });
-    error = OptionalErr::Result("perry.omitted");
+absent_literals! {
+    NullOp::new = "perry.null", Null;
+    UndefinedOp::with_type = "perry.undefined", Undefined;
+    OmittedOp::with_type = "perry.omitted", Omitted;
+}
+
+pub(crate) fn observed_absence(ctx: &Context, op: Ptr<Operation>) -> Option<Absence> {
+    stored_absence(ctx, op).map(|marker| Absence::matching(marker, false))
+}
+
+impl UndefinedOp {
+    pub fn new(ctx: &mut Context, value: TypeHandle) -> Self {
+        Self::with_type(ctx, OptionalType::get(ctx, value).into())
+    }
 }
 
 op_schema! {
@@ -127,14 +136,15 @@ op_schema! {
 }
 
 op_schema! {
-    /// Whether an optional value is `undefined`.
-    pub IsUndefinedOp(value) -> infallible;
-    name = "perry.is_undefined";
-    format = "$0 ` : ` type($0)";
-    constructors { pub new(value: Value) => infer(); }
+    pub IsAbsentOp(value) -> infallible;
+    name = "perry.is_absent";
+    format = "attr($perry_absence, $Absence) ` ` $0 ` : ` type($0)";
+    attributes = (perry_absence: Absence);
+    constructors { pub new(states: Absence, value: Value) => infer(); }
+    attribute(states: Absence, get_attr_perry_absence, set_attr_perry_absence) = states;
     result(ctx): Ty = Ty::Predicate;
-    error = OptionalErr::Result("perry.is_undefined");
-    require inner(ctx, value, "perry.is_undefined")?;
+    error = OptionalErr::Result("perry.is_absent");
+    require inner(ctx, value, "perry.is_absent")?;
 }
 
 op_schema! {
@@ -162,29 +172,6 @@ op_schema! {
     error = OptionalErr::Result("perry.to_string");
     check_before inner(ctx, value, "perry.to_string")? == Ty::String.get(ctx)
         => OptionalErr::Result("perry.to_string");
-}
-
-op_schema! {
-    /// The explicit `null` value of a nullable type.
-    pub NullOp() -> infallible;
-    name = "perry.null";
-    format = "` : ` type($0)";
-    constructors { pub new(ty: TypeHandle) => explicit(ty); }
-    result(ctx): impl OutputContract = Accepts(|ctx: &Context, ty| {
-        absence(ctx, ty).is_some_and(Absence::admits_null)
-    });
-    error = OptionalErr::Result("perry.null");
-}
-
-op_schema! {
-    /// Whether a nullable value is `null`.
-    pub IsNullOp(value) -> infallible;
-    name = "perry.is_null";
-    format = "$0 ` : ` type($0)";
-    constructors { pub new(value: Value) => infer(); }
-    result(ctx): Ty = Ty::Predicate;
-    error = OptionalErr::Result("perry.is_null");
-    require inner(ctx, value, "perry.is_null")?;
 }
 
 op_schema! {

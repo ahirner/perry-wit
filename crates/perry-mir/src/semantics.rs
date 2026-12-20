@@ -25,8 +25,8 @@ use crate::{
     },
     locals::{LoadOp, StoreOp, UndefOp},
     optional::{
-        IsNullOp, IsUndefinedOp, NullOp, OmittedOp, OptionalCastOp, ToNumberOp, ToStringOp,
-        UndefinedOp, UnwrapOp, WrapOp,
+        IsAbsentOp, NullOp, OmittedOp, OptionalCastOp, ToNumberOp, ToStringOp, UndefinedOp,
+        UnwrapOp, WrapOp,
     },
     regex::RegexConstOp,
     scalar::{BinaryOp, CompareOp, NumericCastOp},
@@ -200,7 +200,7 @@ primitive_semantics! { _ctx, _this;
             .map_or(OperationKind::Unknown, |slot| OperationKind::Read { slot });
         ArrayGetOp, ArrayAtOp => OperationKind::Read { slot: Slot::FIRST };
         ArrayLenOp, StringLenOp => OperationKind::Length;
-        UndefinedOp, OmittedOp, NullOp, FieldPresentOp, ArrayPresentOp, ArrayIsDenseOp, IsNullOp, IsUndefinedOp => OperationKind::None;
+        UndefinedOp, OmittedOp, NullOp, FieldPresentOp, ArrayPresentOp, ArrayIsDenseOp, IsAbsentOp => OperationKind::None;
         BigIntConstOp, CompareOp, ExceptionReceiverOp, GlobalInitializedOp, GlobalOp,
         CallableEnvironmentOp, LoadOp, RegexConstOp, StringConstOp, ToStringOp, UndefOp,
         VariantTagOp => OperationKind::Unknown;

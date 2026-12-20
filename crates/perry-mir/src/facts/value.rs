@@ -37,6 +37,7 @@ impl Monotone for Presence {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Presence {
     pub(super) const PRESENT: Self = Self {
         present: true,
@@ -47,35 +48,26 @@ impl Presence {
         absent: Some(Absence::Both),
     };
 
-    pub(super) fn absent(absence: Absence) -> Self {
-        Self {
-            present: false,
-            absent: Some(absence),
-        }
-    }
-
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        ensures out.present == !truth, selected(Absence::Both, absence, truth, out.absent),
+    ))]
     pub(super) fn test(absence: Absence, truth: bool) -> Self {
-        if truth {
-            Self::absent(absence)
-        } else {
-            Self {
-                present: true,
-                absent: Absence::Both.without(absence),
-            }
+        Self {
+            present: !truth,
+            absent: Absence::Both.refine(absence, truth),
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        ensures forall |p: Self| #[trigger] p.le(out) == (p.le(self) && p.le(other)),
+    ))]
     pub(super) fn intersect(self, other: Self) -> Self {
-        let absent = if self.absent.is_subset_of(other.absent) {
-            self.absent
-        } else if other.absent.is_subset_of(self.absent) {
-            other.absent
-        } else {
-            None
-        };
         Self {
             present: self.present && other.present,
-            absent,
+            absent: match (self.absent, other.absent) {
+                (Some(a), Some(b)) => a.refine(b, true),
+                _ => None,
+            },
         }
     }
 
@@ -84,7 +76,7 @@ impl Presence {
     }
 
     pub(crate) fn admits(self, absence: Absence) -> bool {
-        !self.intersect(Self::absent(absence)).is_empty()
+        !self.intersect(Self::test(absence, true)).is_empty()
     }
 }
 

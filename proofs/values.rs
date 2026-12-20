@@ -1,3 +1,4 @@
+use crate::absence::selected;
 use crate::{numeric::endpoints, order::*, worklist::Worklist};
 use std::hash::{BuildHasher, Hash};
 use vstd::set_lib::lemma_len_subset;
@@ -82,14 +83,12 @@ impl ValueFacts {
     }
 
     pub(super) open spec fn fits(self, i: Integer) -> bool {
-        match self.domain {
-            Fact::Bottom => true,
-            Fact::Literal => self.range.le(Range::Bounds(i.range())),
-            Fact::Integer(d) => d.range().inside(i.range()),
-            _ => false,
-        }
+        ||| self.domain is Bottom
+        ||| self.domain is Literal && self.range.le(Range::Bounds(i.range()))
+        ||| self.domain matches Fact::Integer(d) && d.range().inside(i.range())
     }
 
+    #[verifier::inline]
     pub(super) open spec fn carrier(self, other: Self, chosen: Fact, storage: bool) -> bool {
         &&& chosen matches Fact::Integer(i) ==> self.fits(i) && other.fits(i)
         &&& self.domain is Integer || other.domain is Integer ==> forall |i: Integer|
