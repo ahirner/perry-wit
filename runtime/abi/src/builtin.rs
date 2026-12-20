@@ -143,6 +143,7 @@ objects! {
     Global "Number" => NumberPrototype: ObjectPrototype, NumberConstructor;
     Global "Boolean" => BooleanPrototype: ObjectPrototype;
     Global "BigInt" => BigIntPrototype;
+    Global "Symbol" => SymbolPrototype [tag];
     Global "Date" => DatePrototype, DateConstructor = JSON_DATE;
     Global "RegExp" => RegExpPrototype = JSON_REGEX;
     Global "Promise" => PromisePrototype, PromiseConstructor [tag] = JSON_PROMISE;

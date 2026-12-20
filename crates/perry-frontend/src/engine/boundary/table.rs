@@ -626,6 +626,9 @@ builtins! {
     NumberPrototype, Name("valueOf"), 0, Script("numberValueOf");
     NumberPrototype, Name("toString"), 1, Script("numberToString");
     NumberPrototype, Name("toFixed"), 1, Script("numberToFixed");
+    SymbolPrototype, Name("valueOf"), 0, Script("symbolValueOf");
+    SymbolPrototype, Symbol("toPrimitive"), 1, Script("symbolToPrimitive");
+    SymbolPrototype, Name("toString"), 0, Script("symbolToString");
     BigIntPrototype, Name("valueOf"), 0, Script("bigintValueOf");
     BigIntPrototype, Name("toString"), 0, Script("bigintToString");
     DatePrototype, Name("toJSON"), 1, Script("dateToJSON");

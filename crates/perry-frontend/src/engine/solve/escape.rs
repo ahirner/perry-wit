@@ -143,6 +143,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         match kind {
             kind if kind.is_promise() => &[Home::PromisePrototype],
             TyKind::Regex(_) => &[Home::RegExpPrototype],
+            TyKind::Symbol => &[Home::SymbolPrototype],
             kind if kind.is_array() || matches!(kind, TyKind::Tuple(_)) => &[Home::ArrayPrototype],
             _ => match kind.scalar() {
                 Some(ValueKind::String) => &[Home::StringPrototype],
