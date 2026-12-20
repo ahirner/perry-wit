@@ -29,6 +29,5 @@ pub broadcast group prefixes {
     Seq::<_>::lemma_take_succ_push,
     Seq::<_>::lemma_push_to_set_commute,
     Seq::<_>::lemma_take_len,
-    vstd::seq_lib::lemma_seq_skip_nothing,
 }
 }

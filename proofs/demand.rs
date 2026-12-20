@@ -3,7 +3,6 @@ checked!(sites, "../crates/perry-mir/src/facts/requirements/sites.rs", "sites.rs
 use crate::{order::*, work, worklist::Transition};
 
 verus! {
-broadcast use { crate::numeric::pair, crate::coverage::prefixes, reflexive, chain };
 ranked_order!(Width, open(crate) self <= b {
     b is Mixed || ((self, b) matches (Self::Fixed(i), Self::Fixed(j)) && i.range().inside(j.range()))
 }, rank {

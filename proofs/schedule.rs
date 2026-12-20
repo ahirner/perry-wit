@@ -30,7 +30,7 @@ impl<T, S, const MARKS: usize> Worklist<T, S, MARKS> {
 
 broadcast use {
     vstd::seq_lib::lemma_seq_skip_contains,
-    Seq::<_>::lemma_filter_push, Seq::<_>::lemma_push_to_set_commute,
+    Seq::<_>::lemma_filter_push,
     vstd::seq_lib::lemma_seq_concat_contains_all_elements, vstd::seq_lib::lemma_seq_contains_after_push,
 };
 

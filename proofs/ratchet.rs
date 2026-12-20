@@ -2,7 +2,7 @@ verus! {
 type Contribution = (InventoryId, Key);
 broadcast use {
     Seq::<_>::lemma_to_set_map_commutes,
-    Seq::<_>::lemma_take_len, vstd::seq_lib::lemma_seq_skip_nothing,
+    vstd::seq_lib::lemma_seq_skip_nothing,
     Seq::<_>::lemma_seq_skip_skip,
 };
 
