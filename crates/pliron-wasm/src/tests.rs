@@ -406,8 +406,8 @@ builtin.module @m {{
     }
 }
 
-/// A trapping or memory-reading op never moves across a store: the load below must read the
-/// old value even though its only use comes after the store.
+// The second load can take its address computation past the store. The first
+// load must still read x, so the division evaluates x / (x + 1).
 #[test]
 fn effects_keep_their_order() {
     let input = format!(
@@ -418,18 +418,22 @@ builtin.module @m {{
       ^entry(x: {I32}):
         addr = builtin.constant <builtin.integer <32: i32>> : {I32};
         wasm.store I32 addr + <0: i32> = x;
-        old = wasm.load I32 addr + <0: i32> : {I32};
+        zero = builtin.constant <builtin.integer <0: i32>> : {I32};
+        alias = wasm.num I32Add addr, zero : {I32};
+        loaded = wasm.load I32 addr + <0: i32> : {I32};
+        old = wasm.num I32Add loaded, zero : {I32};
         one = builtin.constant <builtin.integer <1: i32>> : {I32};
         bumped = wasm.num I32Add x, one : {I32};
         wasm.store I32 addr + <0: i32> = bumped;
-        quotient = wasm.num I32DivU old, x : {I32};
+        new = wasm.load I32 alias + <0: i32> : {I32};
+        quotient = wasm.num I32DivU old, new : {I32};
         wasm.return quotient
     }}
 }}
 "#
     );
     let wasm = compile(&input);
-    assert_eq!(i32_of(call(&wasm, "order", &[Val::I32(5)])), 1);
+    assert_eq!(i32_of(call(&wasm, "order", &[Val::I32(5)])), 0);
 }
 
 #[test]

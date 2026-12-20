@@ -8,7 +8,7 @@
 //! a later definition takes it over first; so at a safe point every slot is zero or holds a
 //! reference defined on the path taken and still live. Two values live at one point never share
 //! a slot, so zeroing a stale slot never drops a live reference.
-use perry_mir::{LiveSet, LiveValues};
+use perry_mir::LiveValues;
 use perry_wit_diagnostics::{Result, bail_internal};
 use pliron::{
     basic_block::BasicBlock,
@@ -46,38 +46,25 @@ impl RootFrame {
             .collect();
         let mut required = HashSet::new();
         for &block in &blocks {
-            for op in block.deref(ctx).iter(ctx).filter(|&op| safe(op)) {
-                for value in live.before(op).values() {
-                    if !required.contains(&value) && rooted(value)? {
-                        required.insert(value);
-                    }
+            for value in live.across(ctx, block, &safe) {
+                if !required.contains(&value) && rooted(value)? {
+                    required.insert(value);
                 }
             }
         }
         let mut frame = Self::default();
-        if required.is_empty() {
-            return Ok(frame);
-        }
-        let mut held = Vec::new();
-        for &block in &blocks {
-            // Block arguments are defined before the first op, and every block ends in one.
-            let Some(first) = block.deref(ctx).get_head() else {
-                continue;
+        if !required.is_empty() {
+            let Some(size) = live.assign(
+                &blocks,
+                &mut frame.slots,
+                &mut Vec::new(),
+                &HashMap::new(),
+                |v| required.contains(&v),
+                |_| Some(()),
+            ) else {
+                bail_internal!("a root frame exceeds {} slots", u32::MAX);
             };
-            let args = block.deref(ctx);
-            frame.assign(
-                live.before(first),
-                args.arguments().filter(|v| required.contains(v)),
-                &mut held,
-            )?;
-            for op in args.iter(ctx) {
-                let operation = op.deref(ctx);
-                frame.assign(
-                    live.after(op),
-                    operation.results().filter(|v| required.contains(v)),
-                    &mut held,
-                )?;
-            }
+            frame.size = size;
         }
         Ok(frame)
     }
@@ -85,46 +72,6 @@ impl RootFrame {
     /// Frame size in slots.
     pub(crate) fn size(&self) -> u32 {
         self.size
-    }
-
-    /// Give each of `defined` the lowest slot that no other value in `live` holds.
-    fn assign(
-        &mut self,
-        live: LiveSet<'_>,
-        defined: impl Iterator<Item = Value>,
-        held: &mut Vec<bool>,
-    ) -> Result<()> {
-        let mut defined = defined.peekable();
-        if defined.peek().is_none() {
-            return Ok(());
-        }
-        held.clear();
-        held.resize(self.size as usize, false);
-        for value in live.values() {
-            if let Some(taken) = self
-                .slot(&value)
-                .and_then(|slot| held.get_mut(slot as usize))
-            {
-                *taken = true;
-            }
-        }
-        let mut available = (0..self.size)
-            .zip(held.iter())
-            .filter_map(|(slot, &taken)| (!taken).then_some(slot));
-        for value in defined {
-            let slot = if let Some(slot) = available.next() {
-                slot
-            } else {
-                let slot = self.size;
-                let Some(size) = self.size.checked_add(1) else {
-                    bail_internal!("a root frame exceeds {} slots", u32::MAX);
-                };
-                self.size = size;
-                slot
-            };
-            self.slots.insert(value, slot);
-        }
-        Ok(())
     }
 
     fn mark_stale(&mut self, slot: u32) {
