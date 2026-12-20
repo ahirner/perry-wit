@@ -205,11 +205,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         } = req;
         let view = self.index.view(template);
         let runtime = self.index.in_runtime(template);
-        if self.index.reflect_set == Some(template)
-            && let Some(reader) = caller
-        {
-            self.note_protocol_write(reader, None, args.get(1).copied().unwrap_or(Ty::DYNAMIC));
-        }
         let settle = view.kind.resolve_site().and_then(|site| {
             let ty = *self.index.expressions.annotations.get(site)?;
             let owner = capture_owner.instance()?;

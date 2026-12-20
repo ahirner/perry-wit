@@ -128,19 +128,13 @@ impl<'h> Solver<'h, '_> {
                     Some(CallTarget::Method(FunctionTarget::Direct(target)))
                 }
                 TyKind::Object { props, .. } => {
-                    let hook = self
-                        .types
-                        .object_slice(props)
-                        .iter()
-                        .find(|f| self.types.name_str(f.name) == "toString")
-                        .map(|f| f.ty);
-                    if let Some(hook) = hook {
+                    if let Some((_, hook)) = self.types.named_field(props, 0, "toString") {
                         let origin = calls::CallOrigin::Callback(
                             expr.byte_offset().unwrap_or_default(),
                             &[],
                         );
                         let (result, target) =
-                            self.resolve_invocation(s, hook, Some(receiver), &[], origin)?;
+                            self.resolve_invocation(s, hook.ty, Some(receiver), &[], origin)?;
                         if target.is_none()
                             || self.may_be_object(result)
                             || self.types.alternatives(&result).contains(&Ty::SYMBOL)

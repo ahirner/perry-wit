@@ -46,7 +46,7 @@ use crate::{
 use eval::first_type_var_name;
 pub(crate) use facts::ProgramFlags;
 mod events;
-use events::{DynamicSource, Fact, Flag, Point};
+use events::{Conversions, DynamicSource, Fact, Flag, Point, WriteKey};
 use facts::Facts;
 pub(crate) use ir::*;
 use layouts::ArgumentKey;
@@ -60,6 +60,7 @@ use pliron::context::Context;
 use protocol::{Evaluate, Planner};
 pub(crate) use protocol::{IteratorTargets, Runtime};
 pub(crate) use runtime::GeneratedCalls;
+pub(super) use sites::PropertyCall;
 use std::collections::HashMap;
 mod property;
 use property::Write;
@@ -358,7 +359,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             facts.alloc_locations(std::iter::repeat_n(Ty::BOTTOM, index.locations.len()));
         }
         if hir.sparse_arrays {
-            facts.observe_dynamic_source(DynamicSource::SparseArrays);
+            facts.add_source(DynamicSource::SparseArrays);
         }
         for class in index.classes.values().filter(|c| {
             c.hierarchy

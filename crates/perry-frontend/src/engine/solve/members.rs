@@ -737,9 +737,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .any(|&a| matches!(self.types.kind(a), TyKind::ClassConstructor(_)));
         let dynamic_receiver = constructor
             || self.regex_annotation(stripped)
-                && self
-                    .facts
-                    .query(inst, Flag::Source(DynamicSource::RegexWrite))
+                && self.facts.has_source(inst, DynamicSource::RegexWrite)
                 && self
                     .member_function(stripped, BuiltinKey::Getter(property))?
                     .is_some();

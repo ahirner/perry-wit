@@ -14,8 +14,7 @@ impl Solver<'_, '_> {
             self.facts.origins.objects[id].visibility = Visibility::Exposed;
             self.facts.mark(Fact::Origin(id));
             if let Some(array) = self.allocation_layout(id) {
-                self.facts
-                    .observe_dynamic_source(DynamicSource::DynamicArray);
+                self.facts.add_source(DynamicSource::DynamicArray);
                 self.make_dynamic(array);
             }
             let mut rows = Cursor::all(self.facts.origins.objects[id].slots);

@@ -1,7 +1,7 @@
 //! Single-pass boundary indexing over Perry HIR.
 use super::BitSet;
 use super::plans::ExprIdx;
-use super::solve::SiteResolution;
+use super::solve::{PropertyCall, SiteResolution};
 pub(crate) use super::types::LocalFlags;
 use super::types::{
     BindingSpan, Capture, CaptureSpan, ClassId, Idx, IdxVec, InitialValue, LocId, LocalIdx,
@@ -73,6 +73,7 @@ pub(crate) enum ArgumentsUse {
 pub(crate) struct TemplateView<'h> {
     pub(crate) kind: TemplateKind,
     pub(super) freezes_objects: bool,
+    pub(super) property_call: Option<PropertyCall>,
     /// Whether the body reads class environment slots or calls a `super` method.
     uses_class_environment: bool,
     pub(crate) name: std::borrow::Cow<'h, str>,
@@ -175,6 +176,7 @@ impl<'h> TemplateView<'h> {
     fn synthetic(kind: TemplateKind, name: &'h str) -> Self {
         Self {
             kind,
+            property_call: None,
             freezes_objects: matches!(kind, TemplateKind::Builtin(b) if matches!(b.action, BoxedBuiltin::SetIntegrity(_))),
             uses_class_environment: false,
             name: name.into(),
@@ -271,7 +273,6 @@ pub(crate) struct ModuleIndex<'h> {
     pub(super) expressions: super::plans::Expressions<'h>,
     pub(crate) views: IdxVec<TemplateId, TemplateView<'h>>,
     runtime_functions: HashMap<&'h str, TemplateId>,
-    pub(super) reflect_set: Option<TemplateId>,
     pub(super) functions: Vec<Option<TemplateId>>,
     layouts: IdxVec<TemplateId, TemplateLayout>,
     pub(super) call_offsets: super::plans::SiteRows<u32>,

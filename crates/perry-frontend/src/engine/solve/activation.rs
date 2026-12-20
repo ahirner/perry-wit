@@ -1,10 +1,6 @@
 //! Built-in function reading, reflective observation, and activation.
 use super::*;
 
-pub(super) fn conversion_key(name: &str) -> bool {
-    matches!(name, "toString" | "valueOf" | "__proto__")
-}
-
 pub(super) fn numeric_name(name: &str) -> bool {
     name.parse::<f64>().is_ok()
 }
@@ -120,17 +116,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             && key != Ty::BOTTOM
             && (!sequence || position.is_none() && !matches!(self.key(key), Key::Number)))
         .then_some(Ty::DYNAMIC)
-    }
-
-    pub(super) fn note_assigned_keys(&mut self, reader: InstanceId, expr: &'h Expr, source: Ty) {
-        if let Some(fields) = self.index.expressions.object_fields(expr) {
-            for (name, _) in fields {
-                let key = self.types.literal(self.ctx, name);
-                self.note_protocol_write(reader, None, key);
-            }
-        } else if self.may_be_object(source) {
-            self.note_protocol_write(reader, None, Ty::DYNAMIC);
-        }
     }
 
     /// Records that `reader` reads the built-in functions and static methods whose keys `read`
@@ -251,6 +236,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let hir_compat::MemberKey::Named(name, _) = member {
             return self.record_builtin_reads(reader, observed, true, homes, |key| key.named(name));
         }
+        self.record_typed_key(reader, homes, key, observed);
+    }
+
+    pub(super) fn record_typed_key(
+        &mut self,
+        reader: InstanceId,
+        homes: Homes,
+        key: Ty,
+        observed: MemberRead,
+    ) {
         if self.is_index(key) {
             self.record_class_reads(reader, observed, numeric_name);
             return;
@@ -325,35 +320,20 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.runs_natively(reader) {
             return;
         }
-        let symbol = |name| match index {
-            Some(Expr::WellKnownSymbol(actual)) => *actual == name,
-            _ => self.types.alternatives(&key).iter().any(|&a| {
-                matches!(
-                    self.types.kind(a),
-                    TyKind::Symbol | TyKind::Dynamic | TyKind::Open
-                )
-            }),
-        };
-        if symbol("iterator") {
-            self.facts
-                .observe_dynamic_source(DynamicSource::IteratorProtocol);
+        if let Some(Expr::WellKnownSymbol(name)) = index {
+            self.facts.write_key(WriteKey::Symbol(Some(name)));
+            return;
         }
-        if symbol("toPrimitive") || self.may_name(key, conversion_key) {
-            self.facts
-                .observe_dynamic_source(DynamicSource::ConversionWrite);
-        }
-        if self.may_name(key, |name| {
-            name == "__proto__"
-                || crate::engine::boundary::script_member(
-                    &[Home::RegExpPrototype],
-                    BuiltinKey::Getter(name),
-                )
-                .is_some()
-        }) {
-            self.facts.observe_dynamic_source(DynamicSource::RegexWrite);
-        }
-        if self.may_name(key, |name| name == "then") {
-            self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
+        for &ty in self.types.alternatives(&key) {
+            self.facts.write_key(match self.types.kind(ty) {
+                TyKind::Symbol => WriteKey::Symbol(None),
+                TyKind::Dynamic | TyKind::Open => WriteKey::Any,
+                _ => match self.key(ty) {
+                    Key::Name(name) => WriteKey::Name(name.get(self.ctx)),
+                    Key::Unknown => WriteKey::Text,
+                    _ => continue,
+                },
+            });
         }
     }
 

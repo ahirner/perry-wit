@@ -35,6 +35,7 @@ type PropertySet = indexmap::IndexSet<(Part, Property), FxBuildHasher>;
 use super::sites::{ArgumentPack, Role};
 type Operation = sites::Operation<Home>;
 type Site = sites::Site<Home>;
+type Edge = sites::Edge<Home>;
 
 mod apply;
 mod exposure;
@@ -101,14 +102,14 @@ enum Port {
     Function(BoxedId),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-struct Edge {
-    caller: InstanceId,
-    operation: Operation,
-    role: Role,
-}
-
 impl Site {
+    fn expression(self) -> Option<ExprIdx> {
+        match self.operation {
+            Operation::Expression(index) | Operation::Keyed(index, _) => Some(index),
+            _ => None,
+        }
+    }
+
     fn import(self, edge: EdgeId) -> Self {
         let context = match self.context {
             None => (edge, None),
@@ -264,6 +265,7 @@ pub(super) struct Origins {
     edges: Interned<EdgeId, Edge, FxBuildHasher>,
     images: FxHashMap<(EdgeId, OriginId), LocId>,
     inventories: inventory::Inventories,
+    literals: BitSet,
     reconfigured: BitSet,
     escaped_accessors: rustc_hash::FxHashSet<Option<NameId>>,
     calls: IdxVec<InvocationId, InvocationInputs>,

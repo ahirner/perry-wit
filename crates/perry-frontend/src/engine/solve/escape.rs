@@ -218,8 +218,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.mark_exception_observed(alternative);
                         }
                         if matches!(kind, TyKind::Array(_)) {
-                            self.facts
-                                .observe_dynamic_source(DynamicSource::DynamicArray);
+                            self.facts.add_source(DynamicSource::DynamicArray);
                         }
                         pending.extend(self.types.children(kind));
                         continue;
@@ -234,8 +233,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 self.observe_exception(reason);
                             }
                             if kind.is_array() {
-                                self.facts
-                                    .observe_dynamic_source(DynamicSource::DynamicArray);
+                                self.facts.add_source(DynamicSource::DynamicArray);
                             }
                             pending.push(stored);
                         }
@@ -274,8 +272,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         if converts {
-            self.facts
-                .observe_dynamic_source(DynamicSource::PrototypeConversion);
+            self.facts.add_source(DynamicSource::PrototypeConversion);
         }
     }
 

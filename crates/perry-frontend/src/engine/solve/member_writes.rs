@@ -276,7 +276,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.note_protocol_write(reader, None, key);
         if matches!(self.types.kind(receiver), TyKind::Object { .. })
             && (!matches!(self.types.kind(key), TyKind::Literal(_))
-                || self.may_name(key, activation::conversion_key))
+                || self.may_name(key, events::conversion_key))
         {
             self.observe_exception(receiver);
         }

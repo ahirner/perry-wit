@@ -133,11 +133,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn plan_copy(&mut self, caller: InstanceId, excludes: bool) -> Result<()> {
-        if excludes
-            || self
-                .facts
-                .query(caller, Flag::Source(DynamicSource::BoxedCall))
-        {
+        if excludes || self.facts.has_source(caller, DynamicSource::BoxedCall) {
             self.plan_runtime_call(caller, Runtime::CopyProperties)?;
         }
         Ok(())
@@ -250,10 +246,10 @@ impl<'h> Solver<'h, '_> {
             || matches!(source, Ty::DYNAMIC | Ty::OPEN)
                 && (self
                     .facts
-                    .query(caller, Flag::Source(DynamicSource::CallableProperty))
+                    .has_source(caller, DynamicSource::CallableProperty)
                     || self
                         .facts
-                        .query(caller, Flag::Source(DynamicSource::IteratorProtocol)))
+                        .has_source(caller, DynamicSource::IteratorProtocol))
         {
             self.plan_iteration(caller)?;
         }
@@ -306,14 +302,12 @@ impl<'h> Solver<'h, '_> {
 
     fn reflective_sources(&mut self, caller: InstanceId, converts: bool) -> bool {
         self.facts
-            .query(caller, Flag::Source(DynamicSource::CallableProperty))
+            .has_source(caller, DynamicSource::CallableProperty)
             || converts
-                && [
-                    DynamicSource::PrototypeConversion,
-                    DynamicSource::ConversionWrite,
-                ]
-                .into_iter()
-                .any(|source| self.facts.query(caller, Flag::Source(source)))
+                && (self
+                    .facts
+                    .has_source(caller, DynamicSource::PrototypeConversion)
+                    || !self.facts.conversions(caller).direct(false))
     }
 
     pub(super) fn may_be_object(&self, ty: Ty) -> bool {
@@ -338,10 +332,8 @@ impl<'h> Solver<'h, '_> {
         {
             return fields.any(|(name, value)| {
                 self.types
-                    .object_slice(props)
-                    .iter()
-                    .find(|p| self.types.name_str(p.name) == name)
-                    .map(|p| p.ty)
+                    .named_field(props, 0, name)
+                    .map(|(_, p)| p.ty)
                     .is_none_or(|ty| self.operand_may_call(caller, value, ty, converts))
             });
         }
@@ -441,6 +433,13 @@ impl<'h> Solver<'h, '_> {
         Ok(result)
     }
 
+    pub(super) fn conversion_may_change(&mut self, reader: InstanceId, ty: Ty) -> bool {
+        // Temporal values have no dynamic form on which to install a conversion hook.
+        let temporal = builtins::native_kind(self.ctx, self.decls, self.types.kind(ty))
+            .is_some_and(perry_mir::ValueKind::is_temporal);
+        !self.facts.conversions(reader).direct(temporal)
+    }
+
     /// The instance that converts a built-in object of type `ty` with ToPrimitive and `hint`:
     /// the `valueOf` of its prototype where it has one and the hint is not "string", else its
     /// `toString`, which frozen intrinsics keep. `Date.prototype[Symbol.toPrimitive]` takes
@@ -452,15 +451,9 @@ impl<'h> Solver<'h, '_> {
         ty: Ty,
         hint: &str,
     ) -> Result<Option<InstanceId>> {
-        if !self.may_be_object(ty) || self.native_error(ty) {
-            return Ok(None);
-        }
-        // Temporal values have no dynamic form on which to install a conversion hook.
-        if self
-            .facts
-            .query(reader, Flag::Source(DynamicSource::ConversionWrite))
-            && !builtins::native_kind(self.ctx, self.decls, self.types.kind(ty))
-                .is_some_and(perry_mir::ValueKind::is_temporal)
+        if !self.may_be_object(ty)
+            || self.native_error(ty)
+            || self.conversion_may_change(reader, ty)
         {
             return Ok(None);
         }
@@ -512,8 +505,7 @@ impl<'h> Solver<'h, '_> {
         }
         self.places_dynamic = true;
         if !self.boxed.is_empty() {
-            self.facts
-                .observe_dynamic_source(DynamicSource::CallableProperty);
+            self.facts.add_source(DynamicSource::CallableProperty);
         }
         Ok(())
     }

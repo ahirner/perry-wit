@@ -273,7 +273,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.check_timer_member(stripped, byte_offset)?;
 
         if let Some(template) = self.member_function(stripped, BuiltinKey::Name(name))? {
-            if self.native_error(stripped) {
+            if self.native_error(stripped)
+                || events::conversion_key(name)
+                    && self.may_be_object(stripped)
+                    && self.conversion_may_change(s.inst, stripped)
+            {
                 return self.eval_dynamic_method(s, call, object, stripped, name);
             }
             let Some((arg_tys, spread)) =

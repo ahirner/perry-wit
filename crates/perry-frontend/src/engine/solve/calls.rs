@@ -566,8 +566,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         {
                             return Ok(view);
                         }
-                        self.facts
-                            .observe_dynamic_source(DynamicSource::IteratorProtocol);
+                        self.facts.add_source(DynamicSource::IteratorProtocol);
                         self.read_home(s.inst, home);
                         self.record_coercion(s.inst, input, source, Ty::DYNAMIC);
                         return Ok(Ty::DYNAMIC);
@@ -776,7 +775,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// A literal argument list calls a known function with its receiver and argument types.
     /// A dynamic list uses CreateListFromArrayLike before dispatch.
     pub(super) fn boxed_dispatcher(&mut self) -> FunctionTarget {
-        self.facts.observe_dynamic_source(DynamicSource::BoxedCall);
+        self.facts.add_source(DynamicSource::BoxedCall);
         FunctionTarget::Boxed
     }
 
@@ -883,8 +882,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let guest =
             !matches!(kind, TemplateKind::Builtin(_)) && !self.index.in_runtime(identity.template);
         if guest || self.places_dynamic {
-            self.facts
-                .observe_dynamic_source(DynamicSource::CallableProperty);
+            self.facts.add_source(DynamicSource::CallableProperty);
         }
         Ok(index)
     }
