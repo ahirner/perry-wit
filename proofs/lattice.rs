@@ -1,6 +1,4 @@
-use super::Ty;
-use super::records::{Observation, RecordModel};
-use vstd::prelude::*;
+use crate::records::*;
 use crate::order::Order;
 
 verus! {

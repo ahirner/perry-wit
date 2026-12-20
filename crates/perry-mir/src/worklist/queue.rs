@@ -32,31 +32,25 @@ pub struct Worklist<T, S = std::hash::RandomState, const MARKS: usize = 0> {
     events: Ghost<Seq<Event<T>>>,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl<T: Copy + Eq + Hash, S: BuildHasher + Default> Default for Worklist<T, S, 0> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.empty(), out.ready()))]
-    fn default() -> Self {
-        Self {
-            pending: VecDeque::new(),
-            marks: [],
-            #[cfg(verus_keep_ghost)]
-            events: verus_exec_expr!(Ghost(Seq::empty())),
+macro_rules! empty_worklist {
+    ($size:literal, $marks:expr) => {
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
+        impl<T: Copy + Eq + Hash, S: BuildHasher + Default> Default for Worklist<T, S, $size> {
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.empty(), out.ready()))]
+            fn default() -> Self {
+                Self {
+                    pending: VecDeque::new(),
+                    marks: $marks,
+                    #[cfg(verus_keep_ghost)]
+                    events: verus_exec_expr!(Ghost(Seq::empty())),
+                }
+            }
         }
-    }
+    };
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl<T: Copy + Eq + Hash, S: BuildHasher + Default> Default for Worklist<T, S, 1> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.empty(), out.ready()))]
-    fn default() -> Self {
-        Self {
-            pending: VecDeque::new(),
-            marks: [HashSet::default()],
-            #[cfg(verus_keep_ghost)]
-            events: verus_exec_expr!(Ghost(Seq::empty())),
-        }
-    }
-}
+empty_worklist!(0, []);
+empty_worklist!(1, [HashSet::default()]);
 
 impl<T: Copy + Eq + Hash, S: BuildHasher + Default, const MARKS: usize> Worklist<T, S, MARKS> {
     #[cfg_attr(verus_keep_ghost, verus_spec(change =>

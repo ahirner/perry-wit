@@ -138,24 +138,20 @@ proof fn projection<T: RecordModel>(pre: &T, t: &T, a: Ty, b: Ty, c: Ty, n: Name
     let f = t.fields(c).unwrap();
     let names = Seq::new(x.len(), |i: int| x[i].name);
     let more = Seq::new(y.len(), |i: int| y[i].name);
-    assert forall |i: int| 0 <= i < names.len() implies more.contains(#[trigger] names[i]) by {
+    assert forall |j: int| 0 <= j < y.len() implies more[j] == #[trigger] y[j].name by {}
+    assert forall |i: int| #![trigger names[i]] #![trigger x[i].name]
+        0 <= i < names.len() implies more.contains(names[i]) && (names[i] == n &&
+            (pre.values(x[i].ty).contains(v) || (more.no_duplicates() && projects(pre, b, n, v)))
+            ==> projects(t, c, n, v)) by {
         let j = choose |j: int| 0 <= j < y.len() && same_field(x[i], #[trigger] y[j]) &&
             pre.values(y[j].ty).subset_of(t.values(f[i].ty));
-        assert(more[j] == names[i]);
     }
     names.unique_seq_to_set();
     bijection(names.to_set(), more);
-    if projects(pre, a, n, v) {
-        let i = choose |i: int| 0 <= i < x.len() && #[trigger] x[i].name == n && pre.values(x[i].ty).contains(v);
-        assert(t.values(f[i].ty).contains(v));
-    } else if projects(pre, b, n, v) {
+    if projects(pre, b, n, v) {
         let j = choose |j: int| 0 <= j < y.len() && #[trigger] y[j].name == n && pre.values(y[j].ty).contains(v);
-        assert(more[j] == n);
-        assert(names.to_set().contains(n));
-        let i = names.index_of(n);
-        let k = choose |k: int| 0 <= k < y.len() && same_field(x[i], #[trigger] y[k]) &&
-            pre.values(y[k].ty).subset_of(t.values(f[i].ty));
-        assert(more[j] == more[k]);
+        assert(more[j] == n && names.to_set().contains(n));
+        assert(names[names.index_of(n)] == n);
     }
 }
 

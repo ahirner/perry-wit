@@ -87,18 +87,6 @@ pub(super) closed spec fn imported<H: Copy>(a: Actuals<H>, role: Role, target: I
     }
 }
 
-spec fn state(p: Provenance) -> Value {
-    Value { ty: Ty::DYNAMIC, origin: p }
-}
-
-spec fn scalar(ty: Ty) -> Value {
-    Value { ty, origin: Provenance::EMPTY }
-}
-
-spec fn result(e: Event) -> Provenance {
-    match e { Event::Import(_, _, _, _, _, r) => r, _ => arbitrary() }
-}
-
 pub(super) closed spec fn planned_iteration<P: PlanModel>(
     a: &P, b: &P, c: InstanceId, src: Provenance, out: Provenance) -> bool {
     use Event::Import;
@@ -108,16 +96,16 @@ pub(super) closed spec fn planned_iteration<P: PlanModel>(
     let n = s.len() as int;
     if let Some(t) = at_site(a.routes()@, p, c) {
         let q = Event::Probe(c, src, Probe::Iterator, Some(CallProbe::Known));
-        let opened = result(e[n + 1]);
-        let receiver = state(opened);
+        let opened = e[n + 1]->Import_5;
+        let receiver = Value::dynamic(opened);
         ||| (e == s.push(Event::Probe(c, src, Probe::Iterator, None)) && out == Provenance::EMPTY)
         ||| (e == s.push(Event::Probe(c, src, Probe::Iterator, Some(CallProbe::Opaque))).push(Event::Reentry(c, src))
             && out == Provenance::UNKNOWN)
         ||| e =~~= s.push(q)
-            .push(Import(c, p, Runtime::OpenIterator, t.open, seq![state(src), scalar(Ty::BOOLEAN)], opened))
-            .push(Import(c, p, Runtime::StepIterator, t.step, seq![receiver, scalar(Ty::NUMBER)], result(e[n + 2])))
+            .push(Import(c, p, Runtime::OpenIterator, t.open, seq![Value::dynamic(src), Value::scalar(Ty::BOOLEAN)], opened))
+            .push(Import(c, p, Runtime::StepIterator, t.step, seq![receiver, Value::scalar(Ty::NUMBER)], e[n + 2]->Import_5))
             .push(Import(c, p, Runtime::IteratorValue, t.value, seq![receiver], out))
-            .push(Import(c, p, Runtime::CloseIterator, t.close, seq![receiver, scalar(Ty::BOOLEAN)], result(e[n + 4])))
+            .push(Import(c, p, Runtime::CloseIterator, t.close, seq![receiver, Value::scalar(Ty::BOOLEAN)], e[n + 4]->Import_5))
     } else { e == s && out == Provenance::EMPTY }
 }
 }

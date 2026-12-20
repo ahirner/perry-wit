@@ -35,9 +35,7 @@ macro_rules! id_type {
             impl Ord for $name {
                 #[cfg_attr(verus_keep_ghost, verus_spec(returns self.cmp_spec(other)))]
                 fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-                    let left = self.0;
-                    let right = other.0;
-                    left.cmp(&right)
+                    self.index().cmp(&other.index())
                 }
             }
 

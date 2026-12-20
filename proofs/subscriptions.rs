@@ -1,22 +1,18 @@
 verus! {
-broadcast use { crate::coverage::prefixes, crate::coverage::present, Fact::unique };
-pub(super) trait Offers: Sized {
-    spec fn submitted(&self) -> Seq<Reader>;
+broadcast use { crate::coverage::prefixes, Fact::unique };
+pub(super) open spec fn offers<B: ReaderSequence>(p: B, q: B, readers: Seq<Reader>) -> bool {
+    q.sequence() =~= p.sequence() + readers
 }
 
-pub(super) open spec fn offers<B: Offers>(p: B, q: B, readers: Seq<Reader>) -> bool {
-    q.submitted() =~= p.submitted() + readers
+pub(super) trait ReaderSequence: Sized {
+    spec fn sequence(&self) -> Seq<Reader>;
 }
 
-pub(super) trait Entries: Sized {
-    spec fn contents(&self) -> Seq<Reader>;
-}
-
-pub(super) open spec fn registered<L: Entries>(a: L, b: L, r: Reader, i: usize) -> bool {
-    &&& b.contents().to_set() == a.contents().to_set().insert(r)
-    &&& b.contents().len() == a.contents().len() + (!a.contents().contains(r)) as nat
-    &&& i < b.contents().len() && b.contents()[i as int] == r
-    &&& a.contents().no_duplicates() ==> b.contents().no_duplicates()
+pub(super) open spec fn registered<L: ReaderSequence>(a: L, b: L, r: Reader, i: usize) -> bool {
+    &&& b.sequence().to_set() == a.sequence().to_set().insert(r)
+    &&& b.sequence().len() == a.sequence().len() + (!a.sequence().contains(r)) as nat
+    &&& i < b.sequence().len() && b.sequence()[i as int] == r
+    &&& a.sequence().no_duplicates() ==> b.sequence().no_duplicates()
 }
 
 pub(super) trait CacheModel: Sized {
@@ -47,7 +43,7 @@ pub(super) struct Registered {
 }
 
 impl Registered {
-    pub(super) open spec fn notified<B: Offers>(self, next: Self, active: Option<Reader>, p: B, q: B) -> bool {
+    pub(super) open spec fn notified<B: ReaderSequence>(self, next: Self, active: Option<Reader>, p: B, q: B) -> bool {
         &&& offers(p, q, self.readers)
         &&& next.readers =~= if reading(active, self.readers) { seq![active.unwrap()] } else { seq![] }
         &&& next.readers.no_duplicates() && next.projected == self.projected
@@ -65,14 +61,15 @@ pub(super) open spec fn empty() -> Registered {
 
 impl<L: Readers> Dependency<L> {
     pub(super) closed spec fn state(self) -> Registered {
-        Registered { readers: self.readers.contents(), projected: self.projected, delivery: self.delivery }
+        Registered { readers: self.readers.sequence(), projected: self.projected, delivery: self.delivery }
     }
 }
 
 pub(super) open spec fn current(site: Option<(InstanceId, Option<Point>)>, owner: InstanceId) -> Reader {
-    if let Some((id, Some(Point::Invocation(call)))) = site {
-        if id == owner { Reader::Callback(call) } else { Reader::Body(owner) }
-    } else { Reader::Body(owner) }
+    match site {
+        Some((id, Some(Point::Invocation(call)))) if id == owner => Reader::Callback(call),
+        _ => Reader::Body(owner),
+    }
 }
 
 impl<L: Readers, C> Subscriptions<L, C> {
@@ -85,10 +82,7 @@ impl<L: Readers, C> Subscriptions<L, C> {
     pub(super) closed spec fn site(self) -> Option<(InstanceId, Option<Point>)> { self.active_site }
     pub(super) closed spec fn memo(self) -> C { self.cache }
     pub(super) closed spec fn active(self) -> Option<Reader> {
-        match self.site() {
-            Some((owner, _)) => Some(current(self.site(), owner)),
-            None => None,
-        }
+        if let Some((owner, _)) = self.site() { Some(current(self.site(), owner)) } else { None }
     }
     pub(super) open spec fn finished(self, next: Self) -> bool where C: Cache {
         &&& next.site().is_none() && next.active().is_none() && next.memo().vacant()
@@ -125,7 +119,7 @@ pub(super) open spec fn added<L: Readers, C>(
     let y = b.dependency(f);
     &&& updated(a, b, f) && a.memo() == b.memo()
     &&& y.delivery == x.delivery
-    &&& y.readers.to_set() == x.readers.to_set().insert(current(a.site(), owner))
+    &&& y.readers.to_set() =~= x.readers.to_set().insert(current(a.site(), owner))
     &&& y.projected == if project { Some(a.evaluation()) } else { x.projected }
     &&& project && a.active() == Some(current(a.site(), owner)) ==> b.watches(f)
 }

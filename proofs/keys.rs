@@ -15,19 +15,14 @@ macro_rules! model_id {
 
             impl vstd::std_specs::cmp::PartialOrdSpecImpl for $name {
                 open spec fn obeys_partial_cmp_spec() -> bool { true }
-                open spec fn partial_cmp_spec(&self, other: &Self) -> Option<core::cmp::Ordering> {
-                    Some(self.by_rank(other))
+                open(crate) spec fn partial_cmp_spec(&self, other: &Self) -> Option<core::cmp::Ordering> {
+                    PartialOrdSpec::partial_cmp_spec(&{ self.0 }, &{ other.0 })
                 }
             }
             impl vstd::std_specs::cmp::OrdSpecImpl for $name {
                 open spec fn obeys_cmp_spec() -> bool { true }
-                open spec fn cmp_spec(&self, other: &Self) -> core::cmp::Ordering { self.by_rank(other) }
-            }
-            impl $name {
-                pub open(crate) spec fn by_rank(self, other: &Self) -> core::cmp::Ordering {
-                    let a = self.0;
-                    let b = other.0;
-                    vstd::std_specs::cmp::OrdSpec::cmp_spec(&a, &b)
+                open(crate) spec fn cmp_spec(&self, other: &Self) -> core::cmp::Ordering {
+                    OrdSpec::cmp_spec(&{ self.0 }, &{ other.0 })
                 }
             }
         }

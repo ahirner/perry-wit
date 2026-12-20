@@ -1,4 +1,3 @@
-use vstd::std_specs::iter::IteratorSpec;
 checked!(sites, "../crates/perry-mir/src/facts/requirements/sites.rs", "sites.rs");
 
 structural_equality!(Width, Demand);
@@ -8,11 +7,7 @@ verus! {
 broadcast use { crate::numeric::pair, crate::coverage::prefixes, reflexive, chain };
 impl Order for Width {
     open(crate) spec fn le(self, b: Self) -> bool {
-        match (self, b) {
-            (Self::Fixed(i), Self::Fixed(j)) => i.range().inside(j.range()),
-            (_, Self::Mixed) => true,
-            _ => false,
-        }
+        b is Mixed || ((self, b) matches (Self::Fixed(i), Self::Fixed(j)) && i.range().inside(j.range()))
     }
     open(crate) spec fn level(self) -> nat {
         match self { Self::Fixed(i) => i.height(), Self::Mixed => 1 + Integer::U64.height() }
@@ -44,6 +39,7 @@ impl Order for Demand {
     }
 }
 
+#[verifier::inline]
 pub(crate) open spec fn fixed(domains: Seq<Option<Integer>>, p: usize) -> Option<Integer> {
     if p < domains.len() { domains[p as int] } else { None }
 }

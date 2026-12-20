@@ -12,12 +12,13 @@ macro_rules! structural_equality {
 }
 
 macro_rules! checked {
-    ($vis:vis $name:ident $([$($eq:ty),+])?, $($file:literal),+ $(,)?) => {
+    ($vis:vis $name:ident $([$($eq:ty),+])? $({ $($item:item)* })?, $($file:literal),+ $(,)?) => {
         #[vstd::prelude::verus_verify]
         #[verifier::loop_isolation(false)]
         $vis mod $name {
             use vstd::prelude::*;
             $(structural_equality!($($eq),+);)?
+            $($($item)*)?
             $(include!($file);)+
         }
     };
@@ -29,13 +30,11 @@ verus! {
 pub open spec fn work() -> bool { !cfg!(semantics_only) }
 pub open spec fn space() -> bool { !cfg!(ignore_space) }
 }
-#[vstd::prelude::verus_verify]
-pub mod join {
-    use vstd::prelude::*;
+checked!(pub join {
+    use vstd::std_specs::iter::IteratorSpec;
     use crate::order::*;
-    include!("../runtime/abi/src/join.rs");
     verus! { broadcast use { strict, reflexive }; }
-}
+}, "../runtime/abi/src/join.rs");
 mod numeric;
 use numeric::{Integer, Interval};
 checked!(carriers[Range], "../crates/perry-mir/src/facts/carriers.rs", "ranges.rs");
@@ -68,13 +67,7 @@ checked!(form, "../crates/perry-frontend/src/engine/types/idx/form.rs", "numbers
 use form::{Form, CellKind};
 checked!(records[Pairing], "../crates/perry-frontend/src/engine/types/records.rs", "records.rs");
 use records::{Join, Structure};
-mod lattice;
-#[vstd::prelude::verus_verify]
-mod fields {
-    use vstd::prelude::*;
-    use crate::{lattice::*, records::*};
-    include!("../crates/perry-frontend/src/engine/types/fields.rs");
-}
+checked!(lattice, "lattice.rs", "../crates/perry-frontend/src/engine/types/fields.rs");
 mod types { pub(crate) use crate::{ keys::*, Form, records::Structure, dense::materialize }; }
 
 checked!(execution, "../crates/perry-frontend/src/narrowing/execution.rs", "execution.rs");

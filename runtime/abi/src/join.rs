@@ -1,5 +1,32 @@
 #[cfg(not(verus_keep_ghost))]
-use core::cmp::Eq as Order;
+use core::{cmp::Eq as Order, marker::Copy as Structural};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoConsensus {
+    Empty,
+    Mixed,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires answers.obeys_prophetic_iter_laws(),
+    returns if answers.remaining().len() == 0 { Err(NoConsensus::Empty) }
+        else if answers.remaining().all(|a| a == answers.remaining()[0]) { Ok(answers.remaining()[0]) }
+        else { Err(NoConsensus::Mixed) },
+))]
+pub fn consensus<T: Eq + Structural>(answers: impl Iterator<Item = T>) -> Result<T, NoConsensus> {
+    let mut iter = answers;
+    let first = iter.next().ok_or(NoConsensus::Empty)?;
+    if iter.all(
+        #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (next == first)))]
+        |next: T| -> bool { next == first },
+    ) {
+        #[cfg(verus_keep_ghost)]
+        vstd::prelude::proof! { answers.remaining().lemma_all_from_head_tail(|a| a == first); }
+        Ok(first)
+    } else {
+        Err(NoConsensus::Mixed)
+    }
+}
 
 pub trait Monotone: Copy + PartialEq + Order {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures least(self, other, out)))]

@@ -96,7 +96,8 @@ impl<I: Idx, T> IdxVec<I, T> {
 #[inline]
 #[cfg_attr(verus_keep_ghost, verus_spec(out =>
     requires n < usize::MAX, initialize.requires(()),
-    ensures crate::coverage::materialized(old(rows)@, final(rows)@, n, initialize, *out, *final(out)),
+    ensures n < final(rows)@.len(), final(rows)@[n as int] == *final(out),
+        crate::coverage::growing(old(rows)@, final(rows)@, n, initialize, Some(*out)),
 ))]
 pub(in crate::engine) fn materialize<T, F: Fn() -> T>(
     rows: &mut Vec<T>,
@@ -104,7 +105,7 @@ pub(in crate::engine) fn materialize<T, F: Fn() -> T>(
     initialize: F,
 ) -> &mut T {
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant crate::coverage::growing(old(rows)@, rows@, n, initialize),
+        invariant crate::coverage::growing(old(rows)@, rows@, n, initialize, None),
         decreases n + 1 - rows@.len(),
     ))]
     while rows.len() <= n {

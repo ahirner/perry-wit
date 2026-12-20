@@ -7,11 +7,8 @@ impl Fact {
 }
 impl Order for Range {
     open(crate) spec fn le(self, r: Self) -> bool {
-        match (self,r) {
-            (Self::Bottom, _) | (_,Self::Unknown) => true,
-            (Self::Bounds(a), Self::Bounds(b)) => a.inside(b),
-            _ => false,
-        }
+        self is Bottom || r is Unknown
+            || ((self, r) matches (Self::Bounds(a), Self::Bounds(b)) && a.inside(b))
     }
     open(crate) spec fn level(self) -> nat {
         match self {

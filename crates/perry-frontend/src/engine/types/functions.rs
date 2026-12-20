@@ -106,16 +106,17 @@ impl TypeTable {
         algebra::covers(self, wide, narrow)
     }
 
-    pub(in crate::engine) fn common<T: PartialEq>(
+    pub(in crate::engine) fn common<T: Copy + Eq>(
         &self,
         ty: Ty,
-        mut project: impl FnMut(TyKind) -> Option<T>,
+        project: impl Fn(TyKind) -> Option<T>,
     ) -> Option<T> {
-        let (&first, rest) = self.alternatives(&ty).split_first()?;
-        let answer = project(self.kind(first))?;
-        rest.iter()
-            .all(|&item| project(self.kind(item)).as_ref() == Some(&answer))
-            .then_some(answer)
+        perry_mir::join::consensus(
+            self.alternatives(&ty)
+                .iter()
+                .map(|&t| project(self.kind(t))),
+        )
+        .ok()?
     }
 
     pub(crate) fn func_members<'t>(

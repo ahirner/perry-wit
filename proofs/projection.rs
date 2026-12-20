@@ -59,12 +59,11 @@ spec fn exported(s: Set<Key>, v: Key) -> bool {
     exists |k: Key| #[trigger] s.contains(k) && cross(k) == v
 }
 
-proof fn concatenate(local: Seq<Key>, a: Seq<Key>, b: Seq<Key>)
-    ensures receive(local, a + b) == receive(receive(local, a), b),
+broadcast proof fn concatenate(local: Seq<Key>, a: Seq<Key>, b: Seq<Key>)
+    ensures #[trigger] receive(local, a + b) == receive(receive(local, a), b),
 {
     (a + b).lemma_fold_left_split(local, |q: Seq<Key>, k: Key| add(q, cross(k)), a.len() as int);
-    assert((a + b).take(a.len() as int) =~= a);
-    assert((a + b).skip(a.len() as int) =~= b);
+    vstd::seq_lib::lemma_seq_append_take_skip(a, b, a.len() as int);
 }
 
 proof fn received(local: Seq<Key>, keys: Seq<Key>)
@@ -111,12 +110,10 @@ proof fn incremental(local: Seq<Key>, before: Seq<Key>, delta: Seq<Key>, future:
         summary(before + delta) == summary(before) ==>
             receive(local, before + delta + future) == receive(local, before + future),
 {
-    concatenate(seq![], before, delta);
+    broadcast use concatenate;
     received(summary(before), delta);
-    concatenate(local, before + delta, future);
     received(local, before + delta);
     received(local, before);
-    concatenate(local, before, future);
 }
 
 proof fn extend_summary(keys: Seq<Key>, key: Key)
@@ -144,15 +141,7 @@ proof fn factor_lookup<T: NameModel>(t: &T, q: Selector, s: Seq<Key>)
     ensures observes(t, q, s) == observes(t, q, summary(s)),
 {
     exact_image(s);
-    if observes(t, q, s) {
-        let k = choose |k: Key| #[trigger] s.to_set().contains(k) && matches_slot(t, q, Selector::Member(k.0, k.1));
-        assert(summary(s).to_set().contains(cross(k)));
-    }
-    if observes(t, q, summary(s)) {
-        let y = choose |y: Key| #[trigger] summary(s).to_set().contains(y)
-            && matches_slot(t, q, Selector::Member(y.0, y.1));
-        let k = choose |k: Key| #[trigger] s.to_set().contains(k) && cross(k) == y;
-    }
+    assert forall |k: Key| #[trigger] s.to_set().contains(k) implies summary(s).to_set().contains(cross(k)) by {}
 }
 
 struct Snapshot {

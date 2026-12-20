@@ -31,8 +31,9 @@ impl<T, S, const MARKS: usize> Worklist<T, S, MARKS> {
 }
 
 broadcast use {
+    vstd::seq_lib::lemma_seq_skip_contains,
     Seq::<_>::lemma_filter_push, Seq::<_>::lemma_push_to_set_commute,
-    crate::coverage::prepend, crate::coverage::tail,
+    vstd::seq_lib::lemma_seq_concat_contains_all_elements, vstd::seq_lib::lemma_seq_contains_after_push,
 };
 
 impl<T: Copy + Eq + Hash, S: BuildHasher + Default, const MARKS: usize> Worklist<T, S, MARKS> {
@@ -68,7 +69,7 @@ impl<T: Copy + Eq + Hash, S: BuildHasher + Default, const MARKS: usize> Worklist
         &&& z.trace() == if let Some(job) = t { start.push(Event::Insert(job)) } else { start }
         &&& if let Some(job) = t {
             &&& z.jobs() == if MARKS == 0 { seq![job] + self.jobs() }
-                else if self.jobs().contains(job) { self.jobs() } else { self.jobs().push(job) }
+                else { crate::coverage::add(self.jobs(), job) }
             &&& z.jobs().to_set() =~= self.jobs().to_set().insert(job)
             &&& z.jobs().to_set().contains(job)
             &&& self.jobs().no_duplicates() && !self.jobs().to_set().contains(job) ==> z.jobs().no_duplicates()
@@ -86,8 +87,8 @@ impl<T: Copy + Eq + Hash, S: BuildHasher + Default, const MARKS: usize> Worklist
         &&& z.trace() == self.trace().push(Event::Poll(out))
         &&& if let Some(job) = out {
             &&& self.jobs().to_set().contains(job) && !z.jobs().contains(job) && z.jobs().no_duplicates()
-            &&& z.jobs().to_set() == self.jobs().to_set().remove(job)
-            &&& self.jobs() == seq![job] + z.jobs()
+            &&& z.jobs().to_set() =~= self.jobs().to_set().remove(job)
+            &&& self.jobs() =~= seq![job] + z.jobs()
         } else { self.jobs().len() == 0 && z.jobs() == self.jobs() }
     }
 }

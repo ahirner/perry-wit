@@ -1,3 +1,4 @@
+use vstd::std_specs::iter::IteratorSpec;
 
 verus! {
 pub(super) trait NameModel: Sized {
@@ -86,19 +87,8 @@ pub(super) open spec fn rebased<T: Literals>(
     }
 }
 
-broadcast use Seq::<_>::lemma_push_to_set_commute;
+broadcast use crate::coverage::prefixes;
 type Candidate = (Selector, LocId);
-
-pub(super) trait CandidateList: Sized {
-    spec fn remaining(&self) -> Seq<Candidate>;
-}
-
-pub(super) open spec fn step<C: CandidateList>(a: &C, b: &C, v: Option<Candidate>) -> bool {
-    let x = a.remaining();
-    if let Some(item) = v {
-        x == b.remaining().push(item)
-    } else { x.len() == 0 && b.remaining() == x }
-}
 
 spec fn obstructs<T: NameModel>(t: &T, p: Property, s: Selector) -> bool {
     match s {
@@ -112,25 +102,12 @@ spec fn blocked<T: NameModel>(t: &T, p: Property, x: Set<Candidate>) -> bool {
     exists |s: Candidate| #[trigger] x.contains(s) && obstructs(t, p, s.0)
 }
 
-spec fn data(x: Set<Candidate>, p: Property, id: LocId) -> bool {
-    x.contains((Selector::Member(Data, p), id))
-}
-
-pub(super) closed spec fn direct<T: NameModel, C: CandidateList>(
-    t: &T, p: Property, a: &C, out: Option<LocId>) -> bool {
-    let x = a.remaining().to_set();
-    &&& out.is_some() <==> !blocked(t, p, x)
-        && exists |i: LocId| #[trigger] x.contains((Selector::Member(Data, p), i))
-    &&& out.is_some() ==> data(x, p, out.unwrap())
-}
-
-pub(super) closed spec fn examined<T: NameModel, C: CandidateList>(
-    t: &T, p: Property, a: &C, b: &C, slot: Option<LocId>) -> bool {
-    let x = a.remaining().to_set();
-    let y = b.remaining().to_set();
-    &&& y.subset_of(x)
-    &&& blocked(t, p, x) ==> blocked(t, p, y)
-    &&& slot.is_some() ==> data(x, p, slot.unwrap())
-    &&& slot.is_none() ==> forall |i: LocId| #[trigger] x.contains((Selector::Member(Data, p), i)) ==> data(y, p, i)
+pub(super) closed spec fn direct<T: NameModel>(
+    t: &T, p: Property, x: Set<Candidate>, out: Option<LocId>) -> bool {
+    let blocked = blocked(t, p, x);
+    match out {
+        Some(id) => !blocked && x.contains((Selector::Member(Data, p), id)),
+        None => blocked || forall |i: LocId| !(#[trigger] x.contains((Selector::Member(Data, p), i))),
+    }
 }
 }

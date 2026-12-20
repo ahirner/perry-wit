@@ -2,6 +2,7 @@
 use super::*;
 use crate::engine::types::{LocId, Ty, TyKind, VariantCase};
 use crate::shapes::generics::{Resolver, UnionFamily};
+use perry_mir::join::consensus;
 
 impl Shapes<'_, Preparing<'_>> {
     fn runtime_properties(&self, props: PropertiesId) -> impl Iterator<Item = (&str, Ty)> {
@@ -133,7 +134,7 @@ impl Shapes<'_, Preparing<'_>> {
             let record = self.types.source.result_record(payloads);
             return Ok(self.project_type(ctx, record, visiting)?.carrier);
         }
-        if let Some(props) = common_layout(
+        if let Ok(Some(props)) = consensus(
             records
                 .iter()
                 .map(|&id| self.types.source.record_layout(id)),
@@ -158,10 +159,11 @@ impl Shapes<'_, Preparing<'_>> {
         members: &[Ty],
     ) -> Option<PropertiesId> {
         let mut resolver = Resolver::new(ctx, self.decls, self.types.source);
-        common_layout(members.iter().map(|&arm| {
+        consensus(members.iter().map(|&arm| {
             let record = resolver.record(arm, 0)?;
             resolver.types.record_layout(record)
         }))
+        .ok()?
     }
 
     pub(super) fn plan_union_records(&mut self, ctx: &Context) {
@@ -318,9 +320,4 @@ impl Shapes<'_, Preparing<'_>> {
             .collect::<Result<_>>()?;
         Ok(perry_mir::VariantType::get(ctx, cases).into())
     }
-}
-
-fn common_layout(mut layouts: impl Iterator<Item = Option<PropertiesId>>) -> Option<PropertiesId> {
-    let first = layouts.next()??;
-    layouts.all(|layout| layout == Some(first)).then_some(first)
 }
