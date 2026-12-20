@@ -271,6 +271,7 @@ pub(crate) struct ModuleIndex<'h> {
     pub(super) expressions: super::plans::Expressions<'h>,
     pub(crate) views: IdxVec<TemplateId, TemplateView<'h>>,
     runtime_functions: HashMap<&'h str, TemplateId>,
+    pub(super) reflect_set: Option<TemplateId>,
     pub(super) functions: Vec<Option<TemplateId>>,
     layouts: IdxVec<TemplateId, TemplateLayout>,
     pub(super) call_offsets: super::plans::SiteRows<u32>,

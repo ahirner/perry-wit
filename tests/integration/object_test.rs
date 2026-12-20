@@ -173,6 +173,24 @@ export function run() {
 }
 
 #[test]
+fn reflective_writes_survive_url_conversion() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+export function run() {
+    const url = new URL("https://a.com/");
+    const put = Reflect.set;
+    if (!put({}, "toString", () => "https://b.com/", url)) return 1;
+    if (new URL(url).hostname !== "b.com") return 2;
+    put(url, Symbol.toPrimitive, () => { throw 12; });
+    try { new URL(url); } catch (e) { return e === 12 ? 0 : 3; }
+    return 4;
+}
+"#,
+        &[("run", &[], 0.0)],
+    )
+}
+
+#[test]
 fn same_value_evaluates_once_and_preserves_optional_numbers() -> anyhow::Result<()> {
     let source = r#"
 let calls = 0;

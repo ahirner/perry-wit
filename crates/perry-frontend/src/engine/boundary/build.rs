@@ -81,6 +81,8 @@ impl<'h> ModuleIndex<'h> {
             };
             idx.views[tid].js_name = js_name.into();
         }
+        idx.reflect_set = script_member(&[Home::Reflect], BuiltinKey::Name("set"))
+            .and_then(|name| idx.runtime_functions.get(name).copied());
 
         for class in &bodies.classes {
             let Some(cid) = ClassId::of(class) else {
