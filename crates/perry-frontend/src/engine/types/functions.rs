@@ -111,12 +111,12 @@ impl TypeTable {
         ty: Ty,
         project: impl Fn(TyKind) -> Option<T>,
     ) -> Option<T> {
-        perry_mir::join::consensus(
-            self.alternatives(&ty)
+        perry_mir::join::known(
+            &mut self
+                .alternatives(&ty)
                 .iter()
                 .map(|&t| project(self.kind(t))),
         )
-        .ok()?
     }
 
     pub(crate) fn func_members<'t>(

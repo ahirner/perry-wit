@@ -2,7 +2,7 @@
 use super::*;
 use crate::engine::types::{LocId, Ty, TyKind, VariantCase};
 use crate::shapes::generics::{Resolver, UnionFamily};
-use perry_mir::join::consensus;
+use perry_mir::join::known;
 
 impl Shapes<'_, Preparing<'_>> {
     fn runtime_properties(&self, props: PropertiesId) -> impl Iterator<Item = (&str, Ty)> {
@@ -134,8 +134,8 @@ impl Shapes<'_, Preparing<'_>> {
             let record = self.types.source.result_record(payloads);
             return Ok(self.project_type(ctx, record, visiting)?.carrier);
         }
-        if let Ok(Some(props)) = consensus(
-            records
+        if let Some(props) = known(
+            &mut records
                 .iter()
                 .map(|&id| self.types.source.record_layout(id)),
         ) {
@@ -159,11 +159,10 @@ impl Shapes<'_, Preparing<'_>> {
         members: &[Ty],
     ) -> Option<PropertiesId> {
         let mut resolver = Resolver::new(ctx, self.decls, self.types.source);
-        consensus(members.iter().map(|&arm| {
+        known(&mut members.iter().map(|&arm| {
             let record = resolver.record(arm, 0)?;
             resolver.types.record_layout(record)
         }))
-        .ok()?
     }
 
     pub(super) fn plan_union_records(&mut self, ctx: &Context) {

@@ -106,19 +106,20 @@ impl TypeTable {
         ty: Ty,
         matches: impl Fn(&str) -> bool,
     ) -> Option<bool> {
-        perry_mir::join::consensus(self.alternatives(&ty).iter().map(|&t| match self.kind(t) {
-            TyKind::Array(_) | TyKind::Tuple(_) => Some(matches("Array")),
-            TyKind::Cell { kind, .. } if kind.is_array() => Some(matches("Array")),
-            TyKind::Regex(_) => Some(matches("RegExp")),
-            _ if self.is_promise_ty(t) => Some(matches("Promise")),
-            TyKind::ClassInst(_) => None,
-            _ if self.caught_reason(t).is_some() => None,
-            kind => match kind.nominal() {
-                Some((name, _)) if builtin_class(name.get(ctx)) => Some(matches(name.get(ctx))),
-                _ => self.typeof_tag(ctx, t).map(|_| false),
-            },
-        }))
-        .ok()?
+        perry_mir::join::known(
+            &mut self.alternatives(&ty).iter().map(|&t| match self.kind(t) {
+                TyKind::Array(_) | TyKind::Tuple(_) => Some(matches("Array")),
+                TyKind::Cell { kind, .. } if kind.is_array() => Some(matches("Array")),
+                TyKind::Regex(_) => Some(matches("RegExp")),
+                _ if self.is_promise_ty(t) => Some(matches("Promise")),
+                TyKind::ClassInst(_) => None,
+                _ if self.caught_reason(t).is_some() => None,
+                kind => match kind.nominal() {
+                    Some((name, _)) if builtin_class(name.get(ctx)) => Some(matches(name.get(ctx))),
+                    _ => self.typeof_tag(ctx, t).map(|_| false),
+                },
+            }),
+        )
     }
 
     /// The outcome of comparing two literal types, when both sides are known.
