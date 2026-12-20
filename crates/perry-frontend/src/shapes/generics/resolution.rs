@@ -630,10 +630,8 @@ impl<'a, 'h> Resolver<'a, 'h> {
         };
         let layout = self.types.record_layout(props).unwrap_or(props);
         self.types
-            .object_slice(layout)
-            .iter()
-            .find(|p| self.types.name_str(p.name) == property)
-            .map(|p| (p.ty, p.optional))
+            .named_field(layout, 0, property)
+            .map(|(_, p)| (p.ty, p.optional))
             .or_else(|| index.map(|ty| (ty, true)))
     }
 

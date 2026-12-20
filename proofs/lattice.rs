@@ -31,8 +31,4 @@ pub(crate) open spec fn canonical<T: RecordModel>(t: &T) -> bool {
 pub(crate) open spec fn included<T: RecordModel>(t: &T, a: Ty, b: Ty) -> bool {
     t.values(a).subset_of(t.values(b))
 }
-pub(crate) open spec fn denotation<T: RecordModel>(t: &T, x: Seq<Ty>) -> ISet<Observation> {
-    ISet::new(|v: Observation| exists |a: Ty| #![trigger x.to_set().contains(a)] #![trigger t.values(a).contains(v)]
-        x.to_set().contains(a) && t.values(a).contains(v))
-}
 }

@@ -29,13 +29,6 @@ pub(super) open spec fn intersects<T: NameModel>(t: &T, a: Property, b: Property
     a == b || includes(t, a, b) || includes(t, b, a)
 }
 
-pub(super) open spec fn changes<T: NameModel>(t: &T, w: Write, base: OriginId, field: Property) -> bool {
-    match w {
-        Write::Property(target, key) => (target.is_none() || target == Some(base)) && intersects(t, key, field),
-        _ => false,
-    }
-}
-
 pub(super) open spec fn matches_slot<T: NameModel>(t: &T, a: Selector, b: Selector) -> bool {
     use Selector::*;
     ||| a == b && !matches!(a, Has(_) | Holes)

@@ -79,7 +79,6 @@ impl Graph {
         } else { true }
     }
 
-    #[verifier::inline]
     spec fn received(self, c: Contribution) -> bool { self.row(c.0).local.to_set().contains(c.1) }
 
     spec fn covered(self, buffer: Seq<Contribution>) -> bool {
@@ -135,6 +134,7 @@ impl Extension {
             (#[trigger] g.received(c) <==> self.needed(c))
     }
 
+    #[verifier::inline]
     spec fn progress(self, g: Graph, b: Seq<Contribution>) -> bool {
         &&& self.fits(g) && g.covered(b)
         &&& forall |j: int| 0 <= j < b.len() ==> self.needed(#[trigger] b[j])

@@ -137,7 +137,8 @@ impl Property {
 }
 
 impl Write {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns changes(types, self, base, field)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self matches Write::Property(target, key)
+        && (target.is_none() || target == Some(base)) && intersects(types, key, field)))]
     pub(super) fn overlaps<T: Names>(self, base: OriginId, field: Property, types: &T) -> bool {
         matches!(self, Self::Property(target, key) if (target.is_none() || target == Some(base))
             && key.overlaps(field, types))

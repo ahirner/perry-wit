@@ -20,9 +20,7 @@ impl<T, S, const MARKS: usize> Worklist<T, S, MARKS> {
     pub closed spec fn jobs(self) -> Seq<T> { self.pending@ }
     pub closed spec fn trace(self) -> Seq<Event<T>> { self.events@ }
     pub closed spec fn starts(self, key: Option<T>) -> nat {
-        self.trace().filter(|e| match e {
-            Event::Poll(Some(t)) => key.is_none() || key == Some(t), _ => false,
-        }).len()
+        self.trace().filter(|e| e matches Event::Poll(Some(t)) && (key.is_none() || key == Some(t))).len()
     }
     pub open spec fn empty(self) -> bool {
         &&& self.jobs().len() == 0 && self.trace().len() == 0

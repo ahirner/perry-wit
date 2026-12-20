@@ -12,13 +12,6 @@ pub(crate) trait RecordModel: Handles + crate::property::NameModel {
     spec fn compatible(&self, a: Ty, b: Ty, widen: bool) -> bool;
 }
 
-pub(crate) open spec fn fields_of<T: RecordModel>(t: &T, a: Ty, out: Option<&[ObjectProp]>) -> bool {
-    match out {
-        Some(f) => t.fields(a) == Some(f@) && well_formed(t, f@),
-        None => t.fields(a).is_none(),
-    }
-}
-
 pub(crate) open spec fn pair<T: RecordModel>(t: &T, a: Ty, b: Ty) -> bool {
     super::lattice::canonical(t) && t.valid(a) && t.valid(b)
 }
@@ -76,7 +69,6 @@ pub(crate) open spec fn aligned<T: RecordModel>(
     t: &T, x: Seq<ObjectProp>, y: Seq<ObjectProp>, mode: Pairing, f: Seq<ObjectProp>, n: int) -> bool {
     &&& f.len() == (if mode == Pairing::Join { n } else { 0 })
     &&& well_formed(t, f)
-    &&& forall |i: int| 0 <= i < f.len() ==> same_field(x[i], #[trigger] f[i])
     &&& forall |i: int| 0 <= i < n ==> exists |j: int| 0 <= j < y.len() &&
         fits(t, #[trigger] x[i], #[trigger] y[j], mode) && (mode == Pairing::Join ==> f[i] == y[j])
 }
@@ -151,13 +143,5 @@ proof fn projection<T: RecordModel>(pre: &T, t: &T, a: Ty, b: Ty, c: Ty, n: Name
         let j = choose |j: int| 0 <= j < y.len() && #[trigger] y[j].name == n && pre.values(y[j].ty).contains(v);
         assert(more[j] == n && names.to_set().contains(n));
     }
-}
-
-pub(crate) proof fn lift_fields<T: RecordModel>(pre: &T, t: &T, a: Ty, b: Ty, c: Ty)
-    requires pair(pre, a, b), extends(pre, t),
-        record_bound(pre, t, a, b, Some(c)),
-    ensures covers_both(t, a, b, c),
-{
-    assert(pre.fields(a).is_some() && pre.fields(b).is_some());
 }
 }

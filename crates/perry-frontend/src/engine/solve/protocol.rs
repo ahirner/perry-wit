@@ -113,14 +113,15 @@ pub(super) trait Planner: PlanModel {
     type Error;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures *out == old(self).routes(), *final(out) == final(self).routes(), old(self).log() == final(self).log(),
+        ensures *out == old(self).routes(), *final(out) == final(self).routes(),
+            old(self).events() == final(self).events(), old(self).active_site() == final(self).active_site(),
     ))]
     fn iterations(&mut self) -> &mut Sites<InstanceId, IteratorTargets>;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.log().active))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.active_site()))]
     fn active(&self) -> Option<(InstanceId, Option<Point>)>;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.log().point(caller)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns point(self, caller)))]
     fn generated_site(&self, caller: InstanceId) -> Option<ExprIdx> {
         match self.active() {
             Some((owner, Some(Point::Expression(expr)))) if owner == caller => Some(expr),
@@ -129,7 +130,9 @@ pub(super) trait Planner: PlanModel {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures linked(old(self), final(self), caller, function, out),
+        ensures out matches Ok(target) ==> final(self).routes() == old(self).routes()
+            && final(self).active_site() == old(self).active_site()
+            && emitted(old(self), final(self), Event::Link(caller, function, target)),
     ))]
     fn resolve_runtime(
         &mut self,

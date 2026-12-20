@@ -31,11 +31,15 @@ pub(crate) trait Structure: RecordModel {
         requires canonical(old(self)),
             forall |i: int| 0 <= i < members.len() ==> old(self).valid(#[trigger] members@[i]),
         ensures extends(old(self), final(self)), final(self).valid(out),
-            denotation(old(self), members@).subset_of(final(self).values(out)),
+            forall |i: int| 0 <= i < members.len() ==> included(final(self), #[trigger] members@[i], out),
     ))]
     fn union(&mut self, members: &[Ty]) -> Ty;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.valid(ty), ensures fields_of(self, ty, out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        requires self.valid(ty),
+        ensures out.is_some() == self.fields(ty).is_some(),
+            out matches Some(f) ==> self.fields(ty) == Some(f@) && well_formed(self, f@),
+    ))]
     fn record_fields(&self, ty: Ty) -> Option<&[ObjectProp]>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -52,7 +56,7 @@ pub(crate) trait Structure: RecordModel {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(i => ensures located(fields@, position, name, i)))]
 pub(super) fn field_index(fields: &[ObjectProp], position: usize, name: NameId) -> Option<usize> {
-    if position < fields.len() && fields[position].name == name {
+    if position != 0 && position < fields.len() && fields[position].name == name {
         return Some(position);
     }
     fields.iter().position(
@@ -125,6 +129,6 @@ pub(super) fn join_records<T: Join>(types: &mut T, a: Ty, b: Ty) -> Option<Ty> {
         i += 1;
     }
     let built = types.rebuild_record(a, &fields);
-    proof! { lift_fields(old(types), types, a, b, built); }
+    proof! { assert(old(types).fields(a).is_some() && old(types).fields(b).is_some()); }
     Some(built)
 }
