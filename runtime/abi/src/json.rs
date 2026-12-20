@@ -1,6 +1,6 @@
 //! Allocation-free JSON conventions shared by compiler passes and linked standard libraries.
 mod tags;
-pub use tags::{kind, member};
+pub use tags::{Absent, TypeOf, ValueClass, kind, member};
 
 pub const SHARED_INTEGERS: usize = 256;
 
@@ -9,39 +9,6 @@ pub fn shared_integer(value: f64) -> Option<usize> {
     let index = value as u32;
     ((index as usize) < SHARED_INTEGERS && f64::from(index).to_bits() == value.to_bits())
         .then_some(index as usize)
-}
-
-/// The same classification supplies both a materialized `typeof` string and
-/// the discriminant used when comparing it to a constant.
-macro_rules! type_names {
-    ($($name:ident => $text:literal),+ $(,)?) => {
-        #[repr(u32)]
-        pub enum TypeOf { $($name),+ }
-
-        impl TypeOf {
-            pub fn text(self) -> crate::utf8::StaticText {
-                match self { $(Self::$name => crate::static_text!($text)),+ }
-            }
-
-            pub fn from_text(text: &str) -> Option<Self> {
-                match text {
-                    $($text => Some(Self::$name),)+
-                    _ => None,
-                }
-            }
-        }
-    };
-}
-
-type_names! {
-    Undefined => "undefined",
-    Function => "function",
-    Symbol => "symbol",
-    Boolean => "boolean",
-    Number => "number",
-    String => "string",
-    BigInt => "bigint",
-    Object => "object",
 }
 
 pub mod function {

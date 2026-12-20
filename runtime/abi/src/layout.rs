@@ -336,20 +336,14 @@ pub mod roots {
     pub const LIMIT: u32 = 8;
 }
 
+mod native;
+
 /// Native storage descriptors shared by cause reflection and JSON.
 /// Descriptor references carry absence flags in their low bits.
 pub mod descriptor {
+    pub use super::native::{Repr, Sentinel, UNDEFINED_BITS, UNDEFINED_BOOL};
     use super::{array::Elements, numeric::Integer};
-
-    /// A native value occupies one word, or a numeric tag and its payload.
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub enum Repr {
-        F64,
-        Bool,
-        Ref,
-        Integer(Integer),
-        Numeric,
-    }
+    pub use crate::json::Absent;
 
     #[derive(Copy, Clone)]
     pub enum Codec {
@@ -460,22 +454,6 @@ pub mod descriptor {
         (kind, Repr::decode(kind, detail))
     }
 
-    pub enum Sentinel {
-        FloatBits(u64),
-        Word(i32),
-        Tag(i32),
-    }
-
-    impl Sentinel {
-        pub fn payload(self) -> u64 {
-            match self {
-                Self::FloatBits(bits) => bits,
-                Self::Word(word) => word as u64,
-                Self::Tag(_) => 0,
-            }
-        }
-    }
-
     /// Tagged numeric slots and decoder results share this layout.
     /// Other slots contain just the payload.
     #[repr(C)]
@@ -547,21 +525,14 @@ pub mod descriptor {
     pub const NULL_ALLOWED: u32 = 2;
     pub const ABSENCE_MASK: u32 = UNDEFINED_ALLOWED | NULL_ALLOWED;
     pub const SCHEMA_MASK: i32 = !(ABSENCE_MASK as i32);
-    pub const UNDEFINED_BITS: u64 = 0x7ff0_0000_0000_0001;
-    pub const UNDEFINED_BOOL: i32 = 2;
     pub const NULL_REF: i32 = Absent::Null as i32;
 
-    /// A native slot distinguishes a present `undefined` from a deleted property.
-    #[derive(Copy, Clone, PartialEq, Eq)]
-    pub enum Absent {
-        Undefined,
-        Null,
-        Omitted,
-    }
-
     impl Absent {
-        pub const fn tag(self) -> i32 {
-            super::numeric::UNDEFINED + self as i32
+        pub fn number(self) -> f64 {
+            match self.class() {
+                crate::json::ValueClass::Null => 0.0,
+                _ => f64::NAN,
+            }
         }
 
         fn flag(self) -> u32 {
@@ -573,36 +544,6 @@ pub mod descriptor {
 
         pub fn allowed(self, descriptor: u32) -> bool {
             descriptor & self.flag() != 0
-        }
-
-        pub fn from_tag(tag: i32) -> Option<Self> {
-            Self::from_offset(tag.wrapping_sub(super::numeric::UNDEFINED) as u64)
-        }
-
-        fn from_offset(offset: u64) -> Option<Self> {
-            match offset {
-                0 => Some(Self::Undefined),
-                1 => Some(Self::Null),
-                2 => Some(Self::Omitted),
-                _ => None,
-            }
-        }
-
-        fn decode(repr: Repr, bits: u64, tag: i32) -> Option<Self> {
-            match Self::Undefined.bits(repr)? {
-                Sentinel::Tag(_) => Self::from_tag(tag),
-                base => Self::from_offset(bits.wrapping_sub(base.payload())),
-            }
-        }
-
-        pub fn bits(self, repr: Repr) -> Option<Sentinel> {
-            Some(match repr {
-                Repr::F64 => Sentinel::FloatBits(UNDEFINED_BITS + self as u64),
-                Repr::Bool => Sentinel::Word(UNDEFINED_BOOL + self as i32),
-                Repr::Ref => Sentinel::Word(self as i32),
-                Repr::Numeric => Sentinel::Tag(self.tag()),
-                Repr::Integer(_) => return None,
-            })
         }
     }
 

@@ -37,6 +37,7 @@ checked!(pub join {
 }, "../runtime/abi/src/join.rs");
 mod numeric;
 use numeric::{Integer, Interval};
+checked!(native, "../runtime/abi/src/layout/native.rs");
 checked!(carriers[Range], "../crates/perry-mir/src/facts/carriers.rs", "ranges.rs");
 use carriers::{Range, Fact};
 use requirements::Demand;
@@ -64,6 +65,7 @@ checked!(shape[RegexShape], "../crates/perry-mir/src/regex/shape.rs");
 pub use shape::RegexShape;
 checked!(catalog, "../crates/perry-mir/src/types/kinds/catalog.rs");
 pub use catalog::ValueKind;
+pub use json::{Absent, TypeOf, ValueClass};
 checked!(form, "../crates/perry-frontend/src/engine/types/idx/form.rs", "numbers.rs");
 use form::{Form, CellKind};
 checked!(records[Pairing], "../crates/perry-frontend/src/engine/types/records.rs", "records.rs");

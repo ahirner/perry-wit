@@ -30,6 +30,43 @@ pub mod kind {
     }
 }
 
+/// A native slot distinguishes a present `undefined` from a deleted property.
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub enum Absent {
+    Undefined,
+    Null,
+    Omitted,
+}
+
+impl Absent {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns Self::from_json(raw)))]
+    pub fn from_json(raw: u32) -> Option<Self> {
+        match raw {
+            kind::NULL => Some(Self::Null),
+            kind::UNDEFINED => Some(Self::Undefined),
+            kind::ABSENT => Some(Self::Omitted),
+            _ => None,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns if self is Null { ValueClass::Null } else { ValueClass::Undefined }))]
+    pub fn class(self) -> ValueClass {
+        match self {
+            Self::Null => ValueClass::Null,
+            Self::Undefined | Self::Omitted => ValueClass::Undefined,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns if self is Null { "null" } else { "undefined" }))]
+    pub fn text(self) -> &'static str {
+        match self.class() {
+            ValueClass::Null => "null",
+            class => class.type_of().name(),
+        }
+    }
+}
+
 pub mod member {
     pub const VALUE: usize = 8;
     pub const SETTER: usize = 16;
@@ -42,5 +79,79 @@ pub mod member {
         PERMANENT = 32,
         /// A private name of a class, which no reflection lists.
         PRIVATE = 64,
+    }
+}
+
+/// A materialized `typeof` string and its discriminant in constant comparisons.
+macro_rules! type_names {
+    ($($raw:pat => $name:ident = $text:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        #[repr(u32)]
+        pub enum TypeOf { $($name),+ }
+
+        /// What value tests can observe without inspecting the payload. Only null
+        /// shares its type name with a different truth value.
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub enum ValueClass { Null, $($name),+ }
+
+        impl ValueClass {
+            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
+            #[cfg_attr(verus_keep_ghost, verus_spec(returns Self::from_tag(tag)))]
+            pub fn from_tag(tag: u32) -> Option<Self> {
+                use kind::*;
+                match tag { NULL => Some(Self::Null), $($raw => Some(Self::$name),)+ _ => None }
+            }
+
+            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
+            #[cfg_attr(verus_keep_ghost, verus_spec(returns self.type_of()))]
+            pub fn type_of(self) -> TypeOf {
+                match self { Self::Null => TypeOf::Object, $(Self::$name => TypeOf::$name),+ }
+            }
+        }
+
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
+        impl TypeOf {
+            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
+            #[cfg_attr(verus_keep_ghost, verus_spec(returns self.name()))]
+            pub fn name(self) -> &'static str {
+                match self { $(Self::$name => $text),+ }
+            }
+
+            #[cfg(not(verus_keep_ghost))]
+            pub fn text(self) -> crate::utf8::StaticText {
+                match self { $(Self::$name => crate::static_text!($text)),+ }
+            }
+
+            #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+                ensures forall |tag: Self| (out == Some(tag)) == ((#[trigger] tag.name())@ == text@),
+            ))]
+            pub fn from_text(text: &str) -> Option<Self> {
+                $(if text == $text { return Some(Self::$name); })+
+                None
+            }
+        }
+    };
+}
+
+type_names! {
+    ABSENT | UNDEFINED => Undefined = "undefined",
+    FUNCTION => Function = "function",
+    SYMBOL => Symbol = "symbol",
+    BOOLEAN => Boolean = "boolean",
+    NUMBER | INT64 | UINT64 => Number = "number",
+    STRING => String = "string",
+    BIGINT => BigInt = "bigint",
+    ARRAY | OBJECT | EXCEPTION | VIEW | ITERATOR => Object = "object",
+}
+
+impl ValueClass {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.constant_truth()))]
+    pub fn constant_truth(self) -> Option<bool> {
+        match self {
+            Self::Null | Self::Undefined => Some(false),
+            Self::Object | Self::Function | Self::Symbol => Some(true),
+            Self::Number | Self::String | Self::Boolean | Self::BigInt => None,
+        }
     }
 }

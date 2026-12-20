@@ -490,7 +490,7 @@ fn sccp_folds_scalar_constants() {
             Some(number(value))
         );
     }
-    for width in [8, 16, 32, 64] {
+    for width in [1, 8, 16, 32, 64] {
         for signedness in [Signedness::Signed, Signedness::Unsigned] {
             let ty = IntegerType::get(ctx, width, signedness);
             let max = if width == 64 {
@@ -499,6 +499,28 @@ fn sccp_folds_scalar_constants() {
                 (1u64 << width) - 1
             };
             let int = |value| IntegerAttr::new(ty, APInt::from_u64(value, bw(width as usize)));
+            let low = if width > 1 && signedness == Signedness::Signed {
+                1 << (width - 1)
+            } else {
+                0
+            };
+            let high = max ^ low;
+            for (a, b, expected) in [
+                (None, Some(low), Some(false)),
+                (Some(high), None, Some(false)),
+                (Some(low), None, None),
+                (Some(low), Some(high), Some(true)),
+            ] {
+                let [lhs, rhs] = [a, b]
+                    .map(|x| ConstantOp::new(ctx, Box::new(int(x.unwrap_or(0)))).get_result(ctx));
+                let less = CompareOp::new(ctx, CompareKind::Lt, lhs, rhs);
+                let operands = [a, b].map(|x| x.map(|n| Box::new(int(n)) as AttrObj));
+                let result = less.check_fold(ctx, &operands);
+                let actual = result[0]
+                    .as_ref()
+                    .map(|a| !a.downcast_ref::<IntegerAttr>().unwrap().value().is_zero());
+                assert_eq!(actual, expected, "{signedness:?}{width}: {a:?} < {b:?}");
+            }
             for (kind, lhs, rhs, expected) in [
                 (BinaryKind::Add, max, 1, 0),
                 (BinaryKind::Sub, 0, 1, max),

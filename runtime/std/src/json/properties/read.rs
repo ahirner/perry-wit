@@ -9,19 +9,16 @@ pub(crate) type Json = *mut u8;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(returns object(kind)))]
 pub(crate) fn is_object(kind: u32) -> bool {
+    use perry_rt_sys::json::ValueClass;
     matches!(
-        kind,
-        OBJECT | ARRAY | FUNCTION | VIEW | EXCEPTION | ITERATOR
+        ValueClass::from_tag(kind),
+        Some(ValueClass::Object | ValueClass::Function)
     )
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.is_some() == matches!(kind, NULL | ABSENT | UNDEFINED)))]
 pub(crate) fn nullish(kind: u32) -> Option<&'static str> {
-    match kind {
-        NULL => Some("null"),
-        UNDEFINED | ABSENT => Some("undefined"),
-        _ => None,
-    }
+    Some(perry_rt_sys::json::Absent::from_json(kind)?.text())
 }
 
 #[derive(Clone, Copy)]
@@ -40,7 +37,7 @@ impl Entry {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.stack()))]
     pub(super) fn is_error_stack(self) -> bool {
-        self.attributes & ERROR_STACK == ERROR_STACK
+        !self.is_data() && self.attributes & NATIVE_FIELD != 0
     }
 }
 

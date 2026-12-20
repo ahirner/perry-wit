@@ -58,6 +58,14 @@ pub enum CompareKind {
 }
 
 impl CompareKind {
+    pub fn is_equality(self) -> bool {
+        matches!(self, Self::Eq | Self::Ne)
+    }
+
+    pub fn accepts(self, order: Option<std::cmp::Ordering>) -> bool {
+        self.accepted_relations() & perry_abi::number::Relation::order_mask(order) != 0
+    }
+
     pub fn accepted_relations(self) -> i32 {
         use perry_abi::number::Relation::*;
         match self {

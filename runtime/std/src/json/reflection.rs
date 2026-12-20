@@ -841,31 +841,31 @@ pub(crate) extern "C" fn std_json_order_numeric(left: Json, right: Json) -> f64 
 /// Strict equality preserves scalar values and identity of live cause references.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_strict_equal(left: Json, right: Json) -> u32 {
-    if tag(left) == UNDEFINED || tag(right) == UNDEFINED {
-        return u32::from(tag(left) == tag(right));
-    }
-    if let (Some(left), Some(right)) = (json_number(left), json_number(right)) {
-        return u32::from(left.order(right) == Some(Ordering::Equal));
+    let class = value_class(left);
+    if class != value_class(right) {
+        return 0;
     }
     unsafe {
-        let (left_kind, right_kind) = (word(left, 0), word(right, 0));
-        if is_object(left) && is_object(right) || left_kind == SYMBOL && right_kind == SYMBOL {
-            return u32::from(identity(left) == identity(right));
-        }
-        if left_kind != right_kind {
-            return 0;
-        }
-        u32::from(match left_kind {
-            NULL => true,
-            BOOLEAN => word(left, 8) == word(right, 8),
-            STRING => perry_rt_sys::string_order(left, right).is_eq(),
-            BIGINT => {
+        u32::from(match class {
+            Some(ValueClass::Null | ValueClass::Undefined) => true,
+            Some(ValueClass::Number) => {
+                json_number(left)
+                    .unwrap()
+                    .order(json_number(right).unwrap())
+                    == Some(Ordering::Equal)
+            }
+            Some(ValueClass::Boolean) => word(left, 8) == word(right, 8),
+            Some(ValueClass::String) => perry_rt_sys::string_order(left, right).is_eq(),
+            Some(ValueClass::BigInt) => {
                 crate::integers::std_bigint_compare(
                     &*pointer(left, 8).cast(),
                     &*pointer(right, 8).cast(),
                 ) == 0
             }
-            _ => left == right,
+            Some(ValueClass::Object | ValueClass::Function | ValueClass::Symbol) => {
+                identity(left) == identity(right)
+            }
+            None => left == right,
         })
     }
 }

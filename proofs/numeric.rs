@@ -1,16 +1,21 @@
 use vstd::prelude::*;
 use crate::order::Order;
 
-mod abi {
-    use vstd::prelude::*;
+checked!(abi {
     verus! { broadcast use { super::width, super::pair }; }
-    include!("../runtime/abi/src/layout/numeric.rs");
-}
-pub(crate) use abi::Integer;
-pub(crate) use abi::Interval;
+}, "../runtime/abi/src/layout/numeric.rs");
+pub(crate) use abi::{Integer, Interval, UNDEFINED, NULL, OMITTED};
 use abi::Tag;
 
 verus! {
+impl vstd::std_specs::convert::TryFromSpecImpl<i32> for Tag {
+    open spec fn obeys_try_from_spec() -> bool { true }
+    open spec fn try_from_spec(n: i32) -> Result<Self, i32> {
+        use Tag::*;
+        let tags = seq![Float, Signed, Unsigned, Undefined, Null, Omitted, U8, S8, U16, S16, U32, S32, U64, S64];
+        if 0 <= n < tags.len() { Ok(tags[n as int]) } else { Err(n) }
+    }
+}
 impl Tag {
     pub open spec fn negative(self) -> bool {
         matches!(self, Self::Signed | Self::S8 | Self::S16 | Self::S32 | Self::S64)
@@ -58,6 +63,8 @@ pub open spec fn endpoints() -> Set<i128> {
         Integer::I64.range().upper, Integer::U64.range().upper, i128::MAX]
 }
 impl Interval {
+    pub open spec fn inhabited(self) -> bool { self.contains(self.lower) && self.contains(self.upper) }
+    pub open spec fn contains(self, x: i128) -> bool { self.lower <= x <= self.upper }
     pub open spec fn inside(self, x: Self) -> bool { x.lower <= self.lower && self.upper <= x.upper }
     pub open spec fn span(self, r: Self) -> Self {
         Self { lower: if self.lower < r.lower { self.lower } else { r.lower },

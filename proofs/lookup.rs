@@ -1,13 +1,8 @@
 verus! {
-mod flags {
-    use super::*;
-    #[verifier::bit_vector]
-    pub(super) broadcast proof fn stack_encoding(a: u32)
-        ensures (#[trigger] (a & (ACCESSOR | NATIVE_FIELD)) == (ACCESSOR | NATIVE_FIELD))
-            == (a & ACCESSOR != 0 && a & NATIVE_FIELD != 0),
-    {}
-}
-broadcast use flags::stack_encoding;
+#[verifier::bit_vector]
+proof fn stack_encoding(a: u32)
+    ensures (a & ERROR_STACK == ERROR_STACK) == (a & ACCESSOR != 0 && a & NATIVE_FIELD != 0),
+{}
 
 impl Entry {
     pub(super) open spec fn is_accessor(self) -> bool { self.attributes & ACCESSOR != 0 }

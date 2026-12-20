@@ -22,7 +22,7 @@ pub(crate) use view::typed_array_length;
 use crate::runtime::{TYPE_ERROR, from_static, raise, scalars_length};
 
 use perry_rt_sys::json::{
-    MEMBER_COUNT, METADATA, NODE_FLAGS, ObjectSlot, TypeOf, address, array_index, function,
+    MEMBER_COUNT, METADATA, NODE_FLAGS, ObjectSlot, ValueClass, address, array_index, function,
     kind::*, new_node, node, pointer, set_word, word,
 };
 use perry_rt_sys::layout::{descriptor, exception::DOM_EXCEPTIONS};
@@ -741,39 +741,37 @@ pub(crate) extern "C" fn std_json_to_bool(value: *mut u8) -> u32 {
     unsafe { word(value, 8) }
 }
 
+#[inline(never)]
+fn value_class(value: Json) -> Option<ValueClass> {
+    ValueClass::from_tag(tag(value))
+}
+
 /// ECMAScript truthiness of a dynamic value.
 #[unsafe(no_mangle)]
+#[inline(never)]
 pub(crate) extern "C" fn std_json_truthy(value: *mut u8) -> u32 {
-    // Numbers are read without `std_json_to_number`, which links string and BigInt conversion.
-    if let Some(number) = json_number(value) {
-        let n = number.as_f64();
-        return u32::from(n != 0.0 && !n.is_nan());
+    let class = value_class(value).expect("JSON tag");
+    if let Some(truth) = class.constant_truth() {
+        return u32::from(truth);
     }
     unsafe {
-        match tag(value) {
-            ABSENT | UNDEFINED | NULL => 0,
-            BOOLEAN => word(value, 8),
-            STRING => u32::from(word(value, 12) != 0),
-            BIGINT => {
+        match class {
+            ValueClass::Number => {
+                let n = json_number(value).unwrap().as_f64();
+                u32::from(n != 0.0 && !n.is_nan())
+            }
+            ValueClass::Boolean => word(value, 8),
+            ValueClass::String => u32::from(word(value, 12) != 0),
+            ValueClass::BigInt => {
                 u32::from(!(&*pointer(value, 8).cast::<crate::integers::Integer>()).is_zero())
             }
-            ARRAY | OBJECT | EXCEPTION | VIEW | FUNCTION | SYMBOL | ITERATOR => 1,
-            _ => unreachable!("JSON tag"),
+            _ => unreachable!("constant truth value"),
         }
     }
 }
 
-fn type_of(value: Json) -> TypeOf {
-    match tag(value) {
-        ABSENT | UNDEFINED => TypeOf::Undefined,
-        FUNCTION => TypeOf::Function,
-        SYMBOL => TypeOf::Symbol,
-        BOOLEAN => TypeOf::Boolean,
-        NUMBER | INT64 | UINT64 => TypeOf::Number,
-        STRING => TypeOf::String,
-        BIGINT => TypeOf::BigInt,
-        _ => TypeOf::Object,
-    }
+fn type_of(value: Json) -> perry_rt_sys::json::TypeOf {
+    value_class(value).unwrap_or(ValueClass::Object).type_of()
 }
 
 #[unsafe(no_mangle)]
