@@ -203,7 +203,7 @@ impl ProgramFacts {
             }
             let state = &self.states[id];
             let effects = state.summary.effects;
-            if effects.may_suspend || effects.may_reenter {
+            if effects.yields_control() {
                 return true;
             }
             if !effects.may_change(observed) {

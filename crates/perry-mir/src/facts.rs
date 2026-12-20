@@ -4,7 +4,7 @@
 //! representation facts forward and required widths backward, including recursive calls.
 //! Rewriting runs after the analysis converges, fixing semantic wrap points before
 //! SCCP, inlining and other algebraic transformations.
-use crate::{calls::AwaitOp, scalar::NumericCastOp, semantics::OperationKind, types::PromiseType};
+use crate::{calls::AwaitOp, semantics::OperationKind, types::PromiseType};
 use pliron::{
     builtin::{
         attributes::{IdentifierAttr, TypeAttr},
@@ -155,12 +155,24 @@ struct Body {
     parameters: ISet<Value>,
     returns: Rows<Value>,
     wit: Option<Declared>,
-    effects: crate::effects::LocalEffects,
+    effects: crate::effects::Effects,
     external: bool,
-    has_integer_constraints: bool,
 }
 
 impl Body {
+    fn needs_integers(&self, ctx: &Context, persistent: bool) -> bool {
+        self.wit.is_some() && (persistent || !crate::calls::is_exported(ctx, &self.function))
+            || self.constraints.iter().any(|c| {
+                let Constraint::Op { op, kind } = *c else { return false };
+                let operation = op.deref(ctx);
+                matches!(kind, OperationKind::Intrinsic(i) if i == crate::Intrinsic::ParseInt || i.int32_operands())
+                    || kind == OperationKind::NumericCast
+                        && Integer::from_type(ctx, operation.get_result(0).get_type(ctx)).is_some()
+                    || operation.operands().chain(operation.results())
+                        .any(|v| v.get_type(ctx).deref(ctx).is::<crate::types::BigIntType>())
+            })
+    }
+
     fn declared_args(&self) -> &[Option<Integer>] {
         self.wit.as_ref().map_or(&[], |w| &w.args)
     }
@@ -177,7 +189,7 @@ impl Body {
         }
     }
 
-    fn new(ctx: &Context, function: FuncOp, effects: crate::effects::LocalEffects) -> Result<Self> {
+    fn new(ctx: &Context, function: FuncOp, effects: crate::effects::Effects) -> Result<Self> {
         let fn_ty = function.get_type(ctx);
         let mut constraints = Vec::new();
         let mut edges = Vec::new();
@@ -194,7 +206,6 @@ impl Body {
             .transpose()?
             .map(|ty| Declared::of(ctx, ty));
         let exported = crate::calls::is_exported(ctx, &function);
-        let mut has_integer_constraints = !exported && wit.is_some();
         for (_, op) in crate::block_operations(ctx, &function) {
             let index = constraints.len();
             let kind = OperationKind::classify(ctx, op);
@@ -209,22 +220,6 @@ impl Body {
                     }
                     returns[pos].insert(value);
                 }
-            }
-            if !has_integer_constraints
-                && ((Operation::get_op::<NumericCastOp>(op, ctx).is_some()
-                    && Integer::from_type(ctx, op.deref(ctx).get_result(0).get_type(ctx))
-                        .is_some())
-                    || crate::intrinsics::intrinsic_of(ctx, op).is_some_and(|intrinsic| {
-                        intrinsic == crate::intrinsics::Intrinsic::ParseInt
-                            || intrinsic.int32_operands()
-                    })
-                    || op
-                        .deref(ctx)
-                        .operands()
-                        .chain(op.deref(ctx).results())
-                        .any(|v| v.get_type(ctx).deref(ctx).is::<crate::types::BigIntType>()))
-            {
-                has_integer_constraints = true;
             }
             // Branch conditions have fixed demand. Edge constraints handle forwarded values.
             let call = matches!(kind, OperationKind::Call { .. });
@@ -280,7 +275,6 @@ impl Body {
                     .map(|sites| sites.into_iter().collect())
                     .collect(),
             ),
-            has_integer_constraints,
         })
     }
 }
@@ -385,11 +379,11 @@ pub(crate) struct CallWork {
 
 /// Cached analysis result for an unchanged module. Domain propagation implements Perry
 /// semantics on top of pliron scheduling, cloning, verification, and invalidation infrastructure.
+#[derive(Default)]
 pub struct ProgramFacts {
     bodies: IMap<Identifier, Body>,
     keys: Vec<Key>,
     states: Vec<State>,
-    roots: Vec<(FuncOp, usize)>,
     generic: HMap<Ptr<Operation>, usize>,
     pub(crate) constraint_visits: usize,
     #[cfg(test)]
@@ -548,7 +542,7 @@ impl Solver {
         let mut state = State {
             results: vec![ResultFact::default(); key.signature.results.len()],
             summary: crate::effects::Summary {
-                effects: body.effects.effects,
+                effects: body.effects,
                 ..Default::default()
             },
             ..State::default()
@@ -684,12 +678,40 @@ impl Solver {
     }
 }
 
+/// Only rewriting and its layout check consume specialized contexts.
+pub(crate) struct Specializations {
+    pub(crate) facts: ProgramFacts,
+    roots: IMap<usize, FuncOp>,
+}
+
+impl Analysis for Specializations {
+    fn name(&self) -> &str {
+        "perry-specializations"
+    }
+
+    fn compute(root: Ptr<Operation>, ctx: &Context, _: &mut AnalysisManager) -> Result<Self> {
+        let mut roots = IMap::default();
+        let facts = ProgramFacts::solve(root, ctx, Some(&mut roots))?;
+        Ok(Self { facts, roots })
+    }
+}
+
 impl Analysis for ProgramFacts {
     fn name(&self) -> &str {
         "perry-program-facts"
     }
 
     fn compute(root: Ptr<Operation>, ctx: &Context, _: &mut AnalysisManager) -> Result<Self> {
+        Self::solve(root, ctx, None)
+    }
+}
+
+impl ProgramFacts {
+    fn solve(
+        root: Ptr<Operation>,
+        ctx: &Context,
+        mut roots: Option<&mut IMap<usize, FuncOp>>,
+    ) -> Result<Self> {
         let limits = root
             .deref(ctx)
             .attributes
@@ -697,7 +719,7 @@ impl Analysis for ProgramFacts {
             .copied()
             .unwrap_or_default();
         let functions = crate::aggregates::functions(root, ctx);
-        let effects = crate::effects::prepare(ctx, &functions)?;
+        let effects = crate::effects::prepare(ctx, &functions, |_, _| {})?;
         let mut solver = Solver {
             limits,
             analysis: Self {
@@ -711,43 +733,20 @@ impl Analysis for ProgramFacts {
                         ))
                     })
                     .collect::<Result<_>>()?,
-                keys: Vec::new(),
-                states: Vec::new(),
-                roots: Vec::new(),
-                generic: HMap::new(),
-                constraint_visits: 0,
-                #[cfg(test)]
-                call_work: CallWork::default(),
-                summarized_heap_sets: 0,
-                summarized_contexts: 0,
-                range_widenings: 0,
-                heap: heap::HeapFacts::default(),
-                has_array_holes: functions.iter().any(|function| {
-                    crate::block_operations(ctx, function).any(|(_, op)| {
-                        Operation::is_op::<crate::ArrayHoleOp>(op, ctx)
-                            || Operation::get_op::<crate::IntrinsicOp>(op, ctx).is_some_and(|op| {
-                                matches!(
-                                    op.intrinsic(ctx),
-                                    crate::Intrinsic::JsonDelete
-                                        | crate::Intrinsic::JsonReflectDelete
-                                )
-                            })
-                    })
-                }),
+                ..Self::default()
             },
             families: HMap::new(),
             work: Worklist::default(),
         };
-        let persistent = solver
-            .analysis
-            .bodies
-            .keys()
-            .any(|name| name.as_ref() == crate::globals::INITIALIZER);
-        let has_integer_constraints = solver
-            .analysis
-            .bodies
-            .values()
-            .any(|body| body.has_integer_constraints || persistent && body.wit.is_some());
+        let bodies = &solver.analysis.bodies;
+        let has_integer_constraints = roots.is_some() && {
+            let persistent = bodies
+                .keys()
+                .any(|name| name.as_ref() == crate::globals::INITIALIZER);
+            bodies
+                .values()
+                .any(|body| body.needs_integers(ctx, persistent))
+        };
         for function in functions {
             let name = function.get_symbol_name(ctx);
             let declared = Declared::of(ctx, solver.analysis.bodies[&name].signature);
@@ -761,6 +760,9 @@ impl Analysis for ProgramFacts {
                 .analysis
                 .generic
                 .insert(function.get_operation(), generic);
+            let Some(roots) = roots.as_deref_mut() else {
+                continue;
+            };
             if function
                 .get_operation()
                 .deref(ctx)
@@ -776,7 +778,7 @@ impl Analysis for ProgramFacts {
             }
             let signature = wit.unwrap_or(&declared).bind(true);
             let id = solver.admit(ctx, &name, signature)?;
-            solver.analysis.roots.push((function, id));
+            roots.insert(id, function);
         }
         while let Some(item) = solver.work.pop() {
             solver.analysis.constraint_visits += 1;

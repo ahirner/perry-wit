@@ -14,37 +14,16 @@ impl Input {
         }
     }
 
-    spec fn due(self, r: Snapshot) -> Set<Contribution> {
-        match self {
-            Input::Descriptor(k) => r.consumers.map(|t: InventoryId| (t, k)),
-            Input::Inspection(t) => r.visible.to_set().map(|k: Key| (t, k)),
-        }
+    spec fn due(self, r: Snapshot, c: Contribution) -> bool {
+        r.applies(c) && (self == Input::Descriptor(c.1) || self == Input::Inspection(c.0))
     }
 
-    proof fn membership(self, r: Snapshot)
-        requires self.valid(r), r.valid(),
-        ensures
-            forall |p: Contribution| #[trigger] self.due(r).contains(p) <==>
-                r.applies(p) && (self == Input::Descriptor(p.1) || self == Input::Inspection(p.0)),
-            self.due(r).len() == if self is Descriptor { r.consumers.len() } else { r.visible.len() },
-    {
-        broadcast use vstd::set::Set::lemma_map_contains;
-        let due = self.due(r);
+    spec fn batch(self, r: Snapshot, ids: Seq<InventoryId>) -> Seq<Contribution> {
         match self {
-            Self::Descriptor(k) => vstd::set_lib::lemma_map_size(r.consumers, due, |t: InventoryId| (t, k)),
-            Self::Inspection(t) => {
-                vstd::set_lib::lemma_map_size(r.visible.to_set(), due, |k: Key| (t, k));
-            }
+            Input::Descriptor(k) => ids.map_values(|t: InventoryId| (t, k)),
+            Input::Inspection(t) => r.visible.map_values(|k: Key| (t, k)),
         }
     }
-}
-
-spec fn targets(v: Seq<InventoryId>, k: Key) -> Seq<Contribution> {
-    v.map_values(|t: InventoryId| (t, k))
-}
-
-spec fn exports(r: Snapshot, t: InventoryId) -> Seq<Contribution> {
-    r.visible.map_values(|k: Key| (t, k))
 }
 
 proof fn next(p: Extension, was: Graph, s: InventoryId, t: InventoryId, a: Seq<Key>, i: int)

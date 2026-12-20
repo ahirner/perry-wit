@@ -10,8 +10,9 @@ pub struct RegexShape {
 impl Monotone for RegexShape {
     fn join(self, other: Self) -> Self {
         Self {
-            global: consensus([self.global, other.global].into_iter()).unwrap_or(None),
-            captures: consensus([self.captures, other.captures].into_iter()).unwrap_or(None),
+            global: consensus(&mut [self.global, other.global].into_iter(), None).unwrap_or(None),
+            captures: consensus(&mut [self.captures, other.captures].into_iter(), None)
+                .unwrap_or(None),
         }
     }
 }

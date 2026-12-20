@@ -139,7 +139,8 @@ pub(super) fn deliver<V: Copy, S: Returns<V>>(
     if let Some(sites) = pass.select(position) {
         let demand = sink.demand(child, position);
         #[cfg_attr(verus_keep_ghost, verus_spec(it =>
-            invariant delivered(old(sink), sink, child, position, sites@.take(it.index@)),
+            invariant it.iter.obeys_prophetic_iter_laws(), it.iter.decrease().is_some(),
+                delivered(old(sink), sink, child, position, it.seq().unref().take(it.index@)),
         ))]
         for &value in sites {
             sink.apply(child, value, demand);

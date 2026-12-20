@@ -10,15 +10,12 @@ use crate::{
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
-        op_interfaces::{
-            BranchOpInterface, OneOpdInterface, OneRegionInterface, OneResultInterface,
-        },
+        op_interfaces::{BranchOpInterface, OneOpdInterface, OneResultInterface},
         types::{FP64Type, IntegerType},
     },
     context::{Context, Ptr},
     derive::op_interface_impl,
     irbuild::{IRStatus, rewriter::Rewriter},
-    linked_list::ContainsLinkedList,
     op::{Op, op_cast},
     operation::Operation,
     opts::canonicalize::CanonicalizeInterface,
@@ -33,30 +30,23 @@ fn wrapped(ctx: &Context, value: Value) -> Option<Value> {
 /// Simplify arguments at control-flow joins, preserving entry-block function parameters.
 pub(crate) fn simplify_block_arguments(root: Ptr<Operation>, ctx: &mut Context) -> IRStatus {
     let mut status = IRStatus::Unchanged;
-    for function in crate::aggregates::functions(root, ctx) {
-        let blocks: Vec<_> = function
-            .get_region(ctx)
-            .deref(ctx)
-            .iter(ctx)
-            .skip(1)
-            .collect();
-        for block in blocks {
-            let arguments: Vec<_> = block.deref(ctx).arguments().collect();
-            for (index, argument) in arguments.into_iter().enumerate().rev() {
-                if argument.is_used(ctx) {
-                    status |= narrow_wrapped_argument(ctx, block, index, argument);
-                    continue;
-                }
-                for predecessor in block.uses(ctx) {
-                    let successor = predecessor.find_index(ctx);
-                    let branch = Operation::get_op_dyn(predecessor.user_op(), ctx);
-                    op_cast::<dyn BranchOpInterface>(&*branch)
-                        .expect("MIR branch")
-                        .remove_successor_operand(ctx, successor, index);
-                }
-                BasicBlock::remove_argument(block, ctx, index);
-                status = IRStatus::Changed;
+    let blocks: Vec<_> = root.deref(ctx).get_region(0).iter(ctx).skip(1).collect();
+    for block in blocks {
+        let arguments: Vec<_> = block.deref(ctx).arguments().collect();
+        for (index, argument) in arguments.into_iter().enumerate().rev() {
+            if argument.is_used(ctx) {
+                status |= narrow_wrapped_argument(ctx, block, index, argument);
+                continue;
             }
+            for predecessor in block.uses(ctx) {
+                let successor = predecessor.find_index(ctx);
+                let branch = Operation::get_op_dyn(predecessor.user_op(), ctx);
+                op_cast::<dyn BranchOpInterface>(&*branch)
+                    .expect("MIR branch")
+                    .remove_successor_operand(ctx, successor, index);
+            }
+            BasicBlock::remove_argument(block, ctx, index);
+            status = IRStatus::Changed;
         }
     }
     status

@@ -49,7 +49,6 @@ use pliron::{
     },
     context::{Context, Ptr},
     graph::dominance::DomInfo,
-    irbuild::IRStatus,
     op::Op,
     operation::Operation,
     result::Result,
@@ -105,7 +104,7 @@ enum Proof {
 }
 
 pub(crate) struct Bounds {
-    rewrites: Vec<(Ptr<Operation>, Proof)>,
+    rewrites: Vec<(FuncOp, Ptr<Operation>, Proof)>,
     retry: bool,
 }
 
@@ -126,13 +125,13 @@ pub(crate) fn prove_bounds(
                 if let Some((min, max)) = numeric.array_length(&function, length.get_operand(ctx))
                     && min == max
                 {
-                    rewrites.push((op, Proof::Length(min)));
+                    rewrites.push((function, op, Proof::Length(min)));
                 }
                 continue;
             }
             if Operation::is_op::<ArrayIsDenseOp>(op, ctx) {
                 if numeric.array_is_dense(ctx, op.deref(ctx).get_operand(0)) {
-                    rewrites.push((op, Proof::True));
+                    rewrites.push((function, op, Proof::True));
                 }
                 continue;
             }
@@ -198,7 +197,7 @@ pub(crate) fn prove_bounds(
                 } else {
                     Proof::InBounds(kind)
                 };
-                rewrites.push((op, proof));
+                rewrites.push((function, op, proof));
             }
         }
     }
@@ -209,9 +208,9 @@ pub(crate) fn prove_bounds(
 }
 
 impl Bounds {
-    pub(crate) fn apply(self, ctx: &mut Context) -> Result<(IRStatus, bool)> {
-        let changed = !self.rewrites.is_empty();
-        for (op, proof) in self.rewrites {
+    pub(crate) fn apply(self, ctx: &mut crate::pipeline::Edits) -> Result<bool> {
+        for (function, op, proof) in self.rewrites {
+            let ctx = ctx.edit(function);
             let (bits, value) = match proof {
                 Proof::Length(length) => (32, u64::from(length)),
                 Proof::True => (1, 1),
@@ -227,7 +226,7 @@ impl Bounds {
             result.replace_all_uses_with(ctx, &replacement);
             Operation::erase(op, ctx);
         }
-        Ok((changed.into(), self.retry))
+        Ok(self.retry)
     }
 }
 

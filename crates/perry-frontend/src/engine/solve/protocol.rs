@@ -4,7 +4,7 @@ use super::{
     property::{CallProbe, Probe},
     sites::{Actuals, Operation, Role, Site},
 };
-use crate::engine::types::ExprIdx;
+use crate::engine::types::{ExprIdx, Idx};
 use std::collections::BTreeMap;
 
 /// Declares [Runtime], each function by its name in `runtime.ts`.
@@ -91,16 +91,17 @@ pub(crate) struct IteratorTargets {
     pub(crate) close: InstanceId,
 }
 
-pub(super) type Sites<K, V> = BTreeMap<(Option<ExprIdx>, K), V>;
+pub(super) type Sites<V> = BTreeMap<(Option<u32>, u32), V>;
+
+#[cfg_attr(verus_keep_ghost, verus_spec(returns ordinal(expr)))]
+pub(super) fn position(expr: Option<ExprIdx>) -> Option<u32> {
+    expr.map(Idx::raw)
+}
 
 #[cfg_attr(verus_keep_ghost, verus_spec(
-    requires usable(map), returns at_site(map@, site, key)))]
-pub(super) fn at<K: Ord + Copy, V: Copy>(
-    map: &Sites<K, V>,
-    site: Option<ExprIdx>,
-    key: K,
-) -> Option<V> {
-    match map.get(&(site, key)) {
+    requires btree_map_inv(map), returns at_site(map@, site, key)))]
+pub(super) fn at<V: Copy>(map: &Sites<V>, site: Option<ExprIdx>, key: u32) -> Option<V> {
+    match map.get(&(position(site), key)) {
         None if site.is_some() => map.get(&(None, key)).copied(),
         target => target.copied(),
     }
@@ -116,7 +117,7 @@ pub(super) trait Planner: PlanModel {
         ensures *out == old(self).routes(), *final(out) == final(self).routes(),
             old(self).events() == final(self).events(), old(self).active_site() == final(self).active_site(),
     ))]
-    fn iterations(&mut self) -> &mut Sites<InstanceId, IteratorTargets>;
+    fn iterations(&mut self) -> &mut Sites<IteratorTargets>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.active_site()))]
     fn active(&self) -> Option<(InstanceId, Option<Point>)>;
@@ -141,7 +142,7 @@ pub(super) trait Planner: PlanModel {
     ) -> Result<InstanceId, Self::Error>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires usable(&old(self).routes()), ensures planned(old(self), final(self), caller, out),
+        requires btree_map_inv(&old(self).routes()), ensures planned(old(self), final(self), caller, out),
     ))]
     fn plan_iteration(&mut self, caller: InstanceId) -> Result<(), Self::Error> {
         let site = self.generated_site(caller);
@@ -151,7 +152,8 @@ pub(super) trait Planner: PlanModel {
             value: self.resolve_runtime(caller, Runtime::IteratorValue)?,
             close: self.resolve_runtime(caller, Runtime::CloseIterator)?,
         };
-        self.iterations().insert((site, caller), targets);
+        self.iterations()
+            .insert((position(site), caller.raw()), targets);
         Ok(())
     }
 }
@@ -203,11 +205,11 @@ pub(super) trait Evaluate: Planner {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires usable(&old(self).routes()), ensures planned_iteration(old(self), final(self), owner, source, out),
+        requires btree_map_inv(&old(self).routes()), ensures planned_iteration(old(self), final(self), owner, source, out),
     ))]
     fn implicit_next(&mut self, owner: InstanceId, source: Provenance) -> Provenance {
         let index = self.generated_site(owner);
-        let Some(targets) = at(self.iterations(), index, owner) else {
+        let Some(targets) = at(self.iterations(), index, owner.raw()) else {
             return Provenance::EMPTY;
         };
         match self.probe(owner, source, Probe::Iterator) {

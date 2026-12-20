@@ -1,7 +1,7 @@
 use super::{InventoryId, Part, Property};
 use crate::engine::solve::{
     events::Fact,
-    subscriptions::{Cache, Notify, Readers, Subscriptions},
+    subscriptions::{Notify, Readers, Subscriptions},
 };
 use crate::engine::types::Idx;
 use perry_mir::worklist::{Change, Position, Reads, Transfer, Worklist};
@@ -101,17 +101,18 @@ impl<S: Keys> Transfer<Job> for Row<S> {
     }
 }
 
-pub(super) struct Drain<'a, S: Keys, L, C, B> {
+#[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(H))]
+pub(super) struct Drain<'a, S: Keys, L, V, H, B> {
     pub(super) rows: &'a mut [Row<S>],
     pub(super) jobs: &'a mut Worklist<Job>,
-    pub(super) readers: &'a mut Subscriptions<L, C>,
+    pub(super) readers: &'a mut Subscriptions<L, V, H>,
     pub(super) reads: Reads,
     pub(super) ready: &'a mut B,
     #[cfg(test)]
     pub(super) contributions: &'a mut usize,
 }
 
-impl<S: Keys, L: Readers, C: Cache, B: Notify> Drain<'_, S, L, C, B> {
+impl<S: Keys, L: Readers, V, H, B: Notify> Drain<'_, S, L, V, H, B> {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires old(self).ready(), old(self).graph().accepts(source, input),
         ensures old(self).admission(final(self), source, input),
@@ -161,11 +162,11 @@ impl<S: Keys, L: Readers, C: Cache, B: Notify> Drain<'_, S, L, C, B> {
                     for &target in self.rows[origin.index()].consumers.iter() {
                         consumers.push(target);
                     }
-                    proof! { service(p, was, self.graph(), (origin, delta), targets(consumers@, key)); }
+                    proof! { service(p, was, self.graph(), (origin, delta), consumers@); }
                     #[cfg_attr(verus_keep_ghost, verus_spec(it =>
                         invariant self.ready(), self.graph().broadcasts_only(), self.scanned(p),
                             self.graph().remaining() < was.remaining(),
-                            p.progress(self.graph(), targets(consumers@, key).skip(it.index@)),
+                            p.progress(self.graph(), Input::Descriptor(key).batch(was.row(origin), consumers@).skip(it.index@)),
                     ))]
                     for &target in consumers.as_slice() {
                         self.offer(target, Input::Descriptor(key));
@@ -173,7 +174,7 @@ impl<S: Keys, L: Readers, C: Cache, B: Notify> Drain<'_, S, L, C, B> {
                     consumers.clear();
                 }
                 Input::Inspection(target) => {
-                    proof! { service(p, was, self.graph(), (origin, delta), exports(was.row(origin), target)); }
+                    proof! { service(p, was, self.graph(), (origin, delta), seq![]); }
                     let mut i = 0;
                     #[cfg_attr(verus_keep_ghost, verus_spec(
                         invariant_except_break self.inspection(p, was, origin, target, i as int, false),

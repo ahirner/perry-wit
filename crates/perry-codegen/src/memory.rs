@@ -81,8 +81,7 @@ pub(crate) fn needs_collector(
         if initialized && !effects.fixed_state(init)
             || effects.repeated_allocations
             || effects.unknown_helper_bound
-            || effects.may_suspend
-            || effects.may_reenter
+            || effects.yields_control()
         {
             return Ok(true);
         }
@@ -595,7 +594,7 @@ impl FunctionLowering<'_, '_> {
         };
         match self.state.program_facts.effects(&call.callee(ctx)) {
             None => Collection::Check,
-            Some(effect) if !(effect.effects.may_collect || effect.effects.allocates) => {
+            Some(effect) if !(effect.effects.may_collect() || effect.effects.allocates) => {
                 Collection::None
             }
             Some(effect) if effect.effects.atomic_construction => Collection::Check,

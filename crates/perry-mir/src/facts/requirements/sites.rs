@@ -19,8 +19,9 @@ impl<V> Rows<V, Reads> {
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
         ensures old(self).opened(*final(self), position, out),
     ))]
-    pub(super) fn select(&mut self, position: usize) -> Option<&[V]> {
+    pub(super) fn select(&mut self, position: usize) -> Option<impl Iterator<Item = &V>> {
         let Self(rows, reads) = self;
-        Some(rows.get(reads.at(position).index())?)
+        let row = rows.get(reads.at(position).index())?;
+        Some(row.iter())
     }
 }

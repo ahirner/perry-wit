@@ -359,8 +359,11 @@ builtin.module @unwraps {
     );
     verify_operation(module, ctx)?;
     let mut analyses = AnalysisManager::default();
-    let result = crate::unwraps::reuse_unwraps(module, ctx, &mut analyses)?;
-    assert_eq!(result.ir_changed, IRStatus::Changed);
+    let mut pending = crate::pipeline::Pending::default();
+    let mut edits = crate::pipeline::Edits::new(ctx, &mut pending);
+    crate::unwraps::reuse_unwraps(module, &mut edits, &mut analyses)?;
+    assert_eq!(edits.result.ir_changed, IRStatus::Changed);
+    assert!(pending.iter().copied().eq(crate::functions(module, ctx)));
     verify_operation(module, ctx)?;
     let printed = print(ctx, module);
     assert_eq!(printed.matches("perry.unwrap").count(), 3, "{printed}");
@@ -368,10 +371,9 @@ builtin.module @unwraps {
         normalized(&printed).contains("perry.return first"),
         "{printed}"
     );
-    assert_eq!(
-        crate::unwraps::reuse_unwraps(module, ctx, &mut analyses)?.ir_changed,
-        IRStatus::Unchanged
-    );
+    let mut edits = crate::pipeline::Edits::new(ctx, &mut pending);
+    crate::unwraps::reuse_unwraps(module, &mut edits, &mut analyses)?;
+    assert_eq!(edits.result.ir_changed, IRStatus::Unchanged);
     Ok(())
 }
 
@@ -661,11 +663,62 @@ fn fixpoint_rejects_non_monotonic_pass() {
     let ctx = &mut Context::new();
     let root = parse(ctx, &single_block(""));
     let mut passes = Passes::default();
-    passes.add_pass(FnPass("claims-change", |_, _, _| {
+    passes.add_pass(pass("claims-change", |_, _, _| {
         let mut result = PassResult::default();
         result.ir_changed = IRStatus::Changed;
         Ok(result)
     }));
-    let _ =
-        crate::pipeline::run_to_fixpoint(&mut passes, root, ctx, &mut AnalysisManager::default());
+    let _ = crate::pipeline::run_to_fixpoint(
+        &mut passes,
+        &mut crate::functions(root, ctx).into_iter().collect(),
+        root,
+        ctx,
+        &mut AnalysisManager::default(),
+    );
+}
+
+#[test]
+fn cleanup_reopens_only_the_inlined_caller() -> Result<()> {
+    let ctx = &mut Context::new();
+    let root = parse(
+        ctx,
+        r#"
+builtin.module @local {
+  ^module():
+    builtin.func @id: builtin.function <(builtin.fp64) -> (builtin.fp64)> {
+      ^entry(v: builtin.fp64):
+        perry.return v
+    };
+    builtin.func @run: builtin.function <(builtin.fp64) -> (builtin.fp64)> {
+      ^entry(v: builtin.fp64):
+        result = perry.call id (v) : builtin.fp64;
+        perry.return result
+    };
+    builtin.func @idle: builtin.function <() -> ()> {
+      ^entry():
+        perry.return
+    }
+}
+"#,
+    );
+    let mut passes = Passes::default();
+    passes.add_pass(pliron::opts::simplify_cfg::SimplifyCFGPass);
+    let mut analyses = AnalysisManager::default();
+    let rounds = crate::pipeline::run_to_fixpoint(
+        &mut passes,
+        &mut crate::functions(root, ctx).into_iter().collect(),
+        root,
+        ctx,
+        &mut analyses,
+    )?;
+    assert_eq!(
+        function(ctx, root, "run").get_region(ctx).iter(ctx).count(),
+        1
+    );
+    // Three initial visits, then only the rewritten caller, plus one inline pass per round.
+    assert_eq!(
+        analyses.pm_data().state().pass_run_count,
+        3 + rounds as usize - 1 + rounds as usize
+    );
+    verify_operation(root, ctx)
 }

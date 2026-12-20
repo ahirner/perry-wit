@@ -1,15 +1,62 @@
-//! Verified optimization scheduling over Perry MIR.
+//! Function-local cleanup and module-wide analysis over Perry MIR.
 use pliron::{
+    builtin::ops::FuncOp,
     context::{Context, Ptr},
     irbuild::{IRStatus, match_rewrite::PassWrapper},
+    op::Op,
     operation::{Operation, verify_operation},
     opts::{
         canonicalize::CanonicalizeRewrite, constants::sccp::SCCPPass, dce::DCEPass,
         mem2reg::Mem2RegPass, simplify_cfg::SimplifyCFGPass,
     },
-    pass::{AnalysisManager, PMConfig, Pass, PassResult, Passes},
+    pass::{AnalysisManager, PMConfig, Pass, PassManager, PassResult, Passes},
     result::Result,
 };
+
+pub(crate) type Pending = pliron::utils::table::ISet<FuncOp>;
+
+pub(crate) struct Edits<'a> {
+    ctx: &'a mut Context,
+    pending: &'a mut Pending,
+    pub(crate) result: PassResult,
+}
+
+impl<'a> Edits<'a> {
+    pub(crate) fn new(ctx: &'a mut Context, pending: &'a mut Pending) -> Self {
+        Self {
+            ctx,
+            pending,
+            result: PassResult::default(),
+        }
+    }
+
+    pub(crate) fn copy_plan<R>(
+        &mut self,
+        pair: crate::json_copy::TypePair,
+        read: impl FnOnce(&Context, &crate::JsonCopyPlan) -> R,
+    ) -> Result<Option<R>> {
+        crate::JsonCopyPlan::with(self.ctx, pair, read)
+    }
+
+    pub(crate) fn erase(&mut self, function: FuncOp) {
+        self.pending.swap_remove(&function);
+        self.result.ir_changed = IRStatus::Changed;
+        Operation::erase(function.get_operation(), self.ctx);
+    }
+
+    pub(crate) fn edit(&mut self, function: FuncOp) -> &mut Context {
+        self.pending.insert(function);
+        self.result.ir_changed = IRStatus::Changed;
+        self.ctx
+    }
+}
+
+impl std::ops::Deref for Edits<'_> {
+    type Target = Context;
+    fn deref(&self) -> &Context {
+        self.ctx
+    }
+}
 
 pliron::dict_key!(STATISTICS, "perry_optimization_statistics");
 
@@ -102,6 +149,7 @@ impl IrPotential {
 /// Test and debug builds assert that every changing round strictly lowers the [IrPotential].
 pub(crate) fn run_to_fixpoint(
     passes: &mut Passes,
+    pending: &mut Pending,
     root: Ptr<Operation>,
     ctx: &mut Context,
     analyses: &mut AnalysisManager,
@@ -110,7 +158,14 @@ pub(crate) fn run_to_fixpoint(
     let mut before = IrPotential::measure(root, ctx);
     loop {
         rounds += 1;
-        let changed = passes.run(root, ctx, analyses)?.ir_changed;
+        let mut changed = IRStatus::Unchanged;
+        for f in std::mem::take(pending) {
+            if passes.run(f.get_operation(), ctx, analyses)?.ir_changed == IRStatus::Changed {
+                pending.insert(f);
+                changed = IRStatus::Changed;
+            }
+        }
+        changed |= apply(&mut inline(&mut *pending), root, ctx, analyses)?;
         if cfg!(any(test, debug_assertions)) {
             let after = IrPotential::measure(root, ctx);
             assert!(
@@ -138,22 +193,11 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     });
     let mut preparation = Passes::default();
     preparation.add_pass(Mem2RegPass);
-    preparation.add_pass(FnPass(
-        "prove-initialized",
-        crate::globals::prove_initialized,
-    ));
-    preparation.add_pass(FnPass("prove-receivers", crate::receivers::prove_receivers));
-    preparation.add_pass(FnPass(
-        "specialize-numeric-domains",
-        crate::facts::specialize,
-    ));
-    preparation.add_pass(FnPass("inline-leaves", inline_leaves));
-    preparation.add_pass(FnPass("promote-arguments", |root, ctx, analyses| {
-        let effects = analyses.get_analysis::<crate::facts::ProgramFacts>(root, ctx)?;
-        let mut result = PassResult::default();
-        result.ir_changed = crate::aggregates::promote_arguments(root, ctx, &effects)?;
-        result.set_preserved::<crate::facts::ProgramFacts>();
-        Ok(result)
+    preparation.add_pass(pass("prove-initialized", crate::globals::prove_initialized));
+    preparation.add_pass(pass("specialize-numeric-domains", crate::facts::specialize));
+    preparation.add_pass(inline(Pending::default()));
+    preparation.add_pass(pass("promote-arguments", |root, ctx, _| {
+        Ok(changed(crate::aggregates::promote_arguments(root, ctx)?))
     }));
     preparation.run(root, ctx, &mut analyses)?;
 
@@ -161,10 +205,8 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     // The outer loop owns the fixed point. Run one worklist per round.
     cleanup.add_pass(PassWrapper::new("canonicalize", CanonicalizeRewrite));
     cleanup.add_pass(SCCPPass);
-    cleanup.add_pass(FnPass("simplify-block-arguments", |root, ctx, _| {
-        let mut result = PassResult::default();
-        result.ir_changed = crate::fold::simplify_block_arguments(root, ctx);
-        Ok(result)
+    cleanup.add_pass(pass("simplify-block-arguments", |root, ctx, _| {
+        Ok(changed(crate::fold::simplify_block_arguments(root, ctx)))
     }));
     cleanup.add_pass(PassWrapper::new(
         "decompose-records",
@@ -179,44 +221,39 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     cleanup.add_pass(SimplifyCFGPass);
     // Folding removes the calls and throws of branches a specialized argument rules out, and
     // shrinks inlined copies, which leaves more functions to inline.
-    cleanup.add_pass(FnPass("inline-folded-leaves", inline_leaves));
-    let mut rounds = run_to_fixpoint(&mut cleanup, root, ctx, &mut analyses)?;
+    let mut pending = crate::functions(root, ctx).into_iter().collect();
+    let mut rounds = run_to_fixpoint(&mut cleanup, &mut pending, root, ctx, &mut analyses)?;
 
-    let mut bounds = Passes::default();
-    bounds.add_pass(FnPass("project-fulfilled", crate::facts::project_fulfilled));
-    bounds.add_pass(FnPass(
-        "normalize-json-copy",
-        crate::json_copy::normalize_json_copy,
-    ));
-    bounds.add_pass(FnPass("reuse-unwraps", crate::unwraps::reuse_unwraps));
-    bounds.add_pass(FnPass("prove-bounds", |root, ctx, analyses| {
-        use pliron::graph::dominance::DomInfo;
-        let mut result = PassResult::default();
-        result.set_preserved::<DomInfo>();
+    // Reopen only the functions changed between fixed points.
+    let mut rewrite = |name, step| {
+        let mut p = editing(&mut pending, name, step);
+        apply(&mut p, root, ctx, &mut analyses)
+    };
+    rewrite("project-fulfilled", crate::facts::project_fulfilled)?;
+    rewrite("normalize-json-copy", crate::json_copy::normalize_json_copy)?;
+    rewrite("reuse-unwraps", crate::unwraps::reuse_unwraps)?;
+    rewrite("prove-bounds", |root, ctx, analyses| {
+        ctx.result
+            .set_preserved::<pliron::graph::dominance::DomInfo>();
+        let mut dom = pliron::graph::dominance::DomInfo::default();
         loop {
             let bounds = {
-                let (facts, mut dom) = crate::facts::guards::analyses(root, ctx, analyses)?;
+                let facts = analyses.get_analysis::<crate::ProgramFacts>(root, ctx)?;
                 crate::ranges::prove_bounds(root, ctx, &facts, &mut dom)?
             };
-            let (changed, retry) = bounds.apply(ctx)?;
-            result.ir_changed |= changed;
-            if !retry {
-                break;
+            if !bounds.apply(ctx)? {
+                return Ok(());
             }
-            analyses.retain_preserved(&result);
+            analyses.retain_preserved(&ctx.result);
         }
-        Ok(result)
-    }));
-    bounds.run(root, ctx, &mut analyses)?;
-    rounds += run_to_fixpoint(&mut cleanup, root, ctx, &mut analyses)?;
+    })?;
+    rounds += run_to_fixpoint(&mut cleanup, &mut pending, root, ctx, &mut analyses)?;
 
     let mut ownership = Passes::default();
-    ownership.add_pass(FnPass("fuse-array-concats", |root, ctx, _| {
-        let mut result = PassResult::default();
-        result.ir_changed = crate::append::fuse_arrays(root, ctx).into();
-        Ok(result)
+    ownership.add_pass(pass("fuse-array-concats", |root, ctx, _| {
+        Ok(changed(crate::append::fuse_arrays(root, ctx)))
     }));
-    ownership.add_pass(FnPass("owned-append", crate::append::reuse));
+    ownership.add_pass(pass("owned-append", crate::append::reuse));
     ownership.add_pass(PassWrapper::new(
         "scalar-characters",
         crate::characters::ScalarizeCharacters::default(),
@@ -226,8 +263,8 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
         "expand-append",
         crate::fast_paths::ExpandAppends::default(),
     ));
-    ownership.add_pass(FnPass("split-functions", crate::outline::split_functions));
-    ownership.add_pass(FnPass("assign-lifetimes", |root, ctx, analyses| {
+    ownership.add_pass(pass("split-functions", crate::outline::split_functions));
+    ownership.add_pass(pass("assign-lifetimes", |root, ctx, analyses| {
         let effects = analyses.get_analysis::<crate::facts::ProgramFacts>(root, ctx)?;
         let mut result = PassResult::default();
         result.ir_changed = crate::lifetimes::assign(root, ctx, &effects);
@@ -247,33 +284,62 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     Ok(analyses)
 }
 
-fn inline_leaves(
+fn apply(
+    pass: &mut dyn Pass,
     root: Ptr<Operation>,
     ctx: &mut Context,
-    _: &mut AnalysisManager,
-) -> Result<PassResult> {
-    let mut result = PassResult::default();
-    result.ir_changed = crate::aggregates::inline_leaves(root, ctx);
-    Ok(result)
+    analyses: &mut AnalysisManager,
+) -> Result<IRStatus> {
+    let result = Passes::run_pass(pass, root, ctx, analyses)?;
+    analyses.retain_preserved(&result);
+    Ok(result.ir_changed)
 }
 
-/// Adapt Perry-specific transformations to the shared verifier and analysis invalidation.
-pub(crate) struct FnPass(
-    pub(crate) &'static str,
-    pub(crate) fn(Ptr<Operation>, &mut Context, &mut AnalysisManager) -> Result<PassResult>,
-);
+fn changed(status: impl Into<IRStatus>) -> PassResult {
+    let mut result = PassResult::default();
+    result.ir_changed = status.into();
+    result
+}
 
-impl Pass for FnPass {
-    fn name(&self) -> &str {
-        self.0
-    }
+fn inline(pending: impl std::borrow::BorrowMut<Pending>) -> impl Pass {
+    editing(pending, "inline-leaves", |root, ctx, _| {
+        crate::aggregates::inline_leaves(root, ctx);
+        Ok(())
+    })
+}
 
-    fn run(
-        &mut self,
-        root: Ptr<Operation>,
-        ctx: &mut Context,
-        analyses: &mut AnalysisManager,
-    ) -> Result<PassResult> {
-        (self.1)(root, ctx, analyses)
+fn editing(
+    mut pending: impl std::borrow::BorrowMut<Pending>,
+    name: &'static str,
+    step: fn(Ptr<Operation>, &mut Edits, &mut AnalysisManager) -> Result<()>,
+) -> impl Pass {
+    pass(name, move |root, ctx, analyses| {
+        let mut edits = Edits::new(ctx, pending.borrow_mut());
+        step(root, &mut edits, analyses)?;
+        Ok(edits.result)
+    })
+}
+
+pub(crate) fn pass(
+    name: &'static str,
+    transform: impl FnMut(Ptr<Operation>, &mut Context, &mut AnalysisManager) -> Result<PassResult>,
+) -> impl Pass {
+    struct Named<F>(&'static str, F);
+    impl<F: FnMut(Ptr<Operation>, &mut Context, &mut AnalysisManager) -> Result<PassResult>> Pass
+        for Named<F>
+    {
+        fn name(&self) -> &str {
+            self.0
+        }
+
+        fn run(
+            &mut self,
+            root: Ptr<Operation>,
+            ctx: &mut Context,
+            analyses: &mut AnalysisManager,
+        ) -> Result<PassResult> {
+            (self.1)(root, ctx, analyses)
+        }
     }
+    Named(name, transform)
 }

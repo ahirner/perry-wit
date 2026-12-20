@@ -7,7 +7,7 @@
 //!   `perry.field_get`/`perry.field_set`) becomes one local per field, which `mem2reg` promotes
 //!   to SSA values.
 use crate::{
-    calls::{AsyncCallOp, CallOp, is_async, is_exported},
+    calls::{CallOp, is_async, is_exported},
     control::{BrOp, ReturnOp},
     exceptions::{CaughtOp, caught},
     heap::{AllocOp, FieldGetOp, FieldSetOp},
@@ -40,10 +40,10 @@ use pliron::{
     op::Op,
     operation::Operation,
     result::Result,
-    r#type::{Typed, TypedHandle},
+    r#type::{TypeHandle, Typed, TypedHandle},
     value::Value,
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 /// Callees with at most this many operations are inlined at every call site. Larger leaf
 /// functions are inlined only when they have a single caller and are private to the module.
@@ -124,63 +124,49 @@ fn is_leaf(ctx: &Context, function: &FuncOp) -> Option<(usize, bool)> {
     returns.then_some((size, throws))
 }
 
+#[derive(Clone, Default)]
 struct InlineTarget {
-    function: FuncOp,
     calls: usize,
     inlined: usize,
     leaf: Option<(usize, bool)>,
 }
 
-/// Inline calls to small leaf functions as described in the module documentation. Callees come
-/// before their callers, so a function whose calls all took their callee's body is a leaf by
-/// the time its callers are visited, and a chain of calls inlines in one pass.
-pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut Context) -> IRStatus {
+/// Count synchronous and asynchronous users together. Only calls in the former
+/// group can be replaced. A callee can become a leaf during this same sweep.
+pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut crate::pipeline::Edits) {
     let functions = functions(root, ctx);
-    let mut targets: HashMap<_, _> = functions
-        .iter()
-        .map(|&function| {
-            (
-                function.get_symbol_name(ctx),
-                InlineTarget {
-                    function,
-                    calls: 0,
-                    inlined: 0,
-                    leaf: None,
-                },
-            )
-        })
-        .collect();
-    let mut status = IRStatus::Unchanged;
-    for function in callees_first(ctx, &functions, &mut targets) {
-        let name = function.get_symbol_name(ctx);
+    let mut graph = crate::calls::CallGraph::new(ctx, &functions);
+    let mut targets = vec![InlineTarget::default(); functions.len()];
+    let mut sites = vec![Vec::new(); functions.len()];
+    for (from, function) in functions.iter().enumerate() {
+        for (_, op) in block_operations(ctx, function) {
+            if let Some(to) = graph.connect(from, ctx, op) {
+                targets[to].calls += 1;
+                if Operation::is_op::<CallOp>(op, ctx) {
+                    sites[from].push((op, to));
+                }
+            }
+        }
+    }
+    for from in graph.callees_first().flat_map(|group| group.nodes) {
+        let function = functions[from];
         let specialized = (function.get_operation().deref(ctx).attributes.0)
             .contains_key(&crate::facts::SPECIALIZATION);
         let mut budget = 256usize;
-        // The calls are collected first: inlining one erases the throw check after it.
-        let calls: Vec<_> = block_operations(ctx, &function)
-            .filter_map(|(_, op)| Operation::get_op::<CallOp>(op, ctx))
-            .collect();
-        for call in calls {
-            let callee = call.callee(ctx);
-            let Some(target) = targets.get_mut(&callee) else {
-                continue;
-            };
+        for &(call, to) in &sites[from] {
+            let target = &mut targets[to];
             let Some((size, throws)) = target.leaf else {
                 continue;
             };
-            if specialized || callee == name {
-                continue;
-            }
-            let call = call.get_operation();
-            let external = is_exported(ctx, &target.function)
-                || crate::calls::is_specialized_entry(ctx, &target.function);
-            let single = target.calls == 1 && !external;
-            if (size > SMALL && !single) || size > budget {
+            if specialized
+                || size > budget
+                || size > SMALL && (target.calls != 1 || !private(ctx, &functions[to]))
+            {
                 continue;
             }
             // Only throwing leaves need to route copied operations to the caller's handler.
             let handler = if let Some(status) = caught(ctx, call).filter(|_| throws) {
-                let Some(handler) = inline_handler(ctx, call, status) else {
+                let Some(handler) = inline_handler(ctx, function, call, status) else {
                     continue;
                 };
                 Some(handler)
@@ -188,60 +174,29 @@ pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut Context) -> IRStatus
                 None
             };
             budget -= size;
+            let ctx = ctx.edit(function);
             crate::exceptions::clear_caught(ctx, call);
-            inline_call(ctx, call, &target.function, handler);
+            inline_call(ctx, call, &functions[to], handler);
             target.inlined += 1;
-            status = IRStatus::Changed;
         }
-        if let Some(target) = targets.get_mut(&name) {
-            target.leaf = is_leaf(ctx, &function);
+        targets[from].leaf = is_leaf(ctx, &function);
+    }
+    for (target, function) in targets.into_iter().zip(functions) {
+        if target.inlined != 0 && target.inlined == target.calls && private(ctx, &function) {
+            ctx.erase(function);
         }
     }
-    for target in targets.into_values() {
-        if target.inlined != 0
-            && target.inlined == target.calls
-            && !is_exported(ctx, &target.function)
-            && !crate::calls::is_specialized_entry(ctx, &target.function)
-        {
-            Operation::erase(target.function.get_operation(), ctx);
-        }
-    }
-    status
 }
 
-/// `functions` in an order where each comes after the functions it calls, except along a cycle.
-fn callees_first(
-    ctx: &Context,
-    functions: &[FuncOp],
-    targets: &mut HashMap<Identifier, InlineTarget>,
-) -> Vec<FuncOp> {
-    let mut order = Vec::with_capacity(functions.len());
-    let mut seen = HashSet::new();
-    let mut pending: Vec<(FuncOp, bool)> = functions.iter().rev().map(|&f| (f, false)).collect();
-    while let Some((function, visited)) = pending.pop() {
-        if visited {
-            order.push(function);
-        } else if seen.insert(function) {
-            pending.push((function, true));
-            for (_, op) in block_operations(ctx, &function) {
-                if let Some(callee) = crate::calls::callee(ctx, op)
-                    && let Some(target) = targets.get_mut(&callee)
-                {
-                    target.calls += 1;
-                    if !seen.contains(&target.function) {
-                        pending.push((target.function, false));
-                    }
-                }
-            }
-        }
-    }
-    order
+fn private(ctx: &Context, function: &FuncOp) -> bool {
+    !is_exported(ctx, function) && !crate::calls::is_specialized_entry(ctx, function)
 }
 
 /// Build the exceptional edge for an inlined call. Promoted caller locals travel with
 /// the status to the original handler, including when the handler discards the status.
 fn inline_handler(
-    ctx: &mut Context,
+    ctx: &mut crate::pipeline::Edits,
+    function: FuncOp,
     call: Ptr<Operation>,
     caught: CaughtOp,
 ) -> Option<Ptr<BasicBlock>> {
@@ -275,6 +230,7 @@ fn inline_handler(
     }) {
         return None;
     }
+    let ctx = ctx.edit(function);
     let entry = BasicBlock::new(ctx, None, vec![status.get_type(ctx)]);
     entry.insert_before(ctx, target);
     let incoming = entry.deref(ctx).get_argument(0);
@@ -368,141 +324,99 @@ fn inline_call(
     Operation::erase(call, ctx);
 }
 
-/// The fields a record parameter is read through when all of its uses are `perry.field_get` reads.
 fn read_only_fields(ctx: &Context, parameter: Value) -> Option<BTreeMap<String, FieldReads>> {
-    let mut fields = BTreeMap::<_, FieldReads>::new();
-    for use_ in parameter.uses(ctx) {
-        let get = Operation::get_op::<FieldGetOp>(use_.user_op(), ctx)?;
+    let mut fields = BTreeMap::new();
+    for usage in parameter.uses(ctx) {
+        let op = usage.user_op();
+        let get = Operation::get_op::<FieldGetOp>(op, ctx)?;
         fields
             .entry(get.field(ctx))
-            .and_modify(|field| field.others.push(get))
             .or_insert_with(|| FieldReads {
-                first: get,
-                others: Vec::new(),
-            });
+                ty: get.get_result(ctx).get_type(ctx),
+                reads: Vec::new(),
+            })
+            .reads
+            .push(op);
     }
     Some(fields)
 }
 
-/// Verified field projections for a read-only record parameter.
 struct FieldReads {
-    first: FieldGetOp,
-    others: Vec<FieldGetOp>,
+    ty: TypeHandle,
+    reads: Vec<Ptr<Operation>>,
 }
 
 /// Promote a read-only record parameter of a synchronous, internal function into one
 /// parameter per field read, rewriting callers to pass those fields at the call site.
 /// Applies when the callee preserves all record fields and stays synchronous, enabling
 /// caller-side scalar replacement via [DecomposeRecords].
-pub(crate) fn promote_arguments(
-    root: Ptr<Operation>,
-    ctx: &mut Context,
-    effects: &crate::facts::ProgramFacts,
-) -> Result<IRStatus> {
+pub(crate) fn promote_arguments(root: Ptr<Operation>, ctx: &mut Context) -> Result<IRStatus> {
     let functions = functions(root, ctx);
-    // Direct call sites per callee; callees also called asynchronously are left alone.
-    let mut sites: HashMap<Identifier, Vec<CallOp>> = HashMap::new();
-    let mut async_callees: HashSet<Identifier> = HashSet::new();
-    for function in &functions {
-        for op in operations(ctx, function) {
-            if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
-                sites.entry(call.callee(ctx)).or_default().push(call);
-            } else if let Some(call) = Operation::get_op::<AsyncCallOp>(op, ctx) {
-                async_callees.insert(call.callee(ctx));
+    // One asynchronous call rules out promotion for this callee.
+    let mut sites = vec![Some(Vec::new()); functions.len()];
+    let effects = crate::effects::prepare(ctx, &functions, |id, op| {
+        if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
+            if let Some(row) = &mut sites[id] {
+                row.push(call);
             }
+        } else {
+            sites[id] = None;
         }
-    }
+    })?;
     let mut status = IRStatus::Unchanged;
-    for function in &functions {
-        let name = function.get_symbol_name(ctx);
-        if is_exported(ctx, function)
-            || crate::calls::is_specialized_entry(ctx, function)
+    for ((function, effect), row) in functions.iter().zip(effects).zip(sites) {
+        let Some(calls) = row else { continue };
+        if !private(ctx, function)
             || is_async(ctx, function)
-            || effects
-                .function_summary(ctx, function)?
-                .effects
-                .may_change(crate::effects::Observed::Fields)
-            || async_callees.contains(&name)
+            || effect.may_change(crate::effects::Observed::Fields)
         {
             continue;
         }
         let entry = function.get_entry_block(ctx);
-        // Promote from the last parameter so earlier indices stay valid.
+        let mut promoted = false;
+        let mut rewriter = IRRewriter::<DummyListener>::default();
+        // Removing arguments in reverse leaves the remaining indices stable at every call.
         let count = entry.deref(ctx).get_num_arguments();
         for index in (0..count).rev() {
             let parameter = entry.deref(ctx).get_argument(index);
-            let is_record = parameter.get_type(ctx).deref(ctx).is::<RecordType>();
-            if !is_record {
+            if !parameter.get_type(ctx).deref(ctx).is::<RecordType>() {
                 continue;
             }
             let Some(fields) = read_only_fields(ctx, parameter) else {
                 continue;
             };
-            promote(
-                ctx,
-                function,
-                index,
-                &fields,
-                sites.get_mut(&name).map_or(&mut [][..], Vec::as_mut_slice),
-            )?;
+            for field in fields.values() {
+                let position = BasicBlock::push_argument(entry, ctx, field.ty);
+                let value = entry.deref(ctx).get_argument(position);
+                for &op in &field.reads {
+                    rewriter.replace_operation_with_values(ctx, op, vec![value]);
+                }
+            }
+            BasicBlock::remove_argument(entry, ctx, index);
+            for site in &calls {
+                let call = site.get_operation();
+                let record = Operation::remove_operand(call, ctx, index);
+                for field in fields.keys() {
+                    let get = FieldGetOp::new(ctx, record, field.clone())?;
+                    get.get_operation().insert_before(ctx, call);
+                    Operation::push_operand(call, ctx, get.get_result(ctx));
+                }
+            }
+            promoted = true;
+        }
+        if promoted {
+            let arguments = entry
+                .deref(ctx)
+                .arguments()
+                .map(|argument| argument.get_type(ctx))
+                .collect();
+            let results = function.get_type(ctx).deref(ctx).res_types();
+            let ty = FunctionType::get(ctx, arguments, results);
+            function.set_attr_builtin_func_type(ctx, TypeAttr::new(ty.into()));
             status = IRStatus::Changed;
         }
     }
     Ok(status)
-}
-
-/// Replace parameter `index` of `function` with one parameter per field in `fields`, at the
-/// end, and rewrite `calls` to read those fields.
-fn promote(
-    ctx: &mut Context,
-    function: &FuncOp,
-    index: usize,
-    fields: &BTreeMap<String, FieldReads>,
-    calls: &mut [CallOp],
-) -> Result<()> {
-    let entry = function.get_entry_block(ctx);
-    let mut rewriter = IRRewriter::<DummyListener>::default();
-    // The callee: new parameters replace the reads.
-    let first = entry.deref(ctx).get_num_arguments();
-    for (offset, field) in fields.values().enumerate() {
-        let ty = field.first.get_result(ctx).get_type(ctx);
-        BasicBlock::insert_argument(entry, ctx, first + offset, ty);
-        let value = entry.deref(ctx).get_argument(first + offset);
-        for get in std::iter::once(&field.first).chain(&field.others) {
-            rewriter.replace_operation_with_values(ctx, get.get_operation(), vec![value]);
-        }
-    }
-    BasicBlock::remove_argument(entry, ctx, index);
-    let arguments: Vec<_> = entry
-        .deref(ctx)
-        .arguments()
-        .map(|argument| argument.get_type(ctx))
-        .collect();
-    let results = function.get_type(ctx).deref(ctx).res_types();
-    let ty = FunctionType::get(ctx, arguments, results);
-    function.set_attr_builtin_func_type(ctx, TypeAttr::new(ty.into()));
-    // The callers read the fields at the call.
-    for site in calls {
-        let call = site.get_operation();
-        let callee = site.callee(ctx);
-        let mut operands: Vec<Value> = call.deref(ctx).operands().collect();
-        let record = operands.remove(index);
-        for field in fields.keys() {
-            let get = FieldGetOp::new(ctx, record, field.clone())?;
-            get.get_operation().insert_before(ctx, call);
-            operands.push(get.get_result(ctx));
-        }
-        let results: Vec<_> = call
-            .deref(ctx)
-            .results()
-            .map(|result| result.get_type(ctx))
-            .collect();
-        let replacement = CallOp::new(ctx, callee, operands, results);
-        replacement.get_operation().insert_before(ctx, call);
-        rewriter.replace_operation(ctx, call, replacement.get_operation());
-        *site = replacement;
-    }
-    Ok(())
 }
 
 /// Split a record into local field slots when all uses are direct field reads and writes.

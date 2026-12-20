@@ -33,7 +33,7 @@ fn string_only_split_rejects_an_optimized_away_capture() -> Result<()> {
     )?;
     let ctx = destination;
     verify_operation(module, ctx)?;
-    let error = crate::receivers::prove_receivers(module, ctx, &mut AnalysisManager::default())
+    let error = crate::facts::specialize(module, ctx, &mut AnalysisManager::default())
         .err()
         .expect("capturing split accepted as string[]");
     assert!(
@@ -402,7 +402,14 @@ builtin.module @bounds { ^module():
         set_exported(ctx, &run);
         let numeric = facts(ctx, module)?;
         let mut dominance = DomInfo::default();
-        crate::ranges::prove_bounds(module, ctx, &numeric, &mut dominance)?.apply(ctx)?;
+        let before = print(ctx, run.get_operation());
+        let mut pending = crate::pipeline::Pending::default();
+        crate::ranges::prove_bounds(module, ctx, &numeric, &mut dominance)?
+            .apply(&mut crate::pipeline::Edits::new(ctx, &mut pending))?;
+        assert_eq!(
+            pending.contains(&run),
+            before != print(ctx, run.get_operation())
+        );
         let operations = crate::aggregates::operations(ctx, &run);
         for checked_op in [ArrayGetOp::get_opid_static(), ArraySetOp::get_opid_static()] {
             let retained = operations
@@ -815,7 +822,9 @@ fn context_summarization_bounds_mixed_integer_and_float_arguments() -> Result<()
         "acc = perry.binary Add p0, p1 : builtin.fp64; perry.return acc",
     )?;
     TWO_CONTEXTS.set(ctx, module);
-    let facts = facts(ctx, module)?;
+    let plan =
+        crate::facts::Specializations::compute(module, ctx, &mut AnalysisManager::default())?;
+    let facts = plan.facts;
     let precise = TWO_CONTEXTS.max_precise_contexts;
     assert_eq!(
         facts.context_counts(&pliron::ident!("helper")),
@@ -955,7 +964,7 @@ builtin.module @lossless_check { ^module():
     let mut analyses = AnalysisManager::default();
     specialize(module, ctx, &mut analyses)?;
     verify_operation(module, ctx)?;
-    let facts = analyses.get_analysis::<ProgramFacts>(module, ctx)?;
+    let facts = analyses.get_analysis::<crate::facts::Specializations>(module, ctx)?;
     verify_lossless_module(module, ctx, &facts)?;
 
     let spec_fn = function(ctx, module, "run");
@@ -1103,7 +1112,8 @@ fn measure_calls(
     }
     let mut analyses = AnalysisManager::default();
     let work = analyses
-        .get_analysis::<ProgramFacts>(module, ctx)?
+        .get_analysis::<crate::facts::Specializations>(module, ctx)?
+        .facts
         .call_work;
     specialize(module, ctx, &mut analyses)?;
     verify_operation(module, ctx)?;

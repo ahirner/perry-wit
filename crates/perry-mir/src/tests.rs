@@ -15,7 +15,7 @@ use crate::{
     heap::FieldGetOp,
     intrinsics::{Combinator, IntrinsicOp, PromiseCombinatorOp},
     liveness::LiveValues,
-    pipeline::{FnPass, canonicalize},
+    pipeline::{canonicalize, pass},
     scalar::{BinaryOp, CompareOp},
 };
 use pliron::{

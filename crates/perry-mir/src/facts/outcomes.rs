@@ -1,6 +1,6 @@
 use super::*;
 use crate::{ForeignOp, PromiseResolvedOp, PromiseValueOp, foreign::FulfilledInputs};
-use pliron::{builtin::op_interfaces::OneResultInterface, irbuild::IRStatus, pass::PassResult};
+use pliron::builtin::op_interfaces::OneResultInterface;
 
 impl Outcomes {
     pub(super) fn unknown(ctx: &Context, mut ty: TypeHandle) -> Self {
@@ -38,9 +38,9 @@ impl ProgramFacts {
 /// await retains its suspension even when the outcome is known.
 pub(crate) fn project_fulfilled(
     root: Ptr<Operation>,
-    ctx: &mut Context,
+    ctx: &mut crate::pipeline::Edits,
     analyses: &mut AnalysisManager,
-) -> Result<PassResult> {
+) -> Result<()> {
     let mut uses = Vec::new();
     for function in crate::functions(root, ctx) {
         for (_, op) in crate::block_operations(ctx, &function) {
@@ -56,9 +56,8 @@ pub(crate) fn project_fulfilled(
             }
         }
     }
-    let mut result = PassResult::default();
     if uses.is_empty() {
-        return Ok(result);
+        return Ok(());
     }
     let facts = analyses.get_analysis::<ProgramFacts>(root, ctx)?;
     for (function, call, index) in uses {
@@ -67,6 +66,7 @@ pub(crate) fn project_fulfilled(
         if !facts.is_fulfilled(&function, promise) {
             continue;
         }
+        let ctx = ctx.edit(function);
         let producer = promise
             .defining_op()
             .filter(|&p| Operation::is_op::<PromiseResolvedOp>(p, ctx));
@@ -90,7 +90,6 @@ pub(crate) fn project_fulfilled(
         {
             Operation::erase(producer, ctx);
         }
-        result.ir_changed = IRStatus::Changed;
     }
-    Ok(result)
+    Ok(())
 }

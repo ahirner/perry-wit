@@ -19,32 +19,22 @@ pub(crate) trait Idx: IdModel + Eq {
 
     #[cfg_attr(verus_keep_ghost, verifier::when_used_as_spec(ordinal))]
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.ordinal_index()))]
-    fn index(self) -> usize;
+    fn index(self) -> usize {
+        self.raw() as usize
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out as usize == self.ordinal_index()))]
+    fn raw(self) -> u32;
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-    ensures ({
-        let a = *old(answers);
-        let s = a.remaining();
-        let used = s.len() - (*final(answers)).remaining().len();
-        &&& out == if s.len() > 0 && s.all(|x| x == s[0]) { s[0] } else { None }
-        &&& crate::work() ==> {
-            &&& forall |i: int| 0 <= i < used ==> a.produces()[i]
-            &&& used > 1 ==> s[0].is_some() && forall |i: int| 0 <= i < used - 2 ==> s.drop_first()[i] == s[0]
-            &&& used == s.len() || (used > 0 && (s[0].is_none() || s[used - 1] != s[0]))
-        }
-    }),
+    ensures crate::order::agreement(*old(answers), *final(answers), Some(None),
+        if out.is_some() { Some(out) } else { None }),
 ))]
 pub(crate) fn known<'a, I: Idx + 'a, T: Eq + Structural, F: FnMut(&'a I) -> Option<T>>(
     answers: &mut core::iter::Map<core::slice::Iter<'a, I>, F>,
 ) -> Option<T> {
-    let first = answers.next()?;
-    let same = first.is_some()
-        && answers.all(
-            #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (next == first)))]
-            |next: Option<T>| -> bool { next == first },
-        );
-    if same { first } else { None }
+    perry_mir::join::consensus(answers, Some(None)).unwrap_or(None)
 }
 
 macro_rules! id_type {
@@ -55,24 +45,10 @@ macro_rules! id_type {
             #[cfg_attr(verus_keep_ghost, derive(Structural))]
             // Byte alignment lets a tagged ID carry its discriminant without padding.
             #[repr(Rust, packed)]
-            #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+            #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
             pub(crate) struct $name(pub(super) u32);
-            impl Ord for $name {
-                #[cfg_attr(verus_keep_ghost, verus_spec(returns self.cmp_spec(other)))]
-                fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-                    self.index().cmp(&other.index())
-                }
-            }
-
-            impl PartialOrd for $name {
-                #[cfg_attr(verus_keep_ghost, verus_spec(returns self.partial_cmp_spec(other)))]
-                fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-                    Some(self.cmp(other))
-                }
-            }
-
             impl Idx for $name {
-                fn index(self) -> usize { self.0 as usize }
+                fn raw(self) -> u32 { self.0 }
             }
             impl sealed::MintIdx for $name {
                 fn from_usize(n: usize) -> Self {

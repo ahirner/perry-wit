@@ -451,7 +451,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         offset: u32,
     ) -> Result<(Ty, Provenance)> {
         let site = self.index.expressions.index(expr);
-        let key = (site, Runtime::AssimilateThenable);
+        let key = (
+            super::protocol::position(site),
+            Runtime::AssimilateThenable as u32,
+        );
         let primitive = matches!(
             site.and_then(|index| self.inst_sites[reader].get(index)?.resolution),
             Some(SiteResolution::Primitive { .. })

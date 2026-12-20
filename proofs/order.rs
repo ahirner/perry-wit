@@ -1,5 +1,19 @@
 use vstd::prelude::*;
+use vstd::std_specs::iter::IteratorSpec;
 verus! {
+#[verifier::prophetic]
+pub open spec fn agreement<T, I: Iterator<Item = T>>(
+    a: I, z: I, unknown: Option<T>, out: Option<T>) -> bool {
+    let s = a.remaining();
+    let used = s.len() - z.remaining().len();
+    &&& out == if s.len() > 0 && unknown != Some(s[0]) && s.all(|x| x == s[0]) { Some(s[0]) } else { None }
+    &&& crate::work() ==> {
+        &&& forall |i: int| 0 <= i < used ==> a.produces()[i] &&
+            (i + 1 < used ==> s[i] == s[0] && unknown != Some(s[i]))
+        &&& used == s.len() || (used > 0 && (unknown == Some(s[0]) || s[used - 1] != s[0]))
+    }
+}
+
 pub trait Order: Sized + Structural {
     spec fn le(self, rhs: Self) -> bool;
     spec fn level(self) -> nat;

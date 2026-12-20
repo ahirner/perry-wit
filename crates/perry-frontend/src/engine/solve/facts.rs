@@ -1,4 +1,4 @@
-use super::origins::ReadCache;
+use super::origins::ShapeReads;
 use super::*;
 use std::ops::Index;
 
@@ -527,7 +527,8 @@ impl Index<LocId> for Facts {
 }
 
 pub(super) type ReaderList = smallvec::SmallVec<[Reader; 3]>;
-pub(super) type Subscriptions = subscriptions::Subscriptions<ReaderList, ReadCache>;
+pub(super) type Subscriptions =
+    subscriptions::Subscriptions<ReaderList, ShapeReads, rustc_hash::FxBuildHasher>;
 
 impl subscriptions::Readers for ReaderList {
     fn items(&self) -> &[Reader] {
@@ -555,7 +556,10 @@ impl Subscriptions {
         assert!(matches!(self.active_site,Some((owner,_)) if owner==reader));
     }
 
-    pub(super) fn read_cache(&mut self, reader: InstanceId) -> &mut ReadCache {
+    pub(super) fn read_cache(
+        &mut self,
+        reader: InstanceId,
+    ) -> &mut rustc_hash::FxHashMap<Provenance, ShapeReads> {
         self.check_reader(reader);
         &mut self.cache
     }

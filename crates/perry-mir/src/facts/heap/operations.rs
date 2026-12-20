@@ -164,6 +164,11 @@ impl Solver {
     ) -> Result<Option<ValueFacts>> {
         let reader = Work::Operation(id, index);
         let operation = op.deref(ctx);
+        self.analysis.has_array_holes |= matches!(
+            kind,
+            OperationKind::Mutate(Mutation::Hole)
+                | OperationKind::Intrinsic(Intrinsic::JsonDelete | Intrinsic::JsonReflectDelete)
+        );
         if let Some(input) = kind.aliased_operand() {
             let input = operation.get_operand(input);
             if let (Some(from), Some(to)) = (

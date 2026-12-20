@@ -8,11 +8,6 @@ use perry_mir::worklist::Transfer;
 use transfer::{Input, Key, Keys, Row};
 
 pub(super) use graph::Inventories;
-type Properties = Pool<PropertySpan, Key>;
-type Projections = FxHashMap<(Provenance, Selector), (Provenance, Members)>;
-pub(super) type ReadCache =
-    subscriptions::Memo<FxHashMap<Provenance, ShapeReads>, Properties, Projections>;
-
 #[derive(Clone, Copy)]
 pub(in crate::engine::solve) struct PropertyReads {
     pub(in crate::engine::solve) deferred: Members,
@@ -23,13 +18,8 @@ pub(in crate::engine::solve) struct PropertyReads {
 pub(in crate::engine::solve) struct ShapeReads {
     pub(in crate::engine::solve) chain: Option<Provenance>,
     pub(in crate::engine::solve) reads: Option<PropertyReads>,
-    inventory: [Option<PropertySpan>; 2],
-}
-
-impl subscriptions::Cache for Properties {
-    fn clear(&mut self) {
-        Pool::clear(self);
-    }
+    inventory: [Option<Box<[Key]>>; 2],
+    pub(super) projections: FxHashMap<Selector, (Provenance, Members)>,
 }
 
 #[cfg(test)]
@@ -107,44 +97,34 @@ impl Solver<'_, '_> {
         bases: Provenance,
         kind: Inventory,
     ) -> Inspection<'_> {
-        let span = self.inventory_span(reader, bases, kind);
+        let i = kind as usize;
+        let cache = self.facts.subscriptions.read_cache(reader);
+        if cache
+            .get(&bases)
+            .is_none_or(|row| row.inventory[i].is_none())
+        {
+            let (sources, unknown) = self.inventory_sources(reader, bases, kind);
+            let mut keys = PropertySet::default();
+            keys.extend(unknown);
+            let mut members = sources.walk();
+            while let Some(source) = members.next(&self.facts.origins.sets) {
+                let id = self.request_inventory(source, kind);
+                self.facts
+                    .subscriptions
+                    .project(reader, Fact::Inventory(id));
+                if let Some(fields) = &self.facts.origins.inventories.rows[id].keys {
+                    keys.extend(fields.local.iter().copied());
+                }
+            }
+            let entry = self.facts.subscriptions.cache.entry(bases).or_default();
+            entry.inventory[i] = Some(keys.into_iter().collect());
+        }
         Inspection {
-            keys: &self.facts.subscriptions.cache.properties[span],
+            keys: self.facts.subscriptions.cache[&bases].inventory[i]
+                .as_deref()
+                .unwrap(),
             types: self.types,
         }
-    }
-
-    fn inventory_span(
-        &mut self,
-        reader: InstanceId,
-        bases: Provenance,
-        kind: Inventory,
-    ) -> PropertySpan {
-        let cache = self.facts.subscriptions.read_cache(reader);
-        if let Some(span) = cache
-            .shapes
-            .get(&bases)
-            .and_then(|row| row.inventory[kind as usize])
-        {
-            return span;
-        }
-        let (sources, unknown) = self.inventory_sources(reader, bases, kind);
-        let mut keys = PropertySet::default();
-        keys.extend(unknown);
-        let mut members = sources.walk();
-        while let Some(source) = members.next(&self.facts.origins.sets) {
-            let id = self.request_inventory(source, kind);
-            self.facts
-                .subscriptions
-                .project(reader, Fact::Inventory(id));
-            if let Some(fields) = &self.facts.origins.inventories.rows[id].keys {
-                keys.extend(fields.local.iter().copied());
-            }
-        }
-        let cache = self.facts.subscriptions.read_cache(reader);
-        let span = cache.properties.extend(keys);
-        cache.shapes.entry(bases).or_default().inventory[kind as usize] = Some(span);
-        span
     }
 
     fn inventory_sources(

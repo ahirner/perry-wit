@@ -156,11 +156,13 @@ Refinements select native `i32`, `i64`, `f64`, or lossless tagged 64-bit `perry.
 
 A MIR heap cell shares layout constraints with cells that can hold the same value. Object references travel forward along value flow. Sharing a layout never adds the other cell’s objects to the source. This also applies to the fulfillment slot of a promise.
 
-MIR preparation promotes slots, specializes callees, inlines small leaves, and promotes read-only record parameters.
+MIR preparation promotes slots, specializes callees, inlines small leaves and promotes read-only record parameters. Receiver checks and specialization use the same facts. Receiver proofs follow the original operations into the rewritten bodies. Later consumers request generic facts without seeding new specialization roots.
 
-Each cleanup round runs one pliron canonicalization worklist. Local rules implement `CanonicalizeInterface` and notify the rewriter of changes so it can revisit users. The outer loop coordinates SCCP, block arguments, closed-record SROA and dead-code elimination. Debug and test builds check that each changing round decreases the IR complexity measure.
+Inlining and effect analysis visit call graph components in callee order. Functions in a recursive component share transitive effects. A synchronous exception can still stop at a caller’s handler. The caller also decides where to check for collection before an atomic constructor.
 
-JSON round-trip normalization, unwrap reuse, and bounds elision run next, followed by a second cleanup fixed point. Finally, ownership lowering reuses uniquely owned appends in place, lowers single characters to Unicode scalars, splits oversized functions into parts the Wasm engine compiles separately (dominator subtrees and groups of branch-table arms with one entry and returning or scalar-selected exits), and assigns synchronous frame lifetimes.
+Cleanup runs a local pliron worklist per function, including SCCP, block argument simplification, closed-record SROA and dead-code elimination. An ordered set holds the functions that need a pass. A local change or an inlined call returns the affected function to this set. Erasing a function cancels its pending visit. The inliner still examines the module each round. Debug and test builds check that each changing round decreases the IR complexity measure.
+
+Promise projection, JSON round-trip normalization, unwrap reuse and bounds elision reopen the functions they edit for a second cleanup fixed point. Finally, ownership lowering reuses uniquely owned appends in place, lowers single characters to Unicode scalars, splits oversized functions into parts the Wasm engine compiles separately (dominator subtrees and groups of branch-table arms with one entry and returning or scalar-selected exits), and assigns synchronous frame lifetimes.
 
 A native descriptor selects a physical representation and a JSON conversion independently. For example, an absence-only field and a number share the same 64-bit carrier. Only the number accepts a numeric token. The ABI defines both decisions, slot access and absence encoding. The WAT decoder traverses fields and elements using dispatch generated from that table.
 

@@ -79,6 +79,16 @@ fn magnitude(i: Interval) -> Option<Interval> {
 }
 
 impl Solver {
+    fn fail(&mut self, ctx: &Context, id: usize, op: Ptr<Operation>, escapes: bool) {
+        let current = self.analysis.states[id].summary.effects.failure;
+        let body = &self.analysis.bodies[&self.analysis.keys[id].function];
+        let failure = current.raised(ctx, &body.function, op, escapes);
+        if failure != current {
+            self.analysis.states[id].summary.effects.failure = failure;
+            self.notify_callers(id);
+        }
+    }
+
     fn operation_effects(
         &mut self,
         ctx: &Context,
@@ -92,14 +102,7 @@ impl Solver {
                 .outcome(operation.get_operand(0))
                 .may_reject()
         {
-            let current = self.analysis.states[id].summary.effects.failure;
-            let failure = self.analysis.bodies[&self.analysis.keys[id].function]
-                .effects
-                .fail(current, op, true);
-            if failure != current {
-                self.analysis.states[id].summary.effects.failure = failure;
-                self.notify_callers(id);
-            }
+            self.fail(ctx, id, op, true);
         }
         for result in operation
             .results()
@@ -506,18 +509,11 @@ impl Solver {
             && let Some(generic) = self.analysis.generic_context(&callee)
         {
             let first = self.analysis.states[generic].callers.insert((id, index));
-            let current = self.analysis.states[id].summary.effects;
-            let effects = self.analysis.bodies[&self.analysis.keys[id].function]
-                .effects
-                .inherit(
-                    current,
-                    self.analysis.states[generic].summary.effects,
-                    op,
-                    !asynchronous,
-                );
-            if effects != current {
-                self.analysis.states[id].summary.effects = effects;
-                self.notify_callers(id);
+            if !asynchronous
+                && let crate::effects::Failure::Throws { escapes } =
+                    self.analysis.states[generic].summary.effects.failure
+            {
+                self.fail(ctx, id, op, escapes);
             }
             let operation = op.deref(ctx);
             let mut revisit = first;

@@ -28,7 +28,6 @@ impl Solver<'_, '_> {
             .facts
             .subscriptions
             .read_cache(reader)
-            .shapes
             .get(&bases)
             .and_then(|s| s.chain)
         {
@@ -64,7 +63,6 @@ impl Solver<'_, '_> {
         self.facts
             .subscriptions
             .cache
-            .shapes
             .entry(bases)
             .or_default()
             .chain = Some(chain);
@@ -105,9 +103,9 @@ impl Solver<'_, '_> {
         bases: Provenance,
         key: Selector,
     ) -> (Provenance, Members) {
-        let request = (bases, key);
+        let receiver = bases;
         let cache = self.facts.subscriptions.read_cache(reader);
-        if let Some(&read) = cache.projections.get(&request) {
+        if let Some(&read) = cache.get(&bases).and_then(|row| row.projections.get(&key)) {
             return read;
         }
         let bases = if matches!(key, Member(..)) {
@@ -129,7 +127,6 @@ impl Solver<'_, '_> {
             self.facts
                 .subscriptions
                 .cache
-                .shapes
                 .get(&bases)
                 .and_then(|s| s.reads)
         } else {
@@ -206,19 +203,20 @@ impl Solver<'_, '_> {
         let read = (self.facts.origins.union(&sources), later);
         let cache = &mut self.facts.subscriptions.cache;
         if enumerate || (property && defer && matches!(bases.members(), Members::Set(_))) {
-            cache.shapes.entry(bases).or_default().reads = Some(inventory::PropertyReads {
+            cache.entry(bases).or_default().reads = Some(inventory::PropertyReads {
                 deferred: later,
                 missing: enumerate.then_some(read.0),
             });
         }
+        let projections = &mut cache.entry(receiver).or_default().projections;
         if enumerate {
             for (name, values) in fields {
                 let origin = self.facts.origins.union(values.iter().chain(&sources));
-                cache.projections.insert((bases, name), (origin, later));
+                projections.insert(name, (origin, later));
             }
-            return cache.projections.get(&request).copied().unwrap_or(read);
+            return projections.get(&key).copied().unwrap_or(read);
         }
-        cache.projections.insert(request, read);
+        projections.insert(key, read);
         read
     }
 

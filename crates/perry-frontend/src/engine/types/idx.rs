@@ -231,7 +231,6 @@ span_type!(
     CaptureSpan,
     LocationSpan,
     KeySpan,
-    PropertySpan,
 );
 
 impl<T> IdxVec<LocId, T> {

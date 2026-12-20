@@ -182,7 +182,7 @@ impl Interval {
         } else {
             equal
         };
-        crate::join::consensus([first, equal, last].into_iter()).ok()
+        crate::join::consensus(&mut [first, equal, last].into_iter(), None).ok()
     }
 
     pub fn point(value: i128) -> Self {

@@ -3,7 +3,7 @@ use super::*;
 use crate::engine::plans::{SiteRows, lookup};
 use crate::engine::types::{
     EdgeId, ExprIdx, Interned, InvocationId, KeySpan, NameId, OriginId, OriginNode, OriginSetId,
-    OriginSets, OriginUnion, OriginWord, ProjectionId, PropertySpan, SubstitutionId,
+    OriginSets, OriginUnion, OriginWord, ProjectionId, SubstitutionId,
 };
 use perry_mir::join::Monotone;
 use rustc_hash::{FxBuildHasher, FxHashMap};
@@ -46,8 +46,6 @@ mod walk;
 use slots::{Cursor, Interest, Projection, Target};
 mod values;
 
-#[cfg(test)]
-use super::subscriptions::Cache;
 #[cfg(test)]
 mod tests;
 
@@ -248,7 +246,7 @@ impl Observations {
     }
 }
 
-pub(super) type ReadCache = inventory::ReadCache;
+pub(super) use inventory::ShapeReads;
 
 #[derive(Default)]
 pub(super) struct Origins {

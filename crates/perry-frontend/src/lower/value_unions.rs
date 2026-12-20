@@ -15,7 +15,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         field: &str,
     ) -> Result<Value> {
         let variant = perry_mir::VariantType::of(ctx, value.get_type(ctx)).to_diag(ctx)?;
-        let fields = variant.cases().iter().filter_map(|(_, payload)| {
+        let mut fields = variant.cases().iter().filter_map(|(_, payload)| {
             let ty = (*payload)?.deref(ctx);
             if let Some(record) = ty.downcast_ref::<RecordType>() {
                 record.field(field).map(|(_, ty)| ty)
@@ -25,7 +25,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 None
             }
         });
-        let result = match consensus(fields) {
+        let result = match consensus(&mut fields, None) {
             Ok(ty) => ty,
             Err(NoConsensus::Empty) => bail_diag!(
                 codes::TYPE_MISMATCH,

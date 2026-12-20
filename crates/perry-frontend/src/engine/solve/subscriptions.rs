@@ -1,37 +1,13 @@
 use super::{
-    Delivery, Execution, InstanceId, Reader,
+    Delivery, Execution, InstanceId, Provenance, Reader,
     events::{Fact, KINDS, Point},
 };
 use crate::engine::types::materialize;
 #[cfg(not(verus_keep_ghost))]
-use core::marker::{Sized as CacheModel, Sized as ReaderSequence};
+use core::marker::Sized as ReaderSequence;
 use perry_mir::join::Monotone;
 
-pub(super) trait Cache: CacheModel {
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self).vacant()))]
-    fn clear(&mut self);
-}
-
-impl<K, V, H> Cache for std::collections::HashMap<K, V, H> {
-    fn clear(&mut self) {
-        std::collections::HashMap::clear(self);
-    }
-}
-
-#[derive(Default)]
-pub(super) struct Memo<S, K, V> {
-    pub(super) shapes: S,
-    pub(super) properties: K,
-    pub(super) projections: V,
-}
-
-impl<S: Cache, K: Cache, V: Cache> Cache for Memo<S, K, V> {
-    fn clear(&mut self) {
-        self.shapes.clear();
-        self.properties.clear();
-        self.projections.clear();
-    }
-}
+type Memo<V, H> = std::collections::HashMap<Provenance, V, H>;
 
 pub(super) trait Notify: ReaderSequence {
     #[cfg_attr(verus_keep_ghost, verus_spec(ensures offers(*old(self), *final(self), seq![reader])))]
@@ -51,12 +27,13 @@ pub(super) trait Readers: ReaderSequence {
 }
 
 #[derive(Default)]
-pub(super) struct Subscriptions<L, C> {
+#[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(H))]
+pub(super) struct Subscriptions<L, V, H> {
     pub(super) active_site: Option<(InstanceId, Option<Point>)>,
     pub(super) rows: [Vec<Dependency<L>>; KINDS],
     evaluation: u16,
     pub(super) changed: bool,
-    pub(super) cache: C,
+    pub(super) cache: Memo<V, H>,
 }
 
 pub(super) struct Dependency<L> {
@@ -76,43 +53,7 @@ fn empty_dependency<L: Readers>() -> Dependency<L> {
     }
 }
 
-impl<L: Readers> Dependency<L> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        ensures old(self).state().notified(final(self).state(), active, *old(pending), *final(pending)),
-            final(self).delivery == old(self).delivery,
-            coherent(*old(cache), *final(cache), reading(active, old(self).readers.sequence()) && old(self).projected == Some(evaluation)),
-    ))]
-    fn wake<B: Notify, C: Cache>(
-        &mut self,
-        active: Option<Reader>,
-        evaluation: u16,
-        pending: &mut B,
-        cache: &mut C,
-    ) {
-        let mut current = None;
-        let readers = self.readers.items();
-        #[cfg_attr(verus_keep_ghost, verus_spec(it =>
-            invariant current == if reading(active, readers@.take(it.index@)) { active } else { None },
-                offers(*old(pending), *pending, readers@.take(it.index@)),
-        ))]
-        for &reader in readers {
-            pending.insert(reader);
-            if active == Some(reader) {
-                current = Some(reader);
-            }
-        }
-        self.readers.clear();
-        if let Some(reader) = current {
-            self.readers.include(reader);
-            // A later read in this evaluation precedes the queued revisit.
-            if self.projected == Some(evaluation) {
-                cache.clear();
-            }
-        }
-    }
-}
-
-impl<L: Readers, C: Cache> Subscriptions<L, C> {
+impl<L: Readers, V, H> Subscriptions<L, V, H> {
     #[cfg_attr(verus_keep_ghost, verus_spec(ensures old(self).finished(*final(self))))]
     pub(super) fn finish_evaluation(&mut self) {
         self.cache.clear();
@@ -184,7 +125,26 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
             self.changed = true;
         }
         if let Some(row) = row {
-            row.wake(active, self.evaluation, pending, &mut self.cache);
+            let mut current = None;
+            let readers = row.readers.items();
+            #[cfg_attr(verus_keep_ghost, verus_spec(it =>
+                invariant current == if reading(active, readers@.take(it.index@)) { active } else { None },
+                    offers(*old(pending), *pending, readers@.take(it.index@)),
+            ))]
+            for &reader in readers {
+                pending.insert(reader);
+                if active == Some(reader) {
+                    current = Some(reader);
+                }
+            }
+            row.readers.clear();
+            if let Some(reader) = current {
+                row.readers.include(reader);
+                // A later read in this evaluation precedes the queued revisit.
+                if row.projected == Some(self.evaluation) {
+                    self.cache.clear();
+                }
+            }
         }
     }
 }

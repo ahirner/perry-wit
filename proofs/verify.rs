@@ -43,7 +43,7 @@ pub open spec fn space() -> bool { !cfg!(ignore_space) }
 checked!(pub join {
     use vstd::std_specs::iter::IteratorSpec;
     use crate::order::*;
-    verus! { broadcast use { strict, reflexive, vstd::seq_lib::lemma_seq_skip_index2 }; }
+    verus! { broadcast use { strict, reflexive, crate::coverage::prefix_index, vstd::seq_lib::lemma_seq_skip_index2 }; }
 }, "../runtime/abi/src/join.rs");
 mod numeric;
 use numeric::{Integer, Interval};
@@ -104,3 +104,5 @@ checked!(lookup, "../runtime/std/src/json/properties/read.rs", "lookup.rs");
 checked!(pub protocol, "protocol.rs", "../crates/perry-frontend/src/engine/solve/protocol.rs");
 use protocol::Runtime;
 checked!(sites, "../crates/perry-frontend/src/engine/solve/sites.rs");
+
+checked!(effects, "../crates/perry-mir/src/effects/summary.rs", "effects.rs");

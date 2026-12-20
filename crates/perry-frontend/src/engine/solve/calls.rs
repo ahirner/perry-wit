@@ -596,7 +596,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 return Ok(Ty::BOTTOM);
                             }
                             // The boxed operands in these signatures are the typed-array views.
-                            let views = arg_tys
+                            let mut views = arg_tys
                                 .iter()
                                 .enumerate()
                                 .filter(|(i, _)| op.takes_json(*i))
@@ -604,7 +604,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                     let ty = self.resolve_cell_read(s.inst, ty);
                                     self.types.kind(ty)
                                 });
-                            let common = perry_mir::join::consensus(views).ok();
+                            let common = perry_mir::join::consensus(&mut views, None).ok();
                             if common == Some(TyKind::Bottom) {
                                 return Ok(Ty::BOTTOM);
                             }

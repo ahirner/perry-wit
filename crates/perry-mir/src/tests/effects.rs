@@ -32,6 +32,11 @@ builtin.module @effects {
         pending = perry.async_call worker (cell) : perry.promise <perry.record <Cell>>;
         perry.return pending
     };
+    builtin.func @forward: builtin.function <(perry.record <Cell>) -> (perry.promise <perry.record <Cell>>)> {
+      ^entry(cell: perry.record <Cell>):
+        pending = perry.call launch (cell) : perry.promise <perry.record <Cell>>;
+        perry.return pending
+    };
     builtin.func @wait: builtin.function <(perry.promise <perry.record <Cell>>) -> (perry.record <Cell>)> {
       ^entry(pending: perry.promise <perry.record <Cell>>):
         result = perry.await pending : perry.record <Cell>;
@@ -68,8 +73,10 @@ builtin.module @effects {
     let wait = effects.effects(&pliron::ident!("wait")).unwrap();
     assert!(wait.effects.may_change(crate::effects::Observed::Fields));
     assert_eq!(wait.effects.failure, Failure::Throws { escapes: true });
-    let launch = effects.effects(&pliron::ident!("launch")).unwrap();
-    assert!(launch.effects.allocates && launch.effects.may_collect && launch.effects.may_suspend);
+    for name in ["launch", "forward"] {
+        let fx = effects.effects(&name.try_into().unwrap()).unwrap().effects;
+        assert!(fx.allocates && fx.may_collect() && fx.may_suspend && !fx.may_reenter);
+    }
     assert_eq!(
         effects.effects(&pliron::ident!("rotate")).unwrap().escapes,
         BTreeSet::from([0, 1])
@@ -249,7 +256,7 @@ builtin.module @atomic {
                 && effect.effects.requires_task()
         );
         assert!(
-            !effect.effects.may_collect
+            !effect.effects.may_collect()
                 && !effect.effects.may_suspend
                 && !effect.effects.may_reenter
         );
@@ -258,7 +265,7 @@ builtin.module @atomic {
     assert!(
         !effect.effects.atomic_construction
             && effect.effects.allocates
-            && effect.effects.may_collect
+            && effect.effects.may_collect()
     );
     Ok(())
 }

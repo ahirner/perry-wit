@@ -80,7 +80,8 @@ proof fn received(local: Seq<Key>, keys: Seq<Key>)
     assert(p.push(k) =~= keys);
     if summary(p).contains(cross(k)) {
         received(seq![], p);
-        assert(summary(p).to_set().contains(cross(k)) && receive(local, p).to_set().contains(cross(k)));
+        assert(summary(p).to_set().contains(cross(k)));
+        assert(receive(local, p).to_set().contains(cross(k)));
     } else {
         assert(summary(keys).drop_last() == summary(p) && summary(keys).last() == cross(k));
     }
@@ -112,15 +113,16 @@ proof fn extend_summary(keys: Seq<Key>, key: Key)
         projected(add(keys, key), add(summary(keys), cross(key))),
         keys.len() == keys.to_set().len() ==> add(keys, key).len() == add(keys, key).to_set().len(),
         keys.contains(key) ==> summary(keys).contains(cross(key)),
-        keys.contains(key) && summary(keys) == keys ==> cross(key) == key,
+        add(summary(keys), cross(key)) == add(keys, key) <==> summary(keys) == keys && cross(key) == key,
 {
     broadcast use Seq::<_>::lemma_push_to_set_commute;
+    exact_image(keys);
     if keys.contains(key) {
-        exact_image(keys);
         assert(keys.to_set().contains(key));
         assert(summary(keys).to_set().contains(cross(key)));
     } else {
         assert(keys.push(key).drop_last() == keys);
+        assert(summary(keys).push(cross(key)).drop_last() == summary(keys));
     }
     exact_image(add(keys, key));
 }
@@ -162,6 +164,7 @@ impl<S: Keys> Row<S> {
             attempts: a.offers, copies: a.copies, updates: exported.offers.len(),
             backed: builds_valid_hashers::<S::Hasher>() && obeys_key_model::<InventoryId>()
                 && vstd::laws_eq::obeys_concrete_eq::<InventoryId>() && hash_set_inv(&consumers)
+                && (space() ==> b.is_some() == (a.items != exported.items))
                 && (work() ==> a.copies.len() == b.is_some() as nat && exported.copies.len() == 0),
         }
     }

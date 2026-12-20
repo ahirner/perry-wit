@@ -647,7 +647,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             builtin_by_reader[caller].extend(calls.values().copied());
         }
         for (&(_, caller), targets) in &self.generated_calls.iterations {
-            builtin_by_reader[caller].extend([
+            builtin_by_reader.as_mut_slice()[caller as usize].extend([
                 targets.open,
                 targets.step,
                 targets.value,

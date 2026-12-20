@@ -135,7 +135,7 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
         lowering.atomic_construction = effects.atomic_construction;
         lowering.results = results;
         lowering.map_blocks(ctx, mir, Some(entry))?;
-        lowering.enter_roots(ctx, mir, effects.may_collect)?;
+        lowering.enter_roots(ctx, mir, effects.may_collect())?;
         lowering.prepare_record_storage(ctx, mir)?;
         lowering
             .blocks

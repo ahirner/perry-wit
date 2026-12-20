@@ -9,7 +9,7 @@ use pliron::irbuild::{
 };
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::pass::{AnalysisManager, PassResult};
+use pliron::pass::AnalysisManager;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed, TypedHandle};
 use pliron::value::Value;
@@ -26,9 +26,9 @@ use crate::types::RecordType;
 /// provably compatible schemas into a schema-driven deep-copy and normalization helper.
 pub(crate) fn normalize_json_copy(
     root: Ptr<Operation>,
-    ctx: &mut Context,
+    ctx: &mut crate::pipeline::Edits,
     analyses: &mut AnalysisManager,
-) -> Result<PassResult> {
+) -> Result<()> {
     let mut rewrites = Vec::new();
     let mut missed = 0;
 
@@ -39,15 +39,13 @@ pub(crate) fn normalize_json_copy(
             };
             let facts = analyses.get_analysis::<crate::ProgramFacts>(root, ctx)?;
             if can_rewrite_parse_stringify(ctx, &facts, func, &site)? {
-                rewrites.push(site);
+                rewrites.push((func, site));
             } else {
                 missed += 1;
             }
         }
     }
 
-    let mut result = PassResult::default();
-    result.ir_changed = (!rewrites.is_empty()).into();
     if !rewrites.is_empty() || missed > 0 {
         let mut stats = crate::pipeline::optimization_statistics(root, ctx);
         stats.parse_stringify_rewrites += rewrites.len() as u64;
@@ -56,10 +54,10 @@ pub(crate) fn normalize_json_copy(
             .attributes
             .set(crate::pipeline::STATISTICS.clone(), stats);
     }
-    for site in rewrites {
-        rewrite_site(ctx, &site);
+    for (function, site) in rewrites {
+        rewrite_site(ctx.edit(function), &site);
     }
-    Ok(result)
+    Ok(())
 }
 
 /// A `JSON.parse(JSON.stringify(source))` site. The rewrite copies the source at the consumer,
@@ -167,7 +165,7 @@ fn is_value_decoder(ctx: &Context, op: Ptr<Operation>) -> bool {
 }
 
 fn can_rewrite_parse_stringify(
-    ctx: &mut Context,
+    ctx: &mut crate::pipeline::Edits,
     facts: &crate::ProgramFacts,
     func: FuncOp,
     site: &ParseStringifySite,
@@ -187,7 +185,7 @@ fn can_rewrite_parse_stringify(
     let source = site.source(ctx);
     let pair = (source.get_type(ctx), site.target_ty);
     let Some((adds_fields, drops_fields)) =
-        JsonCopyPlan::with(ctx, pair, |_, plan| (plan.adds_fields, plan.drops_fields))?
+        ctx.copy_plan(pair, |_, plan| (plan.adds_fields, plan.drops_fields))?
     else {
         return Ok(false);
     };
@@ -266,7 +264,7 @@ fn value_reaches_stringify(ctx: &Context, root: Value) -> bool {
     false
 }
 
-type TypePair = (TypeHandle, TypeHandle);
+pub(crate) type TypePair = (TypeHandle, TypeHandle);
 
 pub enum CopySlot {
     Payload(TypePair),

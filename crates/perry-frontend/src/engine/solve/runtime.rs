@@ -40,8 +40,8 @@ use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(crate) struct GeneratedCalls {
-    pub(super) by_body: IdxVec<InstanceId, Sites<Runtime, InstanceId>>,
-    pub(super) iterations: Sites<InstanceId, IteratorTargets>,
+    pub(super) by_body: IdxVec<InstanceId, Sites<InstanceId>>,
+    pub(super) iterations: Sites<IteratorTargets>,
     pub(in crate::engine) shared: BTreeMap<Runtime, InstanceId>,
 }
 
@@ -55,7 +55,7 @@ impl GeneratedCalls {
         caller: InstanceId,
         site: Option<ExprIdx>,
     ) -> Option<IteratorTargets> {
-        at(&self.iterations, site, caller)
+        at(&self.iterations, site, caller.raw())
     }
 
     pub(crate) fn target(
@@ -67,7 +67,7 @@ impl GeneratedCalls {
         if let Some(&target) = self.shared.get(&function) {
             return Some(target);
         }
-        at(self.by_body.at(caller?), site, function)
+        at(self.by_body.at(caller?), site, function as u32)
     }
 }
 
@@ -82,7 +82,7 @@ impl<'h> Solver<'h, '_> {
         self.generated_calls
             .by_body
             .at_mut(caller)
-            .insert((site, function), target);
+            .insert((super::protocol::position(site), function as u32), target);
         Ok((site, target))
     }
 
@@ -514,7 +514,7 @@ impl<'h> Solver<'h, '_> {
 impl Planner for Solver<'_, '_> {
     type Error = Diagnostic;
 
-    fn iterations(&mut self) -> &mut Sites<InstanceId, IteratorTargets> {
+    fn iterations(&mut self) -> &mut Sites<IteratorTargets> {
         &mut self.generated_calls.iterations
     }
     fn active(&self) -> Option<(InstanceId, Option<Point>)> {

@@ -1,7 +1,7 @@
 //! Representation rewriting after ProgramFacts has converged.
 use super::{
     ArgumentDomain, Constraint, Fact, Integer, MirInteger, ProgramFacts, SPECIALIZATION,
-    WIT_SIGNATURE, comparison_domain, literal,
+    Specializations, WIT_SIGNATURE, comparison_domain, literal,
 };
 use crate::{
     attrs::BinaryKind,
@@ -50,14 +50,14 @@ pub(crate) fn specialize(
     ctx: &mut Context,
     analyses: &mut AnalysisManager,
 ) -> Result<PassResult> {
-    let analysis = analyses.get_analysis::<ProgramFacts>(root, ctx)?;
-    let specializations = if analysis.roots.is_empty() {
-        0
-    } else {
-        let count = rewrite(ctx, &analysis)?;
-        verify_lossless_module(root, ctx, &analysis)?;
-        count
-    };
+    let plan = analyses.get_analysis::<Specializations>(root, ctx)?;
+    let analysis = &plan.facts;
+    let receivers = crate::receivers::prove_receivers(root, ctx, analysis)?;
+    let changed = !receivers.is_empty();
+    let specializations = rewrite(ctx, &plan, receivers)?;
+    if !plan.roots.is_empty() {
+        verify_lossless_module(root, ctx, &plan)?;
+    }
     let previous = crate::pipeline::optimization_statistics(root, ctx);
     root.deref_mut(ctx).attributes.set(
         crate::pipeline::STATISTICS.clone(),
@@ -74,7 +74,7 @@ pub(crate) fn specialize(
         },
     );
     let mut result = PassResult::default();
-    result.ir_changed = (specializations != 0).into();
+    result.ir_changed = (changed || specializations != 0).into();
     Ok(result)
 }
 
@@ -206,11 +206,18 @@ impl Retyping {
     }
 }
 
-fn rewrite(ctx: &mut Context, analysis: &ProgramFacts) -> Result<usize> {
+fn rewrite(
+    ctx: &mut Context,
+    info: &Specializations,
+    receivers: crate::receivers::Receivers,
+) -> Result<usize> {
+    let Specializations {
+        facts: analysis,
+        roots,
+    } = info;
     let mut rewriter = IRRewriter::<DummyListener>::default();
-    let root_ids: HashSet<usize> = analysis.roots.iter().map(|&(_, id)| id).collect();
     // Contexts called, transitively, from the specialized roots.
-    let reachable = crate::reachable(root_ids.iter().copied(), |id| {
+    let reachable = crate::reachable(roots.keys().copied(), |id| {
         analysis.states[id]
             .calls
             .values()
@@ -219,7 +226,7 @@ fn rewrite(ctx: &mut Context, analysis: &ProgramFacts) -> Result<usize> {
     let plans = reachable
         .iter()
         .map(|&id| {
-            ContextPlan::new(ctx, analysis, id, root_ids.contains(&id)).map(|plan| (id, plan))
+            ContextPlan::new(ctx, analysis, id, roots.contains_key(&id)).map(|plan| (id, plan))
         })
         .collect::<Result<HashMap<_, _>>>()?;
     let changed = changed_contexts(analysis, &plans);
@@ -234,7 +241,7 @@ fn rewrite(ctx: &mut Context, analysis: &ProgramFacts) -> Result<usize> {
         let body = &analysis.bodies[&key.function];
         let plan = &plans[&id];
         let next = implementations.unique.len();
-        if changed.contains(&id) && !root_ids.contains(&id) {
+        if changed.contains(&id) && !roots.contains_key(&id) {
             let peers = groups.entry(&plan.body).or_default();
             let chosen = sharing::place(peers, &key.signature.args, next);
             if chosen != next {
@@ -294,11 +301,31 @@ fn rewrite(ctx: &mut Context, analysis: &ProgramFacts) -> Result<usize> {
                 id,
                 implementation.function,
                 Some(&implementation.mapping),
-                root_ids.contains(&id),
+                roots.contains_key(&id),
             )?;
         }
     }
-    for &(original, id) in &analysis.roots {
+    // The plan still refers to the original status reads. Replace them only after
+    // rewriting the copies and before an entry function can be erased.
+    for implementation in &implementations.unique {
+        let id = implementation.primary_context;
+        let original = analysis.bodies[&analysis.keys[id].function].function;
+        if changed.contains(&id)
+            && let Some(sites) = receivers.get(&original)
+        {
+            for op in sites {
+                let copy = implementation
+                    .mapping
+                    .lookup_op(op.get_operation())
+                    .expect("cloned receiver");
+                crate::receivers::apply(ctx, Operation::get_op::<UnwrapOp>(copy, ctx).unwrap());
+            }
+        }
+    }
+    for op in receivers.values().flatten().copied() {
+        crate::receivers::apply(ctx, op);
+    }
+    for (&id, &original) in roots {
         if !changed.contains(&id) {
             continue;
         }
@@ -406,13 +433,13 @@ fn is_fp64_carrier(ctx: &Context, ty: TypeHandle) -> bool {
 pub(crate) fn verify_lossless_module(
     root: Ptr<Operation>,
     ctx: &Context,
-    analysis: &ProgramFacts,
+    info: &Specializations,
 ) -> Result<()> {
+    let analysis = &info.facts;
     let funcs: HashMap<Identifier, FuncOp> = crate::aggregates::functions(root, ctx)
         .into_iter()
         .map(|f| (f.get_symbol_name(ctx), f))
         .collect();
-    let root_ids: HashSet<usize> = analysis.roots.iter().map(|&(_, id)| id).collect();
     // A root or its specialization missing from the module would go unverified.
     let function = |name: &Identifier| {
         funcs.get(name).copied().map_or_else(
@@ -425,10 +452,10 @@ pub(crate) fn verify_lossless_module(
             Ok,
         )
     };
-    for &(_, id) in &analysis.roots {
+    for &id in info.roots.keys() {
         let original = function(&analysis.keys[id].function)?;
         let func = function(&super::specialized_implementation(ctx, &original))?;
-        verify_lossless_context(ctx, analysis, id, func, None, root_ids.contains(&id))?;
+        verify_lossless_context(ctx, analysis, id, func, None, true)?;
     }
     Ok(())
 }

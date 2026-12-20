@@ -7,19 +7,23 @@ pub enum NoConsensus {
     Mixed,
 }
 
+/// Stop at the first mismatch or at the optional sentinel for an unknown answer.
 #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-    requires answers.obeys_prophetic_iter_laws(),
-    returns if answers.remaining().len() == 0 { Err(NoConsensus::Empty) }
-        else if answers.remaining().all(|a| a == answers.remaining()[0]) { Ok(answers.remaining()[0]) }
-        else { Err(NoConsensus::Mixed) },
+    requires (*old(answers)).obeys_prophetic_iter_laws(),
+    ensures agreement(*old(answers), *final(answers), unknown, out.ok()),
+        out == Err(NoConsensus::Empty) <==> (*old(answers)).remaining().len() == 0,
 ))]
-pub fn consensus<T: Eq + Structural>(answers: impl Iterator<Item = T>) -> Result<T, NoConsensus> {
-    let mut iter = answers;
-    let first = iter.next().ok_or(NoConsensus::Empty)?;
-    if iter.all(
-        #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (next == first)))]
-        |next: T| -> bool { next == first },
-    ) {
+pub fn consensus<T: Eq + Structural>(
+    answers: &mut impl Iterator<Item = T>,
+    unknown: Option<T>,
+) -> Result<T, NoConsensus> {
+    let first = answers.next().ok_or(NoConsensus::Empty)?;
+    let same = unknown.as_ref() != Some(&first)
+        && answers.all(
+            #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (next == first)))]
+            |next: T| -> bool { next == first },
+        );
+    if same {
         Ok(first)
     } else {
         Err(NoConsensus::Mixed)

@@ -64,7 +64,7 @@ impl Graph {
         let v = b.row(s);
         &&& b.ready() && self.issued() == b.issued()
         &&& forall |c: Contribution| #[trigger] v.applies(c) && !u.applies(c) <==>
-            u.plan(x).is_some() && #[trigger] u.plan(x).unwrap().due(v).contains(c)
+            u.plan(x).is_some() && #[trigger] u.plan(x).unwrap().due(v, c)
         &&& !b.broadcasts_only() <==> (x is Inspection && u.plan(x).is_some())
         &&& work() ==> self.queue.progress(b.queue, 1,
             free(self.rows) - free(b.rows) + (!b.broadcasts_only()) as int, 0)
@@ -134,7 +134,6 @@ impl Extension {
             (#[trigger] g.received(c) <==> self.needed(c))
     }
 
-    #[verifier::inline]
     spec fn progress(self, g: Graph, b: Seq<Contribution>) -> bool {
         &&& self.fits(g) && g.covered(b)
         &&& forall |j: int| 0 <= j < b.len() ==> self.needed(#[trigger] b[j])
@@ -186,11 +185,12 @@ proof fn finish(p: Extension, a: Graph, g: Graph)
     assert(p.solution(|c: Contribution| g.received(c)));
 }
 
-proof fn service(p: Extension, a: Graph, g: Graph, j: Job, items: Seq<Contribution>)
+#[verifier::spinoff_prover]
+proof fn service(p: Extension, a: Graph, g: Graph, j: Job, ids: Seq<InventoryId>)
     requires a.ready(), p.progress(a, seq![]), a.rows == g.rows, a.queue.served(g.queue, Some(j)),
-        items.to_set() == j.1.due(g.row(j.0)),
-        items.len() == if j.1 is Descriptor { g.row(j.0).consumers.len() } else { g.row(j.0).visible.len() },
+        j.1 is Descriptor ==> ids.to_set() == g.row(j.0).consumers && ids.len() == ids.to_set().len(),
     ensures ({
+        let items = j.1.batch(g.row(j.0), ids);
         let fresh = ISet::new(|d: Derivation| d.0 == j.0 && items.to_set().contains(d.1));
         &&& g.ready() && g.broadcasts_only() && p.progress(g, items)
         &&& g.remaining() < a.remaining() && g.queue.starts(None) == a.queue.starts(None) + 1
@@ -200,10 +200,17 @@ proof fn service(p: Extension, a: Graph, g: Graph, j: Job, items: Seq<Contributi
 {
     let s = j.0;
     let r = g.row(s);
-    j.1.membership(r);
+    let items = j.1.batch(r, ids);
+    match j.1 {
+        Input::Descriptor(k) => vstd::set_lib::lemma_map_size(r.consumers, items.to_set(), |t: InventoryId| (t, k)),
+        Input::Inspection(t) => vstd::set_lib::lemma_map_size(r.visible.to_set(), items.to_set(), |k: Key| (t, k)),
+    }
     items.lemma_no_dup_set_cardinality();
+    assert forall |c: Contribution| #[trigger] items.to_set().contains(c) <==> j.1.due(r, c) by {
+        broadcast use Set::<_>::lemma_map_contains;
+    }
     assert forall |d: Derivation| #[trigger] g.issued().contains(d) && !a.issued().contains(d)
-        implies items.to_set().contains(d.1) by { assert(j.1.due(r).contains(d.1)); }
+        implies items.to_set().contains(d.1) by { assert(j.1.due(r, d.1)); }
     assert forall |i: int| 0 <= i < items.len() implies p.needed(#[trigger] items[i]) by {
         assert(items.to_set().contains(items[i]));
         explain(p, g, s, items[i]);
@@ -238,13 +245,10 @@ proof fn advance(a: Graph, b: Graph, s: InventoryId, x: Input)
         if let Input::Descriptor(key) = d { assert(z.visible.to_set().contains(key)); }
     }
     replace(a.rows, i, z);
-    if let Some(y) = r.plan(x) {
-        y.membership(z);
-    }
     assert(b.issued() =~= a.issued());
 }
 
-impl<S: Keys, L: Readers, C: Cache, B: Notify> Drain<'_, S, L, C, B> {
+impl<S: Keys, L: Readers, V, H, B: Notify> Drain<'_, S, L, V, H, B> {
     pub(super) closed spec fn entry(&self, first: Job, b: Seq<InventoryId>) -> bool {
         let g = self.graph();
         self.ready() && g.accepts(first.0, first.1) && g.jobs().len() == 0 && g.covered(seq![]) && b.len() == 0
@@ -274,7 +278,7 @@ impl<S: Keys, L: Readers, C: Cache, B: Notify> Drain<'_, S, L, C, B> {
         &&& self.ready() && g.broadcasts_only() && g.remaining() < was.remaining()
         &&& was.ready() && p.fits(was) && s.0 < g.rows.len() && was.row(s).consumers.contains(t)
         &&& g.row(s).visible == k && summary(scan) == k && 0 <= i <= scan.len()
-        &&& p.fits(g) && g.covered(exports(was.row(s), t))
+        &&& p.fits(g) && g.covered(Input::Inspection(t).batch(was.row(s), seq![]))
         &&& g.row(t).local == receive(was.row(t).local, scan.take(i))
         &&& done ==> i == scan.len()
         &&& work() ==> {
@@ -292,7 +296,7 @@ impl<S: Keys, L: Readers, C: Cache, B: Notify> Drain<'_, S, L, C, B> {
         let g = self.graph();
         let scan = self.rows@[s.0 as int].scan();
         received(was.row(t).local, scan);
-        let due = exports(was.row(s), t);
+        let due = Input::Inspection(t).batch(was.row(s), seq![]);
         assert forall |d: Derivation| #[trigger] g.issued().contains(d) implies g.received(d.1) by {
             if due.to_set().contains(d.1) {
                 assert(was.row(s).visible.to_set().contains(d.1.1));

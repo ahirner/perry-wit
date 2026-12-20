@@ -1,16 +1,18 @@
-use vstd::{laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq}, std_specs::btree::*};
+use vstd::std_specs::btree::btree_map_inv;
 verus! {
 broadcast use {
+    vstd::laws_cmp::group_laws_cmp,
     vstd::std_specs::btree::lemma_btree_map_get_ensures_if_obeys_cmp_concrete_eq,
     vstd::std_specs::btree::lemma_btree_map_insert_ensures_if_obeys_cmp_concrete_eq,
 };
 
-pub(super) closed spec fn usable<K: Ord, V>(m: &BTreeMap<K, V>) -> bool {
-    obeys_cmp::<K>() && obeys_cmp_concrete_eq::<K>() && btree_map_inv(m)
+pub(super) closed spec fn ordinal(p: Option<ExprIdx>) -> Option<u32> {
+    match p { Some(x) => Some(x.0), None => None }
 }
 
-pub(super) closed spec fn at_site<K, V>(m: Map<(Option<ExprIdx>, K), V>, p: Option<ExprIdx>, k: K) -> Option<V> {
-    if m.contains_key((p, k)) { Some(m[(p, k)]) }
+pub(super) closed spec fn at_site<V>(m: Map<(Option<u32>, u32), V>, p: Option<ExprIdx>, k: u32) -> Option<V> {
+    let i = ordinal(p);
+    if m.contains_key((i, k)) { Some(m[(i, k)]) }
     else if m.contains_key((None, k)) { Some(m[(None, k)]) } else { None }
 }
 
@@ -24,7 +26,7 @@ pub(super) enum Event {
 }
 
 pub(super) trait PlanModel: Sized {
-    spec fn routes(&self) -> Sites<InstanceId, IteratorTargets>;
+    spec fn routes(&self) -> Sites<IteratorTargets>;
     spec fn active_site(&self) -> Option<(InstanceId, Option<Point>)>;
     spec fn events(&self) -> Seq<Event>;
 }
@@ -42,9 +44,9 @@ pub(super) closed spec fn planned<P: PlanModel, E>(a: &P, b: &P, c: InstanceId, 
         let x = a.routes();
         let z = b.routes();
         let site = point(a, c);
-        let t = at_site(z@, site, c).unwrap();
-        &&& usable(&z) && b.active_site() == a.active_site()
-        &&& at_site(z@, site, c).is_some() && z@ == x@.insert((site, c), t)
+        let t = at_site(z@, site, c.0).unwrap();
+        &&& btree_map_inv(&z) && b.active_site() == a.active_site()
+        &&& at_site(z@, site, c.0).is_some() && z@ == x@.insert((ordinal(site), c.0), t)
         &&& b.events() =~= a.events() + seq![
             Event::Link(c, Runtime::OpenIterator, t.open),
             Event::Link(c, Runtime::StepIterator, t.step),
@@ -54,15 +56,9 @@ pub(super) closed spec fn planned<P: PlanModel, E>(a: &P, b: &P, c: InstanceId, 
     } else { true }
 }
 
-#[verifier::spinoff_prover]
-proof fn registry_keys()
-    ensures obeys_cmp::<(Option<ExprIdx>, InstanceId)>(), obeys_cmp_concrete_eq::<(Option<ExprIdx>, InstanceId)>(),
-{
-    reveal(vstd::laws_eq::obeys_eq_spec_properties);
-    reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
-    reveal(vstd::laws_cmp::obeys_cmp_ord);
-    reveal(vstd::laws_cmp::obeys_partial_cmp_spec_properties);
-}
+proof fn distinct_sites(a: Option<ExprIdx>, b: Option<ExprIdx>, c: InstanceId, d: InstanceId)
+    ensures (ordinal(a), c.0) == (ordinal(b), d.0) <==> (a, c) == (b, d),
+{}
 
 pub(super) closed spec fn imported<H: Copy>(a: Actuals<H>, role: Role, target: InstanceId, out: Provenance) -> Event {
     match a.site.operation {
@@ -81,7 +77,7 @@ pub(super) closed spec fn planned_iteration<P: PlanModel>(
     let s = a.events();
     let e = b.events();
     let n = s.len() as int;
-    if let Some(t) = at_site(a.routes()@, p, c) {
+    if let Some(t) = at_site(a.routes()@, p, c.0) {
         let q = Event::Probe(c, src, Probe::Iterator, Some(CallProbe::Known));
         let opened = e[n + 1]->Import_5;
         let receiver = Value::dynamic(opened);
