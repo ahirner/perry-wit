@@ -70,7 +70,6 @@ pub(super) closed spec fn planned<P: PlanModel, E>(a: &P, b: &P, c: InstanceId, 
 proof fn registry_keys()
     ensures obeys_cmp::<(Option<ExprIdx>, InstanceId)>(), obeys_cmp_concrete_eq::<(Option<ExprIdx>, InstanceId)>(),
 {
-    broadcast use vstd::laws_cmp::group_laws_cmp;
     reveal(vstd::laws_eq::obeys_eq_spec_properties);
     reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
     reveal(vstd::laws_cmp::obeys_cmp_ord);

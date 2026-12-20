@@ -15,7 +15,6 @@ broadcast proof fn decimal_step(s: Seq<u8>, n: int)
     ensures digits(s.take(n + 1)), pow(10, (n + 1) as nat) == 10*pow(10, n as nat), pow(10, n as nat) <= 1_000_000_000,
         decimal(s.take(n + 1)) == 10*decimal(s.take(n)) + s[n] - 48,
 {
-    s.take(n).lemma_all_push(|b: u8| 48 <= b <= 57, s[n]);
     assert(s.take(n + 1).drop_last() =~= s.take(n));
     reveal_with_fuel(pow, 12);
 }
@@ -26,7 +25,6 @@ broadcast proof fn lower(s: Seq<u8>)
     decreases s.len(),
 {
     reveal(pow);
-    reveal_with_fuel(Seq::fold_left, 2);
     if s.len() != 1 {
         let p = s.drop_last();
         lower(p);

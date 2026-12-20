@@ -3,12 +3,11 @@
 #![allow(dead_code)]
 
 macro_rules! ranked_order {
-    ($domain:path, open$(($scope:ident))? $this:ident <= $other:ident $order:tt, rank $rank:tt
-        $(, by |$z:ident| $proof:tt)?) => { verus! {
+    ($domain:path, open$(($scope:ident))? $this:ident <= $other:ident $order:tt, rank $rank:tt) => { verus! {
         impl $crate::order::Order for $domain {
             open$(($scope))? spec fn le($this, $other: Self) -> bool $order
             open$(($scope))? spec fn level($this) -> nat $rank
-            proof fn ordered($this, $other: Self, c: Self) { $(let $z = c; $proof)? }
+            proof fn ordered($this, $other: Self, c: Self) {}
         }
     }};
 }

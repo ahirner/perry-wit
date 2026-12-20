@@ -52,11 +52,8 @@ pub(super) closed spec fn summary(keys: Seq<Key>) -> Seq<Key> { receive(seq![], 
 spec fn projected(local: Seq<Key>, visible: Seq<Key>) -> bool {
     &&& visible == summary(local) && summary(visible) == visible
     &&& visible.len() == visible.to_set().len() && visible.len() <= local.len()
-    &&& forall |v: Key| #[trigger] visible.to_set().contains(v) <==> exported(local.to_set(), v)
-}
-
-spec fn exported(s: Set<Key>, v: Key) -> bool {
-    exists |k: Key| #[trigger] s.contains(k) && cross(k) == v
+    &&& forall |v: Key| #[trigger] visible.to_set().contains(v) <==>
+        exists |k: Key| #[trigger] local.to_set().contains(k) && cross(k) == v
 }
 
 broadcast proof fn concatenate(local: Seq<Key>, a: Seq<Key>, b: Seq<Key>)
@@ -69,29 +66,23 @@ broadcast proof fn concatenate(local: Seq<Key>, a: Seq<Key>, b: Seq<Key>)
 proof fn received(local: Seq<Key>, keys: Seq<Key>)
     ensures
         receive(local, keys) == receive(local, summary(keys)),
-        forall |k: Key| #![trigger receive(local, keys).to_set().contains(k)]
-            #![trigger receive(local, keys).contains(k)]
-            receive(local, keys).to_set().contains(k) <==>
-                local.to_set().contains(k) || exported(keys.to_set(), k),
+        receive(local, keys).to_set() =~= local.to_set() + keys.to_set().map(|k: Key| cross(k)),
         receive(local, keys).len() <= local.len() + keys.len(),
         local.no_duplicates() ==> receive(local, keys).no_duplicates(),
     decreases keys.len(),
 {
-    broadcast use { Seq::<_>::lemma_push_to_set_commute, vstd::seq_lib::lemma_seq_contains_after_push };
-    if keys.len() == 0 { assert(keys.to_set() =~= Set::empty()); return; }
+    broadcast use { Set::<_>::lemma_set_map_insert_commute, Seq::<_>::lemma_push_to_set_commute,
+        vstd::seq_lib::lemma_seq_contains_after_push };
+    if keys.len() == 0 { return; }
     let p = keys.drop_last();
     let k = keys.last();
     received(local, p);
     assert(p.push(k) =~= keys);
     if summary(p).contains(cross(k)) {
         received(seq![], p);
+        assert(summary(p).to_set().contains(cross(k)) && receive(local, p).to_set().contains(cross(k)));
     } else {
         assert(summary(keys).drop_last() == summary(p) && summary(keys).last() == cross(k));
-    }
-    assert(p.to_set().subset_of(keys.to_set()));
-    assert forall |y: Key| #[trigger] exported(keys.to_set(), y)
-        <==> (cross(k) == y || exported(p.to_set(), y)) by {
-        assert(keys.to_set().contains(k));
     }
 }
 
@@ -125,8 +116,9 @@ proof fn extend_summary(keys: Seq<Key>, key: Key)
 {
     broadcast use Seq::<_>::lemma_push_to_set_commute;
     if keys.contains(key) {
-        received(seq![], keys);
+        exact_image(keys);
         assert(keys.to_set().contains(key));
+        assert(summary(keys).to_set().contains(cross(key)));
     } else {
         assert(keys.push(key).drop_last() == keys);
     }

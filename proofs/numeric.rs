@@ -1,5 +1,4 @@
 use vstd::prelude::*;
-use crate::order::Order;
 
 checked!(abi {
     verus! { broadcast use { super::width, super::pair }; }
@@ -48,13 +47,6 @@ pub broadcast proof fn width(rank: u8)
     } else if rank == 2 { 32u32 } else { 64u32 },
 {}
 
-impl Integer {
-    pub open spec fn common(self, b: Self, out: Option<Self>) -> bool {
-        &&& out.is_some() ==> self.range().inside(out.unwrap().range()) && b.range().inside(out.unwrap().range())
-        &&& forall |x: Self| #[trigger] self.range().inside(x.range()) && b.range().inside(x.range())
-            ==> out.is_some() && out.unwrap().range().inside(x.range())
-    }
-}
 pub open spec fn endpoints() -> Set<i128> {
     set![i128::MIN, Integer::I64.range().lower, Integer::I32.range().lower,
         Integer::I16.range().lower, Integer::I8.range().lower, Integer::U8.range().lower,
@@ -88,21 +80,12 @@ impl Interval {
 }
 pub broadcast proof fn pair(a: Integer, b: Integer, out: Option<Integer>)
     requires #[trigger] a.range().span(b.range()).best(out),
-    ensures a.common(b, out),
-{
-    let span = a.range().span(b.range());
-    assert forall |x: Integer| #[trigger] a.range().inside(x.range()) && b.range().inside(x.range())
-        implies out.is_some() && out.unwrap().range().inside(x.range()) by {
-        assert(span.inside(x.range()));
-        if span.lower >= 0 {
-            let widest = if a.height() >= b.height() { a } else { b };
-            assert(span.inside(widest.range()));
-        }
-    }
-}
-impl Order for Integer {
-    open spec fn le(self, b: Self) -> bool { b == Self::U64 || self.range().inside(b.range()) }
-    open spec fn level(self) -> nat { self.height() + (self == Self::U64) as nat }
-    proof fn ordered(self, b: Self, d: Self) {}
-}
+    ensures
+        out matches Some(i) ==> a.range().inside(i.range()) && b.range().inside(i.range()),
+        forall |x: Integer| #[trigger] a.range().inside(x.range()) && b.range().inside(x.range())
+            ==> out.is_some() && out.unwrap().range().inside(x.range()),
+{}
+ranked_order!(Integer, open self <= b {
+    b == Self::U64 || self.range().inside(b.range())
+}, rank { self.height() + (self == Self::U64) as nat });
 }

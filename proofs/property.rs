@@ -90,16 +90,12 @@ pub(super) open spec fn rebased<T: Literals>(
 broadcast use crate::coverage::prefixes;
 type Candidate = (Selector, LocId);
 
-spec fn obstructs<T: NameModel>(t: &T, p: Property, s: Selector) -> bool {
-    match s {
-        Selector::Member(_, k) => s != Selector::Member(Data, p) && intersects(t, p, k),
-        Selector::Absent(k) => intersects(t, p, k),
-        _ => matches!(s, Selector::Prototype|Selector::Integrity),
-    }
-}
-
 spec fn blocked<T: NameModel>(t: &T, p: Property, x: Set<Candidate>) -> bool {
-    exists |s: Candidate| #[trigger] x.contains(s) && obstructs(t, p, s.0)
+    exists |s: Candidate| #[trigger] x.contains(s) && match s.0 {
+        Selector::Member(_, k) => s.0 != Selector::Member(Data, p) && intersects(t, p, k),
+        Selector::Absent(k) => intersects(t, p, k),
+        _ => matches!(s.0, Selector::Prototype|Selector::Integrity),
+    }
 }
 
 pub(super) closed spec fn direct<T: NameModel>(

@@ -1,5 +1,4 @@
 use crate::records::*;
-use crate::order::Order;
 
 verus! {
 pub(crate) open spec fn admits<T: RecordModel>(t: &T, p: super::ObjectProp, v: Observation) -> bool {
@@ -13,14 +12,10 @@ pub(crate) open spec fn record<T: RecordModel>(t: &T, r: Ty) -> bool {
         v is Other && (forall |i: int| 0 <= i < x.len() ==> admits(t, #[trigger] x[i], v))
 }
 
-impl Order for crate::RegexShape {
-    open spec fn le(self, other: Self) -> bool {
-        &&& other.global.is_some() ==> self.global == other.global
-        &&& other.captures.is_some() ==> self.captures == other.captures
-    }
-    open spec fn level(self) -> nat { self.global.is_none() as nat + self.captures.is_none() as nat }
-    proof fn ordered(self, b: Self, d: Self) {}
-}
+ranked_order!(crate::RegexShape, open self <= other {
+    &&& other.global.is_some() ==> self.global == other.global
+    &&& other.captures.is_some() ==> self.captures == other.captures
+}, rank { self.global.is_none() as nat + self.captures.is_none() as nat });
 
 pub(crate) open spec fn canonical<T: RecordModel>(t: &T) -> bool {
     &&& super::form::builtins(|x: Ty| if t.valid(x) { Some(t.tag(x)) } else { None })

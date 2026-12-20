@@ -130,7 +130,6 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
     }
 
     #[inline]
-    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
         requires old(self).ready(), project ==> !(fact is Writes),
         ensures added(*old(self), *final(self), fact, owner, project), out == old(self).dependency(fact).delivery,
@@ -155,7 +154,6 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
         row.delivery
     }
 
-    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires old(self).ready(),
         ensures announced(*old(self), *final(self), *old(pending), *final(pending), fact, phase),

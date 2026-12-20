@@ -61,6 +61,7 @@ proof fn next(p: Extension, was: Graph, s: InventoryId, t: InventoryId, a: Seq<K
 {
     received(seq![], a);
     assert(a.to_set().contains(a[i]));
+    assert(summary(a).to_set().contains(cross(a[i])));
     explain(p, was, s, (t, cross(a[i])));
     assert(a.take(i + 1).drop_last() =~= a.take(i));
 }

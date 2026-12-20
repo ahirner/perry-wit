@@ -5,15 +5,11 @@ use crate::{order::*, work, worklist::Transition};
 
 verus! {
 broadcast use { crate::numeric::pair, crate::coverage::prefixes, reflexive, chain };
-impl Order for Width {
-    open(crate) spec fn le(self, b: Self) -> bool {
-        b is Mixed || ((self, b) matches (Self::Fixed(i), Self::Fixed(j)) && i.range().inside(j.range()))
-    }
-    open(crate) spec fn level(self) -> nat {
-        match self { Self::Fixed(i) => i.height(), Self::Mixed => 1 + Integer::U64.height() }
-    }
-    proof fn ordered(self, b: Self, c: Self) {}
-}
+ranked_order!(Width, open(crate) self <= b {
+    b is Mixed || ((self, b) matches (Self::Fixed(i), Self::Fixed(j)) && i.range().inside(j.range()))
+}, rank {
+    match self { Self::Fixed(i) => i.height(), Self::Mixed => 1 + Integer::U64.height() }
+});
 
 impl Demand {
     pub(crate) open spec fn requested(self) -> Option<Width> {
@@ -23,23 +19,16 @@ impl Demand {
         match self { Self::None => 0, Self::Truncated(_) => 1, Self::Observed(_) => 2, Self::Original => 3 }
     }
 }
-impl Order for Demand {
-    open(crate) spec fn le(self, b: Self) -> bool {
-        self.strength() <= b.strength() && (b is Original || self.requested().le(b.requested()))
+ranked_order!(Demand, open(crate) self <= b {
+    self.strength() <= b.strength() && (b is Original || self.requested().le(b.requested()))
+}, rank {
+    match self {
+        Self::None => 0, Self::Truncated(w) => w.level(),
+        Self::Observed(w) => 1 + if let Some(x) = w { x.level() } else { 0nat },
+        Self::Original => 2 + Width::Mixed.level(),
     }
-    open(crate) spec fn level(self) -> nat {
-        match self {
-            Self::None => 0, Self::Truncated(w) => w.level(),
-            Self::Observed(w) => 1 + if let Some(x) = w { x.level() } else { 0nat },
-            Self::Original => 2 + Width::Mixed.level(),
-        }
-    }
-    proof fn ordered(self, b: Self, c: Self) {
-        self.requested().ordered(b.requested(), c.requested());
-    }
-}
+});
 
-#[verifier::inline]
 pub(crate) open spec fn fixed(domains: Seq<Option<Integer>>, p: usize) -> Option<Integer> {
     if p < domains.len() { domains[p as int] } else { None }
 }

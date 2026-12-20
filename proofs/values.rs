@@ -7,8 +7,7 @@ structural_equality!(ValueFacts, Outcomes, Fact);
 verus! {
 ranked_order!(Presence, open(crate) self <= b {
     (self.present ==> b.present) && self.absent.le(b.absent)
-}, rank { self.present as nat + self.absent.level() },
-    by |c| { self.absent.ordered(b.absent, c.absent); });
+}, rank { self.present as nat + self.absent.level() });
 impl ValueState {
     pub(super) closed spec fn updated(self, z: Self, i: ValueFacts, out: (bool, bool)) -> bool {
         &&& self.demand() == z.demand()

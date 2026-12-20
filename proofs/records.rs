@@ -110,7 +110,6 @@ pub(crate) open spec fn merging<T: RecordModel>(pre: &T, t: &T, a: Ty, b: Ty, f:
             else { f[i] == y[j] }
 }
 
-#[verifier::inline]
 pub(crate) open spec fn record_bound<T: RecordModel>(pre: &T, t: &T, a: Ty, b: Ty, out: Option<Ty>) -> bool {
     match out {
         None => paired(pre, a, b, Pairing::Join, None),
@@ -151,7 +150,6 @@ proof fn projection<T: RecordModel>(pre: &T, t: &T, a: Ty, b: Ty, c: Ty, n: Name
     if projects(pre, b, n, v) {
         let j = choose |j: int| 0 <= j < y.len() && #[trigger] y[j].name == n && pre.values(y[j].ty).contains(v);
         assert(more[j] == n && names.to_set().contains(n));
-        assert(names[names.index_of(n)] == n);
     }
 }
 

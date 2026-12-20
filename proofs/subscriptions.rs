@@ -90,7 +90,6 @@ impl<L: Readers, C> Subscriptions<L, C> {
         &&& forall |f: Fact| #[trigger] next.dependency(f) == self.dependency(f)
     }
 
-    #[verifier::inline]
     pub(super) open spec fn ready(self) -> bool {
         usize::BITS == 64 && forall |f: Fact| (#[trigger] self.dependency(f)).valid(f)
     }
