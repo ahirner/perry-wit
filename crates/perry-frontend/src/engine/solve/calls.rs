@@ -480,8 +480,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                     .and_then(perry_mir::ValueKind::typed_array)
                                     .is_some()
                             }) {
-                                self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
-                                return Ok(self.types.boolean_literal(known));
+                                return Ok(self.fold_bool(s.inst, expr, known));
                             }
                             self.record_site(s.inst, expr, SiteResolution::ResolvedIntrinsic(op));
                             return self.eval_bridged_intrinsic(s, op, args, &arg_tys);
@@ -492,15 +491,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                         } else {
                             native.is_some()
                         };
-                        self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
-                        return Ok(self.types.boolean_literal(known));
+                        return Ok(self.fold_bool(s.inst, expr, known));
                     }
                     MatchingArrays => {
                         let Some(matches) = self.matching_array_layouts(s.inst, &arg_tys) else {
                             return Ok(Ty::BOTTOM);
                         };
-                        self.record_site(s.inst, expr, SiteResolution::FoldBool(matches));
-                        return Ok(self.types.boolean_literal(matches));
+                        return Ok(self.fold_bool(s.inst, expr, matches));
                     }
                     CopyArraySlots(first, _) => {
                         return Ok(self.resolve_cell_read(s.inst, self.operand(first).ty));
@@ -512,8 +509,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 TyKind::Regex(shape) if matches!(shape.captures, Some((0, _)))
                             )
                         });
-                        self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
-                        return Ok(self.types.boolean_literal(known));
+                        return Ok(self.fold_bool(s.inst, expr, known));
                     }
                     RepresentedAs => {
                         let &[ty] = arg_tys.as_slice() else {
@@ -529,10 +525,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 "representedAs requires a type argument",
                             ));
                         };
-                        let known = self.types.representation(actual)
-                            == self.types.representation(expected);
-                        self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
-                        return Ok(self.types.boolean_literal(known));
+                        let known = self.regex_annotation(actual)
+                            && self.regex_annotation(expected)
+                            || self.types.representation(actual)
+                                == self.types.representation(expected);
+                        return Ok(self.fold_bool(s.inst, expr, known));
                     }
                     MapStorage(source) => {
                         let input = self.operand(source).ty;
@@ -569,8 +566,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         {
                             return Ok(view);
                         }
-                        self.facts
-                            .observe_dynamic_source(DynamicSource::IteratorProtocol);
+                        self.facts.add_source(DynamicSource::IteratorProtocol);
                         self.read_home(s.inst, home);
                         self.record_coercion(s.inst, input, source, Ty::DYNAMIC);
                         return Ok(Ty::DYNAMIC);
@@ -580,8 +576,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let known = arg_tys.first().is_some_and(|&ty| {
                             self.types.instance_test(self.ctx, ty, class) == Some(true)
                         });
-                        self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
-                        return Ok(self.types.boolean_literal(known));
+                        return Ok(self.fold_bool(s.inst, expr, known));
                     }
                     Intrinsic(op, _) => {
                         if let Some(result) = self.collection_intrinsic(s.inst, op, args, &arg_tys)
@@ -594,15 +589,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 self.types
                                     .instance_test(self.ctx, self.operand(input).ty, class)
                         {
-                            self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
-                            return Ok(self.types.boolean_literal(known));
+                            return Ok(self.fold_bool(s.inst, expr, known));
                         }
                         if let Some(select) = perry_mir::TypedArrayOps::overload(op) {
                             if arg_tys.contains(&Ty::BOTTOM) {
                                 return Ok(Ty::BOTTOM);
                             }
                             // The boxed operands in these signatures are the typed-array views.
-                            let mut views = arg_tys
+                            let views = arg_tys
                                 .iter()
                                 .enumerate()
                                 .filter(|(i, _)| op.takes_json(*i))
@@ -610,9 +604,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                     let ty = self.resolve_cell_read(s.inst, ty);
                                     self.types.kind(ty)
                                 });
-                            let common = views
-                                .next()
-                                .filter(|first| views.all(|kind| kind == *first));
+                            let common = perry_mir::join::consensus(views).ok();
                             if common == Some(TyKind::Bottom) {
                                 return Ok(Ty::BOTTOM);
                             }
@@ -783,7 +775,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// A literal argument list calls a known function with its receiver and argument types.
     /// A dynamic list uses CreateListFromArrayLike before dispatch.
     pub(super) fn boxed_dispatcher(&mut self) -> FunctionTarget {
-        self.facts.observe_dynamic_source(DynamicSource::BoxedCall);
+        self.facts.add_source(DynamicSource::BoxedCall);
         FunctionTarget::Boxed
     }
 
@@ -890,8 +882,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let guest =
             !matches!(kind, TemplateKind::Builtin(_)) && !self.index.in_runtime(identity.template);
         if guest || self.places_dynamic {
-            self.facts
-                .observe_dynamic_source(DynamicSource::CallableProperty);
+            self.facts.add_source(DynamicSource::CallableProperty);
         }
         Ok(index)
     }

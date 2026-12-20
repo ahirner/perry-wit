@@ -82,7 +82,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.intrinsic_void(ctx, VoidIntrinsic::JsonLinkPrototype, vec![class, parent]);
             return Ok(());
         };
-        let null = self.is_null(ctx, parent)?;
+        let null = self.absence_match(ctx, parent, Absence::Null)?;
         let link = self.new_block(ctx, "link");
         let linked = self.new_block(ctx, "linked");
         self.branch(ctx, null, linked, link);
@@ -647,7 +647,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             This::Bound(value) => Ok(value),
             This::Derived { slot, .. } => {
                 let value = self.load(ctx, slot)?;
-                let missing = self.is_undefined(ctx, value)?;
+                let missing = self.absence_match(ctx, value, Absence::Undefined)?;
                 let next = self.enter_case(ctx, missing);
                 self.raise_error(
                     ctx,
@@ -657,7 +657,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.switch_to(next);
                 Ok(value)
             }
-            This::Unbound => self.absent_literal(ctx, false, None),
+            This::Unbound => self.absent_literal(ctx, Absent::Undefined, None),
         }
     }
 

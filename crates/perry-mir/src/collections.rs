@@ -308,8 +308,7 @@ op_schema! {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum JsonBoxing {
-    Identity,
-    NormalizeOmission,
+    Reference,
     Shared,
     Runtime,
 }
@@ -320,13 +319,13 @@ impl JsonBoxOp {
     pub fn boxing(&self, ctx: &Context) -> JsonBoxing {
         let value = self.get_operation().deref(ctx).get_operand(0);
         let input = value.get_type(ctx);
-        let (ty, mode) = match crate::optional_parts(ctx, input) {
-            Some((ty, crate::Absence::Undefined)) => (ty, JsonBoxing::NormalizeOmission),
+        let ty = match crate::optional_parts(ctx, input) {
+            Some((ty, crate::Absence::Undefined)) => ty,
             Some(_) => return JsonBoxing::Runtime,
-            None => (input, JsonBoxing::Identity),
+            None => input,
         };
         if ty.deref(ctx).is::<JsonType>() || ty.deref(ctx).is::<StringType>() {
-            mode
+            JsonBoxing::Reference
         } else if Ty::Bool.matches(ctx, ty)
             || (Ty::Number.matches(ctx, input)
                 && matches!(value.defining_op().and_then(|op| crate::facts::constant(ctx, op)),

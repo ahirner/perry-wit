@@ -1,4 +1,4 @@
-use super::property::Candidates;
+use super::property::exclusive_data;
 use super::*;
 use perry_mir::join::Monotone;
 
@@ -195,7 +195,7 @@ impl Origins {
         target: Target,
         field: Property,
     ) -> Option<LocId> {
-        let cursor = self.candidates(target, Member(Data, field));
+        let mut cursor = self.candidates(target, Member(Data, field));
         if cursor.exact.is_none() && cursor.rest.is_none() {
             return None;
         }
@@ -209,13 +209,11 @@ impl Origins {
         {
             return None;
         }
-        (&self.slots, cursor).exclusive_data(types, field)
-    }
-}
-
-impl Candidates for (&Slots, Cursor) {
-    fn next_slot(&mut self) -> Option<(Selector, LocId)> {
-        self.1.entry(self.0)
+        exclusive_data(
+            types,
+            field,
+            std::iter::from_fn(|| cursor.entry(&self.slots)),
+        )
     }
 }
 

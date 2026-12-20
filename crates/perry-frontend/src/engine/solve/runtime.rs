@@ -4,7 +4,7 @@
 use super::*;
 
 impl Runtime {
-    fn needs_date_conversion(self) -> bool {
+    fn uses_primitive_conversion(self) -> bool {
         matches!(
             self,
             Self::ToPrimitive | Self::Join | Self::DefineProperty | Self::ErrorToString
@@ -133,11 +133,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn plan_copy(&mut self, caller: InstanceId, excludes: bool) -> Result<()> {
-        if excludes
-            || self
-                .facts
-                .query(caller, Flag::Source(DynamicSource::BoxedCall))
-        {
+        if excludes || self.facts.has_source(caller, DynamicSource::BoxedCall) {
             self.plan_runtime_call(caller, Runtime::CopyProperties)?;
         }
         Ok(())
@@ -152,7 +148,7 @@ impl<'h> Solver<'h, '_> {
         if self.runs_natively(caller) {
             return Ok(());
         }
-        let date = function.needs_date_conversion();
+        let converts = function.uses_primitive_conversion();
         let hooks = match (function, operands) {
             (
                 Runtime::HasProperty | Runtime::GetOwnPropertyDescriptor,
@@ -165,8 +161,8 @@ impl<'h> Solver<'h, '_> {
             }
             (_, Some(operands)) => operands
                 .iter()
-                .any(|&(expr, ty)| self.operand_may_call(caller, expr, ty, date)),
-            (_, None) => self.reflective_sources(caller, date),
+                .any(|&(expr, ty)| self.operand_may_call(caller, expr, ty, converts)),
+            (_, None) => self.reflective_sources(caller, converts),
         };
         if !hooks {
             return Ok(());
@@ -250,10 +246,10 @@ impl<'h> Solver<'h, '_> {
             || matches!(source, Ty::DYNAMIC | Ty::OPEN)
                 && (self
                     .facts
-                    .query(caller, Flag::Source(DynamicSource::CallableProperty))
+                    .has_source(caller, DynamicSource::CallableProperty)
                     || self
                         .facts
-                        .query(caller, Flag::Source(DynamicSource::IteratorProtocol)))
+                        .has_source(caller, DynamicSource::IteratorProtocol))
         {
             self.plan_iteration(caller)?;
         }
@@ -304,13 +300,14 @@ impl<'h> Solver<'h, '_> {
             .filter(|&element| !self.types.may_reference(element))
     }
 
-    fn reflective_sources(&mut self, caller: InstanceId, date: bool) -> bool {
+    fn reflective_sources(&mut self, caller: InstanceId, converts: bool) -> bool {
         self.facts
-            .query(caller, Flag::Source(DynamicSource::CallableProperty))
-            || date
-                && self
+            .has_source(caller, DynamicSource::CallableProperty)
+            || converts
+                && (self
                     .facts
-                    .query(caller, Flag::Source(DynamicSource::DateValue))
+                    .has_source(caller, DynamicSource::PrototypeConversion)
+                    || !self.facts.conversions(caller).direct(false))
     }
 
     pub(super) fn may_be_object(&self, ty: Ty) -> bool {
@@ -325,7 +322,7 @@ impl<'h> Solver<'h, '_> {
         caller: InstanceId,
         expr: &Expr,
         ty: Ty,
-        date: bool,
+        converts: bool,
     ) -> bool {
         if !self.may_be_object(ty) {
             return false;
@@ -335,14 +332,12 @@ impl<'h> Solver<'h, '_> {
         {
             return fields.any(|(name, value)| {
                 self.types
-                    .object_slice(props)
-                    .iter()
-                    .find(|p| self.types.name_str(p.name) == name)
-                    .map(|p| p.ty)
-                    .is_none_or(|ty| self.operand_may_call(caller, value, ty, date))
+                    .named_field(props, 0, name)
+                    .map(|(_, p)| p.ty)
+                    .is_none_or(|ty| self.operand_may_call(caller, value, ty, converts))
             });
         }
-        self.reflective_sources(caller, date)
+        self.reflective_sources(caller, converts)
     }
 
     /// The intrinsic `op` that `runtime.ts` calls as an ambient function with `args`, analyzed
@@ -438,6 +433,13 @@ impl<'h> Solver<'h, '_> {
         Ok(result)
     }
 
+    pub(super) fn conversion_may_change(&mut self, reader: InstanceId, ty: Ty) -> bool {
+        // Temporal values have no dynamic form on which to install a conversion hook.
+        let temporal = builtins::native_kind(self.ctx, self.decls, self.types.kind(ty))
+            .is_some_and(perry_mir::ValueKind::is_temporal);
+        !self.facts.conversions(reader).direct(temporal)
+    }
+
     /// The instance that converts a built-in object of type `ty` with ToPrimitive and `hint`:
     /// the `valueOf` of its prototype where it has one and the hint is not "string", else its
     /// `toString`, which frozen intrinsics keep. `Date.prototype[Symbol.toPrimitive]` takes
@@ -449,7 +451,10 @@ impl<'h> Solver<'h, '_> {
         ty: Ty,
         hint: &str,
     ) -> Result<Option<InstanceId>> {
-        if !self.may_be_object(ty) || self.native_error(ty) {
+        if !self.may_be_object(ty)
+            || self.native_error(ty)
+            || self.conversion_may_change(reader, ty)
+        {
             return Ok(None);
         }
         let date = self.types.instance_test(self.ctx, ty, "Date") == Some(true);
@@ -500,8 +505,7 @@ impl<'h> Solver<'h, '_> {
         }
         self.places_dynamic = true;
         if !self.boxed.is_empty() {
-            self.facts
-                .observe_dynamic_source(DynamicSource::CallableProperty);
+            self.facts.add_source(DynamicSource::CallableProperty);
         }
         Ok(())
     }

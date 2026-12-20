@@ -143,6 +143,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         match kind {
             kind if kind.is_promise() => &[Home::PromisePrototype],
             TyKind::Regex(_) => &[Home::RegExpPrototype],
+            TyKind::Symbol => &[Home::SymbolPrototype],
             kind if kind.is_array() || matches!(kind, TyKind::Tuple(_)) => &[Home::ArrayPrototype],
             _ => match kind.scalar() {
                 Some(ValueKind::String) => &[Home::StringPrototype],
@@ -170,13 +171,17 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn make_dynamic(&mut self, ty: Ty) {
         let mut pending = vec![ty];
         let mut visited = Vec::new();
-        let mut dated = false;
+        let mut converts = false;
         while let Some(ty) = pending.pop() {
             for i in 0..self.types.alternatives(&ty).len() {
                 let alternative = self.types.alternatives(&ty)[i];
                 let kind = self.types.kind(alternative);
                 let homes = self.direct_homes(kind);
-                dated |= homes.intersects(Homes::of(&[Home::DatePrototype]));
+                converts |= homes.intersects(Homes::of(&[
+                    Home::DatePrototype,
+                    Home::RegExpPrototype,
+                    Home::URLPrototype,
+                ]));
                 self.facts.flags.homes.insert(homes);
                 let template = match kind {
                     // A dynamic read reaches every field, index value, element, tuple item and
@@ -213,8 +218,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.mark_exception_observed(alternative);
                         }
                         if matches!(kind, TyKind::Array(_)) {
-                            self.facts
-                                .observe_dynamic_source(DynamicSource::DynamicArray);
+                            self.facts.add_source(DynamicSource::DynamicArray);
                         }
                         pending.extend(self.types.children(kind));
                         continue;
@@ -229,8 +233,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 self.observe_exception(reason);
                             }
                             if kind.is_array() {
-                                self.facts
-                                    .observe_dynamic_source(DynamicSource::DynamicArray);
+                                self.facts.add_source(DynamicSource::DynamicArray);
                             }
                             pending.push(stored);
                         }
@@ -268,9 +271,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.facts.mark_dynamic(template);
             }
         }
-        // A dynamic date converts to a string only through its `builtins.ts` `toString`.
-        if dated {
-            self.facts.observe_dynamic_source(DynamicSource::DateValue);
+        if converts {
+            self.facts.add_source(DynamicSource::PrototypeConversion);
         }
     }
 
@@ -417,15 +419,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         let TyKind::Array(elem_ty) = self.types.kind(array) else {
             return;
         };
-        if self
-            .types
-            .is_zero_sized_func(elem_ty, &self.index.capture_free_templates)
+        for (expr, &ty) in args.iter().zip(arg_tys) {
+            self.store_element(inst_id, expr, ty, elem_ty);
+        }
+    }
+
+    pub(super) fn store_element(&mut self, inst: InstanceId, expr: &Expr, ty: Ty, stored: Ty) {
+        if let Some(id) = self.types.kind(stored).function()
+            && id.zero_sized(&self.index.capture_free_templates)
         {
-            for a in args {
-                self.record_conversion(inst_id, a, ValueCoercion::Zero);
-            }
+            self.record_conversion(inst, expr, ValueCoercion::Tag(id, stored));
         } else {
-            self.coerce_arguments(inst_id, args, arg_tys, elem_ty);
+            self.record_coercion(inst, expr, ty, stored);
         }
     }
 
@@ -714,8 +719,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 impl Facts {
     fn escape(&mut self, index: &ModuleIndex<'_>, identity: FuncIdentity) {
         let template = identity.template;
-        if identity.capture_owner.is_none()
-            && index.capture_free_templates.contains(template.index())
+        if identity.zero_sized(&index.capture_free_templates)
             || !self.escaping.insert(template.index())
         {
             return;

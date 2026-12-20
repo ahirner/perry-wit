@@ -319,6 +319,14 @@ impl Solver<'_, '_> {
                 return;
             }
             let chain = match solver.facts.origins.objects[base].name {
+                Origin::Load(_, Member(Data, Property::Field(name)), Members::One(id))
+                    if matches!(
+                        solver.facts.origins.objects[id].name,
+                        Origin::Input(_, Port::Global)
+                    ) =>
+                {
+                    Home::statics(solver.types.name_str(name))
+                }
                 Origin::Input(_, Port::Function(code)) => solver
                     .builtin_row(code)
                     .filter(|row| row.home == Home::Global)

@@ -1,10 +1,25 @@
 //! Compile a source for a single-world WIT package and instantiate the component, which
 //! imports nothing from the host.
 use anyhow::Result;
+use perry_wit::api::{Program, Wit};
 use wasmtime::{
     Engine, Store,
     component::{Component, Instance, Linker},
 };
+
+pub(crate) fn program(source: &str) -> Program {
+    Program {
+        source: source.as_bytes().into(),
+        modules: vec![],
+    }
+}
+
+pub(crate) fn wit(source: &str) -> Wit {
+    Wit {
+        application: source.as_bytes().into(),
+        dependencies: vec![],
+    }
+}
 
 /// Select the instrumentation used by component fixtures.
 #[derive(Clone, Copy)]

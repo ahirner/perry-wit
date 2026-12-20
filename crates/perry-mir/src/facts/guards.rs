@@ -356,9 +356,11 @@ impl<'a> GuardedFacts<'a> {
             } else {
                 Presence::default()
             }
-        } else if let Some((tested, absence)) = absence_test(ctx, condition) {
-            let holds = Presence::test(absence, truth);
-            self.test(dominance, tested, holds, value, depth - 1)
+        } else if let Some(op) = condition.defining_op()
+            && let Some(test) = Operation::get_op::<crate::IsAbsentOp>(op, ctx)
+        {
+            let holds = Presence::test(test.states(ctx), truth);
+            self.test(dominance, test.get_operand(ctx), holds, value, depth - 1)
         } else {
             // A boolean block argument (`&&`, `||`): join what each feasible incoming edge allows.
             self.through_argument(
@@ -507,16 +509,6 @@ fn through_unwraps(ctx: &Context, mut value: Value) -> Value {
         value = source;
     }
     value
-}
-
-/// The operand and absence state an `is_null`/`is_undefined` test checks.
-fn absence_test(ctx: &Context, condition: Value) -> Option<(Value, crate::Absence)> {
-    let op = condition.defining_op()?;
-    if let Some(test) = Operation::get_op::<crate::IsNullOp>(op, ctx) {
-        return Some((test.get_operand(ctx), crate::Absence::Null));
-    }
-    Operation::get_op::<crate::IsUndefinedOp>(op, ctx)
-        .map(|test| (test.get_operand(ctx), crate::Absence::Undefined))
 }
 
 /// An edge into a block: predecessor, its terminator, the successor index, and the operand.

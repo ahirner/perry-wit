@@ -262,10 +262,11 @@ fn local_folds_revisit_users_and_keep_caught_unwraps() -> Result<()> {
         status = perry.caught : builtin.integer i32;
         omitted = perry.omitted : perry.optional <builtin.fp64,Both>;
         nullish = perry.null : perry.optional <builtin.fp64,Both>;
-        missing = perry.is_undefined omitted : builtin.integer i1;
-        isnull = perry.is_null nullish : builtin.integer i1;
-        distinct = perry.is_undefined nullish : builtin.integer i1;
-        present = perry.is_null alias : builtin.integer i1;
+        missing = perry.is_absent Undefined omitted : builtin.integer i1;
+        isnull = perry.is_absent Null nullish : builtin.integer i1;
+        distinct = perry.is_absent Undefined nullish : builtin.integer i1;
+        present = perry.is_absent Null alias : builtin.integer i1;
+        either = perry.is_absent Both omitted : builtin.integer i1;
         sum = perry.binary Add value, checked : builtin.fp64;
         "#,
         ),
@@ -292,7 +293,7 @@ fn local_folds_revisit_users_and_keep_caught_unwraps() -> Result<()> {
             Some(attr.downcast_ref::<IntegerAttr>()?.value().to_u64())
         })
         .collect();
-    assert_eq!(predicates, [1, 1, 0, 0], "{ir}");
+    assert_eq!(predicates, [1, 1, 0, 0, 1], "{ir}");
     assert_eq!(
         apply_match_rewrite(ctx, &mut CanonicalizeRewrite, Default::default(), module)?,
         IRStatus::Unchanged
@@ -490,7 +491,7 @@ fn sccp_folds_scalar_constants() {
             Some(number(value))
         );
     }
-    for width in [8, 16, 32, 64] {
+    for width in [1, 8, 16, 32, 64] {
         for signedness in [Signedness::Signed, Signedness::Unsigned] {
             let ty = IntegerType::get(ctx, width, signedness);
             let max = if width == 64 {
@@ -499,6 +500,28 @@ fn sccp_folds_scalar_constants() {
                 (1u64 << width) - 1
             };
             let int = |value| IntegerAttr::new(ty, APInt::from_u64(value, bw(width as usize)));
+            let low = if width > 1 && signedness == Signedness::Signed {
+                1 << (width - 1)
+            } else {
+                0
+            };
+            let high = max ^ low;
+            for (a, b, expected) in [
+                (None, Some(low), Some(false)),
+                (Some(high), None, Some(false)),
+                (Some(low), None, None),
+                (Some(low), Some(high), Some(true)),
+            ] {
+                let [lhs, rhs] = [a, b]
+                    .map(|x| ConstantOp::new(ctx, Box::new(int(x.unwrap_or(0)))).get_result(ctx));
+                let less = CompareOp::new(ctx, CompareKind::Lt, lhs, rhs);
+                let operands = [a, b].map(|x| x.map(|n| Box::new(int(n)) as AttrObj));
+                let result = less.check_fold(ctx, &operands);
+                let actual = result[0]
+                    .as_ref()
+                    .map(|a| !a.downcast_ref::<IntegerAttr>().unwrap().value().is_zero());
+                assert_eq!(actual, expected, "{signedness:?}{width}: {a:?} < {b:?}");
+            }
             for (kind, lhs, rhs, expected) in [
                 (BinaryKind::Add, max, 1, 0),
                 (BinaryKind::Sub, 0, 1, max),

@@ -232,7 +232,7 @@ impl ModuleState<'_> {
                 let bytes = literal.compile(ctx, |alphabet| self.data.constant(1, alphabet))?;
                 let program = self.data.append(4, &bytes);
                 let source = self.data.string(&literal.source(ctx));
-                let flags = self.data.string(&literal.flags(ctx));
+                let flags = self.data.string(&literal.parsed(ctx)?.flags());
                 let words = [program, source, flags, 0, 0, 0];
                 self.data.append(
                     8,

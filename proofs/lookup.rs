@@ -1,13 +1,8 @@
 verus! {
-mod flags {
-    use super::*;
-    #[verifier::bit_vector]
-    pub(super) broadcast proof fn stack_encoding(a: u32)
-        ensures (#[trigger] (a & (ACCESSOR | NATIVE_FIELD)) == (ACCESSOR | NATIVE_FIELD))
-            == (a & ACCESSOR != 0 && a & NATIVE_FIELD != 0),
-    {}
-}
-broadcast use flags::stack_encoding;
+#[verifier::bit_vector]
+proof fn stack_encoding(a: u32)
+    ensures (a & ERROR_STACK == ERROR_STACK) == (a & ACCESSOR != 0 && a & NATIVE_FIELD != 0),
+{}
 
 impl Entry {
     pub(super) open spec fn is_accessor(self) -> bool { self.attributes & ACCESSOR != 0 }
@@ -36,10 +31,13 @@ pub(super) open spec fn guarded<N, M: Model<N>>(a: &M, b: &M, v: Json, n: N) -> 
 pub(super) closed spec fn resolves<N, M: Model<N>>(a: &M, b: &M, v: Json, n: N, mode: Read, slot: Json) -> bool {
     let h = a.heap();
     let failed = a.raised().len() != b.raised().len();
+    let getter = h.accessor(slot, false);
     &&& guarded(a, b, v, n)
     &&& !h.live(v) ==> slot == null_mut()
     &&& h.well_formed() ==> forall |receiver: Json|
-        #[trigger] h.get(v, n, receiver, mode) == h.dispatch(failed, slot, h.accessor(slot, false), receiver)
+        #[trigger] h.get(v, n, receiver, mode) == if failed { Completion::Nullish }
+            else if getter@.addr != 0 { Completion::Invoke(getter, receiver) }
+            else { Completion::Value(slot) }
 }
 
 pub(super) open spec fn before_key<N, M: Model<N>>(a: &M, b: &M, v: Json, key: Json, write: bool) -> bool {
@@ -77,20 +75,15 @@ pub(super) enum Completion {
 impl<N> Heap<N> {
     pub(super) open spec fn live(self, v: Json) -> bool { !matches!((self.tag)(v), NULL|UNDEFINED|ABSENT) }
 
-
     pub(super) open spec fn stored(self, v: Json, n: N) -> Option<Entry> {
         match (self.raw)(v, n) { Some(e) if (self.tag)(e.slot) != ABSENT => Some(e), _ => None }
     }
 
-    spec fn metadata(self, n: N) -> bool {
-        let s = (self.name)(n);
-        s==Some(b"name"@) || s==Some(b"length"@) || s==Some(b"prototype"@)
-    }
-
     pub(super) closed spec fn own(self, v: Json, n: N) -> Option<Entry> {
         let t = (self.tag)(v);
-        let source = if t == OBJECT { v } else if t == FUNCTION
-            && self.metadata(n) { (self.fields)(v) } else { (self.storage)(v) };
+        let key = (self.name)(n);
+        let metadata = key == Some(b"name"@) || key == Some(b"length"@) || key == Some(b"prototype"@);
+        let source = if t == OBJECT { v } else if t == FUNCTION && metadata { (self.fields)(v) } else { (self.storage)(v) };
         let e = self.stored(source, n);
         let deferred = t == VIEW && e.is_some() && e.unwrap().attributes & NATIVE_FIELD != 0;
         if e.is_some() && !deferred { e } else {
@@ -132,14 +125,11 @@ impl<N> Heap<N> {
         &&& forall |v: Json, e: Entry| (self.tag)(#[trigger] (self.stack)(v, e)) != MEMBER
     }
 
-    pub(super) open spec fn special(self, v: Json, n: N) -> bool {
-        (self.tag)(v) == SYMBOL && (self.name)(n) == Some(b"description"@)
-    }
-
     pub(super) closed spec fn get(self, v: Json, n: N, receiver: Json, mode: Read) -> Completion {
         if !self.live(v) { Completion::Nullish }
-        else if self.special(v, n) { Completion::Value((self.description)(v)) }
-        else { match self.nearest(v, n, mode != Read::Own) {
+        else if (self.tag)(v) == SYMBOL && (self.name)(n) == Some(b"description"@) {
+            Completion::Value((self.description)(v))
+        } else { match self.nearest(v, n, mode != Read::Own) {
             None => Completion::Value(null_mut()),
             Some((holder, e)) => {
                 if e.stack() { Completion::Value((self.stack)(holder, e)) }
@@ -152,12 +142,6 @@ impl<N> Heap<N> {
             }
         }
     } }
-
-    pub(super) open spec fn dispatch(self, failed: bool, slot: Json, getter: Json, receiver: Json) -> Completion {
-        if failed { Completion::Nullish }
-        else if getter@.addr != 0 { Completion::Invoke(getter, receiver) }
-        else { Completion::Value(slot) }
-    }
 
     pub(super) open spec fn fast(self, v: Json, key: Json, out: Json) -> bool {
         let n = (self.key)(key);

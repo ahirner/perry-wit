@@ -1,3 +1,4 @@
+use vstd::std_specs::iter::IteratorSpec;
 
 verus! {
 pub(super) trait NameModel: Sized {
@@ -26,13 +27,6 @@ pub(super) open spec fn includes<T: NameModel>(t: &T, key: Property, part: Prope
 
 pub(super) open spec fn intersects<T: NameModel>(t: &T, a: Property, b: Property) -> bool {
     a == b || includes(t, a, b) || includes(t, b, a)
-}
-
-pub(super) open spec fn changes<T: NameModel>(t: &T, w: Write, base: OriginId, field: Property) -> bool {
-    match w {
-        Write::Property(target, key) => (target.is_none() || target == Some(base)) && intersects(t, key, field),
-        _ => false,
-    }
 }
 
 pub(super) open spec fn matches_slot<T: NameModel>(t: &T, a: Selector, b: Selector) -> bool {
@@ -86,51 +80,23 @@ pub(super) open spec fn rebased<T: Literals>(
     }
 }
 
-broadcast use Seq::<_>::lemma_push_to_set_commute;
+broadcast use crate::coverage::prefixes;
 type Candidate = (Selector, LocId);
 
-pub(super) trait CandidateList: Sized {
-    spec fn remaining(&self) -> Seq<Candidate>;
-}
-
-pub(super) open spec fn step<C: CandidateList>(a: &C, b: &C, v: Option<Candidate>) -> bool {
-    let x = a.remaining();
-    if let Some(item) = v {
-        x == b.remaining().push(item)
-    } else { x.len() == 0 && b.remaining() == x }
-}
-
-spec fn obstructs<T: NameModel>(t: &T, p: Property, s: Selector) -> bool {
-    match s {
-        Selector::Member(_, k) => s != Selector::Member(Data, p) && intersects(t, p, k),
+spec fn blocked<T: NameModel>(t: &T, p: Property, x: Set<Candidate>) -> bool {
+    exists |s: Candidate| #[trigger] x.contains(s) && match s.0 {
+        Selector::Member(_, k) => s.0 != Selector::Member(Data, p) && intersects(t, p, k),
         Selector::Absent(k) => intersects(t, p, k),
-        _ => matches!(s, Selector::Prototype|Selector::Integrity),
+        _ => matches!(s.0, Selector::Prototype|Selector::Integrity),
     }
 }
 
-spec fn blocked<T: NameModel>(t: &T, p: Property, x: Set<Candidate>) -> bool {
-    exists |s: Candidate| #[trigger] x.contains(s) && obstructs(t, p, s.0)
-}
-
-spec fn data(x: Set<Candidate>, p: Property, id: LocId) -> bool {
-    x.contains((Selector::Member(Data, p), id))
-}
-
-pub(super) closed spec fn direct<T: NameModel, C: CandidateList>(
-    t: &T, p: Property, a: &C, out: Option<LocId>) -> bool {
-    let x = a.remaining().to_set();
-    &&& out.is_some() <==> !blocked(t, p, x)
-        && exists |i: LocId| #[trigger] x.contains((Selector::Member(Data, p), i))
-    &&& out.is_some() ==> data(x, p, out.unwrap())
-}
-
-pub(super) closed spec fn examined<T: NameModel, C: CandidateList>(
-    t: &T, p: Property, a: &C, b: &C, slot: Option<LocId>) -> bool {
-    let x = a.remaining().to_set();
-    let y = b.remaining().to_set();
-    &&& y.subset_of(x)
-    &&& blocked(t, p, x) ==> blocked(t, p, y)
-    &&& slot.is_some() ==> data(x, p, slot.unwrap())
-    &&& slot.is_none() ==> forall |i: LocId| #[trigger] x.contains((Selector::Member(Data, p), i)) ==> data(y, p, i)
+pub(super) closed spec fn direct<T: NameModel>(
+    t: &T, p: Property, x: Set<Candidate>, out: Option<LocId>) -> bool {
+    let blocked = blocked(t, p, x);
+    match out {
+        Some(id) => !blocked && x.contains((Selector::Member(Data, p), id)),
+        None => blocked || forall |i: LocId| !(#[trigger] x.contains((Selector::Member(Data, p), i))),
+    }
 }
 }

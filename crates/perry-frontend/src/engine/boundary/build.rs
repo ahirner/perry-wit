@@ -81,6 +81,17 @@ impl<'h> ModuleIndex<'h> {
             };
             idx.views[tid].js_name = js_name.into();
         }
+        for (home, name, call) in [
+            (Home::ObjectConstructor, "assign", PropertyCall::Assign),
+            (Home::Reflect, "set", PropertyCall::Set),
+            (Home::Reflect, "get", PropertyCall::Get),
+        ] {
+            if let Some(id) = script_member(&[home], BuiltinKey::Name(name))
+                .and_then(|member| idx.runtime_functions.get(member))
+            {
+                idx.views[*id].property_call = Some(call);
+            }
+        }
 
         for class in &bodies.classes {
             let Some(cid) = ClassId::of(class) else {

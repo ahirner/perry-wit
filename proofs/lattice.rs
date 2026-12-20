@@ -1,7 +1,4 @@
-use super::Ty;
-use super::records::{Observation, RecordModel};
-use vstd::prelude::*;
-use crate::order::Order;
+use crate::records::*;
 
 verus! {
 pub(crate) open spec fn admits<T: RecordModel>(t: &T, p: super::ObjectProp, v: Observation) -> bool {
@@ -15,14 +12,10 @@ pub(crate) open spec fn record<T: RecordModel>(t: &T, r: Ty) -> bool {
         v is Other && (forall |i: int| 0 <= i < x.len() ==> admits(t, #[trigger] x[i], v))
 }
 
-impl Order for crate::RegexShape {
-    open spec fn le(self, other: Self) -> bool {
-        &&& other.global.is_some() ==> self.global == other.global
-        &&& other.captures.is_some() ==> self.captures == other.captures
-    }
-    open spec fn level(self) -> nat { self.global.is_none() as nat + self.captures.is_none() as nat }
-    proof fn ordered(self, b: Self, d: Self) {}
-}
+ranked_order!(crate::RegexShape, open self <= other {
+    &&& other.global.is_some() ==> self.global == other.global
+    &&& other.captures.is_some() ==> self.captures == other.captures
+}, rank { self.global.is_none() as nat + self.captures.is_none() as nat });
 
 pub(crate) open spec fn canonical<T: RecordModel>(t: &T) -> bool {
     &&& super::form::builtins(|x: Ty| if t.valid(x) { Some(t.tag(x)) } else { None })
@@ -37,9 +30,5 @@ pub(crate) open spec fn canonical<T: RecordModel>(t: &T) -> bool {
 
 pub(crate) open spec fn included<T: RecordModel>(t: &T, a: Ty, b: Ty) -> bool {
     t.values(a).subset_of(t.values(b))
-}
-pub(crate) open spec fn denotation<T: RecordModel>(t: &T, x: Seq<Ty>) -> ISet<Observation> {
-    ISet::new(|v: Observation| exists |a: Ty| #![trigger x.to_set().contains(a)] #![trigger t.values(a).contains(v)]
-        x.to_set().contains(a) && t.values(a).contains(v))
 }
 }

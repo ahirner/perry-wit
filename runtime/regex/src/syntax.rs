@@ -12,24 +12,10 @@ const SPACE: &str =
     r"\x09-\x0D\x20\u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}";
 
 pub fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
-    let mut seen = 0u8;
-    for flag in flags.chars() {
-        let bit = match flag {
-            'u' => 1,
-            's' => 2,
-            'g' => 4,
-            'i' => 8,
-            _ => {
-                return Err(Error::Unsupported(
-                    "Regex search supports only the u, s, g, and i flags".into(),
-                ));
-            }
-        };
-        require!(seen & bit == 0, "Duplicate regex flags");
-        seen |= bit;
-    }
+    let options =
+        super::flags::parse(flags.as_bytes()).map_err(|why| Error::Unsupported(why.into()))?;
     let mut output = String::new();
-    if seen & 8 != 0 {
+    if options.ignore_case {
         output.push_str("(?i)");
     }
     let mut chars = pattern.chars();
@@ -79,7 +65,7 @@ pub fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
                     ));
                 }
             }
-            '.' if !in_class => output.push_str(if flags.contains('s') {
+            '.' if !in_class => output.push_str(if options.dot_all {
                 r"[\s\S]"
             } else {
                 r"[^\n\r\u{2028}\u{2029}]"
@@ -120,7 +106,7 @@ pub fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
                         let braced = chars.as_str().strip_prefix('{');
                         let mut code = if let Some(digits) = braced {
                             require!(
-                                flags.contains('u'),
+                                options.unicode,
                                 "Braced Unicode regex escapes require the u flag"
                             );
                             let (hex, rest) = digits.split_once('}').ok_or_else(|| {
@@ -141,7 +127,7 @@ pub fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
                             {
                                 chars = tail;
                                 code = 0x10000 + ((code - 0xD800) << 10) + low - 0xDC00;
-                            } else if in_class && !flags.contains('u') {
+                            } else if in_class && !options.unicode {
                                 // An isolated lead unit selects a block of 1024 scalars.
                                 let mut end = code;
                                 if let Some(rest) = chars.as_str().strip_prefix(r"-\u") {
@@ -213,6 +199,7 @@ pub fn parse(pattern: &str, flags: &str) -> Result<ParsedRegex> {
         Ranges::Program
     };
     Ok(ParsedRegex {
+        options,
         hir,
         ranges,
         captures,

@@ -6,7 +6,7 @@ use crate::engine::boundary::{
 };
 use crate::engine::builtins::{GeneratorKind, GeneratorRequest};
 use crate::engine::solve::{ArmLink, CallTarget, Runtime, ValueCoercion};
-use crate::engine::types::{BoxedId, FuncIdentity, Idx, Ty, func_tag};
+use crate::engine::types::{BoxedId, FuncIdentity, Idx, func_tag};
 
 #[derive(Clone, Copy)]
 struct Resume {
@@ -46,7 +46,6 @@ impl ValueCoercion {
         ) -> Result<Value>,
     ) -> Result<Value> {
         match self {
-            Self::Zero => Ok(b.number(ctx, 0.0)),
             Self::Tag(id, to) => {
                 let target = b.shapes.resolved_binding(to)?.carrier;
                 b.function_value(ctx, id, None, Some(target))
@@ -825,7 +824,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             ),
         };
         if self.is_optional(ctx, callee) {
-            let absent = self.is_nullish(ctx, callee)?;
+            let absent = self.absence_match(ctx, callee, Absence::Both)?;
             let next = self.enter_case(ctx, absent);
             self.raise_non_callable(ctx);
             self.switch_to(next);
@@ -833,20 +832,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         let callee = self.defined(ctx, callee)?;
         let mut arms = arms.iter().peekable();
         while let Some(arm) = arms.next() {
-            let field = func_tag(arm.identity);
-            let next = if arms.peek().is_some() {
-                let present = FieldPresentOp::new(ctx, callee, field.clone()).to_diag(ctx)?;
-                let test = self.emit_value(present, ctx);
-                Some(self.enter_case(ctx, test))
-            } else {
-                None
-            };
-            let env = if self.shapes.callable_environment(arm.identity).is_some() {
-                let env = self.record_field(ctx, callee, &field)?;
-                Some(self.defined(ctx, env)?)
-            } else {
-                None
-            };
+            let (next, env) =
+                self.callable_arm(ctx, callee, arm.identity, arms.peek().is_some())?;
             let prefix = env.into_iter().chain(receiver.filter(|_| arm.receiver));
             // The spread starts at its source position after the arm's implicit parameters.
             let start = prefix.clone().count();
@@ -880,36 +867,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.emit_value(UndefOp::new(ctx, NeverType::get(ctx).into()), ctx)
     }
 
-    pub(super) fn callable_typeof(
-        &mut self,
-        ctx: &mut Context,
-        operand: &'s Expr,
-        ty: Ty,
-    ) -> Result<Value> {
-        let expected = self.shapes.callable_type(ty)?;
-        let value = self.expression_with(ctx, operand, expected)?;
-        let value = match expected {
-            Some(ty) => self.fit(ctx, value, ty)?,
-            None => value,
-        };
-        let result = StringType::get(ctx).into();
-        let done = self.result_block(ctx, result);
-        if let Some(states) = absence(ctx, value.get_type(ctx)) {
-            if states.admits_null() {
-                let null = self.is_null(ctx, value)?;
-                let label = self.string(ctx, "object");
-                self.yield_if(ctx, done, null, [label]);
-            }
-            if states.admits_undefined() {
-                let undefined = self.is_undefined(ctx, value)?;
-                let label = self.string(ctx, "undefined");
-                self.yield_if(ctx, done, undefined, [label]);
-            }
-        }
-        let label = self.string(ctx, "function");
-        Ok(self.finish_result(ctx, done, label))
-    }
-
     pub(super) fn function_value(
         &mut self,
         ctx: &mut Context,
@@ -936,5 +893,29 @@ impl<'s> FunctionBuilder<'s, '_> {
             Some(target) => self.fit(ctx, value, target),
             None => Ok(value),
         }
+    }
+
+    pub(super) fn callable_arm(
+        &mut self,
+        ctx: &mut Context,
+        callee: Value,
+        identity: FuncIdentity,
+        guarded: bool,
+    ) -> Result<(Option<Ptr<BasicBlock>>, Option<Value>)> {
+        let field = func_tag(identity);
+        let next = if guarded {
+            let present = FieldPresentOp::new(ctx, callee, field.clone()).to_diag(ctx)?;
+            let test = self.emit_value(present, ctx);
+            Some(self.enter_case(ctx, test))
+        } else {
+            None
+        };
+        let env = if self.shapes.callable_environment(identity).is_some() {
+            let env = self.record_field(ctx, callee, &field)?;
+            Some(self.defined(ctx, env)?)
+        } else {
+            None
+        };
+        Ok((next, env))
     }
 }

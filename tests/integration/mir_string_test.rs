@@ -460,6 +460,25 @@ export function named(n: number) {
 }
 
 #[test]
+fn regexp_flags_observe_properties_without_changing_execution() -> anyhow::Result<()> {
+    crate::node_oracle::assert_numbers(
+        r#"
+export function run() {
+    const pattern = /a/ig;
+    if (String(pattern) !== "/a/gi") return 1;
+    Object.defineProperty(pattern, "global", { value: false });
+    if (pattern.flags !== "i" || String(pattern) !== "/a/i") return 2;
+    if (!pattern.test("Aa") || pattern.lastIndex !== 1) return 3;
+    Object.defineProperty(pattern, "ignoreCase", { get() { throw 7; } });
+    try { String(pattern); } catch (e) { return e === 7 ? 0 : 4; }
+    return 5;
+}
+"#,
+        &[("run", &[], 0.0)],
+    )
+}
+
+#[test]
 fn constant_regex_preserves_binding_initialization() -> anyhow::Result<()> {
     crate::node_oracle::assert_numbers(
         r#"

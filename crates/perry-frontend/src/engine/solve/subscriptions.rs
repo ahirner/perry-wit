@@ -4,7 +4,7 @@ use super::{
 };
 use crate::engine::types::materialize;
 #[cfg(not(verus_keep_ghost))]
-use core::marker::{Sized as CacheModel, Sized as Entries, Sized as Offers};
+use core::marker::{Sized as CacheModel, Sized as ReaderSequence};
 use perry_mir::join::Monotone;
 
 pub(super) trait Cache: CacheModel {
@@ -33,20 +33,20 @@ impl<S: Cache, K: Cache, V: Cache> Cache for Memo<S, K, V> {
     }
 }
 
-pub(super) trait Notify: Offers {
+pub(super) trait Notify: ReaderSequence {
     #[cfg_attr(verus_keep_ghost, verus_spec(ensures offers(*old(self), *final(self), seq![reader])))]
     fn insert(&mut self, reader: Reader);
 }
 
-pub(super) trait Readers: Entries {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out@ == self.contents()))]
+pub(super) trait Readers: ReaderSequence {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out@ == self.sequence()))]
     fn items(&self) -> &[Reader];
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures registered(*old(self), *final(self), reader, out)))]
     fn include(&mut self, reader: Reader) -> usize;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.contents() == seq![]))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.sequence() == seq![]))]
     fn empty() -> Self;
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self).contents() == seq![]))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self).sequence() == seq![]))]
     fn clear(&mut self);
 }
 
@@ -80,7 +80,7 @@ impl<L: Readers> Dependency<L> {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         ensures old(self).state().notified(final(self).state(), active, *old(pending), *final(pending)),
             final(self).delivery == old(self).delivery,
-            coherent(*old(cache), *final(cache), reading(active, old(self).readers.contents()) && old(self).projected == Some(evaluation)),
+            coherent(*old(cache), *final(cache), reading(active, old(self).readers.sequence()) && old(self).projected == Some(evaluation)),
     ))]
     fn wake<B: Notify, C: Cache>(
         &mut self,
@@ -130,7 +130,6 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
     }
 
     #[inline]
-    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
         requires old(self).ready(), project ==> !(fact is Writes),
         ensures added(*old(self), *final(self), fact, owner, project), out == old(self).dependency(fact).delivery,
@@ -155,7 +154,6 @@ impl<L: Readers, C: Cache> Subscriptions<L, C> {
         row.delivery
     }
 
-    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires old(self).ready(),
         ensures announced(*old(self), *final(self), *old(pending), *final(pending), fact, phase),

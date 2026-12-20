@@ -260,14 +260,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         key: Ty,
         value: Ty,
     ) -> Result<()> {
-        if !self.runs_natively(reader) && self.may_name(key, &["then"]) {
-            self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
-        }
         let indexed = self.may_index(key);
         if indexed {
             self.infer_element_write(receiver, &[value]);
         }
-        if indexed || self.may_name(key, &["length"]) {
+        if indexed || self.may_name(key, |name| name == "length") {
             self.note_element_write(receiver);
         }
         if receiver == Ty::DYNAMIC || self.types.kind(receiver).is_array() && !self.is_index(key) {
@@ -276,9 +273,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.is_index(key) {
             return Ok(());
         }
-        self.note_symbol_key(reader, None, key);
-        if !matches!(self.types.kind(key), TyKind::Literal(name) if !matches!(name.get(self.ctx).as_str(), "__proto__" | "toString" | "valueOf"))
-            && matches!(self.types.kind(receiver), TyKind::Object { .. })
+        self.note_protocol_write(reader, None, key);
+        if matches!(self.types.kind(receiver), TyKind::Object { .. })
+            && (!matches!(self.types.kind(key), TyKind::Literal(_))
+                || self.may_name(key, events::conversion_key))
         {
             self.observe_exception(receiver);
         }

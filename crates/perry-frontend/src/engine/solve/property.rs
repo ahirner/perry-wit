@@ -1,7 +1,7 @@
 use super::{InvocationId, LocId, LocalId, LocalIdx};
 use crate::engine::types::{Form, NameId, OriginId, OriginSetId, Structure, Ty};
 #[cfg(not(verus_keep_ghost))]
-use core::marker::{Sized as CandidateList, Sized as LiteralModel, Sized as NameModel};
+use core::marker::{Sized as LiteralModel, Sized as NameModel};
 
 pub(super) trait Names: NameModel {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out@ == self.spelling(name)))]
@@ -137,7 +137,8 @@ impl Property {
 }
 
 impl Write {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns changes(types, self, base, field)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self matches Write::Property(target, key)
+        && (target.is_none() || target == Some(base)) && intersects(types, key, field)))]
     pub(super) fn overlaps<T: Names>(self, base: OriginId, field: Property, types: &T) -> bool {
         matches!(self, Self::Property(target, key) if (target.is_none() || target == Some(base))
             && key.overlaps(field, types))
@@ -178,6 +179,7 @@ impl Value {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
     #[cfg_attr(verus_keep_ghost, verus_spec(returns (Value { ty: Ty::DYNAMIC, origin })))]
     pub(super) fn dynamic(origin: Provenance) -> Self {
         Self {
@@ -186,6 +188,7 @@ impl Value {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
     #[cfg_attr(verus_keep_ghost, verus_spec(returns (Value { ty, origin: Provenance::EMPTY })))]
     pub(super) fn scalar(ty: Ty) -> Self {
         Self {
@@ -305,32 +308,33 @@ impl Selector {
     }
 }
 
-pub(super) trait Candidates: CandidateList {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures step(old(self), final(self), out)))]
-    fn next_slot(&mut self) -> Option<(Selector, LocId)>;
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures direct(types, field, old(self), out)))]
-    fn exclusive_data<T: Names>(&mut self, types: &T, field: Property) -> Option<LocId> {
-        let mut slot = None;
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant examined(types, field, old(self), self, slot),
-            decreases self.remaining().len(),
-        ))]
-        loop {
-            let Some((selector, id)) = self.next_slot() else {
-                return slot;
-            };
-            proof! { assert(old(self).remaining().to_set().contains((selector, id))); }
-            match selector {
-                Selector::Member(Part::Data, k) if k == field => slot = Some(id),
-                Selector::Member(_, k) | Selector::Absent(k) => {
-                    if k.overlaps(field, types) {
-                        return None;
-                    }
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires candidates.obeys_prophetic_iter_laws(), candidates.decrease().is_some(),
+    ensures direct(types, field, candidates.remaining().to_set(), out),
+))]
+pub(super) fn exclusive_data<T: Names>(
+    types: &T,
+    field: Property,
+    candidates: impl Iterator<Item = (Selector, LocId)>,
+) -> Option<LocId> {
+    let mut slot = None;
+    #[cfg_attr(verus_keep_ghost, verus_spec(it =>
+        invariant it.iter.obeys_prophetic_iter_laws(),
+            !blocked(types, field, it.seq().take(it.index@).to_set()),
+            direct(types, field, it.seq().take(it.index@).to_set(), slot),
+    ))]
+    for (selector, id) in candidates {
+        proof! { assert(candidates.remaining().to_set().contains((selector, id))); }
+        match selector {
+            Selector::Member(Part::Data, k) if k == field => slot = Some(id),
+            Selector::Member(_, k) | Selector::Absent(k) => {
+                if k.overlaps(field, types) {
+                    return None;
                 }
-                Selector::Prototype | Selector::Integrity => return None,
-                _ => {}
             }
+            Selector::Prototype | Selector::Integrity => return None,
+            _ => {}
         }
     }
+    slot
 }

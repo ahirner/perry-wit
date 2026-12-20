@@ -6,7 +6,7 @@ use crate::{
         ConcatReuseOp, ConcatSegmentsOp,
     },
     heap::FieldPresentOp,
-    optional::{IsNullOp, IsUndefinedOp},
+    optional::IsAbsentOp,
 };
 
 /// Rewrites the clone of `implementation` from the facts of its primary context.
@@ -277,7 +277,7 @@ fn operand_types(
         crate::collections::ArrayIsDenseOp,
         crate::collections::ArrayHoleOp,
     )>(ctx, original)
-        || crate::is_any::<(ArrayTruncateOp, IsUndefinedOp, IsNullOp, NumericCastOp)>(ctx, original)
+        || crate::is_any::<(ArrayTruncateOp, IsAbsentOp, NumericCastOp)>(ctx, original)
         || Operation::is_op::<crate::intrinsics::JsonStringifyOp>(original, ctx)
     {
         // The first operand keeps its retyped type.
@@ -412,23 +412,15 @@ fn coerce_operands(
         if value.get_type(ctx) == ty {
             continue;
         }
-        if let Some(def_op) = value.defining_op() {
-            let absent = if Operation::get_op::<crate::optional::UndefinedOp>(def_op, ctx).is_some()
-            {
-                Some(crate::optional::UndefinedOp::with_type(ctx, ty).get_operation())
-            } else if Operation::get_op::<crate::optional::OmittedOp>(def_op, ctx).is_some() {
-                Some(crate::optional::OmittedOp::with_type(ctx, ty).get_operation())
-            } else if Operation::get_op::<crate::optional::NullOp>(def_op, ctx).is_some() {
-                Some(crate::optional::NullOp::new(ctx, ty).get_operation())
-            } else {
-                None
-            };
-            if let Some(absent) = absent {
-                rewriter.insert_operation(ctx, absent);
-                let replacement = absent.deref(ctx).get_result(0);
-                Operation::replace_operand(op, ctx, index, replacement);
-                continue;
-            }
+        if let Some(kind) = value
+            .defining_op()
+            .and_then(|op| crate::stored_absence(ctx, op))
+        {
+            let absent = crate::optional::new_absent(ctx, kind, ty);
+            rewriter.insert_operation(ctx, absent);
+            let replacement = absent.deref(ctx).get_result(0);
+            Operation::replace_operand(op, ctx, index, replacement);
+            continue;
         }
         let mut value = value;
         if ty.deref(ctx).is::<crate::types::NumericType>()

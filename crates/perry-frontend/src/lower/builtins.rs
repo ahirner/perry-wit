@@ -87,11 +87,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 )?
                 .ok_or_else(|| internal!("missing instanceof runtime"));
         }
-        let boolean = IntegerType::get(ctx, 1, Signedness::Signless).into();
-        let absent = |b: &mut Self, ctx: &mut Context| Ok(b.boolean(ctx, false));
-        self.map_present(ctx, value, boolean, absent, absent, |b, ctx, v| {
-            b.instance_of_class(ctx, v, ty)
-        })
+        self.test_present(ctx, value, |b, ctx, v| b.instance_of_class(ctx, v, ty))
     }
 
     fn instance_of_class(&mut self, ctx: &mut Context, value: Value, ty: &str) -> Result<Value> {
@@ -173,8 +169,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             ctx,
             value,
             number,
-            |b, ctx| Ok(b.number(ctx, f64::NAN)),
-            |b, ctx| Ok(b.number(ctx, 0.0)),
+            |b, ctx, state| Ok(b.number(ctx, state.number())),
             |b, ctx, value| match Kind::of(ctx, value.get_type(ctx)) {
                 Some(Kind::Number) => Ok(value),
                 Some(Kind::Boolean) => b.choose(
@@ -356,7 +351,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.call_resume(ctx, signature, receiver, index, mode, first);
         }
         let frame = self.intrinsic(ctx, Intrinsic::JsonGeneratorFrame, vec![receiver]);
-        let missing = self.is_undefined(ctx, frame)?;
+        let missing = self.absence_match(ctx, frame, Absence::Undefined)?;
         let valid = self.enter_case(ctx, missing);
         let message = self.string(ctx, "AsyncGenerator method called on incompatible receiver");
         let error = self.emit_value(ErrorNewOp::new(ctx, ErrorKind::TypeError, message), ctx);

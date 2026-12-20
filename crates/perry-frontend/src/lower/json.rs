@@ -11,12 +11,9 @@ fn dynamic_form(ctx: &Context, ty: TypeHandle) -> Result<()> {
     if ty.deref(ctx).is::<JsonType>() {
         return Ok(());
     }
-    let temporal = perry_mir::nested_types(ctx, [ty]).any(|ty| {
-        matches!(
-            Kind::of(ctx, ty),
-            Some(Kind::Instant | Kind::PlainDate | Kind::PlainDateTime)
-        )
-    });
+    let temporal = perry_mir::nested_types(ctx, [ty])
+        .filter_map(|ty| Kind::of(ctx, ty))
+        .any(Kind::is_temporal);
     ensure_diag!(
         !temporal,
         codes::UNSUPPORTED_CONSTRUCT,
@@ -37,11 +34,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some(target) = self.runtime_target(Runtime::Stringify) {
             let replacer = match replacer {
                 Some(value) => value,
-                None => self.absent_literal(ctx, false, None)?,
+                None => self.absent_literal(ctx, Absent::Undefined, None)?,
             };
             let space = match space {
                 Some(value) => value,
-                None => self.absent_literal(ctx, false, None)?,
+                None => self.absent_literal(ctx, Absent::Undefined, None)?,
             };
             return self
                 .call_instance(ctx, target, &[value, replacer, space])?

@@ -2,15 +2,17 @@ macro_rules! tags {
     ($($name:ident = $value:literal as $raw:ident),+;
         $($ud:ident, $sd:ident => $unsigned:ident = $u:literal, $signed:ident = $s:literal as $int:ident);+ $(;)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        #[cfg_attr(verus_keep_ghost, verus_verify)]
         #[repr(i32)]
         pub enum Tag {
             $($name = $value,)+
             $($unsigned = $u, $signed = $s,)+
         }
-        $(pub const $raw: i32 = Tag::$name as i32;)+
-        $(pub const $unsigned: i32 = Tag::$unsigned as i32;
-          pub const $signed: i32 = Tag::$signed as i32;)+
+        $(
+            #[cfg_attr(verus_keep_ghost, verus_spec)]
+            pub const $raw: i32 = $value;
+        )+
+        $(pub const $unsigned: i32 = $u;
+          pub const $signed: i32 = $s;)+
 
         impl TryFrom<i32> for Tag {
             type Error = i32;
@@ -42,11 +44,10 @@ macro_rules! tags {
         }
 
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        #[cfg_attr(verus_keep_ghost, derive(Structural), verus_verify)]
+        #[cfg_attr(verus_keep_ghost, derive(Structural))]
         #[repr(u8)]
         pub enum Integer { $($unsigned = $u, $int = $s,)+ }
 
-        #[cfg_attr(verus_keep_ghost, verus_verify)]
         impl Integer {
             #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.negative() == (self.range().lower < 0)))]
             pub fn kind(self) -> Tag {
@@ -123,7 +124,7 @@ tags! {
     u64, i64 => U64 = 12, S64 = 13 as I64;
 }
 
-#[cfg_attr(verus_keep_ghost, derive(Structural), verus_verify)]
+#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interval {
     pub lower: i128,
@@ -160,6 +161,30 @@ impl Interval {
         self.hull(domain.limits()).coverage().0
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        ensures self.inhabited() && rhs.inhabited() ==>
+            forall |b: bool| out == Some(b) <==> (forall |x: i128, y: i128|
+                #[trigger] self.contains(x) && #[trigger] rhs.contains(y)
+                ==> b == (if x < y { less } else if x == y { equal } else { greater })),
+    ))]
+    pub fn compare(self, rhs: Self, less: bool, equal: bool, greater: bool) -> Option<bool> {
+        if self.upper < rhs.lower {
+            return Some(less);
+        }
+        if self.lower > rhs.upper {
+            return Some(greater);
+        }
+        #[cfg(verus_keep_ghost)]
+        vstd::prelude::proof! { assert(self.contains(rhs.lower) || rhs.contains(self.lower)); }
+        let first = if self.lower < rhs.upper { less } else { equal };
+        let last = if self.upper > rhs.lower {
+            greater
+        } else {
+            equal
+        };
+        crate::join::consensus([first, equal, last].into_iter()).ok()
+    }
+
     pub fn point(value: i128) -> Self {
         Self {
             lower: value,
@@ -170,7 +195,6 @@ impl Interval {
 
 /// Wrapping arithmetic may carry the bits of a negative value in U64.
 /// Use exact_common for observed values.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl crate::join::Monotone for Integer {
     fn join(self, other: Self) -> Self {
         self.exact_common(other).unwrap_or(Self::U64)

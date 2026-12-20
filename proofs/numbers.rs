@@ -1,5 +1,34 @@
 verus! {
+pub(crate) open spec fn scalar_kind(k: Option<ValueKind>) -> bool {
+    k == Some(ValueKind::Number) || k == Some(ValueKind::Boolean)
+        || k == Some(ValueKind::String) || k == Some(ValueKind::BigInt)
+}
+
 impl<N, H, F, C> Form<N, H, F, C> {
+    pub(crate) open spec fn observation(self, out: Option<ValueClass>) -> bool {
+        use crate::{ValueKind as K, json::{Absent, TypeOf as T, kind::*}};
+        let shows = |layout: Option<K>, raw: u32, tag: T, name: &str, truth: Option<bool>|
+            out matches Some(v) && self.direct() == layout && out == ValueClass::from_tag(raw)
+                && v.type_of() == tag && tag.name() == name && v.constant_truth() == truth;
+        &&& self.direct() matches Some(k) ==> k.class() == out && k.scalar().is_some() == scalar_kind(Some(k))
+        &&& match self {
+            Self::Number | Self::NumberLiteral(_) | Self::Int32 => shows(Some(K::Number), NUMBER, T::Number, "number", None)
+                && out == ValueClass::from_tag(INT64) && out == ValueClass::from_tag(UINT64),
+            Self::Boolean | Self::BooleanLiteral(_) => shows(Some(K::Boolean), BOOLEAN, T::Boolean, "boolean", None),
+            Self::String | Self::Literal(_) => shows(Some(K::String), STRING, T::String, "string", None),
+            Self::BigInt => shows(Some(K::BigInt), BIGINT, T::BigInt, "bigint", None),
+            Self::Func(_) => shows(Some(K::Callable), FUNCTION, T::Function, "function", Some(true)),
+            Self::ClassConstructor(_) => shows(None, FUNCTION, T::Function, "function", Some(true)),
+            Self::Void => shows(None, UNDEFINED, T::Undefined, "undefined", Some(false)) && out == ValueClass::from_tag(ABSENT)
+                && Absent::from_json(UNDEFINED) == Some(Absent::Undefined) && Absent::from_json(ABSENT) == Some(Absent::Omitted),
+            Self::Null => shows(None, NULL, T::Object, "object", Some(false)) && Absent::from_json(NULL) == Some(Absent::Null),
+            Self::Symbol => shows(None, SYMBOL, T::Symbol, "symbol", Some(true)),
+            Self::Object { .. } | Self::Tuple(_) | Self::ClassInst(_) | Self::Regex(_) =>
+                shows(None, OBJECT, T::Object, "object", Some(true)),
+            _ if self.array() => shows(None, ARRAY, T::Object, "object", Some(true)),
+            _ => self.direct().is_none() && out.is_none(),
+        }
+    }
     pub(crate) open spec fn array_cell(self) -> bool {
         matches!(self, Self::Cell { kind: CellKind::Array|CellKind::LocalArray, .. })
     }

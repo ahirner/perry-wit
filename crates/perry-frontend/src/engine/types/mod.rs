@@ -18,6 +18,7 @@ mod wit;
 use super::BitSet;
 use crate::{Absence, shapes};
 pub(crate) use idx::*;
+pub(crate) use literals::compare_kind;
 use perry_hir::types::Type as HirType;
 use pliron::context::Context;
 use std::collections::HashMap;
@@ -184,7 +185,7 @@ impl TypeTable {
         std::mem::take(&mut self.unions)
     }
 
-    pub(in crate::engine) fn named_field(
+    pub(crate) fn named_field(
         &self,
         props: PropertiesId,
         position: usize,
@@ -197,7 +198,7 @@ impl TypeTable {
         self.matching_field(props, position, id)
     }
 
-    pub(in crate::engine) fn matching_field(
+    pub(crate) fn matching_field(
         &self,
         props: PropertiesId,
         position: usize,
@@ -257,7 +258,7 @@ impl TypeTable {
         }
     }
 
-    pub(super) fn list_layout(&self, ty: Ty) -> Option<LocId> {
+    pub(crate) fn list_layout(&self, ty: Ty) -> Option<LocId> {
         self.array_storage_loc(ty).or_else(|| self.tuple_layout(ty))
     }
 

@@ -26,7 +26,7 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     /// An unannotated export may return either the success payload or an explicit result.
     fn dynamic_result(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        let nullish = self.is_nullish(ctx, value)?;
+        let nullish = self.absence_match(ctx, value, Absence::Both)?;
         let boolean = nullish.get_type(ctx);
         let explicit = self.choose(
             ctx,

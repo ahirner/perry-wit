@@ -37,29 +37,8 @@ pub open spec fn least<T: Order>(a: T, b: T, j: T) -> bool {
     &&& forall |u: T| #[trigger] a.le(u) && b.le(u) ==> j.le(u)
 }
 
-pub open spec fn upper<T: Order>(d: T, given: Set<T>) -> bool {
-    forall |x: T| #[trigger] given.contains(x) ==> x.le(d)
-}
-
 pub open spec fn summary<T: Order>(d: T, given: Set<T>) -> bool {
-    upper(d, given) && forall |u: T| #[trigger] upper(u, given) ==> d.le(u)
-}
-
-pub proof fn extend<T: Order>(a: T, given: Set<T>, incoming: T, b: T)
-    requires summary(a, given), least(a, incoming, b),
-    ensures summary(b, given.insert(incoming)),
-{
-    let next = given.insert(incoming);
-    assert forall |x: T| #[trigger] next.contains(x) implies x.le(b) by {
-        if given.contains(x) { x.ordered(a, b); }
-    }
-    assert forall |u: T| #[trigger] upper(u, next) implies b.le(u) by {
-        assert forall |x: T| #[trigger] given.contains(x) implies x.le(u) by {
-            assert(next.contains(x));
-        }
-        assert(next.contains(incoming));
-        assert(upper(u, given));
-    }
+    forall |u: T| #[trigger] d.le(u) == given.all(|x: T| x.le(u))
 }
 
 pub open spec fn advanced<T: Order>(a: T, b: T, j: T, changed: bool) -> bool {
@@ -77,7 +56,9 @@ pub broadcast proof fn strict<T: Order>(a: T, b: T, j: T)
     b.ordered(j, b);
     assert forall |s: Set<T>| #[trigger] summary(a, s) implies summary(j, s.insert(b)) && (s.contains(b) ==>
         a == j) by {
-        extend(a, s, b, j);
+        broadcast use { chain, Set::<_>::lemma_set_all_subset };
+        let next = s.insert(b);
+        assert(s.subset_of(next) && next.contains(b));
     }
 }
 

@@ -29,6 +29,7 @@ macro_rules! require {
     };
 }
 
+mod flags;
 #[cfg(all(feature = "guest", target_arch = "wasm32"))]
 mod guest;
 mod syntax;
@@ -38,6 +39,7 @@ pub use syntax::parse;
 pub use tables::compile;
 
 pub struct ParsedRegex {
+    options: flags::Flags,
     hir: Hir,
     ranges: Ranges,
     pub captures: Captures,
@@ -54,8 +56,18 @@ pub struct Captures {
     pub names: Vec<(usize, String)>,
 }
 
-pub fn flags(flags: &str) -> String {
-    "dgimsuvy".chars().filter(|c| flags.contains(*c)).collect()
+impl ParsedRegex {
+    pub fn global(&self) -> bool {
+        self.options.global
+    }
+
+    pub fn flags(&self) -> String {
+        self.options
+            .ordered()
+            .into_iter()
+            .filter_map(|(c, enabled)| enabled.then_some(char::from(c)))
+            .collect()
+    }
 }
 
 pub fn source(pattern: &str) -> String {

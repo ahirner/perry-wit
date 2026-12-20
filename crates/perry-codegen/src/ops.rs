@@ -3,12 +3,12 @@
 use crate::{
     function::FunctionLowering,
     module::StaticTable,
-    repr::{Carriers, Repr, i32_type, optional_inner, repr, slot_kind},
+    repr::{Carriers, Repr, i32_type, repr, slot_kind},
     runtime::Runtime,
 };
 use perry_abi::layout::cell;
 use perry_mir::{
-    AsyncCallOp, AwaitOp, BinaryOp as MirBinaryOp, BrOp as MirBrOp, CallOp as MirCallOp,
+    Absence, AsyncCallOp, AwaitOp, BinaryOp as MirBinaryOp, BrOp as MirBrOp, CallOp as MirCallOp,
     Combinator, CompareKind, CompareOp as MirCompareOp, ConcatOp, CondBrOp as MirCondBrOp,
     ErrorKind, IntrinsicOp, JsonStringifyOp, NumericCastOp, PlironResultExt as _,
     PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp, PromiseSettleOp,
@@ -25,7 +25,8 @@ use pliron::{
     context::{Context, Ptr},
     op::Op,
     operation::Operation,
-    r#type::{Typed, TypedHandle},
+    r#type::{TypeHandle, Typed, TypedHandle},
+    value::Value,
 };
 use pliron_wasm::{
     attrs::{MemKind, NumOpcode},
@@ -33,6 +34,86 @@ use pliron_wasm::{
 };
 
 impl FunctionLowering<'_, '_> {
+    pub(super) fn compare_payload(
+        &mut self,
+        ctx: &mut Context,
+        ty: TypeHandle,
+        kind: CompareKind,
+        [a, b]: [Value; 2],
+        op: Option<Ptr<Operation>>,
+    ) -> Result<Value> {
+        let inner = perry_mir::present_type(ctx, ty);
+        let string = inner.deref(ctx).is::<StringType>();
+        let union = inner.deref(ctx).is::<perry_mir::ValueUnionType>();
+        if string
+            && inner == ty
+            && let Some(op) = op
+            && let Some(literal) = self.string_literal_comparison(ctx, op, &[a, b], kind)
+        {
+            return Ok(literal);
+        }
+        let equal = if string && inner == ty && kind.is_equality() && op.is_some() {
+            self.string_equality(ctx, a, b)
+        } else if inner != ty && repr(ctx, inner)? == Repr::F64 {
+            ensure_internal!(
+                kind.is_equality(),
+                "ordered comparison {kind:?} on optional number"
+            );
+            // Only sentinel NaNs compare equal to themselves.
+            let bits_a = self.num(ctx, NumOpcode::I64ReinterpretF64, vec![a]);
+            let bits_b = self.num(ctx, NumOpcode::I64ReinterpretF64, vec![b]);
+            let same = self.num(ctx, NumOpcode::I64Eq, vec![bits_a, bits_b]);
+            let absent = self.absence_test(ctx, a, ty, Absence::Both)?;
+            let sentinel = self.num(ctx, NumOpcode::I32And, vec![same, absent]);
+            let numeric = self.num(ctx, NumOpcode::F64Eq, vec![a, b]);
+            self.num(ctx, NumOpcode::I32Or, vec![sentinel, numeric])
+        } else if union || string || inner.deref(ctx).is::<perry_mir::BigIntType>() {
+            let join = if inner != ty {
+                ensure_internal!(
+                    kind.is_equality(),
+                    "ordered comparison {kind:?} on optional reference"
+                );
+                let left = self.absence_test(ctx, a, ty, Absence::Both)?;
+                let right = self.absence_test(ctx, b, ty, Absence::Both)?;
+                let either = self.num(ctx, NumOpcode::I32Or, vec![left, right]);
+                let same = self.num(ctx, NumOpcode::I32Eq, vec![a, b]);
+                let i32 = i32_type(ctx);
+                let join = self.new_block(ctx, vec![i32]);
+                let defined = self.new_block(ctx, vec![]);
+                self.cond_br(ctx, either, (join, vec![same]), (defined, vec![]));
+                self.block = defined;
+                Some(join)
+            } else {
+                None
+            };
+            let equal = if union {
+                if !kind.is_equality() {
+                    bail_unsupported!("narrow the value union before ordered comparisons");
+                }
+                self.value_union_equal(ctx, inner, a, b)?
+            } else {
+                let runtime = if string {
+                    Runtime::StringCompare
+                } else {
+                    Runtime::StdBigintCompare
+                };
+                let order = self.runtime(ctx, runtime, vec![a, b]);
+                if !kind.is_equality() {
+                    return Ok(self.compare_order(ctx, kind, order, false));
+                }
+                self.num(ctx, NumOpcode::I32Eqz, vec![order])
+            };
+            join.map_or(equal, |join| self.join_value(ctx, join, equal))
+        } else {
+            return self.scalar_comparison(ctx, kind, ty, a, b);
+        };
+        Ok(if kind == CompareKind::Ne {
+            self.num(ctx, NumOpcode::I32Eqz, vec![equal])
+        } else {
+            equal
+        })
+    }
+
     pub(super) fn op(&mut self, ctx: &mut Context, op: Ptr<Operation>) -> Result<()> {
         if self.aggregate_op(ctx, op)?
             || self.optional_op(ctx, op)?
@@ -174,97 +255,13 @@ impl FunctionLowering<'_, '_> {
             return Ok(());
         }
         if let Some(compare) = Operation::get_op::<MirCompareOp>(op, ctx) {
-            let mir_ty = op.deref(ctx).get_operand(0).get_type(ctx);
+            let ty = op.deref(ctx).get_operand(0).get_type(ctx);
             let kind = compare.kind(ctx);
-            if crate::values::is_numeric_type(ctx, mir_ty) {
-                let value = self.numeric_comparison(ctx, op, kind)?;
-                self.define(ctx, op, value);
-                return Ok(());
-            }
-            let operands = self.operands(ctx, op)?;
-            if mir_ty.deref(ctx).is::<StringType>()
-                && let Some(value) = self.string_literal_comparison(ctx, op, &operands, kind)
-            {
-                self.define(ctx, op, value);
-                return Ok(());
-            }
-            if mir_ty.deref(ctx).is::<StringType>()
-                && matches!(kind, CompareKind::Eq | CompareKind::Ne)
-            {
-                let equal = self.string_equality(ctx, operands[0], operands[1]);
-                let value = if kind == CompareKind::Ne {
-                    self.num(ctx, NumOpcode::I32Eqz, vec![equal])
-                } else {
-                    equal
-                };
-                self.define(ctx, op, value);
-                return Ok(());
-            }
-            let inner = optional_inner(ctx, mir_ty).unwrap_or(mir_ty);
-            let value = if inner.deref(ctx).is::<perry_mir::ValueUnionType>() {
-                let equal = self.value_union_equal(ctx, mir_ty, operands[0], operands[1])?;
-                match kind {
-                    CompareKind::Eq => equal,
-                    CompareKind::Ne => self.num(ctx, NumOpcode::I32Eqz, vec![equal]),
-                    _ => bail_unsupported!("narrow the value union before ordered comparisons"),
-                }
-            } else if let Some(inner) = optional_inner(ctx, mir_ty)
-                && repr(ctx, inner)? == Repr::F64
-            {
-                // Strict equality on `number | undefined`: undefined equals only undefined.
-                let (a, b) = (operands[0], operands[1]);
-                let bits_a = self.num(ctx, NumOpcode::I64ReinterpretF64, vec![a]);
-                let bits_b = self.num(ctx, NumOpcode::I64ReinterpretF64, vec![b]);
-                let same = self.num(ctx, NumOpcode::I64Eq, vec![bits_a, bits_b]);
-                let undefined = self.is_absent(ctx, a, mir_ty)?;
-                let both = self.num(ctx, NumOpcode::I32And, vec![same, undefined]);
-                let equal = self.num(ctx, NumOpcode::F64Eq, vec![a, b]);
-                let eq = self.num(ctx, NumOpcode::I32Or, vec![both, equal]);
-                match kind {
-                    CompareKind::Eq => eq,
-                    CompareKind::Ne => self.num(ctx, NumOpcode::I32Eqz, vec![eq]),
-                    other => bail_internal!("ordered comparison {other:?} on number | undefined"),
-                }
-            } else if inner.deref(ctx).is::<StringType>()
-                || inner.deref(ctx).is::<perry_mir::BigIntType>()
-            {
-                let join = if optional_inner(ctx, mir_ty).is_some() {
-                    let a = self.is_absent(ctx, operands[0], mir_ty)?;
-                    let b = self.is_absent(ctx, operands[1], mir_ty)?;
-                    let either = self.num(ctx, NumOpcode::I32Or, vec![a, b]);
-                    let same = self.num(ctx, NumOpcode::I32Eq, operands.clone());
-                    let sentinel_order = self.num(ctx, NumOpcode::I32Eqz, vec![same]);
-                    let i32 = i32_type(ctx);
-                    let join = self.new_block(ctx, vec![i32]);
-                    let defined = self.new_block(ctx, vec![]);
-                    self.cond_br(ctx, either, (join, vec![sentinel_order]), (defined, vec![]));
-                    self.block = defined;
-                    Some(join)
-                } else {
-                    None
-                };
-                let order = if inner.deref(ctx).is::<perry_mir::BigIntType>() {
-                    self.runtime(ctx, Runtime::StdBigintCompare, operands)
-                } else {
-                    self.runtime(ctx, Runtime::StringCompare, operands)
-                };
-                let order = if let Some(join) = join {
-                    self.join_value(ctx, join, order)
-                } else {
-                    order
-                };
-                let zero = self.i32_const(ctx, 0);
-                let opcode = match kind {
-                    CompareKind::Lt => NumOpcode::I32LtS,
-                    CompareKind::Le => NumOpcode::I32LeS,
-                    CompareKind::Gt => NumOpcode::I32GtS,
-                    CompareKind::Ge => NumOpcode::I32GeS,
-                    CompareKind::Eq => NumOpcode::I32Eq,
-                    CompareKind::Ne => NumOpcode::I32Ne,
-                };
-                self.num(ctx, opcode, vec![order, zero])
+            let value = if repr(ctx, ty)? == Repr::Numeric {
+                self.numeric_comparison(ctx, op, kind)?
             } else {
-                self.scalar_comparison(ctx, kind, mir_ty, operands[0], operands[1])?
+                let values = [self.operand(ctx, op, 0)?, self.operand(ctx, op, 1)?];
+                self.compare_payload(ctx, ty, kind, values, Some(op))?
             };
             self.define(ctx, op, value);
             return Ok(());
@@ -376,33 +373,19 @@ impl FunctionLowering<'_, '_> {
             self.define(ctx, op, value);
             return Ok(());
         }
-        if Operation::get_op::<perry_mir::ConcatReuseOp>(op, ctx).is_some() {
-            if op
-                .deref(ctx)
-                .get_result(0)
-                .get_type(ctx)
-                .deref(ctx)
-                .is::<perry_mir::ArrayType>()
-            {
-                return self.array_concat(ctx, op);
+        let reuse = Operation::get_op::<perry_mir::ConcatReuseOp>(op, ctx);
+        if reuse.is_some() || Operation::is_op::<ConcatOp>(op, ctx) {
+            let result = op.deref(ctx).get_result(0).get_type(ctx);
+            if result.deref(ctx).is::<perry_mir::ArrayType>() {
+                return self.array_concat(ctx, op, reuse);
             }
+            let function = if reuse.is_some() {
+                Runtime::StringAppend
+            } else {
+                Runtime::StringConcat
+            };
             let args = self.operands(ctx, op)?;
-            let value = self.runtime(ctx, Runtime::StringAppend, args);
-            self.define(ctx, op, value);
-            return Ok(());
-        }
-        if Operation::get_op::<ConcatOp>(op, ctx).is_some() {
-            if op
-                .deref(ctx)
-                .get_result(0)
-                .get_type(ctx)
-                .deref(ctx)
-                .is::<perry_mir::ArrayType>()
-            {
-                return self.array_concat(ctx, op);
-            }
-            let operands = self.operands(ctx, op)?;
-            let value = self.runtime(ctx, Runtime::StringConcat, operands);
+            let value = self.runtime(ctx, function, args);
             self.define(ctx, op, value);
             return Ok(());
         }

@@ -84,7 +84,7 @@ impl<'a> Member<'a> {
             }
             Self::Accessors { call, .. } => match call.getter() {
                 Some(get) => b.read_accessor(ctx, object, get)?,
-                None => b.absent_literal(ctx, false, None)?,
+                None => b.absent_literal(ctx, Absent::Undefined, None)?,
             },
             Self::Dictionary(key, v) => b.kv_get(ctx, object, key, v)?,
             Self::Element(index, _) => {
@@ -271,7 +271,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             std::iter::once(object),
         )? {
             Some(value) => Ok(value),
-            None => self.absent_literal(ctx, false, None),
+            None => self.absent_literal(ctx, Absent::Undefined, None),
         }
     }
 
@@ -423,7 +423,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let result = match resolution {
             Some(SiteResolution::MissingProperty) => {
                 self.receiver(ctx, site, value, key.offset())?;
-                self.absent_literal(ctx, false, None).map(Some)
+                self.absent_literal(ctx, Absent::Undefined, None).map(Some)
             }
             Some(SiteResolution::Accessor(MemberCall::Get(getter))) => {
                 let object = self.defined(ctx, value)?;
@@ -574,7 +574,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         let loaded = self.emit_value(op, ctx);
         let ty = loaded.get_type(ctx);
         let loaded = if optional_value(ctx, ty).is_some() && admits_undefined(ctx, ty) {
-            let is_undef = self.emit_value(IsUndefinedOp::new(ctx, loaded), ctx);
+            let is_undef = self.emit_value(
+                IsAbsentOp::new(ctx, perry_mir::Absence::Undefined, loaded),
+                ctx,
+            );
             let undef = self.emit_value(UndefinedOp::with_type(ctx, ty), ctx);
             self.choose(ctx, ty, is_undef, |_, _| Ok(undef), |_, _| Ok(loaded))?
         } else {

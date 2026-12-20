@@ -1,11 +1,9 @@
 //! Optional-value and exact-conversion canonicalization.
 use crate::{
-    attrs::Absence,
     collections::{ConcatOp, StringConstOp},
     exceptions::caught,
-    optional::{
-        IsNullOp, IsUndefinedOp, ToNumberOp, ToStringOp, UnwrapOp, WrapOp, literal_absence,
-    },
+    join::Monotone,
+    optional::{IsAbsentOp, ToNumberOp, ToStringOp, UnwrapOp, WrapOp, observed_absence},
     scalar::{CompareOp, NumericCastOp},
     types::{BigIntType, NumericType, StringType},
 };
@@ -121,40 +119,23 @@ fn forward(
     IRStatus::Changed
 }
 
-fn fold_test(
-    ctx: &mut Context,
-    rewriter: &mut dyn Rewriter,
-    test: &dyn OneOpdInterface,
-    expected: Absence,
-) -> IRStatus {
-    let Some(def) = test.get_operand(ctx).defining_op() else {
-        return IRStatus::Unchanged;
-    };
-    let def = Operation::get_op_dyn(def, ctx);
-    let matches = if let Some(absence) = literal_absence(&*def) {
-        absence == expected
-    } else if def.is::<WrapOp>() {
-        false
-    } else {
-        return IRStatus::Unchanged;
-    };
-    let constant = crate::constants::integer_constant(ctx, 1, u64::from(matches));
-    rewriter.insert_op(ctx, &constant);
-    rewriter.replace_operation(ctx, test.get_operation(), constant.get_operation());
-    IRStatus::Changed
-}
-
 #[op_interface_impl]
-impl CanonicalizeInterface for IsNullOp {
+impl CanonicalizeInterface for IsAbsentOp {
     fn canonicalize(&self, ctx: &mut Context, rewriter: &mut dyn Rewriter) -> IRStatus {
-        fold_test(ctx, rewriter, self, Absence::Null)
-    }
-}
-
-#[op_interface_impl]
-impl CanonicalizeInterface for IsUndefinedOp {
-    fn canonicalize(&self, ctx: &mut Context, rewriter: &mut dyn Rewriter) -> IRStatus {
-        fold_test(ctx, rewriter, self, Absence::Undefined)
+        let Some(def) = self.get_operand(ctx).defining_op() else {
+            return IRStatus::Unchanged;
+        };
+        let matches = if let Some(absence) = observed_absence(ctx, def) {
+            absence.is_subset_of(self.states(ctx))
+        } else if Operation::is_op::<WrapOp>(def, ctx) {
+            false
+        } else {
+            return IRStatus::Unchanged;
+        };
+        let constant = crate::constants::integer_constant(ctx, 1, u64::from(matches));
+        rewriter.insert_op(ctx, &constant);
+        rewriter.replace_operation(ctx, self.get_operation(), constant.get_operation());
+        IRStatus::Changed
     }
 }
 
@@ -252,10 +233,7 @@ impl NumericCastOp {
 
 impl CompareOp {
     fn type_test(&self, ctx: &Context) -> Option<(Value, perry_abi::json::TypeOf)> {
-        if !matches!(
-            self.kind(ctx),
-            crate::CompareKind::Eq | crate::CompareKind::Ne
-        ) {
+        if !self.kind(ctx).is_equality() {
             return None;
         }
         let op = self.get_operation().deref(ctx);

@@ -12,13 +12,6 @@ pub(crate) trait RecordModel: Handles + crate::property::NameModel {
     spec fn compatible(&self, a: Ty, b: Ty, widen: bool) -> bool;
 }
 
-pub(crate) open spec fn fields_of<T: RecordModel>(t: &T, a: Ty, out: Option<&[ObjectProp]>) -> bool {
-    match out {
-        Some(f) => t.fields(a) == Some(f@) && well_formed(t, f@),
-        None => t.fields(a).is_none(),
-    }
-}
-
 pub(crate) open spec fn pair<T: RecordModel>(t: &T, a: Ty, b: Ty) -> bool {
     super::lattice::canonical(t) && t.valid(a) && t.valid(b)
 }
@@ -76,7 +69,6 @@ pub(crate) open spec fn aligned<T: RecordModel>(
     t: &T, x: Seq<ObjectProp>, y: Seq<ObjectProp>, mode: Pairing, f: Seq<ObjectProp>, n: int) -> bool {
     &&& f.len() == (if mode == Pairing::Join { n } else { 0 })
     &&& well_formed(t, f)
-    &&& forall |i: int| 0 <= i < f.len() ==> same_field(x[i], #[trigger] f[i])
     &&& forall |i: int| 0 <= i < n ==> exists |j: int| 0 <= j < y.len() &&
         fits(t, #[trigger] x[i], #[trigger] y[j], mode) && (mode == Pairing::Join ==> f[i] == y[j])
 }
@@ -110,7 +102,6 @@ pub(crate) open spec fn merging<T: RecordModel>(pre: &T, t: &T, a: Ty, b: Ty, f:
             else { f[i] == y[j] }
 }
 
-#[verifier::inline]
 pub(crate) open spec fn record_bound<T: RecordModel>(pre: &T, t: &T, a: Ty, b: Ty, out: Option<Ty>) -> bool {
     match out {
         None => paired(pre, a, b, Pairing::Join, None),
@@ -138,32 +129,19 @@ proof fn projection<T: RecordModel>(pre: &T, t: &T, a: Ty, b: Ty, c: Ty, n: Name
     let f = t.fields(c).unwrap();
     let names = Seq::new(x.len(), |i: int| x[i].name);
     let more = Seq::new(y.len(), |i: int| y[i].name);
-    assert forall |i: int| 0 <= i < names.len() implies more.contains(#[trigger] names[i]) by {
+    assert forall |j: int| 0 <= j < y.len() implies more[j] == #[trigger] y[j].name by {}
+    assert forall |i: int| #![trigger names[i]] #![trigger x[i].name]
+        0 <= i < names.len() implies more.contains(names[i]) && (names[i] == n &&
+            (pre.values(x[i].ty).contains(v) || (more.no_duplicates() && projects(pre, b, n, v)))
+            ==> projects(t, c, n, v)) by {
         let j = choose |j: int| 0 <= j < y.len() && same_field(x[i], #[trigger] y[j]) &&
             pre.values(y[j].ty).subset_of(t.values(f[i].ty));
-        assert(more[j] == names[i]);
     }
     names.unique_seq_to_set();
     bijection(names.to_set(), more);
-    if projects(pre, a, n, v) {
-        let i = choose |i: int| 0 <= i < x.len() && #[trigger] x[i].name == n && pre.values(x[i].ty).contains(v);
-        assert(t.values(f[i].ty).contains(v));
-    } else if projects(pre, b, n, v) {
+    if projects(pre, b, n, v) {
         let j = choose |j: int| 0 <= j < y.len() && #[trigger] y[j].name == n && pre.values(y[j].ty).contains(v);
-        assert(more[j] == n);
-        assert(names.to_set().contains(n));
-        let i = names.index_of(n);
-        let k = choose |k: int| 0 <= k < y.len() && same_field(x[i], #[trigger] y[k]) &&
-            pre.values(y[k].ty).subset_of(t.values(f[i].ty));
-        assert(more[j] == more[k]);
+        assert(more[j] == n && names.to_set().contains(n));
     }
-}
-
-pub(crate) proof fn lift_fields<T: RecordModel>(pre: &T, t: &T, a: Ty, b: Ty, c: Ty)
-    requires pair(pre, a, b), extends(pre, t),
-        record_bound(pre, t, a, b, Some(c)),
-    ensures covers_both(t, a, b, c),
-{
-    assert(pre.fields(a).is_some() && pre.fields(b).is_some());
 }
 }

@@ -1,16 +1,20 @@
 use vstd::prelude::*;
-use crate::order::Order;
 
-mod abi {
-    use vstd::prelude::*;
+checked!(abi {
     verus! { broadcast use { super::width, super::pair }; }
-    include!("../runtime/abi/src/layout/numeric.rs");
-}
-pub(crate) use abi::Integer;
-pub(crate) use abi::Interval;
+}, "../runtime/abi/src/layout/numeric.rs");
+pub(crate) use abi::{Integer, Interval, UNDEFINED, NULL, OMITTED};
 use abi::Tag;
 
 verus! {
+impl vstd::std_specs::convert::TryFromSpecImpl<i32> for Tag {
+    open spec fn obeys_try_from_spec() -> bool { true }
+    open spec fn try_from_spec(n: i32) -> Result<Self, i32> {
+        use Tag::*;
+        let tags = seq![Float, Signed, Unsigned, Undefined, Null, Omitted, U8, S8, U16, S16, U32, S32, U64, S64];
+        if 0 <= n < tags.len() { Ok(tags[n as int]) } else { Err(n) }
+    }
+}
 impl Tag {
     pub open spec fn negative(self) -> bool {
         matches!(self, Self::Signed | Self::S8 | Self::S16 | Self::S32 | Self::S64)
@@ -43,13 +47,6 @@ pub broadcast proof fn width(rank: u8)
     } else if rank == 2 { 32u32 } else { 64u32 },
 {}
 
-impl Integer {
-    pub open spec fn common(self, b: Self, out: Option<Self>) -> bool {
-        &&& out.is_some() ==> self.range().inside(out.unwrap().range()) && b.range().inside(out.unwrap().range())
-        &&& forall |x: Self| #[trigger] self.range().inside(x.range()) && b.range().inside(x.range())
-            ==> out.is_some() && out.unwrap().range().inside(x.range())
-    }
-}
 pub open spec fn endpoints() -> Set<i128> {
     set![i128::MIN, Integer::I64.range().lower, Integer::I32.range().lower,
         Integer::I16.range().lower, Integer::I8.range().lower, Integer::U8.range().lower,
@@ -58,6 +55,8 @@ pub open spec fn endpoints() -> Set<i128> {
         Integer::I64.range().upper, Integer::U64.range().upper, i128::MAX]
 }
 impl Interval {
+    pub open spec fn inhabited(self) -> bool { self.contains(self.lower) && self.contains(self.upper) }
+    pub open spec fn contains(self, x: i128) -> bool { self.lower <= x <= self.upper }
     pub open spec fn inside(self, x: Self) -> bool { x.lower <= self.lower && self.upper <= x.upper }
     pub open spec fn span(self, r: Self) -> Self {
         Self { lower: if self.lower < r.lower { self.lower } else { r.lower },
@@ -81,21 +80,12 @@ impl Interval {
 }
 pub broadcast proof fn pair(a: Integer, b: Integer, out: Option<Integer>)
     requires #[trigger] a.range().span(b.range()).best(out),
-    ensures a.common(b, out),
-{
-    let span = a.range().span(b.range());
-    assert forall |x: Integer| #[trigger] a.range().inside(x.range()) && b.range().inside(x.range())
-        implies out.is_some() && out.unwrap().range().inside(x.range()) by {
-        assert(span.inside(x.range()));
-        if span.lower >= 0 {
-            let widest = if a.height() >= b.height() { a } else { b };
-            assert(span.inside(widest.range()));
-        }
-    }
-}
-impl Order for Integer {
-    open spec fn le(self, b: Self) -> bool { b == Self::U64 || self.range().inside(b.range()) }
-    open spec fn level(self) -> nat { self.height() + (self == Self::U64) as nat }
-    proof fn ordered(self, b: Self, d: Self) {}
-}
+    ensures
+        out matches Some(i) ==> a.range().inside(i.range()) && b.range().inside(i.range()),
+        forall |x: Integer| #[trigger] a.range().inside(x.range()) && b.range().inside(x.range())
+            ==> out.is_some() && out.unwrap().range().inside(x.range()),
+{}
+ranked_order!(Integer, open self <= b {
+    b == Self::U64 || self.range().inside(b.range())
+}, rank { self.height() + (self == Self::U64) as nat });
 }

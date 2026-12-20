@@ -15,7 +15,6 @@ use regex_automata::{
 /// The alphabet callback receives the address field offset and its 256 byte classes.
 pub fn compile(
     parsed: &ParsedRegex,
-    global: bool,
     mut alphabet: impl FnMut(usize, Vec<u8>) -> u32,
 ) -> Result<Vec<u8>> {
     let group_count = table_len::<u16>(1 + parsed.captures.count as usize)?;
@@ -49,7 +48,7 @@ pub fn compile(
         offset
     };
     bytes[REVERSE_OFFSET..REVERSE_OFFSET + 4].copy_from_slice(&reverse.to_le_bytes());
-    bytes[GLOBAL] = u8::from(global);
+    bytes[GLOBAL] = u8::from(parsed.global());
     if matches!(parsed.ranges, Ranges::Program) {
         let offset = table_len::<u32>(bytes.len())?;
         bytes[CAPTURE_PROGRAM..CAPTURE_PROGRAM + 4].copy_from_slice(&offset.to_le_bytes());

@@ -2,7 +2,7 @@ use super::{
     BoxedId, InstanceId, InvocationId, LocId, LocalIdx, Provenance, Runtime, Value,
     property::Property,
 };
-use crate::engine::types::{EdgeId, ExprIdx};
+use crate::engine::types::{EdgeId, ExprIdx, Ty};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ArgumentPack {
@@ -69,5 +69,64 @@ pub(super) struct Actuals<'a, H: Copy> {
 impl<H: Copy> Clone for Actuals<'_, H> {
     fn clone(&self) -> Self {
         *self
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::engine) enum PropertyCall {
+    Get,
+    Set,
+    Assign,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) struct Edge<H> {
+    pub(super) caller: InstanceId,
+    pub(super) operation: Operation<H>,
+    pub(super) role: Role,
+}
+
+pub(super) enum Effect<'a> {
+    Read(Ty),
+    Write(Ty),
+    Sources(&'a [Value]),
+}
+
+impl<'a, H: Copy> Actuals<'a, H> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(result =>
+        ensures result.0 == (Edge { caller: self.site.owner, operation: self.site.operation, role }),
+            ({
+                let key = if self.args.len() > 1 && (self.spread.is_none() || self.spread.unwrap() > 1) {
+                    self.args[1].ty
+                } else { Ty::DYNAMIC };
+                match call {
+                    None => result.1 matches Effect::Sources(s) && s.len() == 0,
+                    Some(PropertyCall::Get) => result.1 == Effect::Read(key),
+                    Some(PropertyCall::Set) => result.1 == Effect::Write(key),
+                    Some(PropertyCall::Assign) => if self.spread.is_some() { result.1 == Effect::Write(Ty::DYNAMIC) }
+                        else { result.1 matches Effect::Sources(s)
+                            && s@ == self.args@.skip(if self.args.len() == 0 { 0 } else { 1 }) },
+                }
+            }),
+    ))]
+    pub(super) fn resolve(self, role: Role, call: Option<PropertyCall>) -> (Edge<H>, Effect<'a>) {
+        let edge = Edge {
+            caller: self.site.owner,
+            operation: self.site.operation,
+            role,
+        };
+        let key = if self.args.len() > 1 && !matches!(self.spread, Some(0 | 1)) {
+            self.args[1].ty
+        } else {
+            Ty::DYNAMIC
+        };
+        let effect = match call {
+            Some(PropertyCall::Get) => Effect::Read(key),
+            Some(PropertyCall::Set) => Effect::Write(key),
+            Some(PropertyCall::Assign) if self.spread.is_some() => Effect::Write(Ty::DYNAMIC),
+            Some(PropertyCall::Assign) if self.args.len() > 1 => Effect::Sources(&self.args[1..]),
+            Some(PropertyCall::Assign) | None => Effect::Sources(&[]),
+        };
+        (edge, effect)
     }
 }

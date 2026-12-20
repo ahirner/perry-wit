@@ -1,5 +1,34 @@
 use super::{CasesId, ClassInstId, LocId, PropertiesId, Ty, TypeListId};
-use perry_mir::{RegexShape, ValueKind};
+use perry_mir::{Absent, RegexShape, ValueClass, ValueKind};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScalarEquality {
+    SameKind,
+    Unequal,
+    Numeric,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    ensures out.is_some() == (scalar_kind(left) && scalar_kind(right)),
+        out == Some(ScalarEquality::SameKind) ==> left == right,
+        out == Some(ScalarEquality::Unequal) ==> left != right && !loose,
+        out == Some(ScalarEquality::Numeric) ==> left != right && loose,
+))]
+pub(crate) fn scalar_equality(
+    left: Option<ValueKind>,
+    right: Option<ValueKind>,
+    loose: bool,
+) -> Option<ScalarEquality> {
+    let a = left?.scalar()?;
+    let b = right?.scalar()?;
+    Some(if a == b {
+        ScalarEquality::SameKind
+    } else if loose {
+        ScalarEquality::Numeric
+    } else {
+        ScalarEquality::Unequal
+    })
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum CellKind {
@@ -101,15 +130,40 @@ impl<N, H, F, C> Form<N, H, F, C> {
         )
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+        returns if self is Func { None } else { self.direct() },
+    ))]
     pub(crate) fn scalar(self) -> Option<ValueKind> {
+        self.direct()?.scalar()
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.observation(out)))]
+    pub(crate) fn known_class(self) -> Option<ValueClass> {
         use ValueKind as K;
-        Some(match self {
-            Self::Number | Self::NumberLiteral(_) | Self::Int32 => K::Number,
-            Self::String | Self::Literal(_) => K::String,
-            Self::Boolean | Self::BooleanLiteral(_) => K::Boolean,
-            Self::BigInt => K::BigInt,
-            _ => return None,
-        })
+        match self {
+            Self::Void => Some(Absent::Undefined.class()),
+            Self::Null => Some(Absent::Null.class()),
+            Self::Symbol => Some(ValueClass::Symbol),
+            Self::ClassConstructor(_) => K::Callable.class(),
+            Self::Object { .. } | Self::Tuple(_) | Self::ClassInst(_) => K::Record.class(),
+            Self::Regex(_) => K::Regex.class(),
+            form if form.is_array() => K::Array.class(),
+            _ => self.direct()?.class(),
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.direct()))]
+    pub(crate) fn direct(self) -> Option<ValueKind> {
+        use ValueKind as K;
+        match self {
+            Self::Number | Self::NumberLiteral(_) | Self::Int32 => Some(K::Number),
+            Self::String | Self::Literal(_) => Some(K::String),
+            Self::Boolean | Self::BooleanLiteral(_) => Some(K::Boolean),
+            Self::BigInt => Some(K::BigInt),
+            Self::Func(_) => Some(K::Callable),
+            _ => None,
+        }
     }
 
     pub(crate) fn widened(self, ty: Ty) -> Ty {

@@ -17,9 +17,10 @@ pub(super) enum Point {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum DynamicSource {
     CallableProperty,
-    DateValue,
+    PrototypeConversion,
     IteratorProtocol,
     ThenWrite,
+    RegexWrite,
     BoxedCall,
     DynamicArray,
     DynamicElementWrite,
@@ -34,8 +35,57 @@ impl DynamicSource {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum WriteKey<'a> {
+    Name(&'a str),
+    Symbol(Option<&'a str>),
+    Text,
+    Any,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) enum Conversions {
+    #[default]
+    Intrinsic,
+    Observable,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(returns WriteKey::Name(name).conversion()))]
+pub(super) fn conversion_key(name: &str) -> bool {
+    name == "toString" || name == "valueOf" || name == "__proto__"
+}
+
+impl Conversions {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns temporal || self is Intrinsic))]
+    pub(super) fn direct(self, temporal: bool) -> bool {
+        temporal || matches!(self, Self::Intrinsic)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(changed =>
+        ensures final(self).direct(false) == (old(self).direct(false) && !key.conversion()),
+            changed == (*old(self) != *final(self)),
+    ))]
+    pub(super) fn record(&mut self, key: WriteKey<'_>) -> bool {
+        if matches!(self, Self::Observable) {
+            return false;
+        }
+        let affects = match key {
+            WriteKey::Name(name) => conversion_key(name),
+            WriteKey::Symbol(Some(name)) => name == "toPrimitive",
+            _ => true,
+        };
+        if affects {
+            *self = Self::Observable;
+        }
+        affects
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Fact {
+    Conversion,
+    Source(DynamicSource),
     Flag(Flag),
     Storage(LocId),
     Inventory(InventoryId),
@@ -58,11 +108,10 @@ pub(super) enum Flag {
     /// The closure template's values are compared with each other, so each evaluation allocates
     /// an environment that identifies it, even without captures.
     Identity(TemplateId),
-    Source(DynamicSource),
 }
 
 /// The number of [Fact] kinds.
-pub(super) const KINDS: usize = 15;
+pub(super) const KINDS: usize = 16;
 
 impl Point {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns current(Some((owner, Some(self))), owner)))]
@@ -84,11 +133,12 @@ impl Fact {
     pub(super) fn key(self) -> (usize, usize) {
         match self {
             Self::Flag(Flag::Escape(id)) => (0, id.index()),
+            Self::Conversion => (15, 0),
             Self::Storage(id) => (1, id.index()),
             Self::Flag(Flag::Dynamic(id)) => (2, id.index()),
             Self::Flag(Flag::EscapedConstructor(id)) => (3, id.0 as usize),
             Self::Flag(Flag::Identity(id)) => (4, id.index()),
-            Self::Flag(Flag::Source(source)) => (5, source.index()),
+            Self::Source(source) => (5, source.index()),
             Self::Exception(ty) => (6, ty.index()),
             Self::Origin(id) => (7, id.index()),
             Self::Effects(id) => (8, id.index()),

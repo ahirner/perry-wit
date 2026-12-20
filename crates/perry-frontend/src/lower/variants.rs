@@ -1,5 +1,7 @@
 //! Closed union construction and tag-based payload selection.
 use super::*;
+use crate::engine::solve::SiteResolution;
+use perry_mir::join::NoConsensus;
 use perry_mir::{VariantNewOp, VariantPayloadOp, VariantTagOp, VariantType};
 
 impl<'s> FunctionBuilder<'s, '_> {
@@ -18,32 +20,23 @@ impl<'s> FunctionBuilder<'s, '_> {
             codes::TYPE_MISMATCH,
             "variants have tag and val only"
         );
-        let variant =
-            TypedHandle::<VariantType>::from_handle(value.get_type(ctx), ctx).to_diag(ctx)?;
-        if let Some(narrowed) = self.site(site)?.narrowed {
-            let result = self.shapes.resolved_binding(narrowed)?.carrier;
-            return Ok(self.emit_value(VariantPayloadOp::new(ctx, value, result), ctx));
-        }
-        let mut payload = None;
-        let mut absent = false;
-        for (_, ty) in variant.deref(ctx).cases() {
-            match *ty {
-                Some(ty) => {
-                    ensure_diag!(
-                        payload.is_none_or(|other| other == ty),
-                        codes::TYPE_MISMATCH,
-                        "narrow a heterogeneous variant by its tag before reading val"
-                    );
-                    payload = Some(ty);
-                }
-                None => absent = true,
+        let variant = VariantType::of(ctx, value.get_type(ctx)).to_diag(ctx)?;
+        let types = &self.shapes.types.source;
+        let tags = match self.site(site)?.resolution {
+            Some(SiteResolution::VariantTags(tags)) => {
+                types.literal_names(ctx, types.ty_slice(tags))
             }
-        }
-        let result = match payload {
-            Some(ty) if absent => perry_mir::OptionalType::get(ctx, ty).into(),
-            Some(ty) => ty,
-            None => void_type(ctx),
+            _ => None,
         };
+        let result = match variant.payload_type(ctx, tags.as_ref()) {
+            Ok(ty) => ty,
+            Err(NoConsensus::Empty) => void_type(ctx),
+            Err(NoConsensus::Mixed) => bail_diag!(
+                codes::TYPE_MISMATCH,
+                "narrow a heterogeneous variant by its tag before reading val"
+            ),
+        };
+        drop(variant);
         Ok(self.emit_value(VariantPayloadOp::new(ctx, value, result), ctx))
     }
 

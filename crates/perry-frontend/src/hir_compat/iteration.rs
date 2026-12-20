@@ -75,7 +75,8 @@ pub(crate) fn selected_operand(expr: &Expr, arm: usize) -> Option<(Option<&Expr>
         )),
         Expr::Logical { left, right, .. }
         | Expr::Binary { left, right, .. }
-        | Expr::Compare { left, right, .. } => Some(if arm == 1 {
+        | Expr::Compare { left, right, .. }
+        | Expr::ObjectIs(left, right) => Some(if arm == 1 {
             (Some(left), right)
         } else {
             (None, left)

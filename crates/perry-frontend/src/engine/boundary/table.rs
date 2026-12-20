@@ -626,6 +626,9 @@ builtins! {
     NumberPrototype, Name("valueOf"), 0, Script("numberValueOf");
     NumberPrototype, Name("toString"), 1, Script("numberToString");
     NumberPrototype, Name("toFixed"), 1, Script("numberToFixed");
+    SymbolPrototype, Name("valueOf"), 0, Script("symbolValueOf");
+    SymbolPrototype, Symbol("toPrimitive"), 1, Script("symbolToPrimitive");
+    SymbolPrototype, Name("toString"), 0, Script("symbolToString");
     BigIntPrototype, Name("valueOf"), 0, Script("bigintValueOf");
     BigIntPrototype, Name("toString"), 0, Script("bigintToString");
     DatePrototype, Name("toJSON"), 1, Script("dateToJSON");
@@ -738,6 +741,15 @@ builtins! {
     RegExpPrototype, Name("exec"), 1, Script("regexExec");
     RegExpPrototype, Getter("source"), 0, Script("regexSource");
     RegExpPrototype, Getter("flags"), 0, Script("regexFlags");
+    RegExpPrototype, Getter("hasIndices"), 0, Script("regexHasIndices");
+    RegExpPrototype, Getter("global"), 0, Script("regexGlobal");
+    RegExpPrototype, Getter("ignoreCase"), 0, Script("regexIgnoreCase");
+    RegExpPrototype, Getter("multiline"), 0, Script("regexMultiline");
+    RegExpPrototype, Getter("dotAll"), 0, Script("regexDotAll");
+    RegExpPrototype, Getter("unicode"), 0, Script("regexUnicode");
+    RegExpPrototype, Getter("unicodeSets"), 0, Script("regexUnicodeSets");
+    RegExpPrototype, Getter("sticky"), 0, Script("regexSticky");
+    RegExpPrototype, Name("toString"), 0, Script("regexToString");
     StringPrototype, Name("charAt"), 1, Script("charAt");
     StringPrototype, Name("charCodeAt"), 1, Script("charCodeAt");
     StringPrototype, Name("codePointAt"), 1, Script("codePointAt");

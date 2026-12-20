@@ -1,4 +1,4 @@
-use crate::join::Monotone;
+use crate::join::{Monotone, consensus};
 
 #[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -10,16 +10,8 @@ pub struct RegexShape {
 impl Monotone for RegexShape {
     fn join(self, other: Self) -> Self {
         Self {
-            global: if self.global == other.global {
-                self.global
-            } else {
-                None
-            },
-            captures: if self.captures == other.captures {
-                self.captures
-            } else {
-                None
-            },
+            global: consensus([self.global, other.global].into_iter()).unwrap_or(None),
+            captures: consensus([self.captures, other.captures].into_iter()).unwrap_or(None),
         }
     }
 }

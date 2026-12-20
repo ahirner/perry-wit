@@ -210,7 +210,7 @@ impl From<BinaryOp> for Binary {
 }
 
 impl Binary {
-    fn concatenates(self) -> bool {
+    pub(crate) fn concatenates(self) -> bool {
         matches!(self, Self::Arithmetic(BinaryKind::Add, _))
     }
 
@@ -248,7 +248,12 @@ impl Binary {
                 Ty::NUMBER
             };
         }
-        if operands.contains(&Ty::DYNAMIC) {
+        if operands.contains(&Ty::DYNAMIC)
+            || self.concatenates()
+                && operands
+                    .iter()
+                    .any(|&ty| matches!(types.kind(ty), TyKind::Object { .. }))
+        {
             return if !self.concatenates()
                 && operands
                     .iter()

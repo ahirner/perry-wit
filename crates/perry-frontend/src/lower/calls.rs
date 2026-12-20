@@ -357,7 +357,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.effect(ctx, expr)?;
                 None
             }
-            None if target.needs_receiver() => Some(self.absent_literal(ctx, false, None)?),
+            None if target.needs_receiver() => {
+                Some(self.absent_literal(ctx, Absent::Undefined, None)?)
+            }
             None => None,
         };
         target.invoke(
@@ -735,7 +737,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.assimilate(ctx, target, value, None)
             }
             (Resolve(_), []) => {
-                let undef = self.absent_literal(ctx, false, expected_settled)?;
+                let undef = self.absent_literal(ctx, Absent::Undefined, expected_settled)?;
                 Ok(self.emit_value(PromiseResolvedOp::new(ctx, undef), ctx))
             }
             (Resolve(Settlement::Native(_)), [value]) => {

@@ -194,10 +194,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         // A generator resumes at its yield with the argument to Generator.throw.
         self.facts.flags.throws_symbol |= view.generator_controls.is_some();
         if let TemplateKind::Builtin(builtin) = view.kind {
-            if !self
-                .facts
-                .query(inst_id, Flag::Source(DynamicSource::BoxedCall))
-            {
+            if !self.facts.has_source(inst_id, DynamicSource::BoxedCall) {
                 return Ok(());
             }
             if matches!(
@@ -1242,11 +1239,9 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Reserve presence bits if a write can leave a hole in a compiled array.
     pub(super) fn note_element_write(&mut self, receiver: Ty) {
         if self.type_may_be_array(receiver) {
-            self.facts
-                .observe_dynamic_source(DynamicSource::SparseArrays);
+            self.facts.add_source(DynamicSource::SparseArrays);
         } else if receiver == Ty::DYNAMIC {
-            self.facts
-                .observe_dynamic_source(DynamicSource::DynamicElementWrite);
+            self.facts.add_source(DynamicSource::DynamicElementWrite);
         }
     }
 
@@ -1254,9 +1249,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn element_read(&mut self, inst: InstanceId, source: &Expr, ty: Ty, elem: Ty) -> Ty {
         if !matches!(elem, Ty::DYNAMIC | Ty::OPEN)
             && self.type_may_be_array(ty)
-            && self
-                .facts
-                .query(inst, Flag::Source(DynamicSource::SparseArrays))
+            && self.facts.has_source(inst, DynamicSource::SparseArrays)
             && self.has_property(inst, self.operand(source).origin, origins::Probe::Holes)
         {
             self.types.with_absences(elem, Absence::Undefined)

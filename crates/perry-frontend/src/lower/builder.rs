@@ -141,7 +141,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                     )? {
                         // Ordinary constructors use the receiver fallback in dispatch_packed.
                         result = if derived {
-                            let implicit = self.is_undefined(ctx, value)?;
+                            let implicit = self.absence_match(ctx, value, Absence::Undefined)?;
                             self.choose(
                                 ctx,
                                 value.get_type(ctx),
@@ -307,10 +307,13 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     /// Emit an internal operation on compiler-owned storage that freezing cannot affect.
     pub(super) fn emit_unchecked<T: Op>(&mut self, op: T, ctx: &mut Context) -> T {
-        let operation = op.get_operation();
-        self.ins.append_op(ctx, &op);
-        self.guard(ctx, operation);
+        self.append_operation(ctx, op.get_operation());
         op
+    }
+
+    pub(super) fn append_operation(&mut self, ctx: &mut Context, operation: Ptr<Operation>) {
+        self.ins.append_operation(ctx, operation);
+        self.guard(ctx, operation);
     }
 
     /// Throw where the integrity level of `object` refuses `step`.
@@ -778,21 +781,6 @@ impl FunctionBuilder<'_, '_> {
             block,
             std::array::from_fn(|index| block.deref(ctx).get_argument(index)),
         )
-    }
-
-    pub(super) fn yield_if<const N: usize>(
-        &mut self,
-        ctx: &mut Context,
-        done: Ptr<BasicBlock>,
-        test: Value,
-        values: [Value; N],
-    ) {
-        let next = self.new_block(ctx, "next");
-        self.emit(
-            CondBrOp::new(ctx, test, done, values.into(), next, vec![]),
-            ctx,
-        );
-        self.switch_to(next);
     }
 
     pub(super) fn finish_result(

@@ -14,9 +14,7 @@ pub(crate) open spec fn delivered(old: Delivery, e: Execution, new: Delivery, ch
     &&& new != Delivery::Never
 }
 
-impl Order for Delivery {
-    open(crate) spec fn le(self, b: Self) -> bool { self.level() <= b.level() }
-    open(crate) spec fn level(self) -> nat { match self { Self::Never => 0, Self::Queued => 1, Self::Immediate => 2 } }
-    proof fn ordered(self, b: Self, d: Self) {}
-}
+ranked_order!(Delivery, open(crate) self <= b { self.level() <= b.level() }, rank {
+    match self { Self::Never => 0, Self::Queued => 1, Self::Immediate => 2 }
+});
 }

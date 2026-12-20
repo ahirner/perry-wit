@@ -52,47 +52,37 @@ pub(super) closed spec fn summary(keys: Seq<Key>) -> Seq<Key> { receive(seq![], 
 spec fn projected(local: Seq<Key>, visible: Seq<Key>) -> bool {
     &&& visible == summary(local) && summary(visible) == visible
     &&& visible.len() == visible.to_set().len() && visible.len() <= local.len()
-    &&& forall |v: Key| #[trigger] visible.to_set().contains(v) <==> exported(local.to_set(), v)
+    &&& forall |v: Key| #[trigger] visible.to_set().contains(v) <==>
+        exists |k: Key| #[trigger] local.to_set().contains(k) && cross(k) == v
 }
 
-spec fn exported(s: Set<Key>, v: Key) -> bool {
-    exists |k: Key| #[trigger] s.contains(k) && cross(k) == v
-}
-
-proof fn concatenate(local: Seq<Key>, a: Seq<Key>, b: Seq<Key>)
-    ensures receive(local, a + b) == receive(receive(local, a), b),
+broadcast proof fn concatenate(local: Seq<Key>, a: Seq<Key>, b: Seq<Key>)
+    ensures #[trigger] receive(local, a + b) == receive(receive(local, a), b),
 {
     (a + b).lemma_fold_left_split(local, |q: Seq<Key>, k: Key| add(q, cross(k)), a.len() as int);
-    assert((a + b).take(a.len() as int) =~= a);
-    assert((a + b).skip(a.len() as int) =~= b);
+    vstd::seq_lib::lemma_seq_append_take_skip(a, b, a.len() as int);
 }
 
 proof fn received(local: Seq<Key>, keys: Seq<Key>)
     ensures
         receive(local, keys) == receive(local, summary(keys)),
-        forall |k: Key| #![trigger receive(local, keys).to_set().contains(k)]
-            #![trigger receive(local, keys).contains(k)]
-            receive(local, keys).to_set().contains(k) <==>
-                local.to_set().contains(k) || exported(keys.to_set(), k),
+        receive(local, keys).to_set() =~= local.to_set() + keys.to_set().map(|k: Key| cross(k)),
         receive(local, keys).len() <= local.len() + keys.len(),
         local.no_duplicates() ==> receive(local, keys).no_duplicates(),
     decreases keys.len(),
 {
-    broadcast use { Seq::<_>::lemma_push_to_set_commute, vstd::seq_lib::lemma_seq_contains_after_push };
-    if keys.len() == 0 { assert(keys.to_set() =~= Set::empty()); return; }
+    broadcast use { Set::<_>::lemma_set_map_insert_commute, Seq::<_>::lemma_push_to_set_commute,
+        vstd::seq_lib::lemma_seq_contains_after_push };
+    if keys.len() == 0 { return; }
     let p = keys.drop_last();
     let k = keys.last();
     received(local, p);
     assert(p.push(k) =~= keys);
     if summary(p).contains(cross(k)) {
         received(seq![], p);
+        assert(summary(p).to_set().contains(cross(k)) && receive(local, p).to_set().contains(cross(k)));
     } else {
         assert(summary(keys).drop_last() == summary(p) && summary(keys).last() == cross(k));
-    }
-    assert(p.to_set().subset_of(keys.to_set()));
-    assert forall |y: Key| #[trigger] exported(keys.to_set(), y)
-        <==> (cross(k) == y || exported(p.to_set(), y)) by {
-        assert(keys.to_set().contains(k));
     }
 }
 
@@ -111,12 +101,10 @@ proof fn incremental(local: Seq<Key>, before: Seq<Key>, delta: Seq<Key>, future:
         summary(before + delta) == summary(before) ==>
             receive(local, before + delta + future) == receive(local, before + future),
 {
-    concatenate(seq![], before, delta);
+    broadcast use concatenate;
     received(summary(before), delta);
-    concatenate(local, before + delta, future);
     received(local, before + delta);
     received(local, before);
-    concatenate(local, before, future);
 }
 
 proof fn extend_summary(keys: Seq<Key>, key: Key)
@@ -128,8 +116,9 @@ proof fn extend_summary(keys: Seq<Key>, key: Key)
 {
     broadcast use Seq::<_>::lemma_push_to_set_commute;
     if keys.contains(key) {
-        received(seq![], keys);
+        exact_image(keys);
         assert(keys.to_set().contains(key));
+        assert(summary(keys).to_set().contains(cross(key)));
     } else {
         assert(keys.push(key).drop_last() == keys);
     }
@@ -144,15 +133,7 @@ proof fn factor_lookup<T: NameModel>(t: &T, q: Selector, s: Seq<Key>)
     ensures observes(t, q, s) == observes(t, q, summary(s)),
 {
     exact_image(s);
-    if observes(t, q, s) {
-        let k = choose |k: Key| #[trigger] s.to_set().contains(k) && matches_slot(t, q, Selector::Member(k.0, k.1));
-        assert(summary(s).to_set().contains(cross(k)));
-    }
-    if observes(t, q, summary(s)) {
-        let y = choose |y: Key| #[trigger] summary(s).to_set().contains(y)
-            && matches_slot(t, q, Selector::Member(y.0, y.1));
-        let k = choose |k: Key| #[trigger] s.to_set().contains(k) && cross(k) == y;
-    }
+    assert forall |k: Key| #[trigger] s.to_set().contains(k) implies summary(s).to_set().contains(cross(k)) by {}
 }
 
 struct Snapshot {

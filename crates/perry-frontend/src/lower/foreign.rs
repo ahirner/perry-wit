@@ -153,7 +153,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 && matches!(arg, Expr::Undefined)
                 && absence(ctx, ty).is_some_and(|states| states.admits_null())
             {
-                self.absent_literal(ctx, true, Some(ty))?
+                self.absent_literal(ctx, Absent::Null, Some(ty))?
             } else {
                 self.expression_with(ctx, arg, Some(ty))?
             };

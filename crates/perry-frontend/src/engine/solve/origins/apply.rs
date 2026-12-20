@@ -889,8 +889,20 @@ impl Evaluate for Solver<'_, '_> {
     ) -> Provenance {
         let site = actuals.site;
         let caller = site.owner;
-        if let TemplateKind::Builtin(builtin) =
-            self.index.view(self.instances[target].template).kind
+        let view = self.index.view(self.instances[target].template);
+        let (key, effect) = actuals.resolve(role, view.property_call);
+        match effect {
+            sites::Effect::Read(key) => {
+                self.record_typed_key(caller, Homes::ALL, key, MemberRead::Exact)
+            }
+            sites::Effect::Write(key) => self.note_protocol_write(caller, None, key),
+            sites::Effect::Sources(sources) => {
+                for &source in sources {
+                    self.note_assignment(caller, source);
+                }
+            }
+        }
+        if let TemplateKind::Builtin(builtin) = view.kind
             && let crate::engine::boundary::BoxedBuiltin::Resume(kind, mode) = builtin.action
         {
             let input = actuals.args.first();
@@ -905,11 +917,6 @@ impl Evaluate for Solver<'_, '_> {
             return result;
         }
         let edges = &mut self.facts.origins.edges;
-        let key = Edge {
-            caller,
-            operation: site.operation,
-            role,
-        };
         let edge = edges.insert(key);
         // Recursive projections join their growing bases. Keep the actual
         // call site for allocations, even inside the same recursive body.

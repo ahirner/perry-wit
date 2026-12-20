@@ -88,7 +88,7 @@ impl<'h> Solver<'h, '_> {
             }
         };
         item.materialize(std::convert::identity, |parts| {
-            let (Operation::Expression(index) | Operation::Keyed(index, _)) = site.operation else {
+            let Some(index) = site.expression() else {
                 return Provenance::UNKNOWN;
             };
             let pair = self
@@ -531,6 +531,34 @@ impl<'h> Solver<'h, '_> {
         fields
     }
 
+    pub(super) fn note_assignment(&mut self, reader: InstanceId, source: Value) {
+        if self.runs_natively(reader) || !self.may_be_object(source.ty) {
+            return;
+        }
+        // A structural type can hide extra keys. The literal site survives call
+        // substitution, and its own-property inventory tracks writes through aliases.
+        if let Provenance::Known(Members::One(id)) = source.origin
+            && let Origin::Alloc(site) = self.facts.origins.objects[id].name
+            && let Some(index) = site.expression()
+            && self.facts.origins.literals.contains(index.index())
+        {
+            let keys = self
+                .inspect_properties(reader, source.origin, Inventory::Own)
+                .keys
+                .to_vec();
+            for (_, key) in keys {
+                self.facts.write_key(match key {
+                    Property::Field(id) => WriteKey::Name(self.types.name_str(id)),
+                    Property::Item(_) | Property::Element => continue,
+                    Property::Symbol(_) | Property::AnySymbol => WriteKey::Symbol(None),
+                    _ => WriteKey::Any,
+                });
+            }
+        } else {
+            self.facts.write_key(WriteKey::Any);
+        }
+    }
+
     fn copy_fields(
         &mut self,
         reader: InstanceId,
@@ -629,12 +657,7 @@ impl<'h> Solver<'h, '_> {
             while let Some((key, slot)) = rows.entry(&solver.facts.origins.slots) {
                 let target = match (key, layout) {
                     (Member(Data, Property::Field(name)), TyKind::Object { props, .. }) => {
-                        let Some(field) = solver
-                            .types
-                            .object_slice(props)
-                            .iter()
-                            .find(|f| f.name == name)
-                        else {
+                        let Some((_, field)) = solver.types.matching_field(props, 0, name) else {
                             continue;
                         };
                         field.ty
@@ -797,9 +820,7 @@ impl<'h> Solver<'h, '_> {
         let Origin::Alloc(site) = self.facts.origins.objects[id].name else {
             return None;
         };
-        let (Operation::Expression(index) | Operation::Keyed(index, _)) = site.operation else {
-            return None;
-        };
+        let index = site.expression()?;
         self.inst_sites[site.owner].get(index)?.resolution
     }
 
@@ -1261,6 +1282,7 @@ impl<'h> Solver<'h, '_> {
             return self.property_access(site, base.origin, base, key, PropertyOp::Get);
         }
         if let Some(fields) = self.index.expressions.object_fields(expr) {
+            self.facts.origins.literals.insert(index.index());
             let origin = self.facts.allocation(site);
             for (name, value) in fields {
                 let key = Member(Data, Property::Field(self.types.intern_name(name)));
@@ -1272,13 +1294,9 @@ impl<'h> Solver<'h, '_> {
             Expr::ObjectAssign { target, sources } => {
                 let target = self.object_coercion(site, self.input_at(site, target).origin);
                 for source in sources {
-                    self.copy_fields(
-                        reader,
-                        index,
-                        target,
-                        self.input_at(site, source),
-                        CopyMode::Assign,
-                    );
+                    let source = self.input_at(site, source);
+                    self.note_assignment(reader, source);
+                    self.copy_fields(reader, index, target, source, CopyMode::Assign);
                 }
                 target
             }

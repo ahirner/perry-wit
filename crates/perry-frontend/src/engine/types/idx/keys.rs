@@ -1,5 +1,5 @@
 #[cfg(not(verus_keep_ghost))]
-use core::marker::Copy as IdModel;
+use core::marker::{Copy as IdModel, Copy as Structural};
 pub(super) mod sealed {
     #[cfg(verus_keep_ghost)]
     use vstd::prelude::*;
@@ -22,6 +22,31 @@ pub(crate) trait Idx: IdModel + Eq {
     fn index(self) -> usize;
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    ensures ({
+        let a = *old(answers);
+        let s = a.remaining();
+        let used = s.len() - (*final(answers)).remaining().len();
+        &&& out == if s.len() > 0 && s.all(|x| x == s[0]) { s[0] } else { None }
+        &&& crate::work() ==> {
+            &&& forall |i: int| 0 <= i < used ==> a.produces()[i]
+            &&& used > 1 ==> s[0].is_some() && forall |i: int| 0 <= i < used - 2 ==> s.drop_first()[i] == s[0]
+            &&& used == s.len() || (used > 0 && (s[0].is_none() || s[used - 1] != s[0]))
+        }
+    }),
+))]
+pub(crate) fn known<'a, I: Idx + 'a, T: Eq + Structural, F: FnMut(&'a I) -> Option<T>>(
+    answers: &mut core::iter::Map<core::slice::Iter<'a, I>, F>,
+) -> Option<T> {
+    let first = answers.next()?;
+    let same = first.is_some()
+        && answers.all(
+            #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (next == first)))]
+            |next: Option<T>| -> bool { next == first },
+        );
+    if same { first } else { None }
+}
+
 macro_rules! id_type {
     ($($name:ident),* $(,)?) => {
         $(
@@ -35,9 +60,7 @@ macro_rules! id_type {
             impl Ord for $name {
                 #[cfg_attr(verus_keep_ghost, verus_spec(returns self.cmp_spec(other)))]
                 fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-                    let left = self.0;
-                    let right = other.0;
-                    left.cmp(&right)
+                    self.index().cmp(&other.index())
                 }
             }
 

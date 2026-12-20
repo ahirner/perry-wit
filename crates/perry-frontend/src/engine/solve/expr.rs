@@ -1017,10 +1017,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.note_element_write(Ty::DYNAMIC);
                 self.eval_coerced(s, target, Ty::DYNAMIC)?;
                 for expr in sources {
-                    let ty = self.eval_coerced(s, expr, Ty::DYNAMIC)?;
-                    if !self.runs_natively(s.inst) {
-                        self.note_assigned_keys(expr, ty);
-                    }
+                    self.eval_coerced(s, expr, Ty::DYNAMIC)?;
                 }
                 self.plan_runtime_call(s.inst, Runtime::Assign)?;
                 Ok(Ty::DYNAMIC)
@@ -1028,6 +1025,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::Compare {
                 op, left, right, ..
             } => self.eval_compare(s, expr, *op, left, right),
+            Expr::ObjectIs(a, b) => self.eval_compare(s, expr, CompareOp::Eq, a, b),
             Expr::ArrayPush {
                 array_id, value, ..
             }

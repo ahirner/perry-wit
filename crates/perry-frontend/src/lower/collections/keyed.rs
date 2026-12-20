@@ -46,7 +46,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             ctx,
             coll,
             key,
-            |b, ctx| b.absent_literal(ctx, false, Some(opt_v_ty)),
+            |b, ctx| b.absent_literal(ctx, Absent::Undefined, Some(opt_v_ty)),
             |b, ctx, entry| {
                 let value = b.storage_field(ctx, entry, Field::MapValue)?;
                 b.fit(ctx, value, opt_v_ty)

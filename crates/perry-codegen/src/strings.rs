@@ -108,20 +108,12 @@ impl FunctionLowering<'_, '_> {
             let Some(literal) = Operation::get_op::<StringConstOp>(definition, ctx) else {
                 continue;
             };
-            // How `order` (variable minus literal) compares with zero; `None` for (in)equality.
-            let ordering = match (kind, constant == 0) {
-                (CompareKind::Eq | CompareKind::Ne, _) => None,
-                (CompareKind::Lt, false) | (CompareKind::Gt, true) => Some(NumOpcode::I32LtS),
-                (CompareKind::Le, false) | (CompareKind::Ge, true) => Some(NumOpcode::I32LeS),
-                (CompareKind::Gt, false) | (CompareKind::Lt, true) => Some(NumOpcode::I32GtS),
-                (CompareKind::Ge, false) | (CompareKind::Le, true) => Some(NumOpcode::I32GeS),
-            };
-            let equality = ordering.is_none();
             let (bytes, length) = {
                 let text = literal.get_attr_perry_string_value(ctx)?;
                 let text: &str = text.as_ref();
                 if text.contains(char::REPLACEMENT_CHARACTER)
-                    || !(equality && text.len() <= 8 || text.len() == 1 && text.is_ascii())
+                    || !(kind.is_equality() && text.len() <= 8
+                        || text.len() == 1 && text.is_ascii())
                 {
                     continue;
                 }
@@ -132,7 +124,7 @@ impl FunctionLowering<'_, '_> {
             let string = operands[1 - constant];
             let size = self.load(ctx, MemKind::I32, string, LEN);
             let expected = self.i32_const(ctx, length as i32);
-            let Some(opcode) = ordering else {
+            if kind.is_equality() {
                 let same_length = self.num(ctx, NumOpcode::I32Eq, vec![size, expected]);
                 let equal = if length == 0 {
                     same_length
@@ -175,7 +167,7 @@ impl FunctionLowering<'_, '_> {
                 } else {
                     equal
                 });
-            };
+            }
             // For a one-byte ASCII literal, UTF-8 byte ordering decides the first scalar.
             // A matching first byte is equal only when the variable also ends there.
             let ty = i32_type(ctx);
@@ -191,8 +183,7 @@ impl FunctionLowering<'_, '_> {
             let tail = self.num(ctx, NumOpcode::I32Ne, vec![size, expected]);
             let order = self.select(ctx, difference, difference, tail);
             let order = self.join_value(ctx, join, order);
-            let zero = self.i32_const(ctx, 0);
-            return Some(self.num(ctx, opcode, vec![order, zero]));
+            return Some(self.compare_order(ctx, kind, order, constant == 0));
         }
         None
     }

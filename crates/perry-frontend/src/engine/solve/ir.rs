@@ -3,7 +3,8 @@ use super::super::BitSet;
 use super::super::plans::ExprIdx;
 use super::super::types::{
     ArmsId, CaptureOwner, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
-    InstanceId, Interned, LocId, LocationSpan, TemplateId, TimerId, Ty, TyKind, TypeTable,
+    InstanceId, Interned, LocId, LocationSpan, TemplateId, TimerId, Ty, TyKind, TypeListId,
+    TypeTable,
 };
 use super::super::types::{LocalInfo, LocalStorage};
 use crate::hir_compat;
@@ -263,7 +264,6 @@ pub(crate) type DispatchArms = Interned<ArmsId, Box<[DispatchArm]>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ValueCoercion {
-    Zero,
     Tag(FuncIdentity, Ty),
     Widen {
         from: Ty,
@@ -285,9 +285,7 @@ impl ValueCoercion {
             return None;
         }
         match types.kind(from) {
-            TyKind::Func(id) if types.is_zero_sized_func(from, capture_free) => {
-                Some(Self::Tag(id, to))
-            }
+            TyKind::Func(id) if id.zero_sized(capture_free) => Some(Self::Tag(id, to)),
             TyKind::Func(id) if escaping.contains(id.template.index()) => {
                 Some(Self::Widen { from, to })
             }
@@ -373,7 +371,7 @@ pub(crate) enum SiteResolution {
         target: CallTarget,
         apply: bool,
     },
-    FuncTypeOf(Option<Ty>),
+    FixedTypeOf(perry_mir::TypeOf),
     /// Strict equality between function sets: both operands as callables of the joined set
     /// `ty`, equal when they hold the same function with the same environment. `shared` is the
     /// set of functions both operands can hold.
@@ -404,6 +402,7 @@ pub(crate) enum SiteResolution {
         env: Option<super::super::ClosureValue>,
     },
     ResultType(Ty),
+    VariantTags(TypeListId),
     /// A property lookup may fall through to a known built-in.
     DynamicMember(Option<super::BoxedId>),
     Super(SuperPlan),

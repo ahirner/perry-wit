@@ -23,41 +23,29 @@ pub(super) enum Event {
     Other,
 }
 
-pub(super) struct Log {
-    pub(super) active: Option<(InstanceId, Option<Point>)>,
-    pub(super) events: Seq<Event>,
-}
-
-impl Log {
-    pub(super) closed spec fn point(self, c: InstanceId) -> Option<ExprIdx> {
-        match self.active { Some((owner, Some(Point::Expression(i)))) if owner == c => Some(i), _ => None }
-    }
-}
-
 pub(super) trait PlanModel: Sized {
     spec fn routes(&self) -> Sites<InstanceId, IteratorTargets>;
-    spec fn log(&self) -> Log;
+    spec fn active_site(&self) -> Option<(InstanceId, Option<Point>)>;
+    spec fn events(&self) -> Seq<Event>;
+}
+
+pub(super) closed spec fn point<P: PlanModel>(p: &P, c: InstanceId) -> Option<ExprIdx> {
+    match p.active_site() { Some((owner, Some(Point::Expression(i)))) if owner == c => Some(i), _ => None }
 }
 
 pub(super) closed spec fn emitted<P: PlanModel>(a: &P, b: &P, e: Event) -> bool {
-    b.log().events == a.log().events.push(e)
-}
-
-pub(super) closed spec fn linked<P: PlanModel, E>(
-    a: &P, b: &P, c: InstanceId, f: Runtime, out: Result<InstanceId, E>) -> bool {
-    out matches Ok(t) ==> b.routes() == a.routes() && b.log().active == a.log().active
-        && emitted(a, b, Event::Link(c, f, t))
+    b.events() == a.events().push(e)
 }
 
 pub(super) closed spec fn planned<P: PlanModel, E>(a: &P, b: &P, c: InstanceId, out: Result<(), E>) -> bool {
     if out.is_ok() {
         let x = a.routes();
         let z = b.routes();
-        let site = a.log().point(c);
+        let site = point(a, c);
         let t = at_site(z@, site, c).unwrap();
-        &&& usable(&z) && b.log().active == a.log().active
+        &&& usable(&z) && b.active_site() == a.active_site()
         &&& at_site(z@, site, c).is_some() && z@ == x@.insert((site, c), t)
-        &&& b.log().events =~= a.log().events + seq![
+        &&& b.events() =~= a.events() + seq![
             Event::Link(c, Runtime::OpenIterator, t.open),
             Event::Link(c, Runtime::StepIterator, t.step),
             Event::Link(c, Runtime::IteratorValue, t.value),
@@ -70,7 +58,6 @@ pub(super) closed spec fn planned<P: PlanModel, E>(a: &P, b: &P, c: InstanceId, 
 proof fn registry_keys()
     ensures obeys_cmp::<(Option<ExprIdx>, InstanceId)>(), obeys_cmp_concrete_eq::<(Option<ExprIdx>, InstanceId)>(),
 {
-    broadcast use vstd::laws_cmp::group_laws_cmp;
     reveal(vstd::laws_eq::obeys_eq_spec_properties);
     reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
     reveal(vstd::laws_cmp::obeys_cmp_ord);
@@ -87,37 +74,25 @@ pub(super) closed spec fn imported<H: Copy>(a: Actuals<H>, role: Role, target: I
     }
 }
 
-spec fn state(p: Provenance) -> Value {
-    Value { ty: Ty::DYNAMIC, origin: p }
-}
-
-spec fn scalar(ty: Ty) -> Value {
-    Value { ty, origin: Provenance::EMPTY }
-}
-
-spec fn result(e: Event) -> Provenance {
-    match e { Event::Import(_, _, _, _, _, r) => r, _ => arbitrary() }
-}
-
 pub(super) closed spec fn planned_iteration<P: PlanModel>(
     a: &P, b: &P, c: InstanceId, src: Provenance, out: Provenance) -> bool {
     use Event::Import;
-    let p = a.log().point(c);
-    let s = a.log().events;
-    let e = b.log().events;
+    let p = point(a, c);
+    let s = a.events();
+    let e = b.events();
     let n = s.len() as int;
     if let Some(t) = at_site(a.routes()@, p, c) {
         let q = Event::Probe(c, src, Probe::Iterator, Some(CallProbe::Known));
-        let opened = result(e[n + 1]);
-        let receiver = state(opened);
+        let opened = e[n + 1]->Import_5;
+        let receiver = Value::dynamic(opened);
         ||| (e == s.push(Event::Probe(c, src, Probe::Iterator, None)) && out == Provenance::EMPTY)
         ||| (e == s.push(Event::Probe(c, src, Probe::Iterator, Some(CallProbe::Opaque))).push(Event::Reentry(c, src))
             && out == Provenance::UNKNOWN)
         ||| e =~~= s.push(q)
-            .push(Import(c, p, Runtime::OpenIterator, t.open, seq![state(src), scalar(Ty::BOOLEAN)], opened))
-            .push(Import(c, p, Runtime::StepIterator, t.step, seq![receiver, scalar(Ty::NUMBER)], result(e[n + 2])))
+            .push(Import(c, p, Runtime::OpenIterator, t.open, seq![Value::dynamic(src), Value::scalar(Ty::BOOLEAN)], opened))
+            .push(Import(c, p, Runtime::StepIterator, t.step, seq![receiver, Value::scalar(Ty::NUMBER)], e[n + 2]->Import_5))
             .push(Import(c, p, Runtime::IteratorValue, t.value, seq![receiver], out))
-            .push(Import(c, p, Runtime::CloseIterator, t.close, seq![receiver, scalar(Ty::BOOLEAN)], result(e[n + 4])))
+            .push(Import(c, p, Runtime::CloseIterator, t.close, seq![receiver, Value::scalar(Ty::BOOLEAN)], e[n + 4]->Import_5))
     } else { e == s && out == Provenance::EMPTY }
 }
 }

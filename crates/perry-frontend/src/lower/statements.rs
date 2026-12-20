@@ -67,7 +67,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                             }
                             Ok(value)
                         },
-                        |b, ctx| b.absent_literal(ctx, false, Some(element_ty)),
+                        |b, ctx| b.absent_literal(ctx, Absent::Undefined, Some(element_ty)),
                     )?;
                     let binding = self.initialized_local(ctx, value);
                     self.shapes.bindings.insert(element.id, binding)?;
@@ -442,9 +442,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         let payload = present_type(ctx, ty);
         match (Kind::of(ctx, payload), source) {
             (None, _) if payload.deref(ctx).is::<NeverType>() => Ok(value),
-            (Some(Kind::Number | Kind::Boolean | Kind::String | Kind::BigInt), _) => Ok(value),
+            (Some(kind), _) if kind.scalar().is_some() => Ok(value),
             (Some(Kind::Exception | Kind::Json), _) if absence(ctx, ty).is_none() => Ok(value),
-            (Some(Kind::Array | Kind::Record), Some(source)) if absence(ctx, ty).is_none() => {
+            (Some(Kind::Array | Kind::Record | Kind::Callable), Some(source))
+                if absence(ctx, ty).is_none() =>
+            {
                 let tag = source.index() as u32;
                 Ok(self.emit_value(perry_mir::TypedExceptionOp::new(ctx, value, tag), ctx))
             }
@@ -528,7 +530,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .local(id)?
                     .starts_undefined() =>
                 {
-                    self.absent_literal(ctx, false, Some(payload))?
+                    self.absent_literal(ctx, Absent::Undefined, Some(payload))?
                 }
                 // The lexical declaration supplies the first observable value.
                 None => self.emit_value(UndefOp::new(ctx, payload), ctx),
@@ -618,7 +620,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let value = self.fit_binding(ctx, value, binding)?;
             self.store(ctx, slot, value);
         } else if starts_undefined {
-            let undef = self.absent_literal(ctx, false, Some(storage))?;
+            let undef = self.absent_literal(ctx, Absent::Undefined, Some(storage))?;
             self.store(ctx, slot, undef);
         } else if is_never {
             let value = self.never_value(ctx);

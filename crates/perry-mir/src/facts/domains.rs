@@ -20,11 +20,10 @@ use pliron::{
 
 impl Presence {
     pub(super) fn declared(ctx: &Context, ty: TypeHandle) -> Self {
-        let (inner, absent) = crate::optional_parts(ctx, ty)
-            .map_or((ty, None), |(inner, states)| (inner, Some(states)));
+        let carrier = crate::optional::Carrier::of(ctx, ty);
         Self {
-            present: !inner.deref(ctx).is::<crate::NeverType>(),
-            absent,
+            present: !carrier.present.deref(ctx).is::<crate::NeverType>(),
+            absent: carrier.absent,
         }
     }
 }

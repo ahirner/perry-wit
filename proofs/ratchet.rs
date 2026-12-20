@@ -53,29 +53,16 @@ proof fn next(p: Extension, was: Graph, s: InventoryId, t: InventoryId, a: Seq<K
     ensures ({
         let k = cross(a[i]);
         let l = was.row(t).local;
-        &&& forall |j: int| 0 <= j <= i ==> {
-            let v = cross(#[trigger] a[j]);
-            &&& cross(v) == v && was.row(s).visible.contains(v) && p.needed((t, v))
-            &&& a == was.row(s).visible ==> a[j] == v
-            &&& j < i ==> receive(l, a.take(i)).contains(v)
-        }
+        &&& cross(k) == k && was.row(s).visible.contains(k) && p.needed((t, k))
+        &&& a == was.row(s).visible ==> a[i] == k
         &&& add(a, k).take(i + 1) =~= a.take(i + 1)
         &&& receive(l, a.take(i + 1)) == add(receive(l, a.take(i)), k)
     }),
 {
-    let l = was.row(t).local;
     received(seq![], a);
-    received(l, a.take(i));
-    assert forall |j: int| 0 <= j <= i implies
-        was.row(s).visible.contains(cross(#[trigger] a[j])) && p.needed((t, cross(a[j])))
-        && a.to_set().contains(a[j]) by {
-        assert(a.to_set().contains(a[j]));
-        explain(p, was, s, (t, cross(a[j])));
-    }
-    assert forall |j: int| 0 <= j < i implies a.take(i).to_set().contains(#[trigger] a[j]) by {
-        assert(a.take(i)[j] == a[j]);
-    }
+    assert(a.to_set().contains(a[i]));
+    assert(summary(a).to_set().contains(cross(a[i])));
+    explain(p, was, s, (t, cross(a[i])));
     assert(a.take(i + 1).drop_last() =~= a.take(i));
-    assert(a.take(i + 1).last() == a[i]);
 }
 }

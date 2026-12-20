@@ -1,8 +1,9 @@
 mod inference;
+use crate::world::{program, wit as package};
 use anyhow::Context as _;
 use perry_wit::{
     CompileOptions, ErrorKind, SdkOptions,
-    api::{self, Module, Options, Program, Source, Wit},
+    api::{self, Module, Options, Program, Source},
     codes, generate_sdk_files,
 };
 
@@ -226,10 +227,9 @@ fn imported_helpers_report_the_call_chain_across_compiler_phases() {
             "export function helper(n:number):number { return n | 2n; }",
         )],
     );
-    let wit = Wit {
-        application: b"package test:origins; world app { export helper: func(n:f64) -> f64; export run: func(n:f64) -> f64; }".as_slice().into(),
-        dependencies: vec![],
-    };
+    let wit = package(
+        "package test:origins; world app { export helper: func(n:f64) -> f64; export run: func(n:f64) -> f64; }",
+    );
     for error in [
         api::compile(&exported, &wit, &Options::default()).unwrap_err(),
         api::compile_core(&exported).unwrap_err(),
@@ -270,10 +270,9 @@ fn imported_helpers_report_the_call_chain_across_compiler_phases() {
 
 #[test]
 fn nullable_property_access_requires_narrowing() {
-    let wit = Wit {
-        application: b"package example:nullable; world demo { export count: func(values: option<list<u32>>) -> u32; }".as_slice().into(),
-        dependencies: vec![],
-    };
+    let wit = package(
+        "package example:nullable; world demo { export count: func(values: option<list<u32>>) -> u32; }",
+    );
     let source = "export function count(values: number[] | null): number {\n  if (values !== null) { const count = values.length; } return values.length;\n}";
     let error = api::compile(
         &program_with("main.ts", source, &[]),
@@ -590,30 +589,15 @@ fn unsupported_forms_have_exact_diagnostics() {
 #[test]
 fn throwing_exports_require_a_declared_channel_but_catches_and_stderr_succeed() -> anyhow::Result<()>
 {
-    let bare_wit = Wit {
-        application: b"package test:diagnostics; world app { export run: async func() -> f64; }"
-            .as_slice()
-            .into(),
-        dependencies: vec![],
-    };
-    let stderr_wit = Wit {
-        application: b"package test:stderr; world app {import wasi:cli/stderr@0.3.0; export run:async func()->f64;}"
-            .as_slice()
-            .into(),
-        dependencies: vec![],
-    };
-    let program = |source: &str| Program {
-        source: source.as_bytes().into(),
-        modules: vec![],
-    };
+    let bare_wit =
+        package("package test:diagnostics; world app { export run: async func() -> f64; }");
+    let stderr_wit = package(
+        "package test:stderr; world app {import wasi:cli/stderr@0.3.0; export run:async func()->f64;}",
+    );
     let throwing =
         program("export async function run():Promise<number> {throw new Error('broken');}");
-    let resource_stderr = Wit {
-        application: b"package test:stderr; world app { import wasi:cli/stderr@0.2.0; export run: async func() -> f64; }
-            package wasi:cli@0.2.0 { interface stderr { resource output-stream; get-stderr: func() -> output-stream; } }"
-            .as_slice().into(),
-        dependencies: vec![],
-    };
+    let resource_stderr = package("package test:stderr; world app { import wasi:cli/stderr@0.2.0; export run: async func() -> f64; }
+            package wasi:cli@0.2.0 { interface stderr { resource output-stream; get-stderr: func() -> output-stream; } }");
     for wit in [&bare_wit, &resource_stderr] {
         let Err(error) = api::compile(&throwing, wit, &Options::default()) else {
             panic!("throwing export compiled without a P3 error channel");
@@ -647,10 +631,9 @@ fn throwing_exports_require_a_declared_channel_but_catches_and_stderr_succeed() 
 #[test]
 fn guarded_callback_reads_preserve_raw_status_and_only_require_a_wit_channel_for_real_failures()
 -> anyhow::Result<()> {
-    let optional = Wit {
-        application: b"package test:guard; world app { export run: async func(input: option<string>) -> string; }".as_slice().into(),
-        dependencies: vec![],
-    };
+    let optional = package(
+        "package test:guard; world app { export run: async func(input: option<string>) -> string; }",
+    );
     let compile = |body: &str| {
         let source = format!(
             "function invoke(f) {{ return f(); }} export async function run(input: string | undefined):Promise<string> {{ {body} }}"
@@ -705,20 +688,46 @@ export async function run(){
 }
 
 #[test]
+fn variant_payloads_must_agree_after_narrowing() {
+    let wit = package("package repro:case@0.1.0;
+            interface types { variant token { word(string), alias(string), flag(bool), count(u32), empty } }
+            world repro { use types.{token}; export run: func(t: token) -> string; }");
+    let compile = |guard: &str| {
+        let source = format!(
+            "import type {{ Token }} from 'repro:case/types@0.1.0';
+             export function run(t: Token): string {{
+               if (t.tag === 'count') return '';
+               {guard}
+               return String(t.val);
+             }}"
+        );
+        api::compile(&program(&source), &wit, &Options::default())
+    };
+    for guard in ["", "if (t.tag === 'empty') return '';"] {
+        let error = compile(guard).unwrap_err();
+        let diag = error.primary();
+        assert_eq!(diag.code(), codes::TYPE_MISMATCH, "{diag}");
+        assert_eq!(diag.span().unwrap().start_line, 5, "{diag}");
+        assert!(
+            diag.to_string().contains("narrow a heterogeneous variant"),
+            "{diag}"
+        );
+    }
+    compile("if (t.tag === 'flag') return String(t.val);").unwrap();
+}
+
+#[test]
 fn export_and_import_mismatches_report_spans_and_actionable_help() {
-    let wit = Wit {
-        application: b"package test:mismatch;
+    let wit = package(
+        "package test:mismatch;
 interface host {
     ping: func(a: u32, b: u32) -> u32;
 }
 world app {
     import host;
     export run: async func(id: u64) -> u64;
-}"
-        .as_slice()
-        .into(),
-        dependencies: vec![],
-    };
+}",
+    );
     let check = |source: &str, code, line, needle: &str| {
         let err = api::compile(
             &program_with("src/main.ts", source, &[]),
@@ -767,16 +776,7 @@ world app {
 #[test]
 fn every_kind_has_a_fixture() {
     let temp = tempfile::tempdir().unwrap();
-    let wit = Wit {
-        application: b"package test:kinds; world app { export run: func() -> f64; }"
-            .as_slice()
-            .into(),
-        dependencies: vec![],
-    };
-    let program = |source: &str| Program {
-        source: source.as_bytes().into(),
-        modules: vec![],
-    };
+    let wit = package("package test:kinds; world app { export run: func() -> f64; }");
 
     let kinds: std::collections::HashSet<_> = codes::ALL.iter().map(|code| code.kind()).collect();
     for kind in kinds {
@@ -797,10 +797,7 @@ fn every_kind_has_a_fixture() {
             }
             ErrorKind::Wit => api::compile(
                 &program("export function run(): number { return 1; }"),
-                &Wit {
-                    application: b"not valid wit".as_slice().into(),
-                    dependencies: vec![],
-                },
+                &package("not valid wit"),
                 &Options::default(),
             )
             .unwrap_err(),

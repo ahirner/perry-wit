@@ -2,6 +2,16 @@
 #![feature(proc_macro_hygiene)]
 #![allow(dead_code)]
 
+macro_rules! ranked_order {
+    ($domain:path, open$(($scope:ident))? $this:ident <= $other:ident $order:tt, rank $rank:tt) => { verus! {
+        impl $crate::order::Order for $domain {
+            open$(($scope))? spec fn le($this, $other: Self) -> bool $order
+            open$(($scope))? spec fn level($this) -> nat $rank
+            proof fn ordered($this, $other: Self, c: Self) {}
+        }
+    }};
+}
+
 macro_rules! structural_equality {
     ($($t:ty),+) => { $(verus! {
         impl vstd::std_specs::cmp::PartialEqSpecImpl for $t {
@@ -12,12 +22,13 @@ macro_rules! structural_equality {
 }
 
 macro_rules! checked {
-    ($vis:vis $name:ident $([$($eq:ty),+])?, $($file:literal),+ $(,)?) => {
+    ($vis:vis $name:ident $([$($eq:ty),+])? $({ $($item:item)* })?, $($file:literal),+ $(,)?) => {
         #[vstd::prelude::verus_verify]
         #[verifier::loop_isolation(false)]
         $vis mod $name {
             use vstd::prelude::*;
             $(structural_equality!($($eq),+);)?
+            $($($item)*)?
             $(include!($file);)+
         }
     };
@@ -29,15 +40,14 @@ verus! {
 pub open spec fn work() -> bool { !cfg!(semantics_only) }
 pub open spec fn space() -> bool { !cfg!(ignore_space) }
 }
-#[vstd::prelude::verus_verify]
-pub mod join {
-    use vstd::prelude::*;
+checked!(pub join {
+    use vstd::std_specs::iter::IteratorSpec;
     use crate::order::*;
-    include!("../runtime/abi/src/join.rs");
-    verus! { broadcast use { strict, reflexive }; }
-}
+    verus! { broadcast use { strict, reflexive, vstd::seq_lib::lemma_seq_skip_index2 }; }
+}, "../runtime/abi/src/join.rs");
 mod numeric;
 use numeric::{Integer, Interval};
+checked!(native, "../runtime/abi/src/layout/native.rs");
 checked!(carriers[Range], "../crates/perry-mir/src/facts/carriers.rs", "ranges.rs");
 use carriers::{Range, Fact};
 use requirements::Demand;
@@ -60,21 +70,18 @@ mod dense {
 }
 checked!(absence[Absence], "../crates/perry-mir/src/attrs/absence.rs", "absence.rs");
 pub use absence::Absence;
+checked!(optional, "../crates/perry-mir/src/optional/carrier.rs", "carrier.rs");
+checked!(flags, "../runtime/regex/src/flags.rs", "flags.rs");
 checked!(shape[RegexShape], "../crates/perry-mir/src/regex/shape.rs");
 pub use shape::RegexShape;
-checked!(catalog, "../crates/perry-mir/src/types/kinds/catalog.rs");
+checked!(catalog[ValueKind], "../crates/perry-mir/src/types/kinds/catalog.rs");
 pub use catalog::ValueKind;
+pub use json::{Absent, TypeOf, ValueClass};
 checked!(form, "../crates/perry-frontend/src/engine/types/idx/form.rs", "numbers.rs");
 use form::{Form, CellKind};
 checked!(records[Pairing], "../crates/perry-frontend/src/engine/types/records.rs", "records.rs");
 use records::{Join, Structure};
-mod lattice;
-#[vstd::prelude::verus_verify]
-mod fields {
-    use vstd::prelude::*;
-    use crate::{lattice::*, records::*};
-    include!("../crates/perry-frontend/src/engine/types/fields.rs");
-}
+checked!(lattice, "lattice.rs", "../crates/perry-frontend/src/engine/types/fields.rs");
 mod types { pub(crate) use crate::{ keys::*, Form, records::Structure, dense::materialize }; }
 
 checked!(execution, "../crates/perry-frontend/src/narrowing/execution.rs", "execution.rs");

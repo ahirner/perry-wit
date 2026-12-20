@@ -1,16 +1,13 @@
+use crate::absence::selected;
 use crate::{numeric::endpoints, order::*, worklist::Worklist};
 use std::hash::{BuildHasher, Hash};
 use vstd::set_lib::lemma_len_subset;
 
-structural_equality!(Presence, ValueFacts, Outcomes, Fact);
+structural_equality!(ValueFacts, Outcomes, Fact);
 verus! {
-impl Order for Presence {
-    open(crate) spec fn le(self, b: Self) -> bool {
-        (self.present ==> b.present) && self.absent.le(b.absent)
-    }
-    open(crate) spec fn level(self) -> nat { self.present as nat + self.absent.level() }
-    proof fn ordered(self, b: Self, c: Self) { self.absent.ordered(b.absent, c.absent); }
-}
+ranked_order!(Presence, open(crate) self <= b {
+    (self.present ==> b.present) && self.absent.le(b.absent)
+}, rank { self.present as nat + self.absent.level() });
 impl ValueState {
     pub(super) closed spec fn updated(self, z: Self, i: ValueFacts, out: (bool, bool)) -> bool {
         &&& self.demand() == z.demand()
@@ -82,14 +79,12 @@ impl ValueFacts {
     }
 
     pub(super) open spec fn fits(self, i: Integer) -> bool {
-        match self.domain {
-            Fact::Bottom => true,
-            Fact::Literal => self.range.le(Range::Bounds(i.range())),
-            Fact::Integer(d) => d.range().inside(i.range()),
-            _ => false,
-        }
+        ||| self.domain is Bottom
+        ||| self.domain is Literal && self.range.le(Range::Bounds(i.range()))
+        ||| self.domain matches Fact::Integer(d) && d.range().inside(i.range())
     }
 
+    #[verifier::inline]
     pub(super) open spec fn carrier(self, other: Self, chosen: Fact, storage: bool) -> bool {
         &&& chosen matches Fact::Integer(i) ==> self.fits(i) && other.fits(i)
         &&& self.domain is Integer || other.domain is Integer ==> forall |i: Integer|

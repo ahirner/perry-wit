@@ -214,23 +214,14 @@ impl FunctionLowering<'_, '_> {
     pub(super) fn json_stringify(&mut self, ctx: &mut Context, op: Ptr<Operation>) -> Result<()> {
         let input = op.deref(ctx).get_operand(0);
         let ty = input.get_type(ctx);
-        if let Some(boxing) = Operation::get_op::<perry_mir::JsonBoxOp>(op, ctx) {
-            let mode = boxing.boxing(ctx);
-            if matches!(
-                mode,
-                perry_mir::JsonBoxing::Identity | perry_mir::JsonBoxing::NormalizeOmission
-            ) {
-                let mut value = self.mapped(ctx, input)?;
-                if mode == perry_mir::JsonBoxing::NormalizeOmission {
-                    let omitted = self.is_omitted(ctx, value, ty)?;
-                    let undefined = self.i32_const(ctx, 0);
-                    value = self.select(ctx, omitted, undefined, value);
-                }
-                self.define(ctx, op, value);
-                return Ok(());
-            }
-        }
         let value = self.mapped_value(ctx, input)?;
+        if let Some(boxing) = Operation::get_op::<perry_mir::JsonBoxOp>(op, ctx)
+            && boxing.boxing(ctx) == perry_mir::JsonBoxing::Reference
+        {
+            let value = self.read_slot(ctx, ty, value)?;
+            self.define_value(ctx, op, value);
+            return Ok(());
+        }
         let schema = self.layout_descriptor(ctx, ty)?;
         let schema = self.i32_const(ctx, schema as i32);
         let (bits, tag) = self.json_carrier_bits(ctx, ty, value);

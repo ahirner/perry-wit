@@ -2,7 +2,7 @@
 mod records;
 
 use super::*;
-use perry_mir::join::Monotone;
+use perry_mir::join::NoConsensus;
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn literal_operation(
@@ -176,41 +176,28 @@ impl<'s> FunctionBuilder<'s, '_> {
             };
             values.push(value);
         }
-        let element = match (element, values.split_first()) {
-            (Some(element), _) => element,
-            (None, Some((first, rest))) => {
-                let first = first.get_type(ctx);
-                let inner = present_type(ctx, first);
-                let mut states = absence(ctx, first);
-                let mut uniform = true;
-                for value in rest {
-                    let ty = value.get_type(ctx);
-                    if present_type(ctx, ty) != inner {
-                        uniform = false;
-                        break;
-                    }
-                    states = states.join(absence(ctx, ty));
-                }
-                if !uniform {
+        let element = if let Some(declared) = element {
+            declared
+        } else {
+            let inferred = match perry_mir::common_carrier(ctx, &values) {
+                Ok(ty) => ty,
+                Err(NoConsensus::Mixed) => {
                     let fields = values.iter().map(|v| v.get_type(ctx));
                     let record = self
                         .shapes
                         .positional_record(ctx, RecordKind::Tuple, fields)?;
                     return Ok(self.emit_value(AllocOp::new(ctx, record, values), ctx));
                 }
-                states.map_or(inner, |states| {
-                    perry_mir::OptionalType::get_with(ctx, inner, states).into()
-                })
+                Err(NoConsensus::Empty) => bail_diag!(
+                    codes::MISSING_TYPE_ANNOTATION,
+                    "an empty array literal needs a declared element type"
+                ),
+            };
+            for value in &mut values {
+                *value = self.fit(ctx, *value, inferred)?;
             }
-            (None, None) => bail_diag!(
-                codes::MISSING_TYPE_ANNOTATION,
-                "an empty array literal needs a declared element type"
-            ),
+            inferred
         };
-        let values = values
-            .into_iter()
-            .map(|v| self.fit(ctx, v, element))
-            .collect::<Result<_>>()?;
         Ok(self.emit_value(ArrayNewOp::new(ctx, element, values), ctx))
     }
 

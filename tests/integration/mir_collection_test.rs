@@ -810,6 +810,8 @@ export function fields() {
     function mark(n:number) { trace.push(n); return n; }
     const value=Temporal.PlainDateTime.from({year:mark(2024), ignored:mark(9), month:mark(2), day:mark(31), hour:mark(25), hour:mark(23)}, {ignored:mark(8), overflow:'reject', overflow:'constrain'});
     if(value.toString()!=='2024-02-29T23:00:00' || trace.join(',')!=='2024,9,2,31,25,23,8') return 8;
+    const wrapper = Object.defineProperty({}, 'toString', { value() { return `${value}`; } });
+    if (`${wrapper}` !== value.toString()) return 9;
     return 0;
 }
 export function legacy() {

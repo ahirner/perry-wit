@@ -1109,7 +1109,7 @@ fn heterogeneous_variants_keep_only_the_active_payload() -> Result<()> {
         package test:variant-values;
         world boundary {
             record point { x: f64, label: string }
-            variant value { empty, number(f64), text(string), point(point), bytes(list<u8>) }
+            variant value { empty, number(f64), text(string), alias(string), maybe(option<string>), point(point), bytes(list<u8>) }
             type fallback-value = value;
             record packet { values: list<value>, optional: option<value>, current: value }
             variant only { wide(tuple<u64, s64>) }
@@ -1146,11 +1146,10 @@ fn heterogeneous_variants_keep_only_the_active_payload() -> Result<()> {
         }
         export function describe(value: Value) {
             switch (value.tag) {
-                case 'empty': return 'none';
                 case 'number': return String(value.val + 1);
-                case 'text': return value.val + '!';
                 case 'point': return value.val.label + ':' + value.val.x;
-                default: return new TextDecoder().decode(value.val);
+                case 'bytes': return new TextDecoder().decode(value.val);
+                default: return value.val === undefined ? 'none' : value.val === null ? 'nil' : value.val + '!';
             }
         }
         "#,
@@ -1174,6 +1173,13 @@ fn heterogeneous_variants_keep_only_the_active_payload() -> Result<()> {
         .enumerate()
     {
         component.check("make", (index as u32,), value)?;
+        component.check("describe", (value,), &Ok::<_, ()>(expected.to_owned()))?;
+    }
+    for (value, expected) in [
+        (Value::Alias("alias".into()), "alias!"),
+        (Value::Maybe(Some("word".into())), "word!"),
+        (Value::Maybe(None), "nil"),
+    ] {
         component.check("describe", (value,), &Ok::<_, ()>(expected.to_owned()))?;
     }
     let packet = Packet {

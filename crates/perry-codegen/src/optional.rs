@@ -9,8 +9,8 @@ use perry_abi::layout::{
     numeric,
 };
 use perry_mir::{
-    AggregateViewOp, ErrorKind, IsNullOp, IsUndefinedOp, NullOp, OmittedOp, OptionalCastOp,
-    ToNumberOp, ToStringOp, UndefinedOp, UnwrapOp, WrapOp, absence,
+    Absence, AggregateViewOp, ErrorKind, IsAbsentOp, OptionalCastOp, ToNumberOp, ToStringOp,
+    UnwrapOp, WrapOp, absence, stored_absence,
 };
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{
@@ -29,110 +29,78 @@ fn sentinel(ctx: &Context, ty: TypeHandle, kind: Absent) -> Result<Sentinel> {
 impl FunctionLowering<'_, '_> {
     /// Lower an optional-value operation, returning `false` for other operations.
     pub(crate) fn optional_op(&mut self, ctx: &mut Context, op: Ptr<Operation>) -> Result<bool> {
-        let absent = if Operation::get_op::<NullOp>(op, ctx).is_some() {
-            Some(Absent::Null)
-        } else if Operation::get_op::<UndefinedOp>(op, ctx).is_some() {
-            Some(Absent::Undefined)
-        } else if Operation::get_op::<OmittedOp>(op, ctx).is_some() {
-            Some(Absent::Omitted)
-        } else {
-            None
-        };
-        if let Some(kind) = absent {
+        if let Some(kind) = stored_absence(ctx, op) {
             let ty = op.deref(ctx).get_result(0).get_type(ctx);
             let value = self.absent_value(ctx, ty, kind)?;
             self.define_value(ctx, op, value);
             return Ok(true);
         }
-        if perry_mir::is_any::<(WrapOp, AggregateViewOp)>(ctx, op) {
+        if perry_mir::is_any::<(WrapOp, AggregateViewOp, OptionalCastOp, UnwrapOp)>(ctx, op) {
             let mir = op.deref(ctx).get_operand(0);
             let value = self.mapped_value(ctx, mir)?;
-            self.define_value(ctx, op, value);
-            return Ok(true);
-        }
-        if Operation::get_op::<OptionalCastOp>(op, ctx).is_some() {
-            let mir = op.deref(ctx).get_operand(0);
-            let source = mir.get_type(ctx);
-            let target = op.deref(ctx).get_result(0).get_type(ctx);
-            let value = self.mapped_value(ctx, mir)?;
-            self.check_optional_cast(ctx, value, source, target)?;
-            self.define_value(ctx, op, value);
-            return Ok(true);
-        }
-        if perry_mir::is_any::<(IsUndefinedOp, IsNullOp)>(ctx, op) {
-            let mir = op.deref(ctx).get_operand(0);
-            let value = self.mapped_value(ctx, mir)?;
-            let null = Operation::get_op::<IsNullOp>(op, ctx).is_some();
-            let result = self.absence_test(ctx, value, mir.get_type(ctx), null)?;
-            self.define(ctx, op, result);
-            return Ok(true);
-        }
-        if Operation::get_op::<ToNumberOp>(op, ctx).is_some() {
-            let mir = op.deref(ctx).get_operand(0);
-            let value = self.mapped_value(ctx, mir)?;
-            let undefined = self.absence_test(ctx, value, mir.get_type(ctx), false)?;
-            let null = self.absence_test(ctx, value, mir.get_type(ctx), true)?;
-            let result = match value {
-                Carriers::Scalar(v) => {
-                    let nan = self.f64_const(ctx, f64::NAN);
-                    let zero = self.f64_const(ctx, 0.0);
-                    let number = self.select(ctx, null, zero, v);
-                    Carriers::Scalar(self.select(ctx, undefined, nan, number))
-                }
-                Carriers::Numeric { tag, payload } => {
-                    let f_tag = self.i32_const(ctx, numeric::FLOAT);
-                    let nan_bits = self.i64_const(ctx, f64::NAN.to_bits());
-                    let zero_bits = self.i64_const(ctx, 0);
-                    let t1 = self.select(ctx, null, f_tag, tag);
-                    let p1 = self.select(ctx, null, zero_bits, payload);
-                    let t2 = self.select(ctx, undefined, f_tag, t1);
-                    let p2 = self.select(ctx, undefined, nan_bits, p1);
-                    Carriers::Numeric {
-                        tag: t2,
-                        payload: p2,
-                    }
-                }
-            };
-            self.define_value(ctx, op, result);
-            return Ok(true);
-        }
-        if Operation::is_op::<UnwrapOp>(op, ctx) {
-            let mir = op.deref(ctx).get_operand(0);
-            let value = self.mapped_value(ctx, mir)?;
-            if perry_mir::may_throw(ctx, op) {
-                let absent = self.is_absent(ctx, value, mir.get_type(ctx))?;
+            if Operation::is_op::<OptionalCastOp>(op, ctx) {
+                let target = op.deref(ctx).get_result(0).get_type(ctx);
+                self.check_optional_cast(ctx, value, mir.get_type(ctx), target)?;
+            } else if Operation::is_op::<UnwrapOp>(op, ctx) && perry_mir::may_throw(ctx, op) {
+                let absent = self.absence_test(ctx, value, mir.get_type(ctx), Absence::Both)?;
                 self.throw_if(ctx, absent, ErrorKind::TypeError);
             }
             self.define_value(ctx, op, value);
             return Ok(true);
         }
-        if Operation::get_op::<ToStringOp>(op, ctx).is_some() {
+        if let Some(test) = Operation::get_op::<IsAbsentOp>(op, ctx) {
             let mir = op.deref(ctx).get_operand(0);
-            let value = self.mapped(ctx, mir)?;
-            let undefined = self.absence_test(ctx, value, mir.get_type(ctx), false)?;
-            let null = self.absence_test(ctx, value, mir.get_type(ctx), true)?;
-            let undefined_text = self.state.data.string("undefined");
-            let null_text = self.state.data.string("null");
-            let undefined_text = self.i32_const(ctx, undefined_text as i32);
-            let null_text = self.i32_const(ctx, null_text as i32);
-            let text = self.select(ctx, null, null_text, value);
-            let result = self.select(ctx, undefined, undefined_text, text);
+            let value = self.mapped_value(ctx, mir)?;
+            let result = self.absence_test(ctx, value, mir.get_type(ctx), test.states(ctx))?;
             self.define(ctx, op, result);
+            return Ok(true);
+        }
+        let text = Operation::is_op::<ToStringOp>(op, ctx);
+        if text || Operation::is_op::<ToNumberOp>(op, ctx) {
+            let mir = op.deref(ctx).get_operand(0);
+            let value = self.mapped_value(ctx, mir)?;
+            let ty = mir.get_type(ctx);
+            let mut result = value;
+            if let Some(states) = absence(ctx, ty) {
+                for &marker in states.sentinels() {
+                    let matched = self.is_sentinel(ctx, value, ty, marker)?;
+                    let converted = if text {
+                        let address = self.state.data.string(marker.text());
+                        Carriers::Scalar(self.i32_const(ctx, address as i32))
+                    } else {
+                        let n = marker.number();
+                        match value {
+                            Carriers::Scalar(_) => Carriers::Scalar(self.f64_const(ctx, n)),
+                            Carriers::Numeric { .. } => Carriers::Numeric {
+                                tag: self.i32_const(ctx, numeric::FLOAT),
+                                payload: self.i64_const(ctx, n.to_bits()),
+                            },
+                        }
+                    };
+                    result = self.select_carriers(ctx, matched, converted, result)?;
+                }
+            }
+            self.define_value(ctx, op, result);
             return Ok(true);
         }
         Ok(false)
     }
 
-    /// `undefined` in the carriers of `ty`.
-    pub(crate) fn undefined_value(
+    pub(super) fn read_slot(
         &mut self,
         ctx: &mut Context,
         ty: TypeHandle,
+        value: Carriers<Value>,
     ) -> Result<Carriers<Value>> {
-        self.absent_value(ctx, ty, Absent::Undefined)
+        if !perry_mir::admits_undefined(ctx, ty) {
+            return Ok(value);
+        }
+        let omitted = self.is_sentinel(ctx, value, ty, Absent::Omitted)?;
+        let undefined = self.absent_value(ctx, ty, Absent::Undefined)?;
+        self.select_carriers(ctx, omitted, undefined, value)
     }
 
-    fn absent_value(
+    pub(super) fn absent_value(
         &mut self,
         ctx: &mut Context,
         ty: TypeHandle,
@@ -151,59 +119,28 @@ impl FunctionLowering<'_, '_> {
         })
     }
 
-    /// Test whether `value` is the omitted marker, folding to `false` when `ty` excludes `undefined`.
-    pub(crate) fn is_omitted(
-        &mut self,
-        ctx: &mut Context,
-        value: impl Into<Carriers<Value>>,
-        ty: TypeHandle,
-    ) -> Result<Value> {
-        if !absence(ctx, ty).is_some_and(|a| a.admits_undefined()) {
-            return Ok(self.i32_const(ctx, 0));
-        }
-        self.is_sentinel(ctx, value.into(), ty, Absent::Omitted)
-    }
-
-    /// Test whether `value` is `undefined` (`null == false`) or `null`, folding to `false` when
-    /// `ty` excludes that absence. Omission counts as `undefined`.
+    /// Omitted properties compare as undefined.
     pub(crate) fn absence_test(
         &mut self,
         ctx: &mut Context,
         value: impl Into<Carriers<Value>>,
         ty: TypeHandle,
-        null: bool,
+        states: Absence,
     ) -> Result<Value> {
-        let admitted = absence(ctx, ty).is_some_and(|a| {
-            if null {
-                a.admits_null()
-            } else {
-                a.admits_undefined()
-            }
-        });
-        if !admitted {
+        let Some(test) = absence(ctx, ty).and_then(|a| a.refine(states, true)) else {
             return Ok(self.i32_const(ctx, 0));
-        }
+        };
         let value = value.into();
-        if null {
-            self.is_sentinel(ctx, value, ty, Absent::Null)
-        } else {
-            let explicit = self.is_sentinel(ctx, value, ty, Absent::Undefined)?;
-            let omitted = self.is_sentinel(ctx, value, ty, Absent::Omitted)?;
-            Ok(self.num(ctx, NumOpcode::I32Or, vec![explicit, omitted]))
+        let (&first, rest) = test
+            .sentinels()
+            .split_first()
+            .expect("nonempty absence states");
+        let mut matched = self.is_sentinel(ctx, value, ty, first)?;
+        for &marker in rest {
+            let other = self.is_sentinel(ctx, value, ty, marker)?;
+            matched = self.num(ctx, NumOpcode::I32Or, vec![matched, other]);
         }
-    }
-
-    /// Whether `value` is `undefined`, omitted or `null`.
-    pub(crate) fn is_absent(
-        &mut self,
-        ctx: &mut Context,
-        value: impl Into<Carriers<Value>>,
-        ty: TypeHandle,
-    ) -> Result<Value> {
-        let value = value.into();
-        let undefined = self.absence_test(ctx, value, ty, false)?;
-        let null = self.absence_test(ctx, value, ty, true)?;
-        Ok(self.num(ctx, NumOpcode::I32Or, vec![undefined, null]))
+        Ok(matched)
     }
 
     /// Throw a `TypeError` when `value` holds an absence `source` admits but `target` does
@@ -219,18 +156,9 @@ impl FunctionLowering<'_, '_> {
             .ok_or_else(|| Diagnostic::internal("optional cast from a non-optional type"))?;
         let to = absence(ctx, target)
             .ok_or_else(|| Diagnostic::internal("optional cast to a non-optional type"))?;
-        if from == to {
-            return Ok(());
-        }
-        if from.admits_undefined() && !to.admits_undefined() {
-            let rejected = self.absence_test(ctx, value, source, false)?;
-            self.throw_if(ctx, rejected, ErrorKind::TypeError);
-        }
-        if from.admits_null() {
-            let null = self.absence_test(ctx, value, source, true)?;
-            if !to.admits_null() {
-                self.throw_if(ctx, null, ErrorKind::TypeError);
-            }
+        if let Some(rejected) = from.refine(to, false) {
+            let test = self.absence_test(ctx, value, source, rejected)?;
+            self.throw_if(ctx, test, ErrorKind::TypeError);
         }
         Ok(())
     }
@@ -243,7 +171,7 @@ impl FunctionLowering<'_, '_> {
         self.absent_value(ctx, ty, Absent::Null)?.scalar()
     }
 
-    fn is_sentinel(
+    pub(super) fn is_sentinel(
         &mut self,
         ctx: &mut Context,
         value: Carriers<Value>,

@@ -42,12 +42,12 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     /// Whether ToPropertyKey can produce one of these non-indexed built-in names.
-    pub(super) fn may_name(&self, key: Ty, names: &[&str]) -> bool {
+    pub(super) fn may_name(&self, key: Ty, matches: impl Fn(&str) -> bool) -> bool {
         self.types
             .alternatives(&key)
             .iter()
             .any(|&ty| match self.key(ty) {
-                Key::Name(name) => names.contains(&name.get(self.ctx).as_str()),
+                Key::Name(name) => matches(name.get(self.ctx)),
                 Key::Unknown => true,
                 _ => false,
             })
@@ -116,19 +116,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             && key != Ty::BOTTOM
             && (!sequence || position.is_none() && !matches!(self.key(key), Key::Number)))
         .then_some(Ty::DYNAMIC)
-    }
-
-    /// Effects of copying all enumerable own keys from a source to the target of Object.assign.
-    pub(super) fn note_assigned_keys(&mut self, expr: &'h Expr, source: Ty) {
-        if let Some(mut fields) = self.index.expressions.object_fields(expr) {
-            if fields.any(|(name, _)| name == "then") {
-                self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
-            }
-        } else if self.may_be_object(source) {
-            self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
-            self.facts
-                .observe_dynamic_source(DynamicSource::IteratorProtocol);
-        }
     }
 
     /// Records that `reader` reads the built-in functions and static methods whose keys `read`
@@ -249,14 +236,26 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let hir_compat::MemberKey::Named(name, _) = member {
             return self.record_builtin_reads(reader, observed, true, homes, |key| key.named(name));
         }
+        self.record_typed_key(reader, homes, key, observed);
+    }
+
+    pub(super) fn record_typed_key(
+        &mut self,
+        reader: InstanceId,
+        homes: Homes,
+        key: Ty,
+        observed: MemberRead,
+    ) {
         if self.is_index(key) {
             self.record_class_reads(reader, observed, numeric_name);
             return;
         }
-        if let Some(names) = self.literal_names(key) {
-            let ctx = self.ctx;
+        if let Some(names) = self
+            .types
+            .literal_names(self.ctx, self.types.alternatives(&key))
+        {
             self.record_builtin_reads(reader, observed, true, homes, |key| {
-                names.iter().any(|&name| key.named(name.get(ctx).as_str()))
+                names.iter().any(|&name| key.named(name))
             });
         } else if key == Ty::SYMBOL {
             self.record_builtin_reads(reader, observed, true, homes, |key| key.is_symbol());
@@ -265,25 +264,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// The names a key of type `key` can be, if each alternative is a string literal.
-    fn literal_names(&self, key: Ty) -> Option<Vec<shapes::TypeName>> {
-        (self.types.alternatives(&key).iter())
-            .map(|&alternative| match self.types.kind(alternative) {
-                TyKind::Literal(name) => Some(name),
-                _ => None,
-            })
-            .collect()
-    }
-
     /// Records that `reader` serializes the properties that a replacer list of names of type
     /// `names` selects. The serializer reads no key of a function, and skips a function value as
     /// it skips an absent key, so the list observes built-in getters and `__proto__` only.
     pub(super) fn read_listed_keys(&mut self, reader: InstanceId, names: Ty) {
-        let ctx = self.ctx;
-        let listed = self.literal_names(names);
-        let selected = |name: &str| {
-            (listed.as_ref()).is_none_or(|names| names.iter().any(|listed| listed.get(ctx) == name))
-        };
+        let listed = self
+            .types
+            .literal_names(self.ctx, self.types.alternatives(&names));
+        let selected = |name: &str| listed.as_ref().is_none_or(|names| names.contains(name));
         let observed = if listed.is_some() {
             MemberRead::Exact
         } else {
@@ -323,27 +311,29 @@ impl<'h, 'a> Solver<'h, 'a> {
             .intersects(Homes::of(&[Home::ErrorPrototype]))
     }
 
-    /// Guest operations summarize writes before their runtime implementations erase operands.
-    /// A receiver with known storage still carries that write back to its caller.
-    /// Records that `reader` writes, defines or deletes a key of type `key`, written as `index`
-    /// when known. Changing a user object's own `Symbol.iterator` replaces or exposes the
-    /// iterator that only the iterator protocol of `runtime.ts` follows.
-    pub(super) fn note_symbol_key(&mut self, reader: InstanceId, index: Option<&Expr>, key: Ty) {
+    pub(super) fn note_protocol_write(
+        &mut self,
+        reader: InstanceId,
+        index: Option<&Expr>,
+        key: Ty,
+    ) {
         if self.runs_natively(reader) {
             return;
         }
-        let iterator_key = match index {
-            Some(Expr::WellKnownSymbol(name)) => *name == "iterator",
-            _ => self.types.alternatives(&key).iter().any(|&a| {
-                matches!(
-                    self.types.kind(a),
-                    TyKind::Symbol | TyKind::Dynamic | TyKind::Open
-                )
-            }),
-        };
-        if iterator_key {
-            self.facts
-                .observe_dynamic_source(DynamicSource::IteratorProtocol);
+        if let Some(Expr::WellKnownSymbol(name)) = index {
+            self.facts.write_key(WriteKey::Symbol(Some(name)));
+            return;
+        }
+        for &ty in self.types.alternatives(&key) {
+            self.facts.write_key(match self.types.kind(ty) {
+                TyKind::Symbol => WriteKey::Symbol(None),
+                TyKind::Dynamic | TyKind::Open => WriteKey::Any,
+                _ => match self.key(ty) {
+                    Key::Name(name) => WriteKey::Name(name.get(self.ctx)),
+                    Key::Unknown => WriteKey::Text,
+                    _ => continue,
+                },
+            });
         }
     }
 
@@ -479,22 +469,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         if op == JsonGetPrototype {
             self.facts.flags.reads_prototype = true;
         }
-        if op == JsonSetPrototype && !self.runs_natively(reader) {
-            self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
-            self.facts
-                .observe_dynamic_source(DynamicSource::IteratorProtocol);
-        }
-        if matches!(
-            op,
-            JsonDefineProperty | JsonDefineProperties | JsonReflectDelete
-        ) && !self.runs_natively(reader)
-        {
-            let (index, key) = second.flatten().unzip();
-            let key = key.unwrap_or(Ty::DYNAMIC);
-            if self.may_name(key, &["then"]) {
-                self.facts.observe_dynamic_source(DynamicSource::ThenWrite);
+        match op {
+            JsonSetPrototype | JsonDefineProperties => {
+                self.note_protocol_write(reader, None, Ty::DYNAMIC)
             }
-            self.note_symbol_key(reader, index, key);
+            JsonDefineProperty | JsonReflectDelete => {
+                let (index, key) = second.flatten().unzip();
+                self.note_protocol_write(reader, index, key.unwrap_or(Ty::DYNAMIC));
+            }
+            _ => {}
         }
         // A deletion can leave a hole in an array, and a definition holes before an element or
         // a longer length.

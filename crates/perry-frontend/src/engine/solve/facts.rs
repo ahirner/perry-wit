@@ -17,6 +17,7 @@ pub(super) struct Facts {
     pub(super) self_nested: BitSet,
     pub(super) declared_arrays: BitSet,
     pub(super) flags: ProgramFlags,
+    conversions: Conversions,
     pub(super) reads_constructor: bool,
 }
 
@@ -75,21 +76,52 @@ impl Facts {
         }
     }
 
-    pub(super) fn observe_dynamic_source(&mut self, source: DynamicSource) {
+    pub(super) fn has_source(&mut self, reader: InstanceId, source: DynamicSource) -> bool {
+        self.subscriptions.read(reader, Fact::Source(source));
+        self.flags.observes(source)
+    }
+
+    pub(super) fn conversions(&mut self, reader: InstanceId) -> Conversions {
+        self.subscriptions.read(reader, Fact::Conversion);
+        self.conversions
+    }
+
+    pub(super) fn write_key(&mut self, key: WriteKey<'_>) {
+        use crate::engine::boundary::script_member;
+        use WriteKey::*;
+        if self.conversions.record(key) {
+            self.mark(Fact::Conversion);
+        }
+        if matches!(key, Symbol(None | Some("iterator")) | Any) {
+            self.add_source(DynamicSource::IteratorProtocol);
+        }
+        if matches!(key, Name("then") | Text | Any) {
+            self.add_source(DynamicSource::ThenWrite);
+        }
+        let regex = match key {
+            Name("__proto__") | Text | Any => true,
+            Name(name) => {
+                script_member(&[Home::RegExpPrototype], BuiltinKey::Getter(name)).is_some()
+            }
+            Symbol(_) => false,
+        };
+        if regex {
+            self.add_source(DynamicSource::RegexWrite);
+        }
+    }
+
+    pub(super) fn add_source(&mut self, source: DynamicSource) {
         use DynamicSource::*;
         if !self.flags.sources.insert(source.index()) {
             return;
         }
         // A dynamic write can leave a hole only if a compiled array also escaped.
-        match source {
-            DynamicArray if self.flags.observes(DynamicElementWrite) => {
-                self.observe_dynamic_source(SparseArrays)
+        if matches!(source, DynamicArray | DynamicElementWrite) {
+            if self.flags.observes(DynamicArray) && self.flags.observes(DynamicElementWrite) {
+                self.add_source(SparseArrays);
             }
-            DynamicElementWrite if self.flags.observes(DynamicArray) => {
-                self.observe_dynamic_source(SparseArrays)
-            }
-            DynamicArray | DynamicElementWrite => (),
-            _ => self.mark(Fact::Flag(Flag::Source(source))),
+        } else {
+            self.mark(Fact::Source(source));
         }
     }
 
@@ -166,7 +198,6 @@ impl Facts {
             Flag::Dynamic(id) => self.dynamic.contains(id.index()),
             Flag::Identity(id) => self.identified.contains(id.index()),
             Flag::EscapedConstructor(id) => self.escaped_constructors.contains(id.0 as usize),
-            Flag::Source(source) => self.flags.observes(source),
         }
     }
 

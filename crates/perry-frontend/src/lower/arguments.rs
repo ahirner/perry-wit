@@ -279,11 +279,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         param: &program::ParamSig<'s>,
     ) -> Result<Value> {
         let carrier = param.binding.carrier;
-        if admits_undefined(ctx, carrier) {
-            return Ok(self.emit_value(UndefinedOp::with_type(ctx, carrier), ctx));
-        }
-        if carrier.deref(ctx).is::<JsonType>() {
-            return self.absent_literal(ctx, false, Some(carrier));
+        if admits_undefined(ctx, carrier) || carrier.deref(ctx).is::<JsonType>() {
+            return self.absent_literal(ctx, Absent::Undefined, Some(carrier));
         }
         bail_diag!(codes::TYPE_MISMATCH, "missing required argument")
     }

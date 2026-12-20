@@ -77,12 +77,7 @@ fn slot_bits(desc: u32, value: Json) -> Option<(d::Repr, d::NativeValue)> {
     let schema = node(desc & d::SCHEMA_MASK as u32);
     // SAFETY: a schema descriptor names a live schema node.
     let (kind, repr) = unsafe { d::header(desc) };
-    let absent = match tag(value) {
-        NULL => Some(d::Absent::Null),
-        UNDEFINED => Some(d::Absent::Undefined),
-        ABSENT => Some(d::Absent::Omitted),
-        _ => None,
-    };
+    let absent = d::Absent::from_json(tag(value));
     if repr == d::Repr::Numeric {
         let (tag, bits) = match absent {
             Some(missing) => (missing.tag(), 0),
