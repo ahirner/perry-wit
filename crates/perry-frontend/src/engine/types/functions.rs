@@ -111,7 +111,7 @@ impl TypeTable {
         ty: Ty,
         project: impl Fn(TyKind) -> Option<T>,
     ) -> Option<T> {
-        perry_mir::join::known(
+        known(
             &mut self
                 .alternatives(&ty)
                 .iter()

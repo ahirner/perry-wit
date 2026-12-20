@@ -1,5 +1,7 @@
+use vstd::std_specs::iter::IteratorSpec;
 use vstd::std_specs::cmp::{OrdSpec, PartialOrdSpec};
 verus! {
+    broadcast use { vstd::seq_lib::lemma_seq_skip_index2, crate::coverage::prefix_index };
     pub(crate) trait IdModel: Copy {
         spec fn ordinal_index(self) -> usize;
     }

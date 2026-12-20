@@ -1,5 +1,5 @@
 //! Literal types and statically decidable JavaScript tests.
-use super::{ScalarEquality, Ty, TyKind, TypeTable, scalar_equality};
+use super::{ScalarEquality, Ty, TyKind, TypeTable, known, scalar_equality};
 use crate::shapes;
 use perry_hir::ir::CompareOp;
 use perry_mir::CompareKind;
@@ -106,7 +106,7 @@ impl TypeTable {
         ty: Ty,
         matches: impl Fn(&str) -> bool,
     ) -> Option<bool> {
-        perry_mir::join::known(
+        known(
             &mut self.alternatives(&ty).iter().map(|&t| match self.kind(t) {
                 TyKind::Array(_) | TyKind::Tuple(_) => Some(matches("Array")),
                 TyKind::Cell { kind, .. } if kind.is_array() => Some(matches("Array")),
@@ -129,6 +129,8 @@ impl TypeTable {
         let loose = matches!(op, LooseEq | LooseNe);
         self.common(left, |a| {
             self.common(right, |b| {
+                #[cfg(test)]
+                PAIRS.update(|n| n + 1);
                 use super::Form::*;
                 let equal = match (a, b) {
                     (NumberLiteral(x), NumberLiteral(y)) => {
@@ -161,6 +163,27 @@ impl TypeTable {
 
     pub(crate) fn literal(&mut self, ctx: &Context, value: impl Into<String>) -> Ty {
         self.intern_kind(TyKind::Literal(shapes::TypeName::new(ctx, value.into())))
+    }
+}
+
+#[cfg(test)]
+thread_local! { static PAIRS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+#[test]
+fn literal_comparison_stops_at_the_decisive_pair() {
+    let ctx = Context::new();
+    let mut types = TypeTable::new();
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(|s| types.literal(&ctx, s));
+    let left = types.union(&[a, b]);
+    let right = types.union(&[c, d]);
+    for (op, other, result, pairs) in [
+        (CompareOp::Lt, right, None, 1),
+        (CompareOp::Eq, left, None, 2),
+        (CompareOp::Eq, right, Some(false), 4),
+    ] {
+        PAIRS.set(0);
+        assert_eq!(types.compare_literals(op, left, other), result);
+        assert_eq!(PAIRS.get(), pairs);
     }
 }
 

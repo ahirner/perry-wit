@@ -8,40 +8,6 @@ pub enum NoConsensus {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-    requires (*old(answers)).obeys_prophetic_iter_laws(),
-    ensures out == (*old(answers)).remaining().all(|v| v == *first),
-        crate::work() ==> (forall |i: int| 0 <= i < (*old(answers)).remaining().len() - (*final(answers)).remaining().len() - 1
-            ==> (*old(answers)).remaining()[i] == *first),
-))]
-fn agrees<T: Eq + Structural>(answers: &mut impl Iterator<Item = T>, first: &T) -> bool {
-    answers.all(
-        #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (next == *first)))]
-        |next: T| -> bool { next == *first },
-    )
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(out =>
-    requires (*old(answers)).obeys_prophetic_iter_laws(),
-    ensures ({
-        let s = (*old(answers)).remaining();
-        let used = s.len() - (*final(answers)).remaining().len();
-        &&& out == if s.len() > 0 && s.all(|a| a == s[0]) { s[0] } else { None }
-        &&& crate::work() && used > 1 ==> s[0].is_some()
-            && forall |i: int| 0 <= i < used - 2 ==> s.drop_first()[i] == s[0]
-    }),
-))]
-pub fn known<T: Eq + Structural>(answers: &mut impl Iterator<Item = Option<T>>) -> Option<T> {
-    let first = answers.next()?;
-    if first.is_some() && agrees(answers, &first) {
-        #[cfg(verus_keep_ghost)]
-        vstd::prelude::proof! { (*old(answers)).remaining().lemma_all_from_head_tail(|a| a == first); }
-        first
-    } else {
-        None
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(out =>
     requires answers.obeys_prophetic_iter_laws(),
     returns if answers.remaining().len() == 0 { Err(NoConsensus::Empty) }
         else if answers.remaining().all(|a| a == answers.remaining()[0]) { Ok(answers.remaining()[0]) }
@@ -50,9 +16,10 @@ pub fn known<T: Eq + Structural>(answers: &mut impl Iterator<Item = Option<T>>) 
 pub fn consensus<T: Eq + Structural>(answers: impl Iterator<Item = T>) -> Result<T, NoConsensus> {
     let mut iter = answers;
     let first = iter.next().ok_or(NoConsensus::Empty)?;
-    if agrees(&mut iter, &first) {
-        #[cfg(verus_keep_ghost)]
-        vstd::prelude::proof! { answers.remaining().lemma_all_from_head_tail(|a| a == first); }
+    if iter.all(
+        #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (next == first)))]
+        |next: T| -> bool { next == first },
+    ) {
         Ok(first)
     } else {
         Err(NoConsensus::Mixed)

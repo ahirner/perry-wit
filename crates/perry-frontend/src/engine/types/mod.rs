@@ -185,7 +185,7 @@ impl TypeTable {
         std::mem::take(&mut self.unions)
     }
 
-    pub(in crate::engine) fn named_field(
+    pub(crate) fn named_field(
         &self,
         props: PropertiesId,
         position: usize,
@@ -198,7 +198,7 @@ impl TypeTable {
         self.matching_field(props, position, id)
     }
 
-    pub(in crate::engine) fn matching_field(
+    pub(crate) fn matching_field(
         &self,
         props: PropertiesId,
         position: usize,

@@ -1,8 +1,7 @@
 //! Optional, scalar, and discriminated union layouts shared by declarations and solver types.
 use super::*;
-use crate::engine::types::{LocId, Ty, TyKind, VariantCase};
+use crate::engine::types::{LocId, Ty, TyKind, VariantCase, known};
 use crate::shapes::generics::{Resolver, UnionFamily};
-use perry_mir::join::known;
 
 impl Shapes<'_, Preparing<'_>> {
     fn runtime_properties(&self, props: PropertiesId) -> impl Iterator<Item = (&str, Ty)> {
@@ -229,12 +228,10 @@ impl Shapes<'_, Preparing<'_>> {
             labels.clear();
             labels.insert(label);
             rest.iter().all(|&props| {
-                let field = types
-                    .object_slice(props)
-                    .iter()
-                    .find(|f| f.name == candidate.name);
-                field.is_some_and(|field| !field.optional &&
-                    matches!(types.kind(field.ty), TyKind::Literal(label) if labels.insert(label)))
+                let Some((_, field)) = types.matching_field(props, 0, candidate.name) else {
+                    return false;
+                };
+                !field.optional && matches!(types.kind(field.ty), TyKind::Literal(label) if labels.insert(label))
             })
         })
     }

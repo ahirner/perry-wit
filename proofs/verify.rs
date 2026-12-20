@@ -43,7 +43,7 @@ pub open spec fn space() -> bool { !cfg!(ignore_space) }
 checked!(pub join {
     use vstd::std_specs::iter::IteratorSpec;
     use crate::order::*;
-    verus! { broadcast use { strict, reflexive }; }
+    verus! { broadcast use { strict, reflexive, vstd::seq_lib::lemma_seq_skip_index2 }; }
 }, "../runtime/abi/src/join.rs");
 mod numeric;
 use numeric::{Integer, Interval};
