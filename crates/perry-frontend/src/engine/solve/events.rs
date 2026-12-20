@@ -1,7 +1,7 @@
 use super::{ClassId, Idx, InstanceId, InvocationId, LocId, TemplateId, Ty};
 use crate::engine::types::{ExprIdx, InventoryId, NameId, OriginId};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Reader {
     Body(InstanceId),
@@ -56,8 +56,7 @@ pub(super) fn conversion_key(name: &str) -> bool {
 }
 
 impl Conversions {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns temporal || self is Intrinsic))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns temporal || self is Intrinsic))]
     pub(super) fn direct(self, temporal: bool) -> bool {
         temporal || matches!(self, Self::Intrinsic)
     }
@@ -113,6 +112,14 @@ pub(super) enum Flag {
 pub(super) const KINDS: usize = 16;
 
 impl Reader {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.priority()))]
+    pub(super) fn priority(self) -> u64 {
+        match self {
+            Self::Body(id) => id.index() as u64,
+            Self::Callback(id) => (u32::MAX as u64 + 1) + id.index() as u64,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(returns current(Some(site), site.0)))]
     pub(super) fn at(site: (InstanceId, Option<Point>)) -> Self {
         match site.1 {

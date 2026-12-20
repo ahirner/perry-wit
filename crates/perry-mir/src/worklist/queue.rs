@@ -62,15 +62,18 @@ impl<T: Copy + Eq + Hash, S: BuildHasher + Default, const MARKS: usize> Worklist
         change
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).usable(),
-        ensures old(self).admitted(*final(self), Some(job), false)))]
-    pub fn insert(&mut self, job: T) {
+    #[cfg_attr(verus_keep_ghost, verus_spec(added => requires old(self).usable(),
+        ensures old(self).admitted(*final(self), Some(job), false), added == (MARKS == 0 || !old(self).jobs().contains(job))))]
+    pub fn insert(&mut self, job: T) -> bool {
         proof! { self.events@ = self.events@.push(Event::Insert(job)); }
         if MARKS == 0 {
             self.pending.push_front(job);
         } else if self.marks[0].insert(job) {
             self.pending.push_back(job);
+        } else {
+            return false;
         }
+        true
     }
 
     /// Release the job before the consumer runs, so it can schedule a stronger request.
@@ -85,5 +88,17 @@ impl<T: Copy + Eq + Hash, S: BuildHasher + Default, const MARKS: usize> Worklist
             self.marks[0].remove(&job);
         }
         Some(job)
+    }
+}
+
+pub type Ordered<T, S = std::hash::RandomState> = Worklist<T, S, 1>;
+impl<T: Copy, S> Ordered<T, S> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == self.jobs().len()))]
+    pub fn pending(&self) -> usize {
+        self.pending.len()
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires pos.offset() < self.jobs().len(), returns self.jobs()[pos.offset() as int]))]
+    pub fn at(&self, pos: crate::worklist::Position) -> T {
+        self.pending[pos.index()]
     }
 }

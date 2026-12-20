@@ -29,6 +29,8 @@ struct TypeInfo {
     kind: TyKind,
     open: bool,
     has_type_parameter: bool,
+    has_layout: bool,
+    has_tracked_array: bool,
     may_store_promise: bool,
     layout: Option<LocId>,
     depth: u8,
@@ -114,11 +116,18 @@ impl TypeTable {
             kind,
             TyKind::Promise(..) | TyKind::Named(_) | TyKind::Generic { .. }
         );
+        let mut has_layout = layout.is_some() || kind.is_array_cell();
+        let mut has_tracked_array =
+            layout.is_some() || matches!(kind, TyKind::Cell {kind,..} if kind == CellKind::Array);
         let mut depth: u8 = 0;
         let mut has_type_parameter = matches!(kind, TyKind::TypeVar(_));
         for child in self.children(kind) {
             let meta = self.entries[child];
             has_type_parameter |= meta.has_type_parameter;
+            if Self::stores_children(kind) {
+                has_layout |= meta.has_layout;
+                has_tracked_array |= meta.has_tracked_array;
+            }
             if !matches!(kind, TyKind::Signature { .. }) {
                 open |= meta.open && !matches!(kind, TyKind::Caught(_));
                 may_store_promise |= meta.may_store_promise;
@@ -133,6 +142,8 @@ impl TypeTable {
             layout,
             open,
             has_type_parameter,
+            has_layout,
+            has_tracked_array,
             depth,
             may_store_promise,
         });
@@ -238,12 +249,11 @@ impl TypeTable {
     }
 
     pub(super) fn has_layout(&self, ty: Ty) -> bool {
-        self.list_layout(ty).is_some() || self.any_child(ty, &mut |child| self.has_layout(child))
+        self.entries[ty].has_layout
     }
 
     pub(crate) fn has_tracked_array(&self, ty: Ty) -> bool {
-        self.array_location(ty).is_some()
-            || self.any_child(ty, &mut |child| self.has_tracked_array(child))
+        self.entries[ty].has_tracked_array
     }
 
     pub(super) fn tracked_array_ty(&mut self, element: Ty, loc: LocId) -> Ty {
@@ -259,16 +269,6 @@ impl TypeTable {
 
     pub(crate) fn list_layout(&self, ty: Ty) -> Option<LocId> {
         self.array_storage_loc(ty).or_else(|| self.tuple_layout(ty))
-    }
-
-    pub(super) fn array_location(&self, ty: Ty) -> Option<LocId> {
-        match self.kind(ty) {
-            TyKind::Cell {
-                loc,
-                kind: CellKind::Array,
-            } => Some(loc),
-            _ => self.entries[ty].layout,
-        }
     }
 
     pub(super) fn array_at(&mut self, ty: Ty, loc: LocId) -> Ty {
@@ -808,10 +808,14 @@ impl TypeTable {
 
     pub(super) fn any_child(&self, ty: Ty, f: &mut impl FnMut(Ty) -> bool) -> bool {
         let kind = self.kind(ty);
+        Self::stores_children(kind) && self.children(kind).any(f)
+    }
+
+    fn stores_children(kind: TyKind) -> bool {
         !matches!(
             kind,
             TyKind::Signature { .. } | TyKind::Variant(_) | TyKind::Caught(_)
-        ) && self.children(kind).any(f)
+        )
     }
 
     pub(super) fn may_store_promise(&self, ty: Ty) -> bool {

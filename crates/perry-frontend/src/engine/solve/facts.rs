@@ -364,14 +364,8 @@ impl Facts {
     /// Merge compatible mutable array storages that meet in a union (directly or inside tuples,
     /// records, or nested containers) so every alias observes writes through the shared layout.
     pub(super) fn join_layouts(&mut self, types: &mut TypeTable, ty: Ty) -> Ty {
-        match types.kind(ty) {
-            TyKind::Union(_)
-            | TyKind::Tuple(_)
-            | TyKind::Array(_)
-            | TyKind::Object { .. }
-            | TyKind::Promise(..)
-            | TyKind::Generic { .. } => {}
-            _ => return ty,
+        if !types.has_layout(ty) {
+            return ty;
         }
         let rebuilt = types.map_children(ty, |types, child| self.join_layouts(types, child));
         let TyKind::Union(span) = types.kind(rebuilt) else {
@@ -526,26 +520,7 @@ impl Index<LocId> for Facts {
     }
 }
 
-pub(super) type ReaderList = smallvec::SmallVec<[Reader; 3]>;
-pub(super) type Subscriptions =
-    subscriptions::Subscriptions<ReaderList, ShapeReads, rustc_hash::FxBuildHasher>;
-
-impl subscriptions::Readers for ReaderList {
-    fn items(&self) -> &[Reader] {
-        self.as_slice()
-    }
-    fn include(&mut self, reader: Reader) {
-        if let Err(i) = self.binary_search(&reader) {
-            self.insert(i, reader);
-        }
-    }
-    fn empty() -> Self {
-        Self::new()
-    }
-    fn clear(&mut self) {
-        self.clear();
-    }
-}
+pub(super) type Subscriptions = subscriptions::Subscriptions<ShapeReads, rustc_hash::FxBuildHasher>;
 
 impl Subscriptions {
     pub(super) fn check_reader(&self, reader: InstanceId) {

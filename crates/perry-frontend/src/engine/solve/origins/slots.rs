@@ -178,6 +178,12 @@ impl Origins {
         }
     }
 
+    pub(super) fn sole_slot(&self, base: OriginId, key: Selector) -> Option<LocId> {
+        let mut rows = self.candidates(Target::Named(base), key);
+        let (stored, slot) = rows.entry(&self.slots)?;
+        (stored == key && rows.entry(&self.slots).is_none()).then_some(slot)
+    }
+
     pub(super) fn exclusive(
         &self,
         types: &TypeTable,

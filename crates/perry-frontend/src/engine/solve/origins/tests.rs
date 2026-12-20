@@ -85,7 +85,11 @@ fn a_missing_member_wakes_the_reader_and_changes_the_current_lookup() {
             s.facts.subscriptions.active_site = Some((owner, None));
             s.facts.pending.cancel(reader);
             let missing = s.load(site, receiver.origin, key);
+            let paired = s.facts.origins.join(receiver.origin, other.origin);
+            s.load(site, paired, Selector::Enumerated(Data, Property::Any));
+            assert_eq!(s.load(site, paired, key), missing);
             s.mutate(owner, other, key, item);
+            assert_eq!(s.load(site, paired, key), item.origin);
             assert_eq!(s.load(site, receiver.origin, key), missing);
             s.mutate(owner, alias, key, item);
             assert!(reader.pending(&s.facts.pending), "no wakeup");
@@ -227,6 +231,19 @@ fn descriptor_derivations_survive_late_consumers_cycles_and_evictions() {
                 s.facts.origins.inventories.contributions - before,
                 3 * count
             );
+            for i in [0, 1] {
+                s.facts.slot(
+                    Target::Named(single(source)),
+                    Member(Data, Property::Argument(i)),
+                );
+            }
+            assert!(
+                s.inspect_properties(owner, source, kind)
+                    .keys
+                    .ends_with(&[(Data, Property::Argument(0)), (Data, Property::Argument(1))])
+            );
+            keys.push((Data, Property::Any));
+            assert_eq!(s.inspect_properties(owner, late, kind).keys, keys);
         });
     }
 }

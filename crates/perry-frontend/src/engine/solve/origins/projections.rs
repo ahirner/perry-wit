@@ -136,6 +136,7 @@ impl Solver<'_, '_> {
             && let Some(inventory::PropertyReads {
                 deferred,
                 missing: Some(origin),
+                ..
             }) = cached
         {
             return (origin, deferred);
@@ -148,8 +149,16 @@ impl Solver<'_, '_> {
         if bases.is_open() {
             sources.push(Provenance::UNKNOWN);
         }
-        let mut targets = bases.targets(reader);
+        let mut full = defer;
+        let mut empty = property;
+        let mut targets = if cached.is_some_and(|r| r.empty) {
+            Provenance::Pending
+        } else {
+            bases
+        }
+        .targets(reader);
         while let Some(target) = targets.next(&self.facts.origins) {
+            empty = empty && self.facts.origins.head(target).is_none();
             let (delivery, rows) = self.facts.projections(self.types, reader, target, key);
             for (field, value) in rows {
                 if enumerate && let Member(part, name) = field {
@@ -189,6 +198,8 @@ impl Solver<'_, '_> {
             };
             if needs_caller {
                 pending.push(Provenance::one(id));
+            } else {
+                full = false;
             }
         }
         if let Member(..) = key {
@@ -197,13 +208,20 @@ impl Solver<'_, '_> {
             });
         }
         let later = cached.map_or_else(
-            || self.facts.origins.union(&pending).members(),
+            || {
+                if full {
+                    bases.members()
+                } else {
+                    self.facts.origins.union(&pending).members()
+                }
+            },
             |r| r.deferred,
         );
         let read = (self.facts.origins.union(&sources), later);
         let cache = &mut self.facts.subscriptions.cache;
         if enumerate || (property && defer && matches!(bases.members(), Members::Set(_))) {
             cache.entry(bases).or_default().reads = Some(inventory::PropertyReads {
+                empty,
                 deferred: later,
                 missing: enumerate.then_some(read.0),
             });

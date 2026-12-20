@@ -14,44 +14,34 @@ pub(super) trait Notify: ReaderSequence {
     fn insert(&mut self, reader: Reader);
 }
 
-pub(super) trait Readers: ReaderSequence {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out@ == self.sequence()))]
-    fn items(&self) -> &[Reader];
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures registered(*old(self), *final(self), reader)))]
-    fn include(&mut self, reader: Reader);
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.sequence() == seq![]))]
-    fn empty() -> Self;
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self).sequence() == seq![]))]
-    fn clear(&mut self);
-}
-
 #[derive(Default)]
 #[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(H))]
-pub(super) struct Subscriptions<L, V, H> {
+pub(super) struct Subscriptions<V, H> {
     pub(super) active_site: Option<(InstanceId, Option<Point>)>,
-    pub(super) rows: [Vec<Dependency<L>>; KINDS],
+    pub(super) rows: [Vec<Dependency>; KINDS],
     pub(super) evaluation: u16,
     pub(super) changed: bool,
     pub(super) cache: Memo<V, H>,
 }
 
-pub(super) struct Dependency<L> {
-    pub(super) readers: L,
+pub(super) struct Dependency<R = Vec<Reader>> {
+    pub(super) readers: R,
+    pub(super) recent: usize,
     pub(super) projected: Option<u16>,
     pub(super) delivery: Delivery,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.state() == empty()))]
-fn empty_dependency<L: Readers>() -> Dependency<L> {
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.readers@ == seq![], out.recent == 0, out.projected == None, out.delivery == Delivery::Never))]
+fn empty_dependency() -> Dependency {
     Dependency {
-        readers: L::empty(),
+        readers: Vec::new(),
+        recent: 0,
         projected: None,
         delivery: Delivery::Never,
     }
 }
 
-impl<L: Readers, V, H> Subscriptions<L, V, H> {
+impl<V, H> Subscriptions<V, H> {
     #[cfg_attr(verus_keep_ghost, verus_spec(ensures old(self).finished(*final(self))))]
     pub(super) fn finish_evaluation(&mut self) {
         self.cache.clear();
@@ -72,8 +62,22 @@ impl<L: Readers, V, H> Subscriptions<L, V, H> {
         let (kind, id) = fact.key();
         let row = materialize(&mut self.rows[kind], id, empty_dependency);
         let readers = &mut row.readers;
-        if readers.items().last() != Some(&reader) {
-            readers.include(reader);
+        if row.recent >= readers.len() || readers[row.recent] != reader {
+            let (mut lo, mut hi) = (0, readers.len());
+            #[cfg_attr(verus_keep_ghost, verus_spec(invariant partitioned(readers@,reader,lo as int,hi as int), decreases hi-lo))]
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if readers[mid].priority() < reader.priority() {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            if lo == readers.len() || readers[lo] != reader {
+                proof! { place(readers@,reader,lo as int); }
+                readers.insert(lo, reader);
+            }
+            row.recent = lo;
         }
         if project {
             row.projected = Some(evaluation);
@@ -83,6 +87,7 @@ impl<L: Readers, V, H> Subscriptions<L, V, H> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).ready(),
         ensures announced(*old(self), *final(self), *old(pending), *final(pending), fact, phase)))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     pub(super) fn announce<B: Notify>(
         &mut self,
         pending: &mut B,
@@ -107,7 +112,7 @@ impl<L: Readers, V, H> Subscriptions<L, V, H> {
         }
         if let Some(row) = row {
             let mut current = None;
-            let readers = row.readers.items();
+            let readers = row.readers.as_slice();
             #[cfg_attr(verus_keep_ghost, verus_spec(it =>
                 invariant current == retained(active, readers@.take(it.index@)),
                     offers(*old(pending), *pending, readers@.take(it.index@))))]
@@ -119,7 +124,7 @@ impl<L: Readers, V, H> Subscriptions<L, V, H> {
             }
             row.readers.clear();
             if let Some(reader) = current {
-                row.readers.include(reader);
+                row.readers.push(reader);
                 // A later read in this evaluation precedes the queued revisit.
                 if row.projected == Some(self.evaluation) {
                     self.cache.clear();

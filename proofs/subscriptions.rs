@@ -8,13 +8,6 @@ pub(super) trait ReaderSequence: Sized {
     spec fn sequence(&self) -> Seq<Reader>;
 }
 
-pub(super) open spec fn registered<L: ReaderSequence>(a: L, b: L, r: Reader) -> bool {
-    &&& b.sequence().to_set() == a.sequence().to_set().insert(r)
-    &&& b.sequence().contains(r)
-    &&& b.sequence().len() == a.sequence().len() + (!a.sequence().contains(r)) as nat
-    &&& a.sequence().no_duplicates() ==> b.sequence().no_duplicates()
-}
-
 pub(super) open spec fn vacant<V, H>(m: Memo<V, H>) -> bool {
     m@ == Map::empty() && vstd::std_specs::hash::hash_map_wf(&m)
 }
@@ -23,22 +16,25 @@ pub(super) open spec fn retained(active: Option<Reader>, readers: Seq<Reader>) -
     if active.is_some() && readers.to_set().contains(active.unwrap()) { active } else { None }
 }
 
-pub(super) type Registered = Dependency<Seq<Reader>>;
-
-impl Dependency<Seq<Reader>> {
-    pub(super) open spec fn valid(self, f: Fact) -> bool {
-        self.readers.no_duplicates() && (f is Writes ==> self.projected.is_none())
-    }
+pub(super) open spec fn ordered(s:Seq<Reader>) -> bool {
+    forall |i:int,j:int| 0<=i<j<s.len() ==> (#[trigger] s[i]).priority() < (#[trigger] s[j]).priority()
 }
 
-spec fn empty() -> Registered {
-    Registered { readers: seq![], projected: None, delivery: Delivery::Never }
+spec fn partitioned(s:Seq<Reader>, x:Reader, lo:int, hi:int) -> bool {
+    &&& 0<=lo<=hi<=s.len() && ordered(s)
+    &&& forall|i:int| 0<=i<lo ==> (#[trigger] s[i]).priority() < x.priority()
+    &&& forall|i:int| hi<=i<s.len() ==> (#[trigger] s[i]).priority() >= x.priority()
 }
 
-impl<L: Readers> Dependency<L> {
-    spec fn state(self) -> Registered {
-        Registered { readers: self.readers.sequence(), projected: self.projected, delivery: self.delivery }
-    }
+#[verifier::spinoff_prover]
+proof fn place(s: Seq<Reader>, x: Reader, i: int)
+    requires partitioned(s,x,i,i), i==s.len() || s[i]!=x,
+    ensures s.insert(i,x)[i]==x, ordered(s.insert(i,x)), s.insert(i,x).no_duplicates(),
+        s.insert(i,x).to_set() =~= s.to_set().insert(x),
+{
+    assert(s =~= s.take(i) + s.skip(i));
+    vstd::seq_lib::seq_to_set_distributes_over_add(s.take(i), s.skip(i));
+    vstd::seq_lib::seq_to_set_distributes_over_add(s.take(i).push(x), s.skip(i));
 }
 
 pub(super) open spec fn current(site: Option<(InstanceId, Option<Point>)>, owner: InstanceId) -> Reader {
@@ -48,11 +44,16 @@ pub(super) open spec fn current(site: Option<(InstanceId, Option<Point>)>, owner
     }
 }
 
-impl<L: Readers, V, H> Subscriptions<L, V, H> {
-    pub(super) closed spec fn dependency(self, f: Fact) -> Registered {
+impl<V, H> Subscriptions<V, H> {
+    pub(super) closed spec fn dependency(self, f: Fact) -> Dependency<Seq<Reader>> {
         let (kind, i) = f.address();
         let rows = self.rows@[kind as int]@;
-        if i < rows.len() { rows[i as int].state() } else { empty() }
+        if i < rows.len() {
+            let r = rows[i as int];
+            Dependency { readers: r.readers@, recent: r.recent, projected: r.projected, delivery: r.delivery }
+        } else {
+            Dependency { readers: seq![], recent: 0, projected: None, delivery: Delivery::Never }
+        }
     }
     pub(super) closed spec fn active(self) -> Option<Reader> {
         if let Some((owner, _)) = self.active_site { Some(current(self.active_site, owner)) } else { None }
@@ -64,7 +65,10 @@ impl<L: Readers, V, H> Subscriptions<L, V, H> {
     }
 
     pub(super) open spec fn ready(self) -> bool {
-        usize::BITS == 64 && forall |f: Fact| (#[trigger] self.dependency(f)).valid(f)
+        usize::BITS == 64 && forall |f: Fact| {
+            let r = #[trigger] self.dependency(f);
+            ordered(r.readers) && r.readers.no_duplicates() && (f is Writes ==> r.projected.is_none())
+        }
     }
     pub(super) open spec fn watches(self, f: Fact) -> bool {
         let row = self.dependency(f);
@@ -73,23 +77,24 @@ impl<L: Readers, V, H> Subscriptions<L, V, H> {
 }
 
 #[verifier::inline]
-pub(super) open spec fn updated<L: Readers, V, H>(a: Subscriptions<L, V, H>, b: Subscriptions<L, V, H>, f: Fact) -> bool {
+pub(super) open spec fn updated<V, H>(a: Subscriptions<V, H>, b: Subscriptions<V, H>, f: Fact) -> bool {
     &&& unchanged_except(a, b, f) && b.ready()
     &&& forall |g: Fact| #[trigger] a.watches(g) ==> b.watches(g)
 }
 
-pub(super) open spec fn unchanged_except<L: Readers, V, H>(a: Subscriptions<L, V, H>, b: Subscriptions<L, V, H>, f: Fact) -> bool {
+pub(super) open spec fn unchanged_except<V, H>(a: Subscriptions<V, H>, b: Subscriptions<V, H>, f: Fact) -> bool {
     &&& a.evaluation == b.evaluation
     &&& b.active_site == a.active_site && b.active() == a.active()
     &&& forall |g: Fact| g != f ==> #[trigger] b.dependency(g) == a.dependency(g)
 }
 
 #[verifier::inline]
-pub(super) open spec fn added<L: Readers, V, H>(
-    a: Subscriptions<L, V, H>, b: Subscriptions<L, V, H>, f: Fact, owner: InstanceId, project: bool, out: Delivery) -> bool {
+pub(super) open spec fn added<V, H>(
+    a: Subscriptions<V, H>, b: Subscriptions<V, H>, f: Fact, owner: InstanceId, project: bool, out: Delivery) -> bool {
     let x = a.dependency(f);
     let y = b.dependency(f);
     &&& updated(a, b, f) && a.cache == b.cache
+    &&& y.recent < y.readers.len() && y.readers[y.recent as int] == current(a.active_site, owner)
     &&& y.delivery == x.delivery && out == x.delivery
     &&& y.readers.to_set() =~= x.readers.to_set().insert(current(a.active_site, owner))
     &&& y.projected == if project { Some(a.evaluation) } else { x.projected }
@@ -97,8 +102,8 @@ pub(super) open spec fn added<L: Readers, V, H>(
 }
 
 #[verifier::inline]
-pub(super) open spec fn announced<L: Readers, V, H, B: Notify>(
-    a: Subscriptions<L, V, H>, b: Subscriptions<L, V, H>, p: B, q: B, f: Fact, phase: Option<Execution>) -> bool {
+pub(super) open spec fn announced<V, H, B: Notify>(
+    a: Subscriptions<V, H>, b: Subscriptions<V, H>, p: B, q: B, f: Fact, phase: Option<Execution>) -> bool {
     let x = a.dependency(f);
     let y = b.dependency(f);
     let advance = x.delivery != y.delivery;

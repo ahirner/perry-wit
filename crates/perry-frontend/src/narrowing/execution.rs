@@ -30,7 +30,7 @@ impl Execution {
 }
 
 impl Delivery {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns visible(self, execution)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns phase(execution).le(self)))]
     pub(crate) fn can_change(self, execution: Execution) -> bool {
         execution.delivery().is_subset_of(self)
     }

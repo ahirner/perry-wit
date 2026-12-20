@@ -347,6 +347,9 @@ impl Solver<'_, '_> {
                 self.facts.call_interest(id, probe, Interest::Ready);
             }
         }
+        let allocated = matches!(self.facts.origins.objects[id].name, Origin::Alloc(_));
+        let class =
+            allocated && matches!(self.allocation_site(id), Some(SiteResolution::ClassNew(_)));
         let mut rows = Cursor::All(self.facts.origins.objects[id].slots);
         while let Some((key, slot)) = rows.entry(&self.facts.origins.slots) {
             let key = key.import_key(self.types, self.ctx, app.actuals);
@@ -357,9 +360,19 @@ impl Solver<'_, '_> {
                 continue;
             }
             let (value, delivery) = self.import_value(app, slot);
-            if matches!(self.facts.origins.objects[id].name, Origin::Alloc(_))
-                && let Provenance::Known(Members::One(object)) = base
-            {
+            if allocated && let Provenance::Known(Members::One(object)) = base {
+                if !class
+                    && matches!(key, Member(Data, Property::Field(_)))
+                    && !self.types.has_layout(value.ty)
+                    && let Some(storage) = self.facts.origins.sole_slot(object, key)
+                    && self.facts.values[storage] == value
+                {
+                    self.facts.subscriptions.read(caller, Fact::Origin(object));
+                    self.facts
+                        .subscriptions
+                        .read(caller, Fact::Storage(storage));
+                    continue;
+                }
                 self.store(caller, base, key, value);
                 match key {
                     // Only demand travels back. Keep the argument in the caller until substitution.
@@ -372,10 +385,7 @@ impl Solver<'_, '_> {
                     Member(Data, Property::Field(_))
                     | Selector::CollectionKey
                     | Selector::CollectionValue
-                        if !matches!(
-                            self.allocation_site(id),
-                            Some(SiteResolution::ClassNew(_))
-                        ) =>
+                        if !class =>
                     {
                         let needed = self.field_layout(caller, object, key, value.ty);
                         if needed != value.ty {

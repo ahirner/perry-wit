@@ -39,7 +39,7 @@ pub(super) enum Inventory {
     Accessors,
 }
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(super) enum Part {
     Data,
@@ -47,7 +47,7 @@ pub(super) enum Part {
     Setter,
 }
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Property {
     Field(NameId),
@@ -201,7 +201,6 @@ pub(super) enum Provenance {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Members {
     #[default]
     Empty,

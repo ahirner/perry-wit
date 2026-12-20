@@ -9,9 +9,8 @@ type Demands = [Option<InventoryId>; 2];
 #[derive(Default)]
 pub(in crate::engine::solve::origins) struct Inventories {
     index: IdxVec<OriginId, Demands>,
-    pub(super) rows: IdxVec<InventoryId, Row<PropertySet>>,
+    pub(super) rows: IdxVec<InventoryId, Row>,
     pub(super) pending: Worklist<Job>,
-    pub(super) targets: Vec<InventoryId>,
     connected: FxHashMap<Context, Members>,
     #[cfg(test)]
     pub(crate) contributions: usize,
@@ -60,7 +59,7 @@ impl Facts {
             #[cfg(test)]
             contributions: &mut graph.contributions,
         }
-        .propagate(&mut graph.targets, (source, input));
+        .propagate((source, input));
         #[cfg(test)]
         {
             graph.contributions -= 1; // Exclude the external submission.

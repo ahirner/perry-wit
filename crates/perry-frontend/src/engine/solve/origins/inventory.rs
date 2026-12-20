@@ -5,11 +5,12 @@ use crate::engine::types::InventoryId;
 mod graph;
 mod transfer;
 use perry_mir::worklist::Transfer;
-use transfer::{Input, Key, Keys, Row};
+use transfer::{Input, Key, Row};
 
 pub(super) use graph::Inventories;
 #[derive(Clone, Copy)]
 pub(in crate::engine::solve) struct PropertyReads {
+    pub(super) empty: bool,
     pub(in crate::engine::solve) deferred: Members,
     pub(in crate::engine::solve) missing: Option<Provenance>,
 }
@@ -20,33 +21,6 @@ pub(in crate::engine::solve) struct ShapeReads {
     pub(in crate::engine::solve) reads: Option<PropertyReads>,
     inventory: [Option<Box<[Key]>>; 2],
     pub(super) projections: FxHashMap<Selector, (Provenance, Members)>,
-}
-
-#[cfg(test)]
-thread_local! {
-    static KEY_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-impl Keys for PropertySet {
-    type Hasher = FxBuildHasher;
-
-    fn empty() -> Self {
-        Self::default()
-    }
-
-    fn snapshot(&mut self) -> Self {
-        self.clone()
-    }
-
-    fn offer(&mut self, key: Key) -> bool {
-        self.insert(key)
-    }
-
-    fn entry(&self, index: perry_mir::worklist::Position) -> Option<Key> {
-        #[cfg(test)]
-        KEY_PROBES.set(KEY_PROBES.get() + 1);
-        self.get_index(index.index()).copied()
-    }
 }
 
 pub(super) struct Inspection<'a> {
@@ -147,7 +121,7 @@ impl Solver<'_, '_> {
         if !fresh {
             return id;
         }
-        let seed = |row: &mut Row<PropertySet>, part, key| {
+        let seed = |row: &mut Row, part, key| {
             if kind.includes(part) {
                 row.accept((id, Input::Descriptor((part, key))));
             }
@@ -173,77 +147,5 @@ impl Solver<'_, '_> {
             });
         }
         id
-    }
-}
-
-#[test]
-fn descriptor_work_tracks_the_image_and_retains_no_delivery_history() {
-    for width in [8, 16, 32, 64, 128, 256] {
-        for (height, late, distinct) in [
-            (1, true, false),
-            (width, false, false),
-            (width, true, false),
-            (width, false, true),
-            (width, true, true),
-        ] {
-            let property = if distinct {
-                Property::Item
-            } else {
-                Property::Argument
-            };
-            let local: Vec<_> = (0..height).map(|i| (Data, property(i))).collect();
-            let exports = if distinct {
-                &local[..]
-            } else {
-                &[(Data, Property::Any)]
-            };
-            let mut facts = Facts::new();
-            let owner = facts.origins.scopes.push(Scope::default());
-            let register = |facts: &mut Facts, port| {
-                let origin = facts.intern(Origin::Input(owner, port));
-                let (id, _) = facts.origins.inventories.register(origin, Inventory::Own);
-                (origin, id)
-            };
-            let (origin, source) = register(&mut facts, Port::Receiver);
-            KEY_PROBES.set(0);
-            for publish in [late, !late] {
-                if publish {
-                    for &(part, key) in &local {
-                        facts.slot(Target::Named(origin), Member(part, key));
-                    }
-                } else {
-                    for i in 0..width {
-                        let (_, target) = register(&mut facts, Port::Parameter(i));
-                        facts.propagate(source, Input::Inspection(target));
-                    }
-                }
-            }
-
-            let width = width as usize;
-            let repeats = width * local.len();
-            for _ in 0..repeats {
-                facts.propagate(source, Input::Descriptor(local[0]));
-            }
-            let graph = &mut facts.origins.inventories;
-            let consumers = &graph.rows[source].consumers;
-            assert_eq!(consumers.len(), width);
-            assert_eq!(graph.rows.len(), width + 1);
-            for (id, row) in graph.rows.iter_enumerated() {
-                let expected = if id == source { &local[..] } else { exports };
-                let fields = row.keys.as_ref().unwrap();
-                assert!(fields.local.iter().eq(expected));
-                assert_eq!(fields.image.is_some(), id == source && !distinct);
-                if let Some(keys) = &fields.image {
-                    assert!(keys.iter().eq(exports));
-                }
-                if id != source {
-                    assert!(consumers.contains(&id) && row.consumers.is_empty());
-                }
-            }
-            assert!(graph.pending.pop().is_none() && graph.targets.is_empty());
-            let probes = if late { width * (exports.len() + 1) } else { 0 };
-            assert_eq!(graph.contributions, exports.len() * width);
-            assert_eq!(KEY_PROBES.get(), probes, "redundant key traversal");
-        }
     }
 }

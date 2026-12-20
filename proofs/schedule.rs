@@ -23,7 +23,7 @@ impl<T, S, const MARKS: usize> Worklist<T, S, MARKS> {
         self.trace().filter(|e| e matches Event::Poll(Some(t)) && (key.is_none() || key == Some(t))).len()
     }
     pub open spec fn empty(self) -> bool {
-        &&& self.jobs().len() == 0 && self.trace().len() == 0
+        &&& self.jobs() == seq![] && self.trace() == seq![]
         &&& forall |k| #[trigger] self.starts(k) == 0
     }
 }

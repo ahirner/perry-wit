@@ -3,40 +3,9 @@ use crate::{property::matches_slot, records::RecordModel};
 use crate::coverage::add;
 use crate::{space, work};
 use perry_mir::worklist::Transition;
-use vstd::std_specs::hash::{builds_valid_hashers, obeys_key_model, hash_set_inv};
+use vstd::std_specs::hash::{obeys_key_model, hash_set_inv};
 
 verus! {
-pub(super) struct Index {
-    items: Seq<Key>,
-    offers: Seq<Key>,
-    copies: Seq<nat>,
-}
-
-pub(super) closed spec fn initial(items: Seq<Key>) -> Index {
-    Index { items, offers: seq![], copies: seq![] }
-}
-pub(super) trait KeyView: Sized {
-    spec fn index(&self) -> Index;
-}
-
-pub(super) closed spec fn entry(index: Index, at: Position) -> Option<Key> {
-    let i = at.offset() as int;
-    if i < index.items.len() { Some(index.items[i]) } else { None }
-}
-
-pub(super) closed spec fn copied<S: KeyView>(a: &S, b: &S, copy: S) -> bool {
-    let x = a.index();
-    &&& copy.index() == initial(x.items)
-    &&& b.index() == (Index { copies: x.copies.push(x.items.len()), ..x })
-}
-
-pub(super) closed spec fn offered<S: KeyView>(a: &S, b: &S, k: Key, added: bool) -> bool {
-    let x = a.index();
-    &&& b.index() == (Index { items: add(x.items, k), offers: x.offers.push(k), ..x })
-    &&& b.index().items.len() <= usize::MAX
-    &&& added == !x.items.contains(k)
-}
-
 pub(super) open spec fn cross(key: Key) -> Key {
     (key.0, crate::property::unknown(key.1))
 }
@@ -51,6 +20,8 @@ pub(super) closed spec fn summary(keys: Seq<Key>) -> Seq<Key> { receive(seq![], 
 
 spec fn projected(local: Seq<Key>, visible: Seq<Key>) -> bool {
     &&& visible == summary(local) && summary(visible) == visible
+    &&& visible.map_values(|k:Key| cross(k)) =~= visible
+    &&& local.map_values(|k:Key| cross(k)).to_set() == visible.to_set()
     &&& visible.len() == visible.to_set().len() && visible.len() <= local.len()
     &&& forall |v: Key| #[trigger] visible.to_set().contains(v) <==>
         exists |k: Key| #[trigger] local.to_set().contains(k) && cross(k) == v
@@ -92,6 +63,11 @@ proof fn exact_image(s: Seq<Key>)
 {
     received(seq![], s);
     summary(s).unique_seq_to_set();
+    assert(s.map_values(|k:Key| cross(k)).to_set() == summary(s).to_set());
+    assert forall |i:int| 0<=i<summary(s).len() implies cross(#[trigger] summary(s)[i]) == summary(s)[i] by {
+        assert(summary(s).to_set().contains(summary(s)[i]));
+        broadcast use Set::<_>::lemma_map_contains;
+    }
 }
 
 // Any prefix and future suffix, including a late consumer whose prefix is empty.
@@ -111,11 +87,14 @@ proof fn incremental(local: Seq<Key>, before: Seq<Key>, delta: Seq<Key>, future:
 proof fn extend_summary(keys: Seq<Key>, key: Key)
     ensures
         projected(add(keys, key), add(summary(keys), cross(key))),
+        forall |q| #[trigger] add(keys,key).contains(q) <==> keys.contains(q) || key == q,
+        forall |q| #[trigger] add(summary(keys),cross(key)).contains(q) <==>
+            summary(keys).contains(q) || cross(key)==q,
         keys.len() == keys.to_set().len() ==> add(keys, key).len() == add(keys, key).to_set().len(),
         keys.contains(key) ==> summary(keys).contains(cross(key)),
         add(summary(keys), cross(key)) == add(keys, key) <==> summary(keys) == keys && cross(key) == key,
 {
-    broadcast use Seq::<_>::lemma_push_to_set_commute;
+    broadcast use {Seq::<_>::lemma_push_to_set_commute, vstd::seq_lib::lemma_seq_contains_after_push};
     exact_image(keys);
     if keys.contains(key) {
         assert(keys.to_set().contains(key));
@@ -141,66 +120,80 @@ proof fn factor_lookup<T: RecordModel>(t: &T, q: Selector, s: Seq<Key>)
 struct Snapshot {
     local: Seq<Key>,
     visible: Seq<Key>,
-    consumers: Set<InventoryId>,
+    targets: Seq<InventoryId>,
     scan: Seq<Key>,
-    attempts: Seq<Key>,
-    copies: Seq<nat>,
-    updates: nat,
     backed: bool,
 }
-impl<S: Keys> Row<S> {
+impl Descriptors {
+    spec fn exports(self, tail: Option<(usize,Vec<Key>)>) -> Seq<Key> {
+        if let Some((k,v)) = tail { self.local@.take(k as int) + v@ } else { self.local@ }
+    }
+    spec fn fits(self) -> bool { *self.suffix() matches Some((n,_)) ==> n <= self.local@.len() }
+    spec fn scan(self) -> Seq<Key> { self.exports(*self.suffix()) }
+}
+impl Row {
+    spec fn registrations(self) -> nat {
+        if let Some(q)=self.consumers { q.trace().len() } else {0}
+    }
+    spec fn split(self) -> Option<usize> {
+        if let Some(row)=self.keys { if let Some((cut,_))=row.image {Some(cut)}else{None} } else {None}
+    }
     spec fn view(self) -> Snapshot {
-        let Row { keys, consumers } = self;
-        let (a, b) = if let Some(k) = keys {
-            let Descriptors { local, image } = *k;
-            (local.index(), if let Some(s) = image { Some(s.index()) } else { None })
-        } else { (initial(seq![]), None) };
-        let exported = if let Some(idx) = b { idx } else { initial(a.items) };
+        let local = if let Some(k) = self.keys { k.local@ } else { seq![] };
+        let image = if let Some(k) = self.keys { k.image } else { None };
+        let visible = if let Some(k) = self.keys { k.exports(image) } else { local };
         Snapshot {
-            local: a.items, visible: exported.items, consumers: consumers@,
-            scan: match self.visible_keys() { Some(keys) => keys.index().items, None => seq![] },
-            attempts: a.offers, copies: a.copies, updates: exported.offers.len(),
-            backed: builds_valid_hashers::<S::Hasher>() && obeys_key_model::<InventoryId>()
-                && vstd::laws_eq::obeys_concrete_eq::<InventoryId>() && hash_set_inv(&consumers)
-                && (space() ==> b.is_some() == (a.items != exported.items))
-                && (work() ==> a.copies.len() == b.is_some() as nat && exported.copies.len() == 0),
+            local, visible, targets: if let Some(q)=self.consumers { q.jobs() } else {seq![]},
+            scan: if let Some(k)=self.keys {k.scan()} else {seq![]},
+            backed: Ordered::<InventoryId>::lawful() && (self.consumers matches Some(q) ==> q.usable())
+                && obeys_key_model::<Mark>() && vstd::laws_eq::obeys_concrete_eq::<Mark>()
+                && (self.keys matches Some(k) ==> k.fits() && hash_set_inv(&k.members)
+                    && forall |m: Mark| #[trigger] k.members@.contains(m) == match m {
+                        Mark::Local(key) => local.contains(key),
+                        Mark::Wildcard(part) => visible.contains((part, Property::Any)),
+                    })
+                && (image matches Some((cut,_)) ==> cut <= local.len())
+                && (space() ==> image.is_some() == (local != visible)),
         }
     }
 }
 impl Snapshot {
+    spec fn stream(self) -> Seq<Key> { self.scan.map_values(|k:Key| cross(k)) }
+    spec fn consumers(self) -> Set<InventoryId> { self.targets.to_set() }
     spec fn valid(self) -> bool {
         &&& self.backed && projected(self.local, self.visible)
+        &&& self.stream().to_set() == self.visible.to_set() && self.scan.len() <= usize::MAX
         &&& summary(self.scan) == self.visible
+        &&& work() ==> self.scan == self.visible
         &&& self.local.len() == self.local.to_set().len()
-        &&& self.local.len() <= usize::MAX
-        &&& work() && self.copies.len() > 0 ==> self.copies[0] + self.updates == self.local.len()
+        &&& self.local.len() <= usize::MAX && self.targets.len() == self.consumers().len()
     }
 
     spec fn applies(self, p: Contribution) -> bool {
-        self.visible.to_set().contains(p.1) && self.consumers.contains(p.0)
+        self.visible.to_set().contains(p.1) && self.consumers().contains(p.0)
     }
     spec fn plan(self, x: Input) -> Option<Input> {
         let job = if let Input::Descriptor(k) = x { Input::Descriptor(cross(k)) } else { x };
         if job.valid(self) { None } else { Some(job) }
     }
     spec fn admits(self, z: Self, x: Input) -> bool {
-        &&& work() ==> self.copies.len() <= z.copies.len() && self.updates <= z.updates
-        &&& work() ==> z.attempts == match x {
-            Input::Descriptor(k) => self.attempts.push(k), _ => self.attempts,
-        }
         &&& match x {
-            Input::Descriptor(k) => self.consumers == z.consumers && z.local == add(self.local, k)
+            Input::Descriptor(k) => self.targets == z.targets && z.local == add(self.local, k)
                 && z.visible == add(self.visible, cross(k)) && (cross(k) == k ==> z.scan == add(self.scan, k)),
-            Input::Inspection(t) => z.consumers == self.consumers.insert(t)
+            Input::Inspection(t) => z.targets == add(self.targets,t) && z.consumers() =~= self.consumers().insert(t)
                 && self.visible == z.visible && self.local == z.local,
         }
     }
 }
-impl<S: Keys> Transition<Job, Job> for Row<S> {
+impl Transition<Job, Job> for Row {
     closed spec fn valid(&self) -> bool { self.view().valid() }
-    closed spec fn rank(&self) -> nat { self.view().visible.len() + self.consumers@.len() }
+    closed spec fn rank(&self) -> nat { self.view().visible.len() + self.view().targets.len() }
     closed spec fn step(&self, z: &Self, j: Job, c: Change<Job>) -> bool {
         &&& self.view().admits(z.view(), j.1)
+        &&& work() ==> z.registrations() == self.registrations() + (j.1 is Inspection) as int
+        &&& space() ==> if self.split().is_none() && z.split().is_some() {
+            z.split().unwrap() == self.view().local.len()
+        } else { z.split() == self.split() }
         &&& c == if let Some(delta) = self.view().plan(j.1) { Change::Forward((j.0, delta)) }
             else if z.view().local != self.view().local { Change::Local } else { Change::Unchanged }
     }
