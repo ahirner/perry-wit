@@ -1,11 +1,11 @@
-use super::{Error, Result, compile, flags, parse, source};
+use super::{Error, Result, compile, parse, source};
 use alloc::vec::Vec;
 use perry_rt_sys::{self as runtime, layout::regex::Regex};
 
 fn construct(pattern: &str, options: &str) -> Result<*mut Regex> {
     let parsed = parse(pattern, options)?;
     let mut alphabets = Vec::new();
-    let mut program = compile(&parsed, options.contains('g'), |offset, bytes| {
+    let mut program = compile(&parsed, |offset, bytes| {
         alphabets.push((offset, bytes));
         0
     })?;
@@ -25,7 +25,7 @@ fn construct(pattern: &str, options: &str) -> Result<*mut Regex> {
         regex.write(Regex {
             program: storage.as_ptr(),
             source: runtime::from_bytes(source(pattern).as_bytes()),
-            flags: runtime::from_bytes(flags(options).as_bytes()),
+            flags: runtime::from_bytes(parsed.flags().as_bytes()),
             last_index: 0.0,
         });
     }

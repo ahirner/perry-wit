@@ -367,10 +367,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 for arg in args.into_iter().flat_map(|args| args.operands()) {
                     self.effect(ctx, arg)?;
                 }
-                literal.parsed(ctx)?;
+                let global = literal.parsed(ctx)?.global();
                 let template =
                     self.emit_value(perry_mir::RegexConstOp::from_literal(ctx, literal), ctx);
-                if literal.flags(ctx).contains(['g', 'y']) {
+                if global {
                     self.intrinsic(ctx, Intrinsic::RegexClone, vec![template])
                 } else {
                     template

@@ -59,6 +59,7 @@ mod dense {
 }
 checked!(absence[Absence], "../crates/perry-mir/src/attrs/absence.rs", "absence.rs");
 pub use absence::Absence;
+checked!(flags, "../runtime/regex/src/flags.rs", "flags.rs");
 checked!(shape[RegexShape], "../crates/perry-mir/src/regex/shape.rs");
 pub use shape::RegexShape;
 checked!(catalog, "../crates/perry-mir/src/types/kinds/catalog.rs");
