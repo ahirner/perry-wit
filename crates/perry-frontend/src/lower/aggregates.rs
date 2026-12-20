@@ -179,10 +179,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let element = if let Some(declared) = element {
             declared
         } else {
-            let inferred = match perry_mir::common_carrier(
-                ctx,
-                values.iter().map(|v| Some(v.get_type(ctx))),
-            ) {
+            let inferred = match perry_mir::common_carrier(ctx, &values) {
                 Ok(ty) => ty,
                 Err(NoConsensus::Mixed) => {
                     let fields = values.iter().map(|v| v.get_type(ctx));

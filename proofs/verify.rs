@@ -2,6 +2,17 @@
 #![feature(proc_macro_hygiene)]
 #![allow(dead_code)]
 
+macro_rules! ranked_order {
+    ($domain:path, open$(($scope:ident))? $this:ident <= $other:ident $order:tt, rank $rank:tt
+        $(, by |$z:ident| $proof:tt)?) => { verus! {
+        impl $crate::order::Order for $domain {
+            open$(($scope))? spec fn le($this, $other: Self) -> bool $order
+            open$(($scope))? spec fn level($this) -> nat $rank
+            proof fn ordered($this, $other: Self, c: Self) { $(let $z = c; $proof)? }
+        }
+    }};
+}
+
 macro_rules! structural_equality {
     ($($t:ty),+) => { $(verus! {
         impl vstd::std_specs::cmp::PartialEqSpecImpl for $t {
@@ -60,6 +71,7 @@ mod dense {
 }
 checked!(absence[Absence], "../crates/perry-mir/src/attrs/absence.rs", "absence.rs");
 pub use absence::Absence;
+checked!(optional, "../crates/perry-mir/src/optional/carrier.rs", "carrier.rs");
 checked!(flags, "../runtime/regex/src/flags.rs", "flags.rs");
 checked!(shape[RegexShape], "../crates/perry-mir/src/regex/shape.rs");
 pub use shape::RegexShape;

@@ -1,12 +1,7 @@
 //! Construction and checked payload access for closed tagged unions.
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, Signature, Ty};
-use crate::{
-    Absence, OptionalType, ValueKind,
-    join::{Monotone, NoConsensus, consensus},
-    optional::optional_parts,
-    types::VariantType,
-};
+use crate::{OptionalType, ValueKind, join::NoConsensus, optional::Carrier, types::VariantType};
 use pliron::{
     builtin::{attributes::StringAttr, op_interfaces::OneResultInterface},
     common_traits::Verify,
@@ -17,6 +12,7 @@ use pliron::{
     r#type::{TypeHandle, Typed},
     value::Value,
 };
+use std::{collections::HashSet, hash::Hash};
 
 impl VariantType {
     /// The case layout shared by tagged variants and JavaScript value unions.
@@ -27,6 +23,15 @@ impl VariantType {
             .map_or(ty, |union| union.variants());
         std::cell::Ref::filter_map(variants.deref(ctx), |ty| ty.downcast_ref::<Self>())
             .map_err(|_| pliron::verify_error_noloc!(InvalidVariant))
+    }
+
+    pub fn payload_type(
+        &self,
+        ctx: &Context,
+        tags: Option<&HashSet<&str>>,
+    ) -> std::result::Result<TypeHandle, NoConsensus> {
+        let cases = self.cases().iter().map(|(name, ty)| (name.as_str(), *ty));
+        select_carrier(ctx, tags, cases)
     }
 
     /// A known tag can have an empty payload.
@@ -93,30 +98,32 @@ op_schema! {
     check_before VariantType::of(ctx, value.get_type(ctx)).is_ok() => InvalidVariant;
 }
 
-/// Payloads agree on their present type. Empty cases contribute only undefined.
-pub fn common_carrier(
+fn select_carrier<K: Eq + Hash>(
     ctx: &Context,
-    choices: impl Iterator<Item = Option<TypeHandle>>,
+    tags: Option<&HashSet<K>>,
+    cases: impl Iterator<Item = (K, Option<TypeHandle>)>,
 ) -> std::result::Result<TypeHandle, NoConsensus> {
-    let mut states = None;
-    let inner = consensus(choices.filter_map(|payload| {
-        let (inner, missing) = match payload {
-            Some(ty) => match optional_parts(ctx, ty) {
-                Some((inner, states)) => (Some(inner), states),
-                None => return Some(ty),
-            },
-            None => (None, Absence::Undefined),
-        };
-        states = states.join(Some(missing));
-        inner
-    }))?;
-    Ok(states.map_or(inner, |states| {
+    let cases = cases.map(|(tag, ty)| (tag, ty.map(|t| Carrier::of(ctx, t))));
+    let result = Carrier::select(tags, cases).ok_or(NoConsensus::Mixed)?;
+    let inner = result.present.ok_or(NoConsensus::Empty)?;
+    Ok(result.absent.map_or(inner, |states| {
         OptionalType::get_with(ctx, inner, states).into()
     }))
 }
 
+pub fn common_carrier(
+    ctx: &Context,
+    values: &[Value],
+) -> std::result::Result<TypeHandle, NoConsensus> {
+    select_carrier(
+        ctx,
+        None,
+        values.iter().map(|v| ((), Some(v.get_type(ctx)))),
+    )
+}
+
 pub fn admits_payload(ctx: &Context, result: TypeHandle, payload: Option<TypeHandle>) -> bool {
-    common_carrier(ctx, [Some(result), payload].into_iter()) == Ok(result)
+    Carrier::of(ctx, result).admits_payload(payload.map(|ty| Carrier::of(ctx, ty)))
 }
 
 op_schema! {

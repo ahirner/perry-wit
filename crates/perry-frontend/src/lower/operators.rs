@@ -271,7 +271,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let common = if boxed {
             None
         } else {
-            perry_mir::common_carrier(ctx, operands.iter().map(|v| Some(v.get_type(ctx)))).ok()
+            perry_mir::common_carrier(ctx, &operands).ok()
         };
         if equality {
             let scalar = scalar_equality(left, right, loose);

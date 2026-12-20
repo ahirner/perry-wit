@@ -28,12 +28,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             _ => None,
         };
-        let payloads = variant.cases().iter().filter_map(|(name, payload)| {
-            tags.as_ref()
-                .is_none_or(|tags| tags.contains(name.as_str()))
-                .then_some(*payload)
-        });
-        let result = match perry_mir::common_carrier(ctx, payloads) {
+        let result = match variant.payload_type(ctx, tags.as_ref()) {
             Ok(ty) => ty,
             Err(NoConsensus::Empty) => void_type(ctx),
             Err(NoConsensus::Mixed) => bail_diag!(

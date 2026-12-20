@@ -5,10 +5,12 @@
 //! concatenation as `"undefined"`, strict equality compares definedness first. A boundary that
 //! is typed `T` (parameter, return, field, element) unwraps and throws a catchable `TypeError`
 //! on `undefined`, as does property access on `undefined`.
+mod carrier;
 use crate::join::Monotone;
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OptionalPayload, OutputContract, ResultType, Ty};
 use crate::{attrs::Absence, types::OptionalType};
+pub(crate) use carrier::Carrier;
 use perry_abi::layout::descriptor::Absent;
 use pliron::{
     builtin::attributes::UnitAttr,
@@ -42,12 +44,12 @@ pub fn optional_value(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
 
 /// The payload of an optional type, or `ty` when it has no absence states.
 pub fn present_type(ctx: &Context, ty: TypeHandle) -> TypeHandle {
-    optional_value(ctx, ty).unwrap_or(ty)
+    Carrier::of(ctx, ty).present
 }
 
 /// The absence states (`null`, `undefined` or both) of an optional type, if `ty` is one.
 pub fn absence(ctx: &Context, ty: TypeHandle) -> Option<Absence> {
-    optional_parts(ctx, ty).map(|(_, states)| states)
+    Carrier::of(ctx, ty).absent
 }
 
 /// Whether `ty` accepts an absent property or an explicit `undefined` value.
@@ -66,6 +68,14 @@ pub fn optional_parts(ctx: &Context, ty: TypeHandle) -> Option<(TypeHandle, Abse
         let optional = optional.deref(ctx);
         (optional.value(), optional.absence())
     })
+}
+
+impl Carrier<TypeHandle> {
+    pub(crate) fn of(ctx: &Context, ty: TypeHandle) -> Self {
+        let (present, absent) =
+            optional_parts(ctx, ty).map_or((ty, None), |(inner, states)| (inner, Some(states)));
+        Self { present, absent }
+    }
 }
 
 fn inner(ctx: &Context, value: Value, op: &'static str) -> Result<TypeHandle> {

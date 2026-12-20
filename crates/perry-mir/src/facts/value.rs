@@ -21,12 +21,7 @@ impl Outcomes {
 }
 
 /// Possible present, null and undefined states; the empty set is an unreachable value.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
-pub(crate) struct Presence {
-    pub(super) present: bool,
-    pub(super) absent: Option<Absence>,
-}
+pub(crate) type Presence = crate::optional::Carrier<bool>;
 
 impl Monotone for Presence {
     fn join(self, other: Self) -> Self {
