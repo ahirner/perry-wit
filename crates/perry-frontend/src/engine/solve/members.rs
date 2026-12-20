@@ -578,10 +578,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             .with_fallback_span(self.hir.locations.member_span(byte_offset)));
         }
         if let Some(path) = crate::narrowing::path(object)
-            && let Some(payload) = self.guarded_property(&path, stripped, property)
+            && let Some((payload, tags)) = self.guarded_property(&path, stripped, property)
         {
             if property == "val" {
                 self.site_mut(s.inst, site)?.narrowed = Some(payload);
+                let tags = self.types.type_list(&tags);
+                self.record_site(s.inst, site, SiteResolution::VariantTags(tags));
             }
             return Ok(payload);
         }
@@ -663,7 +665,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         path: &crate::narrowing::Path<'h>,
         receiver: Ty,
         property: &str,
-    ) -> Option<Ty> {
+    ) -> Option<(Ty, Vec<Ty>)> {
         let guards = self.guards.properties(path);
         guards.clone().next()?;
         let shape = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
@@ -673,6 +675,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let mut result = Ty::BOTTOM;
         let mut excluded = false;
+        let mut tags = Vec::new();
         for id in self.types.items(arms) {
             let arm = self.types[id];
             if guards.clone().any(|(name, label, equal)| {
@@ -681,12 +684,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             }) {
                 excluded = true;
             } else {
+                if property == "val" {
+                    tags.push(builtins::property_type(self.ctx, self.decls, self.types, arm, "tag")
+                        .unwrap_or(Ty::OPEN));
+                }
                 let ty = builtins::property_type(self.ctx, self.decls, self.types, arm, property)
                     .unwrap_or(Ty::VOID);
                 result = self.types.join(result, ty);
             }
         }
-        (excluded && result != Ty::BOTTOM).then_some(result)
+        (excluded && result != Ty::BOTTOM).then_some((result, tags))
     }
 
     pub(super) fn dynamic_property_plan(

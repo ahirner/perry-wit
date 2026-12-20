@@ -1,5 +1,6 @@
 //! Canonical discriminants and payloads for closed WIT sums.
 use super::*;
+use crate::variants::Tag;
 use perry_mir::{absence, optional_value, present_type};
 
 type AbiCase = (String, Option<AbiField>);
@@ -540,43 +541,20 @@ impl<'e> FunctionLowering<'_, 'e> {
                 let ok = self.load(ctx, MemKind::I32, value.scalar()?, field.offset);
                 self.num(ctx, NumOpcode::I32Eqz, vec![ok])
             }
-            NativeSum::Variant(variant) => {
-                let tag = self.load(ctx, MemKind::I32, value.scalar()?, 0);
-                let live: Vec<(usize, &str)> = wit
-                    .cases()
-                    .enumerate()
-                    .filter(|(_, (name, _))| variant.deref(ctx).case(name).is_some())
-                    .map(|(index, (name, _))| (index, name))
-                    .collect();
-                self.string_tag(ctx, live.into_iter(), tag)
-            }
-            NativeSum::Enum => {
-                let names = wit
-                    .cases()
-                    .enumerate()
-                    .map(|(index, (name, _))| (index, name));
-                self.string_tag(ctx, names, value.scalar()?)
+            NativeSum::Variant(_) | NativeSum::Enum => {
+                let names = wit.cases().map(|(name, _)| name).enumerate();
+                let value = value.scalar()?;
+                if let NativeSum::Variant(variant) = sum {
+                    let live: Vec<_> = names
+                        .filter(|(_, name)| variant.deref(ctx).case(name).is_some())
+                        .collect();
+                    let tag = self.load(ctx, MemKind::I32, value, perry_abi::layout::variant::TAG);
+                    self.case_index(ctx, live.into_iter(), Tag::Interned(tag))
+                } else {
+                    self.case_index(ctx, names, Tag::Text(value))
+                }
             }
         })
-    }
-
-    /// Index of the first of `names` equal to the string `value`, or -1.
-    fn string_tag<'n>(
-        &mut self,
-        ctx: &mut Context,
-        names: impl Iterator<Item = (usize, &'n str)>,
-        value: Value,
-    ) -> Value {
-        let mut tag = self.i32_const(ctx, -1);
-        for (index, name) in names {
-            let text = self.state.data.string(name);
-            let text = self.i32_const(ctx, text as i32);
-            let comparison = self.runtime(ctx, Runtime::StringCompare, vec![value, text]);
-            let matches = self.num(ctx, NumOpcode::I32Eqz, vec![comparison]);
-            let index = self.i32_const(ctx, index as i32);
-            tag = self.select(ctx, matches, index, tag);
-        }
-        tag
     }
 
     fn read_native_payload(

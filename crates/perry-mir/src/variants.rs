@@ -2,7 +2,9 @@
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, Signature, Ty};
 use crate::{
-    optional::{absence, optional_value},
+    Absence, OptionalType,
+    join::{Monotone, NoConsensus, consensus},
+    optional::optional_parts,
     types::{StringType, VariantType},
 };
 use pliron::{
@@ -102,11 +104,30 @@ op_schema! {
     check_before VariantType::of(ctx, value.get_type(ctx)).is_ok() => InvalidVariant;
 }
 
+/// Payloads agree on their present type. Empty cases contribute only undefined.
+pub fn common_carrier(
+    ctx: &Context,
+    choices: impl Iterator<Item = Option<TypeHandle>>,
+) -> std::result::Result<TypeHandle, NoConsensus> {
+    let mut states = None;
+    let inner = consensus(choices.filter_map(|payload| {
+        let (inner, missing) = match payload {
+            Some(ty) => match optional_parts(ctx, ty) {
+                Some((inner, states)) => (Some(inner), states),
+                None => return Some(ty),
+            },
+            None => (None, Absence::Undefined),
+        };
+        states = states.join(Some(missing));
+        inner
+    }))?;
+    Ok(states.map_or(inner, |states| {
+        OptionalType::get_with(ctx, inner, states).into()
+    }))
+}
+
 pub fn admits_payload(ctx: &Context, result: TypeHandle, payload: Option<TypeHandle>) -> bool {
-    match payload {
-        Some(payload) => result == payload || optional_value(ctx, result) == Some(payload),
-        None => absence(ctx, result).is_some_and(|a| a.admits_undefined()),
-    }
+    common_carrier(ctx, [Some(result), payload].into_iter()) == Ok(result)
 }
 
 op_schema! {

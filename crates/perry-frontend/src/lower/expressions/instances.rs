@@ -153,6 +153,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             None
             | Some(
                 Accessor(_)
+                | VariantTags(_)
                 | Cell(_)
                 | MissingProperty
                 | DynamicMember(_)

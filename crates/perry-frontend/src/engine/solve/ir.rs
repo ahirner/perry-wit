@@ -3,7 +3,8 @@ use super::super::BitSet;
 use super::super::plans::ExprIdx;
 use super::super::types::{
     ArmsId, CaptureOwner, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
-    InstanceId, Interned, LocId, LocationSpan, TemplateId, TimerId, Ty, TyKind, TypeTable,
+    InstanceId, Interned, LocId, LocationSpan, TemplateId, TimerId, Ty, TyKind, TypeListId,
+    TypeTable,
 };
 use super::super::types::{LocalInfo, LocalStorage};
 use crate::hir_compat;
@@ -404,6 +405,7 @@ pub(crate) enum SiteResolution {
         env: Option<super::super::ClosureValue>,
     },
     ResultType(Ty),
+    VariantTags(TypeListId),
     /// A property lookup may fall through to a known built-in.
     DynamicMember(Option<super::BoxedId>),
     Super(SuperPlan),

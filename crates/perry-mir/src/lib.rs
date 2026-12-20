@@ -170,6 +170,7 @@ pub use regex::{RegexConstOp, RegexLiteral, RegexShape};
 pub use scalar::{BinaryOp, CompareOp, NumericCastOp};
 pub use types::*;
 pub use variants::{
-    VariantNewOp, VariantPayloadOp, VariantTagOp, admits_payload, value_tag, variant_cases,
+    VariantNewOp, VariantPayloadOp, VariantTagOp, admits_payload, common_carrier, value_tag,
+    variant_cases,
 };
 pub use views::{AggregateViewOp, accepts_import_input, can_widen};

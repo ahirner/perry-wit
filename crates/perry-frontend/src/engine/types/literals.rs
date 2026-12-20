@@ -2,8 +2,23 @@
 use super::{Ty, TyKind, TypeTable};
 use crate::shapes;
 use pliron::context::Context;
+use std::collections::HashSet;
 
 impl TypeTable {
+    pub(crate) fn literal_names<'c>(
+        &self,
+        ctx: &'c Context,
+        alternatives: &[Ty],
+    ) -> Option<HashSet<&'c str>> {
+        alternatives
+            .iter()
+            .map(|&ty| match self.kind(ty) {
+                TyKind::Literal(name) => Some(name.get(ctx).as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(crate) fn number_literal(&mut self, n: f64) -> Ty {
         self.intern_kind(TyKind::NumberLiteral(n.to_bits()))
     }

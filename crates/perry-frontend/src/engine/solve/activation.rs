@@ -253,10 +253,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_class_reads(reader, observed, numeric_name);
             return;
         }
-        if let Some(names) = self.literal_names(key) {
-            let ctx = self.ctx;
+        if let Some(names) = self
+            .types
+            .literal_names(self.ctx, self.types.alternatives(&key))
+        {
             self.record_builtin_reads(reader, observed, true, homes, |key| {
-                names.iter().any(|&name| key.named(name.get(ctx).as_str()))
+                names.iter().any(|&name| key.named(name))
             });
         } else if key == Ty::SYMBOL {
             self.record_builtin_reads(reader, observed, true, homes, |key| key.is_symbol());
@@ -265,25 +267,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// The names a key of type `key` can be, if each alternative is a string literal.
-    fn literal_names(&self, key: Ty) -> Option<Vec<shapes::TypeName>> {
-        (self.types.alternatives(&key).iter())
-            .map(|&alternative| match self.types.kind(alternative) {
-                TyKind::Literal(name) => Some(name),
-                _ => None,
-            })
-            .collect()
-    }
-
     /// Records that `reader` serializes the properties that a replacer list of names of type
     /// `names` selects. The serializer reads no key of a function, and skips a function value as
     /// it skips an absent key, so the list observes built-in getters and `__proto__` only.
     pub(super) fn read_listed_keys(&mut self, reader: InstanceId, names: Ty) {
-        let ctx = self.ctx;
-        let listed = self.literal_names(names);
-        let selected = |name: &str| {
-            (listed.as_ref()).is_none_or(|names| names.iter().any(|listed| listed.get(ctx) == name))
-        };
+        let listed = self
+            .types
+            .literal_names(self.ctx, self.types.alternatives(&names));
+        let selected = |name: &str| listed.as_ref().is_none_or(|names| names.contains(name));
         let observed = if listed.is_some() {
             MemberRead::Exact
         } else {

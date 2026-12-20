@@ -1,20 +1,7 @@
 //! Embedding consumes explicit bytes; host files and ambient WIT cannot supply dependencies.
+use crate::world::{program, wit};
 use anyhow::Result;
 use perry_wit::api::{self, Module, Options, Package, Program, Wit};
-
-fn program(source: &str) -> Program {
-    Program {
-        source: source.as_bytes().into(),
-        modules: vec![],
-    }
-}
-
-fn wit(source: &str) -> Wit {
-    Wit {
-        application: source.as_bytes().into(),
-        dependencies: vec![],
-    }
-}
 
 const WORLD: &str = "package test:bytes; world example { export run: func(n: f64) -> f64; }";
 
