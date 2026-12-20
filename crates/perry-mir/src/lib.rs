@@ -58,7 +58,7 @@ use pliron::{
     op::Op,
     operation::Operation,
 };
-use std::{collections::HashSet, hash::Hash};
+use pliron_control::reachable;
 
 /// A tuple of op types, so one [is_any] replaces a chain of `get_op` tests.
 pub trait OpSet {
@@ -83,25 +83,6 @@ op_sets!(A, B, C, D, E, F, G, H, I, J, K, L);
 /// Whether `op` is an instance of any op type in the tuple `S`.
 pub fn is_any<S: OpSet>(ctx: &Context, op: Ptr<Operation>) -> bool {
     S::contains(ctx, op)
-}
-
-/// Every node reachable from `roots` (included) along `successors`, in no particular order.
-fn reachable<T, I>(
-    roots: impl IntoIterator<Item = T>,
-    mut successors: impl FnMut(T) -> I,
-) -> HashSet<T>
-where
-    T: Copy + Eq + Hash,
-    I: IntoIterator<Item = T>,
-{
-    let mut pending: Vec<T> = roots.into_iter().collect();
-    let mut seen = HashSet::new();
-    while let Some(node) = pending.pop() {
-        if seen.insert(node) {
-            pending.extend(successors(node));
-        }
-    }
-    seen
 }
 
 pub use aggregates::{

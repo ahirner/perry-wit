@@ -78,13 +78,8 @@ impl CallGraph {
         }
     }
 
-    pub(crate) fn connect(
-        &mut self,
-        from: usize,
-        ctx: &Context,
-        op: Ptr<Operation>,
-    ) -> Option<usize> {
-        let &to = self.symbols.get(&callee(ctx, op)?)?;
+    pub(crate) fn connect(&mut self, from: usize, callee: &Identifier) -> Option<usize> {
+        let &to = self.symbols.get(callee)?;
         self.callees[from].push(to);
         Some(to)
     }

@@ -10,7 +10,7 @@ fn reachable_heap(
     heap: &HeapFacts,
     state: &State,
     mut value: Value,
-) -> (BTreeSet<ObjectId>, bool) {
+) -> (ISet<ObjectId>, bool) {
     let mut visited = HashSet::new();
     let root = loop {
         if let Some(&cell) = state.heap_values.get(&value) {
@@ -24,33 +24,28 @@ fn reachable_heap(
         });
         let Some(operand) = aliased else {
             return (
-                BTreeSet::new(),
+                ISet::default(),
                 crate::effects::may_hold_heap(ctx, value.get_type(ctx)),
             );
         };
         value = operand;
     };
-    let mut open = heap[root].objects.is_empty();
-    let mut objects = BTreeSet::new();
-    let mut pending = vec![root];
-    while let Some(cell) = pending.pop() {
-        let cell = &heap[cell];
-        open |= cell.summarized;
-        for &object in &cell.objects {
-            if objects.insert(object) {
-                let object = &heap[object];
-                open |= object.open;
-                pending.extend(object.contents.slots().iter());
-            }
+    let mut open = heap[root].summarized || heap[root].objects.is_empty();
+    let objects = crate::reachable(heap[root].objects.iter().copied().collect(), |id, visit| {
+        let object = &heap[id];
+        open |= object.open;
+        for slot in object.contents.slots().iter() {
+            open |= heap[slot].summarized;
+            heap[slot].objects.iter().copied().for_each(&mut *visit);
         }
-    }
+    });
     (objects, open)
 }
 
 struct Aliases<'a> {
     ctx: &'a Context,
     heap: &'a HeapFacts,
-    objects: BTreeSet<ObjectId>,
+    objects: ISet<ObjectId>,
     open: bool,
 }
 
@@ -151,9 +146,7 @@ impl Interference<'_> {
         if let Some(&changes) = self.calls.get(&callee) {
             return changes;
         }
-        let changes = self
-            .facts
-            .call_changes(self.ctx, callee, aliases, self.observed);
+        let changes = self.facts.call_changes(callee, aliases, self.observed);
         self.calls.insert(callee, changes);
         changes
     }
@@ -188,13 +181,7 @@ impl ProgramFacts {
 
     /// Whether calling the function of context `root` may change the `observed` state of
     /// `aliases`, through its own operations or its callees'.
-    fn call_changes(
-        &self,
-        ctx: &Context,
-        root: usize,
-        aliases: &Aliases<'_>,
-        observed: Observed,
-    ) -> bool {
+    fn call_changes(&self, root: usize, aliases: &Aliases<'_>, observed: Observed) -> bool {
         let mut pending = vec![root];
         let mut seen = HashSet::new();
         while let Some(id) = pending.pop() {
@@ -210,7 +197,7 @@ impl ProgramFacts {
                 continue;
             }
             for constraint in &self.bodies[&self.keys[id].function].constraints {
-                let Constraint::Op { op, kind } = *constraint else {
+                let Constraint::Op { op, kind, target } = *constraint else {
                     continue;
                 };
                 if !matches!(kind, OperationKind::Call { .. }) {
@@ -219,11 +206,10 @@ impl ProgramFacts {
                     }
                     continue;
                 }
-                let Some(child) =
-                    crate::calls::callee(ctx, op).and_then(|name| self.generic_context(&name))
-                else {
+                let Some(index) = target else {
                     return true;
                 };
+                let child = self.generic[index];
                 pending.push(child);
             }
         }

@@ -45,12 +45,12 @@ impl ContextPlan {
         for &constraint in &body.constraints {
             let count = match constraint {
                 Constraint::Op { op, .. } => op.deref(ctx).get_num_results(),
-                Constraint::Edge(_) => 1,
+                Constraint::Edge { .. } => 1,
             };
             for position in 0..count {
                 let value = match constraint {
                     Constraint::Op { op, .. } => op.deref(ctx).get_result(position),
-                    Constraint::Edge(i) => body.edges[i].to,
+                    Constraint::Edge { to, .. } => to,
                 };
                 let original = value.get_type(ctx);
                 let integer = state.representation(value);
@@ -68,7 +68,7 @@ impl ContextPlan {
                     layout.unwrap_or(original)
                 };
                 changed |= ty != original;
-                let integer = (can_specialize || matches!(constraint, Constraint::Edge(_)))
+                let integer = (can_specialize || matches!(constraint, Constraint::Edge { .. }))
                     .then_some(integer)
                     .flatten();
                 values.push(ValuePlan {
@@ -78,7 +78,7 @@ impl ContextPlan {
                     layout,
                 });
             }
-            let Constraint::Op { op, kind } = constraint else {
+            let Constraint::Op { op, kind, .. } = constraint else {
                 continue;
             };
             if kind.integer_arithmetic().is_some() {

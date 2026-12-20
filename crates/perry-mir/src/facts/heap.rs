@@ -110,6 +110,7 @@ enum Shared {
 #[derive(Default)]
 pub(super) struct HeapFacts {
     cells: Vec<Cell>,
+    affected: std::cell::OnceCell<ISet<usize>>,
     objects: Vec<Object>,
     summaries: HashMap<TypeHandle, ObjectId>,
     recursive_layouts: HashMap<TypeHandle, Slots>,
@@ -186,13 +187,14 @@ impl ProgramFacts {
 
 fn payload(ctx: &Context, mut ty: TypeHandle) -> TypeHandle {
     loop {
-        if let Some(inner) = crate::optional::optional_value(ctx, ty) {
-            ty = inner;
-        } else if let Some(promise) = ty.deref(ctx).downcast_ref::<PromiseType>() {
-            ty = promise.value();
+        let view = ty.deref(ctx);
+        ty = if let Some(optional) = view.downcast_ref::<crate::types::OptionalType>() {
+            optional.value()
+        } else if let Some(promise) = view.downcast_ref::<PromiseType>() {
+            promise.value()
         } else {
             return ty;
-        }
+        };
     }
 }
 
@@ -402,6 +404,13 @@ impl Solver {
     fn share_fields(&mut self, a: Slots, b: Slots) {
         if a != b {
             debug_assert_eq!(a.iter().len(), b.iter().len());
+            let groups = &mut self.layouts;
+            if a.iter().len() > 1 {
+                if groups.in_same_set(a.start, b.start) {
+                    return;
+                }
+                groups.union(a.start, b.start);
+            }
             for (left, right) in a.iter().zip(b.iter()) {
                 self.share_layout(left, right);
             }
@@ -577,9 +586,12 @@ impl Solver {
         else {
             return;
         };
-        readers.insert(reader);
         if index == Some(Range::Bottom) {
             return;
+        }
+        // A push saturates the upper endpoint as soon as the length is known.
+        if index.is_some() || *length == Range::Bottom {
+            readers.insert(reader);
         }
         let length = *length;
         let minimum = match length {

@@ -71,14 +71,6 @@ impl ResultDomain {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Argument {
-    Number,
-    BigInt,
-    Optional,
-    Promise,
-}
-
 impl Argument {
     pub(super) fn of(ctx: &Context, value: Value) -> Self {
         let ty = value.get_type(ctx);
@@ -93,15 +85,6 @@ impl Argument {
             Self::Number
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Port {
-    Operand,
-    JoinedPromise,
-    Demand,
-    Input(usize, Argument),
-    Output(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -150,10 +133,4 @@ impl Contract<'_> {
         });
         ResultDomain::declared(width, false)
     }
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct Dependency {
-    pub(super) constraint: usize,
-    pub(super) port: Port,
 }

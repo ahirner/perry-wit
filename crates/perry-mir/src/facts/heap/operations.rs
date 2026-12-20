@@ -184,12 +184,6 @@ impl Solver {
             }
             return Ok(Some(self.analysis.states[id].value(input)));
         }
-        if let OperationKind::Call { .. } = kind
-            && crate::calls::callee(ctx, op)
-                .is_some_and(|callee| self.analysis.bodies.contains_key(&callee))
-        {
-            return Ok(None);
-        }
         if !operation
             .operands()
             .chain(operation.results())
@@ -199,7 +193,7 @@ impl Solver {
         }
         if let Some((name, value)) = Shared::stored(ctx, op, kind) {
             if let Some(from) = self.heap_value(ctx, id, value) {
-                self.escape(id, value);
+                self.retained.insert(value);
                 let to = self.shared_cell(name, value.get_type(ctx));
                 self.copy_aliases(ctx, from, to, reader)?;
             }

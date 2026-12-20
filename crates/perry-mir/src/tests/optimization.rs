@@ -135,17 +135,27 @@ fn scalar_replacement_removes_iteration_local_records() -> Result<()> {
 }
 
 #[test]
-fn append_ownership_follows_each_arm_into_the_same_block() -> Result<()> {
-    for (other, exclusive) in [("suffix", true), ("fresh", false)] {
+fn append_ownership_requires_a_fresh_return_and_exclusive_branch_arguments() -> Result<()> {
+    let concat = "perry.concat s, s";
+    for (source, other, exclusive) in [
+        (concat, "suffix", true),
+        (concat, "fresh", false),
+        ("perry.call make (s)", "suffix", false),
+    ] {
         let ctx = &mut Context::new();
         let module = parse(
             ctx,
             &format!(
                 r#"
 builtin.module @m {{ ^module():
+    builtin.func @make: builtin.function <(perry.string) -> (perry.string)> {{
+      ^entry(s: perry.string):
+        x = {source} : perry.string;
+        perry.return x
+    }};
     builtin.func @run: builtin.function <(builtin.integer i1, perry.string) -> (perry.string)> {{
       ^entry(flag: builtin.integer i1, suffix: perry.string):
-        fresh = perry.concat suffix, suffix : perry.string;
+        fresh = perry.call make (suffix) : perry.string;
         perry.cond_br if flag ^join(fresh, suffix) else ^join(fresh, {other})
       ^join(a: perry.string, b: perry.string):
         result = perry.concat a, b : perry.string;
@@ -363,7 +373,13 @@ builtin.module @unwraps {
     let mut edits = crate::pipeline::Edits::new(ctx, &mut pending);
     crate::unwraps::reuse_unwraps(module, &mut edits, &mut analyses)?;
     assert_eq!(edits.result.ir_changed, IRStatus::Changed);
-    assert!(pending.iter().copied().eq(crate::functions(module, ctx)));
+    assert!(
+        pending
+            .local
+            .iter()
+            .copied()
+            .eq(crate::functions(module, ctx))
+    );
     verify_operation(module, ctx)?;
     let printed = print(ctx, module);
     assert_eq!(printed.matches("perry.unwrap").count(), 3, "{printed}");
@@ -670,7 +686,7 @@ fn fixpoint_rejects_non_monotonic_pass() {
     }));
     let _ = crate::pipeline::run_to_fixpoint(
         &mut passes,
-        &mut crate::functions(root, ctx).into_iter().collect(),
+        &mut crate::pipeline::Pending::all(root, ctx),
         root,
         ctx,
         &mut AnalysisManager::default(),
@@ -706,7 +722,7 @@ builtin.module @local {
     let mut analyses = AnalysisManager::default();
     let rounds = crate::pipeline::run_to_fixpoint(
         &mut passes,
-        &mut crate::functions(root, ctx).into_iter().collect(),
+        &mut crate::pipeline::Pending::all(root, ctx),
         root,
         ctx,
         &mut analyses,

@@ -185,11 +185,12 @@ fn rewrite(
     } = info;
     let mut rewriter = IRRewriter::<DummyListener>::default();
     // Contexts called, transitively, from the specialized roots.
-    let reachable = crate::reachable(roots.keys().copied(), |id| {
+    let reachable = crate::reachable(roots.keys().copied().collect(), |id, visit| {
         analysis.states[id]
             .calls
             .values()
             .filter_map(|link| link.child())
+            .for_each(visit)
     });
     let plans = reachable
         .iter()
@@ -331,17 +332,16 @@ fn rewrite(
 fn changed_contexts(
     analysis: &ProgramFacts,
     plans: &HashMap<usize, ContextPlan>,
-) -> HashSet<usize> {
+) -> pliron::utils::table::ISet<usize> {
     let roots = plans
         .iter()
         .filter_map(|(&id, plan)| (analysis.keys[id].specialize && plan.changed).then_some(id));
-    crate::reachable(roots, |id| {
-        analysis.states[id]
-            .callers
-            .iter()
-            .filter_map(|&(caller, _)| {
-                (analysis.keys[caller].specialize && plans.contains_key(&caller)).then_some(caller)
-            })
+    crate::reachable(roots.collect(), |id, visit| {
+        for &(caller, _) in &analysis.states[id].callers {
+            if analysis.keys[caller].specialize && plans.contains_key(&caller) {
+                visit(caller);
+            }
+        }
     })
 }
 

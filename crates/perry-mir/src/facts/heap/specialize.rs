@@ -125,7 +125,7 @@ impl ProgramFacts {
 /// One heap walk supplies both the specialization graph and the lossless verifier.
 struct LayoutPlan {
     nodes: Vec<LayoutNode>,
-    changed: Vec<bool>,
+    changed: ISet<usize>,
 }
 
 enum LayoutNode {
@@ -164,27 +164,11 @@ struct LayoutPlanner<'a> {
 
 impl LayoutPlan {
     fn new(nodes: Vec<LayoutNode>) -> Option<Self> {
-        let mut pending: Vec<_> = nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(id, node)| matches!(node, LayoutNode::Numeric(_)).then_some(id))
-            .collect();
-        if pending.is_empty() {
-            return None;
-        }
-        let mut changed = vec![false; nodes.len()];
-        let mut dependents = vec![Vec::new(); nodes.len()];
-        for (parent, node) in nodes.iter().enumerate() {
-            for &child in node.children() {
-                dependents[child].push(parent);
-            }
-        }
-        while let Some(node) = pending.pop() {
-            if !std::mem::replace(&mut changed[node], true) {
-                pending.extend(dependents[node].iter().copied());
-            }
-        }
-        Some(Self { nodes, changed })
+        let changed = affected(&nodes, |node, add| {
+            node.children().iter().copied().for_each(add);
+            matches!(node, LayoutNode::Numeric(_))
+        });
+        changed.contains(&0).then_some(Self { nodes, changed })
     }
 
     fn materialize(
@@ -214,7 +198,7 @@ impl LayoutPlan {
                 ty,
                 fields: children,
             } => {
-                if !self.changed[node] {
+                if !self.changed.contains(&node) {
                     return Ok((*ty).into());
                 }
                 let mut encoded = String::from("perry_layout_");
@@ -259,11 +243,14 @@ impl LayoutPlan {
                 let _ = write!(
                     out,
                     "{}_",
-                    fields.iter().filter(|&&c| self.changed[c]).count()
+                    fields
+                        .iter()
+                        .filter(|&&c| self.changed.contains(&c))
+                        .count()
                 );
                 path.push(node);
                 for (index, &child) in fields.iter().enumerate() {
-                    if self.changed[child] {
+                    if self.changed.contains(&child) {
                         let _ = write!(out, "F{index}_");
                         self.write_key(ctx, child, path, out);
                     }
@@ -275,8 +262,32 @@ impl LayoutPlan {
     }
 }
 
+fn affected<T>(rows: &[T], edges: impl Fn(&T, &mut dyn FnMut(usize)) -> bool) -> ISet<usize> {
+    let mut parents = vec![Vec::new(); rows.len()];
+    let mut seeds = ISet::default();
+    for (i, row) in rows.iter().enumerate() {
+        if edges(row, &mut |child| parents[child].push(i)) {
+            seeds.insert(i);
+        }
+    }
+    crate::reachable(seeds, |i, visit| parents[i].iter().copied().for_each(visit))
+}
+
 impl LayoutPlanner<'_> {
     fn nodes(ctx: &Context, heap: &HeapFacts, ty: TypeHandle, cell: CellId) -> Vec<LayoutNode> {
+        let changed = heap.affected.get_or_init(|| {
+            affected(&heap.cells, |entry, add| {
+                if let Layout::Slots(row) = entry.layout {
+                    for field in row.iter() {
+                        add(heap.layout_root(field).0);
+                    }
+                }
+                entry.layout == Layout::Numeric
+            })
+        });
+        if !changed.contains(&heap.layout_root(cell).0) {
+            return Vec::new();
+        }
         let mut planner = LayoutPlanner {
             ctx,
             heap,

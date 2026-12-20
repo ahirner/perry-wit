@@ -35,9 +35,9 @@ mod heap;
 pub(crate) mod paths;
 mod ports;
 mod rewrite;
-use ports::{Argument, ArgumentDomain, Contract, Dependency, Port, ResultDomain};
+use ports::{ArgumentDomain, Contract, ResultDomain};
 mod requirements;
-use requirements::{Demand, Rows, Width, declared};
+use requirements::{Argument, Demand, Dependency, Port, Rows, Width, declared};
 mod binding;
 use binding::{Binding, Family, Key, Signature};
 mod transfer;
@@ -132,14 +132,13 @@ enum Constraint {
     Op {
         op: Ptr<Operation>,
         kind: OperationKind,
+        target: Option<usize>,
     },
-    Edge(usize),
-}
-
-struct Edge {
-    from: Value,
-    to: Value,
-    promise: bool,
+    Edge {
+        from: Value,
+        to: Value,
+        promise: bool,
+    },
 }
 
 struct Body {
@@ -147,7 +146,6 @@ struct Body {
     /// The function's own type, resolved once so later phases need not re-check it.
     signature: TypedHandle<FunctionType>,
     constraints: Box<[Constraint]>,
-    edges: Box<[Edge]>,
     dependents: HMap<Value, Vec<Dependency>>,
     parameters: ISet<Value>,
     returns: Rows<Value>,
@@ -160,7 +158,7 @@ impl Body {
     fn needs_integers(&self, ctx: &Context, persistent: bool) -> bool {
         self.wit.is_some() && (persistent || !crate::calls::is_exported(ctx, &self.function))
             || self.constraints.iter().any(|c| {
-                let Constraint::Op { op, kind } = *c else { return false };
+                let Constraint::Op { op, kind,.. } = *c else { return false };
                 let operation = op.deref(ctx);
                 matches!(kind, OperationKind::Intrinsic(i) if i == crate::Intrinsic::ParseInt || i.int32_operands())
                     || kind == OperationKind::NumericCast
@@ -186,10 +184,15 @@ impl Body {
         }
     }
 
-    fn new(ctx: &Context, function: FuncOp, effects: crate::effects::Effects) -> Result<Self> {
+    fn new(
+        ctx: &Context,
+        function: FuncOp,
+        effects: crate::effects::Effects,
+        operations: Vec<(Ptr<Operation>, OperationKind, Option<usize>)>,
+        retained: &mut ISet<Value>,
+    ) -> Result<Self> {
         let fn_ty = function.get_type(ctx);
-        let mut constraints = Vec::new();
-        let mut edges = Vec::new();
+        let mut constraints = Vec::with_capacity(operations.len());
         let mut dependents: HMap<Value, Vec<Dependency>> = HMap::new();
         let mut listen = |value, constraint, port| {
             dependents
@@ -197,39 +200,50 @@ impl Body {
                 .or_insert_with(|| Vec::with_capacity(2))
                 .push(Dependency { constraint, port });
         };
+        use crate::{foreign::Phase, intrinsics::Intrinsic};
         let mut returns = Vec::<ISet<Value>>::new();
         let wit = wit_signature(ctx, &function)
             .map(|ty| TypedHandle::<FunctionType>::from_handle(ty, ctx))
             .transpose()?
             .map(|ty| Declared::of(ctx, ty));
         let exported = crate::calls::is_exported(ctx, &function);
-        for (_, op) in crate::block_operations(ctx, &function) {
+        for (op, kind, target) in operations {
             let index = constraints.len();
-            let kind = OperationKind::classify(ctx, op);
             if kind == OperationKind::JsonDecode && Operation::is_op::<crate::JsonCopyOp>(op, ctx) {
                 op.deref(ctx).verify(ctx)?;
             }
-            constraints.push(Constraint::Op { op, kind });
-            if kind == OperationKind::Return {
-                for (pos, value) in op.deref(ctx).operands().enumerate() {
-                    if pos == returns.len() {
+            constraints.push(Constraint::Op { op, kind, target });
+            let operation = op.deref(ctx);
+            let call = target.is_some();
+            for (i, value) in operation.operands().enumerate() {
+                if kind == OperationKind::Return {
+                    if i == returns.len() {
                         returns.push(ISet::default());
                     }
-                    returns[pos].insert(value);
+                    returns[i].insert(value);
+                }
+                let escapes = match kind {
+                    OperationKind::Foreign(Phase::Start)
+                    | OperationKind::Raise
+                    | OperationKind::Return => true,
+                    OperationKind::Call { asynchronous } => asynchronous || !call,
+                    OperationKind::Mutate(mutation) => mutation.stored_operand() == Some(i),
+                    OperationKind::Intrinsic(Intrinsic::ExceptionSetCause)
+                    | OperationKind::PromiseSettle(_) => i == 1,
+                    _ => false,
+                };
+                if escapes {
+                    retained.insert(value);
+                }
+                // Edge constraints own forwarded operands and branch conditions have fixed demand.
+                if call {
+                    listen(value, index, Port::Input(i, Argument::of(ctx, value)));
+                } else if operation.get_num_successors() == 0 {
+                    listen(value, index, Port::Operand);
                 }
             }
-            // Branch conditions have fixed demand. Edge constraints handle forwarded values.
-            let call = matches!(kind, OperationKind::Call { .. });
-            if call || op.deref(ctx).get_num_successors() == 0 {
-                for (i, value) in op.deref(ctx).operands().enumerate() {
-                    let port = if call {
-                        Port::Input(i, Argument::of(ctx, value))
-                    } else {
-                        Port::Operand
-                    };
-                    listen(value, index, port);
-                }
-                for (i, value) in op.deref(ctx).results().enumerate() {
+            if kind.reads_demand() {
+                for (i, value) in operation.results().enumerate() {
                     listen(
                         value,
                         index,
@@ -238,11 +252,10 @@ impl Body {
                 }
             }
             for (position, to) in pliron_control::forwarded_arguments(ctx, op) {
-                let from = op.deref(ctx).get_operand(position);
+                let from = operation.get_operand(position);
                 let index = constraints.len();
                 let promise = from.get_type(ctx).deref(ctx).is::<PromiseType>();
-                constraints.push(Constraint::Edge(edges.len()));
-                edges.push(Edge { from, to, promise });
+                constraints.push(Constraint::Edge { from, to, promise });
                 listen(from, index, Port::Operand);
                 let port = if promise {
                     Port::JoinedPromise
@@ -259,7 +272,6 @@ impl Body {
             signature: fn_ty,
             effects,
             constraints: constraints.into(),
-            edges: edges.into(),
             dependents,
             parameters: function
                 .get_entry_block(ctx)
@@ -310,7 +322,6 @@ struct State {
     calls: IMap<Ptr<Operation>, Binding>,
     results: Vec<ResultFact>,
     callers: BTreeSet<(usize, usize)>,
-    origins: IMap<Value, BTreeSet<usize>>,
     summary: crate::effects::Summary,
     heap_values: IMap<Value, heap::CellId>,
 }
@@ -381,7 +392,7 @@ pub struct ProgramFacts {
     bodies: IMap<Identifier, Body>,
     keys: Vec<Key>,
     states: Vec<State>,
-    generic: HMap<Ptr<Operation>, usize>,
+    generic: IMap<Ptr<Operation>, usize>,
     pub(crate) constraint_visits: usize,
     #[cfg(test)]
     pub(crate) call_work: CallWork,
@@ -420,8 +431,7 @@ impl ProgramFacts {
     }
 
     fn generic_context(&self, name: &Identifier) -> Option<usize> {
-        let function = self.bodies.get(name)?.function.get_operation();
-        self.generic.get(&function).copied()
+        Some(self.generic[self.bodies.get_index_of(name)?])
     }
 
     pub fn effects(&self, function: &Identifier) -> Option<&crate::effects::Summary> {
@@ -484,12 +494,16 @@ impl ProgramFacts {
     }
 
     fn value_facts(&self, ctx: &Context, value: Value) -> Option<ValueFacts> {
+        self.context(ctx, value)
+            .map(|id| self.states[id].value(value))
+    }
+    fn context(&self, ctx: &Context, value: Value) -> Option<usize> {
         let mut parent = value
             .get_parent_block(ctx)
             .and_then(|block| block.deref(ctx).get_parent_op(ctx));
         while let Some(op) = parent {
             if let Some(&context) = self.generic.get(&op) {
-                return Some(self.states[context].value(value));
+                return Some(context);
             }
             parent = op.deref(ctx).get_parent_op(ctx);
         }
@@ -526,10 +540,13 @@ type Work = requirements::Job<heap::ObjectId>;
 type Worklist = requirements::Queue<heap::ObjectId, std::hash::BuildHasherDefault<FxHasher>>;
 
 struct Solver {
+    retained: ISet<Value>,
+    layouts: pliron::utils::union_find::UnionFind<heap::CellId>,
     limits: FactLimits,
     analysis: ProgramFacts,
     families: HMap<Identifier, Family>,
     work: Worklist,
+    started: (usize, usize),
 }
 
 impl Solver {
@@ -544,12 +561,7 @@ impl Solver {
             },
             ..State::default()
         };
-        for (position, (&parameter, domain)) in
-            body.parameters.iter().zip(&key.signature.args).enumerate()
-        {
-            if crate::types::is_reference(ctx, parameter.get_type(ctx)) {
-                state.origins.insert(parameter, BTreeSet::from([position]));
-            }
+        for (&parameter, domain) in body.parameters.iter().zip(&key.signature.args) {
             let fact = match *domain {
                 ArgumentDomain::Integer(integer) => Fact::Integer(integer),
                 ArgumentDomain::Numeric => Fact::Numeric,
@@ -573,43 +585,33 @@ impl Solver {
             facts.presence = Presence::declared(ctx, parameter.get_type(ctx));
             state.values.insert(parameter, ValueState::new(facts));
         }
-        let constraints = body.constraints.len();
         self.analysis.keys.push(key);
         self.analysis.states.push(state);
-        for constraint in 0..constraints {
-            self.work.insert(Work::Operation(id, constraint));
-        }
+        self.work.insert(Work::Body(id));
         self.seed_heap_parameters(ctx, id)?;
         // The signature is fixed for this context, even when requirements propagate
         // through the parameter: conversions belong at its uses, not at its entry.
         Ok(id)
     }
 
-    fn changed(&mut self, id: usize, value: Value, change: Option<(ValueState, ValueState)>) {
+    fn changed(&mut self, id: usize, value: Value, (before, after): (ValueState, ValueState)) {
         let body = &self.analysis.bodies[&self.analysis.keys[id].function];
         let dependents = body.dependents.get(&value).into_iter().flatten();
         let parameter = body.parameters.get_index_of(&value);
         let mut request = None;
-        let demanded = change.is_some_and(|(before, after)| before.demand() != after.demand());
-        let forward =
-            !demanded || change.is_some_and(|(a, b)| a.facts().domain != b.facts().domain);
-        for &Dependency { constraint, port } in dependents {
-            match port {
-                Port::Demand | Port::Output(_) if !demanded => continue,
-                Port::Operand if !forward => continue,
-                _ => {}
-            }
-            self.work.insert(Work::Operation(id, constraint));
-            if let Port::Input(position, _) = port
-                && change.is_none_or(|(a, b)| a.facts().parameter() != b.facts().parameter())
-            {
-                self.work.insert(Work::Argument(id, constraint, position));
-            }
-            if let Some((before, after)) = change
-                && let Constraint::Op {
-                    op,
-                    kind: OperationKind::Call { asynchronous },
-                } = body.constraints[constraint]
+        for &edge in dependents {
+            let Dependency { constraint, port } = edge;
+            if self.work.revisit(
+                id,
+                edge,
+                self.started,
+                &(before, after),
+                self.analysis.keys[id].specialize,
+            ) && let Constraint::Op {
+                op,
+                kind: OperationKind::Call { asynchronous },
+                ..
+            } = body.constraints[constraint]
                 && let Some(link) = self.analysis.states[id].calls.get_mut(&op)
                 && let Some(child) = link.child()
             {
@@ -629,7 +631,7 @@ impl Solver {
         }
         if self.analysis.keys[id].specialize
             && let Some(position) = parameter
-            && demanded
+            && before.demand() != after.demand()
             && declared(body.declared_args(), position).is_none()
         {
             for &(caller, index) in &self.analysis.states[id].callers {
@@ -644,33 +646,6 @@ impl Solver {
     fn notify_callers(&mut self, id: usize) {
         for &caller in &self.analysis.states[id].callers {
             self.work.insert(Work::Operation(caller.0, caller.1));
-        }
-    }
-
-    fn propagate_origins(&mut self, id: usize, from: Value, to: Value) {
-        let origins = &mut self.analysis.states[id].origins;
-        if from == to || !origins.contains_key(&from) {
-            return;
-        }
-        origins.entry(to).or_default();
-        let [Some(from), Some(target)] = origins.get_disjoint_mut([&from, &to]) else {
-            return;
-        };
-        let previous = target.len();
-        target.extend(from.iter().copied());
-        if previous != target.len() {
-            self.changed(id, to, None);
-        }
-    }
-
-    fn escape(&mut self, id: usize, value: Value) {
-        let state = &mut self.analysis.states[id];
-        for &position in state.origins.get(&value).into_iter().flatten() {
-            if state.summary.escapes.insert(position) && !self.analysis.keys[id].specialize {
-                for &(caller, index) in &state.callers {
-                    self.work.insert(Work::Argument(caller, index, position));
-                }
-            }
         }
     }
 }
@@ -704,6 +679,45 @@ impl Analysis for ProgramFacts {
 }
 
 impl ProgramFacts {
+    // Escape is independent of numeric specialization. A stored, returned or
+    // captured reference makes every reaching parameter observable by the caller.
+    fn resolve_escapes(&mut self, ctx: &Context, live: ISet<Value>) {
+        use crate::types::is_reference;
+        crate::reachable(live, |v, visit| {
+            if let Some(op) = v.defining_op() {
+                if is_reference(ctx, v.get_type(ctx)) {
+                    op.deref(ctx).operands().for_each(visit);
+                }
+                return;
+            }
+            let Some(id) = self.context(ctx, v) else {
+                return;
+            };
+            let body = &self.bodies[&self.keys[id].function];
+            for edge in body.dependents.get(&v).into_iter().flatten() {
+                if let Constraint::Edge { from, to, .. } = body.constraints[edge.constraint]
+                    && to == v
+                {
+                    visit(from);
+                }
+            }
+            if let Some(pos) = body.parameters.get_index_of(&v)
+                && is_reference(ctx, v.get_type(ctx))
+            {
+                self.states[id].summary.escapes.insert(pos);
+                for &(caller, index) in &self.states[id].callers {
+                    let key = &self.keys[caller];
+                    if !key.specialize
+                        && let Constraint::Op { op, .. } =
+                            self.bodies[&key.function].constraints[index]
+                    {
+                        visit(op.deref(ctx).get_operand(pos));
+                    }
+                }
+            }
+        });
+    }
+
     fn solve(
         root: Ptr<Operation>,
         ctx: &Context,
@@ -716,24 +730,31 @@ impl ProgramFacts {
             .copied()
             .unwrap_or_default();
         let functions = crate::aggregates::functions(root, ctx);
-        let effects = crate::effects::prepare(ctx, &functions, |_, _| {})?;
+        let mut operations = vec![Vec::new(); functions.len()];
+        let effects = crate::effects::prepare(ctx, &functions, |id, op, kind, target| {
+            operations[id].push((op, kind, target))
+        })?;
+        let mut retained = ISet::default();
         let mut solver = Solver {
             limits,
             analysis: Self {
                 bodies: functions
                     .iter()
-                    .zip(effects)
-                    .map(|(&function, effects)| {
+                    .zip(effects.into_iter().zip(operations))
+                    .map(|(&function, (effects, operations))| {
                         Ok((
                             function.get_symbol_name(ctx),
-                            Body::new(ctx, function, effects)?,
+                            Body::new(ctx, function, effects, operations, &mut retained)?,
                         ))
                     })
                     .collect::<Result<_>>()?,
                 ..Self::default()
             },
+            retained,
+            layouts: Default::default(),
             families: HMap::new(),
             work: Worklist::default(),
+            started: (0, 0),
         };
         let bodies = &solver.analysis.bodies;
         let has_integer_constraints = roots.is_some() && {
@@ -778,8 +799,18 @@ impl ProgramFacts {
             roots.insert(id, function);
         }
         while let Some(item) = solver.work.pop() {
-            solver.analysis.constraint_visits += 1;
             match item {
+                // Initial jobs are consecutive in allocation order. Release each before
+                // processing it so a change during service can schedule another visit.
+                Work::Body(id) => {
+                    let body = &solver.analysis.bodies[&solver.analysis.keys[id].function];
+                    solver.analysis.constraint_visits += body.constraints.len();
+                    for i in 0..body.constraints.len() {
+                        solver.started = (id, i + 1);
+                        solver.process(ctx, id, i)?;
+                    }
+                    continue;
+                }
                 Work::Operation(id, index) => solver.process(ctx, id, index)?,
                 Work::Argument(id, index, position) => solver.argument(ctx, id, index, position)?,
                 Work::ResultDemand(id, position) => {
@@ -789,7 +820,9 @@ impl ProgramFacts {
                 }
                 Work::OpenObject(object) => solver.open_object(ctx, object)?,
             }
+            solver.analysis.constraint_visits += 1;
         }
+        solver.analysis.resolve_escapes(ctx, solver.retained);
         Ok(solver.analysis)
     }
 }

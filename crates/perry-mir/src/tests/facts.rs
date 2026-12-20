@@ -407,7 +407,7 @@ builtin.module @bounds { ^module():
         crate::ranges::prove_bounds(module, ctx, &numeric, &mut dominance)?
             .apply(&mut crate::pipeline::Edits::new(ctx, &mut pending))?;
         assert_eq!(
-            pending.contains(&run),
+            pending.local.contains(&run),
             before != print(ctx, run.get_operation())
         );
         let operations = crate::aggregates::operations(ctx, &run);
@@ -735,8 +735,7 @@ fn combinator_outcomes_join_inputs_without_mutating_them() -> Result<()> {
 
 #[test]
 fn aggregate_summary_bounds_preserve_existing_alias_soundness() -> Result<()> {
-    let mut visits = Vec::new();
-    for size in [8, 32, 128, 512] {
+    for size in [8, 32, 33, 128, 512] {
         let ctx = &mut Context::new();
         let mut text = String::from(
             r#"builtin.module @origins { ^module():
@@ -761,10 +760,13 @@ fn aggregate_summary_bounds_preserve_existing_alias_soundness() -> Result<()> {
             size <= 32
         );
         assert_eq!(facts.summarized_heap_sets > 0, size > 32);
-        visits.push(facts.constraint_visits);
-    }
-    for pair in visits.windows(2) {
-        assert!(pair[1] < 5 * pair[0], "{visits:?}");
+        // Each op runs once. Overflow opens every alias and its summary, then
+        // changes the field read and the return that uses it.
+        let extra = if size > 32 { size + 1 + 2 } else { 0 };
+        assert_eq!(
+            facts.constraint_visits,
+            crate::block_operations(ctx, &run).count() + extra
+        );
     }
     Ok(())
 }

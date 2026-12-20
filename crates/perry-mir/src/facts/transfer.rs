@@ -6,7 +6,6 @@ use super::{
 use crate::{
     attrs::{BinaryKind, Integral},
     control::CondBrOp,
-    foreign::Phase,
     intrinsics::{BuiltinContract, Intrinsic},
     join::Monotone,
     scalar::NumericCastOp,
@@ -84,46 +83,6 @@ impl Solver {
         }
     }
 
-    fn operation_effects(
-        &mut self,
-        ctx: &Context,
-        id: usize,
-        op: Ptr<Operation>,
-        kind: OperationKind,
-    ) {
-        let operation = op.deref(ctx);
-        if kind == OperationKind::Await
-            && self.analysis.states[id]
-                .outcome(operation.get_operand(0))
-                .may_reject()
-        {
-            self.fail(ctx, id, op, true);
-        }
-        for result in operation
-            .results()
-            .filter(|value| crate::types::is_reference(ctx, value.get_type(ctx)))
-        {
-            for input in operation.operands() {
-                self.propagate_origins(id, input, result);
-            }
-        }
-        let escaping = match kind {
-            OperationKind::Foreign(Phase::Start)
-            | OperationKind::Return
-            | OperationKind::Raise
-            | OperationKind::Call { .. } => 0..operation.get_num_operands(),
-            OperationKind::Intrinsic(Intrinsic::ExceptionSetCause)
-            | OperationKind::PromiseSettle(_) => 1..2,
-            OperationKind::Mutate(mutation) => mutation
-                .stored_operand()
-                .map_or(0..0, |index| index..index + 1),
-            _ => 0..0,
-        };
-        for index in escaping {
-            self.escape(id, operation.get_operand(index));
-        }
-    }
-
     pub(super) fn argument(
         &mut self,
         ctx: &Context,
@@ -133,16 +92,13 @@ impl Solver {
     ) -> Result<()> {
         let Constraint::Op {
             op,
-            kind: OperationKind::Call { asynchronous },
+            kind: OperationKind::Call { .. },
+            target: Some(target),
         } = self.analysis.bodies[&self.analysis.keys[id].function].constraints[index]
         else {
             return Ok(());
         };
-        let Some(generic) =
-            crate::calls::callee(ctx, op).and_then(|callee| self.analysis.generic_context(&callee))
-        else {
-            return Ok(());
-        };
+        let generic = self.analysis.generic[target];
         let operation = op.deref(ctx);
         let input = operation.get_operand(position);
         #[cfg(test)]
@@ -151,20 +107,6 @@ impl Solver {
         }
         if input.get_type(ctx).deref(ctx).is::<PromiseType>() {
             self.require(id, input, Demand::Original);
-        }
-        for result in operation
-            .results()
-            .filter(|value| crate::types::is_reference(ctx, value.get_type(ctx)))
-        {
-            self.propagate_origins(id, input, result);
-        }
-        if asynchronous
-            || self.analysis.states[generic]
-                .summary
-                .escapes
-                .contains(&position)
-        {
-            self.escape(id, input);
         }
         let specialized = self.analysis.keys[id].specialize;
         let child = if specialized {
@@ -208,7 +150,7 @@ impl Solver {
         self.analysis.range_widenings += usize::from(widened);
         if changed {
             let after = *entry;
-            self.changed(id, value, Some((before, after)));
+            self.changed(id, value, (before, after));
         }
     }
 
@@ -474,11 +416,9 @@ impl Solver {
 
     pub(super) fn process(&mut self, ctx: &Context, id: usize, index: usize) -> Result<()> {
         let body = &self.analysis.bodies[&self.analysis.keys[id].function];
-        let (op, kind) = match body.constraints[index] {
-            Constraint::Edge(edge) => {
-                let super::Edge { from, to, promise } = body.edges[edge];
+        let (op, kind, target) = match body.constraints[index] {
+            Constraint::Edge { from, to, promise } => {
                 self.heap_alias(ctx, id, from, id, to, Work::Operation(id, index))?;
-                self.propagate_origins(id, from, to);
                 // Promises cannot cast their payload. The target's demand flows back to each input.
                 if promise {
                     let state = &self.analysis.states[id];
@@ -497,12 +437,10 @@ impl Solver {
                 self.update(id, to, self.analysis.states[id].value(from));
                 return Ok(());
             }
-            Constraint::Op { op, kind } => (op, kind),
+            Constraint::Op { op, kind, target } => (op, kind, target),
         };
-        if let OperationKind::Call { asynchronous } = kind
-            && let Some(callee) = crate::calls::callee(ctx, op)
-            && let Some(generic) = self.analysis.generic_context(&callee)
-        {
+        if let (OperationKind::Call { asynchronous }, Some(target)) = (kind, target) {
+            let generic = self.analysis.generic[target];
             let first = self.analysis.states[generic].callers.insert((id, index));
             if !asynchronous
                 && let crate::effects::Failure::Throws { escapes } =
@@ -514,6 +452,7 @@ impl Solver {
             let mut revisit = first;
             let next = if self.analysis.keys[id].specialize {
                 let previous = self.analysis.states[id].child(op);
+                let callee = self.analysis.keys[generic].function.clone();
                 let next = self.select_call(ctx, id, op, &callee, asynchronous)?;
                 if let Some(child) = next
                     && next != previous
@@ -542,8 +481,14 @@ impl Solver {
             }
             return Ok(());
         }
-        self.operation_effects(ctx, id, op, kind);
         let operation = op.deref(ctx);
+        if kind == OperationKind::Await
+            && self.analysis.states[id]
+                .outcome(operation.get_operand(0))
+                .may_reject()
+        {
+            self.fail(ctx, id, op, true);
+        }
         if !matches!(kind, OperationKind::Await | OperationKind::PromiseValue)
             && kind != OperationKind::Branch
         {
@@ -666,12 +611,7 @@ impl Solver {
         heap_facts: Option<ValueFacts>,
     ) -> ValueFacts {
         let operation = op.deref(ctx);
-        let projection = matches!(kind, OperationKind::Await | OperationKind::PromiseValue);
-        let input_index = match kind {
-            OperationKind::Await | OperationKind::PromiseValue => Some(0),
-            other => other.promise_payload(),
-        };
-        if let Some(index) = input_index {
+        if let Some((index, projection)) = kind.promise_input() {
             let input = operation.get_operand(index);
             let promise = if projection { input } else { result };
             let mut facts = self.analysis.states[id].value(input);
@@ -852,7 +792,25 @@ impl Solver {
         let before = *entry;
         if entry.require(demand) {
             let after = *entry;
-            self.changed(id, value, Some((before, after)));
+            self.changed(id, value, (before, after));
         }
+    }
+}
+
+impl OperationKind {
+    fn promise_input(self) -> Option<(usize, bool)> {
+        match self {
+            Self::Await | Self::PromiseValue => Some((0, true)),
+            other => Some((other.promise_payload()?, false)),
+        }
+    }
+
+    pub(super) fn reads_demand(self) -> bool {
+        use BuiltinContract::{Abs, Max, Min, Round};
+        self.promise_input().is_some()
+            || matches!(self.integer_arithmetic(), Some((_, false)))
+            || matches!(self, Self::Call { .. })
+            || matches!(self, Self::Intrinsic(i)
+                if matches!(i.policy().numeric, Some(Round | Min | Max | Abs)))
     }
 }

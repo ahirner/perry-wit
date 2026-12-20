@@ -1,5 +1,5 @@
 use crate::absence::selected;
-use crate::{numeric::endpoints, order::*, worklist::Worklist};
+use crate::{numeric::endpoints, order::*, requirements::{Queue, Dependency}};
 use std::hash::{BuildHasher, Hash};
 use vstd::set_lib::lemma_len_subset;
 
@@ -22,23 +22,18 @@ impl ValueState {
         &&& self.facts().grew(i, false, z.facts(), out)
     }
 
-    proof fn forward_progress<T: Copy + Eq + Hash, S: BuildHasher + Default>(
-        self, z: Self, i: ValueFacts, out: (bool, bool),
-        job: T, q: Worklist<T, S, 1>, t: Worklist<T, S, 1>,
+    proof fn forward_progress<O: Copy + Eq + Hash, S: BuildHasher + Default>(
+        self, z: Self, i: ValueFacts, out: (bool, bool), edge: Dependency, c: usize,
+        start: (usize,usize), specialize: bool, select: bool, q: Queue<O,S>, t: Queue<O,S>,
     )
-        requires
-            self.updated(z, i, out),
-            if out.0 { q.admitted(t, Some(job), false) } else { q == t },
-        ensures
-            q.progress(t, 0, out.0 as int, 0),
-            ({
-                let a = self.facts();
-                let b = z.facts();
-                let other = a.range == b.range && (a.domain != b.domain || a.presence != b.presence
-                    || a.outcome != b.outcome || a.regex != b.regex);
-                &&& t.used(Some(job)) + a.range_rank() <= q.used(Some(job)) + b.range_rank() + other as nat
-                &&& out.0 as nat + a.range_rank() <= b.range_rank() + other as nat
-            }),
+        requires self.updated(z, i, out), q.routed(t,c,edge,start,(self,z),specialize,select),
+        ensures ({
+            let a = self.facts();
+            let b = z.facts();
+            let other = a.range == b.range && (a.domain != b.domain || a.argument() != b.argument());
+            &&& out.0 as nat + a.range_rank() <= b.range_rank() + other as nat
+            &&& crate::work() ==> forall |j| #[trigger] t.used(Some(j)) <= q.used(Some(j)) + out.0 as nat
+        }),
     {
         self.facts().convergence(i, false, z.facts(), out);
     }
@@ -51,6 +46,9 @@ impl ValueState {
     }
 }
 impl ValueFacts {
+    pub(super) open spec fn argument(self) -> Self {
+        Self { domain: Fact::Bottom, expanded: false, ..self }
+    }
     spec fn reached(self) -> Set<i128> {
         match self.range {
             Range::Bottom => Set::empty(),

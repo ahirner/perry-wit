@@ -92,36 +92,45 @@ pub fn function_values<C: Default + Extend<Value>>(ctx: &Context, function: &Fun
     values
 }
 
-/// A function that can be inlined: synchronous, at most [LIMIT] operations, calling nothing
-/// (no calls, async calls, awaits, timers or WIT imports) and returning on some path, with its
-/// size and whether an op of it may throw. A copy's op that throws leaves the caller with its
-/// status, as the uncaught call did; a callee that never returns keeps its call, since the
-/// code after the call would be unreachable.
-fn is_leaf(ctx: &Context, function: &FuncOp) -> Option<(usize, bool)> {
-    if is_async(ctx, function) {
-        return None;
-    }
-    let mut size = 0;
-    let mut returns = false;
-    let mut throws = false;
-    for (_, op) in block_operations(ctx, function) {
-        size += 1;
-        if size > LIMIT || op.deref(ctx).num_regions() != 0 {
-            return None;
+pub(crate) struct InlineBody {
+    calls: Vec<(Identifier, Option<Ptr<Operation>>)>,
+    leaf: Option<(usize, bool)>,
+}
+
+impl InlineBody {
+    pub(crate) fn new(ctx: &Context, function: FuncOp) -> Self {
+        let mut calls = Vec::new();
+        let mut candidate = !is_async(ctx, &function);
+        let mut returns = false;
+        let mut throws = false;
+        let mut size = 0;
+        for (_, op) in block_operations(ctx, &function) {
+            if let Some(name) = crate::calls::callee(ctx, op) {
+                calls.push((name, Operation::is_op::<CallOp>(op, ctx).then_some(op)));
+                candidate = false;
+            }
+            if !candidate {
+                continue;
+            }
+            size += 1;
+            candidate = size <= LIMIT && op.deref(ctx).num_regions() == 0;
+            match OperationKind::classify(ctx, op) {
+                OperationKind::Await
+                | OperationKind::Timer
+                | OperationKind::PromisePending
+                | OperationKind::PromiseSettle(_)
+                | OperationKind::Foreign(_) => candidate = false,
+                OperationKind::Return => returns = true,
+                _ => {}
+            }
+            throws |= crate::intrinsics::may_throw(ctx, op);
         }
-        match OperationKind::classify(ctx, op) {
-            OperationKind::Call { .. }
-            | OperationKind::Await
-            | OperationKind::Timer
-            | OperationKind::PromisePending
-            | OperationKind::PromiseSettle(_)
-            | OperationKind::Foreign(_) => return None,
-            OperationKind::Return => returns = true,
-            _ => {}
+        // Without a return the caller's continuation would become unreachable.
+        Self {
+            calls,
+            leaf: (candidate && returns).then_some((size, throws)),
         }
-        throws |= crate::intrinsics::may_throw(ctx, op);
     }
-    returns.then_some((size, throws))
 }
 
 #[derive(Clone, Default)]
@@ -139,10 +148,11 @@ pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut crate::pipeline::Edi
     let mut targets = vec![InlineTarget::default(); functions.len()];
     let mut sites = vec![Vec::new(); functions.len()];
     for (from, function) in functions.iter().enumerate() {
-        for (_, op) in block_operations(ctx, function) {
-            if let Some(to) = graph.connect(from, ctx, op) {
+        let body = ctx.summary(*function);
+        for (callee, call) in &body.calls {
+            if let Some(to) = graph.connect(from, callee) {
                 targets[to].calls += 1;
-                if Operation::is_op::<CallOp>(op, ctx) {
+                if let Some(op) = *call {
                     sites[from].push((op, to));
                 }
             }
@@ -179,7 +189,7 @@ pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut crate::pipeline::Edi
             inline_call(ctx, call, &functions[to], handler);
             target.inlined += 1;
         }
-        targets[from].leaf = is_leaf(ctx, &function);
+        targets[from].leaf = ctx.summary(function).leaf;
     }
     for (target, function) in targets.into_iter().zip(functions) {
         if target.inlined != 0 && target.inlined == target.calls && private(ctx, &function) {
@@ -354,7 +364,8 @@ pub(crate) fn promote_arguments(root: Ptr<Operation>, ctx: &mut Context) -> Resu
     let functions = functions(root, ctx);
     // One asynchronous call rules out promotion for this callee.
     let mut sites = vec![Some(Vec::new()); functions.len()];
-    let effects = crate::effects::prepare(ctx, &functions, |id, op| {
+    let effects = crate::effects::prepare(ctx, &functions, |_, op, _, target| {
+        let Some(id) = target else { return };
         if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
             if let Some(row) = &mut sites[id] {
                 row.push(call);

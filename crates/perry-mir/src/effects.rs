@@ -183,7 +183,7 @@ pub(crate) fn writes_operands(ctx: &Context, op: Ptr<Operation>, kind: Operation
 pub(crate) fn prepare(
     ctx: &Context,
     functions: &[FuncOp],
-    mut on_call: impl FnMut(usize, Ptr<Operation>),
+    mut visit: impl FnMut(usize, Ptr<Operation>, OperationKind, Option<usize>),
 ) -> Result<Vec<Effects>> {
     let mut graph = CallGraph::new(ctx, functions);
     let mut local = Vec::with_capacity(functions.len());
@@ -215,7 +215,12 @@ pub(crate) fn prepare(
         for (block, op) in crate::block_operations(ctx, function) {
             let kind = OperationKind::classify(ctx, op);
             let call = matches!(kind, OperationKind::Call { .. });
-            let target = call.then(|| graph.connect(index, ctx, op)).flatten();
+            let target = if call {
+                crate::calls::callee(ctx, op).and_then(|name| graph.connect(index, &name))
+            } else {
+                None
+            };
+            visit(index, op, kind, target);
             let allocation = allocation(ctx, op);
             let intrinsic = match kind {
                 OperationKind::Intrinsic(i) => Some(i),
@@ -335,9 +340,7 @@ pub(crate) fn prepare(
                     i.policy().allocation == Allocation::Conservative && !i.bounded_buffer(ctx, op)
                 })
                 || matches!(kind, OperationKind::Stringify | OperationKind::JsonDecode);
-            if let Some(target) = target {
-                on_call(target, op);
-            } else if call {
+            if call && target.is_none() {
                 // An unknown callee may do anything but break atomic construction.
                 effects = Effects {
                     allocates: true,

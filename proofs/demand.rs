@@ -13,12 +13,10 @@ impl Demand {
     pub(crate) open spec fn requested(self) -> Option<Width> {
         match self { Self::Truncated(x) => Some(x), Self::Observed(x) => x, _ => None }
     }
-    pub(crate) open spec fn strength(self) -> nat {
-        match self { Self::None => 0, Self::Truncated(_) => 1, Self::Observed(_) => 2, Self::Original => 3 }
-    }
 }
 ranked_order!(Demand, open(crate) self <= b {
-    self.strength() <= b.strength() && (b is Original || self.requested().le(b.requested()))
+    self is None || b is Original || !(self is Original || b is None)
+        && (self is Observed ==> b is Observed) && self.requested().le(b.requested())
 }, rank {
     match self {
         Self::None => 0, Self::Truncated(w) => w.level(),
@@ -41,6 +39,7 @@ impl<O> Transition<Job<O>, (usize, usize, Demand)> for Demand {
 }
 
 pub(super) trait Delivery<V>: Sized {
+    spec fn available(&self, c: usize, p: usize) -> bool;
     spec fn current(&self, c: usize, p: usize) -> Demand;
     spec fn sent(&self) -> Seq<(usize, V, Demand)>;
 }
@@ -52,6 +51,27 @@ pub(super) open spec fn delivered<V, T: Delivery<V>>(
 }
 
 impl<O: Copy + Eq + Hash, S: BuildHasher + Default> Queue<O, S> {
+    pub(super) open spec fn routed(self, z: Self, c: usize, edge: Dependency, start: (usize,usize),
+        input: (ValueState,ValueState), specialize: bool, select: bool) -> bool {
+        let (a,b) = input;
+        let request = a.demand()!=b.demand();
+        let data = a.facts()!=b.facts();
+        let pass = a.facts().argument() != b.facts().argument();
+        let link = edge.port is Input || edge.port is Output;
+        let observed = (!link || specialize)
+            && ((data && !(edge.port is Demand || edge.port is Output)) || (request && !(edge.port is Operand)));
+        let k = edge.constraint;
+        let due = observed && (c < start.0 || c == start.0 && k < start.1);
+        let row = if due { crate::coverage::add(self.jobs(),Job::Operation(c,k)) } else { self.jobs() };
+        let send = edge.port is Input && pass;
+        &&& select == (observed && link)
+        &&& z.ready() && z.jobs() == match edge.port {
+            Port::Input(i,_) if pass => crate::coverage::add(row, Job::Argument(c,k,i)), _ => row,
+        }
+        &&& work() ==> self.progress(z, 0, due as int + send as int, 0)
+            && forall |j| #[trigger] z.starts(j) == self.starts(j)
+    }
+
     pub(super) open spec fn requested(self, z: Self, c: usize, p: usize, domains: Seq<Option<Integer>>,
         d: Demand, t: Demand, incoming: Demand) -> bool {
         if fixed(domains, p).is_some() { d == t && self == z }
@@ -78,7 +98,8 @@ impl<O: Copy + Eq + Hash, S: BuildHasher + Default> Queue<O, S> {
                 if fixed(domains, p).is_some() { requests } else { requests.insert(incoming) }),
             z.starts(Some(Job::ResultDemand(c, p))) == self.starts(Some(Job::ResultDemand(c, p))),
             work() ==> self.progress(z, fixed(domains, p).is_none() as int, (d != t) as int, 0),
-            work() && d == t ==> z.jobs() == self.jobs(),
+            d != t || work() ==> z.jobs() == if d == t { self.jobs() }
+                else { crate::coverage::add(self.jobs(), Job::ResultDemand(c, p)) },
     {}
 
     proof fn unrelated(self, z: Self, j: Job<O>, d: Demand, sent: Demand, inputs: Set<Demand>,
@@ -97,6 +118,7 @@ impl<O: Copy + Eq + Hash, S: BuildHasher + Default> Queue<O, S> {
             let j = Job::ResultDemand(c, p);
             let d = a.current(c, p);
             &&& z.consistent(j, d, d, requests) && z.starts(Some(j)) == self.starts(Some(j)) + 1
+            &&& self.jobs() =~= seq![j] + z.jobs() && !z.jobs().contains(j)
             &&& work() ==> sent.level() < d.level()
             &&& b.sent().len() == a.sent().len() + sites.len()
             &&& forall |i: int| 0 <= i < sites.len() ==> #[trigger] b.sent()[a.sent().len() + i] == (c, sites[i], d)

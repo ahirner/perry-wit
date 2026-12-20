@@ -13,7 +13,25 @@ use pliron::{
     result::Result,
 };
 
-pub(crate) type Pending = pliron::utils::table::ISet<FuncOp>;
+#[derive(Default)]
+pub(crate) struct Pending {
+    pub(crate) local: pliron::utils::table::ISet<FuncOp>,
+    summaries: pliron::utils::table::HMap<FuncOp, crate::aggregates::InlineBody>,
+}
+
+impl Pending {
+    pub(crate) fn all(root: Ptr<Operation>, ctx: &Context) -> Self {
+        Self {
+            local: crate::functions(root, ctx).into_iter().collect(),
+            ..Self::default()
+        }
+    }
+
+    fn changed(&mut self, f: FuncOp) {
+        self.summaries.remove(&f);
+        self.local.insert(f);
+    }
+}
 
 pub(crate) struct Edits<'a> {
     ctx: &'a mut Context,
@@ -38,14 +56,22 @@ impl<'a> Edits<'a> {
         crate::JsonCopyPlan::with(self.ctx, pair, read)
     }
 
+    pub(crate) fn summary(&mut self, f: FuncOp) -> &crate::aggregates::InlineBody {
+        self.pending
+            .summaries
+            .entry(f)
+            .or_insert_with(|| crate::aggregates::InlineBody::new(self.ctx, f))
+    }
+
     pub(crate) fn erase(&mut self, function: FuncOp) {
-        self.pending.swap_remove(&function);
+        self.pending.summaries.remove(&function);
+        self.pending.local.swap_remove(&function);
         self.result.ir_changed = IRStatus::Changed;
         Operation::erase(function.get_operation(), self.ctx);
     }
 
     pub(crate) fn edit(&mut self, function: FuncOp) -> &mut Context {
-        self.pending.insert(function);
+        self.pending.changed(function);
         self.result.ir_changed = IRStatus::Changed;
         self.ctx
     }
@@ -159,9 +185,9 @@ pub(crate) fn run_to_fixpoint(
     loop {
         rounds += 1;
         let mut changed = IRStatus::Unchanged;
-        for f in std::mem::take(pending) {
+        for f in std::mem::take(&mut pending.local) {
             if passes.run(f.get_operation(), ctx, analyses)?.ir_changed == IRStatus::Changed {
-                pending.insert(f);
+                pending.changed(f);
                 changed = IRStatus::Changed;
             }
         }
@@ -221,7 +247,7 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     cleanup.add_pass(SimplifyCFGPass);
     // Folding removes the calls and throws of branches a specialized argument rules out, and
     // shrinks inlined copies, which leaves more functions to inline.
-    let mut pending = crate::functions(root, ctx).into_iter().collect();
+    let mut pending = Pending::all(root, ctx);
     let mut rounds = run_to_fixpoint(&mut cleanup, &mut pending, root, ctx, &mut analyses)?;
 
     // Reopen only the functions changed between fixed points.

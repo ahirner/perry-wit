@@ -100,7 +100,7 @@ impl ValueState {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns self.demand()))]
     pub(super) fn demand(&self) -> Demand {
         self.demand
     }
@@ -145,6 +145,7 @@ impl ValueFacts {
         self.joined_domain(other).integer()
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.argument()))]
     pub(super) fn parameter(self) -> Self {
         Self {
             domain: Fact::Bottom,

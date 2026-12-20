@@ -19,12 +19,10 @@ use pliron::{
     linked_list::ContainsLinkedList,
     op::op_cast,
     operation::Operation,
+    utils::table::ISet,
     value::Value,
 };
-use std::{
-    collections::{HashMap, HashSet},
-    ops::Range,
-};
+use std::{collections::HashMap, hash::Hash, ops::Range};
 
 /// The destination and operand segment of each branch arm, in successor order.
 fn branch_segments(
@@ -75,34 +73,44 @@ pub fn forwarded_operand(
     })
 }
 
+/// Expand each distinct node once. A step appends its successors to the same set.
+pub fn reachable<T: Clone + Eq + Hash>(
+    mut nodes: ISet<T>,
+    mut expand: impl FnMut(T, &mut dyn FnMut(T)),
+) -> ISet<T> {
+    let mut i = 0;
+    while let Some(node) = nodes.get_index(i).cloned() {
+        i += 1;
+        expand(node, &mut |next| {
+            nodes.insert(next);
+        });
+    }
+    nodes
+}
+
 /// Transitive symbol uses of module functions, including imported callees.
 pub fn reachable_symbols(
     ctx: &Context,
     functions: &[FuncOp],
-    mut pending: Vec<Identifier>,
-) -> HashSet<Identifier> {
+    roots: ISet<Identifier>,
+) -> ISet<Identifier> {
     let by_name: HashMap<_, _> = functions
         .iter()
         .map(|f| (f.get_symbol_name(ctx), f))
         .collect();
-    let mut reachable = HashSet::new();
-    while let Some(name) = pending.pop() {
-        let function = by_name.get(&name);
-        if reachable.insert(name)
-            && let Some(function) = function
-        {
+    reachable(roots, |name, visit| {
+        if let Some(function) = by_name.get(&name) {
             for block in function.get_region(ctx).iter(ctx) {
                 for op in block.iter(ctx) {
                     if let Some(user) = op_cast::<dyn SymbolUserOpInterface>(
                         Operation::get_op_dyn(op, ctx).as_ref(),
                     ) {
-                        pending.extend(user.used_symbols(ctx));
+                        user.used_symbols(ctx).into_iter().for_each(&mut *visit);
                     }
                 }
             }
         }
-    }
-    reachable
+    })
 }
 
 /// Direct function declarations of a module in source order.

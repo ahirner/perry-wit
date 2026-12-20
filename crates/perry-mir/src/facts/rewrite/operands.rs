@@ -25,7 +25,10 @@ pub(super) fn rewrite_implementation(
     }
     let mut expected = Vec::new();
     for &constraint in &body.constraints {
-        let Constraint::Op { op: original, kind } = constraint else {
+        let Constraint::Op {
+            op: original, kind, ..
+        } = constraint
+        else {
             continue;
         };
         let op = mapping.lookup_op(original).expect("cloned operation");
