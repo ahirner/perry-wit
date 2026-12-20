@@ -255,7 +255,8 @@ impl Shapes<'_, Preparing<'_>> {
             },
         };
         let carrier = if self.types.wit_input
-            && perry_mir::absence(ctx, carrier).is_some_and(|states| states.admits_null())
+            && perry_mir::absence(ctx, carrier)
+                .is_some_and(|states| states.admits(perry_mir::Absent::Null))
         {
             super::super::coerce::admitting(ctx, carrier, perry_mir::Absence::Undefined)
         } else if self.types.wit_input && carrier.deref(ctx).is::<perry_mir::BytesType>() {

@@ -9,12 +9,6 @@ pub(super) enum ResultDomain {
     Original,
 }
 
-impl From<Option<Integer>> for ResultDomain {
-    fn from(integer: Option<Integer>) -> Self {
-        integer.map_or(Self::Inferred, Self::Integer)
-    }
-}
-
 /// Each context argument has exactly one representation constraint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ArgumentDomain {
@@ -39,6 +33,14 @@ impl From<Option<Integer>> for ArgumentDomain {
 }
 
 impl ResultDomain {
+    pub(super) fn declared(width: Option<Integer>, preserve: bool) -> Self {
+        match width {
+            Some(i) => Self::Integer(i),
+            None if preserve => Self::Original,
+            None => Self::Inferred,
+        }
+    }
+
     pub(super) fn return_value(
         self,
         mut value: ValueFacts,
@@ -91,59 +93,6 @@ impl Argument {
             Self::Number
         }
     }
-
-    fn project(
-        self,
-        value: ValueState,
-        asynchronous: bool,
-        fixed: Option<Integer>,
-    ) -> ArgumentDomain {
-        if let Some(integer) = fixed {
-            return ArgumentDomain::Integer(integer);
-        }
-        let fact = value.facts().domain;
-        if !asynchronous
-            && !matches!(self, Self::Promise)
-            && fact.needs_numeric(!matches!(self, Self::Optional))
-        {
-            return ArgumentDomain::Numeric;
-        }
-        if matches!(self, Self::Promise | Self::Optional) {
-            return ArgumentDomain::Original;
-        }
-        match fact {
-            Fact::Integer(integer) => ArgumentDomain::Integer(integer),
-            Fact::Literal => {
-                let Range::Bounds(interval) = value.facts().range else {
-                    return ArgumentDomain::Original;
-                };
-                let base = if matches!(self, Self::BigInt) {
-                    Integer::I64
-                } else {
-                    Integer::I32
-                };
-                match interval.include(value.demand().register().unwrap_or(base)) {
-                    Some(i) => ArgumentDomain::Integer(i),
-                    None => ArgumentDomain::Original,
-                }
-            }
-            _ => ArgumentDomain::Original,
-        }
-    }
-}
-
-impl Demand {
-    fn result(self, asynchronous: bool, fixed: Option<Integer>) -> ResultDomain {
-        if asynchronous && self == Self::Original {
-            ResultDomain::Original
-        } else if let Some(integer) = fixed {
-            ResultDomain::Integer(integer)
-        } else if matches!(self, Self::Observed(_)) {
-            ResultDomain::Inferred
-        } else {
-            self.register().into()
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -169,11 +118,37 @@ impl Contract<'_> {
         kind: Argument,
         state: ValueState,
     ) -> ArgumentDomain {
-        kind.project(state, self.asynchronous, declared(self.args, position))
+        use Argument::*;
+        if let Some(width) = declared(self.args, position) {
+            return ArgumentDomain::Integer(width);
+        }
+        let facts = state.facts();
+        if !self.asynchronous && kind != Promise && facts.domain.needs_numeric(kind != Optional) {
+            return ArgumentDomain::Numeric;
+        }
+        let base = match kind {
+            Promise | Optional => return ArgumentDomain::Original,
+            BigInt => Integer::I64,
+            Number => Integer::I32,
+        };
+        match (facts.domain, facts.range) {
+            (Fact::Literal, Range::Bounds(interval)) => {
+                interval.include(state.demand().register().unwrap_or(base))
+            }
+            _ => facts.domain.integer(),
+        }
+        .into()
     }
 
     pub(super) fn output(self, position: usize, demand: Demand) -> ResultDomain {
-        demand.result(self.asynchronous, declared(self.results, position))
+        if self.asynchronous && demand == Demand::Original {
+            return ResultDomain::Original;
+        }
+        let width = declared(self.results, position).or_else(|| match demand {
+            Demand::Observed(_) => None,
+            _ => demand.register(),
+        });
+        ResultDomain::declared(width, false)
     }
 }
 

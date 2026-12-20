@@ -1,12 +1,6 @@
-use vstd::std_specs::iter::IteratorSpec;
-
+use crate::records::RecordModel;
 verus! {
-pub(super) trait NameModel: Sized {
-    spec fn spelling(&self, name: NameId) -> Seq<u8>;
-    spec fn numeric_name(&self, name: NameId) -> bool;
-}
-
-pub(super) open spec fn includes<T: NameModel>(t: &T, key: Property, part: Property) -> bool {
+pub(super) open spec fn includes<T: RecordModel>(t: &T, key: Property, part: Property) -> bool {
     use Property::*;
     match key {
         Any | Argument(_) => true,
@@ -25,11 +19,11 @@ pub(super) open spec fn includes<T: NameModel>(t: &T, key: Property, part: Prope
     }
 }
 
-pub(super) open spec fn intersects<T: NameModel>(t: &T, a: Property, b: Property) -> bool {
+pub(super) open spec fn intersects<T: RecordModel>(t: &T, a: Property, b: Property) -> bool {
     a == b || includes(t, a, b) || includes(t, b, a)
 }
 
-pub(super) open spec fn matches_slot<T: NameModel>(t: &T, a: Selector, b: Selector) -> bool {
+pub(super) open spec fn matches_slot<T: RecordModel>(t: &T, a: Selector, b: Selector) -> bool {
     use Selector::*;
     ||| a == b && !matches!(a, Has(_) | Holes)
     ||| match (a, b) {
@@ -43,60 +37,51 @@ pub(super) open spec fn matches_slot<T: NameModel>(t: &T, a: Selector, b: Select
     }
 }
 
-pub(super) trait LiteralModel: crate::records::RecordModel {
-    spec fn text(&self, name: Self::Name) -> Seq<u8>;
-}
-
-pub(super) open spec fn valid_args<T: Literals>(t: &T, a: Seq<Value>) -> bool {
-    crate::lattice::canonical(t) && forall |i: int| 0 <= i < a.len() ==> t.valid(#[trigger] a[i].ty)
+pub(super) open spec fn valid_args<T: RecordModel>(t: &T, a: Seq<Value>) -> bool {
+    crate::fields::canonical(t) && a.all(|v: Value| t.valid(v.ty))
 }
 
 pub(super) open spec fn unknown(key: Property) -> Property {
     if key is Argument { Property::Any } else { key }
 }
 
-pub(super) open spec fn resolves<T: Literals>(
-    t: &T, z: &T, a: Seq<Value>, spread: Option<usize>, k: Property, out: Property) -> bool {
-    if let Property::Argument(i) = k {
-        if i >= a.len() || (spread.is_some() && spread.unwrap() <= i) {
-            out == Property::Any
-        } else {
-            let value = a[i as int];
-            if let Form::Literal(n) = t.tag(value.ty) {
-                match out { Property::Field(f) => z.spelling(f) == t.text(n), _ => false }
-            } else if let Provenance::Parameter(j) = value.origin { out == Property::Argument(j) }
-            else { out == Property::Any }
+pub(super) open spec fn resolves<T: RecordModel, H: Copy>(
+    t: &T, z: &T, call: Actuals<H>, k: Property, out: Property) -> bool {
+    crate::records::keeps_types(t, z) && if let Property::Argument(i) = k {
+        match call.fixed(i as usize) {
+            Some(v) => if let Form::Literal(n) = t.tag(v.ty) {
+                out matches Property::Field(f) && z.spelling(f) == t.text(n)
+            } else if let Provenance::Parameter(j) = v.origin { out == Property::Argument(j) }
+            else { out == Property::Any },
+            None => out == Property::Any,
         }
     } else { out == k }
 }
 
-pub(super) open spec fn rebased<T: Literals>(
-    t: &T, z: &T, a: Seq<Value>, spread: Option<usize>, k: Selector, out: Selector) -> bool {
-    match (k, out) {
+pub(super) open spec fn rebased<T: RecordModel, H: Copy>(
+    t: &T, z: &T, call: Actuals<H>, k: Selector, out: Selector) -> bool {
+    crate::records::keeps_types(t, z) && match (k, out) {
         (Selector::Member(x, p), Selector::Member(y, q)) | (Selector::Own(x, p), Selector::Own(y, q)) |
-        (Selector::Enumerated(x, p), Selector::Enumerated(y, q)) => x == y && resolves(t, z, a, spread, p, q),
-        (Selector::Absent(p), Selector::Absent(q)) => resolves(t, z, a, spread, p, q),
+        (Selector::Enumerated(x, p), Selector::Enumerated(y, q)) => x == y && resolves(t, z, call, p, q),
+        (Selector::Absent(p), Selector::Absent(q)) => resolves(t, z, call, p, q),
         _ => k == out,
     }
 }
 
-broadcast use crate::coverage::prefixes;
+broadcast use { crate::coverage::prefixes, vstd::seq_lib::lemma_seq_contains_after_push };
 type Candidate = (Selector, LocId);
 
-spec fn blocked<T: NameModel>(t: &T, p: Property, x: Set<Candidate>) -> bool {
-    exists |s: Candidate| #[trigger] x.contains(s) && match s.0 {
-        Selector::Member(_, k) => s.0 != Selector::Member(Data, p) && intersects(t, p, k),
-        Selector::Absent(k) => intersects(t, p, k),
-        _ => matches!(s.0, Selector::Prototype|Selector::Integrity),
-    }
-}
-
-pub(super) closed spec fn direct<T: NameModel>(
-    t: &T, p: Property, x: Set<Candidate>, out: Option<LocId>) -> bool {
-    let blocked = blocked(t, p, x);
-    match out {
-        Some(id) => !blocked && x.contains((Selector::Member(Data, p), id)),
-        None => blocked || forall |i: LocId| !(#[trigger] x.contains((Selector::Member(Data, p), i))),
+pub(super) closed spec fn direct<T: RecordModel>(
+    t: &T, p: Property, x: Seq<Candidate>, out: Option<LocId>, done: bool) -> bool {
+    let clear = x.all(|s: Candidate| match s.0 {
+        Selector::Member(_, k) => s.0 == Selector::Member(Data, p) || !intersects(t, p, k),
+        Selector::Absent(k) => !intersects(t, p, k),
+        _ => !matches!(s.0, Selector::Prototype|Selector::Integrity),
+    });
+    &&& !done ==> clear
+    &&& match out {
+        Some(id) => clear && x.contains((Selector::Member(Data, p), id)),
+        None => !clear || forall |i: LocId| !(#[trigger] x.contains((Selector::Member(Data, p), i))),
     }
 }
 }

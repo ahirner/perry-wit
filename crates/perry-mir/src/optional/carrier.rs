@@ -21,11 +21,9 @@ impl<T: Eq + Structural> Carrier<T> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires tags matches Some(t) ==> hash_set_inv(t) && obeys_key_model::<K>(),
-            cases.obeys_prophetic_iter_laws(), cases.decrease().is_some(),
-        ensures selection(tags, cases.remaining(), cases.remaining().len() as int, out),
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires crate::coverage::finite(cases),
+        tags matches Some(t) ==> hash_set_inv(t) && obeys_key_model::<K>(),
+        ensures selection(tags, cases.remaining(), cases.remaining().len() as int, out)))]
     pub(crate) fn select<K: Eq + Hash>(
         tags: Option<&HashSet<K>>,
         cases: impl Iterator<Item = (K, Option<Self>)>,
@@ -34,10 +32,8 @@ impl<T: Eq + Structural> Carrier<T> {
             present: None,
             absent: None,
         };
-        #[cfg_attr(verus_keep_ghost, verus_spec(it =>
-            invariant it.iter.obeys_prophetic_iter_laws(),
-                selection(tags, it.seq(), it.index@, Some(result)),
-        ))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(),
+                selection(tags, it.seq(), it.index@, Some(result))))]
         for (tag, payload) in cases {
             if matches!(tags, Some(allowed) if !allowed.contains(&tag)) {
                 continue;

@@ -257,8 +257,6 @@ impl FunctionLowering<'_, '_> {
     /// Throw with `status` if `failed` is non-zero.
     pub(crate) fn throw_status_if(&mut self, ctx: &mut Context, failed: Value, status: Value) {
         let throw = self.throw_target(ctx, status);
-        let next = self.new_block(ctx, vec![]);
-        self.cond_br(ctx, failed, throw, (next, vec![]));
-        self.block = next;
+        self.br_if(ctx, failed, throw);
     }
 }

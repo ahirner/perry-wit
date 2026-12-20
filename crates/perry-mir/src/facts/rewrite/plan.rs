@@ -78,13 +78,13 @@ impl ContextPlan {
                     layout,
                 });
             }
-            let Constraint::Op { op, .. } = constraint else {
+            let Constraint::Op { op, kind } = constraint else {
                 continue;
             };
-            if super::super::integer_arithmetic(ctx, op).is_some() {
+            if kind.integer_arithmetic().is_some() {
                 constrained_bins.push(state.is_constrained(op.deref(ctx).get_result(0)));
             }
-            if Operation::get_op::<CompareOp>(op, ctx).is_some() {
+            if kind == OperationKind::Compare {
                 let inputs = [op.deref(ctx).get_operand(0), op.deref(ctx).get_operand(1)];
                 let domain = comparison_domain(ctx, state, &inputs);
                 compares.push((
@@ -96,7 +96,8 @@ impl ContextPlan {
                 changed |= domain.is_some_and(|domain| domain.ty(ctx) != inputs[0].get_type(ctx))
                     || inputs.iter().any(|&v| state.fact(v).needs_lossless_64());
             }
-            changed |= super::super::domains::const_parsed_int(ctx, op).is_some();
+            changed |= kind == OperationKind::Intrinsic(crate::Intrinsic::ParseInt)
+                && super::super::domains::const_parsed_int(ctx, op).is_some();
             if let Some(child) = state.child(op) {
                 let call_res = op.deref(ctx).results().next();
                 calls.push((

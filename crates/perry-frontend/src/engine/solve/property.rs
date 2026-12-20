@@ -1,15 +1,5 @@
-use super::{InvocationId, LocId, LocalId, LocalIdx};
-use crate::engine::types::{Form, NameId, OriginId, OriginSetId, Structure, Ty};
-#[cfg(not(verus_keep_ghost))]
-use core::marker::{Sized as LiteralModel, Sized as NameModel};
-
-pub(super) trait Names: NameModel {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out@ == self.spelling(name)))]
-    fn bytes(&self, name: NameId) -> &[u8];
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.numeric_name(name)))]
-    fn numeric(&self, name: NameId) -> bool;
-}
+use super::{InvocationId, LocId, LocalId, LocalIdx, sites::Actuals};
+use crate::engine::types::{Form, NameId, OriginId, OriginSetId, Ty, TypeStore};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum CallProbe {
@@ -36,6 +26,7 @@ impl CallProbe {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Probe {
     Field(NameId),
     Iterator,
@@ -78,6 +69,7 @@ pub(super) enum Write {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Selector {
     Member(Part, Property),
     Own(Part, Property),
@@ -114,7 +106,7 @@ impl Property {
         }
     }
     #[cfg_attr(verus_keep_ghost, verus_spec(returns intersects(types, self, other)))]
-    pub(super) fn overlaps<T: Names>(self, other: Self, types: &T) -> bool {
+    pub(super) fn overlaps<T: TypeStore>(self, other: Self, types: &T) -> bool {
         use Property::*;
         match (self, other) {
             (Any, _)
@@ -139,7 +131,7 @@ impl Property {
 impl Write {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self matches Write::Property(target, key)
         && (target.is_none() || target == Some(base)) && intersects(types, key, field)))]
-    pub(super) fn overlaps<T: Names>(self, base: OriginId, field: Property, types: &T) -> bool {
+    pub(super) fn overlaps<T: TypeStore>(self, base: OriginId, field: Property, types: &T) -> bool {
         matches!(self, Self::Property(target, key) if (target.is_none() || target == Some(base))
             && key.overlaps(field, types))
     }
@@ -148,7 +140,7 @@ impl Write {
 use Part::Data;
 impl Selector {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns matches_slot(types, self, other)))]
-    pub(super) fn overlaps<T: Names>(self, other: Self, types: &T) -> bool {
+    pub(super) fn overlaps<T: TypeStore>(self, other: Self, types: &T) -> bool {
         use Selector::*;
         match (self, other) {
             (Enumerated(..), Member(..)) => true,
@@ -179,7 +171,6 @@ impl Value {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
     #[cfg_attr(verus_keep_ghost, verus_spec(returns (Value { ty: Ty::DYNAMIC, origin })))]
     pub(super) fn dynamic(origin: Provenance) -> Self {
         Self {
@@ -188,7 +179,6 @@ impl Value {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
     #[cfg_attr(verus_keep_ghost, verus_spec(returns (Value { ty, origin: Provenance::EMPTY })))]
     pub(super) fn scalar(ty: Ty) -> Self {
         Self {
@@ -211,6 +201,7 @@ pub(super) enum Provenance {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Members {
     #[default]
     Empty,
@@ -238,15 +229,6 @@ impl Provenance {
     }
 }
 
-pub(super) trait Literals: Structure + Names + LiteralModel {
-    type Context;
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires crate::lattice::canonical(old(self)),
-        ensures crate::records::keeps_types(old(self), final(self)), final(self).spelling(out) == old(self).text(name),
-    ))]
-    fn intern_symbol(&mut self, ctx: &Self::Context, name: Self::Name) -> NameId;
-}
-
 impl Property {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns unknown(self)))]
     pub(super) fn unresolved(self) -> Self {
@@ -256,28 +238,22 @@ impl Property {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires valid_args(old(types), args@),
-        ensures crate::records::keeps_types(old(types), final(types)), resolves(old(types), final(types), args@, spread, self, out),
-    ))]
-    pub(super) fn import_property<T: Literals>(
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires valid_args(old(types), call.args@),
+        ensures resolves(old(types), final(types), call, self, out)))]
+    pub(super) fn import_property<T: TypeStore, H: Copy>(
         self,
         types: &mut T,
         ctx: &T::Context,
-        args: &[Value],
-        spread: Option<usize>,
+        call: Actuals<'_, H>,
     ) -> Self {
-        if let Self::Argument(index) = self {
-            let i = index as usize;
-            if matches!(spread,Some(start) if i>=start) {
-                return self.unresolved();
-            }
-            if let Some(value) = args.get(i) {
-                match (types.inspect(value.ty), value.origin) {
-                    (Form::Literal(name), _) => return Self::Field(types.intern_symbol(ctx, name)),
-                    (_, Provenance::Parameter(j)) => return Self::Argument(j),
-                    _ => {}
-                }
+        let Self::Argument(index) = self else {
+            return self;
+        };
+        if let Some(value) = call.argument(index as usize) {
+            match (types.inspect(value.ty), value.origin) {
+                (Form::Literal(name), _) => return Self::Field(types.intern_symbol(ctx, name)),
+                (_, Provenance::Parameter(j)) => return Self::Argument(j),
+                _ => {}
             }
         }
         self.unresolved()
@@ -285,46 +261,37 @@ impl Property {
 }
 
 impl Selector {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires valid_args(old(types), args@),
-        ensures crate::records::keeps_types(old(types), final(types)), rebased(old(types), final(types), args@, spread, self, out),
-    ))]
-    pub(super) fn import_key<T: Literals>(
-        self,
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires valid_args(old(types), call.args@),
+        ensures rebased(old(types), final(types), call, self, out)))]
+    pub(super) fn import_key<T: TypeStore, H: Copy>(
+        mut self,
         types: &mut T,
         ctx: &T::Context,
-        args: &[Value],
-        spread: Option<usize>,
+        call: Actuals<'_, H>,
     ) -> Self {
-        match self {
-            Self::Member(p, k) => Self::Member(p, k.import_property(types, ctx, args, spread)),
-            Self::Own(p, k) => Self::Own(p, k.import_property(types, ctx, args, spread)),
-            Self::Enumerated(p, k) => {
-                Self::Enumerated(p, k.import_property(types, ctx, args, spread))
-            }
-            Self::Absent(k) => Self::Absent(k.import_property(types, ctx, args, spread)),
-            _ => self,
-        }
+        let key = match &mut self {
+            Self::Member(_, k) => k,
+            Self::Own(_, k) => k,
+            Self::Enumerated(_, k) => k,
+            Self::Absent(k) => k,
+            _ => return self,
+        };
+        *key = key.import_property(types, ctx, call);
+        self
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out =>
-    requires candidates.obeys_prophetic_iter_laws(), candidates.decrease().is_some(),
-    ensures direct(types, field, candidates.remaining().to_set(), out),
-))]
-pub(super) fn exclusive_data<T: Names>(
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires crate::coverage::finite(candidates),
+    ensures direct(types, field, candidates.remaining(), out, true)))]
+pub(super) fn exclusive_data<T: TypeStore>(
     types: &T,
     field: Property,
     candidates: impl Iterator<Item = (Selector, LocId)>,
 ) -> Option<LocId> {
     let mut slot = None;
-    #[cfg_attr(verus_keep_ghost, verus_spec(it =>
-        invariant it.iter.obeys_prophetic_iter_laws(),
-            !blocked(types, field, it.seq().take(it.index@).to_set()),
-            direct(types, field, it.seq().take(it.index@).to_set(), slot),
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(),
+            direct(types, field, it.seq().take(it.index@), slot, false)))]
     for (selector, id) in candidates {
-        proof! { assert(candidates.remaining().to_set().contains((selector, id))); }
         match selector {
             Selector::Member(Part::Data, k) if k == field => slot = Some(id),
             Selector::Member(_, k) | Selector::Absent(k) => {

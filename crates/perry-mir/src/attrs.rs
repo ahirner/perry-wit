@@ -45,6 +45,12 @@ pub enum BinaryKind {
     Rem,
 }
 
+impl BinaryKind {
+    pub(crate) fn is_ring_operation(self) -> bool {
+        matches!(self, Self::Add | Self::Sub | Self::Mul)
+    }
+}
+
 /// Ordered comparison with ECMAScript semantics (`NaN` compares false except for `Ne`).
 #[pliron_attr(name = "perry.compare_kind", format, verifier = "succ")]
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]

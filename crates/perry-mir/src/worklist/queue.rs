@@ -16,10 +16,8 @@ pub trait Transition<T, I = ()> {}
 impl<F, T, I> Transition<T, I> for F {}
 
 pub trait Transfer<T, I = T>: Transition<T, I> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(change =>
-        requires old(self).valid(),
-        ensures advanced(old(self), final(self), input, change),
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(change => requires old(self).valid(),
+        ensures advanced(old(self), final(self), input, change)))]
     fn accept(&mut self, input: I) -> Change<T>;
 }
 
@@ -53,10 +51,8 @@ empty_worklist!(0, []);
 empty_worklist!(1, [HashSet::default()]);
 
 impl<T: Copy + Eq + Hash, S: BuildHasher + Default, const MARKS: usize> Worklist<T, S, MARKS> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(change =>
-        requires old(self).ready(), Self::lawful(), old(fact).valid(),
-        ensures old(self).submitted(*final(self), old(fact), final(fact), input, change),
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(change => requires old(self).usable(), old(fact).valid(),
+        ensures old(self).submitted(*final(self), old(fact), final(fact), input, change)))]
     pub fn submit<I, F: Transfer<T, I>>(&mut self, fact: &mut F, input: I) -> Change<T> {
         proof! { self.events@ = self.events@.push(Event::Submit); }
         let change = fact.accept(input);
@@ -66,10 +62,8 @@ impl<T: Copy + Eq + Hash, S: BuildHasher + Default, const MARKS: usize> Worklist
         change
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires old(self).ready(), Self::lawful(),
-        ensures old(self).admitted(*final(self), Some(job), false),
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).usable(),
+        ensures old(self).admitted(*final(self), Some(job), false)))]
     pub fn insert(&mut self, job: T) {
         proof! { self.events@ = self.events@.push(Event::Insert(job)); }
         if MARKS == 0 {
@@ -81,9 +75,8 @@ impl<T: Copy + Eq + Hash, S: BuildHasher + Default, const MARKS: usize> Worklist
 
     /// Release the job before the consumer runs, so it can schedule a stronger request.
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires old(self).ready(), Self::lawful(), MARKS == 0 ==> old(self).jobs().no_duplicates(),
-        ensures old(self).served(*final(self), out),
-    ))]
+        requires old(self).usable(), MARKS == 0 ==> old(self).jobs().no_duplicates(),
+        ensures old(self).served(*final(self), out)))]
     pub fn pop(&mut self) -> Option<T> {
         let job = self.pending.pop_front();
         proof! { self.events@ = self.events@.push(Event::Poll(job)); }

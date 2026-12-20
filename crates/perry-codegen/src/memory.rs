@@ -20,10 +20,7 @@ use pliron::{
 use pliron_wasm::attrs::MemKind;
 
 pub(super) fn export_checks(ctx: &mut Context, state: &mut crate::module::ModuleState) {
-    use pliron::{
-        builtin::{op_interfaces::SingleBlockRegionInterface, ops::FuncOp, types::FunctionType},
-        op::Op,
-    };
+    use pliron::builtin::{ops::FuncOp, types::FunctionType};
     use pliron_wasm::ops::set_export;
     for runtime in [Runtime::GcDebug, Runtime::GcCounter] {
         let (params, results) = runtime.signature(ctx);
@@ -31,12 +28,8 @@ pub(super) fn export_checks(ctx: &mut Context, state: &mut crate::module::Module
         let export = crate::host::symbol(pliron::ident!("__"), runtime.name());
         let function = FuncOp::new(ctx, export.clone(), ty);
         set_export(ctx, &function, export.as_ref());
-        let mut args: Vec<_> = function
-            .get_entry_block(ctx)
-            .deref(ctx)
-            .arguments()
-            .collect();
         let mut b = FunctionLowering::glue(state, ctx, &function);
+        let mut args = b.parameters(ctx);
         let value = if runtime == Runtime::GcCounter {
             // Counter 7 counts root slots reserved so far, kept in a data cell.
             let seven = b.i32_const(ctx, 7);
@@ -55,10 +48,7 @@ pub(super) fn export_checks(ctx: &mut Context, state: &mut crate::module::Module
             b.runtime_void(ctx, runtime, args);
             vec![]
         };
-        b.ret(ctx, value);
-        b.state
-            .wasm
-            .append_operation(ctx, function.get_operation(), 0);
+        b.finish(ctx, value);
     }
 }
 
@@ -272,8 +262,7 @@ impl FunctionLowering<'_, '_> {
                 let fresh = self.num(ctx, NumOpcode::I32Eqz, vec![state]);
                 let done = self.enter_if(ctx, fresh);
                 let caller = allocate.then(|| self.runtime(ctx, Runtime::InstanceEnter, vec![]));
-                let call = CallOp::new(ctx, function, vec![], vec![]);
-                self.insert(ctx, call.get_operation());
+                self.call_void(ctx, function, vec![]);
                 if let Some(caller) = caller {
                     self.runtime_void(ctx, Runtime::TaskResume, vec![caller]);
                 }
@@ -291,20 +280,13 @@ impl FunctionLowering<'_, '_> {
         let ready = self.num(ctx, NumOpcode::I32Eq, vec![state, two]);
         let i32 = i32_type(ctx);
         let done = self.new_block(ctx, vec![i32]);
-        let check = self.new_block(ctx, vec![]);
-        let start = self.new_block(ctx, vec![]);
-        let failed = self.new_block(ctx, vec![]);
         let zero = self.i32_const(ctx, 0);
-        self.cond_br(ctx, ready, (done, vec![zero]), (check, vec![]));
-        self.block = check;
-        self.cond_br(ctx, state, (failed, vec![]), (start, vec![]));
-        self.block = failed;
+        self.br_if(ctx, ready, (done, vec![zero]));
+        let start = self.enter_if(ctx, state);
         let exception = self.load(ctx, MemKind::I32, error_cell, 0);
         let existing = self.new_block(ctx, vec![]);
-        let reentrant = self.new_block(ctx, vec![]);
         let raised = self.new_block(ctx, vec![i32]);
-        self.cond_br(ctx, exception, (existing, vec![]), (reentrant, vec![]));
-        self.block = reentrant;
+        self.br_if(ctx, exception, (existing, vec![]));
         let kind = self.i32_const(ctx, 6);
         let tag = self.i32_const(ctx, 3);
         let message = self
@@ -327,10 +309,7 @@ impl FunctionLowering<'_, '_> {
         self.insert(ctx, call);
         if throws {
             let status = call.deref(ctx).get_result(0);
-            let initialized = self.new_block(ctx, vec![]);
-            let rejected = self.new_block(ctx, vec![]);
-            self.cond_br(ctx, status, (rejected, vec![]), (initialized, vec![]));
-            self.block = rejected;
+            let initialized = self.enter_if(ctx, status);
             let exception = self.runtime(ctx, Runtime::ExceptionCatch, vec![status]);
             self.runtime_void(ctx, Runtime::GcStoreGlobal, vec![error_cell, exception]);
             let three = self.i32_const(ctx, 3);
@@ -353,10 +332,8 @@ impl FunctionLowering<'_, '_> {
         let cell = self.i32_const(ctx, address as i32);
         let previous = self.load(ctx, MemKind::I32, cell, 0);
         let i32 = i32_type(ctx);
-        let start = self.new_block(ctx, vec![]);
         let done = self.new_block(ctx, vec![i32]);
-        self.cond_br(ctx, previous, (done, vec![previous]), (start, vec![]));
-        self.block = start;
+        self.br_if(ctx, previous, (done, vec![previous]));
         let call = CallOp::new(ctx, function, vec![], vec![i32]).get_operation();
         self.insert(ctx, call);
         let promise = call.deref(ctx).get_result(0);
@@ -412,9 +389,7 @@ impl FunctionLowering<'_, '_> {
         let i32 = i32_type(ctx);
         let reserved = self.new_block(ctx, vec![i32]);
         let bump = self.new_block(ctx, vec![]);
-        let chunk = self.new_block(ctx, vec![]);
-        self.cond_br(ctx, fits, (bump, vec![]), (chunk, vec![]));
-        self.block = chunk;
+        self.br_if(ctx, fits, (bump, vec![]));
         let base = self.runtime(ctx, Runtime::RootsFrame, vec![slots]);
         self.br(ctx, reserved, vec![base]);
         self.block = bump;

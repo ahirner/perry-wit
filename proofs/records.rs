@@ -1,9 +1,14 @@
-use crate::coverage::bijection;
-use crate::lattice::*;
+use crate::fields::*;
 verus! {
+pub(crate) open spec fn fields<T: View>(row: Option<T>) -> Option<T::V> {
+    match row { Some(s) => Some(s@), None => None }
+}
 pub(crate) enum Observation { Array(int), Undefined, Null, Other(int) }
 
-pub(crate) trait RecordModel: Handles + crate::property::NameModel {
+pub(crate) trait RecordModel: Handles {
+    spec fn spelling(&self, name: NameId) -> Seq<u8>;
+    spec fn numeric_name(&self, name: NameId) -> bool;
+    spec fn text(&self, name: Self::Name) -> Seq<u8>;
     spec fn tag(&self, ty: Ty) -> Kind<Self>;
     spec fn read(&self, object: Observation, name: NameId) -> Option<Observation>;
     spec fn valid(&self, ty: Ty) -> bool;
@@ -13,15 +18,11 @@ pub(crate) trait RecordModel: Handles + crate::property::NameModel {
 }
 
 pub(crate) open spec fn pair<T: RecordModel>(t: &T, a: Ty, b: Ty) -> bool {
-    super::lattice::canonical(t) && t.valid(a) && t.valid(b)
+    canonical(t) && t.valid(a) && t.valid(b)
 }
 
 pub(crate) open spec fn joined<T: RecordModel>(t: &T, z: &T, a: Ty, b: Ty, r: Ty) -> bool {
-    extends(t, z) && z.valid(r) && covers_both(z, a, b, r)
-}
-
-pub(crate) open spec fn covers_both<T: RecordModel>(t: &T, a: Ty, b: Ty, c: Ty) -> bool {
-    included(t, a, c) && included(t, b, c)
+    introduced(t, z, r) && included(z, a, r) && included(z, b, r)
 }
 
 pub(crate) open spec fn extends<T: RecordModel>(before: &T, after: &T) -> bool {
@@ -31,15 +32,19 @@ pub(crate) open spec fn extends<T: RecordModel>(before: &T, after: &T) -> bool {
 }
 
 pub(crate) open spec fn keeps_types<T: RecordModel>(before: &T, after: &T) -> bool {
-    &&& super::lattice::canonical(before) ==> super::lattice::canonical(after)
+    &&& canonical(before) ==> canonical(after)
     &&& forall |t: Ty| #[trigger] before.valid(t) ==> after.valid(t)
         && before.values(t) == after.values(t) && before.fields(t) == after.fields(t)
         && before.tag(t) == after.tag(t)
     &&& forall |v: Observation, n: NameId| #[trigger] before.read(v, n) == after.read(v, n)
 }
 
+pub(crate) open spec fn introduced<T: RecordModel>(a: &T, z: &T, out: Ty) -> bool {
+    extends(a, z) && z.valid(out)
+}
+
 pub(crate) open spec fn well_formed<T: RecordModel>(t: &T, fields: Seq<ObjectProp>) -> bool {
-    forall |i: int| 0 <= i < fields.len() ==> t.valid(#[trigger] fields[i].ty)
+    fields.all(|p: ObjectProp| t.valid(p.ty))
 }
 
 pub(crate) open spec fn located(f: Seq<ObjectProp>, hint: usize, name: NameId, found: Option<usize>) -> bool {
@@ -51,63 +56,48 @@ pub(crate) open spec fn located(f: Seq<ObjectProp>, hint: usize, name: NameId, f
     }
 }
 
-pub(crate) open spec fn valid_pair<T: RecordModel>(
-    t: &T, a: Ty, b: Ty, x: Seq<ObjectProp>, y: Seq<ObjectProp>) -> bool {
-    t.valid(a) && t.valid(b) && t.fields(a) == Some(x) && t.fields(b) == Some(y)
-    && x.len() == y.len() && well_formed(t, x) && well_formed(t, y)
-}
-
 pub(crate) open spec fn same_field(x: ObjectProp, y: ObjectProp) -> bool {
     x.name == y.name && x.optional == y.optional && x.readonly == y.readonly
 }
 
 pub(crate) open spec fn fits<T: RecordModel>(t: &T, x: ObjectProp, y: ObjectProp, mode: Pairing) -> bool {
-    same_field(x, y) && t.compatible(x.ty, y.ty, mode != Pairing::Exact)
+    same_field(x, y) && t.compatible(x.ty, y.ty, !(mode is Exact))
 }
 
 pub(crate) open spec fn aligned<T: RecordModel>(
-    t: &T, x: Seq<ObjectProp>, y: Seq<ObjectProp>, mode: Pairing, f: Seq<ObjectProp>, n: int) -> bool {
-    &&& f.len() == (if mode == Pairing::Join { n } else { 0 })
-    &&& well_formed(t, f)
-    &&& forall |i: int| 0 <= i < n ==> exists |j: int| 0 <= j < y.len() &&
-        fits(t, #[trigger] x[i], #[trigger] y[j], mode) && (mode == Pairing::Join ==> f[i] == y[j])
+    pre: &T, t: &T, x: Seq<ObjectProp>, y: Seq<ObjectProp>,
+    mode: Pairing, f: Seq<ObjectProp>, n: int, joined: int) -> bool {
+    &&& f.len() == (if mode is Join { n } else { 0 }) && well_formed(t, f)
+    &&& forall |i: int| #![trigger x[i]] #![trigger f[i]] 0 <= i < n ==>
+        (i < joined ==> same_field(x[i], f[i]) && pre.values(x[i].ty).subset_of(t.values(f[i].ty))) &&
+        exists |j: int| 0 <= j < y.len() && fits(pre, x[i], #[trigger] y[j], mode) &&
+            if i < joined { pre.values(y[j].ty).subset_of(t.values(f[i].ty)) }
+            else { mode is Join ==> f[i] == y[j] }
 }
 
 pub(crate) open spec fn distinct(f: Seq<ObjectProp>) -> bool {
     forall |i: int, j: int| 0 <= i < j < f.len() ==> #[trigger] f[i].name != #[trigger] f[j].name
 }
 
-pub(crate) open spec fn paired<T: RecordModel>(
-    t: &T, a: Ty, b: Ty, mode: Pairing, out: Option<Vec<ObjectProp>>) -> bool {
+pub(crate) open spec fn pairing<T: RecordModel>(
+    t: &T, z: &T, a: Ty, b: Ty, mode: Pairing, out: Option<Seq<ObjectProp>>, joined: int) -> bool {
     let x = t.fields(a).unwrap();
     let y = t.fields(b).unwrap();
-    match out {
-        None => t.fields(a).is_some() && t.fields(b).is_some() && x.len() == y.len()
-            && distinct(y) ==> !(forall |i: int| 0 <= i < x.len() ==>
-                exists |j: int| 0 <= j < y.len() && fits(t, #[trigger] x[i], #[trigger] y[j], mode)),
-        Some(f) => valid_pair(t, a, b, x, y) && aligned(t, x, y, mode, f@, x.len() as int),
+    let shape = t.fields(a).is_some() && t.fields(b).is_some() && x.len() == y.len();
+    extends(t, z) && match out {
+        None => shape && distinct(y) ==> !(forall |i: int| 0 <= i < x.len() ==>
+            exists |j: int| 0 <= j < y.len() && fits(t, #[trigger] x[i], #[trigger] y[j], mode)),
+        Some(f) => shape && t.valid(a) && t.valid(b) && well_formed(t, x) && well_formed(t, y)
+            && 0 <= joined <= x.len() && aligned(t, z, x, y, mode, f, x.len() as int, joined),
     }
 }
 
-pub(crate) open spec fn merging<T: RecordModel>(pre: &T, t: &T, a: Ty, b: Ty, f: Seq<ObjectProp>, n: int) -> bool {
-    let x = pre.fields(a).unwrap();
-    let y = pre.fields(b).unwrap();
-    &&& valid_pair(pre, a, b, x, y)
-    &&& 0 <= n <= x.len() && f.len() == x.len()
-    &&& well_formed(t, f)
-    &&& forall |i: int| 0 <= i < f.len() ==> same_field(x[i], #[trigger] f[i]) &&
-        (i < n ==> pre.values(x[i].ty).subset_of(t.values(f[i].ty))) &&
-        exists |j: int| 0 <= j < y.len() && same_field(x[i], #[trigger] y[j]) &&
-            if i < n { pre.values(y[j].ty).subset_of(t.values(f[i].ty)) }
-            else { f[i] == y[j] }
-}
-
-pub(crate) open spec fn record_bound<T: RecordModel>(pre: &T, t: &T, a: Ty, b: Ty, out: Option<Ty>) -> bool {
+pub(crate) open spec fn record_bound<T: RecordModel>(t: &T, z: &T, a: Ty, b: Ty, out: Option<Ty>) -> bool {
     match out {
-        None => paired(pre, a, b, Pairing::Join, None),
+        None => pairing(t, z, a, b, Pairing::Join, None, 0),
         Some(c) => {
-            let f = t.fields(c).unwrap();
-            t.valid(c) && t.fields(c).is_some() && merging(pre, t, a, b, f, f.len() as int)
+            &&& z.fields(c) matches Some(f) && pairing(t, z, a, b, Pairing::Join, Some(f), f.len() as int)
+            &&& joined(t, z, a, b, c)
         }
     }
 }
@@ -127,21 +117,18 @@ proof fn projection<T: RecordModel>(pre: &T, t: &T, a: Ty, b: Ty, c: Ty, n: Name
     let x = pre.fields(a).unwrap();
     let y = pre.fields(b).unwrap();
     let f = t.fields(c).unwrap();
-    let names = Seq::new(x.len(), |i: int| x[i].name);
-    let more = Seq::new(y.len(), |i: int| y[i].name);
-    assert forall |j: int| 0 <= j < y.len() implies more[j] == #[trigger] y[j].name by {}
-    assert forall |i: int| #![trigger names[i]] #![trigger x[i].name]
-        0 <= i < names.len() implies more.contains(names[i]) && (names[i] == n &&
-            (pre.values(x[i].ty).contains(v) || (more.no_duplicates() && projects(pre, b, n, v)))
-            ==> projects(t, c, n, v)) by {
-        let j = choose |j: int| 0 <= j < y.len() && same_field(x[i], #[trigger] y[j]) &&
-            pre.values(y[j].ty).subset_of(t.values(f[i].ty));
-    }
-    names.unique_seq_to_set();
-    bijection(names.to_set(), more);
+    let indices = Set::<int>::range(0, x.len() as int);
+    let at = |i: int| choose |j: int| 0 <= j < y.len() && fits(pre, x[i], #[trigger] y[j], Pairing::Join)
+        && pre.values(y[j].ty).subset_of(t.values(f[i].ty));
+    assert forall |i: int| #![trigger x[i].name] #![trigger at(i)] indices.contains(i) implies
+        indices.contains(at(i)) && same_field(x[i], y[at(i)]) &&
+        (x[i].name == n && (pre.values(x[i].ty).contains(v) || pre.values(y[at(i)].ty).contains(v))
+            ==> projects(t, c, n, v)) by {}
+    vstd::set_lib::lemma_map_size(indices, indices.map(at), at);
+    vstd::set_lib::lemma_subset_equality(indices.map(at), indices);
     if projects(pre, b, n, v) {
         let j = choose |j: int| 0 <= j < y.len() && #[trigger] y[j].name == n && pre.values(y[j].ty).contains(v);
-        assert(more[j] == n && names.to_set().contains(n));
+        indices.lemma_map_contains(at, j);
     }
 }
 }

@@ -143,11 +143,9 @@ pub(super) trait Memory<N: Copy>: Model<N> {
             return None;
         }
         let mut holder = value;
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant guarded(old(self), self, value, name),
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant guarded(old(self), self, value, name),
               self.heap().nearest(value, name, inherited) == self.heap().nearest(holder, name, inherited),
-            decreases (self.heap().height)(holder),
-        ))]
+            decreases (self.heap().height)(holder)))]
         while nullish(self.tag(holder)).is_none() {
             if let Some(entry) = self.local(holder, name) {
                 return Some((holder, entry));

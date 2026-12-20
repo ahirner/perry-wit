@@ -573,7 +573,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(crate) fn field_read(&mut self, ctx: &mut Context, op: FieldGetOp) -> Result<Value> {
         let loaded = self.emit_value(op, ctx);
         let ty = loaded.get_type(ctx);
-        let loaded = if optional_value(ctx, ty).is_some() && admits_undefined(ctx, ty) {
+        let loaded = if admits_undefined(ctx, ty) {
             let is_undef = self.emit_value(
                 IsAbsentOp::new(ctx, perry_mir::Absence::Undefined, loaded),
                 ctx,

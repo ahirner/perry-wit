@@ -21,8 +21,7 @@ impl Reads {
     };
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures out.offset() == index, final(self).positions() == old(self).positions().push(index),
-    ))]
+        ensures out.offset() == index, final(self).positions() == old(self).positions().push(index)))]
     pub fn at(&mut self, index: usize) -> Position {
         proof! { self.log@ = self.log@.push(index); }
         Position(index)

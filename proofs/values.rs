@@ -3,11 +3,18 @@ use crate::{numeric::endpoints, order::*, worklist::Worklist};
 use std::hash::{BuildHasher, Hash};
 use vstd::set_lib::lemma_len_subset;
 
-structural_equality!(ValueFacts, Outcomes, Fact);
 verus! {
 ranked_order!(Presence, open(crate) self <= b {
     (self.present ==> b.present) && self.absent.le(b.absent)
 }, rank { self.present as nat + self.absent.level() });
+broadcast use crate::order::bit_union;
+
+impl Outcomes {
+    pub(super) closed spec fn permits(self, flag: u8) -> bool { self.0 & flag != 0 }
+    pub(super) closed spec fn combined(self, rhs: Self, out: Self) -> bool {
+        forall |flag| #[trigger] out.permits(flag) == (self.permits(flag) || rhs.permits(flag))
+    }
+}
 impl ValueState {
     pub(super) closed spec fn updated(self, z: Self, i: ValueFacts, out: (bool, bool)) -> bool {
         &&& self.demand() == z.demand()
@@ -84,7 +91,6 @@ impl ValueFacts {
         ||| self.domain matches Fact::Integer(d) && d.range().inside(i.range())
     }
 
-    #[verifier::inline]
     pub(super) open spec fn carrier(self, other: Self, chosen: Fact, storage: bool) -> bool {
         &&& chosen matches Fact::Integer(i) ==> self.fits(i) && other.fits(i)
         &&& self.domain is Integer || other.domain is Integer ==> forall |i: Integer|
@@ -96,11 +102,14 @@ impl ValueFacts {
 
     pub(super) open spec fn grew(self, input: Self, storage: bool, result: Self, out: (bool, bool)) -> bool {
         &&& out.0 == (self != result)
+        &&& least(self.presence, input.presence, result.presence)
+        &&& least(self.regex, input.regex, result.regex)
+        &&& self.outcome.combined(input.outcome, result.outcome)
         &&& self.carrier(input, result.domain, storage)
         &&& storage ==> result.domain.wide() == (self.domain.wide() || input.domain.wide())
         &&& self.range.le(result.range) && input.range.le(result.range)
-        &&& forall |i: Integer| #[trigger] self.range.le(Range::Bounds(i.range()))
-            && input.range.le(Range::Bounds(i.range())) ==> result.range.le(Range::Bounds(i.range()))
+        &&& forall |i: Integer| #[trigger] result.range.le(Range::Bounds(i.range())) ==
+            (self.range.le(Range::Bounds(i.range())) && input.range.le(Range::Bounds(i.range())))
         &&& exists |h| #[trigger] least(self.range, input.range, h) && {
             let grows = self.range is Bounds && h is Bounds && h != self.range;
             &&& result.expanded == (self.expanded || grows)

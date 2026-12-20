@@ -1,6 +1,6 @@
 //! Index-typed vectors, dense IDs, and canonical type keys.
 use crate::shapes;
-use indexmap::IndexSet;
+use indexmap::IndexMap;
 use perry_hir::types::LocalId;
 
 mod keys;
@@ -24,8 +24,8 @@ pub(in crate::engine) struct Scoped<K, I, V> {
 impl<K, I, V> Default for Scoped<K, I, V> {
     fn default() -> Self {
         Self {
-            current: IdxVec::new(),
-            stack: IdxVec::new(),
+            current: IdxVec::default(),
+            stack: IdxVec::default(),
         }
     }
 }
@@ -35,17 +35,21 @@ impl<K: Idx, I: sealed::MintIdx + Ord, V> Scoped<K, I, V> {
         self.stack.next_id()
     }
 
-    pub(in crate::engine) fn find(&self, key: K, start: I) -> Option<I> {
-        self.current
-            .get(key)
-            .copied()
-            .flatten()
-            .filter(|&id| id >= start)
-    }
-
-    pub(in crate::engine) fn insert(&mut self, key: K, value: V) -> I {
-        let previous = self.current.slot(key).replace(self.stack.next_id());
-        self.stack.push((key, previous, value))
+    /// Return the current frame’s row and whether this call created it.
+    pub(in crate::engine) fn bind(
+        &mut self,
+        key: K,
+        start: I,
+        value: impl FnOnce() -> V,
+    ) -> (I, bool) {
+        let slot = self.current.slot(key);
+        if let Some(id) = *slot
+            && id >= start
+        {
+            return (id, false);
+        }
+        let previous = slot.replace(self.stack.next_id());
+        (self.stack.push((key, previous, value())), true)
     }
 
     pub(in crate::engine) fn at(&mut self, row: I) -> &mut V {
@@ -95,47 +99,52 @@ impl OriginUnion {
 pub(crate) type VariantCase = (shapes::TypeName, Option<Ty>);
 
 /// Stable, typed keys for append-only sets. Borrow slices on a hit.
-pub(crate) struct Interned<I, T, S = std::hash::RandomState> {
-    items: IndexSet<T, S>,
-    marker: std::marker::PhantomData<fn(I) -> I>,
-}
+pub(crate) type Interned<I, K, S = std::hash::RandomState> = Keyed<I, K, (), S>;
+pub(in crate::engine) type Keyed<I, K, V, S> = dense::Table<I, IndexMap<K, V, S>>;
 
-impl<I, T, S: Default> Default for Interned<I, T, S> {
-    fn default() -> Self {
-        Self {
-            items: IndexSet::default(),
-            marker: std::marker::PhantomData,
-        }
-    }
-}
-
-impl<I: Idx, T, S> std::ops::Index<I> for Interned<I, T, S> {
-    type Output = T;
-    fn index(&self, id: I) -> &T {
-        &self.items[id.index()]
-    }
-}
-
-impl<I: sealed::MintIdx, T: Eq + std::hash::Hash, S: std::hash::BuildHasher> Interned<I, T, S> {
+impl<I: sealed::MintIdx, T: Eq + std::hash::Hash, V, S: std::hash::BuildHasher> Keyed<I, T, V, S> {
     pub(in crate::engine) fn id<Q: ?Sized + Eq + std::hash::Hash>(&self, key: &Q) -> Option<I>
     where
         T: std::borrow::Borrow<Q>,
     {
-        self.items.get_index_of(key).map(I::from_usize)
+        self.data.get_index_of(key).map(I::from_usize)
     }
 
-    pub(in crate::engine) fn lookup<Q: ?Sized + Eq + std::hash::Hash>(&self, key: &Q) -> Option<&T>
-    where
-        T: std::borrow::Borrow<Q>,
-    {
-        self.items.get(key)
+    pub(in crate::engine) fn get(&self, key: &T) -> Option<&V> {
+        self.data.get(key)
+    }
+    pub(in crate::engine) fn rows(&self) -> impl Iterator<Item = (I, &T, &V)> {
+        self.data
+            .iter()
+            .enumerate()
+            .map(|(i, (k, v))| (I::from_usize(i), k, v))
     }
 
-    pub(in crate::engine) fn insert(&mut self, value: T) -> I {
-        I::from_usize(self.items.insert_full(value).0)
+    pub(in crate::engine) fn row_at(&self, id: I) -> (&T, &V) {
+        self.data.get_index(id.index()).unwrap()
+    }
+
+    pub(in crate::engine) fn insert_row(&mut self, key: T, value: V) -> I {
+        let entry = self.data.entry(key);
+        let id = I::from_usize(entry.index());
+        entry.or_insert(value);
+        id
     }
     pub(in crate::engine) fn len(&self) -> usize {
-        self.items.len()
+        self.data.len()
+    }
+}
+
+impl<I: Idx, T, V, S> std::ops::Index<I> for Keyed<I, T, V, S> {
+    type Output = T;
+    fn index(&self, id: I) -> &T {
+        self.data.get_index(id.index()).unwrap().0
+    }
+}
+
+impl<I: sealed::MintIdx, T: Eq + std::hash::Hash, S: std::hash::BuildHasher> Interned<I, T, S> {
+    pub(in crate::engine) fn insert(&mut self, key: T) -> I {
+        self.insert_row(key, ())
     }
     pub(in crate::engine) fn intern<'a, Q: ?Sized + Eq + std::hash::Hash>(
         &mut self,
@@ -160,19 +169,7 @@ impl TemplateId {
 }
 
 /// Append-only slice pool whose typed spans have private fields and are minted only by [`Pool`].
-pub(crate) struct Pool<S, T> {
-    data: Vec<T>,
-    _marker: std::marker::PhantomData<fn(S) -> S>,
-}
-
-impl<S, T> Default for Pool<S, T> {
-    fn default() -> Self {
-        Self {
-            data: Vec::new(),
-            _marker: std::marker::PhantomData,
-        }
-    }
-}
+pub(crate) type Pool<S, T> = dense::Table<S, Vec<T>>;
 
 #[allow(private_bounds)]
 impl<S: sealed::MintSpan, T> Pool<S, T> {
@@ -187,14 +184,6 @@ impl<S: sealed::MintSpan, T> Pool<S, T> {
     }
 }
 
-#[allow(private_bounds)]
-impl<S: sealed::MintSpan, T> std::ops::Index<S> for Pool<S, T> {
-    type Output = [T];
-    fn index(&self, span: S) -> &[T] {
-        &self.data[span.range()]
-    }
-}
-
 macro_rules! span_type {
     ($($name:ident),* $(,)?) => {
         $(
@@ -202,6 +191,12 @@ macro_rules! span_type {
             pub(crate) struct $name {
                 start: u32,
                 len: u32,
+            }
+            impl<T> std::ops::Index<$name> for Pool<$name, T> {
+                type Output = [T];
+                fn index(&self, span: $name) -> &[T] {
+                    &self.data[sealed::MintSpan::range(span)]
+                }
             }
             impl sealed::MintSpan for $name {
                 fn from_range(start: usize, len: usize) -> Self {
@@ -296,8 +291,7 @@ impl TemplateId {
 mod form;
 pub(crate) use form::{CellKind, Form, ScalarEquality, initial_forms, scalar_equality};
 
-pub(crate) type TyKind =
-    Form<shapes::TypeName, pliron::r#type::TypeHandle, FuncIdentity, crate::source::ClassId>;
+pub(crate) type TyKind = super::records::Kind<super::TypeTable>;
 
 impl TyKind {
     pub(crate) fn iterator_view(

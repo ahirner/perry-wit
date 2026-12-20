@@ -1,7 +1,7 @@
 //! Canonical discriminants and payloads for closed WIT sums.
 use super::*;
 use crate::variants::Tag;
-use perry_mir::{Absence, absence, optional_value, present_type};
+use perry_mir::{Absence, Absent, optional_parts, present_type};
 
 type AbiCase = (String, Option<AbiField>);
 type IndexedCase<'a> = (usize, (&'a str, Option<&'a AbiField>));
@@ -145,7 +145,11 @@ impl<'a> TaggedResult<'a> {
 }
 
 enum NativeSum<'a> {
-    Optional { mir: TypeHandle, inner: TypeHandle },
+    Optional {
+        mir: TypeHandle,
+        inner: TypeHandle,
+        missing: Absent,
+    },
     Enum,
     Variant(TypedHandle<perry_mir::VariantType>),
     Result(TaggedResult<'a>),
@@ -294,15 +298,19 @@ impl<'e> FunctionLowering<'_, 'e> {
         mir: TypeHandle,
     ) -> Result<NativeSum<'e>> {
         Ok(match wit {
-            SumLayout::Option(_) => NativeSum::Optional {
-                mir,
-                inner: optional_value(ctx, mir).ok_or_else(|| {
+            SumLayout::Option(_) => {
+                let (inner, states) = optional_parts(ctx, mir).ok_or_else(|| {
                     diag!(
                         codes::CONTRACT_MISMATCH,
                         "WIT option needs a nullable TypeScript value"
                     )
-                })?,
-            },
+                })?;
+                NativeSum::Optional {
+                    mir,
+                    inner,
+                    missing: states.prefer_null(),
+                }
+            }
             SumLayout::Enum(..) => {
                 ensure_diag!(
                     mir.deref(ctx).is::<perry_mir::StringType>(),
@@ -353,16 +361,10 @@ impl<'e> FunctionLowering<'_, 'e> {
         match sum {
             NativeSum::Variant(_) => self.variant_new(ctx, name, payload),
             NativeSum::Enum => unreachable!("enums lift directly from the tag table"),
-            NativeSum::Optional { mir, .. } => {
-                let mir = *mir;
-                match payload {
-                    Some((_, value)) => Ok(value),
-                    None if absence(ctx, mir).is_some_and(|a| a.admits_null()) => {
-                        self.null(ctx, mir)
-                    }
-                    None => self.undefined(ctx, mir),
-                }
-            }
+            NativeSum::Optional { mir, missing, .. } => match payload {
+                Some((_, value)) => Ok(value),
+                None => self.absent_value(ctx, *mir, *missing)?.scalar(),
+            },
             NativeSum::Result(fields) => {
                 let layout = fields.layout;
                 let mut values = Vec::with_capacity(layout.fields.len());
@@ -380,7 +382,7 @@ impl<'e> FunctionLowering<'_, 'e> {
                             .1
                     } else {
                         ensure_diag!(
-                            absence(ctx, field.ty).is_some_and(|a| a.admits_undefined()),
+                            perry_mir::admits_undefined(ctx, field.ty),
                             codes::CONTRACT_MISMATCH,
                             "inactive result field {name} must admit undefined"
                         );
@@ -459,10 +461,7 @@ impl<'e> FunctionLowering<'_, 'e> {
                     vec![]
                 }
             };
-            sub.ret(ctx, output);
-            sub.state
-                .wasm
-                .append_operation(ctx, function.get_operation(), 0);
+            sub.finish(ctx, output);
         }
         let addr = if offset == 0 {
             base

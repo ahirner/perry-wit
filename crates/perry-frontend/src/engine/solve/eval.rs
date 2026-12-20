@@ -62,21 +62,14 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn call_throws(&mut self, reader: InstanceId, call: CallTarget) -> Ty {
-        match call.callee() {
-            None => self.types.named(self.ctx, "Error"),
-            Some(FunctionTarget::Direct(target) | FunctionTarget::Closure(target)) => {
-                self.sync_throws(reader, target)
-            }
-            Some(FunctionTarget::Boxed) => Ty::BOXED_REASON,
-            Some(FunctionTarget::Dispatcher(helper)) => {
-                let mut reason = Ty::BOTTOM;
-                self.for_each_arm(helper, |solver, target| {
-                    let arm = solver.sync_throws(reader, target);
-                    reason = solver.types.join_reasons(reason, arm);
-                });
-                reason
-            }
-        }
+        self.resolve_call(
+            call,
+            Ty::BOTTOM,
+            |solver, target| solver.sync_throws(reader, target),
+            |solver, reason, arm| solver.types.join_reasons(reason, arm),
+            |_| Ty::BOXED_REASON,
+        )
+        .unwrap_or_else(|| self.types.named(self.ctx, "Error"))
     }
 
     pub(super) fn caught_reason(&mut self, value: Ty) -> Option<Ty> {

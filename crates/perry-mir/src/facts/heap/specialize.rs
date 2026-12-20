@@ -1,6 +1,7 @@
 //! Numeric layout specialization of aggregate types from converged slot domains.
-use super::super::rewrite::{Projection, Retyping};
+use super::super::rewrite::Retyping;
 use super::*;
+use crate::semantics::Projection;
 use pliron::identifier::Legaliser;
 use std::fmt::Write;
 

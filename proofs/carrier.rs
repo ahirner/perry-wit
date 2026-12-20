@@ -1,5 +1,5 @@
-use crate::{absence::undefined, order::Order};
-use vstd::std_specs::{cmp::PartialEqSpec, hash::{hash_set_inv, obeys_key_model}, iter::IteratorSpec};
+use crate::{Absent, absence::accepts, order::Order};
+use vstd::std_specs::{cmp::PartialEqSpec, hash::{hash_set_inv, obeys_key_model}};
 verus! {
 impl<T: PartialEq> vstd::std_specs::cmp::PartialEqSpecImpl for Carrier<T> {
     open spec fn obeys_eq_spec() -> bool { T::obeys_eq_spec() }
@@ -10,7 +10,7 @@ impl<T: PartialEq> vstd::std_specs::cmp::PartialEqSpecImpl for Carrier<T> {
 pub(crate) open spec fn admitted<T>(present: Option<T>, absent: Option<Absence>, payload: Option<Carrier<T>>) -> bool {
     match payload {
         Some(p) => present == Some(p.present) && p.absent.le(absent),
-        None => undefined(absent),
+        None => accepts(absent, Absent::Undefined),
     }
 }
 pub(crate) open spec fn selection<K: Eq + Hash, T>(tags: Option<&HashSet<K>>,

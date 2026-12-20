@@ -10,7 +10,7 @@ use crate::{
 use std::hash::{BuildHasher, Hash};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Width {
     Fixed(Integer),
     Mixed,
@@ -31,7 +31,7 @@ impl Monotone for Width {
 /// Requirements join by width and observation strength. Retaining the source carrier is
 /// terminal. Later integer consumers convert at their uses instead of retyping the value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Demand {
     #[default]
     None,
@@ -97,10 +97,8 @@ impl<O> Transfer<Job<O>, (usize, usize, Demand)> for Demand {
 pub(super) type Queue<O, S> = Worklist<Job<O>, S, 1>;
 
 impl<O: Copy + Eq + Hash, S: BuildHasher + Default> Queue<O, S> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires old(self).ready(), Self::lawful(),
-        ensures old(self).requested(*final(self), child, position, domains@, *old(demand), *final(demand), incoming),
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).usable(),
+        ensures old(self).requested(*final(self), child, position, domains@, *old(demand), *final(demand), incoming)))]
     pub(super) fn request(
         &mut self,
         child: usize,
@@ -122,8 +120,7 @@ pub(super) trait Returns<V>: Delivery<V> {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.current(child, position)))]
     fn demand(&self, child: usize, position: usize) -> Demand;
     #[cfg_attr(verus_keep_ghost, verus_spec(ensures
-        final(self).sent() == old(self).sent().push((child, value, demand)),
-    ))]
+        final(self).sent() == old(self).sent().push((child, value, demand))))]
     fn apply(&mut self, child: usize, value: V, demand: Demand);
 }
 
@@ -138,10 +135,8 @@ pub(super) fn deliver<V: Copy, S: Returns<V>>(
     let mut pass = start;
     if let Some(sites) = pass.select(position) {
         let demand = sink.demand(child, position);
-        #[cfg_attr(verus_keep_ghost, verus_spec(it =>
-            invariant it.iter.obeys_prophetic_iter_laws(), it.iter.decrease().is_some(),
-                delivered(old(sink), sink, child, position, it.seq().unref().take(it.index@)),
-        ))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant crate::coverage::finite(it.iter),
+            delivered(old(sink), sink, child, position, it.seq().unref().take(it.index@))))]
         for &value in sites {
             sink.apply(child, value, demand);
         }

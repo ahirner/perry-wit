@@ -1,6 +1,6 @@
 //! Primitive semantics shared by runtime capabilities and value/heap transfer.
 use crate::{
-    attrs::ErrorKind,
+    attrs::{BinaryKind, ErrorKind},
     calls::{AsyncCallOp, AwaitOp, CallOp, ForwardOp, TimerOp},
     collections::{
         ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayIsDenseOp, ArrayLenOp, ArrayNewOp,
@@ -41,7 +41,7 @@ use pliron::{
     op::{Op, op_cast},
     operation::Operation,
     result::Result,
-    r#type::Typed,
+    r#type::{TypeHandle, Typed},
     value::Value,
 };
 
@@ -50,9 +50,23 @@ pub(crate) struct Slot(usize);
 
 impl Slot {
     pub(crate) const FIRST: Self = Self(0);
+    pub(crate) fn field_type(self, ctx: &Context, base: TypeHandle) -> Option<TypeHandle> {
+        let record = crate::typed::<RecordType>(ctx, base)?;
+        record.deref(ctx).fields().ok()?.get(self.0).map(|p| p.1)
+    }
     pub(crate) fn index(self) -> usize {
         self.0
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Projection {
+    Field(Slot),
+    Element { optional: bool },
+    Present,
+    ToNumber,
+    Wrap,
+    Cast,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -65,8 +79,9 @@ pub(crate) enum OperationKind {
     Foreign(Phase),
     Mutate(Mutation),
     Allocate { array: bool },
-    Read { slot: Slot },
-    Length,
+    Project(Projection),
+    ArrayLength,
+    StringLength,
     Combine(Combinator),
     Concat { depth: u8 },
     Alias,
@@ -79,9 +94,15 @@ pub(crate) enum OperationKind {
     Stringify,
     JsonDecode,
     NumericCast,
-    ToNumber,
+    Binary { op: BinaryKind, bigint: bool },
+    Compare,
+    Branch,
+    PresenceTest,
+    Load,
+    GlobalLoad,
     Unknown,
-    None,
+    Absent(crate::Absent),
+    Regex(crate::regex::RegexLiteral),
 }
 
 impl OperationKind {
@@ -90,9 +111,16 @@ impl OperationKind {
         if let Some(semantics) = op_cast::<dyn PrimitiveSemantics>(&*dynamic) {
             semantics.kind(ctx)
         } else if op_cast::<dyn BranchOpInterface>(&*dynamic).is_some() {
-            Self::None
+            Self::Branch
         } else {
             Self::Unknown
+        }
+    }
+
+    pub(crate) fn integer_arithmetic(self) -> Option<(BinaryKind, bool)> {
+        match self {
+            Self::Binary { op, bigint } if bigint || op.is_ring_operation() => Some((op, bigint)),
+            _ => None,
         }
     }
 
@@ -194,26 +222,33 @@ primitive_semantics! { _ctx, _this;
     (Allocation::None, None, false) {
         AsyncResultOp => OperationKind::Unknown;
         PromiseValueOp => OperationKind::PromiseValue;
-        WrapOp, AggregateViewOp => OperationKind::Alias;
-        ToNumberOp => OperationKind::ToNumber;
+        AggregateViewOp => OperationKind::Alias;
+        WrapOp => OperationKind::Project(Projection::Wrap);
+        ToNumberOp => OperationKind::Project(Projection::ToNumber);
         FieldGetOp => field_slot(_ctx, _this.get_operation().deref(_ctx).get_operand(0), _this.get_attr_perry_get_field(_ctx).as_deref())
-            .map_or(OperationKind::Unknown, |slot| OperationKind::Read { slot });
-        ArrayGetOp, ArrayAtOp => OperationKind::Read { slot: Slot::FIRST };
-        ArrayLenOp, StringLenOp => OperationKind::Length;
-        UndefinedOp, OmittedOp, NullOp, FieldPresentOp, ArrayPresentOp, ArrayIsDenseOp, IsAbsentOp => OperationKind::None;
-        BigIntConstOp, CompareOp, ExceptionReceiverOp, GlobalInitializedOp, GlobalOp,
-        CallableEnvironmentOp, LoadOp, RegexConstOp, StringConstOp, ToStringOp, UndefOp,
+            .map_or(OperationKind::Unknown, |slot| OperationKind::Project(Projection::Field(slot)));
+        ArrayGetOp => OperationKind::Project(Projection::Element { optional: true });
+        ArrayAtOp => OperationKind::Project(Projection::Element { optional: false });
+        ArrayLenOp => OperationKind::ArrayLength;
+        StringLenOp => OperationKind::StringLength;
+        UndefinedOp, OmittedOp, NullOp => OperationKind::Absent(Self::MARKER);
+        FieldPresentOp, ArrayPresentOp, ArrayIsDenseOp, IsAbsentOp => OperationKind::PresenceTest;
+        CompareOp => OperationKind::Compare;
+        LoadOp => OperationKind::Load;
+        RegexConstOp => OperationKind::Regex(_this.literal(_ctx));
+        BigIntConstOp, ExceptionReceiverOp, GlobalInitializedOp, GlobalOp,
+        CallableEnvironmentOp, StringConstOp, ToStringOp, UndefOp,
         VariantTagOp => OperationKind::Unknown;
     }
     (Allocation::None, Some(ErrorKind::TypeError), true) {
-        OptionalCastOp => OperationKind::Alias;
+        OptionalCastOp => OperationKind::Project(Projection::Cast);
         VariantPayloadOp => OperationKind::Unknown;
     }
     (Allocation::None, _this.get_attr_perry_proven_present(_ctx).is_none().then_some(ErrorKind::TypeError), false) {
-        UnwrapOp => OperationKind::Alias;
+        UnwrapOp => OperationKind::Project(Projection::Present);
     }
     (Allocation::None, _this.get_attr_perry_initialized(_ctx).is_none().then_some(ErrorKind::ReferenceError), false) {
-        GlobalLoadOp => OperationKind::Unknown;
+        GlobalLoadOp => OperationKind::GlobalLoad;
     }
     (Allocation::Atomic, None, false) {
         AllocOp => OperationKind::Allocate { array: false };
@@ -246,7 +281,7 @@ primitive_semantics! { _ctx, _this;
     }
     (if bigint_result(_ctx, _this) { Allocation::Atomic } else { Allocation::None },
     if bigint_result(_ctx, _this) { Some(ErrorKind::RangeError) } else { None }, false) {
-        BinaryOp => OperationKind::Unknown;
+        BinaryOp => OperationKind::Binary { op: _this.kind(_ctx), bigint: bigint_result(_ctx, _this) };
     }
     (Allocation::None, None, true) {
         InstallCallableMetaOp => OperationKind::Unknown;
@@ -278,7 +313,10 @@ impl OperationKind {
     /// The operand whose storage result 0 refers to.
     pub(crate) fn aliased_operand(self) -> Option<usize> {
         match self {
-            Self::Alias | Self::Await | Self::PromiseValue => Some(0),
+            Self::Alias
+            | Self::Await
+            | Self::PromiseValue
+            | Self::Project(Projection::Wrap | Projection::Cast | Projection::Present) => Some(0),
             _ => self.promise_payload(),
         }
     }

@@ -2,8 +2,8 @@
 use super::*;
 use crate::engine::plans::{SiteRows, lookup};
 use crate::engine::types::{
-    EdgeId, ExprIdx, Interned, InvocationId, KeySpan, NameId, OriginId, OriginNode, OriginSetId,
-    OriginSets, OriginUnion, OriginWord, ProjectionId, SubstitutionId,
+    EdgeId, ExprIdx, Interned, InvocationId, KeySpan, Keyed, NameId, OriginId, OriginNode,
+    OriginSetId, OriginSets, OriginUnion, OriginWord, ProjectionId, SubstitutionId,
 };
 use perry_mir::join::Monotone;
 use rustc_hash::{FxBuildHasher, FxHashMap};
@@ -12,23 +12,6 @@ use std::hash::BuildHasher;
 pub(super) use super::property::{
     CallProbe, Inventory, Members, Part, Probe, Property, Provenance, Selector, Value,
 };
-
-impl property::Literals for TypeTable {
-    type Context = Context;
-
-    fn intern_symbol(&mut self, ctx: &Context, name: shapes::TypeName) -> NameId {
-        self.intern_name(name.get(ctx))
-    }
-}
-
-impl property::Names for TypeTable {
-    fn bytes(&self, name: NameId) -> &[u8] {
-        self.name_str(name).as_bytes()
-    }
-    fn numeric(&self, name: NameId) -> bool {
-        activation::numeric_name(self.name_str(name))
-    }
-}
 
 type PropertySet = indexmap::IndexSet<(Part, Property), FxBuildHasher>;
 
@@ -139,7 +122,6 @@ struct InvocationKey {
 #[derive(Clone, Copy)]
 struct InvocationInputs {
     outcome: OriginId,
-    key: InvocationKey,
     known: LocId,
     deferred: LocId,
     receiver: LocId,
@@ -158,14 +140,15 @@ impl Origin {
     }
 }
 
-type Slots = Interned<ProjectionId, Projection, FxBuildHasher>;
+type Slots = Keyed<ProjectionId, (Target, Selector), Projection, FxBuildHasher>;
 #[cfg(test)]
 thread_local! { static SLOT_PROBES: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0,0)) }; }
 impl Slots {
-    fn row(&self, id: ProjectionId) -> Projection {
+    fn row(&self, id: ProjectionId) -> (Selector, Projection) {
         #[cfg(test)]
         SLOT_PROBES.update(|(rows, keys)| (rows + 1, keys));
-        self[id]
+        let (&(_, key), &row) = self.row_at(id);
+        (key, row)
     }
     fn locate(&self, address: (Target, Selector)) -> Option<ProjectionId> {
         #[cfg(test)]
@@ -173,25 +156,6 @@ impl Slots {
         self.id(&address)
     }
 }
-
-impl std::borrow::Borrow<(Target, Selector)> for Projection {
-    fn borrow(&self) -> &(Target, Selector) {
-        &self.address
-    }
-}
-
-impl std::hash::Hash for Projection {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.address.hash(state);
-    }
-}
-
-impl PartialEq for Projection {
-    fn eq(&self, other: &Self) -> bool {
-        self.address == other.address
-    }
-}
-impl Eq for Projection {}
 
 #[derive(Default)]
 pub(super) struct Scope {
@@ -266,8 +230,7 @@ pub(super) struct Origins {
     literals: BitSet,
     reconfigured: BitSet,
     escaped_accessors: rustc_hash::FxHashSet<Option<NameId>>,
-    calls: IdxVec<InvocationId, InvocationInputs>,
-    requests: FxHashMap<InvocationKey, InvocationId>,
+    calls: Keyed<InvocationId, InvocationKey, InvocationInputs, FxBuildHasher>,
 }
 
 struct Targets {
@@ -322,7 +285,7 @@ impl Origins {
     fn owner(&self, name: Origin) -> InstanceId {
         match name {
             Origin::Input(owner, _) | Origin::Load(Site { owner, .. }, ..) => owner,
-            Origin::Invoke(id) => self.calls[id].key.site.owner,
+            Origin::Invoke(id) => self.calls[id].site.owner,
             Origin::Alloc(site) => site
                 .context
                 .map_or(site.owner, |(edge, _)| self.edges[edge].caller),
@@ -330,13 +293,13 @@ impl Origins {
     }
 
     fn entries(&self, head: Option<ProjectionId>) -> impl Iterator<Item = (Selector, LocId)> + '_ {
-        let mut rows = Cursor::all(head);
+        let mut rows = Cursor::All(head);
         std::iter::from_fn(move || rows.entry(&self.slots))
     }
 
     fn lookup(&self, base: OriginId, key: Selector) -> Option<LocId> {
         self.slots
-            .lookup(&(Target::Named(base), key))
+            .get(&(Target::Named(base), key))
             .map(|row| row.slot)
     }
 
@@ -420,7 +383,7 @@ impl Reader {
         match self {
             Self::Body(id) => (id, None),
             Self::Callback(call) => (
-                origins.calls[call].key.site.owner,
+                origins.calls[call].site.owner,
                 Some(Point::Invocation(call)),
             ),
         }
@@ -432,9 +395,8 @@ impl Facts {
         if work.is_empty() {
             return;
         }
-        for id in self.origins.calls.ids() {
-            let inputs = &self.origins.calls[id];
-            if Reader::Body(inputs.key.site.owner).pending(work)
+        for (id, key, inputs) in self.origins.calls.rows() {
+            if Reader::Body(key.site.owner).pending(work)
                 && self.values[inputs.known].origin != Provenance::Pending
             {
                 work.insert(Reader::Callback(id));
@@ -443,29 +405,24 @@ impl Facts {
     }
 
     fn invocation(&mut self, key: InvocationKey) -> InvocationId {
-        if let Some(&call) = self.origins.requests.get(&key) {
+        if let Some(call) = self.origins.calls.id(&key) {
             return call;
         }
-        let outcome = self
-            .origins
-            .objects
-            .push(Object::new(Origin::Invoke(self.origins.calls.next_id())));
         let inputs = InvocationInputs {
-            outcome,
-            key,
+            outcome: self.origins.objects.next_id(),
             known: self.alloc(Ty::BOTTOM),
             deferred: self.alloc(Ty::BOTTOM),
             receiver: self.alloc(Ty::BOTTOM),
             args: self.alloc_locations(std::iter::repeat_n(Ty::BOTTOM, key.arity)),
         };
-        let call = self.origins.calls.push(inputs);
-        self.origins.requests.insert(key, call);
+        let call = self.origins.calls.insert_row(key, inputs);
+        self.origins.objects.push(Object::new(Origin::Invoke(call)));
         call
     }
 
     fn intern(&mut self, name: Origin) -> OriginId {
         if let Origin::Invoke(call) = name {
-            return self.origins.calls[call].outcome;
+            return self.origins.calls.row_at(call).1.outcome;
         }
         let key = name.identity();
         if let Some(id) = self.origins.find(key) {
@@ -552,7 +509,7 @@ impl Facts {
     }
 
     fn slot(&mut self, target: Target, key: Selector) -> LocId {
-        if let Some(row) = self.origins.slots.lookup(&(target, key)) {
+        if let Some(row) = self.origins.slots.get(&(target, key)) {
             return row.slot;
         }
         let next = self.origins.head(target);

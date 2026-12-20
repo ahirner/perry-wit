@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::engine::types::{ClassInstId, Join, ObjectProp, PropertiesId};
+use crate::engine::types::{ClassInstId, ObjectProp, PropertiesId, TypeStore};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UnionFamily {

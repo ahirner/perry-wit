@@ -154,7 +154,7 @@ impl Solver<'_, '_> {
         };
         let delivery = self.facts.subscriptions.delivery(Fact::Origin(source));
         let object = &self.facts.origins.objects[source];
-        let mut cursor = Cursor::all(object.slots);
+        let mut cursor = Cursor::All(object.slots);
         let row = &mut self.facts.origins.inventories.rows[id];
         while let Some((selector, _)) = cursor.entry(&self.facts.origins.slots) {
             if let Selector::Member(part, name) = selector {

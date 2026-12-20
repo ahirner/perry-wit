@@ -19,7 +19,6 @@ impl Target {
 
 #[derive(Clone, Copy)]
 pub(super) struct Projection {
-    pub(super) address: (Target, Selector),
     pub(super) slot: LocId,
     pub(super) next: Option<ProjectionId>,
     pub(super) indirect: Option<ProjectionId>,
@@ -28,18 +27,10 @@ pub(super) struct Projection {
 }
 
 impl Selector {
-    pub(super) fn property(self) -> Option<Property> {
-        match self {
-            Self::Member(_, k) | Self::Own(_, k) | Self::Enumerated(_, k) => Some(k),
-            _ => None,
-        }
-    }
-
     fn erases_origin(self) -> bool {
-        matches!(
-            self.property(),
-            Some(Property::Any | Property::Argument(_) | Property::Index | Property::AnySymbol)
-        )
+        use Property::*;
+        matches!(self, Self::Member(_, k) | Self::Own(_, k) | Self::Enumerated(_, k)
+            if matches!(k, Any | Argument(_) | Index | AnySymbol))
     }
 
     // When both receiver and key are unknown, exposure covers the payload.
@@ -53,8 +44,8 @@ impl Selector {
 }
 
 impl Projection {
-    fn computed(&self, id: ProjectionId) -> Option<ProjectionId> {
-        match self.address.1 {
+    fn computed(&self, id: ProjectionId, key: Selector) -> Option<ProjectionId> {
+        match key {
             Selector::Member(_, Property::Field(_)) | Selector::Absent(Property::Field(_)) => {
                 self.indirect
             }
@@ -73,8 +64,8 @@ pub(super) fn link(
 ) -> ProjectionId {
     let (mut parts, deleted, indirect) = match next {
         Some(id) => {
-            let row = table.row(id);
-            (row.parts, row.deleted, row.computed(id))
+            let (previous, row) = table.row(id);
+            (row.parts, row.deleted, row.computed(id, previous))
         }
         None => (inventory::Parts::default(), false, None),
     };
@@ -83,42 +74,43 @@ pub(super) fn link(
         Selector::Absent(_) => parts.include(Part::Data),
         _ => {}
     }
-    table.insert(Projection {
-        address: (target, key),
-        slot,
-        next,
-        indirect,
-        parts,
-        deleted: deleted || matches!(key, Selector::Absent(Property::Field(_))),
-    })
+    table.insert_row(
+        (target, key),
+        Projection {
+            slot,
+            next,
+            indirect,
+            parts,
+            deleted: deleted || matches!(key, Selector::Absent(Property::Field(_))),
+        },
+    )
 }
 
-#[derive(Default)]
-pub(super) struct Cursor {
-    exact: Option<ProjectionId>,
-    earlier: Option<ProjectionId>,
-    rest: Option<ProjectionId>,
-    sparse: bool,
+pub(super) enum Cursor {
+    All(Option<ProjectionId>),
+    Sparse {
+        named: [Option<ProjectionId>; 2],
+        computed: Option<ProjectionId>,
+    },
 }
 
 impl Cursor {
-    pub(super) fn all(rest: Option<ProjectionId>) -> Self {
-        Self {
-            rest,
-            ..Self::default()
-        }
-    }
-
     // Merge matching writes and deletions with computed writes, newest first.
     pub(super) fn entry(&mut self, table: &Slots) -> Option<(Selector, LocId)> {
-        let row = if self.exact > self.rest {
-            table.row(std::mem::replace(&mut self.exact, self.earlier.take())?)
-        } else {
-            let row = table.row(self.rest?);
-            self.rest = if self.sparse { row.indirect } else { row.next };
-            row
+        let (head, sparse) = match self {
+            Self::All(head) => (head, false),
+            Self::Sparse {
+                named: [first, last],
+                computed,
+            } if *first > *computed => {
+                let (key, row) = table.row(std::mem::replace(first, last.take())?);
+                return Some((key, row.slot));
+            }
+            Self::Sparse { computed, .. } => (computed, true),
         };
-        Some((row.address.1, row.slot))
+        let (key, row) = table.row((*head)?);
+        *head = if sparse { row.indirect } else { row.next };
+        Some((key, row.slot))
     }
 
     fn matching(
@@ -142,36 +134,32 @@ impl Origins {
     fn candidates(&self, target: Target, query: Selector) -> Cursor {
         use Selector::{Absent, Enumerated, Has, Holes, Member, Own};
         let Some(id) = self.head(target) else {
-            return Cursor::default();
+            return Cursor::All(None);
         };
-        let head = self.slots.row(id);
+        let (first, head) = self.slots.row(id);
         if let Member(part, _) | Own(part, _) = query
             && !head.parts.has(part)
         {
-            return Cursor::default();
+            return Cursor::All(None);
         }
-        let mut cursor = Cursor::default();
-        let key = match query {
+        let (key, computed) = match query {
             Member(p, n @ Property::Field(_)) | Own(p, n @ Property::Field(_)) => {
-                cursor.sparse = true;
-                cursor.rest = head.computed(id);
-                Member(p, n)
+                (Member(p, n), head.computed(id, first))
             }
             Member(_, Property::AnySymbol | Property::Symbol(_))
             | Own(_, Property::AnySymbol | Property::Symbol(_))
             | Has(Property::AnySymbol | Property::Symbol(_)) => {
-                return Cursor {
-                    rest: head.computed(id),
-                    sparse: true,
-                    ..cursor
+                return Cursor::Sparse {
+                    named: [None; 2],
+                    computed: head.computed(id, first),
                 };
             }
             Member(..) | Own(..) | Enumerated(..) | Absent(_) | Has(_) | Holes => {
-                return Cursor::all(Some(id));
+                return Cursor::All(Some(id));
             }
-            _ => query,
+            _ => (query, None),
         };
-        let exact = if head.address.1 == key {
+        let exact = if first == key {
             Some(id)
         } else if head.next.is_some() {
             self.slots.locate((target, key))
@@ -184,9 +172,10 @@ impl Origins {
             }
             _ => None,
         };
-        cursor.exact = exact.max(deletion);
-        cursor.earlier = exact.min(deletion);
-        cursor
+        Cursor::Sparse {
+            named: [exact.max(deletion), exact.min(deletion)],
+            computed,
+        }
     }
 
     pub(super) fn exclusive(
@@ -196,18 +185,21 @@ impl Origins {
         field: Property,
     ) -> Option<LocId> {
         let mut cursor = self.candidates(target, Member(Data, field));
-        if cursor.exact.is_none() && cursor.rest.is_none() {
-            return None;
-        }
-        let blocked = |key| self.slots.locate((target, key)).is_some();
-        if cursor.sparse
-            && (cursor.exact.is_none() && matches!(field, Property::Field(_))
-                || blocked(Selector::Prototype)
-                || blocked(Selector::Integrity)
-                || blocked(Member(Getter, field))
-                || blocked(Member(Setter, field)))
-        {
-            return None;
+        if let Cursor::Sparse { named, computed } = cursor {
+            if named[0].is_none() && (computed.is_none() || matches!(field, Property::Field(_))) {
+                return None;
+            }
+            if [
+                Selector::Prototype,
+                Selector::Integrity,
+                Member(Getter, field),
+                Member(Setter, field),
+            ]
+            .into_iter()
+            .any(|key| self.slots.locate((target, key)).is_some())
+            {
+                return None;
+            }
         }
         exclusive_data(
             types,
@@ -279,11 +271,11 @@ impl Facts {
             let ty = self.values[slot].ty;
             layout = if matches!(key, Selector::CollectionKey | Selector::CollectionValue)
                 && types.may_reference(layout)
-                && !types.collection_shape(layout, ty)
+                && !types.same_shape(layout, ty, true)
             {
                 Ty::DYNAMIC
             } else {
-                types.field_storage(layout, ty)
+                field_storage(types, layout, ty)
             };
         }
         layout

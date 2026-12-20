@@ -42,6 +42,7 @@ impl<T: Copy + Eq + Hash, S: BuildHasher + Default, const MARKS: usize> Worklist
         MARKS == 0 || (MARKS == 1 && hash_set_inv(&self.marks[0]) &&
             self.jobs().no_duplicates() && self.marks[0]@ =~= self.jobs().to_set())
     }
+    pub open spec fn usable(self) -> bool { self.ready() && Self::lawful() }
     pub open spec fn used(self, key: Option<T>) -> nat {
         let pending = if let Some(t) = key { self.jobs().to_set().contains(t) as nat } else { self.jobs().len() };
         self.starts(key) + pending

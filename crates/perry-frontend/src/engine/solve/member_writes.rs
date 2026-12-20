@@ -140,7 +140,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 {
                     Ty::DYNAMIC
                 } else if self.types.has_func(declared) || self.types.has_func(val_ty) {
-                    self.types.field_storage(declared, val_ty)
+                    field_storage(self.types, declared, val_ty)
                 } else {
                     declared
                 }

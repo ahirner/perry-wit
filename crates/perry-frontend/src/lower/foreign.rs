@@ -151,7 +151,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.bigint_view(ctx, constant)
             } else if resource_method
                 && matches!(arg, Expr::Undefined)
-                && absence(ctx, ty).is_some_and(|states| states.admits_null())
+                && absence(ctx, ty).is_some_and(|states| states.admits(perry_mir::Absent::Null))
             {
                 self.absent_literal(ctx, Absent::Null, Some(ty))?
             } else {

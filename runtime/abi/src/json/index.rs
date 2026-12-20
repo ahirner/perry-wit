@@ -7,8 +7,7 @@ pub fn array_index(key: &[u8]) -> Option<u32> {
     let mut value = 0u64;
     #[cfg_attr(verus_keep_ghost, verus_spec(it =>
         invariant digits(key@.take(it.index@)), value == decimal(key@.take(it.index@)),
-            value < pow(10, it.index@ as nat),
-    ))]
+            value < pow(10, it.index@ as nat)))]
     for &digit in key {
         let n = digit.wrapping_sub(b'0');
         if n > 9 {

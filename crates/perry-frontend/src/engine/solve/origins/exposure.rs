@@ -17,7 +17,7 @@ impl Solver<'_, '_> {
                 self.facts.add_source(DynamicSource::DynamicArray);
                 self.make_dynamic(array);
             }
-            let mut rows = Cursor::all(self.facts.origins.objects[id].slots);
+            let mut rows = Cursor::All(self.facts.origins.objects[id].slots);
             while let Some((key, slot)) = rows.entry(&self.facts.origins.slots) {
                 let value = self.facts.values[slot];
                 pending.extend(self.facts.origins.ids(value.origin));
@@ -193,7 +193,7 @@ impl Solver<'_, '_> {
                     {
                         continue;
                     }
-                    let needed = solver.types.field_storage(solver.facts[loc], value.ty);
+                    let needed = field_storage(solver.types, solver.facts[loc], value.ty);
                     solver.facts.write(solver.types, loc, needed);
                 }
             }

@@ -1,24 +1,25 @@
 use crate::order::{Order, least};
 verus! {
 ranked_order!(Absence, open self <= other {
-    &&& null(Some(self)) ==> null(Some(other))
-    &&& undefined(Some(self)) ==> undefined(Some(other))
-}, rank { if self == Self::Both { 1 } else { 0 } });
-pub open spec fn selected(a: Absence, test: Absence, truth: bool, out: Option<Absence>) -> bool {
-    &&& null(out) == (null(Some(a)) && null(Some(test)) == truth)
-    &&& undefined(out) == (undefined(Some(a)) && undefined(Some(test)) == truth)
+    self == other || other is Both
+}, rank { (self is Both) as nat });
+
+pub open spec fn singleton(v: Absent) -> Absence {
+    if v is Null { Absence::Null } else { Absence::Undefined }
 }
+pub open spec fn accepts(states: Option<Absence>, v: Absent) -> bool { Some(singleton(v)).le(states) }
+
+pub open spec fn selected(a: Absence, test: Absence, truth: bool, out: Option<Absence>) -> bool {
+    let keeps = |v: Absent| accepts(out, v) == (accepts(Some(a), v) && accepts(Some(test), v) == truth);
+    &&& keeps(Absent::Null) && keeps(Absent::Undefined)
+    &&& !truth ==> out != Some(Absence::Both)
+}
+
 pub proof fn union(a: Option<Absence>, b: Option<Absence>, r: Option<Absence>)
     requires least(a, b, r),
-    ensures null(r) == (null(a) || null(b)), undefined(r) == (undefined(a) || undefined(b)),
+    ensures forall |v: Absent| #[trigger] accepts(r, v) == (accepts(a, v) || accepts(b, v)),
 {
-    if !null(a) && !null(b) { assert(a.le(Some(Absence::Undefined))); }
-    if !undefined(a) && !undefined(b) { assert(a.le(Some(Absence::Null))); }
-}
-pub open spec fn null(a: Option<Absence>) -> bool {
-    matches!(a, Some(Absence::Both|Absence::Null))
-}
-pub open spec fn undefined(a: Option<Absence>) -> bool {
-    matches!(a, Some(Absence::Both|Absence::Undefined))
+    if !accepts(a, Absent::Null) && !accepts(b, Absent::Null) { assert(a.le(Some(Absence::Undefined))); }
+    if !accepts(a, Absent::Undefined) && !accepts(b, Absent::Undefined) { assert(a.le(Some(Absence::Null))); }
 }
 }

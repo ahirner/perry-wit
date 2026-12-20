@@ -9,7 +9,7 @@ broadcast use {
 impl Input {
     spec fn valid(self, row: Snapshot) -> bool {
         match self {
-            Input::Descriptor(key) => row.visible.contains(key),
+            Input::Descriptor(key) => row.visible.to_set().contains(key),
             Input::Inspection(t) => row.consumers.contains(t),
         }
     }
@@ -18,10 +18,10 @@ impl Input {
         r.applies(c) && (self == Input::Descriptor(c.1) || self == Input::Inspection(c.0))
     }
 
-    spec fn batch(self, r: Snapshot, ids: Seq<InventoryId>) -> Seq<Contribution> {
+    spec fn batch(self, s: InventoryId, r: Snapshot, ids: Seq<InventoryId>) -> Seq<Derivation> {
         match self {
-            Input::Descriptor(k) => ids.map_values(|t: InventoryId| (t, k)),
-            Input::Inspection(t) => r.visible.map_values(|k: Key| (t, k)),
+            Input::Descriptor(k) => ids.map_values(|t: InventoryId| (s, (t, k))),
+            Input::Inspection(t) => r.visible.map_values(|k: Key| (s, (t, k))),
         }
     }
 }

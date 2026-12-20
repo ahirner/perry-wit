@@ -38,16 +38,14 @@ impl Graph {
             && !self.jobs().to_set().contains((d.0, Input::Inspection(d.1.0))))
     }
 
-    spec fn valid_row(self, i: int) -> bool {
-        &&& self.rows[i].valid()
-        &&& forall |t: InventoryId| #[trigger] self.rows[i].consumers.contains(t) ==> t.0 < self.rows.len()
-    }
     spec fn broadcasts_only(self) -> bool {
         forall |j: Job| #[trigger] self.jobs().to_set().contains(j) ==> j.1 is Descriptor
     }
     spec fn ready(self) -> bool {
-        &&& forall |i: int| #![trigger self.rows[i]] #![trigger self.valid_row(i)]
-            0 <= i < self.rows.len() ==> self.valid_row(i)
+        &&& forall |i: int| 0 <= i < self.rows.len() ==> {
+            let row = #[trigger] self.rows[i];
+            row.valid() && forall |t: InventoryId| #[trigger] row.consumers.contains(t) ==> t.0 < self.rows.len()
+        }
         &&& self.queue.ready() && self.jobs().no_duplicates() && (self.jobs().len() <= 1 || self.broadcasts_only())
         &&& forall |j: Job| #[trigger] self.jobs().to_set().contains(j) ==>
             j.0.0 < self.rows.len() && j.1.valid(self.row(j.0))
@@ -62,7 +60,7 @@ impl Graph {
     spec fn advanced(self, b: Self, s: InventoryId, x: Input) -> bool {
         let u = self.row(s);
         let v = b.row(s);
-        &&& b.ready() && self.issued() == b.issued()
+        &&& b.ready() && self.issued() =~= b.issued()
         &&& forall |c: Contribution| #[trigger] v.applies(c) && !u.applies(c) <==>
             u.plan(x).is_some() && #[trigger] u.plan(x).unwrap().due(v, c)
         &&& !b.broadcasts_only() <==> (x is Inspection && u.plan(x).is_some())
@@ -74,16 +72,16 @@ impl Graph {
         &&& x is Descriptor ==> b.remaining() == self.remaining()
         &&& if let Input::Descriptor(k) = x {
             &&& forall |p: Extension| #[trigger] p.fits(self) && p.needed((s, k)) ==> p.fits(b)
-            &&& forall |v: Seq<Contribution>| #[trigger] self.covered(v) ==>
-                b.covered(v) && (v.len() > 0 && v[0] == (s, k) ==> b.covered(v.skip(1)))
+            &&& forall |v: Seq<Derivation>| #[trigger] self.covered(v) ==>
+                b.covered(v) && (v.len() > 0 && v[0].1 == (s, k) ==> b.covered(v.skip(1)))
         } else { true }
     }
 
     spec fn received(self, c: Contribution) -> bool { self.row(c.0).local.to_set().contains(c.1) }
 
-    spec fn covered(self, buffer: Seq<Contribution>) -> bool {
+    spec fn covered(self, buffer: Seq<Derivation>) -> bool {
         forall |d: Derivation| #[trigger] self.issued().contains(d) ==>
-            self.received(d.1) || buffer.to_set().contains(d.1)
+            self.received(d.1) || buffer.to_set().contains(d)
     }
 }
 
@@ -134,10 +132,10 @@ impl Extension {
             (#[trigger] g.received(c) <==> self.needed(c))
     }
 
-    spec fn progress(self, g: Graph, b: Seq<Contribution>) -> bool {
-        &&& self.fits(g) && g.covered(b)
-        &&& forall |j: int| 0 <= j < b.len() ==> self.needed(#[trigger] b[j])
-        &&& b.len() > 0 ==> self.needed(b[0])
+    spec fn progress(self, g: Graph, b: Seq<Derivation>) -> bool {
+        &&& g.ready() && self.fits(g) && g.covered(b)
+        &&& b.all(|d: Derivation| self.needed(d.1))
+        &&& b.len() > 0 ==> self.needed(b[0].1)
         &&& work() ==> self.balance(g, b.len(), false)
     }
 
@@ -173,7 +171,7 @@ proof fn explain(p: Extension, g: Graph, s: InventoryId, c: Contribution)
 }
 
 proof fn finish(p: Extension, a: Graph, g: Graph)
-    requires a.ready(), p.progress(a, seq![]), a.rows == g.rows, a.queue.served(g.queue, None),
+    requires p.progress(a, seq![]), a.rows == g.rows, a.queue.served(g.queue, None),
     ensures g.ready(), g.jobs().len() == 0, g.covered(seq![]), p.least(g),
         work() ==> p.balance(g, 0, true),
 {
@@ -187,12 +185,12 @@ proof fn finish(p: Extension, a: Graph, g: Graph)
 
 #[verifier::spinoff_prover]
 proof fn service(p: Extension, a: Graph, g: Graph, j: Job, ids: Seq<InventoryId>)
-    requires a.ready(), p.progress(a, seq![]), a.rows == g.rows, a.queue.served(g.queue, Some(j)),
+    requires p.progress(a, seq![]), a.rows == g.rows, a.queue.served(g.queue, Some(j)),
         j.1 is Descriptor ==> ids.to_set() == g.row(j.0).consumers && ids.len() == ids.to_set().len(),
     ensures ({
-        let items = j.1.batch(g.row(j.0), ids);
-        let fresh = ISet::new(|d: Derivation| d.0 == j.0 && items.to_set().contains(d.1));
-        &&& g.ready() && g.broadcasts_only() && p.progress(g, items)
+        let items = j.1.batch(j.0, g.row(j.0), ids);
+        let fresh = items.to_iset();
+        &&& g.broadcasts_only() && p.progress(g, items)
         &&& g.remaining() < a.remaining() && g.queue.starts(None) == a.queue.starts(None) + 1
         &&& work() ==> p.fresh(g).len() == p.fresh(a).len() + items.len()
         &&& work() ==> items.no_duplicates() && a.issued().disjoint(fresh) && g.issued() == a.issued().union(fresh)
@@ -200,26 +198,22 @@ proof fn service(p: Extension, a: Graph, g: Graph, j: Job, ids: Seq<InventoryId>
 {
     let s = j.0;
     let r = g.row(s);
-    let items = j.1.batch(r, ids);
+    let items = j.1.batch(s, r, ids);
     match j.1 {
-        Input::Descriptor(k) => vstd::set_lib::lemma_map_size(r.consumers, items.to_set(), |t: InventoryId| (t, k)),
-        Input::Inspection(t) => vstd::set_lib::lemma_map_size(r.visible.to_set(), items.to_set(), |k: Key| (t, k)),
+        Input::Descriptor(k) => vstd::set_lib::lemma_map_size(r.consumers, items.to_set(), |t: InventoryId| (s, (t, k))),
+        Input::Inspection(t) => vstd::set_lib::lemma_map_size(r.visible.to_set(), items.to_set(), |k: Key| (s, (t, k))),
     }
     items.lemma_no_dup_set_cardinality();
-    assert forall |c: Contribution| #[trigger] items.to_set().contains(c) <==> j.1.due(r, c) by {
+    assert forall |d: Derivation| #[trigger] items.to_set().contains(d) <==> (d.0 == s && j.1.due(r, d.1)) by {
         broadcast use Set::<_>::lemma_map_contains;
     }
-    assert forall |d: Derivation| #[trigger] g.issued().contains(d) && !a.issued().contains(d)
-        implies items.to_set().contains(d.1) by { assert(j.1.due(r, d.1)); }
-    assert forall |i: int| 0 <= i < items.len() implies p.needed(#[trigger] items[i]) by {
+    assert forall |i: int| 0 <= i < items.len() implies p.needed(#[trigger] items[i].1) by {
         assert(items.to_set().contains(items[i]));
-        explain(p, g, s, items[i]);
+        explain(p, g, s, items[i].1);
     }
+    assert(g.issued() =~= a.issued() + items.to_iset());
     if work() {
-        let fresh = ISet::new(|d: Derivation| d.0 == j.0 && items.to_set().contains(d.1));
-        let f = |c: Contribution| (j.0, c);
-        assert(items.to_iset().map(f) =~= fresh);
-        vstd::iset_lib::lemma_map_size(items.to_iset(), fresh, f);
+        let fresh = items.to_iset();
         assert(p.fresh(g) =~= p.fresh(a) + fresh);
         vstd::iset_lib::lemma_iset_disjoint_lens(p.fresh(a), fresh);
     }
@@ -228,30 +222,21 @@ proof fn service(p: Extension, a: Graph, g: Graph, j: Job, ids: Seq<InventoryId>
 proof fn advance(a: Graph, b: Graph, s: InventoryId, x: Input)
     requires a.ready(), a.accepts(s, x),
         b.rows =~= a.rows.update(s.0 as int, b.row(s)),
-        ({
-            let r = a.row(s);
-            let z = b.row(s);
-            &&& z.valid()
-            &&& r.admits(z, x)
-            &&& a.queue.admitted(b.queue, if let Some(y) = r.plan(x) { Some((s, y)) } else { None }, true)
-        }),
+        b.row(s).valid(), a.row(s).admits(b.row(s), x),
+        a.queue.admitted(b.queue, if let Some(y) = a.row(s).plan(x) { Some((s, y)) } else { None }, true),
     ensures a.advanced(b, s, x),
 {
     broadcast use { Seq::<_>::lemma_push_to_set_commute, vstd::seq_lib::lemma_seq_skip_contains };
-    let i = s.0 as int;
-    let r = a.row(s);
-    let z = b.row(s);
-    assert forall |d: Input| #[trigger] d.valid(r) implies d.valid(z) by {
-        if let Input::Descriptor(key) = d { assert(z.visible.to_set().contains(key)); }
-    }
-    replace(a.rows, i, z);
+    replace(a.rows, s.0 as int, b.row(s));
     assert(b.issued() =~= a.issued());
 }
 
 impl<S: Keys, L: Readers, V, H, B: Notify> Drain<'_, S, L, V, H, B> {
+    spec fn accepts(&self, job: Job) -> bool { self.ready() && self.graph().accepts(job.0, job.1) }
+
     pub(super) closed spec fn entry(&self, first: Job, b: Seq<InventoryId>) -> bool {
         let g = self.graph();
-        self.ready() && g.accepts(first.0, first.1) && g.jobs().len() == 0 && g.covered(seq![]) && b.len() == 0
+        self.accepts(first) && g.jobs().len() == 0 && g.covered(seq![]) && b.len() == 0
     }
 
     pub(super) closed spec fn completed(&self, first: Job, z: &Self) -> bool {
@@ -264,6 +249,9 @@ impl<S: Keys, L: Readers, V, H, B: Notify> Drain<'_, S, L, V, H, B> {
     spec fn extension(&self, root: Job) -> Extension {
         Extension { base: self.graph(), root, reads: self.reads }
     }
+    spec fn running(&self, p: Extension, b: Seq<Derivation>) -> bool {
+        self.readers.ready() && p.progress(self.graph(), b) && self.scanned(p)
+    }
     spec fn scanned(&self, p: Extension) -> bool {
         let g = self.graph();
         work() ==> if g.broadcasts_only() {
@@ -274,11 +262,11 @@ impl<S: Keys, L: Readers, V, H, B: Notify> Drain<'_, S, L, V, H, B> {
     spec fn inspection(&self, p: Extension, was: Graph, s: InventoryId, t: InventoryId, i: int, done: bool) -> bool {
         let g = self.graph();
         let k = was.row(s).visible;
-        let scan = self.rows@[s.0 as int].scan();
+        let scan = g.row(s).scan;
         &&& self.ready() && g.broadcasts_only() && g.remaining() < was.remaining()
         &&& was.ready() && p.fits(was) && s.0 < g.rows.len() && was.row(s).consumers.contains(t)
-        &&& g.row(s).visible == k && summary(scan) == k && 0 <= i <= scan.len()
-        &&& p.fits(g) && g.covered(Input::Inspection(t).batch(was.row(s), seq![]))
+        &&& g.row(s).visible == k && 0 <= i <= scan.len()
+        &&& p.fits(g) && g.covered(Input::Inspection(t).batch(s, was.row(s), seq![]))
         &&& g.row(t).local == receive(was.row(t).local, scan.take(i))
         &&& done ==> i == scan.len()
         &&& work() ==> {
@@ -290,18 +278,10 @@ impl<S: Keys, L: Readers, V, H, B: Notify> Drain<'_, S, L, V, H, B> {
 
     proof fn inspected(&self, p: Extension, was: Graph, s: InventoryId, t: InventoryId, i: int)
         requires self.inspection(p, was, s, t, i, true),
-        ensures p.progress(self.graph(), seq![]), self.scanned(p),
+        ensures self.running(p, seq![]),
             self.graph().row(t).local == receive(was.row(t).local, was.row(s).visible),
     {
-        let g = self.graph();
-        let scan = self.rows@[s.0 as int].scan();
-        received(was.row(t).local, scan);
-        let due = Input::Inspection(t).batch(was.row(s), seq![]);
-        assert forall |d: Derivation| #[trigger] g.issued().contains(d) implies g.received(d.1) by {
-            if due.to_set().contains(d.1) {
-                assert(was.row(s).visible.to_set().contains(d.1.1));
-            }
-        }
+        received(was.row(t).local, self.graph().row(s).scan);
     }
 
     spec fn graph(&self) -> Graph {
@@ -312,10 +292,6 @@ impl<S: Keys, L: Readers, V, H, B: Notify> Drain<'_, S, L, V, H, B> {
     spec fn admission(&self, z: &Self, s: InventoryId, x: Input) -> bool {
         &&& work() ==> z.reads == self.reads
         &&& z.ready() && self.graph().advanced(z.graph(), s, x)
-        &&& if let Input::Descriptor(k) = x {
-            forall |r: int| 0 <= r < self.rows@.len() && cross(k) == k ==>
-                (#[trigger] z.rows@[r]).scan() == if r == s.0 as int { add(self.rows@[r].scan(), k) } else { self.rows@[r].scan() }
-        } else { true }
         &&& if matches!(x, Input::Descriptor(k) if !self.graph().received((s, k))) {
             crate::subscriptions::announced(*self.readers, *z.readers, *self.ready, *z.ready, Fact::Inventory(s), None)
         } else { self.readers == z.readers && self.ready == z.ready }

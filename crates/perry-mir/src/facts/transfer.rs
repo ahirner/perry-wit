@@ -1,8 +1,7 @@
 use super::{
     Constraint, Demand, Fact, Integer, Interval, MirInteger, Outcomes, Presence, Range,
     Representation, ResultDomain, Solver, ValueFacts, Width, Work, arithmetic_range,
-    comparison_domain, declared, guards::orders, integer_arithmetic, integral,
-    requirements::Returns,
+    comparison_domain, declared, guards::orders, integral, requirements::Returns,
 };
 use crate::{
     attrs::{BinaryKind, Integral},
@@ -10,17 +9,13 @@ use crate::{
     foreign::Phase,
     intrinsics::{BuiltinContract, Intrinsic},
     join::Monotone,
-    scalar::{BinaryOp, CompareOp, NumericCastOp},
-    semantics::OperationKind,
+    scalar::NumericCastOp,
+    semantics::{OperationKind, Projection},
     types::PromiseType,
 };
 use pliron::{
-    builtin::{
-        op_interfaces::{BranchOpInterface, OneOpdInterface},
-        types::IntegerType,
-    },
+    builtin::types::IntegerType,
     context::{Context, Ptr},
-    op::op_cast,
     operation::Operation,
     result::Result,
     r#type::Typed,
@@ -549,14 +544,9 @@ impl Solver {
         }
         self.operation_effects(ctx, id, op, kind);
         let operation = op.deref(ctx);
-        let dynamic = Operation::get_op_dyn(op, ctx);
-        let branch = op_cast::<dyn BranchOpInterface>(&*dynamic);
-        let arithmetic = if dynamic.is::<BinaryOp>() {
-            integer_arithmetic(ctx, op)
-        } else {
-            None
-        };
-        if !matches!(kind, OperationKind::Await | OperationKind::PromiseValue) && branch.is_none() {
+        if !matches!(kind, OperationKind::Await | OperationKind::PromiseValue)
+            && kind != OperationKind::Branch
+        {
             for value in operation.operands() {
                 if value.get_type(ctx).deref(ctx).is::<PromiseType>() {
                     self.require(id, value, Demand::Original);
@@ -564,7 +554,7 @@ impl Solver {
             }
         }
         let heap_facts = self.heap_operation(ctx, id, index, op, kind)?;
-        if branch.is_some() {
+        if kind == OperationKind::Branch {
             for (position, input) in operation.operands().enumerate() {
                 if pliron_control::forwarded_operand(ctx, op, position).is_none() {
                     self.require(id, input, Demand::Observed(None));
@@ -577,7 +567,7 @@ impl Solver {
                 | OperationKind::NumericCast
                 | OperationKind::Await
                 | OperationKind::PromiseValue
-        ) && arithmetic.is_none()
+        ) && kind.integer_arithmetic().is_none()
             && kind.promise_payload().is_none()
             && !matches!(kind, OperationKind::Intrinsic(intrinsic) if intrinsic.int32_operands())
         {
@@ -619,7 +609,7 @@ impl Solver {
             }
             return Ok(());
         }
-        if Operation::get_op::<CompareOp>(op, ctx).is_some()
+        if kind == OperationKind::Compare
             && let Some(domain) = comparison_domain(
                 ctx,
                 &self.analysis.states[id],
@@ -633,48 +623,33 @@ impl Solver {
             }
         }
         for result in operation.results() {
-            let mut facts = self.result_facts(ctx, id, op, result, (kind, heap_facts), arithmetic);
-            let absence = crate::optional::observed_absence(ctx, op);
-            facts.regex = if let Some(re) = dynamic.downcast_ref::<crate::RegexConstOp>() {
-                match re.literal(ctx).shape(ctx) {
+            let mut facts = self.result_facts(ctx, id, op, result, kind, heap_facts);
+            let input = |i| self.analysis.states[id].value(operation.get_operand(i));
+            let declared = || Presence::declared(ctx, result.get_type(ctx));
+            facts.regex = match kind {
+                OperationKind::Regex(literal) => match literal.shape(ctx) {
                     Ok(shape) => Some(shape),
                     Err(error) => return pliron::input_err_noloc!(error),
+                },
+                OperationKind::Absent(_) => None,
+                OperationKind::Intrinsic(Intrinsic::RegexClone) => input(0).regex,
+                OperationKind::Project(Projection::Field(_) | Projection::Element { .. })
+                | OperationKind::Combine(crate::Combinator::Race) => {
+                    heap_facts.map_or(Some(crate::RegexShape::default()), |facts| facts.regex)
                 }
-            } else {
-                match kind {
-                    OperationKind::Intrinsic(Intrinsic::RegexClone) => {
-                        self.analysis.states[id]
-                            .value(operation.get_operand(0))
-                            .regex
-                    }
-                    _ if absence.is_some() => None,
-                    OperationKind::Read { .. }
-                    | OperationKind::Combine(crate::Combinator::Race) => {
-                        heap_facts.map_or(Some(crate::RegexShape::default()), |facts| facts.regex)
-                    }
-                    _ if let Some(operand) = kind.aliased_operand() => {
-                        self.analysis.states[id]
-                            .value(operation.get_operand(operand))
-                            .regex
-                    }
-                    _ => Some(crate::RegexShape::default()),
-                }
+                _ if let Some(i) = kind.aliased_operand() => input(i).regex,
+                _ => Some(crate::RegexShape::default()),
             };
-            facts.presence = if let Some(absence) = absence {
-                Presence::test(absence, true)
-            } else if dynamic.is::<crate::WrapOp>() {
-                Presence::PRESENT
-            } else if let Some(cast) = dynamic.downcast_ref::<crate::OptionalCastOp>() {
-                self.analysis.states[id]
-                    .value(cast.get_operand(ctx))
-                    .presence
-                    .intersect(Presence::declared(ctx, result.get_type(ctx)))
-            } else if dynamic.is::<crate::FieldGetOp>()
-                && let Some(facts) = heap_facts
-            {
-                facts.presence
-            } else {
-                Presence::declared(ctx, result.get_type(ctx))
+            facts.presence = match kind {
+                OperationKind::Absent(marker) => {
+                    Presence::test(crate::Absence::matching(marker, false), true)
+                }
+                OperationKind::Project(Projection::Wrap) => Presence::PRESENT,
+                OperationKind::Project(Projection::Cast) => input(0).presence.intersect(declared()),
+                OperationKind::Project(Projection::Field(_)) => {
+                    heap_facts.map_or_else(declared, |v| v.presence)
+                }
+                _ => declared(),
             };
             self.update(id, result, facts);
         }
@@ -687,8 +662,8 @@ impl Solver {
         id: usize,
         op: Ptr<Operation>,
         result: Value,
-        (kind, heap_facts): (OperationKind, Option<ValueFacts>),
-        arithmetic: Option<BinaryKind>,
+        kind: OperationKind,
+        heap_facts: Option<ValueFacts>,
     ) -> ValueFacts {
         let operation = op.deref(ctx);
         let projection = matches!(kind, OperationKind::Await | OperationKind::PromiseValue);
@@ -719,26 +694,22 @@ impl Solver {
             }
             return facts;
         }
-        if kind == OperationKind::ToNumber {
+        if kind == OperationKind::Project(Projection::ToNumber) {
             // An absent operand can yield NaN even when every present value is an integer.
             let input = operation.get_operand(0);
             let value = self.analysis.states[id].value(input);
             let domain = value.joined_domain(ValueFacts::numeric(Fact::Original, Range::Unknown));
             return ValueFacts::numeric(domain, Range::Unknown);
         }
-        if let Some(kind) = arithmetic {
+        if let Some((kind, bigint)) = kind.integer_arithmetic() {
             let (lhs, rhs) = (operation.get_operand(0), operation.get_operand(1));
-            let bigint = result
-                .get_type(ctx)
-                .deref(ctx)
-                .is::<crate::types::BigIntType>();
             if bigint {
                 // A WIT input bounds its value, not the result of arbitrary-precision arithmetic.
                 let domain = self.analysis.keys[id]
                     .specialize
                     .then(|| {
                         constant_bigint_domain(ctx, kind, [lhs, rhs]).or_else(|| {
-                            matches!(kind, BinaryKind::Add | BinaryKind::Sub | BinaryKind::Mul)
+                            kind.is_ring_operation()
                                 .then(|| wrapping_domain(ctx, result))
                                 .flatten()
                         })
@@ -756,9 +727,13 @@ impl Solver {
             let ranges = self.guarded_arithmetic_ranges(ctx, id, op, [lhs, rhs]);
             return self.arithmetic_result(ctx, id, kind, &[lhs, rhs], ranges, result);
         }
-        if let Some(binary) = Operation::get_op::<BinaryOp>(op, ctx)
-            && binary.kind(ctx) == BinaryKind::Rem
-        {
+        if matches!(
+            kind,
+            OperationKind::Binary {
+                op: BinaryKind::Rem,
+                ..
+            }
+        ) {
             let lhs = operation.get_operand(0);
             let rhs = operation.get_operand(1);
             let fact = if self.analysis.keys[id].specialize
@@ -835,8 +810,10 @@ impl Solver {
             facts.range
         } else if let Some(value) = number {
             Range::Bounds(value.interval()).clamp(fact.integer())
-        } else if kind == OperationKind::Length
-            || kind == OperationKind::Intrinsic(Intrinsic::BytesLength)
+        } else if matches!(
+            kind,
+            OperationKind::ArrayLength | OperationKind::StringLength
+        ) || kind == OperationKind::Intrinsic(Intrinsic::BytesLength)
         {
             Range::of(Some(Integer::U32))
         } else if fact.integer().is_some() {

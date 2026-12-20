@@ -17,8 +17,8 @@ pub(super) trait Notify: ReaderSequence {
 pub(super) trait Readers: ReaderSequence {
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out@ == self.sequence()))]
     fn items(&self) -> &[Reader];
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures registered(*old(self), *final(self), reader, out)))]
-    fn include(&mut self, reader: Reader) -> usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures registered(*old(self), *final(self), reader)))]
+    fn include(&mut self, reader: Reader);
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.sequence() == seq![]))]
     fn empty() -> Self;
@@ -31,15 +31,14 @@ pub(super) trait Readers: ReaderSequence {
 pub(super) struct Subscriptions<L, V, H> {
     pub(super) active_site: Option<(InstanceId, Option<Point>)>,
     pub(super) rows: [Vec<Dependency<L>>; KINDS],
-    evaluation: u16,
+    pub(super) evaluation: u16,
     pub(super) changed: bool,
     pub(super) cache: Memo<V, H>,
 }
 
 pub(super) struct Dependency<L> {
     pub(super) readers: L,
-    recent: u16,
-    projected: Option<u16>,
+    pub(super) projected: Option<u16>,
     pub(super) delivery: Delivery,
 }
 
@@ -47,7 +46,6 @@ pub(super) struct Dependency<L> {
 fn empty_dependency<L: Readers>() -> Dependency<L> {
     Dependency {
         readers: L::empty(),
-        recent: 0,
         projected: None,
         delivery: Delivery::Never,
     }
@@ -62,32 +60,20 @@ impl<L: Readers, V, H> Subscriptions<L, V, H> {
         self.active_site = None;
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns current(self.site(), owner)))]
-    fn reader(&self, owner: InstanceId) -> Reader {
-        match self.active_site {
-            Some((active, Some(point))) if active == owner => point.reader(owner),
-            _ => Reader::Body(owner),
-        }
-    }
-
     #[inline]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires old(self).ready(), project ==> !(fact is Writes),
-        ensures added(*old(self), *final(self), fact, owner, project), out == old(self).dependency(fact).delivery,
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).ready(), project ==> !(fact is Writes),
+        ensures added(*old(self), *final(self), fact, owner, project, out)))]
     pub(super) fn subscribe(&mut self, owner: InstanceId, fact: Fact, project: bool) -> Delivery {
-        let reader = self.reader(owner);
+        let reader = match self.active_site {
+            Some(site) if site.0 == owner => Reader::at(site),
+            _ => Reader::Body(owner),
+        };
         let evaluation = self.evaluation;
         let (kind, id) = fact.key();
         let row = materialize(&mut self.rows[kind], id, empty_dependency);
         let readers = &mut row.readers;
-        let hint = row.recent as usize;
-        if readers.items().get(hint) != Some(&reader) {
-            let at = readers.include(reader);
-            // Wakeups can remove or move the last reader. A hit always checks the ID.
-            if at <= u16::MAX as usize {
-                row.recent = at as u16;
-            }
+        if readers.items().last() != Some(&reader) {
+            readers.include(reader);
         }
         if project {
             row.projected = Some(evaluation);
@@ -95,20 +81,15 @@ impl<L: Readers, V, H> Subscriptions<L, V, H> {
         row.delivery
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires old(self).ready(),
-        ensures announced(*old(self), *final(self), *old(pending), *final(pending), fact, phase),
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).ready(),
+        ensures announced(*old(self), *final(self), *old(pending), *final(pending), fact, phase)))]
     pub(super) fn announce<B: Notify>(
         &mut self,
         pending: &mut B,
         fact: Fact,
         phase: Option<Execution>,
     ) {
-        let mut active = None;
-        if let Some((owner, _)) = self.active_site {
-            active = Some(self.reader(owner));
-        }
+        let active = self.active_site.map(Reader::at);
         let (kind, id) = fact.key();
         let entries = &mut self.rows[kind];
         let row = match phase {
@@ -128,9 +109,8 @@ impl<L: Readers, V, H> Subscriptions<L, V, H> {
             let mut current = None;
             let readers = row.readers.items();
             #[cfg_attr(verus_keep_ghost, verus_spec(it =>
-                invariant current == if reading(active, readers@.take(it.index@)) { active } else { None },
-                    offers(*old(pending), *pending, readers@.take(it.index@)),
-            ))]
+                invariant current == retained(active, readers@.take(it.index@)),
+                    offers(*old(pending), *pending, readers@.take(it.index@))))]
             for &reader in readers {
                 pending.insert(reader);
                 if active == Some(reader) {

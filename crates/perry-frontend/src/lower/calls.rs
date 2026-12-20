@@ -703,7 +703,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         for (name, ty) in fields {
             if present.contains(&name.as_str()) {
                 narrowed.push((name, ty));
-            } else if !absence(ctx, ty).is_some_and(|abs| abs.admits_undefined()) {
+            } else if !admits_undefined(ctx, ty) {
                 return Ok(None);
             }
         }

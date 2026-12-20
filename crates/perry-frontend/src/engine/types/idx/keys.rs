@@ -1,10 +1,10 @@
 #[cfg(not(verus_keep_ghost))]
-use core::marker::{Copy as IdModel, Copy as Structural};
+use core::marker::Copy as Structural;
 pub(super) mod sealed {
-    #[cfg(verus_keep_ghost)]
-    use vstd::prelude::*;
-    pub(crate) trait MintIdx: super::Idx {
-        #[cfg_attr(verus_keep_ghost, verus_spec(out => requires n <= u32::MAX, ensures out.ordinal_index() == n))]
+    use super::*;
+
+    pub(crate) trait MintIdx: Idx {
+        #[cfg_attr(verus_keep_ghost, verus_spec(out => requires n <= u32::MAX, ensures out.ordinal() == n))]
         fn from_usize(n: usize) -> Self;
     }
     pub(crate) trait MintSpan: Copy + Eq {
@@ -13,24 +13,25 @@ pub(super) mod sealed {
     }
 }
 
-pub(crate) trait Idx: IdModel + Eq {
+pub(crate) trait Idx: Copy + Eq {
     #[cfg(verus_keep_ghost)]
-    verus! { open spec fn ordinal(self) -> usize { self.ordinal_index() } }
+    #[verus_spec]
+    #[verifier::spec]
+    fn ordinal(self) -> usize;
 
     #[cfg_attr(verus_keep_ghost, verifier::when_used_as_spec(ordinal))]
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.ordinal_index()))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.ordinal()))]
     fn index(self) -> usize {
         self.raw() as usize
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out as usize == self.ordinal_index()))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out as usize == self.ordinal()))]
     fn raw(self) -> u32;
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out =>
     ensures crate::order::agreement(*old(answers), *final(answers), Some(None),
-        if out.is_some() { Some(out) } else { None }),
-))]
+        if out.is_some() { Some(out) } else { None })))]
 pub(crate) fn known<'a, I: Idx + 'a, T: Eq + Structural, F: FnMut(&'a I) -> Option<T>>(
     answers: &mut core::iter::Map<core::slice::Iter<'a, I>, F>,
 ) -> Option<T> {
@@ -40,14 +41,14 @@ pub(crate) fn known<'a, I: Idx + 'a, T: Eq + Structural, F: FnMut(&'a I) -> Opti
 macro_rules! id_type {
     ($($name:ident),* $(,)?) => {
         $(
-            #[cfg(verus_keep_ghost)]
-            model_id!($name);
-            #[cfg_attr(verus_keep_ghost, derive(Structural))]
             // Byte alignment lets a tagged ID carry its discriminant without padding.
             #[repr(Rust, packed)]
             #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+            #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
             pub(crate) struct $name(pub(super) u32);
             impl Idx for $name {
+                #[cfg(verus_keep_ghost)]
+                verus_trait_impl! { open spec fn ordinal(self) -> usize { self.0 as usize } }
                 fn raw(self) -> u32 { self.0 }
             }
             impl sealed::MintIdx for $name {

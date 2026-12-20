@@ -8,11 +8,9 @@ pub enum NoConsensus {
 }
 
 /// Stop at the first mismatch or at the optional sentinel for an unknown answer.
-#[cfg_attr(verus_keep_ghost, verus_spec(out =>
-    requires (*old(answers)).obeys_prophetic_iter_laws(),
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires (*old(answers)).obeys_prophetic_iter_laws(),
     ensures agreement(*old(answers), *final(answers), unknown, out.ok()),
-        out == Err(NoConsensus::Empty) <==> (*old(answers)).remaining().len() == 0,
-))]
+        out == Err(NoConsensus::Empty) <==> (*old(answers)).remaining().len() == 0))]
 pub fn consensus<T: Eq + Structural>(
     answers: &mut impl Iterator<Item = T>,
     unknown: Option<T>,

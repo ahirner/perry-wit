@@ -2,7 +2,7 @@ use super::{Integer, Interval};
 use crate::join::Monotone;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Range {
     #[default]
     Bottom,
@@ -34,20 +34,13 @@ impl Range {
         }
     }
 
-    fn within(self, limits: Interval) -> bool {
-        match self {
-            Self::Bottom => true,
-            Self::Bounds(i) => i.within(limits),
-            Self::Unknown => false,
-        }
-    }
-
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.le(Self::Bounds(domain.range()))))]
     pub(super) fn fits(self, domain: Integer) -> bool {
-        self.within(domain.limits())
+        self.is_subset_of(Self::Bounds(domain.limits()))
     }
 
     pub(super) fn fits_exact_number(self) -> bool {
-        self.within(Interval::CONSECUTIVE_DOUBLES)
+        self.is_subset_of(Self::Bounds(Interval::CONSECUTIVE_DOUBLES))
     }
 
     pub(super) fn of(domain: Option<Integer>) -> Self {
@@ -75,6 +68,7 @@ impl Monotone for Range {
 /// Literal integer values are eligible for specialization, but do not themselves impose
 /// wrapping semantics on an unconstrained TypeScript computation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Fact {
     #[default]
     Bottom,

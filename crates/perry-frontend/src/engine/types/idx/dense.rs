@@ -1,25 +1,22 @@
 use super::{Idx, sealed};
 
-/// Index-typed vector whose IDs have private fields and are minted only by [`IdxVec::push`].
+/// A table indexed only by the key minted for its storage.
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct IdxVec<I, T> {
-    pub(super) data: Vec<T>,
-    pub(super) _marker: std::marker::PhantomData<I>,
+pub(crate) struct Table<I, C> {
+    pub(super) data: C,
+    marker: std::marker::PhantomData<fn(I) -> I>,
 }
 
-impl<I, T> Default for IdxVec<I, T> {
+impl<I, C: Default> Default for Table<I, C> {
     fn default() -> Self {
-        Self::new()
-    }
-}
-impl<I, T> IdxVec<I, T> {
-    pub(crate) fn new() -> Self {
         Self {
-            data: Vec::new(),
-            _marker: std::marker::PhantomData,
+            data: C::default(),
+            marker: std::marker::PhantomData,
         }
     }
 }
+
+pub(crate) type IdxVec<I, T> = Table<I, Vec<T>>;
 
 #[allow(private_bounds)]
 impl<I: Idx + sealed::MintIdx, T> IdxVec<I, T> {
@@ -43,13 +40,13 @@ impl<I: Idx + sealed::MintIdx, T> IdxVec<I, T> {
     pub(crate) fn filled<U: Clone>(&self, value: U) -> IdxVec<I, U> {
         IdxVec {
             data: vec![value; self.len()],
-            _marker: std::marker::PhantomData,
+            marker: std::marker::PhantomData,
         }
     }
     pub(crate) fn map<U>(&self, f: impl FnMut(&T) -> U) -> IdxVec<I, U> {
         IdxVec {
             data: self.data.iter().map(f).collect(),
-            _marker: std::marker::PhantomData,
+            marker: std::marker::PhantomData,
         }
     }
     pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
@@ -78,37 +75,22 @@ impl<I: Idx, T> IdxVec<I, T> {
     where
         T: Default,
     {
-        self.slot_with(id, T::default)
-    }
-
-    pub(in crate::engine) fn slot_with<F: Fn() -> T>(&mut self, id: I, initialize: F) -> &mut T {
-        materialize(&mut self.data, id.index(), initialize)
-    }
-    pub(crate) fn at(&self, id: I) -> &T {
-        &self.data[id.index()]
-    }
-
-    pub(crate) fn at_mut(&mut self, id: I) -> &mut T {
-        &mut self.data[id.index()]
+        materialize(&mut self.data, id.index(), T::default)
     }
 }
 
 #[inline]
-#[cfg_attr(verus_keep_ghost, verus_spec(out =>
-    requires n < usize::MAX, initialize.requires(()),
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires n < usize::MAX, initialize.requires(()),
     ensures n < final(rows)@.len(), final(rows)@[n as int] == *final(out),
-        crate::coverage::growing(old(rows)@, final(rows)@, n, initialize, Some(*out)),
-))]
+        crate::coverage::growing(old(rows)@, final(rows)@, n, initialize, Some(*out))))]
 pub(in crate::engine) fn materialize<T, F: Fn() -> T>(
     rows: &mut Vec<T>,
     n: usize,
     initialize: F,
 ) -> &mut T {
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant crate::coverage::growing(old(rows)@, rows@, n, initialize, None),
-        decreases n + 1 - rows@.len(),
-    ))]
-    while rows.len() <= n {
+    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant rows@.len() == old(rows)@.len() + it.index@,
+        crate::coverage::growing(old(rows)@, rows@, n, initialize, None)))]
+    for _ in rows.len()..=n {
         rows.push(initialize());
     }
     &mut rows[n]
@@ -116,13 +98,13 @@ pub(in crate::engine) fn materialize<T, F: Fn() -> T>(
 
 impl<I: Idx, T> std::ops::Index<I> for IdxVec<I, T> {
     type Output = T;
-    fn index(&self, id: I) -> &T {
-        self.at(id)
+    fn index(&self, id: I) -> &Self::Output {
+        &self.data[id.index()]
     }
 }
 
 impl<I: Idx, T> std::ops::IndexMut<I> for IdxVec<I, T> {
     fn index_mut(&mut self, id: I) -> &mut T {
-        self.at_mut(id)
+        &mut self.data[id.index()]
     }
 }

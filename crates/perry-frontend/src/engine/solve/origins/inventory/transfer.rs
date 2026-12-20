@@ -30,6 +30,7 @@ pub(super) trait Keys: KeyView {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Input {
     Descriptor(Key),
     Inspection(InventoryId),
@@ -49,8 +50,7 @@ pub(super) struct Row<S: Keys> {
 }
 
 impl<S: Keys> Row<S> {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.visible_keys()))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns self.visible_keys()))]
     fn visible_keys(&self) -> Option<&S> {
         match &self.keys {
             Some(row) => match &row.image {
@@ -113,18 +113,15 @@ pub(super) struct Drain<'a, S: Keys, L, V, H, B> {
 }
 
 impl<S: Keys, L: Readers, V, H, B: Notify> Drain<'_, S, L, V, H, B> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires old(self).ready(), old(self).graph().accepts(source, input),
-        ensures old(self).admission(final(self), source, input),
-    ))]
-    fn offer(&mut self, source: InventoryId, input: Input) {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).accepts(job),
+        ensures old(self).admission(final(self), job.0, job.1)))]
+    fn offer(&mut self, job: Job) {
+        let (source, input) = job;
         #[cfg(test)]
         {
             *self.contributions += 1;
         }
-        let change = self
-            .jobs
-            .submit(&mut self.rows[source.index()], (source, input));
+        let change = self.jobs.submit(&mut self.rows[source.index()], job);
         if !matches!(change, Change::Unchanged) && matches!(input, Input::Descriptor(_)) {
             self.readers
                 .announce(self.ready, Fact::Inventory(source), None);
@@ -132,22 +129,16 @@ impl<S: Keys, L: Readers, V, H, B: Notify> Drain<'_, S, L, V, H, B> {
         proof! { advance(old(self).graph(), self.graph(), source, input); }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires old(self).entry(first, old(consumers)@),
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).entry(first, old(consumers)@),
         ensures old(self).completed(first, final(self)),
-            space() ==> final(consumers)@.len() == 0,
-    ))]
+            space() ==> final(consumers)@.len() == 0))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(true))]
-    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     pub(super) fn propagate(&mut self, consumers: &mut Vec<InventoryId>, first: Job) {
         proof_decl! { let ghost p = self.extension(first); }
-        self.offer(first.0, first.1);
+        self.offer(first);
         proof! { begin(p, self.graph()); }
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant self.ready(), p.progress(self.graph(), seq![]), self.scanned(p), consumers@ == seq![],
-                p == old(self).extension(first),
-            decreases self.graph().remaining(),
-        ))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.running(p, seq![]),
+            consumers@ == seq![], p == old(self).extension(first), decreases self.graph().remaining()))]
         loop {
             proof_decl! { let ghost was = self.graph(); }
             let Some((origin, delta)) = self.jobs.pop() else {
@@ -157,19 +148,16 @@ impl<S: Keys, L: Readers, V, H, B: Notify> Drain<'_, S, L, V, H, B> {
             match delta {
                 Input::Descriptor(key) => {
                     #[cfg_attr(verus_keep_ghost, verus_spec(it =>
-                        invariant consumers@ =~= it.seq().unref().take(it.index@),
-                    ))]
+                        invariant consumers@ =~= it.seq().unref().take(it.index@)))]
                     for &target in self.rows[origin.index()].consumers.iter() {
                         consumers.push(target);
                     }
                     proof! { service(p, was, self.graph(), (origin, delta), consumers@); }
                     #[cfg_attr(verus_keep_ghost, verus_spec(it =>
-                        invariant self.ready(), self.graph().broadcasts_only(), self.scanned(p),
-                            self.graph().remaining() < was.remaining(),
-                            p.progress(self.graph(), Input::Descriptor(key).batch(was.row(origin), consumers@).skip(it.index@)),
-                    ))]
+                        invariant self.graph().broadcasts_only(), self.graph().remaining() < was.remaining(),
+                            self.running(p, Input::Descriptor(key).batch(origin, was.row(origin), consumers@).skip(it.index@))))]
                     for &target in consumers.as_slice() {
-                        self.offer(target, Input::Descriptor(key));
+                        self.offer((target, Input::Descriptor(key)));
                     }
                     consumers.clear();
                 }
@@ -179,14 +167,13 @@ impl<S: Keys, L: Readers, V, H, B: Notify> Drain<'_, S, L, V, H, B> {
                     #[cfg_attr(verus_keep_ghost, verus_spec(
                         invariant_except_break self.inspection(p, was, origin, target, i as int, false),
                         ensures self.inspection(p, was, origin, target, i as int, true),
-                        decreases usize::MAX - i,
-                    ))]
+                        decreases usize::MAX - i))]
                     while let Some(keys) = self.rows[origin.index()].visible_keys() {
                         let Some(key) = keys.entry(self.reads.at(i)) else {
                             break;
                         };
                         proof! { next(p, was, origin, target, keys.index().items, i as int); }
-                        self.offer(target, Input::Descriptor(key));
+                        self.offer((target, Input::Descriptor(key)));
                         i += 1;
                     }
                     proof! { self.inspected(p, was, origin, target, i as int); }

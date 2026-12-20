@@ -91,6 +91,7 @@ pub(crate) struct IteratorTargets {
     pub(crate) close: InstanceId,
 }
 
+pub(super) type CallSite = (InstanceId, Option<ExprIdx>);
 pub(super) type Sites<V> = BTreeMap<(Option<u32>, u32), V>;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(returns ordinal(expr)))]
@@ -98,8 +99,7 @@ pub(super) fn position(expr: Option<ExprIdx>) -> Option<u32> {
     expr.map(Idx::raw)
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(
-    requires btree_map_inv(map), returns at_site(map@, site, key)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(requires btree_map_inv(map), returns at_site(map@, site, key)))]
 pub(super) fn at<V: Copy>(map: &Sites<V>, site: Option<ExprIdx>, key: u32) -> Option<V> {
     match map.get(&(position(site), key)) {
         None if site.is_some() => map.get(&(None, key)).copied(),
@@ -113,39 +113,35 @@ use core::marker::Sized as PlanModel;
 pub(super) trait Planner: PlanModel {
     type Error;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures *out == old(self).routes(), *final(out) == final(self).routes(),
-            old(self).events() == final(self).events(), old(self).active_site() == final(self).active_site(),
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        *out == old(self).routes(), *final(out) == final(self).routes(),
+        final(self).events() == old(self).events(), final(self).active_site() == old(self).active_site()))]
     fn iterations(&mut self) -> &mut Sites<IteratorTargets>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.active_site()))]
     fn active(&self) -> Option<(InstanceId, Option<Point>)>;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns point(self, caller)))]
-    fn generated_site(&self, caller: InstanceId) -> Option<ExprIdx> {
-        match self.active() {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns(caller, point(self, caller))))]
+    fn generated_site(&self, caller: InstanceId) -> CallSite {
+        let expr = match self.active() {
             Some((owner, Some(Point::Expression(expr)))) if owner == caller => Some(expr),
             _ => None,
-        }
+        };
+        (caller, expr)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures out matches Ok(target) ==> final(self).routes() == old(self).routes()
-            && final(self).active_site() == old(self).active_site()
-            && emitted(old(self), final(self), Event::Link(caller, function, target)),
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Ok(target) ==>
+        emitted(old(self), final(self), Event::Link(caller, function, target))))]
     fn resolve_runtime(
         &mut self,
         caller: InstanceId,
         function: Runtime,
     ) -> Result<InstanceId, Self::Error>;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires btree_map_inv(&old(self).routes()), ensures planned(old(self), final(self), caller, out),
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires ready(old(self)),
+        ensures planned(old(self), final(self), caller, out)))]
     fn plan_iteration(&mut self, caller: InstanceId) -> Result<(), Self::Error> {
-        let site = self.generated_site(caller);
+        let (_, site) = self.generated_site(caller);
         let targets = IteratorTargets {
             open: self.resolve_runtime(caller, Runtime::OpenIterator)?,
             step: self.resolve_runtime(caller, Runtime::StepIterator)?,
@@ -178,38 +174,24 @@ pub(super) trait Evaluate: Planner {
         target: InstanceId,
     ) -> Provenance;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures emitted(old(self), final(self),
-            Event::Import(caller, expr, function, target, args@, out))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures emitted(old(self), final(self),
+            Event::Import(site, function, target, args@, out))))]
     fn apply_generated(
         &mut self,
-        caller: InstanceId,
-        expr: Option<ExprIdx>,
+        site: CallSite,
         function: Runtime,
         target: InstanceId,
         args: &[Value],
     ) -> Provenance {
-        let site = Site::new(caller, Operation::Generated(expr, function));
-        self.apply_instance(
-            Actuals {
-                site,
-                receiver: Provenance::EMPTY,
-                function: Provenance::EMPTY,
-                args,
-                spread: None,
-                reject: None,
-            },
-            Role::Call(0),
-            target,
-        )
+        let site = Site::new(site.0, Operation::Generated(site.1, function));
+        self.apply_instance(Actuals::plain(site, args), Role::Call(0), target)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires btree_map_inv(&old(self).routes()), ensures planned_iteration(old(self), final(self), owner, source, out),
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires ready(old(self)),
+        ensures planned_iteration(old(self), final(self), owner, source, out)))]
     fn implicit_next(&mut self, owner: InstanceId, source: Provenance) -> Provenance {
-        let index = self.generated_site(owner);
-        let Some(targets) = at(self.iterations(), index, owner.raw()) else {
+        let site = self.generated_site(owner);
+        let Some(targets) = at(self.iterations(), site.1, owner.raw()) else {
             return Provenance::EMPTY;
         };
         match self.probe(owner, source, Probe::Iterator) {
@@ -220,34 +202,22 @@ pub(super) trait Evaluate: Planner {
             }
             Some(CallProbe::Known) => {}
         }
+        use Runtime::*;
+        let flag = Value::scalar(Ty::BOOLEAN);
         let state = Value::dynamic(self.apply_generated(
-            owner,
-            index,
-            Runtime::OpenIterator,
+            site,
+            OpenIterator,
             targets.open,
-            &[Value::dynamic(source), Value::scalar(Ty::BOOLEAN)],
+            &[Value::dynamic(source), flag],
         ));
         self.apply_generated(
-            owner,
-            index,
-            Runtime::StepIterator,
+            site,
+            StepIterator,
             targets.step,
             &[state, Value::scalar(Ty::NUMBER)],
         );
-        let item = self.apply_generated(
-            owner,
-            index,
-            Runtime::IteratorValue,
-            targets.value,
-            &[state],
-        );
-        self.apply_generated(
-            owner,
-            index,
-            Runtime::CloseIterator,
-            targets.close,
-            &[state, Value::scalar(Ty::BOOLEAN)],
-        );
+        let item = self.apply_generated(site, IteratorValue, targets.value, &[state]);
+        self.apply_generated(site, CloseIterator, targets.close, &[state, flag]);
         item
     }
 }

@@ -1,5 +1,4 @@
-use vstd::prelude::*;
-use vstd::std_specs::iter::IteratorSpec;
+use vstd::{prelude::*, std_specs::iter::IteratorSpec};
 verus! {
 #[verifier::prophetic]
 pub open spec fn agreement<T, I: Iterator<Item = T>>(
@@ -8,11 +7,17 @@ pub open spec fn agreement<T, I: Iterator<Item = T>>(
     let used = s.len() - z.remaining().len();
     &&& out == if s.len() > 0 && unknown != Some(s[0]) && s.all(|x| x == s[0]) { Some(s[0]) } else { None }
     &&& crate::work() ==> {
-        &&& forall |i: int| 0 <= i < used ==> a.produces()[i] &&
+        &&& z.remaining() =~= s.skip(used) && z.produces() =~= a.produces().skip(used)
+        &&& forall |i: int| 0 <= i < used ==> #[trigger] a.produces()[i] &&
             (i + 1 < used ==> s[i] == s[0] && unknown != Some(s[i]))
         &&& used == s.len() || (used > 0 && (unknown == Some(s[0]) || s[used - 1] != s[0]))
     }
 }
+
+#[verifier::bit_vector]
+pub(crate) broadcast proof fn bit_union(a: u8, b: u8, mask: u8)
+    ensures #[trigger] ((a | b) & mask) != 0 <==> (a & mask) != 0 || (b & mask) != 0,
+{}
 
 pub trait Order: Sized + Structural {
     spec fn le(self, rhs: Self) -> bool;
@@ -48,11 +53,11 @@ impl<T: Order> Order for Option<T> {
 
 pub open spec fn least<T: Order>(a: T, b: T, j: T) -> bool {
     &&& a.le(j) && b.le(j)
-    &&& forall |u: T| #[trigger] a.le(u) && b.le(u) ==> j.le(u)
+    &&& forall |u: T| #![trigger j.le(u)] #![trigger a.le(u)] j.le(u) == (a.le(u) && b.le(u))
 }
 
 pub open spec fn summary<T: Order>(d: T, given: Set<T>) -> bool {
-    forall |u: T| #[trigger] d.le(u) == given.all(|x: T| x.le(u))
+    forall |u: T| #[trigger] d.le(u) == (forall |x: T| #![trigger given.contains(x)] #![trigger x.le(u)] given.contains(x) ==> x.le(u))
 }
 
 pub open spec fn advanced<T: Order>(a: T, b: T, j: T, changed: bool) -> bool {
@@ -68,12 +73,7 @@ pub broadcast proof fn strict<T: Order>(a: T, b: T, j: T)
 {
     a.ordered(j, a);
     b.ordered(j, b);
-    assert forall |s: Set<T>| #[trigger] summary(a, s) implies summary(j, s.insert(b)) && (s.contains(b) ==>
-        a == j) by {
-        broadcast use { chain, Set::<_>::lemma_set_all_subset };
-        let next = s.insert(b);
-        assert(s.subset_of(next) && next.contains(b));
-    }
+    broadcast use chain;
 }
 
 pub proof fn join_laws<T: Order>(a: T, b: T, c: T, d: T, same: T, ab: T, ba: T, bc: T, cd: T, l: T, r: T)

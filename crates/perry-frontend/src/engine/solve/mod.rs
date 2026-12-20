@@ -35,8 +35,8 @@ use super::boundary::{
 use super::builtins;
 use super::types::{
     BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
-    InstanceId, InvocationId, Join, LocId, LocalIdx, LocationSpan, ObjectProp, Pool, Rebinding,
-    Storage, TemplateId, Ty, TyKind, TypeContext, TypeTable,
+    InstanceId, InvocationId, LocId, LocalIdx, LocationSpan, ObjectProp, Pool, Rebinding,
+    TemplateId, Ty, TyKind, TypeContext, TypeStore, TypeTable, field_storage,
 };
 use crate::{
     Absence, hir_compat,
@@ -855,12 +855,25 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(())
     }
 
-    fn for_each_arm(&mut self, id: DispatcherId, mut visit: impl FnMut(&mut Self, InstanceId)) {
-        let arms = self.helpers.dispatchers[id].arms;
-        let mut i = 0;
-        while let Some(arm) = self.dispatch_arms[arms].get(i) {
-            visit(self, arm.target);
-            i += 1;
+    fn resolve_call<R>(
+        &mut self,
+        call: CallTarget,
+        mut result: R,
+        mut apply: impl FnMut(&mut Self, InstanceId) -> R,
+        mut join: impl FnMut(&mut Self, R, R) -> R,
+        boxed: impl FnOnce(&mut Self) -> R,
+    ) -> Option<R> {
+        match call.callee()? {
+            FunctionTarget::Direct(id) | FunctionTarget::Closure(id) => Some(apply(self, id)),
+            FunctionTarget::Boxed => Some(boxed(self)),
+            FunctionTarget::Dispatcher(id) => {
+                let arms = self.helpers.dispatchers[id].arms;
+                for i in 0..self.dispatch_arms[arms].len() {
+                    let arm = apply(self, self.dispatch_arms[arms][i].target);
+                    result = join(self, result, arm);
+                }
+                Some(result)
+            }
         }
     }
 

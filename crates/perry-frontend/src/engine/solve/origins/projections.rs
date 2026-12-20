@@ -176,7 +176,7 @@ impl Solver<'_, '_> {
             let needs_caller = match (key, object.name) {
                 (Selector::Sent, _) => true,
                 (_, Origin::Invoke(call)) => {
-                    let loc = self.facts.origins.calls[call].deferred;
+                    let loc = self.facts.origins.calls.row_at(call).1.deferred;
                     self.facts.subscriptions.project(reader, Fact::Storage(loc));
                     self.facts.values[loc].origin.members() != Members::Empty
                 }

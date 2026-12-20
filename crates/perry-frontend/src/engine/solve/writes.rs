@@ -14,7 +14,8 @@ impl<'h> Solver<'h, '_> {
         let entries = self.writes.entry((inst, point)).or_default();
         if !entries.contains(&write) {
             entries.push(write);
-            self.facts.mark(Fact::Writes(point.reader(inst)));
+            self.facts
+                .mark(Fact::Writes(Reader::at((inst, Some(point)))));
         }
     }
 

@@ -1,17 +1,10 @@
-use super::{NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeListId, TypeTable};
+use super::{NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeTable};
 
 /// Pool handles let consumers intern types between successive pairs.
-pub(in crate::engine) struct ChildPairs {
-    positions: Positions,
-    terminal: Option<(Ty, Ty)>,
+pub(in crate::engine) struct ChildPairs<T = TyKind> {
+    left: T,
+    right: T,
     next: usize,
-}
-
-enum Positions {
-    Terminal,
-    Fields(FieldPairs),
-    Parameters(PropertiesId, PropertiesId),
-    Items(TypeListId, TypeListId),
 }
 
 #[derive(Clone, Copy)]
@@ -21,91 +14,87 @@ pub(in crate::engine) enum Slot {
     Terminal,
 }
 
+impl TyKind {
+    pub(super) fn components(self, types: &TypeTable) -> (&[Ty], &[ObjectProp], Option<Ty>) {
+        match self {
+            Self::Array(ty) | Self::Caught(ty) | Self::Promise(ty, _) => (&[], &[], Some(ty)),
+            Self::Object { props, index } => (&[], types.object_slice(props), index),
+            Self::Signature { params, result, .. } => {
+                (&[], types.object_slice(params), Some(result))
+            }
+            Self::Tuple(id) | Self::Union(id) | Self::Generic { args: id, .. } => {
+                (types.ty_slice(id), &[], None)
+            }
+            _ => (&[], &[], None),
+        }
+    }
+
+    fn at(self, types: &TypeTable, slot: Slot) -> Option<Ty> {
+        use Slot::*;
+        let (items, props, last) = self.components(types);
+        match slot {
+            Property(i, name) if matches!(self, Self::Object { .. }) => {
+                Some(props[super::records::field_index(props, i, name)?].ty)
+            }
+            Property(i, _) => Some(props.get(i)?.ty),
+            Item(i) => items.get(i).copied(),
+            Terminal => last,
+        }
+    }
+}
+
 impl ChildPairs {
     pub(in crate::engine) fn new(left: TyKind, right: TyKind) -> Option<Self> {
         use crate::engine::types::Form::*;
-        let (positions, terminal) = match (left, right) {
-            (Array(a), Array(b)) | (Promise(a, _), Promise(b, _)) => {
-                (Positions::Terminal, Some((a, b)))
-            }
-            (Object { props: a, index: i }, Object { props: b, index: j }) => {
-                (Positions::Fields(Self::fields(a, b)), i.zip(j))
-            }
-            (Tuple(a), Tuple(b)) => (Positions::Items(a, b), None),
-            (
-                Generic { base, args: a },
-                Generic {
-                    base: other,
-                    args: b,
-                },
-            ) if base == other => (Positions::Items(a, b), None),
-            (
-                Signature {
-                    params: a,
-                    result: x,
-                    ..
-                },
-                Signature {
-                    params: b,
-                    result: y,
-                    ..
-                },
-            ) => (Positions::Parameters(a, b), Some((x, y))),
+        match (left, right) {
+            (Array(_), Array(_))
+            | (Promise(..), Promise(..))
+            | (Object { .. }, Object { .. })
+            | (Tuple(_), Tuple(_))
+            | (Signature { .. }, Signature { .. }) => {}
+            (Generic { base: a, .. }, Generic { base: b, .. }) if a == b => {}
             _ => return None,
-        };
+        }
         Some(Self {
-            positions,
-            terminal,
+            left,
+            right,
             next: 0,
         })
     }
 
     pub(in crate::engine) fn next_match(&mut self, types: &TypeTable) -> Option<(Ty, Ty)> {
-        let i = self.next;
-        self.next += 1;
-        match &mut self.positions {
-            Positions::Terminal => {}
-            Positions::Fields(fields) => {
-                while let Some((a, b)) = fields.next_left(types) {
-                    if let Some(b) = b {
-                        return Some((a.ty, b.ty));
-                    }
-                }
+        let (items, props, last) = self.left.components(types);
+        let (others, params, tail) = self.right.components(types);
+        let n = if matches!(self.left, TyKind::Signature { .. }) {
+            props.len().min(params.len())
+        } else {
+            props.len()
+        };
+        loop {
+            let i = self.next;
+            self.next += 1;
+            if let Some(item) = items.get(i) {
+                return Some((*item, *others.get(i)?));
             }
-            Positions::Parameters(a, b) => {
-                let param = |id| types.object_slice(id).get(i).map(|p| p.ty);
-                if let Some(pair) = param(*a).zip(param(*b)) {
-                    return Some(pair);
-                }
+            if i >= n {
+                return if i == n { last.zip(tail) } else { None };
             }
-            Positions::Items(a, b) => {
-                let item = |id| types.ty_slice(id).get(i).copied();
-                return item(*a).zip(item(*b));
+            let p = props[i];
+            if let Some(other) = self.right.at(types, Slot::Property(i, p.name)) {
+                return Some((p.ty, other));
             }
         }
-        self.terminal.take()
     }
 
     /// Named fields in declaration order, retaining the flags on both sides.
-    pub(in crate::engine) fn fields(left: PropertiesId, right: PropertiesId) -> FieldPairs {
-        FieldPairs {
+    pub(in crate::engine) fn fields(
+        left: PropertiesId,
+        right: PropertiesId,
+    ) -> ChildPairs<PropertiesId> {
+        ChildPairs {
             left,
             right,
             next: 0,
-        }
-    }
-
-    fn project(&self, types: &TypeTable, slot: Slot) -> Option<Ty> {
-        match (&self.positions, slot) {
-            (Positions::Fields(fields), Slot::Property(i, name)) => {
-                fields.lookup(types, i, name).map(|p| p.ty)
-            }
-            (Positions::Parameters(_, params), Slot::Property(i, _)) => {
-                types.object_slice(*params).get(i).map(|p| p.ty)
-            }
-            (Positions::Items(_, items), Slot::Item(i)) => types.ty_slice(*items).get(i).copied(),
-            (_, Slot::Terminal) => self.terminal.map(|(_, ty)| ty),
-            _ => None,
         }
     }
 
@@ -119,28 +108,19 @@ impl ChildPairs {
         mut map: impl FnMut(&mut C, Ty, Ty, Option<Ty>) -> Ty,
     ) -> Ty {
         let Ok(mapped) = try_map_slots(ctx, left, |ctx, slot, child| {
-            let Some(other) = self.project(ctx.types(), slot) else {
+            let Some(other) = self.right.at(ctx.types(), slot) else {
                 return Ok(child);
             };
-            let prior = previous.as_ref().and_then(|p| p.project(ctx.types(), slot));
+            let prior = previous
+                .as_ref()
+                .and_then(|p| p.right.at(ctx.types(), slot));
             Ok::<_, std::convert::Infallible>(map(ctx, child, other, prior))
         });
         mapped
     }
 }
 
-pub(in crate::engine) struct FieldPairs {
-    left: PropertiesId,
-    right: PropertiesId,
-    next: usize,
-}
-
-impl FieldPairs {
-    fn lookup(&self, types: &TypeTable, i: usize, name: NameId) -> Option<ObjectProp> {
-        let (_, field) = types.matching_field(self.right, i, name)?;
-        Some(*field)
-    }
-
+impl ChildPairs<PropertiesId> {
     pub(in crate::engine) fn next_left(
         &mut self,
         types: &TypeTable,
@@ -148,7 +128,12 @@ impl FieldPairs {
         let i = self.next;
         let field = *types.object_slice(self.left).get(i)?;
         self.next += 1;
-        Some((field, self.lookup(types, i, field.name)))
+        Some((
+            field,
+            types
+                .matching_field(self.right, i, field.name)
+                .map(|(_, f)| *f),
+        ))
     }
 }
 
@@ -303,7 +288,7 @@ fn unmatched_parameters_never_consume_a_result() {
 
 #[test]
 fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
-    use super::Join;
+    use super::TypeStore;
     let mut types = TypeTable::new();
     let id = types.property("id", Ty::NUMBER, false);
     let label = types.property("label", Ty::STRING, true);

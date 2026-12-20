@@ -53,10 +53,8 @@ impl FunctionLowering<'_, '_> {
         let tag_a = self.load(ctx, MemKind::I32, a, variant::TAG);
         let tag_b = self.load(ctx, MemKind::I32, b, variant::TAG);
         let same_tag = self.num(ctx, NumOpcode::I32Eq, vec![tag_a, tag_b]);
-        let same = self.new_block(ctx, vec![]);
         let no = self.i32_const(ctx, 0);
-        self.cond_br(ctx, same_tag, (same, vec![]), (done, vec![no]));
-        self.block = same;
+        self.br_unless(ctx, same_tag, (done, vec![no]));
         let cases = perry_mir::variant_cases(ctx, ty).to_diag(ctx)?;
         for (index, (tag, payload)) in cases.iter().enumerate() {
             let payload =

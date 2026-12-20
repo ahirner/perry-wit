@@ -12,7 +12,7 @@ use perry_wit_diagnostics::{Result, bail_internal};
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
-        op_interfaces::{OneRegionInterface, SymbolOpInterface},
+        op_interfaces::{OneRegionInterface, SingleBlockRegionInterface, SymbolOpInterface},
         ops::FuncOp,
         types::FunctionType,
     },
@@ -79,8 +79,7 @@ pub(crate) struct FunctionLowering<'s, 'e> {
 }
 
 impl<'s, 'e> FunctionLowering<'s, 'e> {
-    /// A builder appending to the entry block of `function`, which returns `results` and does
-    /// not throw. Used for component glue.
+    /// Start emitting a Wasm function at its entry block.
     pub(crate) fn glue(state: &'s mut ModuleState<'e>, ctx: &Context, function: &FuncOp) -> Self {
         let entry = function.get_entry_block(ctx);
         FunctionLowering {
@@ -105,6 +104,20 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
             canonical_borrows: false,
             boundary_tx: BoundaryRollback::default(),
         }
+    }
+
+    pub(crate) fn parameters(&self, ctx: &Context) -> Vec<Value> {
+        self.entry.deref(ctx).arguments().collect()
+    }
+
+    pub(crate) fn attach(self, ctx: &mut Context) {
+        let function = self.region.deref(ctx).get_parent_op();
+        self.state.wasm.append_operation(ctx, function, 0);
+    }
+
+    pub(crate) fn finish(mut self, ctx: &mut Context, results: Vec<Value>) {
+        self.ret(ctx, results);
+        self.attach(ctx);
     }
 
     /// Lower MIR function `mir` (not async) to a Wasm function with the same symbol.

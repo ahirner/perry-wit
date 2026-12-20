@@ -64,8 +64,8 @@ impl FunctionLowering<'_, '_> {
                 Diagnostic::internal("optional descriptor without absence states")
             })?;
             let address = self.layout_descriptor(ctx, inner)?
-                | (u32::from(absence.admits_undefined()) * UNDEFINED_ALLOWED)
-                | (u32::from(absence.admits_null()) * NULL_ALLOWED);
+                | (u32::from(absence.admits(perry_mir::Absent::Undefined)) * UNDEFINED_ALLOWED)
+                | (u32::from(absence.admits(perry_mir::Absent::Null)) * NULL_ALLOWED);
             self.state.layout_descriptors.insert(ty, address);
             return Ok(address);
         }

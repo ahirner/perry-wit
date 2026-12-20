@@ -86,10 +86,8 @@ pub(crate) fn export(
     let fn_ty = FunctionType::get(ctx, params, results);
     let glue = FuncOp::new(ctx, identifier(&export.core_name), fn_ty);
     set_export(ctx, &glue, &export.core_name);
-    let entry = glue.get_entry_block(ctx);
-    let flat: Vec<Value> = entry.deref(ctx).arguments().collect();
-
     let mut b = FunctionLowering::glue(state, ctx, &glue);
+    let flat = b.parameters(ctx);
     if scope == Scope::Task {
         b.task_enter(ctx);
     }
@@ -99,15 +97,12 @@ pub(crate) fn export(
         .map(|&ty| wasm_type(ctx, ty))
         .collect::<Result<Vec<_>>>()?;
     let joined = initialization.map(|status| {
-        let active = b.new_block(ctx, vec![]);
-        let failed = b.new_block(ctx, vec![]);
         let mut values: Vec<_> = call_results.iter().map(|&ty| b.zero(ctx, ty)).collect();
         values.push(status);
         let mut joined_types = call_results.clone();
         joined_types.push(i32_type(ctx));
         let joined = b.new_block(ctx, joined_types);
-        b.cond_br(ctx, status, (failed, vec![]), (active, vec![]));
-        b.block = failed;
+        let active = b.enter_if(ctx, status);
         b.br(ctx, joined, values);
         b.block = active;
         joined
@@ -195,8 +190,7 @@ pub(crate) fn export(
     set_export(ctx, &post, &post_name);
     let mut b = FunctionLowering::glue(state, ctx, &post);
     b.task_free(ctx);
-    b.ret(ctx, vec![]);
-    b.state.wasm.append_operation(ctx, post.get_operation(), 0);
+    b.finish(ctx, vec![]);
     Ok(())
 }
 
@@ -263,15 +257,13 @@ fn async_export(
         if let (Some(draining), Some(exit_after_return)) = (draining, exit_after_return) {
             let returned = b.runtime(ctx, Runtime::TaskReturned, vec![]);
             let pending_return = b.new_block(ctx, vec![]);
-            let drained = b.new_block(ctx, vec![]);
             b.cond_br(ctx, returned, (draining, vec![]), (pending_return, vec![]));
             b.block = draining;
             if uses_io {
                 b.runtime_void(ctx, Runtime::IoPump, vec![]);
             }
             let busy = b.outbound_busy(ctx);
-            b.cond_br(ctx, busy, (wait, vec![]), (drained, vec![]));
-            b.block = drained;
+            b.br_if(ctx, busy, (wait, vec![]));
             if uses_io {
                 b.flush_io(ctx, wait);
             }
@@ -346,10 +338,7 @@ fn async_export(
                 }
                 b.block = check_detached;
                 let detached = b.cancel_and_count_detached(ctx)?;
-                let clean = b.new_block(ctx, vec![]);
-                let failed = b.new_block(ctx, vec![]);
-                b.cond_br(ctx, detached, (failed, vec![]), (clean, vec![]));
-                b.block = failed;
+                let clean = b.enter_if(ctx, detached);
                 let rejected = b.i32_const(ctx, perry_abi::layout::promise::REJECTED as i32);
                 let preserve = b.num(ctx, NumOpcode::I32Eq, vec![settled, rejected]);
                 let rejected_completion = b.new_block(ctx, vec![]);
@@ -450,13 +439,9 @@ fn async_export(
             if let Some(on_reject) = rejected_block.filter(|_| check_detached_after_lower) {
                 let busy = b.outbound_busy(ctx);
                 let commit = b.new_block(ctx, vec![]);
-                let check_detached = b.new_block(ctx, vec![]);
-                b.cond_br(ctx, busy, (commit, vec![]), (check_detached, vec![]));
-                b.block = check_detached;
+                b.br_if(ctx, busy, (commit, vec![]));
                 let detached = b.cancel_and_count_detached(ctx)?;
-                let detached_fail = b.new_block(ctx, vec![]);
-                b.cond_br(ctx, detached, (detached_fail, vec![]), (commit, vec![]));
-                b.block = detached_fail;
+                b.br_unless(ctx, detached, (commit, vec![]));
                 b.rollback_boundary(ctx);
                 let failure = b.make_detached_rejection(ctx);
                 b.br(ctx, on_reject, vec![failure]);
@@ -547,9 +532,7 @@ fn async_export(
             let exit = b.i32_const(ctx, EXIT);
             b.ret(ctx, vec![exit]);
         }
-        b.state
-            .wasm
-            .append_operation(ctx, finish.get_operation(), 0);
+        b.attach(ctx);
     }
 
     // [async-lift]<export>(params) -> code
@@ -559,8 +542,8 @@ fn async_export(
     let lift = FuncOp::new(ctx, identifier(&lift_name), lift_ty);
     set_export(ctx, &lift, &lift_name);
     {
-        let flat: Vec<Value> = lift.get_entry_block(ctx).deref(ctx).arguments().collect();
         let mut b = FunctionLowering::glue(state, ctx, &lift);
+        let flat = b.parameters(ctx);
         let task = b.task_enter(ctx);
         if command {
             b.runtime_void(ctx, Runtime::CommandStart, vec![]);
@@ -568,11 +551,8 @@ fn async_export(
         b.host_void(ctx, EffectHost::ContextSet0, vec![task]);
         let initialization = b.initialization_status(ctx);
         let joined = initialization.map(|status| {
-            let active = b.new_block(ctx, vec![]);
-            let failed = b.new_block(ctx, vec![]);
             let joined = b.new_block(ctx, vec![i32]);
-            b.cond_br(ctx, status, (failed, vec![]), (active, vec![]));
-            b.block = failed;
+            let active = b.enter_if(ctx, status);
             let promise = b.rejected_promise(ctx, status);
             b.br(ctx, joined, vec![promise]);
             b.block = active;
@@ -594,10 +574,8 @@ fn async_export(
             );
             let rejected_state = b.i32_const(ctx, perry_abi::layout::promise::REJECTED as i32);
             let is_rejected = b.num(ctx, NumOpcode::I32Eq, vec![settled, rejected_state]);
-            let publish = b.new_block(ctx, vec![]);
             let call_finish = b.new_block(ctx, vec![]);
-            b.cond_br(ctx, is_rejected, (call_finish, vec![]), (publish, vec![]));
-            b.block = publish;
+            b.br_if(ctx, is_rejected, (call_finish, vec![]));
             b.expire_call_borrows(ctx);
             let inner_mir = mir_results
                 .first()
@@ -626,8 +604,7 @@ fn async_export(
         }
         let call = CallOp::new(ctx, finish_name.clone(), vec![], vec![i32]);
         let code = b.result(ctx, call.get_operation());
-        b.ret(ctx, vec![code]);
-        b.state.wasm.append_operation(ctx, lift.get_operation(), 0);
+        b.finish(ctx, vec![code]);
     }
 
     // [callback][async-lift]<export>(event, p1, p2) -> code
@@ -636,13 +613,9 @@ fn async_export(
     let callback = FuncOp::new(ctx, identifier(&callback_name), callback_ty);
     set_export(ctx, &callback, &callback_name);
     {
-        let args: Vec<Value> = callback
-            .get_entry_block(ctx)
-            .deref(ctx)
-            .arguments()
-            .collect();
-        let (event, handle, subtask_state) = (args[0], args[1], args[2]);
         let mut b = FunctionLowering::glue(state, ctx, &callback);
+        let args = b.parameters(ctx);
+        let (event, handle, subtask_state) = (args[0], args[1], args[2]);
         let task = b.host(ctx, ValueHost::ContextGet0, vec![]);
         b.runtime_void(ctx, Runtime::TaskResume, vec![task]);
         let cancellation = b.i32_const(ctx, 6);
@@ -655,9 +628,7 @@ fn async_export(
         b.block = active;
         let next = b.new_block(ctx, vec![]);
         let wake = b.runtime(ctx, Runtime::PromiseEvent, vec![event, handle]);
-        let host_event = b.new_block(ctx, vec![]);
-        b.cond_br(ctx, wake, (next, vec![]), (host_event, vec![]));
-        b.block = host_event;
+        b.br_if(ctx, wake, (next, vec![]));
         for (used, callee) in [
             (b.state.uses_future_readers, READ_EVENT),
             (b.state.uses_future_writers, WRITE_EVENT),
@@ -665,9 +636,7 @@ fn async_export(
             if used {
                 let call = CallOp::new(ctx, callee, vec![event, handle, subtask_state], vec![i32]);
                 let handled = b.result(ctx, call.get_operation());
-                let unhandled = b.new_block(ctx, vec![]);
-                b.cond_br(ctx, handled, (next, vec![]), (unhandled, vec![]));
-                b.block = unhandled;
+                b.br_if(ctx, handled, (next, vec![]));
             }
         }
         for (used, handler) in [
@@ -678,9 +647,7 @@ fn async_export(
         ] {
             if used {
                 let handled = b.runtime(ctx, handler, vec![event, handle, subtask_state]);
-                let unhandled = b.new_block(ctx, vec![]);
-                b.cond_br(ctx, handled, (next, vec![]), (unhandled, vec![]));
-                b.block = unhandled;
+                b.br_if(ctx, handled, (next, vec![]));
             }
         }
         let subtask_event = b.i32_const(ctx, EVENT_SUBTASK);
@@ -701,10 +668,7 @@ fn async_export(
         }
         let call = CallOp::new(ctx, finish_name, vec![], vec![i32]);
         let code = b.result(ctx, call.get_operation());
-        b.ret(ctx, vec![code]);
-        b.state
-            .wasm
-            .append_operation(ctx, callback.get_operation(), 0);
+        b.finish(ctx, vec![code]);
     }
     Ok(())
 }
@@ -769,9 +733,7 @@ impl FunctionLowering<'_, '_> {
         wait: pliron::context::Ptr<pliron::basic_block::BasicBlock>,
     ) {
         let flushed = self.runtime(ctx, Runtime::IoClose, vec![]);
-        let closed = self.new_block(ctx, vec![]);
-        self.cond_br(ctx, flushed, (closed, vec![]), (wait, vec![]));
-        self.block = closed;
+        self.br_unless(ctx, flushed, (wait, vec![]));
     }
 
     fn catch_exception(&mut self, ctx: &mut Context, status: Value) -> Value {

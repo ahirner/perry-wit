@@ -55,6 +55,12 @@ pub open spec fn endpoints() -> Set<i128> {
         Integer::I64.range().upper, Integer::U64.range().upper, i128::MAX]
 }
 impl Interval {
+    pub open spec fn decides(self, rhs: Self, less: bool, equal: bool, greater: bool, out: Option<bool>) -> bool {
+        self.inhabited() && rhs.inhabited() ==> forall |b: bool| out == Some(b) <==>
+            (forall |x: i128, y: i128| #![trigger self.contains(x), rhs.contains(y)]
+                #![trigger self.contains(x), self.contains(y)] #![trigger rhs.contains(x), rhs.contains(y)]
+                self.contains(x) && rhs.contains(y) ==> b == (if x < y { less } else if x == y { equal } else { greater }))
+    }
     pub open spec fn inhabited(self) -> bool { self.contains(self.lower) && self.contains(self.upper) }
     pub open spec fn contains(self, x: i128) -> bool { self.lower <= x <= self.upper }
     pub open spec fn inside(self, x: Self) -> bool { x.lower <= self.lower && self.upper <= x.upper }
@@ -64,7 +70,7 @@ impl Interval {
     }
     pub open spec fn preserves(self, result: Self) -> bool {
         &&& self.inside(result)
-        &&& forall |i: Integer| #[trigger] self.inside(i.range()) ==> result.inside(i.range())
+        &&& forall |i: Integer| #[trigger] self.inside(i.range()) == result.inside(i.range())
     }
     pub open spec fn maximal(self, result: Self) -> bool {
         &&& endpoints().contains(result.lower) && result.lower <= 0

@@ -6,14 +6,17 @@ use perry_mir::CompareKind;
 use pliron::context::Context;
 use std::collections::HashSet;
 
-pub(crate) fn compare_kind(op: CompareOp) -> CompareKind {
+pub(crate) fn comparison(op: CompareOp) -> (CompareKind, bool) {
+    use CompareKind::*;
     match op {
-        CompareOp::Eq | CompareOp::LooseEq => CompareKind::Eq,
-        CompareOp::Ne | CompareOp::LooseNe => CompareKind::Ne,
-        CompareOp::Lt => CompareKind::Lt,
-        CompareOp::Le => CompareKind::Le,
-        CompareOp::Gt => CompareKind::Gt,
-        CompareOp::Ge => CompareKind::Ge,
+        CompareOp::Eq => (Eq, false),
+        CompareOp::Ne => (Ne, false),
+        CompareOp::LooseEq => (Eq, true),
+        CompareOp::LooseNe => (Ne, true),
+        CompareOp::Lt => (Lt, false),
+        CompareOp::Le => (Le, false),
+        CompareOp::Gt => (Gt, false),
+        CompareOp::Ge => (Ge, false),
     }
 }
 
@@ -124,9 +127,7 @@ impl TypeTable {
 
     /// The outcome of comparing two literal types, when both sides are known.
     pub(crate) fn compare_literals(&self, op: CompareOp, left: Ty, right: Ty) -> Option<bool> {
-        use CompareOp::*;
-        let kind = compare_kind(op);
-        let loose = matches!(op, LooseEq | LooseNe);
+        let (kind, loose) = comparison(op);
         self.common(left, |a| {
             self.common(right, |b| {
                 #[cfg(test)]

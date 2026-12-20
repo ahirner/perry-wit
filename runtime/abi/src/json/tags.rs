@@ -39,8 +39,7 @@ pub enum Absent {
 }
 
 impl Absent {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns Self::from_json(raw)))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns Self::from_json(raw)))]
     pub fn from_json(raw: u32) -> Option<Self> {
         match raw {
             kind::NULL => Some(Self::Null),
@@ -95,15 +94,13 @@ macro_rules! type_names {
         pub enum ValueClass { Null, $($name),+ }
 
         impl ValueClass {
-            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
-            #[cfg_attr(verus_keep_ghost, verus_spec(returns Self::from_tag(tag)))]
+            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns Self::from_tag(tag)))]
             pub fn from_tag(tag: u32) -> Option<Self> {
                 use kind::*;
                 match tag { NULL => Some(Self::Null), $($raw => Some(Self::$name),)+ _ => None }
             }
 
-            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
-            #[cfg_attr(verus_keep_ghost, verus_spec(returns self.type_of()))]
+            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.type_of()))]
             pub fn type_of(self) -> TypeOf {
                 match self { Self::Null => TypeOf::Object, $(Self::$name => TypeOf::$name),+ }
             }
@@ -111,8 +108,7 @@ macro_rules! type_names {
 
         #[cfg_attr(verus_keep_ghost, verus_verify)]
         impl TypeOf {
-            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
-            #[cfg_attr(verus_keep_ghost, verus_spec(returns self.name()))]
+            #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.name()))]
             pub fn name(self) -> &'static str {
                 match self { $(Self::$name => $text),+ }
             }
@@ -123,8 +119,7 @@ macro_rules! type_names {
             }
 
             #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-                ensures forall |tag: Self| (out == Some(tag)) == ((#[trigger] tag.name())@ == text@),
-            ))]
+                ensures forall |tag: Self| (out == Some(tag)) == ((#[trigger] tag.name())@ == text@)))]
             pub fn from_text(text: &str) -> Option<Self> {
                 $(if text == $text { return Some(Self::$name); })+
                 None
@@ -145,8 +140,7 @@ type_names! {
 }
 
 impl ValueClass {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.constant_truth()))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.constant_truth()))]
     pub fn constant_truth(self) -> Option<bool> {
         match self {
             Self::Null | Self::Undefined => Some(false),

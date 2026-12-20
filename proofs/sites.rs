@@ -1,5 +1,3 @@
-use vstd::std_specs::iter::IteratorSpec;
-
 verus! {
 impl<V, R> Rows<V, R> {
     pub(crate) closed spec fn rows(&self) -> Seq<Box<[V]>> { (*self.0)@ }
@@ -17,7 +15,7 @@ impl<V> Rows<V, Reads> {
         &&& z.rows() == self.rows()
         &&& crate::work() ==> z.opened_rows() == self.opened_rows().push(i)
         &&& out.is_some() == (i < self.rows().len())
-        &&& out matches Some(it) ==> it.obeys_prophetic_iter_laws() && it.decrease().is_some()
+        &&& out matches Some(it) ==> crate::coverage::finite(it)
             && it.remaining().len() == self.rows()[i as int].len()
             && it.remaining() == self.values(i).as_ref()
     }

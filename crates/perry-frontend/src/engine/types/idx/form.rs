@@ -8,12 +8,7 @@ pub(crate) enum ScalarEquality {
     Numeric,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out =>
-    ensures out.is_some() == (scalar_kind(left) && scalar_kind(right)),
-        out == Some(ScalarEquality::SameKind) ==> left == right,
-        out == Some(ScalarEquality::Unequal) ==> left != right && !loose,
-        out == Some(ScalarEquality::Numeric) ==> left != right && loose,
-))]
+#[cfg_attr(verus_keep_ghost, verus_spec(returns comparison(left, right, loose)))]
 pub(crate) fn scalar_equality(
     left: Option<ValueKind>,
     right: Option<ValueKind>,
@@ -130,9 +125,7 @@ impl<N, H, F, C> Form<N, H, F, C> {
         )
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        returns if self is Func { None } else { self.direct() },
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns if self is Func { None } else { self.direct() }))]
     pub(crate) fn scalar(self) -> Option<ValueKind> {
         self.direct()?.scalar()
     }
@@ -152,8 +145,7 @@ impl<N, H, F, C> Form<N, H, F, C> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.direct()))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.direct()))]
     pub(crate) fn direct(self) -> Option<ValueKind> {
         use ValueKind as K;
         match self {

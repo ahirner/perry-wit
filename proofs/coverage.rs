@@ -1,6 +1,11 @@
-use vstd::prelude::*;
+use vstd::{prelude::*, std_specs::iter::IteratorSpec};
 
 verus! {
+#[verifier::prophetic]
+pub(crate) open spec fn finite<I: Iterator>(it: I) -> bool {
+    it.obeys_prophetic_iter_laws() && it.decrease().is_some()
+}
+
 // At return, prior restores the selected row to its value before the caller writes it.
 #[verifier::prophetic]
 pub(crate) open spec fn growing<T, F: Fn() -> T>(
@@ -10,18 +15,6 @@ pub(crate) open spec fn growing<T, F: Fn() -> T>(
         let v = if i == n { prior.unwrap_or(#[trigger] b[i]) } else { b[i] };
         if i < a.len() { v == a[i] } else { init.ensures((), v) }
     }
-}
-
-// Full coverage at the independently derived cardinality is a bijection.
-pub(crate) proof fn bijection<T>(required: Set<T>, trace: Seq<T>)
-    requires required.len() == trace.len(), required.subset_of(trace.to_set()),
-    ensures trace.no_duplicates(), trace.to_set() == required,
-{
-    let seen = trace.to_set();
-    trace.lemma_cardinality_of_set();
-    vstd::set_lib::lemma_len_subset(required, seen);
-    trace.lemma_no_dup_set_cardinality();
-    vstd::set_lib::lemma_subset_equality(required, seen);
 }
 
 pub open spec fn add<T>(s: Seq<T>, x: T) -> Seq<T> {

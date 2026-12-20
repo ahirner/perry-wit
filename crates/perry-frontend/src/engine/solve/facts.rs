@@ -534,13 +534,9 @@ impl subscriptions::Readers for ReaderList {
     fn items(&self) -> &[Reader] {
         self.as_slice()
     }
-    fn include(&mut self, reader: Reader) -> usize {
-        match self.binary_search(&reader) {
-            Ok(i) => i,
-            Err(i) => {
-                self.insert(i, reader);
-                i
-            }
+    fn include(&mut self, reader: Reader) {
+        if let Err(i) = self.binary_search(&reader) {
+            self.insert(i, reader);
         }
     }
     fn empty() -> Self {

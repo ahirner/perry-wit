@@ -79,9 +79,7 @@ impl FunctionLowering<'_, '_> {
                 let same = self.num(ctx, NumOpcode::I32Eq, vec![a, b]);
                 let i32 = i32_type(ctx);
                 let join = self.new_block(ctx, vec![i32]);
-                let defined = self.new_block(ctx, vec![]);
-                self.cond_br(ctx, either, (join, vec![same]), (defined, vec![]));
-                self.block = defined;
+                self.br_if(ctx, either, (join, vec![same]));
                 Some(join)
             } else {
                 None
@@ -356,9 +354,7 @@ impl FunctionLowering<'_, '_> {
                     .last()
                     .ok_or_else(|| Diagnostic::internal("throwing call has no status result"))?;
                 let throw = self.throw_target(ctx, status);
-                let next = self.new_block(ctx, vec![]);
-                self.cond_br(ctx, status, throw, (next, vec![]));
-                self.block = next;
+                self.br_if(ctx, status, throw);
             }
             return Ok(());
         }

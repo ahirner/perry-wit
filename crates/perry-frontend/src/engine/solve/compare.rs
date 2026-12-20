@@ -1,6 +1,6 @@
 //! Comparisons and type tests: `typeof`, `Array.isArray`, `instanceof` and equality.
 use super::*;
-use crate::engine::types::{compare_kind, scalar_equality};
+use crate::engine::types::{comparison, scalar_equality};
 use crate::narrowing::{Discriminant, Path};
 use perry_mir::CompareKind;
 
@@ -280,7 +280,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some([l, r]) = self.eval_operator_inputs(s, expr, [left, right])? else {
             return Ok(Ty::NEVER);
         };
-        let kind = compare_kind(op);
+        let (kind, loose) = comparison(op);
         if !kind.is_equality() {
             return self.eval_operator(s.inst, expr, [l, r], "number", |solver, [l, r]| {
                 solver
@@ -289,7 +289,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .map_or(Ty::BOOLEAN, |value| solver.types.boolean_literal(value))
             });
         }
-        let loose = matches!(op, CompareOp::LooseEq | CompareOp::LooseNe);
         self.clear_site(s.inst, expr);
         let functions = l != Ty::BOTTOM
             && r != Ty::BOTTOM

@@ -1,15 +1,15 @@
-use crate::records::*;
+use crate::{records::*, ObjectProp, Absent, absence::accepts};
 
 verus! {
-pub(crate) open spec fn admits<T: RecordModel>(t: &T, p: super::ObjectProp, v: Observation) -> bool {
+pub(crate) open spec fn admits<T: RecordModel>(t: &T, p: ObjectProp, v: Observation) -> bool {
     match t.read(v, p.name) { None => p.optional, Some(value) => t.values(p.ty).contains(value) }
 }
 
 pub(crate) open spec fn record<T: RecordModel>(t: &T, r: Ty) -> bool {
     let x = t.fields(r).unwrap();
-    &&& forall |i: int| 0 <= i < x.len() ==> t.valid(#[trigger] x[i].ty) && x[i].ty.0 < r.0
+    &&& well_formed(t, x) && x.all(|p: ObjectProp| p.ty.0 < r.0)
     &&& forall |v: Observation| #[trigger] t.values(r).contains(v) <==>
-        v is Other && (forall |i: int| 0 <= i < x.len() ==> admits(t, #[trigger] x[i], v))
+        v is Other && x.all(|p: ObjectProp| admits(t, p, v))
 }
 
 ranked_order!(crate::RegexShape, open self <= other {

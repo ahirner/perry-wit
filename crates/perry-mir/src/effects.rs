@@ -152,7 +152,10 @@ pub(crate) fn observable(ctx: &Context, op: Ptr<Operation>) -> bool {
     let dynamic = Operation::get_op_dyn(op, ctx);
     match op_cast::<dyn pliron::opts::dce::SideEffects>(dynamic.as_ref()) {
         Some(effects) => effects.has_self_side_effects(ctx),
-        None => OperationKind::classify(ctx, op) != OperationKind::None,
+        None => !matches!(
+            OperationKind::classify(ctx, op),
+            OperationKind::Absent(_) | OperationKind::Branch | OperationKind::PresenceTest
+        ),
     }
 }
 

@@ -12,6 +12,7 @@ use pliron::{
     basic_block::BasicBlock,
     builtin::{attributes::FPDoubleAttr, ops::ConstantOp},
     context::{Context, Ptr},
+    identifier::Identifier,
     op::Op,
     operation::Operation,
     r#type::TypeHandle,
@@ -22,6 +23,8 @@ use pliron_wasm::{
     control::{BrOp, BrTableOp, CondBrOp, ReturnOp, UnreachableOp},
     ops::{CallOp, LoadOp, NumOp, SelectOp, StoreOp},
 };
+
+pub(crate) type Branch = (Ptr<BasicBlock>, Vec<Value>);
 
 impl FunctionLowering<'_, '_> {
     pub(crate) fn new_block(
@@ -41,6 +44,29 @@ impl FunctionLowering<'_, '_> {
         self.cond_br(ctx, condition, (yes, vec![]), (no, vec![]));
         self.block = yes;
         no
+    }
+
+    /// Enter the dispatch body. Each completed item branches back to the returned header.
+    /// A zero handle returns from the enclosing cleanup or job runner.
+    pub(crate) fn drain_loop(
+        &mut self,
+        ctx: &mut Context,
+        pop: Runtime,
+        args: Vec<Value>,
+    ) -> (Ptr<BasicBlock>, Value) {
+        let next = self.new_block(ctx, vec![]);
+        self.br(ctx, next, vec![]);
+        self.block = next;
+        let item = self.runtime(ctx, pop, args);
+        let present = if pop.result() == Some(crate::runtime::W::I64) {
+            let zero = self.i64_const(ctx, 0);
+            self.num(ctx, NumOpcode::I64Ne, vec![item, zero])
+        } else {
+            item
+        };
+        let empty = self.enter_if(ctx, present);
+        self.in_block(empty, |b| b.ret(ctx, vec![]));
+        (next, item)
     }
 
     pub(crate) fn insert(&mut self, ctx: &mut Context, op: Ptr<Operation>) -> Ptr<Operation> {
@@ -114,6 +140,11 @@ impl FunctionLowering<'_, '_> {
     ) {
         let op = StoreOp::new(ctx, kind, address, offset, value).get_operation();
         self.insert(ctx, op);
+    }
+
+    pub(crate) fn call_void(&mut self, ctx: &mut Context, name: Identifier, args: Vec<Value>) {
+        let call = CallOp::new(ctx, name, args, vec![]);
+        self.insert(ctx, call.get_operation());
     }
 
     /// Call `function` and return its result, if its signature has one: for dispatch tables
@@ -195,12 +226,24 @@ impl FunctionLowering<'_, '_> {
         self.insert(ctx, op);
     }
 
+    pub(crate) fn br_if(&mut self, ctx: &mut Context, test: Value, target: Branch) {
+        let next = self.new_block(ctx, vec![]);
+        self.cond_br(ctx, test, target, (next, vec![]));
+        self.block = next;
+    }
+
+    pub(crate) fn br_unless(&mut self, ctx: &mut Context, test: Value, target: Branch) {
+        let next = self.new_block(ctx, vec![]);
+        self.cond_br(ctx, test, (next, vec![]), target);
+        self.block = next;
+    }
+
     pub(crate) fn cond_br(
         &mut self,
         ctx: &mut Context,
         condition: Value,
-        then: (Ptr<BasicBlock>, Vec<Value>),
-        otherwise: (Ptr<BasicBlock>, Vec<Value>),
+        then: Branch,
+        otherwise: Branch,
     ) {
         let op =
             CondBrOp::new(ctx, condition, then.0, then.1, otherwise.0, otherwise.1).get_operation();

@@ -470,7 +470,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         let promise = match plan {
             Settlement::Thenable(target) => {
                 self.generated_calls.by_body[reader].insert(key, target);
-                self.apply_generated(reader, site, Runtime::AssimilateThenable, target, &[input])
+                self.apply_generated(
+                    (reader, site),
+                    Runtime::AssimilateThenable,
+                    target,
+                    &[input],
+                )
             }
             _ => {
                 self.generated_calls.by_body[reader].remove(&key);

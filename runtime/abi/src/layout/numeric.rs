@@ -161,12 +161,7 @@ impl Interval {
         self.hull(domain.limits()).coverage().0
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures self.inhabited() && rhs.inhabited() ==>
-            forall |b: bool| out == Some(b) <==> (forall |x: i128, y: i128|
-                #[trigger] self.contains(x) && #[trigger] rhs.contains(y)
-                ==> b == (if x < y { less } else if x == y { equal } else { greater })),
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.decides(rhs, less, equal, greater, out)))]
     pub fn compare(self, rhs: Self, less: bool, equal: bool, greater: bool) -> Option<bool> {
         if self.upper < rhs.lower {
             return Some(less);
@@ -174,8 +169,6 @@ impl Interval {
         if self.lower > rhs.upper {
             return Some(greater);
         }
-        #[cfg(verus_keep_ghost)]
-        vstd::prelude::proof! { assert(self.contains(rhs.lower) || rhs.contains(self.lower)); }
         let first = if self.lower < rhs.upper { less } else { equal };
         let last = if self.upper > rhs.lower {
             greater

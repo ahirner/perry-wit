@@ -8,10 +8,10 @@ pub(super) trait ReaderSequence: Sized {
     spec fn sequence(&self) -> Seq<Reader>;
 }
 
-pub(super) open spec fn registered<L: ReaderSequence>(a: L, b: L, r: Reader, i: usize) -> bool {
+pub(super) open spec fn registered<L: ReaderSequence>(a: L, b: L, r: Reader) -> bool {
     &&& b.sequence().to_set() == a.sequence().to_set().insert(r)
+    &&& b.sequence().contains(r)
     &&& b.sequence().len() == a.sequence().len() + (!a.sequence().contains(r)) as nat
-    &&& i < b.sequence().len() && b.sequence()[i as int] == r
     &&& a.sequence().no_duplicates() ==> b.sequence().no_duplicates()
 }
 
@@ -19,28 +19,24 @@ pub(super) open spec fn vacant<V, H>(m: Memo<V, H>) -> bool {
     m@ == Map::empty() && vstd::std_specs::hash::hash_map_wf(&m)
 }
 
-pub(super) open spec fn reading(active: Option<Reader>, readers: Seq<Reader>) -> bool {
-    active.is_some() && readers.to_set().contains(active.unwrap())
+pub(super) open spec fn retained(active: Option<Reader>, readers: Seq<Reader>) -> Option<Reader> {
+    if active.is_some() && readers.to_set().contains(active.unwrap()) { active } else { None }
 }
 
-pub(super) struct Registered {
-    pub(super) readers: Seq<Reader>,
-    pub(super) projected: Option<u16>,
-    pub(super) delivery: Delivery,
-}
+pub(super) type Registered = Dependency<Seq<Reader>>;
 
-impl Registered {
+impl Dependency<Seq<Reader>> {
     pub(super) open spec fn valid(self, f: Fact) -> bool {
         self.readers.no_duplicates() && (f is Writes ==> self.projected.is_none())
     }
 }
 
-pub(super) open spec fn empty() -> Registered {
+spec fn empty() -> Registered {
     Registered { readers: seq![], projected: None, delivery: Delivery::Never }
 }
 
 impl<L: Readers> Dependency<L> {
-    pub(super) closed spec fn state(self) -> Registered {
+    spec fn state(self) -> Registered {
         Registered { readers: self.readers.sequence(), projected: self.projected, delivery: self.delivery }
     }
 }
@@ -58,15 +54,12 @@ impl<L: Readers, V, H> Subscriptions<L, V, H> {
         let rows = self.rows@[kind as int]@;
         if i < rows.len() { rows[i as int].state() } else { empty() }
     }
-    pub(super) closed spec fn evaluation(self) -> u16 { self.evaluation }
-    pub(super) closed spec fn site(self) -> Option<(InstanceId, Option<Point>)> { self.active_site }
-    pub(super) closed spec fn memo(self) -> Memo<V, H> { self.cache }
     pub(super) closed spec fn active(self) -> Option<Reader> {
-        if let Some((owner, _)) = self.site() { Some(current(self.site(), owner)) } else { None }
+        if let Some((owner, _)) = self.active_site { Some(current(self.active_site, owner)) } else { None }
     }
     pub(super) open spec fn finished(self, next: Self) -> bool {
-        &&& next.site().is_none() && next.active().is_none() && vacant(next.memo())
-        &&& next.evaluation() == (self.evaluation() + 1)%65536
+        &&& next.active_site.is_none() && next.active().is_none() && vacant(next.cache)
+        &&& next.evaluation == (self.evaluation + 1)%65536
         &&& forall |f: Fact| #[trigger] next.dependency(f) == self.dependency(f)
     }
 
@@ -75,7 +68,7 @@ impl<L: Readers, V, H> Subscriptions<L, V, H> {
     }
     pub(super) open spec fn watches(self, f: Fact) -> bool {
         let row = self.dependency(f);
-        row.projected == Some(self.evaluation()) && reading(self.active(), row.readers)
+        row.projected == Some(self.evaluation) && retained(self.active(), row.readers).is_some()
     }
 }
 
@@ -86,21 +79,21 @@ pub(super) open spec fn updated<L: Readers, V, H>(a: Subscriptions<L, V, H>, b: 
 }
 
 pub(super) open spec fn unchanged_except<L: Readers, V, H>(a: Subscriptions<L, V, H>, b: Subscriptions<L, V, H>, f: Fact) -> bool {
-    &&& a.evaluation() == b.evaluation()
-    &&& b.site() == a.site() && b.active() == a.active()
+    &&& a.evaluation == b.evaluation
+    &&& b.active_site == a.active_site && b.active() == a.active()
     &&& forall |g: Fact| g != f ==> #[trigger] b.dependency(g) == a.dependency(g)
 }
 
 #[verifier::inline]
 pub(super) open spec fn added<L: Readers, V, H>(
-    a: Subscriptions<L, V, H>, b: Subscriptions<L, V, H>, f: Fact, owner: InstanceId, project: bool) -> bool {
+    a: Subscriptions<L, V, H>, b: Subscriptions<L, V, H>, f: Fact, owner: InstanceId, project: bool, out: Delivery) -> bool {
     let x = a.dependency(f);
     let y = b.dependency(f);
-    &&& updated(a, b, f) && a.memo() == b.memo()
-    &&& y.delivery == x.delivery
-    &&& y.readers.to_set() =~= x.readers.to_set().insert(current(a.site(), owner))
-    &&& y.projected == if project { Some(a.evaluation()) } else { x.projected }
-    &&& project && a.active() == Some(current(a.site(), owner)) ==> b.watches(f)
+    &&& updated(a, b, f) && a.cache == b.cache
+    &&& y.delivery == x.delivery && out == x.delivery
+    &&& y.readers.to_set() =~= x.readers.to_set().insert(current(a.active_site, owner))
+    &&& y.projected == if project { Some(a.evaluation) } else { x.projected }
+    &&& project && a.active() == Some(current(a.active_site, owner)) ==> b.watches(f)
 }
 
 #[verifier::inline]
@@ -117,8 +110,8 @@ pub(super) open spec fn announced<L: Readers, V, H, B: Notify>(
     &&& if phase.is_none() || advance {
         &&& offers(p, q, x.readers)
         &&& y.projected == x.projected
-        &&& y.readers =~= if reading(a.active(), x.readers) { seq![a.active().unwrap()] } else { seq![] }
-        &&& if a.watches(f) { vacant(b.memo()) } else { b.memo() == a.memo() || !crate::work() && vacant(b.memo()) }
-    } else { p == q && x == y && a.memo() == b.memo() }
+        &&& y.readers =~= match retained(a.active(), x.readers) { Some(r) => seq![r], None => seq![] }
+        &&& if a.watches(f) { vacant(b.cache) } else { b.cache == a.cache || !crate::work() && vacant(b.cache) }
+    } else { p == q && x == y && a.cache == b.cache }
 }
 }

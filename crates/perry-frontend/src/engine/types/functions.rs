@@ -102,10 +102,6 @@ impl TypeTable {
         }
     }
 
-    pub(crate) fn covers_alternatives(&self, wide: Ty, narrow: Ty) -> bool {
-        algebra::covers(self, wide, narrow)
-    }
-
     pub(in crate::engine) fn common<T: Copy + Eq>(
         &self,
         ty: Ty,

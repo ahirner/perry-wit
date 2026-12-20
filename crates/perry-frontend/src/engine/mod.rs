@@ -428,7 +428,7 @@ impl<'s> InstancePlans<'s> {
 
 #[cfg(test)]
 mod tests {
-    use super::types::{Join, TemplateId, Ty, TypeTable};
+    use super::types::{TemplateId, Ty, TypeStore, TypeTable};
     use crate::Absence;
     use perry_hir::types::Type as HirType;
     use pliron::context::Context;

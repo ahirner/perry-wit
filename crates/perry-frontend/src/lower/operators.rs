@@ -1,7 +1,7 @@
 //! Operators: arithmetic, comparison, logical, unary and truthiness.
 use super::*;
 use crate::engine::builtins::Binary;
-use crate::engine::types::{InstanceId, ScalarEquality, Ty, compare_kind, scalar_equality};
+use crate::engine::types::{InstanceId, ScalarEquality, Ty, comparison, scalar_equality};
 use crate::lower::coerce::result_carrier;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -190,7 +190,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         [left, right]: [&'s Expr; 2],
         [ty, shared]: [Ty; 2],
     ) -> Result<Value> {
-        let kind = compare_kind(*op);
+        let (kind, loose) = comparison(*op);
         if !kind.is_equality() {
             bail_internal!("ordered comparison of functions")
         }
@@ -201,7 +201,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         let lhs = self.expression_with(ctx, left, Some(callable))?;
         let rhs = self.expression_with(ctx, right, Some(callable))?;
         let boolean = IntegerType::get(ctx, 1, Signedness::Signless).into();
-        let loose = matches!(op, CompareOp::LooseEq | CompareOp::LooseNe);
         let same = self.map_present(
             ctx,
             lhs,
@@ -258,12 +257,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         lhs: Value,
         rhs: Value,
     ) -> Result<Value> {
-        let kind = compare_kind(*op);
+        let (kind, loose) = comparison(*op);
         let equality = kind.is_equality();
-        let loose = matches!(op, CompareOp::LooseEq | CompareOp::LooseNe);
         let [left, right] = [lhs, rhs].map(|v| Kind::of(ctx, present_type(ctx, v.get_type(ctx))));
         let boxed = [left, right].iter().flatten().any(|kind| match kind {
-            Kind::ValueUnion => !matches!(op, CompareOp::Eq | CompareOp::Ne),
+            Kind::ValueUnion => loose || !equality,
             _ => kind.class().is_none(),
         });
         let operands = [lhs, rhs];

@@ -156,12 +156,7 @@ impl Body {
             .map(|idx| {
                 let integer = declared(self.declared_results(), idx)
                     .or_else(|| Integer::from_type(ctx, *res_types.get(idx)?));
-                let unknown = if is_async {
-                    ResultDomain::Original
-                } else {
-                    ResultDomain::Inferred
-                };
-                integer.map_or(unknown, ResultDomain::Integer)
+                ResultDomain::declared(integer, is_async)
             })
             .collect();
         Signature { args, results }

@@ -2,6 +2,7 @@ use super::{ClassId, Idx, InstanceId, InvocationId, LocId, TemplateId, Ty};
 use crate::engine::types::{ExprIdx, InventoryId, NameId, OriginId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Reader {
     Body(InstanceId),
     Callback(InvocationId),
@@ -28,8 +29,7 @@ pub(super) enum DynamicSource {
 }
 
 impl DynamicSource {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.index()))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.index()))]
     pub(super) fn index(self) -> usize {
         self as usize
     }
@@ -64,8 +64,7 @@ impl Conversions {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(changed =>
         ensures final(self).direct(false) == (old(self).direct(false) && !key.conversion()),
-            changed == (*old(self) != *final(self)),
-    ))]
+            changed == (*old(self) != *final(self))))]
     pub(super) fn record(&mut self, key: WriteKey<'_>) -> bool {
         if matches!(self, Self::Observable) {
             return false;
@@ -113,12 +112,12 @@ pub(super) enum Flag {
 /// The number of [Fact] kinds.
 pub(super) const KINDS: usize = 16;
 
-impl Point {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns current(Some((owner, Some(self))), owner)))]
-    pub(super) fn reader(self, owner: InstanceId) -> Reader {
-        match self {
-            Self::Expression(_) => Reader::Body(owner),
-            Self::Invocation(call) => Reader::Callback(call),
+impl Reader {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns current(Some(site), site.0)))]
+    pub(super) fn at(site: (InstanceId, Option<Point>)) -> Self {
+        match site.1 {
+            Some(Point::Invocation(call)) => Self::Callback(call),
+            _ => Self::Body(site.0),
         }
     }
 }
@@ -126,10 +125,8 @@ impl Point {
 impl Fact {
     #[inline]
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec(address), open))]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        requires usize::BITS == 64,
-        ensures out == self.address(), out.0 < KINDS, out.1 < usize::MAX,
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires usize::BITS == 64,
+        ensures out == self.address(), out.0 < KINDS, out.1 < usize::MAX))]
     pub(super) fn key(self) -> (usize, usize) {
         match self {
             Self::Flag(Flag::Escape(id)) => (0, id.index()),

@@ -196,10 +196,19 @@ fn payload(ctx: &Context, mut ty: TypeHandle) -> TypeHandle {
     }
 }
 
-/// The first element of `set` after `previous`, or its first.
-fn after(set: &BTreeSet<ObjectId>, previous: Option<ObjectId>) -> Option<ObjectId> {
-    let start = previous.map_or(Unbounded, Excluded);
-    set.range((start, Unbounded)).next().copied()
+/// A transfer can add aliases while traversing the original cell.
+struct Aliases {
+    cell: CellId,
+    start: std::ops::Bound<ObjectId>,
+}
+
+impl Aliases {
+    fn next(&mut self, heap: &HeapFacts) -> Option<ObjectId> {
+        let objects = &heap[self.cell].objects;
+        let &object = objects.range((self.start, Unbounded)).next()?;
+        self.start = Excluded(object);
+        Some(object)
+    }
 }
 
 pub(super) fn aggregate(ctx: &Context, ty: TypeHandle) -> bool {
@@ -354,10 +363,12 @@ impl Solver {
         }
     }
 
-    /// Return the next object after `previous` that `cell` may hold. Iterating by position
-    /// allows the visitor to grow the set during traversal.
-    fn next_object(&self, cell: CellId, previous: Option<ObjectId>) -> Option<ObjectId> {
-        after(&self.analysis.heap[cell].objects, previous)
+    fn aliases(&mut self, cell: CellId, reader: Work) -> Aliases {
+        self.analysis.heap[cell].readers.insert(reader);
+        Aliases {
+            cell,
+            start: Unbounded,
+        }
     }
 
     fn mark_open(&mut self, object: ObjectId) {
@@ -368,10 +379,8 @@ impl Solver {
     }
 
     fn open_aliases(&mut self, cell: CellId, reader: Work) {
-        self.analysis.heap[cell].readers.insert(reader);
-        let mut previous = None;
-        while let Some(object) = self.next_object(cell, previous) {
-            previous = Some(object);
+        let mut aliases = self.aliases(cell, reader);
+        while let Some(object) = aliases.next(&self.analysis.heap) {
             self.mark_open(object);
         }
     }
@@ -472,10 +481,8 @@ impl Solver {
             return Ok(());
         }
         self.share_layout(from, to);
-        self.analysis.heap[from].readers.insert(reader);
-        let mut previous = None;
-        while let Some(object) = self.next_object(from, previous) {
-            previous = Some(object);
+        let mut aliases = self.aliases(from, reader);
+        while let Some(object) = aliases.next(&self.analysis.heap) {
             self.add_object(ctx, to, object)?;
         }
         Ok(())

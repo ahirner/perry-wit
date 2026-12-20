@@ -34,7 +34,7 @@ impl Runtime {
     }
 }
 
-use super::protocol::{Sites, at};
+use super::protocol::{CallSite, Sites, at};
 use crate::engine::types::ExprIdx;
 use std::collections::BTreeMap;
 
@@ -67,7 +67,7 @@ impl GeneratedCalls {
         if let Some(&target) = self.shared.get(&function) {
             return Some(target);
         }
-        at(self.by_body.at(caller?), site, function as u32)
+        at(&self.by_body[caller?], site, function as u32)
     }
 }
 
@@ -76,13 +76,11 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         caller: InstanceId,
         function: Runtime,
-    ) -> Result<(Option<ExprIdx>, InstanceId)> {
+    ) -> Result<(CallSite, InstanceId)> {
         let site = self.generated_site(caller);
         let target = self.resolve_runtime(caller, function)?;
-        self.generated_calls
-            .by_body
-            .at_mut(caller)
-            .insert((super::protocol::position(site), function as u32), target);
+        self.generated_calls.by_body[caller]
+            .insert((super::protocol::position(site.1), function as u32), target);
         Ok((site, target))
     }
 
@@ -107,7 +105,7 @@ impl<'h> Solver<'h, '_> {
             return Ok(());
         }
         let (site, target) = self.plan_runtime_call(caller, function)?;
-        self.apply_generated(caller, site, function, target, operands);
+        self.apply_generated(site, function, target, operands);
         Ok(())
     }
 

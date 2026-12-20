@@ -174,58 +174,47 @@ export function run() {
 
 #[test]
 fn reflective_writes_survive_url_conversion() -> anyhow::Result<()> {
-    assert_numbers(
+    for body in [
         r#"
-export function run() {
-    const url = new URL("https://a.com/");
     const { assign } = Object;
     let calls = 0;
     assign(url, { toString() { calls++; return "https://b.com/"; } });
     if (new URL(url).hostname !== "b.com" || calls !== 1) return 1;
     return url.toString() === "https://b.com/" && calls === 2 ? 0 : 2;
-}
 "#,
-        &[("run", &[], 0.0)],
-    )?;
-    assert_numbers(
         r#"
-export function run() {
-    const url = new URL("https://a.com/");
     const put = Object.assign.bind(Object, url);
     function copy(source: { a: number }) { put(source); }
     const source = { a: 1, [Symbol.toPrimitive]() { throw 7; } };
     copy(source);
     try { new URL(url); } catch (e) { return e === 7 ? 0 : 1; }
     return 2;
-}
 "#,
-        &[("run", &[], 0.0)],
-    )?;
-    assert_numbers(
         r#"
-export function run() {
-    const url = new URL("https://a.com/");
     const put = Reflect.get(Reflect, "set");
     put(url, Symbol.toPrimitive, () => "https://b.com/");
     return new URL(url).hostname === "b.com" ? 0 : 1;
-}
 "#,
-        &[("run", &[], 0.0)],
-    )?;
-    assert_numbers(
         r#"
-export function run() {
-    const url = new URL("https://a.com/");
     const put = Reflect.set;
     if (!put({}, "toString", () => "https://b.com/", url)) return 1;
     if (new URL(url).hostname !== "b.com") return 2;
     put(url, Symbol.toPrimitive, () => { throw 12; });
     try { new URL(url); } catch (e) { return e === 12 ? 0 : 3; }
     return 4;
-}
 "#,
-        &[("run", &[], 0.0)],
-    )
+    ] {
+        let source = format!(
+            r#"
+export function run() {{
+    const url = new URL("https://a.com/");
+{body}
+}}
+"#
+        );
+        assert_numbers(&source, &[("run", &[], 0.0)])?;
+    }
+    Ok(())
 }
 
 #[test]

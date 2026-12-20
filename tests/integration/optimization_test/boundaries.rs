@@ -493,30 +493,30 @@ export function run(n: number) {
 
 #[test]
 fn byte_extents_preserve_subview_and_index_semantics() -> Result<()> {
-    for (view, start, limit, step, index, expected, checked) in [
-        ("bytes", "0", "8", "1", "i", 36.0, false),
-        ("bytes", "-1", "2", "1", "i + 1", 6.0, false),
-        ("bytes", "-1", "3", "2", "i + 1", 4.0, false),
-        ("bytes.subarray(2, 6)", "0", "4", "1", "i", 18.0, false),
-        ("bytes.subarray(-6, -2)", "0", "4", "1", "i", 18.0, false),
+    for (view, bounds, step, index, expected, checked) in [
+        ("bytes", 0..8, 1, "i", 36.0, false),
+        ("bytes", -1..2, 1, "i + 1", 6.0, false),
+        ("bytes", -1..3, 2, "i + 1", 4.0, false),
+        ("bytes.subarray(2, 6)", 0..4, 1, "i", 18.0, false),
+        ("bytes.subarray(-6, -2)", 0..4, 1, "i", 18.0, false),
         (
             "bytes.subarray(1, 7).subarray(1, 5)",
-            "0",
-            "4",
-            "1",
+            0..4,
+            1,
             "i",
             18.0,
             false,
         ),
-        ("bytes.subarray(4, 4)", "0", "1", "1", "i", 1000.0, true),
-        ("bytes", "0", "4", "1", "i * 2", 16.0, false),
-        ("bytes", "0", "5", "1", "i * 2", 1016.0, true),
-        ("bytes", "0", "8", "1", "i / 2", 4010.0, true),
-        ("bytes", "0", "2", "1", "i + 7", 1008.0, true),
-        ("bytes", "0", "2", "1", "i - 1", 1001.0, true),
-        ("new Uint8Array(0)", "0", "1", "1", "i", 1000.0, true),
-        ("new Uint8Array(3.5)", "0", "4", "1", "i", 1000.0, true),
+        ("bytes.subarray(4, 4)", 0..1, 1, "i", 1000.0, true),
+        ("bytes", 0..4, 1, "i * 2", 16.0, false),
+        ("bytes", 0..5, 1, "i * 2", 1016.0, true),
+        ("bytes", 0..8, 1, "i / 2", 4010.0, true),
+        ("bytes", 0..2, 1, "i + 7", 1008.0, true),
+        ("bytes", 0..2, 1, "i - 1", 1001.0, true),
+        ("new Uint8Array(0)", 0..1, 1, "i", 1000.0, true),
+        ("new Uint8Array(3.5)", 0..4, 1, "i", 1000.0, true),
     ] {
+        let (start, limit) = (bounds.start, bounds.end);
         let source = format!(
             r#"
 export function run() {{

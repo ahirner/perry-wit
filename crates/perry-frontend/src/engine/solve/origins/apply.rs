@@ -8,6 +8,14 @@ mod site;
 type Actuals<'a> = sites::Actuals<'a, Home>;
 
 impl<'a> Actuals<'a> {
+    fn arguments(self, args: &'a [Value], spread: Option<usize>) -> Self {
+        Self {
+            args,
+            spread,
+            ..self
+        }
+    }
+
     fn inputs(self) -> impl Iterator<Item = Provenance> + 'a {
         [self.receiver, self.function]
             .into_iter()
@@ -151,18 +159,12 @@ impl Solver<'_, '_> {
     /// Once complete, only changed back edges can add new contributions.
     fn import_set(&mut self, app: &Application<'_>, set: OriginSetId) -> Provenance {
         let sets = &mut self.facts.origins.substitutions.sets;
-        let row = sets.find(set, app.sets).unwrap_or_else(|| {
-            let progress = Progress::Reading {
+        let (row, _) = sets.bind(set, app.sets, || SetImage {
+            progress: Progress::Reading {
                 rest: Members::Set(set).walk(),
                 current: None,
-            };
-            sets.insert(
-                set,
-                SetImage {
-                    progress,
-                    pending: Vec::new(),
-                },
-            )
+            },
+            pending: Vec::new(),
         });
         loop {
             let origins = &mut self.facts.origins;
@@ -205,9 +207,10 @@ impl Solver<'_, '_> {
             self.facts.origins.work.imports += 1;
         }
         let objects = &mut self.facts.origins.substitutions.objects;
-        let Some(row) = objects.find(id, app.objects) else {
-            return self.instantiate_object(app, id);
-        };
+        let (row, created) = objects.bind(id, app.objects, || Image::Visiting(Vec::new()));
+        if created {
+            return self.instantiate_object(app, id, row);
+        }
         match objects.at(row) {
             Image::Known(origin) => return *origin,
             Image::Visiting(readers) => readers.extend(subscriber),
@@ -227,11 +230,14 @@ impl Solver<'_, '_> {
             .origin
     }
 
-    fn instantiate_object(&mut self, app: &Application<'_>, id: OriginId) -> Provenance {
+    fn instantiate_object(
+        &mut self,
+        app: &Application<'_>,
+        id: OriginId,
+        row: SubstitutionId,
+    ) -> Provenance {
         let actuals = app.actuals;
         let reader = actuals.site.owner;
-        let objects = &mut self.facts.origins.substitutions.objects;
-        let row = objects.insert(id, Image::Visiting(Vec::new()));
         let origin = match self.facts.origins.objects[id].name {
             Origin::Input(instance, port) => match port {
                 Port::Pack(pack) => {
@@ -304,7 +310,7 @@ impl Solver<'_, '_> {
                     owner: reader,
                     ..site.import(app.read_edge)
                 };
-                let key = key.import_key(self.types, self.ctx, actuals.args, actuals.spread);
+                let key = key.import_key(self.types, self.ctx, actuals);
                 self.load(site, bases, key)
             }
         };
@@ -341,9 +347,9 @@ impl Solver<'_, '_> {
                 self.facts.call_interest(id, probe, Interest::Ready);
             }
         }
-        let mut rows = Cursor::all(self.facts.origins.objects[id].slots);
+        let mut rows = Cursor::All(self.facts.origins.objects[id].slots);
         while let Some((key, slot)) = rows.entry(&self.facts.origins.slots) {
-            let key = key.import_key(self.types, self.ctx, app.actuals.args, app.actuals.spread);
+            let key = key.import_key(self.types, self.ctx, app.actuals);
             if let Selector::Lookup(probe) = key {
                 if let Some(found) = self.presence(caller, base, probe) {
                     self.facts.write(self.types, slot, found.evidence());
@@ -429,12 +435,8 @@ impl Solver<'_, '_> {
             Settlement::Direct(_) => return source,
             Settlement::Thenable(target) => self.apply_instance(
                 Actuals {
-                    site,
-                    receiver: Provenance::EMPTY,
-                    function: Provenance::EMPTY,
                     reject: Some(dest),
-                    args: &[Value::dynamic(source)],
-                    spread: None,
+                    ..Actuals::plain(site, &[Value::dynamic(source)])
                 },
                 Role::Call(0),
                 target,
@@ -524,17 +526,10 @@ impl Solver<'_, '_> {
         (local == (probe == CallProbe::Known)).then_some(Callee::Local)
     }
 
-    fn apply_boxed(&mut self, actuals: Actuals<'_>, role: usize, construct: bool) -> Provenance {
-        let call = self.defer_call(
-            actuals,
-            if construct {
-                Role::Construct(role)
-            } else {
-                Role::Call(role)
-            },
-        );
+    fn invoke(&mut self, actuals: Actuals<'_>, role: Role) -> Provenance {
+        let call = self.defer_call(actuals, role);
         let result = self.resume_value(actuals.site, call, actuals.reject);
-        if construct {
+        if role == Role::Construct {
             self.facts.origins.join(actuals.receiver, result)
         } else {
             result
@@ -569,18 +564,14 @@ impl Solver<'_, '_> {
         };
         let result = if parts.has(part) {
             let function = self.load(site, base, accessor);
-            let call = self.defer_call(
+            self.invoke(
                 Actuals {
-                    site,
                     receiver: receiver.origin,
                     function,
-                    args: value.as_slice(),
-                    spread: None,
-                    reject: None,
+                    ..Actuals::plain(site, value.as_slice())
                 },
                 role,
-            );
-            self.resume_value(site, call, None)
+            )
         } else {
             Provenance::Pending
         };
@@ -640,7 +631,7 @@ impl Solver<'_, '_> {
             spread: actuals.spread,
         };
         let call = self.facts.invocation(key);
-        let inputs = self.facts.origins.calls[call];
+        let inputs = *self.facts.origins.calls.row_at(call).1;
         let id = inputs.outcome;
         if !later.is_empty() {
             self.record_effect(actuals.site.owner, Write::Reentry);
@@ -701,13 +692,15 @@ impl Solver<'_, '_> {
         call: InvocationId,
         caller: Option<&Application<'_>>,
     ) -> Provenance {
-        let inputs = self.facts.origins.calls[call];
-        let InvocationKey {
-            mut site,
-            mut role,
-            spread,
-            ..
-        } = inputs.key;
+        let (
+            &InvocationKey {
+                mut site,
+                mut role,
+                spread,
+                ..
+            },
+            &inputs,
+        ) = self.facts.origins.calls.row_at(call);
         let slot = if caller.is_some() {
             inputs.deferred
         } else {
@@ -735,8 +728,7 @@ impl Solver<'_, '_> {
                 ..site.import(app.read_edge)
             };
             if let Role::Get(key) | Role::Set(key) = &mut role {
-                *key =
-                    key.import_property(self.types, self.ctx, app.actuals.args, app.actuals.spread);
+                *key = key.import_property(self.types, self.ctx, app.actuals);
             }
         }
         let actuals = Actuals {
@@ -762,7 +754,7 @@ impl Solver<'_, '_> {
 
     fn invoke_known(&mut self, actuals: Actuals<'_>, role: Role) -> Provenance {
         let site = actuals.site;
-        let construct = matches!(role, Role::Construct(_) | Role::BoundConstruct);
+        let construct = matches!(role, Role::Construct | Role::BoundConstruct);
         let mut results = Vec::new();
         let mut arms = indexmap::IndexMap::<BoxedId, Vec<Provenance>, FxBuildHasher>::default();
         let mut bindings = Vec::new();
@@ -808,7 +800,7 @@ impl Solver<'_, '_> {
                     .iter()
                     .fold(prefix, |a, b| self.facts.origins.join(a, b.origin)),
             );
-            let call = self.defer_call(
+            results.push(self.invoke(
                 Actuals {
                     function,
                     receiver,
@@ -821,8 +813,7 @@ impl Solver<'_, '_> {
                 } else {
                     Role::BoundCall
                 },
-            );
-            results.push(self.resume_value(site, call, actuals.reject));
+            ));
         }
         for (arm, functions) in arms {
             let function = self.facts.origins.union(&functions);
@@ -842,31 +833,22 @@ impl Solver<'_, '_> {
         self.facts.origins.union(&results)
     }
 
-    fn apply_target(
-        &mut self,
-        actuals: Actuals<'_>,
-        role: usize,
-        target: CallTarget,
-    ) -> Provenance {
-        match target.callee() {
-            Some(FunctionTarget::Direct(id) | FunctionTarget::Closure(id)) => {
-                self.apply_instance(actuals, Role::Call(role), id)
-            }
-            Some(FunctionTarget::Dispatcher(id)) => {
-                let mut origin = Provenance::Pending;
-                self.for_each_arm(id, |solver, target| {
-                    let arm = solver.apply_instance(actuals, Role::Call(role), target);
-                    origin = solver.facts.origins.join(origin, arm);
-                });
-                origin
-            }
-            Some(FunctionTarget::Boxed) => {
-                // A boxed dispatcher can still reach a specific guest closure.
-                // Keep its writes and fresh allocations alongside the open arm.
-                self.apply_boxed(actuals, role, target == CallTarget::Construct)
-            }
-            None => Provenance::EMPTY,
-        }
+    fn apply_target(&mut self, actuals: Actuals<'_>, target: CallTarget) -> Provenance {
+        self.resolve_call(
+            target,
+            Provenance::Pending,
+            |solver, id| solver.apply_instance(actuals, Role::Call(0), id),
+            |solver, origin, arm| solver.facts.origins.join(origin, arm),
+            |solver| {
+                let role = if target == CallTarget::Construct {
+                    Role::Construct
+                } else {
+                    Role::Call(0)
+                };
+                solver.invoke(actuals, role)
+            },
+        )
+        .unwrap_or(Provenance::EMPTY)
     }
 }
 
@@ -943,9 +925,9 @@ impl Evaluate for Solver<'_, '_> {
             }
         }
         self.facts.subscriptions.read(caller, Fact::Effects(target));
-        let mut rows = Cursor::all(self.facts.origins.scopes[target].residual);
+        let mut rows = Cursor::All(self.facts.origins.scopes[target].residual);
         while let Some((key, slot)) = rows.entry(&self.facts.origins.slots) {
-            let key = key.import_key(self.types, self.ctx, actuals.args, actuals.spread);
+            let key = key.import_key(self.types, self.ctx, actuals);
             let (stored, delivery) = self.import_value(&app, slot);
             self.import_effect(delivery, |solver| {
                 solver.mutate(caller, Value::dynamic(Provenance::UNKNOWN), key, stored);
@@ -1020,7 +1002,7 @@ fn recursive_set_includes_each_back_edge_once() {
             let site = Site::new(owner, Operation::Recursive);
             s.facts.subscriptions.active_site = Some((owner, None));
             let edge = super::tests::call_edge(s, owner, 0);
-            let mut sites = IdxVec::<ExprIdx, _>::new();
+            let mut sites = IdxVec::<ExprIdx, _>::default();
             let mut expected = Vec::new();
             let mut bases = Vec::new();
             let mut loads = Vec::new();
@@ -1044,14 +1026,7 @@ fn recursive_set_includes_each_back_edge_once() {
                     s.store(owner, base, key, Value::dynamic(value));
                 }
             }
-            let actuals = Actuals {
-                site,
-                receiver: Provenance::EMPTY,
-                function: Provenance::EMPTY,
-                args: &[],
-                spread: None,
-                reject: None,
-            };
+            let actuals = Actuals::plain(site, &[]);
             let app = s.facts.origins.substitutions.enter(edge, edge, actuals);
             let before = s.facts.origins.work.imports;
             let observed = s.import_origin(&app, sources);

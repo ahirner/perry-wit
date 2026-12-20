@@ -167,10 +167,6 @@ impl FunctionLowering<'_, '_> {
         self.absent_value(ctx, ty, Absent::Undefined)?.scalar()
     }
 
-    pub(crate) fn null(&mut self, ctx: &mut Context, ty: TypeHandle) -> Result<Value> {
-        self.absent_value(ctx, ty, Absent::Null)?.scalar()
-    }
-
     pub(super) fn is_sentinel(
         &mut self,
         ctx: &mut Context,

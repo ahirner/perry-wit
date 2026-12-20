@@ -173,20 +173,6 @@ fn negate_end(end: i128) -> i128 {
     }
 }
 
-/// The kind of `op` when it is integer-domain arithmetic: `+`, `-`, `*`, or BigInt `/` and `%`.
-pub(super) fn integer_arithmetic(ctx: &Context, op: Ptr<Operation>) -> Option<BinaryKind> {
-    let kind = Operation::get_op::<crate::scalar::BinaryOp>(op, ctx)?.kind(ctx);
-    let bigint = || {
-        op.deref(ctx)
-            .get_result(0)
-            .get_type(ctx)
-            .deref(ctx)
-            .is::<crate::types::BigIntType>()
-    };
-    (matches!(kind, BinaryKind::Add | BinaryKind::Sub | BinaryKind::Mul) || bigint())
-        .then_some(kind)
-}
-
 pub(super) fn comparison_domain(
     ctx: &Context,
     state: &State,

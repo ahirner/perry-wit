@@ -2,8 +2,7 @@
 use crate::{
     collections::{ConcatOp, StringConstOp},
     exceptions::caught,
-    join::Monotone,
-    optional::{IsAbsentOp, ToNumberOp, ToStringOp, UnwrapOp, WrapOp, observed_absence},
+    optional::{IsAbsentOp, ToNumberOp, ToStringOp, UnwrapOp, WrapOp},
     scalar::{CompareOp, NumericCastOp},
     types::{BigIntType, NumericType, StringType},
 };
@@ -115,8 +114,8 @@ impl CanonicalizeInterface for IsAbsentOp {
         let Some(def) = self.get_operand(ctx).defining_op() else {
             return IRStatus::Unchanged;
         };
-        let matches = if let Some(absence) = observed_absence(ctx, def) {
-            absence.is_subset_of(self.states(ctx))
+        let matches = if let Some(marker) = crate::stored_absence(ctx, def) {
+            self.states(ctx).admits(marker)
         } else if Operation::is_op::<WrapOp>(def, ctx) {
             false
         } else {

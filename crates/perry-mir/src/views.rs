@@ -104,8 +104,7 @@ impl Relation {
                         .find(|(bn, _)| bn == an)
                         .is_some_and(|(_, bt)| self.accepts(ctx, *at, *bt, seen))
                 }) && b.iter().all(|(bn, bt)| {
-                    a.iter().any(|(an, _)| an == bn)
-                        || crate::absence(ctx, *bt).is_some_and(|abs| abs.admits_undefined())
+                    a.iter().any(|(an, _)| an == bn) || crate::admits_undefined(ctx, *bt)
                 });
             }
             return false;

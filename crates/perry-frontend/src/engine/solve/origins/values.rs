@@ -653,7 +653,7 @@ impl<'h> Solver<'h, '_> {
             }
             seen.push((id, view));
             solver.facts.subscriptions.read(reader, Fact::Origin(id));
-            let mut rows = Cursor::all(object.slots);
+            let mut rows = Cursor::All(object.slots);
             while let Some((key, slot)) = rows.entry(&solver.facts.origins.slots) {
                 let target = match (key, layout) {
                     (Member(Data, Property::Field(name)), TyKind::Object { props, .. }) => {

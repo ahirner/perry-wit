@@ -123,28 +123,14 @@ impl<'h> Solver<'h, '_> {
         use crate::source::{Callee, Settlement, StaticMethod};
         use SiteResolution::*;
         let owner = site.owner;
-        let mut actuals = Actuals {
-            site,
-            receiver: Provenance::EMPTY,
-            function: Provenance::EMPTY,
-            reject: None,
-            args: &[],
-            spread: None,
-        };
+        let mut actuals = Actuals::plain(site, &[]);
         if let Some(args) = hir_compat::super_arguments(expr)
             && let Some(class) = self.instances[owner].receiver.and_then(Receiver::class)
             && let Some(parent) = self.class_insts[class].parent
         {
             let (args, spread) = self.operands_for(site, args);
             actuals.receiver = self.facts.input(owner, Port::Receiver);
-            actuals.receiver = self.apply_constructor(
-                parent,
-                Actuals {
-                    args: &args,
-                    spread,
-                    ..actuals
-                },
-            );
+            actuals.receiver = self.apply_constructor(parent, actuals.arguments(&args, spread));
             self.facts
                 .write_origin(self.instances[owner].return_loc, actuals.receiver);
             if let Some(init) = self.class_insts[class].initializer {
@@ -211,10 +197,7 @@ impl<'h> Solver<'h, '_> {
                     StaticMethod::Resolve(Settlement::Native(_)) => return Some(value.origin),
                     StaticMethod::Resolve(Settlement::Thenable(target)) => {
                         return Some(self.apply_instance(
-                            Actuals {
-                                args: &[value],
-                                ..actuals
-                            },
+                            actuals.arguments(&[value], None),
                             Role::Call(0),
                             target,
                         ));
@@ -265,14 +248,7 @@ impl<'h> Solver<'h, '_> {
                 let args = crate::source::constructors::arguments(expr).ok()?.0;
                 let (args, spread) = self.operands_for(site, Arguments::Plain(args));
                 actuals.receiver = self.facts.allocation(site);
-                Some(self.apply_constructor(
-                    class,
-                    Actuals {
-                        args: &args,
-                        spread,
-                        ..actuals
-                    },
-                ))
+                Some(self.apply_constructor(class, actuals.arguments(&args, spread)))
             }
             Primitive { conversions, .. } => {
                 let operands = match expr {
@@ -304,14 +280,7 @@ impl<'h> Solver<'h, '_> {
                     .collect();
                 actuals.function = self.input_at(site, callback).origin;
                 self.defer_effects(|solver| {
-                    solver.apply_target(
-                        Actuals {
-                            args: &args,
-                            ..actuals
-                        },
-                        0,
-                        cb_call,
-                    )
+                    solver.apply_target(actuals.arguments(&args, None), cb_call)
                 });
                 Some(Provenance::EMPTY)
             }
@@ -329,10 +298,7 @@ impl<'h> Solver<'h, '_> {
                 let frame = self.facts.builtin(owner, index, home);
                 if let Some(target) = driver {
                     let requests = self.apply_instance(
-                        Actuals {
-                            args: &[step],
-                            ..actuals
-                        },
+                        actuals.arguments(&[step], None),
                         Role::Call(0),
                         target,
                     );
@@ -348,14 +314,8 @@ impl<'h> Solver<'h, '_> {
                     return None;
                 };
                 let value = self.input_at(site, inner);
-                let promise = self.apply_instance(
-                    Actuals {
-                        args: &[value],
-                        ..actuals
-                    },
-                    Role::Call(0),
-                    target,
-                );
+                let promise =
+                    self.apply_instance(actuals.arguments(&[value], None), Role::Call(0), target);
                 Some(self.resume_value(site, promise, None))
             }
             Promise { executor, .. } => {
@@ -381,7 +341,6 @@ impl<'h> Solver<'h, '_> {
                         reject: Some(dest),
                         ..actuals
                     },
-                    0,
                     executor.call,
                 );
                 Some(dest)
@@ -413,14 +372,7 @@ impl<'h> Solver<'h, '_> {
                     _ => return origin,
                 };
                 if let Some(set) = call.setter() {
-                    self.apply_instance(
-                        Actuals {
-                            args: &[arg],
-                            ..actuals
-                        },
-                        Role::Call(1),
-                        set,
-                    );
+                    self.apply_instance(actuals.arguments(&[arg], None), Role::Call(1), set);
                 }
                 Some(arg.origin)
             }
@@ -470,15 +422,7 @@ impl<'h> Solver<'h, '_> {
                 }
                 let (args, spread) =
                     self.operands_for(site, Arguments::Plain(member.access.arguments()));
-                Some(self.apply_boxed(
-                    Actuals {
-                        args: &args,
-                        spread,
-                        ..actuals
-                    },
-                    0,
-                    false,
-                ))
+                Some(self.invoke(actuals.arguments(&args, spread), Role::Call(0)))
             }
             Call(target) | Forward { target, .. } => {
                 let args = if let Some(call) = resolution.source_call(expr) {
@@ -529,15 +473,7 @@ impl<'h> Solver<'h, '_> {
                     Arguments::Plain(&[])
                 };
                 let (args, spread) = self.operands_for(site, args);
-                let origin = self.apply_target(
-                    Actuals {
-                        args: &args,
-                        spread,
-                        ..actuals
-                    },
-                    0,
-                    target,
-                );
+                let origin = self.apply_target(actuals.arguments(&args, spread), target);
                 Some(origin)
             }
             _ => None,

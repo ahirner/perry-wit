@@ -18,8 +18,7 @@ pub enum Sentinel {
 }
 
 impl Sentinel {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.payload()))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.payload()))]
     pub fn payload(self) -> u64 {
         match self {
             Self::FloatBits(bits) => bits,
@@ -64,8 +63,7 @@ impl Absent {
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
         ensures forall |a: Self| (out == Some(a)) == match a.bits(repr) {
             Some(Sentinel::Tag(t)) => tag == t, Some(s) => bits == s.payload(), None => false,
-        },
-    ))]
+        }))]
     pub(super) fn decode(repr: Repr, bits: u64, tag: i32) -> Option<Self> {
         match Self::Undefined.bits(repr)? {
             Sentinel::Tag(_) => Self::from_tag(tag),

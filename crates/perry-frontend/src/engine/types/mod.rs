@@ -1,24 +1,23 @@
 //! Interned solver types, canonical unions, and monotone joins.
 mod algebra;
 mod fields;
+pub(super) use fields::field_storage;
 mod functions;
 mod idx;
 mod literals;
 mod records;
 mod unions;
 use algebra::{MAX_TYPE_DEPTH, Mode};
-pub(super) use fields::Storage;
 use perry_mir::join::Monotone;
-pub(crate) use records::Join;
 use records::Pairing;
-pub(in crate::engine) use records::Structure;
+pub(crate) use records::TypeStore;
 mod rewrite;
 pub(super) use rewrite::{ChildPairs, Slot, TypeContext, try_map_slots};
 mod wit;
 use super::BitSet;
 use crate::{Absence, shapes};
 pub(crate) use idx::*;
-pub(crate) use literals::compare_kind;
+pub(crate) use literals::comparison;
 use perry_hir::types::Type as HirType;
 use pliron::context::Context;
 use std::collections::HashMap;
@@ -579,13 +578,49 @@ impl records::Handles for TypeTable {
     type Class = crate::source::ClassId;
 }
 
-impl Join for TypeTable {
+pub(in crate::engine) fn numeric_name(name: &str) -> bool {
+    name.parse::<f64>().is_ok()
+}
+
+impl TypeStore for TypeTable {
+    type Context = Context;
+
     fn join(&mut self, a: Ty, b: Ty) -> Ty {
         algebra::merge(self, a, b, Mode::Plain).0
     }
-}
 
-impl records::Structure for TypeTable {
+    fn covers_alternatives(&self, wide: Ty, narrow: Ty) -> bool {
+        algebra::covers(self, wide, narrow)
+    }
+
+    fn contents(&self, ty: Ty) -> fields::Contents {
+        let mut flags = fields::Contents {
+            reference: false,
+            function: false,
+            absent: None,
+        };
+        let members = self.alternatives(&ty);
+        for &member in members {
+            let kind = self.kind(member);
+            flags.reference |= kind.scalar().is_none()
+                && !matches!(kind, Form::Void | Form::Null | Form::Never | Form::Symbol);
+            flags.function |= kind.function().is_some();
+            flags.absent = flags.absent.join(member.absence());
+        }
+        flags
+    }
+
+    fn intern_symbol(&mut self, ctx: &Context, name: shapes::TypeName) -> NameId {
+        self.intern_name(name.get(ctx))
+    }
+
+    fn bytes(&self, name: NameId) -> &[u8] {
+        self.name_str(name).as_bytes()
+    }
+    fn numeric(&self, name: NameId) -> bool {
+        numeric_name(self.name_str(name))
+    }
+
     fn inspect(&self, t: Ty) -> TyKind {
         self.kind(t)
     }
@@ -758,19 +793,7 @@ impl TypeTable {
     }
 
     pub(crate) fn children(&self, kind: TyKind) -> impl Iterator<Item = Ty> {
-        let (items, properties, last) = match kind {
-            TyKind::Array(inner) | TyKind::Caught(inner) | TyKind::Promise(inner, _) => {
-                (&[][..], &[][..], Some(inner))
-            }
-            TyKind::Tuple(s) | TyKind::Union(s) | TyKind::Generic { args: s, .. } => {
-                (self.ty_slice(s), &[][..], None)
-            }
-            TyKind::Signature { params, result, .. } => {
-                (&[][..], self.object_slice(params), Some(result))
-            }
-            TyKind::Object { props, index } => (&[][..], self.object_slice(props), index),
-            _ => (&[][..], &[][..], None),
-        };
+        let (items, properties, last) = kind.components(self);
         let cases = match kind {
             TyKind::Variant(id) => self.variant_cases(id),
             _ => &[],
@@ -1143,31 +1166,4 @@ fn scalar_bounds_preserve_bits_and_context() {
     let parent = types.tuple(&[child, child]);
     assert_eq!(types.join_bounded(child, parent), (Ty::OPEN, true));
     assert_ne!(types.join_bounded(parent, child).0, Ty::OPEN);
-}
-
-impl Storage for TypeTable {
-    fn contents(&self, ty: Ty) -> fields::Contents {
-        let mut flags = fields::Contents {
-            reference: false,
-            function: false,
-            absent: None,
-        };
-        let members = self.alternatives(&ty);
-        for &member in members {
-            let kind = self.kind(member);
-            flags.reference |= kind.scalar().is_none()
-                && !matches!(kind, Form::Void | Form::Null | Form::Never | Form::Symbol);
-            flags.function |= kind.function().is_some();
-            flags.absent = flags.absent.join(member.absence());
-        }
-        flags
-    }
-
-    fn covers(&self, wide: Ty, narrow: Ty) -> bool {
-        self.covers_alternatives(wide, narrow)
-    }
-
-    fn collection_shape(&self, a: Ty, b: Ty) -> bool {
-        self.same_shape(a, b, true)
-    }
 }

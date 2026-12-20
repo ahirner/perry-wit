@@ -5,14 +5,12 @@ use super::{
 };
 use crate::{
     attrs::BinaryKind,
-    calls::{AsyncCallOp, AwaitOp, CallOp},
-    collections::{ArrayAtOp, ArrayGetOp},
-    control::ReturnOp,
+    calls::{AsyncCallOp, CallOp},
     heap::FieldGetOp,
-    locals::LoadOp,
-    optional::{OptionalCastOp, ToNumberOp, UnwrapOp, WrapOp},
-    scalar::{BinaryOp, CompareOp, NumericCastOp},
-    types::{ArrayType, OptionalType, PromiseType, RecordType},
+    optional::UnwrapOp,
+    scalar::{BinaryOp, NumericCastOp},
+    semantics::{OperationKind, Projection},
+    types::{ArrayType, OptionalType, PromiseType},
 };
 use pliron::{
     builtin::{
@@ -100,43 +98,14 @@ impl Implementations {
     }
 }
 
-pub(super) enum Projection {
-    Field(FieldGetOp),
-    Element { optional: bool },
-    Present,
-    Wrap,
-    Cast,
-}
-
 impl Projection {
-    fn of(ctx: &Context, op: Ptr<Operation>) -> Option<Self> {
-        if let Some(get) = Operation::get_op::<FieldGetOp>(op, ctx) {
-            Some(Self::Field(get))
-        } else if crate::is_any::<(ArrayAtOp, ArrayGetOp)>(ctx, op) {
-            Some(Self::Element {
-                optional: Operation::is_op::<ArrayGetOp>(op, ctx),
-            })
-        } else if crate::is_any::<(UnwrapOp, ToNumberOp)>(ctx, op) {
-            Some(Self::Present)
-        } else if Operation::is_op::<OptionalCastOp>(op, ctx) {
-            Some(Self::Cast)
-        } else if Operation::is_op::<WrapOp>(op, ctx) {
-            Some(Self::Wrap)
-        } else {
-            None
-        }
-    }
-
     fn payload(&self, ctx: &Context, base: TypeHandle) -> Option<TypeHandle> {
         match self {
-            Self::Field(get) => Some(
-                base.deref(ctx)
-                    .downcast_ref::<RecordType>()?
-                    .field(&get.field(ctx))?
-                    .1,
-            ),
+            Self::Field(slot) => slot.field_type(ctx, base),
             Self::Element { .. } => Some(base.deref(ctx).downcast_ref::<ArrayType>()?.element()),
-            Self::Present | Self::Cast => crate::optional::optional_value(ctx, base),
+            Self::Present | Self::Cast | Self::ToNumber => {
+                crate::optional::optional_value(ctx, base)
+            }
             Self::Wrap => Some(base),
         }
     }
@@ -175,14 +144,13 @@ impl Retyping {
         let Some(op) = value.defining_op() else {
             return rule;
         };
-        if let Some(read) = Projection::of(ctx, op) {
-            return Self::Project(op.deref(ctx).get_operand(0), read);
-        }
-        if crate::is_any::<(LoadOp, AwaitOp, crate::ForwardOp)>(ctx, op) {
-            return Self::Keep;
-        }
-        let Some(intrinsic) = crate::intrinsics::intrinsic_of(ctx, op) else {
-            return rule;
+        let intrinsic = match OperationKind::classify(ctx, op) {
+            OperationKind::Project(read) => {
+                return Self::Project(op.deref(ctx).get_operand(0), read);
+            }
+            OperationKind::Load | OperationKind::Await => return Self::Keep,
+            OperationKind::Intrinsic(i) => i,
+            _ => return rule,
         };
         if matches!(
             intrinsic,
@@ -497,13 +465,22 @@ fn verify_lossless_function_ops(ctx: &Context, function: FuncOp) -> Result<()> {
 /// of a lossless type, or a lossless value moved into or out of an optional.
 fn lossless_projection(ctx: &Context, op: Ptr<Operation>) -> Option<String> {
     let operand = || op.deref(ctx).get_operand(0).get_type(ctx);
-    if crate::intrinsics::intrinsic_of(ctx, op) == Some(crate::intrinsics::Intrinsic::ParseInt) {
-        return Some("ParseInt result".into());
-    }
-    let read = Projection::of(ctx, op)?;
+    let read = match OperationKind::classify(ctx, op) {
+        OperationKind::Intrinsic(crate::Intrinsic::ParseInt) => {
+            return Some("ParseInt result".into());
+        }
+        OperationKind::Project(read) => read,
+        _ => return None,
+    };
     let payload = read.payload(ctx, operand())?;
-    is_lossless_type(ctx, payload).then(|| match read {
-        Projection::Field(get) => format!("field_get of lossless field `{}`", get.field(ctx)),
+    if !is_lossless_type(ctx, payload) {
+        return None;
+    }
+    Some(match read {
+        Projection::Field(_) => format!(
+            "field_get of lossless field `{}`",
+            Operation::get_op::<FieldGetOp>(op, ctx)?.field(ctx)
+        ),
         _ => format!("{} of lossless value", Operation::get_opid(op, ctx)),
     })
 }

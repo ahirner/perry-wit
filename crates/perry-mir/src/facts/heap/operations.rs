@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     effects::Mutation,
     intrinsics::Intrinsic,
-    semantics::{OperationKind, Slot},
+    semantics::{OperationKind, Projection, Slot},
 };
 
 impl Shared {
@@ -54,11 +54,9 @@ impl Solver {
         reader: Work,
         slots: &mut Vec<CellId>,
     ) -> bool {
-        self.analysis.heap[cell].readers.insert(reader);
+        let mut aliases = self.aliases(cell, reader);
         let mut sparse = false;
-        let mut previous = None;
-        while let Some(object) = self.next_object(cell, previous) {
-            previous = Some(object);
+        while let Some(object) = aliases.next(&self.analysis.heap) {
             let slot = self.analysis.heap[object].contents.slots().start;
             if depth > 1 {
                 sparse |= self.array_elements(slot, depth - 1, reader, slots);
@@ -108,15 +106,13 @@ impl Solver {
         result: Option<CellId>,
         reader: Work,
     ) -> Result<ValueFacts> {
-        self.analysis.heap[base].readers.insert(reader);
+        let mut aliases = self.aliases(base, reader);
         let mut facts = ValueFacts::default();
         if let Some(result) = result {
             let slot = self.projected_slots(ctx, base)?.at(position);
             self.share_layout(slot, result);
         }
-        let mut previous = None;
-        while let Some(object) = self.next_object(base, previous) {
-            previous = Some(object);
+        while let Some(object) = aliases.next(&self.analysis.heap) {
             let slot = self.analysis.heap[object].contents.slots().at(position);
             if let Some(result) = result {
                 self.copy_aliases(ctx, slot, result, reader)?;
@@ -249,7 +245,12 @@ impl Solver {
                     }
                 }
             }
-            OperationKind::Read { slot } => {
+            OperationKind::Project(read @ (Projection::Field(_) | Projection::Element { .. })) => {
+                let slot = if let Projection::Field(slot) = read {
+                    slot
+                } else {
+                    Slot::FIRST
+                };
                 let Some(base) = self.heap_value(ctx, id, operation.get_operand(0)) else {
                     return Ok(None);
                 };
@@ -261,21 +262,23 @@ impl Solver {
             OperationKind::Mutate(
                 mutation @ (Mutation::Field { .. }
                 | Mutation::Element { .. }
+                | Mutation::Truncate
                 | Mutation::Hole
                 | Mutation::InBoundsElement),
             ) => {
                 let Some(base) = self.heap_value(ctx, id, operation.get_operand(0)) else {
                     return Ok(None);
                 };
-                self.analysis.heap[base].readers.insert(reader);
-                let mut previous = None;
-                while let Some(object) = self.next_object(base, previous) {
-                    previous = Some(object);
+                let mut aliases = self.aliases(base, reader);
+                while let Some(object) = aliases.next(&self.analysis.heap) {
                     if let Mutation::Element { index } = mutation {
                         let range = index.map(|index| {
                             self.analysis.states[id].range(operation.get_operand(index))
                         });
                         self.grow_array(object, range, reader);
+                    }
+                    if mutation == Mutation::Truncate {
+                        self.widen_length(object, Range::of(Some(Integer::U32)));
                     }
                     if mutation == Mutation::Hole {
                         self.mark_array_holes(object);
@@ -305,7 +308,7 @@ impl Solver {
                 let Some(target) = self.heap_value(ctx, id, target) else {
                     return Ok(None);
                 };
-                self.analysis.heap[target].readers.insert(reader);
+                let mut aliases = self.aliases(target, reader);
                 let depth = match kind {
                     OperationKind::Concat { depth } => depth,
                     _ => 1,
@@ -317,9 +320,7 @@ impl Solver {
                         sparse |= self.array_elements(source, depth, reader, &mut slots);
                     }
                 }
-                let mut previous = None;
-                while let Some(object) = self.next_object(target, previous) {
-                    previous = Some(object);
+                while let Some(object) = aliases.next(&self.analysis.heap) {
                     if sparse {
                         self.mark_array_holes(object);
                     }
@@ -337,25 +338,12 @@ impl Solver {
                     }
                 }
             }
-            OperationKind::Mutate(Mutation::Truncate) => {
+            OperationKind::ArrayLength | OperationKind::StringLength => {
                 let Some(base) = self.heap_value(ctx, id, operation.get_operand(0)) else {
                     return Ok(None);
                 };
-                self.analysis.heap[base].readers.insert(reader);
-                let mut previous = None;
-                while let Some(object) = self.next_object(base, previous) {
-                    previous = Some(object);
-                    self.widen_length(object, Range::of(Some(Integer::U32)));
-                }
-            }
-            OperationKind::Length => {
-                let Some(base) = self.heap_value(ctx, id, operation.get_operand(0)) else {
-                    return Ok(None);
-                };
-                self.analysis.heap[base].readers.insert(reader);
-                let mut previous = None;
-                while let Some(object) = self.next_object(base, previous) {
-                    previous = Some(object);
+                let mut aliases = self.aliases(base, reader);
+                while let Some(object) = aliases.next(&self.analysis.heap) {
                     if let Contents::Array { readers, .. } =
                         &mut self.analysis.heap[object].contents
                     {
@@ -371,7 +359,7 @@ impl Solver {
                 let Some(input) = self.heap_value(ctx, id, operation.get_operand(0)) else {
                     return Ok(None);
                 };
-                self.analysis.heap[input].readers.insert(reader);
+                let mut aliases = self.aliases(input, reader);
                 let result = self
                     .heap_value(ctx, id, operation.get_result(0))
                     .map(|cell| self.fulfillment(ctx, cell))
@@ -384,9 +372,7 @@ impl Solver {
                 if kind != Combinator::Race {
                     facts.outcome = Outcomes::FULFILLED;
                 }
-                let mut previous = None;
-                while let Some(object) = self.next_object(input, previous) {
-                    previous = Some(object);
+                while let Some(object) = aliases.next(&self.analysis.heap) {
                     let Contents::Array {
                         element,
                         length,
@@ -470,10 +456,8 @@ impl Solver {
                     self.heap_value(ctx, id, dest),
                     self.heap_value(ctx, id, value),
                 ) {
-                    self.analysis.heap[promise].readers.insert(reader);
-                    let mut previous = None;
-                    while let Some(object) = self.next_object(promise, previous) {
-                        previous = Some(object);
+                    let mut aliases = self.aliases(promise, reader);
+                    while let Some(object) = aliases.next(&self.analysis.heap) {
                         let slot = self.analysis.heap[object].contents.slots().start;
                         if dest.get_type(ctx) == value.get_type(ctx) {
                             self.read_projection(ctx, from, Slot::FIRST, Some(slot), reader)?;
@@ -483,7 +467,9 @@ impl Solver {
                     }
                 }
             }
-            OperationKind::None
+            OperationKind::Branch
+            | OperationKind::PresenceTest
+            | OperationKind::Absent(_)
             | OperationKind::Stringify
             | OperationKind::Rejected
             | OperationKind::PromiseSettle(crate::SettleKind::Reject)

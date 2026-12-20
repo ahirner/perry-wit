@@ -1,3 +1,4 @@
+use crate::order::Order;
 verus! {
 impl Fact {
     pub(super) open spec fn wide(self) -> bool {

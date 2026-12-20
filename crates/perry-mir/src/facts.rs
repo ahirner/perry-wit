@@ -41,7 +41,7 @@ use requirements::{Demand, Rows, Width, declared};
 mod binding;
 use binding::{Binding, Family, Key, Signature};
 mod transfer;
-use domains::{MirInteger, arithmetic_range, comparison_domain, integer_arithmetic, integral};
+use domains::{MirInteger, arithmetic_range, comparison_domain, integral};
 pub(crate) use domains::{constant, literal};
 #[cfg(test)]
 pub(crate) use rewrite::verify_lossless_module;
@@ -102,10 +102,7 @@ impl Declared {
             results: self
                 .results
                 .iter()
-                .map(|&r| match r {
-                    None if external => ResultDomain::Original,
-                    _ => r.into(),
-                })
+                .map(|&r| ResultDomain::declared(r, external))
                 .collect(),
         }
     }

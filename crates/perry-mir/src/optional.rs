@@ -6,7 +6,6 @@
 //! is typed `T` (parameter, return, field, element) unwraps and throws a catchable `TypeError`
 //! on `undefined`, as does property access on `undefined`.
 mod carrier;
-use crate::join::Monotone;
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OptionalPayload, OutputContract, ResultType, Ty};
 use crate::{attrs::Absence, types::OptionalType};
@@ -54,12 +53,16 @@ pub fn absence(ctx: &Context, ty: TypeHandle) -> Option<Absence> {
 
 /// Whether `ty` accepts an absent property or an explicit `undefined` value.
 pub fn admits_undefined(ctx: &Context, ty: TypeHandle) -> bool {
-    absence(ctx, ty).is_some_and(|states| states.admits_undefined())
+    absence(ctx, ty).is_some_and(|states| states.admits(Absent::Undefined))
 }
 
 /// Whether a field write can change property presence or insertion order.
 pub fn field_order_may_change(ctx: &Context, ty: TypeHandle) -> bool {
-    admits_undefined(ctx, ty) || present_type(ctx, ty).deref(ctx).is::<crate::JsonType>()
+    let carrier = Carrier::of(ctx, ty);
+    carrier
+        .absent
+        .is_some_and(|states| states.admits(Absent::Undefined))
+        || carrier.present.deref(ctx).is::<crate::JsonType>()
 }
 
 /// The value type and absence states of an optional type, in one lookup.
@@ -97,10 +100,12 @@ macro_rules! absent_literals {
             format = "` : ` type($0)";
             constructors { pub $make(ty: TypeHandle) => explicit(ty); }
             result(ctx): impl OutputContract = Accepts(|ctx: &Context, ty| {
-                absence(ctx, ty).is_some_and(|states| Absence::matching(Absent::$storage, false).is_subset_of(states))
+                absence(ctx, ty).is_some_and(|states| states.admits(Absent::$storage))
             });
             error = OptionalErr::Result($name);
-        })*
+        }
+        impl $op { pub(crate) const MARKER: Absent = Absent::$storage; }
+        )*
 
         pub fn stored_absence(ctx: &Context, op: Ptr<Operation>) -> Option<Absent> {
             $(if Operation::is_op::<$op>(op, ctx) { return Some(Absent::$storage); })*
@@ -119,10 +124,6 @@ absent_literals! {
     NullOp::new = "perry.null", Null;
     UndefinedOp::with_type = "perry.undefined", Undefined;
     OmittedOp::with_type = "perry.omitted", Omitted;
-}
-
-pub(crate) fn observed_absence(ctx: &Context, op: Ptr<Operation>) -> Option<Absence> {
-    stored_absence(ctx, op).map(|marker| Absence::matching(marker, false))
 }
 
 impl UndefinedOp {
@@ -217,7 +218,7 @@ impl UnwrapOp {
         span: impl FnOnce() -> Option<crate::SourceSpan>,
     ) -> Result<Self> {
         let op = Self::new(ctx, value)?;
-        if absence(ctx, value.get_type(ctx)).is_some_and(Absence::admits_null) {
+        if absence(ctx, value.get_type(ctx)).is_some_and(|a| a.admits(Absent::Null)) {
             op.set_attr_perry_require_non_null(ctx, UnitAttr::new());
             if let Some(span) = span() {
                 crate::set_source_span(ctx, &op, &span);

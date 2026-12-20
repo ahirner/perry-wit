@@ -1,7 +1,12 @@
 verus! {
 pub(crate) open spec fn scalar_kind(k: Option<ValueKind>) -> bool {
-    k == Some(ValueKind::Number) || k == Some(ValueKind::Boolean)
-        || k == Some(ValueKind::String) || k == Some(ValueKind::BigInt)
+    matches!(k, Some(ValueKind::Number | ValueKind::Boolean | ValueKind::String | ValueKind::BigInt))
+}
+
+pub(crate) open spec fn comparison(a: Option<ValueKind>, b: Option<ValueKind>, loose: bool) -> Option<ScalarEquality> {
+    use ScalarEquality::*;
+    if !scalar_kind(a) || !scalar_kind(b) { None }
+    else if a == b { Some(SameKind) } else { Some(if loose { Numeric } else { Unequal }) }
 }
 
 impl<N, H, F, C> Form<N, H, F, C> {

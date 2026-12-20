@@ -476,11 +476,9 @@ impl FunctionLowering<'_, '_> {
             }
         };
         let f64 = FP64Type::get(ctx).into();
-        let integer = self.new_block(ctx, vec![]);
-        let general = self.new_block(ctx, vec![]);
+
+        let general = self.enter_if(ctx, fast);
         let join = self.new_block(ctx, vec![f64]);
-        self.cond_br(ctx, fast, (integer, vec![]), (general, vec![]));
-        self.block = integer;
         let rem = self.num(ctx, NumOpcode::I32RemS, vec![a, b]);
         let rem = self.num(ctx, NumOpcode::F64ConvertI32S, vec![rem]);
         let rem = self.num(ctx, NumOpcode::F64Copysign, vec![rem, dividend]);

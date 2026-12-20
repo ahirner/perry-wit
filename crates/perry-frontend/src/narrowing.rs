@@ -1,7 +1,10 @@
 //! Facts a branch condition proves about the values read in each arm, recovered from source
 //! guards because Perry HIR carries no flow-sensitive types.
 mod execution;
-use crate::{Absence, engine::types::ExprIdx};
+use crate::{
+    Absence,
+    engine::types::{ExprIdx, comparison},
+};
 pub(crate) use execution::{Delivery, Execution};
 use perry_hir::{
     ir::{ClassField, CompareOp, Expr, LogicalOp, SwitchCase, UnaryOp},
@@ -99,18 +102,18 @@ fn absence_test<'a>(
     left: &'a Expr,
     right: &'a Expr,
 ) -> Option<(&'a Expr, Absence, bool)> {
+    use perry_mir::{Absent, CompareKind};
     let (value, state) = match (left, right) {
-        (value, Expr::Null) | (Expr::Null, value) => (value, Absence::Null),
-        (value, Expr::Undefined) | (Expr::Undefined, value) => (value, Absence::Undefined),
+        (value, Expr::Null) | (Expr::Null, value) => (value, Absent::Null),
+        (value, Expr::Undefined) | (Expr::Undefined, value) => (value, Absent::Undefined),
         _ => return None,
     };
-    Some(match op {
-        CompareOp::Eq => (value, state, false),
-        CompareOp::Ne => (value, state, true),
-        CompareOp::LooseEq => (value, Absence::Both, false),
-        CompareOp::LooseNe => (value, Absence::Both, true),
-        _ => return None,
-    })
+    let (kind, loose) = comparison(op);
+    kind.is_equality().then_some((
+        value,
+        Absence::matching(state, loose),
+        kind == CompareKind::Ne,
+    ))
 }
 
 /// The `undefined` a destructuring default's test, [Expr::IsUndefinedOrBareNan], compares with.
@@ -198,10 +201,10 @@ impl<'s> Guards<'s> {
     // Branch joins intersect individual facts. For example, both
     // `if (x)` and `if (x !== null)` rule out null.
     pub(crate) fn exclude(&mut self, path: Path<'s>, states: Absence) {
-        if states.admits_null() {
+        if states.admits(perry_mir::Absent::Null) {
             self.push(path.clone(), Fact::NotNull);
         }
-        if states.admits_undefined() {
+        if states.admits(perry_mir::Absent::Undefined) {
             self.push(path, Fact::Defined);
         }
     }

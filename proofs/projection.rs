@@ -1,5 +1,5 @@
 use super::Selector;
-use crate::property::{NameModel, matches_slot};
+use crate::{property::matches_slot, records::RecordModel};
 use crate::coverage::add;
 use crate::{space, work};
 use perry_mir::worklist::Transition;
@@ -127,11 +127,11 @@ proof fn extend_summary(keys: Seq<Key>, key: Key)
     exact_image(add(keys, key));
 }
 
-pub(super) open spec fn observes<T: NameModel>(t: &T, q: Selector, s: Seq<Key>) -> bool {
+pub(super) open spec fn observes<T: RecordModel>(t: &T, q: Selector, s: Seq<Key>) -> bool {
     exists |k: Key| #[trigger] s.to_set().contains(k) && matches_slot(t, q, Selector::Member(k.0, k.1))
 }
 
-proof fn factor_lookup<T: NameModel>(t: &T, q: Selector, s: Seq<Key>)
+proof fn factor_lookup<T: RecordModel>(t: &T, q: Selector, s: Seq<Key>)
     ensures observes(t, q, s) == observes(t, q, summary(s)),
 {
     exact_image(s);
@@ -142,16 +142,13 @@ struct Snapshot {
     local: Seq<Key>,
     visible: Seq<Key>,
     consumers: Set<InventoryId>,
+    scan: Seq<Key>,
     attempts: Seq<Key>,
     copies: Seq<nat>,
     updates: nat,
     backed: bool,
 }
 impl<S: Keys> Row<S> {
-    #[verifier::inline]
-    spec fn scan(&self) -> Seq<Key> {
-        match self.visible_keys() { Some(keys) => keys.index().items, None => seq![] }
-    }
     spec fn view(self) -> Snapshot {
         let Row { keys, consumers } = self;
         let (a, b) = if let Some(k) = keys {
@@ -161,6 +158,7 @@ impl<S: Keys> Row<S> {
         let exported = if let Some(idx) = b { idx } else { initial(a.items) };
         Snapshot {
             local: a.items, visible: exported.items, consumers: consumers@,
+            scan: match self.visible_keys() { Some(keys) => keys.index().items, None => seq![] },
             attempts: a.offers, copies: a.copies, updates: exported.offers.len(),
             backed: builds_valid_hashers::<S::Hasher>() && obeys_key_model::<InventoryId>()
                 && vstd::laws_eq::obeys_concrete_eq::<InventoryId>() && hash_set_inv(&consumers)
@@ -172,6 +170,7 @@ impl<S: Keys> Row<S> {
 impl Snapshot {
     spec fn valid(self) -> bool {
         &&& self.backed && projected(self.local, self.visible)
+        &&& summary(self.scan) == self.visible
         &&& self.local.len() == self.local.to_set().len()
         &&& self.local.len() <= usize::MAX
         &&& work() && self.copies.len() > 0 ==> self.copies[0] + self.updates == self.local.len()
@@ -190,8 +189,8 @@ impl Snapshot {
             Input::Descriptor(k) => self.attempts.push(k), _ => self.attempts,
         }
         &&& match x {
-            Input::Descriptor(k) => z.local == add(self.local, k) && z.visible == add(self.visible, cross(k))
-                && self.consumers == z.consumers,
+            Input::Descriptor(k) => self.consumers == z.consumers && z.local == add(self.local, k)
+                && z.visible == add(self.visible, cross(k)) && (cross(k) == k ==> z.scan == add(self.scan, k)),
             Input::Inspection(t) => z.consumers == self.consumers.insert(t)
                 && self.visible == z.visible && self.local == z.local,
         }

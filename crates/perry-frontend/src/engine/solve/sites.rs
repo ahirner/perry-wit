@@ -31,7 +31,7 @@ pub(super) enum Operation<H> {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Role {
     Call(usize),
-    Construct(usize),
+    Construct,
     BoundCall,
     BoundConstruct,
     Get(Property),
@@ -93,32 +93,38 @@ pub(super) enum Effect<'a> {
 }
 
 impl<'a, H: Copy> Actuals<'a, H> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(result =>
-        ensures result.0 == (Edge { caller: self.site.owner, operation: self.site.operation, role }),
-            ({
-                let key = if self.args.len() > 1 && (self.spread.is_none() || self.spread.unwrap() > 1) {
-                    self.args[1].ty
-                } else { Ty::DYNAMIC };
-                match call {
-                    None => result.1 matches Effect::Sources(s) && s.len() == 0,
-                    Some(PropertyCall::Get) => result.1 == Effect::Read(key),
-                    Some(PropertyCall::Set) => result.1 == Effect::Write(key),
-                    Some(PropertyCall::Assign) => if self.spread.is_some() { result.1 == Effect::Write(Ty::DYNAMIC) }
-                        else { result.1 matches Effect::Sources(s)
-                            && s@ == self.args@.skip(if self.args.len() == 0 { 0 } else { 1 }) },
-                }
-            }),
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns Self::unbound(site, args)))]
+    pub(super) fn plain(site: Site<H>, args: &'a [Value]) -> Self {
+        Self {
+            site,
+            args,
+            receiver: Provenance::EMPTY,
+            function: Provenance::EMPTY,
+            spread: None,
+            reject: None,
+        }
+    }
+
+    /// Only arguments before the first spread have a fixed position.
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.fixed(i)))]
+    pub(super) fn argument(&self, i: usize) -> Option<Value> {
+        if matches!(self.spread, Some(start) if start <= i) {
+            None
+        } else {
+            self.args.get(i).copied()
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.resolved(role, call, out)))]
     pub(super) fn resolve(self, role: Role, call: Option<PropertyCall>) -> (Edge<H>, Effect<'a>) {
         let edge = Edge {
             caller: self.site.owner,
             operation: self.site.operation,
             role,
         };
-        let key = if self.args.len() > 1 && !matches!(self.spread, Some(0 | 1)) {
-            self.args[1].ty
-        } else {
-            Ty::DYNAMIC
+        let key = match self.argument(1) {
+            Some(value) => value.ty,
+            None => Ty::DYNAMIC,
         };
         let effect = match call {
             Some(PropertyCall::Get) => Effect::Read(key),
