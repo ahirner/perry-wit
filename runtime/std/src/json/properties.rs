@@ -1,3 +1,4 @@
+mod attributes;
 mod define;
 mod prototypes;
 pub(super) mod read;
@@ -509,46 +510,148 @@ fn array_key(name: &[u8]) -> Option<ArrayKey> {
     }
 }
 
-/// Write an array element or, as ArraySetLength does, the length; false after a raise. A
-/// frozen `array`, or one that admits no new element where it adds one, raises `frozen` if
-/// there is one, which says whether a write or a definition adds the element; a sealed one
-/// deletes none of its elements, so a shorter length stops above the last one and raises.
-fn write_array(array: ArrayValue, key: ArrayKey, value: Json, frozen: Option<Message>) -> bool {
-    let level = crate::weak::integrity(array.value());
-    let refused = match key {
-        ArrayKey::Element(index) => {
-            level == Integrity::Frozen
-                || level != Integrity::Extensible
-                    && view::own_element(array.value(), index).is_none()
+pub(super) fn index_bytes(mut index: u32, buf: &mut [u8; 10]) -> &[u8] {
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (index % 10) as u8;
+        index /= 10;
+        if index == 0 {
+            return &buf[pos..];
         }
-        ArrayKey::Length => level == Integrity::Frozen,
-    };
-    if refused {
-        if let Some(frozen) = frozen {
-            perry_rt_sys::raise(TYPE_ERROR, messages::text(frozen));
-        }
+    }
+}
+
+pub(super) fn graph_length_writable(graph: Json, level: Integrity) -> bool {
+    if level == Integrity::Frozen {
         return false;
     }
-    match (key, array) {
-        (ArrayKey::Element(index), ArrayValue::Json(array)) => unsafe {
-            object::set_element(array, index, element_value(value))
-        },
-        (ArrayKey::Element(index), compiled) => {
-            if !compiled.store_compiled(index, value) {
-                raise_invalid_value();
+    if !graph.is_null()
+        && let Some(member) = own(graph, Name::from_bytes(b"length"))
+    {
+        return unsafe { object::attributes(graph, member) } & READ_ONLY == 0;
+    }
+    true
+}
+
+pub(super) fn array_length_writable(value: Json) -> bool {
+    graph_length_writable(existing_storage(value), crate::weak::integrity(value))
+}
+
+pub(super) fn freeze_array_length(value: Json) {
+    let object = storage(value);
+    if !object.is_null() {
+        put_member(
+            object,
+            keys::LENGTH.node(),
+            null_mut(),
+            NATIVE_FIELD | READ_ONLY | PERMANENT,
+        );
+    }
+}
+
+pub(super) fn delete_array_element(array: ArrayValue, index: u32) -> bool {
+    let level = crate::weak::integrity(array.value());
+    let graph = existing_storage(array.value());
+    if !graph.is_null() {
+        let mut buf = [0u8; 10];
+        let name = Name::from_bytes(index_bytes(index, &mut buf));
+        if let Some(member) = own(graph, name) {
+            let flags = unsafe { object::attributes(graph, member) };
+            if level >= Integrity::Sealed || flags & PERMANENT != 0 {
                 return false;
             }
+            unsafe { object::remove(graph, member) };
+            return true;
         }
-        (ArrayKey::Length, _) => {
-            let Some(length) = to_number(value).and_then(view::valid_length) else {
+    }
+    if index < array.length() && array.dense_present(index) {
+        if level >= Integrity::Sealed {
+            return false;
+        }
+        array.hole(index);
+    }
+    true
+}
+
+/// Convert `value` to an array length (ToUint32 == ToNumber), raising TypeError for BigInt/Symbol
+/// and RangeError for non-uint32 numbers (including plain objects whose ToNumber is NaN).
+pub(super) fn to_array_length(value: Json) -> Option<u32> {
+    if tag(value) == BIGINT {
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::BigIntToNumber));
+        return None;
+    }
+    if tag(value) == SYMBOL {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot convert a Symbol value to a number");
+        return None;
+    }
+    view::valid_length(json_to_number(value, true))
+}
+
+/// Write an array element or, as ArraySetLength does, the length; false after a raise.
+fn write_array(array: ArrayValue, key: ArrayKey, value: Json, frozen: Option<Message>) -> bool {
+    let level = crate::weak::integrity(array.value());
+    match key {
+        ArrayKey::Element(index) => {
+            let graph = existing_storage(array.value());
+            if !graph.is_null() {
+                let mut buf = [0u8; 10];
+                let name = Name::from_bytes(index_bytes(index, &mut buf));
+                if let Some(member) = own(graph, name) {
+                    let flags = unsafe { object::attributes(graph, member) };
+                    if level == Integrity::Frozen || flags & READ_ONLY != 0 {
+                        if let Some(frozen) = frozen {
+                            perry_rt_sys::raise(TYPE_ERROR, messages::text(frozen));
+                        }
+                        return false;
+                    }
+                    let key_node = unsafe { object::key(graph, member) };
+                    store(graph, Some(member), key_node, value, null_mut(), flags);
+                    return true;
+                }
+            }
+            let refused = level == Integrity::Frozen
+                || (index >= array.length() && !array_length_writable(array.value()))
+                || (level != Integrity::Extensible && !array.dense_present(index));
+            if refused {
+                if let Some(frozen) = frozen {
+                    perry_rt_sys::raise(TYPE_ERROR, messages::text(frozen));
+                }
+                return false;
+            }
+            match array {
+                ArrayValue::Json(array) => unsafe {
+                    object::set_element(array, index, element_value(value))
+                },
+                compiled => {
+                    if !compiled.store_compiled(index, value) {
+                        raise_invalid_value();
+                        return false;
+                    }
+                }
+            }
+        }
+        ArrayKey::Length => {
+            let Some(length) = to_array_length(value) else {
                 return false;
             };
-            let present = |index| view::own_element(array.value(), index).is_some();
-            let kept = view::kept_length(level, array.length(), length, present);
-            array.set_length(kept);
-            if kept != length {
+            let patch = attributes::Patch {
+                enumerable: None,
+                configurable: None,
+                kind: attributes::KindPatch::Data {
+                    writable: None,
+                    has_value: true,
+                    same_value: false,
+                },
+            };
+            if !attributes::array_set_length(&mut define::ArrayTarget(array), Some(length), patch) {
                 if frozen.is_some() {
-                    perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::DeleteProperty));
+                    let msg = if array_length_writable(array.value()) {
+                        Message::DeleteProperty
+                    } else {
+                        Message::AssignReadOnly
+                    };
+                    perry_rt_sys::raise(TYPE_ERROR, messages::text(msg));
                 }
                 return false;
             }
@@ -979,26 +1082,18 @@ fn delete(value: Json, key: Json, throw: bool) -> bool {
     {
         return undeletable();
     }
-    if let Some(len) = view::array_length(value)
+    if let Some(array) = ArrayValue::of(value)
         && let Some(name) = key.bytes()
     {
         if name == b"length" {
             return undeletable();
         }
         if let Some(index) = array_index(name) {
-            if index < len {
-                unsafe {
-                    if word(value, 0) == ARRAY {
-                        object::set_element(value, index, object::hole());
-                    } else {
-                        let schema = pointer(value, 12);
-                        if word(schema, 0) == descriptor::ARRAY {
-                            perry_rt_sys::array_hole(pointer(value, 8), index, word(schema, 8));
-                        }
-                    }
-                }
-            }
-            return true;
+            return if delete_array_element(array, index) {
+                true
+            } else {
+                undeletable()
+            };
         }
     }
     let object = storage(value);

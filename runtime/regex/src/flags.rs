@@ -45,7 +45,7 @@ mod tests {
 
     #[test]
     fn accepts_exact_duplicate_free_supported_flags() {
-        const ALL: [u8; 4] = [b'g', b'i', b's', b'u'];
+        const ALL: [u8; 4] = *b"gisu";
         for mask in 0u8..16 {
             let input: alloc::vec::Vec<u8> = (0..4)
                 .filter(|&b| (mask & (1 << b)) != 0)

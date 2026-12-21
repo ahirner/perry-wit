@@ -97,10 +97,6 @@ mod tests {
             (DeleteProperty, "Cannot delete property"),
             (AssignReadOnly, "Cannot assign to read only property"),
             (NotExtensible, " is not extensible"),
-            (
-                ArrayAttributes,
-                "An array element or length is a writable data property here: ",
-            ),
         ];
         for (message, expected) in rows {
             assert_eq!(text(message).as_str(), expected);

@@ -159,7 +159,20 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
                     text.push(b':');
                     entry.data()
                 } else {
-                    data(perry_rt_sys::json::object::element(node, next))
+                    let slot = data(perry_rt_sys::json::object::element(node, next));
+                    if tag(slot) == ABSENT {
+                        let graph = properties::existing_storage(node);
+                        if !graph.is_null() {
+                            let mut buf = [0u8; 10];
+                            let name = Name::from_bytes(properties::index_bytes(next, &mut buf));
+                            properties::own(graph, name)
+                                .map_or(slot, |m| Entry::member(graph, m).data())
+                        } else {
+                            slot
+                        }
+                    } else {
+                        slot
+                    }
                 };
                 container.next = next + 1;
                 container.written = true;

@@ -211,6 +211,31 @@ impl ArrayValue {
         }
     }
 
+    pub(super) fn dense_present(self, index: u32) -> bool {
+        if index >= self.length() {
+            return false;
+        }
+        // SAFETY: `index < self.length()` on a live JSON array or compiled array.
+        unsafe {
+            match self {
+                Self::Json(array) => tag(data(object::element(array, index))) != ABSENT,
+                Self::Compiled { origin, .. } => array_present(origin, index),
+            }
+        }
+    }
+
+    pub(super) fn hole(self, index: u32) {
+        // SAFETY: a live JSON array or compiled array.
+        unsafe {
+            match self {
+                Self::Json(array) => object::set_element(array, index, object::hole()),
+                Self::Compiled {
+                    origin, elements, ..
+                } => perry_rt_sys::array_hole(origin, index, elements),
+            }
+        }
+    }
+
     /// Sets the length, as ArraySetLength does past its checks: a longer one adds holes.
     pub(super) fn set_length(self, length: u32) {
         // SAFETY: a live JSON array, or a live compiled array of the representation `elements`.
@@ -374,9 +399,9 @@ pub(crate) unsafe extern "C" fn std_json_array_push(array: *mut u8, args: &array
     if !checked(array, Access::Read(Name::from_bytes(b"push"))) {
         return 0.0;
     }
-    // Without items, push only sets the length, which only freezing fixes.
+    // Without items, push only sets the length, which read-only length or freezing refuses.
     let level = crate::weak::integrity(array);
-    if args.len == 0 && level == Integrity::Frozen {
+    if !properties::array_length_writable(array) {
         perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AssignReadOnly));
         return 0.0;
     }
@@ -903,37 +928,64 @@ pub(super) fn array_present(origin: *mut u8, index: u32) -> bool {
     unsafe { !array::is_hole(pointer(origin, array::HOLES as usize), index) }
 }
 
-/// Throw when the integrity level of the compiled `array` refuses a method's shortening of it to
-/// `length`, as Node words the first refused step: deleting an element it holds there, which a
-/// sealed array refuses, or else setting `length`, which a frozen one refuses.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_check_truncate(array: *mut u8, length: u32) {
-    let level = crate::weak::closed(array);
-    // SAFETY: a live compiled array.
-    let current = unsafe { word(array, array::LEN as usize) };
-    if kept_length(level, current, length, |index| array_present(array, index)) != length {
-        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::DeleteProperty));
-    } else if level == Integrity::Frozen && length < current {
-        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AssignReadOnly));
-    }
-}
-
-/// The length ArraySetLength leaves an array of `current` elements at integrity `level` when it
-/// sets `length`: a sealed array deletes elements from the end only down to the last one it
-/// holds (`present`), so a result above `length` means the change failed.
-pub(super) fn kept_length(
+/// Truncate sparse override entries in `graph` above `length`, stopping above the highest
+/// non-configurable element (or any present element when `level >= Sealed`).
+fn kept_length_with(
+    graph: Json,
     level: Integrity,
     current: u32,
     length: u32,
     present: impl Fn(u32) -> bool,
+    delete_sparse: bool,
 ) -> u32 {
-    if level < Integrity::Sealed {
+    if level < Integrity::Sealed && graph.is_null() {
         return length;
     }
-    (length..current)
-        .rev()
-        .find(|&index| present(index))
-        .map_or(length, |index| index + 1)
+    let mut i = current;
+    while i > length {
+        i -= 1;
+        if !graph.is_null() {
+            let mut buf = [0u8; 10];
+            let name = Name::from_bytes(properties::index_bytes(i, &mut buf));
+            if let Some(member) = properties::own(graph, name) {
+                let flags = unsafe { object::attributes(graph, member) };
+                if level >= Integrity::Sealed || flags & member::PERMANENT != 0 {
+                    return i + 1;
+                }
+                if delete_sparse {
+                    unsafe { object::remove(graph, member) };
+                }
+                continue;
+            }
+        }
+        if level >= Integrity::Sealed && present(i) {
+            return i + 1;
+        }
+    }
+    length
+}
+
+/// Throw when the integrity level or per-element/length descriptors of the compiled `array`
+/// refuse a method's shortening of it to `length`.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_check_truncate(array: *mut u8, length: u32) {
+    let graph = crate::weak::graph(array);
+    let level = crate::weak::closed(array);
+    // SAFETY: a live compiled array.
+    let current = unsafe { word(array, array::LEN as usize) };
+    if kept_length_with(
+        graph,
+        level,
+        current,
+        length,
+        |index| array_present(array, index),
+        false,
+    ) != length
+    {
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::DeleteProperty));
+    } else if !properties::graph_length_writable(graph, level) && length < current {
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AssignReadOnly));
+    }
 }
 
 /// The array length `number` converts to; None after Node's RangeError for another number.
@@ -946,19 +998,31 @@ pub(super) fn valid_length(number: f64) -> Option<u32> {
     Some(length)
 }
 
-/// `array.length = length` of a compiled array past its frozen check: shortens the array, then
-/// raises where a sealed one keeps an element, and returns the length compiled code extends it
-/// to with holes.
+/// `array.length = length` of a compiled array: checks read-only `length`, shortens down to any
+/// non-configurable element, then raises on failure and returns the length compiled code extends
+/// it to with holes.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_array_set_length(array: *mut u8, length: f64) -> f64 {
     let Some(length) = valid_length(length) else {
         return 0.0;
     };
+    let graph = crate::weak::graph(array);
+    let level = crate::weak::closed(array);
     // SAFETY: a live compiled array.
     let current = unsafe { word(array, array::LEN as usize) };
+    if !properties::graph_length_writable(graph, level) {
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AssignReadOnly));
+        return f64::from(current);
+    }
     if length < current {
-        let level = crate::weak::closed(array);
-        let kept = kept_length(level, current, length, |index| array_present(array, index));
+        let kept = kept_length_with(
+            graph,
+            level,
+            current,
+            length,
+            |index| array_present(array, index),
+            true,
+        );
         // SAFETY: a shorter length of a live compiled array.
         unsafe { set_word(array, array::LEN as usize, kept) };
         if kept != length {
@@ -1034,10 +1098,20 @@ pub(crate) extern "C" fn std_json_snapshot(value: Json) -> *mut u8 {
             return dictionary_graph(origin, pointer(schema, 4), true);
         }
         if let Some(length) = array_length(value) {
+            let graph = properties::existing_storage(value);
             return snapshot(
                 ARRAY,
                 (0..length).map(|i| {
-                    let item = indexed_slot(origin, schema, i).unwrap_or_else(object::hole);
+                    let item = indexed_slot(origin, schema, i)
+                        .or_else(|| {
+                            if graph.is_null() {
+                                return None;
+                            }
+                            let mut buf = [0u8; 10];
+                            let name = Name::from_bytes(properties::index_bytes(i, &mut buf));
+                            properties::own(graph, name).map(|m| Entry::member(graph, m).value())
+                        })
+                        .unwrap_or_else(object::hole);
                     (item, null_mut())
                 }),
             );

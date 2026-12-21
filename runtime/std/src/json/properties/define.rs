@@ -1,5 +1,8 @@
 //! Property definitions: ToPropertyDescriptor, and ValidateAndApplyPropertyDescriptor for
 //! ordinary objects, arrays and byte views.
+use super::attributes::{
+    self, ArrayLengthTarget, Current, KindPatch, Patch, ResultKind, Transition,
+};
 use super::*;
 
 /// `Object.create(parent)`.
@@ -102,6 +105,77 @@ impl Descriptor {
         }
         Some(fields)
     }
+
+    fn patch(&self, current: Option<(Entry, u32)>) -> Patch {
+        let truthy = |flag| std_json_truthy(flag) != 0;
+        let same = |field: Option<Json>, stored: Option<Json>| match (field, stored) {
+            (Some(v), Some(s)) => reflection::std_json_same_value(v, s, true),
+            _ => false,
+        };
+        let kind = if self.get.is_some() || self.set.is_some() {
+            // An override member that no descriptor showed has functions no field can hold.
+            let (cur_get, cur_set) = current
+                .filter(|&(_, attrs)| attrs & ACCESSOR != 0)
+                .and_then(|(entry, _)| entry.accessors())
+                .unzip();
+            KindPatch::Accessor {
+                has_get: self.get.is_some(),
+                has_set: self.set.is_some(),
+                same_get: same(self.get, cur_get),
+                same_set: same(self.set, cur_set),
+            }
+        } else if self.value.is_some() || self.writable.is_some() {
+            let cur_val = current
+                .filter(|&(_, attrs)| attrs & ACCESSOR == 0)
+                .map(|(entry, _)| entry.value());
+            KindPatch::Data {
+                writable: self.writable.map(truthy),
+                has_value: self.value.is_some(),
+                same_value: same(self.value, cur_val),
+            }
+        } else {
+            KindPatch::Generic
+        };
+        Patch {
+            enumerable: self.enumerable.map(truthy),
+            configurable: self.configurable.map(truthy),
+            kind,
+        }
+    }
+}
+
+fn current_from(entry: Option<(Entry, u32)>) -> Current {
+    match entry {
+        None => Current::Absent,
+        Some((_, attrs)) if attrs & ACCESSOR != 0 => Current::Accessor {
+            enumerable: attrs & ENUMERABLE != 0,
+            configurable: attrs & PERMANENT == 0,
+        },
+        Some((_, attrs)) => Current::Data {
+            enumerable: attrs & ENUMERABLE != 0,
+            configurable: attrs & PERMANENT == 0,
+            writable: attrs & READ_ONLY == 0,
+        },
+    }
+}
+
+fn attrs_from(enumerable: bool, configurable: bool, kind: ResultKind) -> u32 {
+    let mut attrs = 0;
+    if enumerable {
+        attrs |= ENUMERABLE;
+    }
+    if !configurable {
+        attrs |= PERMANENT;
+    }
+    match kind {
+        ResultKind::Data { writable, .. } => {
+            if !writable {
+                attrs |= READ_ONLY;
+            }
+        }
+        ResultKind::Accessor { .. } => attrs |= ACCESSOR,
+    }
+    attrs
 }
 
 /// A definition that ValidateAndApplyPropertyDescriptor refuses: false, after raising `message`
@@ -111,11 +185,6 @@ fn refuse(throw: bool, message: Message, detail: &[u8]) -> bool {
         raise_with(message, detail);
     }
     false
-}
-
-/// Whether a descriptor field is present and false.
-fn fixed(field: Option<Json>) -> bool {
-    field.is_some_and(|flag| std_json_truthy(flag) == 0)
 }
 
 /// The integrity level that restricts the own property `name` of `value`: none for an element of
@@ -142,12 +211,22 @@ fn define_element(
     let ElementKey::Element(index) = element else {
         return refuse(throw, Message::InvalidTypedArrayIndex, b"");
     };
-    if desc.get.is_some()
-        || desc.set.is_some()
-        || fixed(desc.configurable)
-        || fixed(desc.enumerable)
-        || fixed(desc.writable)
-    {
+    let current = Current::Data {
+        enumerable: true,
+        configurable: true,
+        writable: true,
+    };
+    let patch = desc.patch(None);
+    let ok = matches!(
+        attributes::validate_and_apply(true, current, patch),
+        Transition::NoOp
+            | Transition::Apply {
+                enumerable: true,
+                configurable: true,
+                kind: ResultKind::Data { writable: true, .. },
+            }
+    );
+    if !ok {
         return refuse(throw, Message::RedefineProperty, name);
     }
     if let Some(value) = desc.value {
@@ -159,86 +238,133 @@ fn define_element(
     true
 }
 
-/// [[DefineOwnProperty]] of an array element or the length, which ValidateAndApplyPropertyDescriptor
-/// checks against the attributes the array's integrity level gives them: an element is
-/// enumerable, writable unless frozen and configurable unless sealed, and the length is writable
-/// unless frozen. A new element needs an extensible array and holds no other attributes than a
-/// writable, enumerable and configurable data property. An array holds no attributes of its own
-/// per property, so a descriptor that would change them raises [Message::ArrayAttributes]. False
-/// when refused or after a raise.
+pub(super) struct ArrayTarget(pub(super) ArrayValue);
+
+impl ArrayLengthTarget for ArrayTarget {
+    fn len(&self) -> u32 {
+        self.0.length()
+    }
+
+    fn length_writable(&self) -> bool {
+        array_length_writable(self.0.value())
+    }
+
+    fn delete_element(&mut self, index: u32) -> bool {
+        delete_array_element(self.0, index)
+    }
+
+    fn set_len(&mut self, new_len: u32) {
+        self.0.set_length(new_len);
+    }
+
+    fn freeze_length(&mut self) {
+        freeze_array_length(self.0.value());
+    }
+}
+
+/// [[DefineOwnProperty]] of an array element or `length` via the verified descriptor and
+/// `ArraySetLength` transitions. Ordinary writable/enumerable/configurable elements stay in the
+/// dense buffer; exceptional descriptors and read-only `length` live in `storage(array)`.
 fn define_array(
     array: ArrayValue,
-    name: &[u8],
+    property: Json,
+    name: Name,
+    text: &[u8],
     key: ArrayKey,
     desc: &Descriptor,
     throw: bool,
 ) -> bool {
+    let ArrayKey::Element(index) = key else {
+        // ArraySetLength converts Desc.[[Value]] before descriptor validation.
+        let new_len = match desc.value {
+            Some(value) => match to_array_length(value) {
+                Some(len) => Some(len),
+                None => return false,
+            },
+            None => None,
+        };
+        let patch = desc.patch(None);
+        return if attributes::array_set_length(&mut ArrayTarget(array), new_len, patch) {
+            true
+        } else {
+            refuse(throw, Message::RedefineProperty, text)
+        };
+    };
+    let old_len = array.length();
+    if index >= old_len && !array_length_writable(array.value()) {
+        return refuse(throw, Message::DefineNewProperty, b"");
+    }
+    let current_entry = own_entry(array.value(), name)
+        .map(|entry| (entry, reported_attributes(array.value(), name, entry)));
     let level = crate::weak::integrity(array.value());
-    let truthy = |flag| std_json_truthy(flag) != 0;
-    let accessor = desc.get.is_some() || desc.set.is_some();
-    let write = |value| {
-        write_array(
-            array,
-            key,
-            value,
-            throw.then_some(Message::DefineNewProperty),
-        )
+    let patch = desc.patch(current_entry);
+    let (enumerable, configurable, kind) = match attributes::validate_and_apply(
+        level == Integrity::Extensible,
+        current_from(current_entry),
+        patch,
+    ) {
+        Transition::NotExtensible => return refuse(throw, Message::DefineNewProperty, b""),
+        Transition::CannotRedefine => return refuse(throw, Message::RedefineProperty, text),
+        Transition::NoOp => return true,
+        Transition::Apply {
+            enumerable,
+            configurable,
+            kind,
+        } => (enumerable, configurable, kind),
     };
-    let current = match key {
-        ArrayKey::Element(index) => match view::own_element(array.value(), index) {
-            Some(current) => Some(current),
-            None if level != Integrity::Extensible => {
-                return refuse(throw, Message::DefineNewProperty, b"");
-            }
-            None => {
-                let set = |field: Option<Json>| field.is_some_and(truthy);
-                if accessor
-                    || !(set(desc.writable) && set(desc.enumerable) && set(desc.configurable))
-                {
-                    raise_with(Message::ArrayAttributes, name);
-                    return false;
+    let attrs = attrs_from(enumerable, configurable, kind);
+    let (data, setter) = match kind {
+        ResultKind::Data { keep_value, .. } => {
+            let value = if keep_value {
+                current_entry.map_or(null_mut(), |(entry, _)| entry.value())
+            } else {
+                desc.value.unwrap_or(null_mut())
+            };
+            (value, null_mut())
+        }
+        ResultKind::Accessor { keep_get, keep_set } => {
+            let (prior_get, prior_set) = current_entry
+                .and_then(|(entry, _)| entry.accessors())
+                .unzip();
+            (
+                if keep_get {
+                    prior_get.unwrap_or(null_mut())
+                } else {
+                    desc.get.unwrap_or(null_mut())
+                },
+                if keep_set {
+                    prior_set.unwrap_or(null_mut())
+                } else {
+                    desc.set.unwrap_or(null_mut())
+                },
+            )
+        }
+    };
+    let existing = existing_storage(array.value());
+    let prior = if existing.is_null() {
+        None
+    } else {
+        own(existing, name)
+    };
+    // Keep default data elements in the dense buffer unless a compiled array rejects the value.
+    if attrs == ENUMERABLE {
+        match array {
+            ArrayValue::Json(raw) => {
+                if let Some(member) = prior {
+                    unsafe { object::remove(existing, member) };
                 }
-                return write(desc.value.unwrap_or(null_mut()));
+                unsafe { object::set_element(raw, index, element_value(data)) };
+                return true;
             }
-        },
-        ArrayKey::Length => None,
-    };
-    // ArraySetLength converts the length before it validates the descriptor.
-    let same = match (desc.value, current) {
-        (None, _) => true,
-        (Some(value), Some(current)) => reflection::std_json_same_value(value, current, true),
-        (Some(value), None) => match to_number(value).and_then(view::valid_length) {
-            Some(length) => length == array.length(),
-            None => return false,
-        },
-    };
-    let writable = level != Integrity::Frozen;
-    let (enumerable, configurable) = match key {
-        ArrayKey::Length => (false, false),
-        ArrayKey::Element(_) => (true, level <= Integrity::NonExtensible),
-    };
-    let differs =
-        |field: Option<Json>, current: bool| field.is_some_and(|flag| truthy(flag) != current);
-    if !configurable
-        && (differs(desc.configurable, false)
-            || differs(desc.enumerable, enumerable)
-            || accessor
-            || !writable && (differs(desc.writable, false) || !same))
-    {
-        return refuse(throw, Message::RedefineProperty, name);
+            compiled if prior.is_none() && compiled.store_compiled(index, data) => return true,
+            _ => {}
+        }
     }
-    if accessor
-        || differs(desc.writable, writable)
-        || differs(desc.enumerable, enumerable)
-        || differs(desc.configurable, configurable)
-    {
-        raise_with(Message::ArrayAttributes, name);
-        return false;
-    }
-    match desc.value {
-        Some(value) if writable => write(value),
-        _ => true,
-    }
+    array.hole(index);
+    let holder = storage(array.value());
+    let prior = own(holder, name);
+    store(holder, prior, property, data, setter, attrs);
+    true
 }
 
 #[unsafe(no_mangle)]
@@ -259,6 +385,10 @@ pub(crate) extern "C" fn std_json_reflect_define_property(
     key: Json,
     desc: Json,
 ) -> bool {
+    if !is_object(object) {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "Reflect.defineProperty called on non-object");
+        return false;
+    }
     Descriptor::read(desc).is_some_and(|desc| define(object, key, &desc, false))
 }
 
@@ -271,7 +401,7 @@ fn define(object: Json, key: Json, desc: &Descriptor, throw: bool) -> bool {
         && let Some(text) = name.bytes()
         && let Some(element) = array_key(text)
     {
-        return define_array(array, text, element, desc, throw);
+        return define_array(array, property, name, text, element, desc, throw);
     }
     if let Some(elements) = view::typed_elements(object)
         && let Some(text) = name.bytes()
@@ -280,111 +410,75 @@ fn define(object: Json, key: Json, desc: &Descriptor, throw: bool) -> bool {
     {
         return define_element(elements, text, element, desc, throw);
     }
-    if let Some(current) = own_entry(object, name) {
-        let attributes = reported_attributes(object, name, current);
-        if attributes & PERMANENT != 0 {
-            if !redefinable(current, attributes, desc) {
+    let current_entry =
+        own_entry(object, name).map(|entry| (entry, reported_attributes(object, name, entry)));
+    let extensible = crate::weak::integrity(object) == Integrity::Extensible;
+    let patch = desc.patch(current_entry);
+    let (enumerable, configurable, kind) =
+        match attributes::validate_and_apply(extensible, current_from(current_entry), patch) {
+            Transition::NotExtensible => return refuse(throw, Message::DefineNewProperty, b""),
+            Transition::CannotRedefine => {
                 return refuse(throw, Message::RedefineProperty, key_text(name).as_slice());
             }
-            // Every property of a frozen object is fixed, so the definition changes nothing.
-            if crate::weak::is_frozen(object) {
-                return true;
-            }
-        }
-    }
+            Transition::NoOp => return true,
+            Transition::Apply {
+                enumerable,
+                configurable,
+                kind,
+            } => (enumerable, configurable, kind),
+        };
     let frozen = throw.then_some(Message::DefineNewProperty);
     let Some((holder, prior)) = target(object, name, frozen, false) else {
         return false;
     };
-    let Descriptor {
-        enumerable,
-        configurable,
-        value,
-        writable,
-        get,
-        set,
-    } = *desc;
-    let defines_accessor = get.is_some() || set.is_some();
     let entry = prior.map(|member| Entry::member(holder, member));
-    let was_accessor = entry.is_some_and(|entry| !entry.is_data());
-    let is_accessor = defines_accessor || was_accessor && value.is_none() && writable.is_none();
-    // A data property that replaces an accessor is read-only unless the definition says not.
-    let mut attributes = match entry {
-        Some(entry) if was_accessor && !is_accessor => entry.attributes | READ_ONLY,
-        Some(entry) => entry.attributes,
-        None => READ_ONLY | PERMANENT,
-    };
-    for (field, flag, invert) in [
-        (enumerable, ENUMERABLE, false),
-        (configurable, PERMANENT, true),
-        (writable, READ_ONLY, true),
-    ] {
-        if let Some(field) = field {
-            if (std_json_truthy(field) != 0) != invert {
-                attributes |= flag;
+    let mut attributes = attrs_from(enumerable, configurable, kind);
+    let defines_accessor = desc.get.is_some() || desc.set.is_some();
+    if let Some(existing) = entry
+        && existing.attributes & NATIVE_FIELD != 0
+        && !defines_accessor
+        && desc.value.is_none()
+    {
+        attributes |= NATIVE_FIELD;
+    }
+    let (data, setter) = match kind {
+        ResultKind::Accessor { keep_get, keep_set } => {
+            if let Some(stack) = entry.filter(|entry| entry.is_error_stack()) {
+                // An error's `stack` stays native until a definition gives it a function, which
+                // keeps the other shared one.
+                if keep_get && keep_set {
+                    (data(stack.slot), null_mut())
+                } else if let Some((getter, setter)) = stack.accessors() {
+                    (desc.get.unwrap_or(getter), desc.set.unwrap_or(setter))
+                } else {
+                    perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::StackAccessors));
+                    return false;
+                }
             } else {
-                attributes &= !flag;
+                let prior_get = entry.map_or(null_mut(), Entry::value);
+                let prior_set = entry.map_or(null_mut(), |e| member_value(e.setter()));
+                (
+                    if keep_get {
+                        prior_get
+                    } else {
+                        desc.get.unwrap_or(null_mut())
+                    },
+                    if keep_set {
+                        prior_set
+                    } else {
+                        desc.set.unwrap_or(null_mut())
+                    },
+                )
             }
         }
-    }
-    let kept = entry.filter(|_| was_accessor == is_accessor);
-    let prior_value = kept.map_or(null_mut(), Entry::value);
-    if defines_accessor || value.is_some() {
-        attributes &= !NATIVE_FIELD;
-    }
-    let (data, setter) = if let Some(stack) = kept.filter(|entry| entry.is_error_stack()) {
-        // An error's `stack` stays native until a definition gives it a function, which keeps
-        // the other shared one.
-        if !defines_accessor {
-            (data(stack.slot), null_mut())
-        } else if let Some((getter, setter)) = stack.accessors() {
-            (get.unwrap_or(getter), set.unwrap_or(setter))
-        } else {
-            perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::StackAccessors));
-            return false;
+        ResultKind::Data { keep_value, .. } => {
+            let value = if keep_value {
+                entry.map_or(null_mut(), Entry::value)
+            } else {
+                desc.value.unwrap_or(null_mut())
+            };
+            (value, null_mut())
         }
-    } else if is_accessor {
-        attributes |= ACCESSOR;
-        (
-            get.unwrap_or(prior_value),
-            set.unwrap_or_else(|| entry.map_or(null_mut(), |entry| member_value(entry.setter()))),
-        )
-    } else {
-        attributes &= !ACCESSOR;
-        (value.unwrap_or(prior_value), null_mut())
     };
     store_own(object, (holder, property, prior), data, setter, attributes)
-}
-
-/// Whether `desc` may define the non-configurable property whose entry is `current` and whose
-/// attributes are `attributes`, as ValidateAndApplyPropertyDescriptor allows: the property stays
-/// non-configurable and keeps its enumerability and kind, and a read-only value or an accessor
-/// pair stays the same.
-fn redefinable(current: Entry, attributes: u32, desc: &Descriptor) -> bool {
-    let truthy = |flag| std_json_truthy(flag) != 0;
-    let set = |field: Option<Json>| field.is_some_and(truthy);
-    let kept = |field: Option<Json>, stored: Json| {
-        field.is_none_or(|value| reflection::std_json_same_value(value, stored, true))
-    };
-    let enumerable = attributes & ENUMERABLE != 0;
-    !set(desc.configurable)
-        && desc
-            .enumerable
-            .is_none_or(|flag| truthy(flag) == enumerable)
-        && if attributes & ACCESSOR != 0 {
-            // An override member that no descriptor showed has functions no field can hold.
-            let (getter, setter) = current.accessors().unzip();
-            let same = |field: Option<Json>, stored: Option<Json>| {
-                stored.map_or(field.is_none(), |stored| kept(field, stored))
-            };
-            desc.value.is_none()
-                && desc.writable.is_none()
-                && same(desc.get, getter)
-                && same(desc.set, setter)
-        } else {
-            desc.get.is_none()
-                && desc.set.is_none()
-                && (attributes & READ_ONLY == 0
-                    || !set(desc.writable) && kept(desc.value, current.value()))
-        }
 }

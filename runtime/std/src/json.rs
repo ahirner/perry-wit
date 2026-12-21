@@ -362,6 +362,7 @@ pub(crate) unsafe extern "C" fn std_json_field(value: *mut u8, name: *mut u8) ->
 #[inline(always)]
 pub(super) fn json_index(value: *mut u8, index: f64, inherited: bool) -> *mut u8 {
     if tag(value) == ARRAY
+        && properties::existing_storage(value).is_null()
         && let Some(index) = perry_rt_sys::json::numeric_index(index)
     {
         return if inherited {
@@ -499,18 +500,29 @@ fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
             word(graph, MEMBER_COUNT)
         };
         let mut out = crate::runtime::ReferenceArray::with_capacity(indexed.unwrap_or(count));
+        let is_array = view::array_length(value).is_some();
         if let Some(len) = indexed
             && keys != Keys::Symbols
         {
             let sparse = view::native_schema(value, &[descriptor::ARRAY]).is_some();
             for i in 0..len {
-                let present = if kind == ARRAY {
+                let dense = if kind == ARRAY {
                     tag(object::element(value, i)) != ABSENT
                 } else {
                     !sparse || view::array_present(pointer(value, 8), i)
                 };
-                if present {
+                if dense {
                     out.push(index_text(i));
+                } else if is_array && !graph.is_null() {
+                    let mut buf = [0u8; 10];
+                    let name = Name::from_bytes(properties::index_bytes(i, &mut buf));
+                    if let Some(member) = properties::own(graph, name) {
+                        let entry = Entry::member(graph, member);
+                        let listed = !enumerable || entry.attributes & member::ENUMERABLE != 0;
+                        if listed && tag(entry.data()) != ABSENT {
+                            out.push(index_text(i));
+                        }
+                    }
                 }
             }
             if !enumerable && view::typed_array_length(value).is_none() {
@@ -527,6 +539,12 @@ fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
                     out.push(key);
                 }
             } else if listed && keys != Keys::Symbols && tag(entry.data()) != ABSENT {
+                if is_array && let Some(len) = indexed {
+                    let text = crate::runtime::bytes(key);
+                    if text == b"length" || array_index(text).is_some_and(|i| i < len) {
+                        continue;
+                    }
+                }
                 out.push(key);
             }
         }

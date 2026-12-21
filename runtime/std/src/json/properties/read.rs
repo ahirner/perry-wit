@@ -126,7 +126,10 @@ pub(super) trait Memory<N: Copy>: Model<N> {
         };
         let mut attributes = ENUMERABLE;
         if let Some(entry) = self.stored_entry(storage, name) {
-            if kind != VIEW || entry.attributes & NATIVE_FIELD == 0 {
+            if !matches!(kind, VIEW | ARRAY)
+                || !entry.is_data()
+                || entry.attributes & NATIVE_FIELD == 0
+            {
                 return Some(entry);
             }
             attributes = entry.attributes;

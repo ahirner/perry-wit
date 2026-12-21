@@ -32,7 +32,6 @@ messages! {
     AccessorAndValue => "Invalid property descriptor. Cannot both specify accessors and a value or writable attribute, ",
     DefinePropertyTarget => "Object.defineProperty called on non-object",
     DefinePropertiesTarget => "Object.defineProperties called on non-object",
-    ArrayAttributes => "An array element or length is a writable data property here: ",
     SetProperties => "Cannot set properties of ",
     Setting => " (setting '",
     SetPrototypeTarget => "Object.setPrototypeOf called on null or undefined",

@@ -159,7 +159,7 @@ impl Integrity {
 
 /// Native objects without a property slot share a weak table keyed by their
 /// backing allocation. The object held there also carries the integrity flags.
-fn graph(key: *mut u8) -> *mut u8 {
+pub(crate) fn graph(key: *mut u8) -> *mut u8 {
     // SAFETY: only native object property graphs use this slot.
     unsafe {
         (*perry_rt_sys::property_table().cast::<*mut Collection>())

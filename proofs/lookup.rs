@@ -85,7 +85,7 @@ impl<N> Heap<N> {
         let metadata = key == Some(b"name"@) || key == Some(b"length"@) || key == Some(b"prototype"@);
         let source = if t == OBJECT { v } else if t == FUNCTION && metadata { (self.fields)(v) } else { (self.storage)(v) };
         let e = self.stored(source, n);
-        let deferred = t == VIEW && e.is_some() && e.unwrap().attributes & NATIVE_FIELD != 0;
+        let deferred = (t == VIEW || t == ARRAY) && e.is_some() && !e.unwrap().is_accessor() && e.unwrap().attributes & NATIVE_FIELD != 0;
         if e.is_some() && !deferred { e } else {
             let attributes = if deferred { e.unwrap().attributes } else { ENUMERABLE };
             match (self.builtin)(v, n) { Some(slot) => Some(Entry { slot, attributes }), None => None }

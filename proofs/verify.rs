@@ -91,6 +91,7 @@ checked!(transfer, "projection.rs", "drain.rs",
 extern crate self as perry_rt_sys;
 checked!(pub json, "../runtime/abi/src/json/tags.rs");
 checked!(lookup, "../runtime/std/src/json/properties/read.rs", "lookup.rs");
+checked!(descriptor, "../runtime/std/src/json/properties/attributes.rs", "descriptor.rs");
 checked!(pub protocol, "protocol.rs", "../crates/perry-frontend/src/engine/solve/protocol.rs");
 use protocol::Runtime;
 checked!(sites, "../crates/perry-frontend/src/engine/solve/sites.rs");
