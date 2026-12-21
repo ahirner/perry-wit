@@ -720,9 +720,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if ty != Ty::BOTTOM {
             self.track_function_escapes(ty, inst);
             if ty != Ty::DYNAMIC && !self.types.is_function_set(ty) {
-                let origin = self.operand(expr).origin;
-                self.expose(origin);
-                self.expose_ancestors(origin);
+                self.expose(self.operand(expr).origin);
             }
             self.make_dynamic(ty);
         }

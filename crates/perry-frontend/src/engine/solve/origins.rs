@@ -228,6 +228,7 @@ pub(super) struct Origins {
     images: FxHashMap<(EdgeId, OriginId), LocId>,
     inventories: inventory::Inventories,
     literals: BitSet,
+    exposed_sets: Vec<bool>,
     reconfigured: BitSet,
     escaped_accessors: rustc_hash::FxHashSet<Option<NameId>>,
     calls: Keyed<InvocationId, InvocationKey, InvocationInputs, FxBuildHasher>,

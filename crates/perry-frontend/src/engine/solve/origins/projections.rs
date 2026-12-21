@@ -27,22 +27,6 @@ impl Solver<'_, '_> {
         Some(self.facts.input(reader, Port::Class(parent, home)))
     }
 
-    pub(in crate::engine::solve) fn expose_ancestors(&mut self, bases: Provenance) {
-        if !self.index.has_class_inheritance {
-            return;
-        }
-        self.for_origins(bases, |solver, id| {
-            if let Origin::Input(owner, Port::Class(class, home)) =
-                solver.facts.origins.objects[id].name
-            {
-                for parent in solver.index.ancestry(class).skip(1) {
-                    let ancestor = solver.facts.input(owner, Port::Class(parent, home));
-                    solver.expose(ancestor);
-                }
-            }
-        });
-    }
-
     pub(super) fn lookup_chain(&mut self, reader: InstanceId, bases: Provenance) -> Provenance {
         let dynamic = self
             .facts
@@ -425,11 +409,7 @@ impl Solver<'_, '_> {
         };
         match prop {
             Property::Field(name) => {
-                if let Some(entries) = self
-                    .index
-                    .builtins_by_name
-                    .get(self.types.name_str(name))
-                {
+                if let Some(entries) = self.index.builtins_by_name.get(self.types.name_str(name)) {
                     for &entry in entries {
                         if matches!(entry.key, BuiltinKey::Name(_)) {
                             observe(self, entry);

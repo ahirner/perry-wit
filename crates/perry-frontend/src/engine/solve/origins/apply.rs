@@ -407,7 +407,6 @@ impl Solver<'_, '_> {
         let timing = self.facts.subscriptions.read(caller, Fact::Origin(id));
         if self.facts.origins.objects[id].visibility.exposed() && base != Provenance::one(id) {
             self.expose(base);
-            self.expose_ancestors(base);
         }
         if self.facts.origins.objects[id].accepts_caller_properties(timing) {
             self.connect_demands(app.edge, id, base);
@@ -696,7 +695,6 @@ impl Solver<'_, '_> {
     ) -> Provenance {
         for origin in inputs {
             self.expose(origin);
-            self.expose_ancestors(origin);
         }
         let unknown = Value::dynamic(Provenance::UNKNOWN);
         self.note_element_write(unknown.ty);

@@ -1376,6 +1376,22 @@ fn growing_source_sets_deliver_only_changed_members() {
             s.facts.slot(first, Member(late.0, late.1));
             let updated = s.inspect_properties(owner, receiver, kind);
             assert_eq!(updated.keys.last(), Some(&late));
+
+            let mut exposed = Provenance::EMPTY;
+            for &source in &origins {
+                exposed = s.facts.origins.join(exposed, source);
+                let before = s.facts.origins.sets.pool_reads.get();
+                s.expose(exposed);
+                let after = s.facts.origins.sets.pool_reads.get();
+                assert!(s.facts.origins.objects[single(source)].visibility.exposed());
+                assert!(after - before <= LEAF_WORDS + 1);
+                s.expose(exposed);
+                assert_eq!(s.facts.origins.sets.pool_reads.get(), after);
+            }
+            assert!(!s.facts.origins.objects[target].visibility.exposed());
+            let key = Member(late.0, late.1);
+            s.store(owner, origins[0], key, Value::dynamic(receiver));
+            assert!(s.facts.origins.objects[target].visibility.exposed());
         });
     }
 }

@@ -68,7 +68,8 @@ use form::{Form, CellKind};
 checked!(records, "../crates/perry-frontend/src/engine/types/records.rs", "records.rs");
 use records::TypeStore;
 checked!(fields, "lattice.rs", "../crates/perry-frontend/src/engine/types/fields.rs");
-mod types { pub(crate) use crate::{ keys::*, Form, records::TypeStore, dense::materialize }; }
+checked!(words, "../crates/perry-frontend/src/engine/types/idx/words.rs");
+mod types { pub(crate) use crate::{ keys::*, Form, records::TypeStore, dense::materialize, words::{OriginNode, OriginWord} }; }
 
 checked!(execution, "../crates/perry-frontend/src/narrowing/execution.rs", "execution.rs");
 use execution::{Delivery, Execution};
@@ -92,3 +93,4 @@ use protocol::Runtime;
 checked!(sites, "../crates/perry-frontend/src/engine/solve/sites.rs");
 
 checked!(effects, "../crates/perry-mir/src/effects/summary.rs", "effects.rs");
+checked!(exposure, "../crates/perry-frontend/src/engine/solve/origins/exposure/closure.rs", "exposure.rs");

@@ -39,12 +39,14 @@ impl OriginWord {
     }
 
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).index.0 <= u32::MAX / 32, ensures crate::exposure::word_popped(*old(self), *final(self), out)))]
     pub(in crate::engine) fn pop(&mut self) -> Option<OriginId> {
         if self.bits == 0 {
             return None;
         }
         let bit = self.bits.trailing_zeros();
         self.bits &= self.bits - 1;
+        proof! { crate::exposure::lemma_word_pop(*old(self), *self, bit); }
         Some(OriginId(self.index.0 * u32::BITS + bit))
     }
 }

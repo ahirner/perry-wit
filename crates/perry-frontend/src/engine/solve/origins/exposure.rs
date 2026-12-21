@@ -1,29 +1,58 @@
 //! Exposed storage is indexed in the scope that can name it. Calls substitute
 //! those names before a retained operation can reach the caller's objects.
 use super::*;
+use perry_mir::worklist::Position;
+
+mod closure;
+
+impl closure::ExposeTarget for Solver<'_, '_> {
+    fn node(&self, pos: Position) -> OriginNode {
+        self.facts.origins.sets.view().0[pos.index()]
+    }
+
+    fn word(&self, pos: Position) -> OriginWord {
+        self.facts.origins.sets.pool()[pos.index()]
+    }
+
+    fn exposed_sets(&mut self) -> &mut Vec<bool> {
+        &mut self.facts.origins.exposed_sets
+    }
+
+    fn is_exposed(&self, id: OriginId) -> bool {
+        self.facts.origins.objects[id].visibility.exposed()
+    }
+
+    fn expose_object(&mut self, id: OriginId, outgoing: &mut Vec<Members>) {
+        self.facts.publish(id);
+        self.facts.origins.objects[id].visibility = Visibility::Exposed;
+        self.facts.mark(Fact::Origin(id));
+        if let Some(array) = self.allocation_layout(id) {
+            self.facts.add_source(DynamicSource::DynamicArray);
+            self.make_dynamic(array);
+        }
+        if self.index.has_class_inheritance
+            && let Origin::Input(owner, Port::Class(class, home)) =
+                self.facts.origins.objects[id].name
+            && let Some(parent) = self.index.class(class).parent
+        {
+            outgoing.push(self.facts.input(owner, Port::Class(parent, home)).members());
+        }
+        let mut rows = Cursor::All(self.facts.origins.objects[id].slots);
+        while let Some((key, slot)) = rows.entry(&self.facts.origins.slots) {
+            let value = self.facts.values[slot];
+            let members = value.origin.members();
+            if members != Members::Empty {
+                outgoing.push(members);
+            }
+            self.observe_exposed_slot(key, value.ty);
+        }
+    }
+}
 
 impl Solver<'_, '_> {
     pub(in crate::engine::solve) fn expose(&mut self, bases: Provenance) {
-        let mut pending = self.facts.origins.ids(bases).collect::<Vec<_>>();
-        while let Some(id) = pending.pop() {
-            let object = &self.facts.origins.objects[id];
-            if object.visibility.exposed() {
-                continue;
-            }
-            self.facts.publish(id);
-            self.facts.origins.objects[id].visibility = Visibility::Exposed;
-            self.facts.mark(Fact::Origin(id));
-            if let Some(array) = self.allocation_layout(id) {
-                self.facts.add_source(DynamicSource::DynamicArray);
-                self.make_dynamic(array);
-            }
-            let mut rows = Cursor::All(self.facts.origins.objects[id].slots);
-            while let Some((key, slot)) = rows.entry(&self.facts.origins.slots) {
-                let value = self.facts.values[slot];
-                pending.extend(self.facts.origins.ids(value.origin));
-                self.observe_exposed_slot(key, value.ty);
-            }
-        }
+        let mut visits = closure::Visits::empty();
+        closure::close(self, bases.members(), &mut visits);
     }
 
     fn observe_exposed_slot(&mut self, key: Selector, ty: Ty) {
@@ -197,8 +226,8 @@ impl Solver<'_, '_> {
                     solver.facts.write(solver.types, loc, needed);
                 }
             }
-            if solver.facts.origins.objects[base].visibility.exposed() {
-                solver.expose(value.origin);
+            let mut visits = closure::Visits::empty();
+            if closure::expose_written(solver, base, value.origin.members(), &mut visits) {
                 solver.observe_exposed_slot(key, value.ty);
             }
         });
