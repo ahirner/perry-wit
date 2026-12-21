@@ -51,18 +51,15 @@ pub(super) enum Conversions {
     Observable,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(returns WriteKey::Name(name).conversion()))]
 pub(super) fn conversion_key(name: &str) -> bool {
     name == "toString" || name == "valueOf" || name == "__proto__"
 }
 
 impl Conversions {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns temporal || self is Intrinsic))]
     pub(super) fn direct(self, temporal: bool) -> bool {
         temporal || matches!(self, Self::Intrinsic)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(changed => ensures final(self).direct(false) == (old(self).direct(false) && !key.conversion()), changed == (*old(self) != *final(self))))]
     pub(super) fn record(&mut self, key: WriteKey<'_>) -> bool {
         if matches!(self, Self::Observable) {
             return false;

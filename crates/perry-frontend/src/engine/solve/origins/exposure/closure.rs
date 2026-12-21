@@ -147,6 +147,6 @@ pub(super) fn expose_written<T: ExposeTarget>(
         return false;
     }
     close(target, written, visits);
-    proof! { finish_exposed_write(old(target), target, base, written); }
+    proof! { closure(old(target), written).incremental_write(target.exposed(), base); }
     true
 }

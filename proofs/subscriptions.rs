@@ -7,6 +7,10 @@ mod ordering {
     }
     pub(super) proof fn ordered_unique(s: Seq<Reader>) requires ordered(s) ensures s.no_duplicates() { reveal(ordered); }
     pub(super) broadcast proof fn ordered_short(s: Seq<Reader>) requires s.len() <= 1 ensures #[trigger] ordered(s) { reveal(ordered); }
+    pub(super) broadcast proof fn fact_unique(a: Fact, b: Fact)
+        requires usize::BITS == 64,
+        ensures #[trigger] a.address() == #[trigger] b.address() <==> a == b,
+    {}
     pub(super) open spec fn partitioned(s: Seq<Reader>, x: Reader, lo: int, hi: int) -> bool {
         &&& 0 <= lo <= hi <= s.len() && ordered(s)
         &&& forall |i: int| 0 <= i < lo ==> (#[trigger] s[i]).priority() < x.priority()
@@ -30,7 +34,7 @@ mod ordering {
     }
 }
 use ordering::{ordered, partitioned, inserted, place};
-broadcast use { Fact::unique, ordering::ordered_short, crate::coverage::prefixes };
+broadcast use { ordering::fact_unique, ordering::ordered_short, crate::coverage::prefixes };
 
 pub(super) trait ReaderSequence: Sized { spec fn sequence(&self) -> Seq<Reader>; }
 pub(super) open spec fn offers<B: ReaderSequence>(p: B, q: B, readers: Seq<Reader>) -> bool { q.sequence() =~= p.sequence() + readers }

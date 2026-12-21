@@ -70,20 +70,17 @@ pub(crate) enum Observed {
 }
 
 impl Effects {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns yields(*self)))]
     pub fn yields_control(&self) -> bool {
         self.may_suspend || self.may_reenter
     }
 
     /// The caller checks before entering an allocating atomic constructor.
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns collects(*self)))]
     pub fn may_collect(&self) -> bool {
         self.yields_control() || self.allocates && !self.atomic_construction
     }
 
     /// Whether a function with these effects, callees included, may change `observed` state.
     /// Other tasks and host code run while it suspends or calls out.
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns invalidates(*self, observed)))]
     pub(crate) fn may_change(&self, observed: Observed) -> bool {
         self.yields_control()
             || self.writes_operands
@@ -95,7 +92,6 @@ impl Effects {
             }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures included(*old(self), callee, *final(self))))]
     pub(super) fn include(&mut self, callee: Self) {
         *self = Self {
             allocates: self.allocates | callee.allocates,

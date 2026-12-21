@@ -3,24 +3,8 @@ use crate::closure::{Closure, closed};
 use crate::marks;
 use crate::{space, work};
 
-mod base {
-    use super::OriginId;
-    use vstd::prelude::*;
-    verus! {
-        broadcast use vstd::seq_lib::lemma_seq_contains_after_push;
-        pub(super) broadcast proof fn pop_push<T>(s: Seq<T>)
-            requires s.len() > 0, ensures (#[trigger] s.subrange(0, s.len() - 1)).push(s.last()) =~= s, {}
-        pub(super) broadcast proof fn push_at_len<T>(s: Seq<T>, x: T)
-            ensures (#[trigger] s.push(x))[s.len() as int] == x, {}
-        pub(super) broadcast proof fn pop_already_covered(exposed: ISet<OriginId>, s: Seq<OriginId>)
-            requires s.len() > 0, exposed.contains(s.last()),
-            ensures #[trigger] exposed.union(s.subrange(0, s.len() - 1).to_iset()) =~= exposed.union(s.to_iset()),
-        { assert(s.subrange(0, s.len() - 1).push(s.last()) =~= s); }
-    }
-}
-
 verus! {
-broadcast use { vstd::seq_lib::lemma_seq_contains_after_push, base::pop_push, base::push_at_len, base::pop_already_covered };
+broadcast use crate::coverage::stack_ops;
 
 // --- Monotone bitmap potential & work accounting ---
 
@@ -286,12 +270,5 @@ pub(super) open spec fn write_post<T: ExposeModel>(a: &T, b: &T, base: OriginId,
     let step = target_step(a);
     marks_ok(a, b, b.exposed(), v0, v1) && a.exposed() <= b.exposed() && closed(b.exposed(), step)
         && forall |m: ISet<OriginId>| a.exposed() <= m && #[trigger] closed(m, step) ==> b.exposed() <= m
-}
-proof fn finish_exposed_write<T: ExposeModel>(a: &T, b: &T, base: OriginId, written: Members)
-    requires write_pre(a, base, written), a.exposed().contains(base), same_graph(a, b), closure(a, written).least(b.exposed()),
-    ensures a.exposed() <= b.exposed(), closed(b.exposed(), target_step(a)),
-        forall |m: ISet<OriginId>| a.exposed() <= m && #[trigger] closed(m, target_step(a)) ==> b.exposed() <= m,
-{
-    closure(a, written).incremental_write(b.exposed(), base);
 }
 }

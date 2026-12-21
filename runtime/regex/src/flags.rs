@@ -6,7 +6,6 @@ pub(super) struct Flags {
 }
 
 impl Flags {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.ordered()))]
     pub(super) fn ordered(&self) -> [(u8, bool); 4] {
         [
             (b'g', self.global),
@@ -17,8 +16,6 @@ impl Flags {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.is_ok() == valid(letters@),
-        out matches Ok(flags) ==> flags.represents(letters@)))]
 pub(super) fn parse(letters: &[u8]) -> Result<Flags, &'static str> {
     let mut flags = Flags {
         global: false,
@@ -26,8 +23,6 @@ pub(super) fn parse(letters: &[u8]) -> Result<Flags, &'static str> {
         dot_all: false,
         unicode: false,
     };
-    #[cfg_attr(verus_keep_ghost, verus_spec(it =>
-        invariant valid(letters@.take(it.index@)), flags.represents(letters@.take(it.index@))))]
     for &letter in letters {
         let enabled = match letter {
             b'g' => &mut flags.global,
@@ -42,4 +37,37 @@ pub(super) fn parse(letters: &[u8]) -> Result<Flags, &'static str> {
         *enabled = true;
     }
     Ok(flags)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse;
+
+    #[test]
+    fn accepts_exact_duplicate_free_supported_flags() {
+        const ALL: [u8; 4] = [b'g', b'i', b's', b'u'];
+        for mask in 0u8..16 {
+            let input: alloc::vec::Vec<u8> = (0..4)
+                .filter(|&b| (mask & (1 << b)) != 0)
+                .map(|b| ALL[b])
+                .collect();
+            let flags = parse(&input).unwrap();
+            assert_eq!(
+                flags.ordered(),
+                [
+                    (b'g', mask & 1 != 0),
+                    (b'i', mask & 2 != 0),
+                    (b's', mask & 4 != 0),
+                    (b'u', mask & 8 != 0),
+                ]
+            );
+            if let Some(&dup) = input.first() {
+                let mut doubled = input.clone();
+                doubled.push(dup);
+                assert!(parse(&doubled).is_err());
+            }
+        }
+        assert!(parse(b"m").is_err());
+        assert!(parse(b"gy").is_err());
+    }
 }

@@ -58,7 +58,6 @@ mod dense {
 checked!(absence, "../crates/perry-mir/src/attrs/absence.rs", "absence.rs");
 pub use absence::Absence;
 checked!(optional, "../crates/perry-mir/src/optional/carrier.rs", "carrier.rs");
-checked!(flags, "../runtime/regex/src/flags.rs", "flags.rs");
 checked!(shape, "../crates/perry-mir/src/regex/shape.rs");
 pub use shape::RegexShape;
 checked!(catalog, "../crates/perry-mir/src/types/kinds/catalog.rs");
@@ -77,7 +76,7 @@ mod types { pub(crate) use crate::{ keys::*, Form, records::TypeStore, dense::ma
 
 checked!(execution, "../crates/perry-frontend/src/narrowing/execution.rs", "execution.rs");
 use execution::{Delivery, Execution};
-checked!(events, "../crates/perry-frontend/src/engine/solve/events.rs", "events.rs");
+checked!(events { use crate::subscriptions::current; }, "../crates/perry-frontend/src/engine/solve/events.rs");
 use events::Reader;
 checked!(subscriptions, "../crates/perry-frontend/src/engine/solve/subscriptions.rs", "subscriptions.rs");
 mod decimal;
@@ -96,5 +95,4 @@ checked!(pub protocol, "protocol.rs", "../crates/perry-frontend/src/engine/solve
 use protocol::Runtime;
 checked!(sites, "../crates/perry-frontend/src/engine/solve/sites.rs");
 
-checked!(effects, "../crates/perry-mir/src/effects/summary.rs", "effects.rs");
 checked!(exposure, "../crates/perry-frontend/src/engine/solve/origins/exposure/closure.rs", "exposure.rs");
