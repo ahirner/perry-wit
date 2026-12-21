@@ -12,7 +12,7 @@ mod dense;
 pub(crate) use dense::IdxVec;
 pub(in crate::engine) use dense::materialize;
 mod bitmap;
-pub(in crate::engine) use bitmap::Bitmap;
+pub(crate) use bitmap::Bitmap;
 use keys::sealed;
 pub(crate) use keys::*;
 

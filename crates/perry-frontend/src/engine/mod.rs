@@ -1,6 +1,6 @@
 //! Data-oriented monomorphization and type-inference engine over dense indices.
 use self::types::Idx;
-pub(crate) type BitSet = bit_set::BitSet<u64>;
+pub(crate) type BitSet = types::Bitmap;
 pub(crate) mod boundary;
 pub(crate) mod builtins;
 mod instances;

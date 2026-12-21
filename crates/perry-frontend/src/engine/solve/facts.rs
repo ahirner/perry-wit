@@ -32,7 +32,9 @@ pub(super) struct ResolvedFacts {
 /// Facts shared by all reachable functions and their module initializer.
 #[derive(Debug, Default)]
 pub(crate) struct ProgramFlags {
-    sources: BitSet,
+    /// Inline scalar bitmask (following `cranelift-bitset`'s `ScalarBitSet` pattern) for the
+    /// fixed `DynamicSource` flags without heap allocation.
+    sources: u64,
     pub(crate) homes: Homes,
     pub(crate) reads_function_name: bool,
     pub(crate) reads_function_length: bool,
@@ -47,7 +49,7 @@ pub(crate) struct ProgramFlags {
 
 impl ProgramFlags {
     pub(super) fn observes(&self, source: DynamicSource) -> bool {
-        self.sources.contains(source.index())
+        (self.sources & (1u64 << source.index())) != 0
     }
     pub(crate) fn sparse_arrays(&self) -> bool {
         self.observes(DynamicSource::SparseArrays)
@@ -113,9 +115,11 @@ impl Facts {
 
     pub(super) fn add_source(&mut self, source: DynamicSource) {
         use DynamicSource::*;
-        if !self.flags.sources.insert(source.index()) {
+        let mask = 1u64 << source.index();
+        if (self.flags.sources & mask) != 0 {
             return;
         }
+        self.flags.sources |= mask;
         // A dynamic write can leave a hole only if a compiled array also escaped.
         if matches!(source, DynamicArray | DynamicElementWrite) {
             if self.flags.observes(DynamicArray) && self.flags.observes(DynamicElementWrite) {

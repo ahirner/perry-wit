@@ -1334,7 +1334,6 @@ source = "git+https://github.com/PerryTS/perry?rev=f2e113e9b19f7cab65c782e341e3f
 name = "perry-frontend"
 version = "0.1.0"
 dependencies = [
- "bit-set",
  "hashbrown 0.17.2",
  "indexmap",
  "perry-contract",

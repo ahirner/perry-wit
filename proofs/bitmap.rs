@@ -18,6 +18,12 @@ proof fn bv_u64_set(w: u64, b: u32, j: u32)
 {}
 
 #[verifier::bit_vector]
+proof fn bv_u64_clear(w: u64, b: u32, j: u32)
+    requires b < 64, j < 64,
+    ensures (((w & !(1u64 << b)) & (1u64 << j)) != 0) == ((w & (1u64 << j)) != 0 && j != b),
+{}
+
+#[verifier::bit_vector]
 proof fn bv_bit_step(b: u32, k: u32)
     requires k < 32,
     ensures
@@ -95,6 +101,44 @@ impl Bitmap {
         &&& after.view() =~= self.view().insert(index)
         &&& self.words_len() <= after.words_len()
         &&& after.words_len() == self.words_len() || after.words_len() <= (index / 64) + 1
+    }
+
+    pub(crate) open spec fn removed(self, after: Self, index: usize, removed: bool) -> bool {
+        &&& removed == self.has(index)
+        &&& !removed ==> after == self
+        &&& after.view() =~= self.view().remove(index)
+        &&& after.words_len() <= self.words_len()
+    }
+}
+
+proof fn lemma_bitmap_trim(a: Bitmap, b: Bitmap)
+    requires a.words@.len() > 0, a.words@.last() == 0u64, b.words@ =~= a.words@.drop_last(),
+    ensures b.view() =~= a.view(),
+{
+    assert forall |i: usize| #[trigger] b.view().contains(i) <==> a.view().contains(i) by {
+        if i / 64 == b.words@.len() { bv_u64_set(0u64, 0u32, (i % 64) as u32); }
+    }
+}
+
+proof fn lemma_bitmap_remove(a: Bitmap, b: Bitmap, index: usize, prior: u64)
+    requires
+        a.has(index),
+        b.words@.len() == a.words@.len(),
+        (index / 64) < a.words@.len(),
+        prior == a.words@[(index / 64) as int],
+        b.words@[(index / 64) as int] == (prior & !(1u64 << ((index % 64) as u32))),
+        forall |k: int| 0 <= k < b.words@.len() && k != (index / 64) as int ==>
+            #[trigger] b.words@[k] == a.words@[k],
+    ensures a.removed(b, index, true),
+{
+    let w = index / 64;
+    let bit = (index % 64) as u32;
+    assert forall |i: usize| #[trigger] b.view().contains(i) <==> a.view().remove(index).contains(i) by {
+        if i / 64 == w {
+            let j = (i % 64) as u32;
+            bv_u64_clear(prior, bit, j);
+            assert((j == bit) == (i == index));
+        }
     }
 }
 
