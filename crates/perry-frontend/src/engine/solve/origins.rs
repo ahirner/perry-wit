@@ -311,6 +311,10 @@ impl Origins {
             .copied()
     }
 
+    pub(super) fn has_reconfigured(&self) -> bool {
+        !self.reconfigured.is_empty()
+    }
+
     fn owner(&self, name: Origin) -> InstanceId {
         match name {
             Origin::Input(owner, _) | Origin::Load(Site { owner, .. }, ..) => owner,

@@ -785,6 +785,85 @@ class Scale {
     t(() => Reflect.defineProperty(Object.freeze([1]), "0", { value: 2 })), t(() => Reflect.defineProperty(Object.seal([1]), "0", { value: 2 })),
     t(() => Reflect.defineProperty(Object.preventExtensions([1]), "1", { value: 2, writable: true, enumerable: true, configurable: true })),
     t(() => Reflect.defineProperty(Object.seal([1, 2]), "length", { value: 0 })));
+
+  // ArraySetLength partial truncation preserves requested writable: false, reconfigured array
+  // elements/records observe exact descriptor semantics, and length coerces twice (ToUint32, ToNumber).
+  const partial = [10, 20, 30];
+  Object.defineProperty(partial, "1", { configurable: false });
+  const shrunk = Reflect.defineProperty(partial, "length", { value: 1, writable: false });
+  const partialLen = Object.getOwnPropertyDescriptor(partial, "length");
+  const single = [42];
+  Object.defineProperty(single, "0", { value: 7, writable: false, enumerable: false, configurable: false });
+  const sparse = [1, , 3];
+  let acc = 5;
+  Object.defineProperty(sparse, "1", { get() { return acc; }, set(v: number) { acc = v; }, enumerable: true, configurable: true });
+  sparse[1] = 8;
+  const closedRecord = { property: 1 };
+  Object.defineProperty(closedRecord, "property", { value: 1001, writable: false, enumerable: false, configurable: false });
+  let calls = 0;
+  const lateFreeze = [1, 2];
+  const lengthCoercer = {
+    valueOf() {
+      calls++;
+      if (calls !== 1) Object.defineProperty(lateFreeze, "length", { writable: false });
+      return lateFreeze.length;
+    },
+  };
+  const dpErr = t(() => Object.defineProperty(lateFreeze, "length", { value: lengthCoercer, writable: true }));
+  const dpCalls = calls;
+  const lateReflect = [1, 2];
+  calls = 0;
+  const reflectRes = Reflect.defineProperty(lateReflect, "length", {
+    value: {
+      valueOf() {
+        calls++;
+        if (calls !== 1) Object.defineProperty(lateReflect, "length", { writable: false });
+        return lateReflect.length;
+      },
+    },
+    writable: true,
+  });
+  const hints: string[] = [];
+  const setArr = [1, 2, 3];
+  const primLen: any = {};
+  primLen[Symbol.toPrimitive] = (hint: string) => {
+    hints.push(hint);
+    Object.defineProperty(setArr, "length", { writable: false });
+    return 0;
+  };
+  const setErr = t(() => { setArr.length = primLen; });
+  const setHints = hints.join(",");
+  const reflectSetArr = [1, 2, 3];
+  const rHints: string[] = [];
+  const rPrimLen: any = {};
+  rPrimLen[Symbol.toPrimitive] = (hint: string) => {
+    rHints.push(hint);
+    Object.defineProperty(reflectSetArr, "length", { writable: false });
+    return 0;
+  };
+  const rSetRes = Reflect.set(reflectSetArr, "length", rPrimLen);
+  console.log(
+    "array-descriptors",
+    shrunk,
+    partial.length,
+    2 in partial,
+    partialLen?.writable,
+    single[0],
+    Object.keys(single).join(","),
+    JSON.stringify(single),
+    t(() => { single[0] = 9; }),
+    sparse[1],
+    JSON.stringify(sparse),
+    JSON.stringify(Object.getOwnPropertyDescriptor(closedRecord, "property")),
+    dpErr,
+    dpCalls,
+    reflectRes,
+    calls,
+    setErr,
+    setHints,
+    rSetRes,
+    rHints.join(","),
+  );
 }
 {
   // Integrity levels, nullish conversions and object keys converted with their `toString`.

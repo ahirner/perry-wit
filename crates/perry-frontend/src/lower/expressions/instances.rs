@@ -473,6 +473,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             (Boxed { arm, env }, _) => self.boxed_function(ctx, arm, env)?,
             (ResultType(ty) | TypedArray(ty), _) => {
                 let spread = matches!(expr, Expr::ObjectSpread { .. });
+                let dynamic_aggregate = ty == Ty::DYNAMIC
+                    && matches!(
+                        expr,
+                        Expr::ObjectSpread { .. }
+                            | Expr::Array(..)
+                            | Expr::ArraySpread(_)
+                            | Expr::New { .. }
+                    );
                 let ty = match expected {
                     Some(context)
                         if spread && collections::iterable_record(ctx, context).is_some() =>
@@ -483,8 +491,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         )
                     }
                     Some(context)
-                        if !(spread && ty == Ty::DYNAMIC
-                            || self.shapes.types.source.is_promise_ty(ty))
+                        if !(dynamic_aggregate || self.shapes.types.source.is_promise_ty(ty))
                             && matches!(
                                 Kind::of(ctx, present_type(ctx, context)),
                                 Some(

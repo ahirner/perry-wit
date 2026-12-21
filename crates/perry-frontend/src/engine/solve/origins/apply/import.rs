@@ -71,6 +71,7 @@ fn has_argument_key(key: Selector) -> bool {
             | Selector::Own(_, Property::Argument(_))
             | Selector::Enumerated(_, Property::Argument(_))
             | Selector::Absent(Property::Argument(_))
+            | Selector::Reconfigured(Property::Argument(_))
     )
 }
 

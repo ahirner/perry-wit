@@ -88,6 +88,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(self.instance_type(s.inst, class_inst));
         }
         if class_name == "Array" {
+            if self.array_reconfigured(s.inst, expr) {
+                return Ok(self.dynamic_array_site(s.inst, expr, args, &arg_tys));
+            }
             let array = self.alloc_expr_cell(s.inst, expr, CellKind::Array)?;
             if let [element] = self.eval_type_args(s.inst, type_args).as_slice() {
                 self.infer_element_write(array, &[*element]);

@@ -845,6 +845,14 @@ impl<'h> Solver<'h, '_> {
     }
 
     fn define(&mut self, site: Site, target: Value, k: Property, descriptor: Value) {
+        if !self.runs_natively(site.owner) {
+            self.store(
+                site.owner,
+                target.origin,
+                Selector::Reconfigured(k),
+                Value::scalar(Ty::VOID),
+            );
+        }
         for (field, part) in DESCRIPTOR_FIELDS {
             if let Some(ty) =
                 builtins::property_type(self.ctx, self.decls, self.types, descriptor.ty, field)

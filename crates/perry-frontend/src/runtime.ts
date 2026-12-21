@@ -720,6 +720,16 @@ export function assignProperty(target: unknown, name: unknown, value: unknown): 
   return value;
 }
 
+export function assignPropertyWithLength(target: unknown, name: unknown, value: unknown): any {
+  if (Array.isArray(target) && name === "length" && isObject(value)) {
+    const own: any = Object.getOwnPropertyDescriptor(target, "length");
+    if (own !== undefined && own.writable) {
+      value = arrayLength(value);
+    }
+  }
+  return assignProperty(target, name, value);
+}
+
 export function ordinarySet(target: unknown, key: unknown, value: unknown, self: any): boolean {
   if (target === null) throw new TypeError("Cannot set properties of null");
   const name: any = propertyKey(key);
@@ -756,7 +766,7 @@ export function ordinarySet(target: unknown, key: unknown, value: unknown, self:
   if (!("value" in existing) || !existing.writable) {
     return false;
   }
-  return Reflect.defineProperty(self, name, { value: value });
+  return Reflect.defineProperty(self, name, arrayDescriptor(self, name, { value: value }));
 }
 
 export function setSuper(target: unknown, key: unknown, value: unknown, receiver: unknown): any {
@@ -803,13 +813,38 @@ export function descriptor(attributes: unknown): any {
   return fields;
 }
 
+/** ArraySetLength steps 3–5: ToUint32(value) then ToNumber(value), throwing RangeError on mismatch. */
+function arrayLength(value: unknown): number {
+  const next = toNumber(value) >>> 0;
+  const number = toNumber(value);
+  if (next !== number) {
+    throw new RangeError("Invalid array length");
+  }
+  return next;
+}
+
+/** Coerce `fields.value` in ArraySetLength's order before the native definition runs. */
+export function arrayDescriptor(target: unknown, name: unknown, fields: any): any {
+  if (
+    Array.isArray(target) &&
+    name === "length" &&
+    isObject(fields) &&
+    "value" in fields &&
+    !("get" in fields) &&
+    !("set" in fields)
+  ) {
+    fields.value = arrayLength(fields.value);
+  }
+  return fields;
+}
+
 /** Object.defineProperty. */
 export function defineProperty(target, key, attributes): any {
   if (!isObject(target)) {
     return Object.defineProperty(target, key, attributes);
   }
   const name: any = propertyKey(key);
-  return Object.defineProperty(target, name, descriptor(attributes));
+  return Object.defineProperty(target, name, arrayDescriptor(target, name, descriptor(attributes)));
 }
 
 /**
@@ -821,16 +856,20 @@ export function defineProperties(target, properties): any {
     return Object.defineProperties(target, properties);
   }
   const keys: any = Reflect.ownKeys(properties);
-  const fields: unknown = {};
+  const pairs: unknown[] = [];
   for (let i = 0; i < keys.length; i++) {
     const key: any = keys[i];
     if (json_enumerable_property(properties, key)) {
       const read: any = descriptor(properties[key]);
       Object.defineProperty({}, key, read);
-      Object.defineProperty(fields, key, { value: read, enumerable: true });
+      pairs.push(key, read);
     }
   }
-  return Object.defineProperties(target, fields);
+  for (let i = 0; i < pairs.length; i += 2) {
+    const key: any = pairs[i];
+    Object.defineProperty(target, key, arrayDescriptor(target, key, pairs[i + 1]));
+  }
+  return target;
 }
 
 /**

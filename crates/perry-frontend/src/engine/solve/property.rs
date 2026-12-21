@@ -78,6 +78,9 @@ pub(super) enum Selector {
     Integrity,
     /// A deletion needs absence storage on fixed fields. Arrays track holes separately.
     Absent(Property),
+    /// A descriptor definition (`Object.defineProperty` / `Reflect.defineProperty`) can install
+    /// non-default attributes or accessors that fixed record or array layouts cannot represent.
+    Reconfigured(Property),
     /// Only the caller can establish whether a symbolic input has this property.
     Lookup(Probe),
     Has(Property),
@@ -270,6 +273,7 @@ impl Selector {
             Self::Own(_, k) => k,
             Self::Enumerated(_, k) => k,
             Self::Absent(k) => k,
+            Self::Reconfigured(k) => k,
             _ => return self,
         };
         *key = key.import_property(types, ctx, call);
@@ -288,7 +292,7 @@ pub(super) fn exclusive_data<T: TypeStore>(
     for (selector, id) in candidates {
         match selector {
             Selector::Member(Part::Data, k) if k == field => slot = Some(id),
-            Selector::Member(_, k) | Selector::Absent(k) => {
+            Selector::Member(_, k) | Selector::Absent(k) | Selector::Reconfigured(k) => {
                 if k.overlaps(field, types) {
                     return None;
                 }

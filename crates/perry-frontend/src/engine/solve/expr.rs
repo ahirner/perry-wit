@@ -1001,6 +1001,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             | Expr::ObjectSeal(value)
             | Expr::ObjectPreventExtensions(value) => {
                 if matches!(value.as_ref(), Expr::Array(items, _) if items.is_empty()) {
+                    if self.array_reconfigured(s.inst, value) {
+                        self.record_site(s.inst, value, SiteResolution::ResultType(Ty::DYNAMIC));
+                        return Ok(Ty::DYNAMIC);
+                    }
                     let array = self.types.array(Ty::DYNAMIC);
                     self.record_site(s.inst, value, SiteResolution::TypedArray(array));
                     return Ok(array);

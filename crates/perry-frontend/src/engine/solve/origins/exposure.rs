@@ -74,18 +74,28 @@ impl Solver<'_, '_> {
         }
     }
 
-    fn require_accessor(&mut self, base: OriginId, key: Property) {
+    fn affects_array(&self, key: Property) -> bool {
+        key.overlaps(Property::Element, self.types)
+            || matches!(key, Property::Field(name) if self.types.name_str(name) == "length")
+    }
+
+    fn reconfigure(&mut self, base: OriginId, key: Property) {
         match self.facts.origins.objects[base].name {
-            // Callers share the instruction that allocates the record, including its layout.
+            // Callers share the instruction that allocates the record or array, including its layout.
             Origin::Alloc(site) => {
-                if let Some(SiteResolution::ResultType(ty)) = self.allocation_site(base)
-                    && let Some(fields) = self.types.closed_record(ty)
-                    && self
-                        .types
-                        .object_slice(fields)
-                        .iter()
-                        .any(|f| key.overlaps(Property::Field(f.name), self.types))
-                {
+                let affects = match self.allocation_site(base) {
+                    Some(SiteResolution::ResultType(ty)) => {
+                        self.types.closed_record(ty).is_some_and(|fields| {
+                            self.types
+                                .object_slice(fields)
+                                .iter()
+                                .any(|f| key.overlaps(Property::Field(f.name), self.types))
+                        })
+                    }
+                    Some(SiteResolution::TypedArray(_)) => self.affects_array(key),
+                    _ => false,
+                };
+                if affects {
                     let allocation = self
                         .facts
                         .intern(Origin::Alloc(Site::new(site.owner, site.operation)));
@@ -94,9 +104,10 @@ impl Solver<'_, '_> {
                     }
                 }
             }
-            // A boxed callback can be reached without a direct edge to its caller.
+            // A boxed callback or first-class reflective builtin can be reached without a direct
+            // edge to its caller.
             Origin::Input(owner, Port::Parameter(_) | Port::Receiver)
-                if self.instances[owner].invocation == Invocation::Boxed =>
+                if self.instances[owner].invocation.boxed() =>
             {
                 let name = match key {
                     Property::Field(name) => Some(name),
@@ -104,6 +115,9 @@ impl Solver<'_, '_> {
                 };
                 if self.facts.origins.escaped_accessors.insert(name) {
                     self.facts.mark(Fact::EscapedAccessor(name));
+                }
+                if self.affects_array(key) {
+                    self.facts.add_source(DynamicSource::ReconfiguredArray);
                 }
             }
             _ => {}
@@ -194,10 +208,10 @@ impl Solver<'_, '_> {
                     }
                 });
             }
-            if let Member(Getter | Setter, property) = key
+            if let Member(Getter | Setter, property) | Selector::Reconfigured(property) = key
                 && !matches!(property, Property::AnySymbol | Property::Symbol(_))
             {
-                solver.require_accessor(base, property);
+                solver.reconfigure(base, property);
             }
             if !solver.facts.write_slot(solver.types, slot, value) {
                 return;

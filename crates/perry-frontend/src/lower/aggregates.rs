@@ -111,6 +111,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         args: &'s [Expr],
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
+        if expected.is_some_and(|ty| present_type(ctx, ty).deref(ctx).is::<JsonType>()) {
+            let json: TypeHandle = JsonType::get(ctx).into();
+            let mut values = Vec::with_capacity(args.len());
+            for arg in args {
+                values.push(self.dynamic_operand(ctx, arg)?);
+            }
+            let packed = self.emit_value(ArrayNewOp::new(ctx, json, values), ctx);
+            return Ok(self.intrinsic(ctx, Intrinsic::JsonArrayConstruct, vec![packed]));
+        }
         let [arg] = args else {
             return self.array_literal(ctx, args, expected);
         };
@@ -164,6 +173,22 @@ impl<'s> FunctionBuilder<'s, '_> {
         items: &'s [Expr],
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
+        if expected.is_some_and(|ty| present_type(ctx, ty).deref(ctx).is::<JsonType>()) {
+            let json: TypeHandle = JsonType::get(ctx).into();
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                values.push(self.dynamic_operand(ctx, item)?);
+            }
+            if values.len() == 1 {
+                let empty = self.emit_value(ArrayNewOp::new(ctx, json, vec![]), ctx);
+                let array = self.intrinsic(ctx, Intrinsic::JsonArrayConstruct, vec![empty]);
+                let packed = self.emit_value(ArrayNewOp::new(ctx, json, values), ctx);
+                self.intrinsic(ctx, Intrinsic::JsonArrayPush, vec![array, packed]);
+                return Ok(array);
+            }
+            let packed = self.emit_value(ArrayNewOp::new(ctx, json, values), ctx);
+            return Ok(self.intrinsic(ctx, Intrinsic::JsonArrayConstruct, vec![packed]));
+        }
         let element = expected
             .and_then(|ty| perry_mir::typed::<ArrayType>(ctx, present_type(ctx, ty)))
             .map(|array| array.deref(ctx).element());

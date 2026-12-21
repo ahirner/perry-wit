@@ -45,6 +45,8 @@ runtime_functions! {
     Join = "join",
     /// `defineProperty(target, key, attributes)`.
     DefineProperty = "defineProperty",
+    /// `reflectDefineProperty(target, key, attributes)`.
+    ReflectDefineProperty = "reflectDefineProperty",
     /// `defineProperties(target, properties)`.
     DefineProperties = "defineProperties",
     /// `create(prototype, properties)`, Object.create.
@@ -79,6 +81,7 @@ runtime_functions! {
     OrdinaryGet = "ordinaryGet",
     OrdinaryInstanceOf = "ordinaryInstanceOf",
     AssignProperty = "assignProperty",
+    AssignPropertyWithLength = "assignPropertyWithLength",
     SetSuper = "setSuper",
 }
 

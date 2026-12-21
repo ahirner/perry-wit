@@ -89,6 +89,10 @@ impl Facts {
         self.conversions
     }
 
+    pub(super) fn has_conversion_hooks(&self) -> bool {
+        !self.conversions.direct(false)
+    }
+
     pub(super) fn write_key(&mut self, key: WriteKey<'_>) {
         use crate::engine::boundary::script_member;
         use WriteKey::*;

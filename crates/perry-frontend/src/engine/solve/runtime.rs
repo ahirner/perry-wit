@@ -7,7 +7,12 @@ impl Runtime {
     fn uses_primitive_conversion(self) -> bool {
         matches!(
             self,
-            Self::ToPrimitive | Self::Join | Self::DefineProperty | Self::ErrorToString
+            Self::ToPrimitive
+                | Self::Join
+                | Self::DefineProperty
+                | Self::ReflectDefineProperty
+                | Self::DefineProperties
+                | Self::ErrorToString
         )
     }
 
@@ -17,6 +22,7 @@ impl Runtime {
             JsonHasProperty => Some(Self::HasProperty),
             JsonDescriptor => Some(Self::GetOwnPropertyDescriptor),
             JsonDefineProperty => Some(Self::DefineProperty),
+            JsonReflectDefineProperty => Some(Self::ReflectDefineProperty),
             JsonDefineProperties => Some(Self::DefineProperties),
             JsonCreateWith => Some(Self::Create),
             JsonArrayJoin => Some(Self::Join),
@@ -112,7 +118,17 @@ impl<'h> Solver<'h, '_> {
     pub(super) fn plan_property_calls(&mut self) -> Result<()> {
         if self.facts.flags.observes(DynamicSource::BoxedCall) {
             self.require_shared(Runtime::OrdinaryGet)?;
-            self.require_shared(Runtime::AssignProperty)?;
+            let coerced = self.facts.has_conversion_hooks()
+                || self.facts.origins.has_reconfigured()
+                || self.facts.flags.observes(DynamicSource::ReconfiguredArray);
+            if coerced {
+                let target = self.runtime_instance(Runtime::AssignPropertyWithLength, None)?;
+                self.generated_calls
+                    .shared
+                    .insert(Runtime::AssignProperty, target);
+            } else {
+                self.require_shared(Runtime::AssignProperty)?;
+            }
         }
         if self.facts.flags.shows_descriptors && self.facts.flags.reads_prototype {
             // A descriptor of a built-in prototype's configurable data property shows the getter
@@ -168,10 +184,15 @@ impl<'h> Solver<'h, '_> {
         let operands = operands.unwrap_or_default();
         if matches!(
             function,
-            Runtime::DefineProperty | Runtime::DefineProperties | Runtime::Create
+            Runtime::DefineProperty
+                | Runtime::ReflectDefineProperty
+                | Runtime::DefineProperties
+                | Runtime::Create
         ) {
             self.plan_runtime_call(caller, function)?;
-            if let (Runtime::DefineProperty, [_, key, ..]) = (function, operands) {
+            if let (Runtime::DefineProperty | Runtime::ReflectDefineProperty, [_, key, ..]) =
+                (function, operands)
+            {
                 self.reflective_call(
                     caller,
                     Runtime::ToPrimitive,

@@ -24,6 +24,7 @@ pub(super) struct Projection {
     pub(super) indirect: Option<ProjectionId>,
     parts: inventory::Parts,
     deleted: bool,
+    reconfigured: bool,
 }
 
 impl Selector {
@@ -46,10 +47,13 @@ impl Selector {
 impl Projection {
     fn computed(&self, id: ProjectionId, key: Selector) -> Option<ProjectionId> {
         match key {
-            Selector::Member(_, Property::Field(_)) | Selector::Absent(Property::Field(_)) => {
-                self.indirect
-            }
-            Selector::Member(..) | Selector::Own(..) | Selector::Absent(_) => Some(id),
+            Selector::Member(_, Property::Field(_))
+            | Selector::Absent(Property::Field(_))
+            | Selector::Reconfigured(Property::Field(_)) => self.indirect,
+            Selector::Member(..)
+            | Selector::Own(..)
+            | Selector::Absent(_)
+            | Selector::Reconfigured(_) => Some(id),
             _ => self.indirect,
         }
     }
@@ -62,12 +66,17 @@ pub(super) fn link(
     slot: LocId,
     next: Option<ProjectionId>,
 ) -> ProjectionId {
-    let (mut parts, deleted, indirect) = match next {
+    let (mut parts, deleted, reconfigured, indirect) = match next {
         Some(id) => {
             let (previous, row) = table.row(id);
-            (row.parts, row.deleted, row.computed(id, previous))
+            (
+                row.parts,
+                row.deleted,
+                row.reconfigured,
+                row.computed(id, previous),
+            )
         }
-        None => (inventory::Parts::default(), false, None),
+        None => (inventory::Parts::default(), false, false, None),
     };
     match key {
         Selector::Member(part, _) | Selector::Own(part, _) => parts.include(part),
@@ -82,6 +91,7 @@ pub(super) fn link(
             indirect,
             parts,
             deleted: deleted || matches!(key, Selector::Absent(Property::Field(_))),
+            reconfigured: reconfigured || matches!(key, Selector::Reconfigured(Property::Field(_))),
         },
     )
 }
@@ -91,6 +101,7 @@ pub(super) enum Cursor {
     Sparse {
         named: [Option<ProjectionId>; 2],
         computed: Option<ProjectionId>,
+        reconfigured: bool,
     },
 }
 
@@ -102,6 +113,7 @@ impl Cursor {
             Self::Sparse {
                 named: [first, last],
                 computed,
+                ..
             } if *first > *computed => {
                 let (key, row) = table.row(std::mem::replace(first, last.take())?);
                 return Some((key, row.slot));
@@ -152,6 +164,7 @@ impl Origins {
                 return Cursor::Sparse {
                     named: [None; 2],
                     computed: head.computed(id, first),
+                    reconfigured: head.reconfigured,
                 };
             }
             Member(..) | Own(..) | Enumerated(..) | Absent(_) | Has(_) | Holes => {
@@ -175,6 +188,7 @@ impl Origins {
         Cursor::Sparse {
             named: [exact.max(deletion), exact.min(deletion)],
             computed,
+            reconfigured: head.reconfigured,
         }
     }
 
@@ -199,7 +213,12 @@ impl Origins {
         field: Property,
     ) -> Option<LocId> {
         let mut cursor = self.candidates(target, Member(Data, field));
-        if let Cursor::Sparse { named, computed } = cursor {
+        if let Cursor::Sparse {
+            named,
+            computed,
+            reconfigured,
+        } = cursor
+        {
             if named[0].is_none() && (computed.is_none() || matches!(field, Property::Field(_))) {
                 return None;
             }
@@ -211,6 +230,11 @@ impl Origins {
             ]
             .into_iter()
             .any(|key| self.slots.locate((target, key)).is_some())
+                || reconfigured
+                    && self
+                        .slots
+                        .locate((target, Selector::Reconfigured(field)))
+                        .is_some()
             {
                 return None;
             }

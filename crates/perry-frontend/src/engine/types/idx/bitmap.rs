@@ -13,6 +13,11 @@ fn empty_word() -> u64 {
 
 impl Bitmap {
     #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.words.is_empty()
+    }
+
+    #[inline]
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.has(index)))]
     pub(crate) fn contains(&self, index: usize) -> bool {
         let word = index / 64;

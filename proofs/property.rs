@@ -63,7 +63,8 @@ pub(super) open spec fn rebased<T: RecordModel, H: Copy>(
     crate::records::keeps_types(t, z) && match (k, out) {
         (Selector::Member(x, p), Selector::Member(y, q)) | (Selector::Own(x, p), Selector::Own(y, q)) |
         (Selector::Enumerated(x, p), Selector::Enumerated(y, q)) => x == y && resolves(t, z, call, p, q),
-        (Selector::Absent(p), Selector::Absent(q)) => resolves(t, z, call, p, q),
+        (Selector::Absent(p), Selector::Absent(q))
+        | (Selector::Reconfigured(p), Selector::Reconfigured(q)) => resolves(t, z, call, p, q),
         _ => k == out,
     }
 }
@@ -75,7 +76,7 @@ pub(super) closed spec fn direct<T: RecordModel>(
     t: &T, p: Property, x: Seq<Candidate>, out: Option<LocId>, done: bool) -> bool {
     let clear = x.all(|s: Candidate| match s.0 {
         Selector::Member(_, k) => s.0 == Selector::Member(Data, p) || !intersects(t, p, k),
-        Selector::Absent(k) => !intersects(t, p, k),
+        Selector::Absent(k) | Selector::Reconfigured(k) => !intersects(t, p, k),
         _ => !matches!(s.0, Selector::Prototype|Selector::Integrity),
     });
     &&& !done ==> clear

@@ -77,6 +77,22 @@ impl<'h> Solver<'h, '_> {
         Ok(self.types.tuple(&elem_tys))
     }
 
+    pub(super) fn dynamic_array_site(
+        &mut self,
+        inst: InstanceId,
+        expr: &Expr,
+        items: &[Expr],
+        tys: &[Ty],
+    ) -> Ty {
+        for (item, &ty) in items.iter().zip(tys) {
+            self.mark_escaping_env(ty);
+            self.make_dynamic(ty);
+            self.record_coercion(inst, item, ty, Ty::DYNAMIC);
+        }
+        self.record_site(inst, expr, SiteResolution::ResultType(Ty::DYNAMIC));
+        Ty::DYNAMIC
+    }
+
     pub(super) fn array_literal(
         &mut self,
         s: &mut EvalState,
@@ -88,7 +104,9 @@ impl<'h> Solver<'h, '_> {
             Some(TyKind::Tuple(fields)) if elements.len() == self.types.ty_slice(fields).len() => {
                 return self.eval_tuple_literal(s, elements, fields);
             }
-            Some(TyKind::Array(item)) if self.infers_callable_items(item) => {
+            Some(TyKind::Array(item))
+                if self.infers_callable_items(item) && !self.array_reconfigured(s.inst, expr) =>
+            {
                 let (site, loc, cell) = self.storage_site(s.inst, expr, CellKind::Array)?;
                 site.resolution = Some(SiteResolution::TypedArray(cell));
                 let array = self.types.tracked_array_ty(item, loc);
@@ -107,6 +125,9 @@ impl<'h> Solver<'h, '_> {
         };
         if elem_tys.contains(&Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
+        }
+        if self.array_reconfigured(s.inst, expr) {
+            return Ok(self.dynamic_array_site(s.inst, expr, elements, &elem_tys));
         }
         if let Some(array) = callable {
             self.push_values(s.inst, array, elements, &elem_tys);
@@ -187,6 +208,18 @@ impl<'h> Solver<'h, '_> {
         }
         if has_bottom {
             return Ok(Ty::BOTTOM);
+        }
+        if self.array_reconfigured(s.inst, expr) {
+            self.mark_escaping_env(joined);
+            self.make_dynamic(joined);
+            for item in items {
+                if let perry_hir::ir::ArrayElement::Expr(e) = item {
+                    let ty = self.operand(e).ty;
+                    self.record_coercion(s.inst, e, ty, Ty::DYNAMIC);
+                }
+            }
+            self.record_site(s.inst, expr, SiteResolution::ResultType(Ty::DYNAMIC));
+            return Ok(Ty::DYNAMIC);
         }
         if self.types.has_func(joined) {
             let array = self.tracked_array_storage(s.inst, expr, joined)?;

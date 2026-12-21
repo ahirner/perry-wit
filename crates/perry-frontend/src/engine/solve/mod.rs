@@ -502,6 +502,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn alloc_expr_cell(&mut self, inst: InstanceId, expr: &Expr, kind: CellKind) -> Result<Ty> {
+        if kind.is_array() && self.array_reconfigured(inst, expr) {
+            self.record_site(inst, expr, SiteResolution::ResultType(Ty::DYNAMIC));
+            return Ok(Ty::DYNAMIC);
+        }
         let (site, loc, cell) = self.storage_site(inst, expr, kind)?;
         site.resolution = Some(if kind.is_array() {
             SiteResolution::TypedArray(cell)

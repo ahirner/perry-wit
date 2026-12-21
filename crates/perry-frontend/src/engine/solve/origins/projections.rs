@@ -712,6 +712,30 @@ impl Solver<'_, '_> {
         closed.then_some(fields)
     }
 
+    pub(in crate::engine::solve) fn array_reconfigured(
+        &mut self,
+        reader: InstanceId,
+        expr: &Expr,
+    ) -> bool {
+        let Some(index) = self.index.expressions.index(expr) else {
+            return false;
+        };
+        let allocation = self.facts.intern(Origin::Alloc(Site::new(
+            reader,
+            Operation::Expression(index),
+        )));
+        self.facts
+            .subscriptions
+            .read(reader, Fact::Origin(allocation));
+        if self.facts.origins.reconfigured.contains(allocation.index()) {
+            return true;
+        }
+        self.facts.origins.objects[allocation].visibility.exposed()
+            && self
+                .facts
+                .has_source(reader, DynamicSource::ReconfiguredArray)
+    }
+
     pub(in crate::engine::solve) fn closed_object(
         &mut self,
         reader: InstanceId,

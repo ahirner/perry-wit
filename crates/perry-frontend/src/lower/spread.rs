@@ -93,6 +93,40 @@ impl<'s> FunctionBuilder<'s, '_> {
         items: &'s [perry_hir::ArrayElement],
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
+        if expected.is_some_and(|ty| present_type(ctx, ty).deref(ctx).is::<JsonType>()) {
+            let json: TypeHandle = JsonType::get(ctx).into();
+            let empty = self.emit_value(ArrayNewOp::new(ctx, json, vec![]), ctx);
+            let array = self.intrinsic(ctx, Intrinsic::JsonArrayConstruct, vec![empty]);
+            let mut length = self.number(ctx, 0.0);
+            for item in items {
+                let arg = match item {
+                    perry_hir::ArrayElement::Expr(expr) => (expr, false),
+                    perry_hir::ArrayElement::Spread(expr) => (expr, true),
+                    perry_hir::ArrayElement::Hole => {
+                        let one = self.number(ctx, 1.0);
+                        length = self.binary(ctx, BinaryKind::Add, length, one);
+                        let key = self.string(ctx, "length");
+                        let key = self.box_json(ctx, key)?;
+                        let value = self.box_json(ctx, length)?;
+                        let resolve = self.boolean(ctx, false);
+                        self.intrinsic(
+                            ctx,
+                            Intrinsic::JsonPropertyWrite,
+                            vec![array, key, value, resolve],
+                        );
+                        continue;
+                    }
+                };
+                let segment = match self.array_argument(ctx, json, arg)? {
+                    ArrayOutput::Items(items) => items,
+                    ArrayOutput::Item(value) => {
+                        self.emit_value(ArrayNewOp::new(ctx, json, vec![value]), ctx)
+                    }
+                };
+                length = self.intrinsic(ctx, Intrinsic::JsonArrayPush, vec![array, segment]);
+            }
+            return Ok(array);
+        }
         let element = expected
             .and_then(|ty| perry_mir::typed::<ArrayType>(ctx, present_type(ctx, ty)))
             .map(|array| array.deref(ctx).element())
