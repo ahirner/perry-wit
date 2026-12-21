@@ -24,16 +24,17 @@ spec fn probe_valid(rows: Seq<Row>, source: InventoryId, delta: Input, pos: Posi
 }
 
 // Every export occupies a new index. Only the initial offer may add an edge.
-spec fn free(rows: Seq<Snapshot>) -> nat decreases rows.len() {
-    if rows.len() == 0 { 0 } else { free(rows.drop_last()) + (usize::MAX - rows.last().visible.len()) as nat }
+spec fn free(rows: Seq<Snapshot>) -> nat {
+    crate::marks::sum_nat(rows.len(), |i: int| (usize::MAX - rows[i].visible.len()) as nat)
 }
 proof fn replace(rows: Seq<Snapshot>, i: int, r: Snapshot)
     requires 0 <= i < rows.len(), rows[i].valid(), r.valid(),
     ensures free(rows.update(i, r)) + r.visible.len() == free(rows) + rows[i].visible.len(),
-    decreases rows.len(),
 {
-    if i + 1 == rows.len() { assert(rows.update(i, r).drop_last() =~= rows.drop_last()); }
-    else { assert(rows.update(i, r).drop_last() =~= rows.drop_last().update(i, r)); replace(rows.drop_last(), i, r); }
+    let updated = rows.update(i, r);
+    let fa = |j: int| (usize::MAX - rows[j].visible.len()) as nat;
+    let fb = |j: int| (usize::MAX - updated[j].visible.len()) as nat;
+    crate::marks::sum_point_update(rows.len(), fa, fb, i);
 }
 
 struct Graph { rows: Seq<Snapshot>, queue: Worklist<Job> }
