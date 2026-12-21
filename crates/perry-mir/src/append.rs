@@ -1,6 +1,6 @@
 //! Shared final-use analysis for owned strings and mutable dense arrays.
 use crate::{
-    aggregates::{functions, operations},
+    aggregates::functions,
     collections::{ConcatOp, StringConstOp},
     control::ReturnOp,
     effects::Mutation,
@@ -227,16 +227,24 @@ pub(crate) fn fuse_arrays(root: Ptr<Operation>, ctx: &mut Context) -> bool {
     use crate::{collections::ConcatOp, types::ArrayType};
     use pliron::opts::dce::has_side_effects;
     let mut changed = false;
+    let mut concats = Vec::new();
     for function in functions(root, ctx) {
-        for op in operations(ctx, &function) {
-            if Operation::get_op::<ConcatOp>(op, ctx).is_none()
-                || !op
+        concats.clear();
+        for (_, op) in crate::block_operations(ctx, &function) {
+            if Operation::get_op::<ConcatOp>(op, ctx).is_some()
+                && op
                     .deref(ctx)
                     .get_result(0)
                     .get_type(ctx)
                     .deref(ctx)
                     .is::<ArrayType>()
             {
+                concats.push(op);
+            }
+        }
+        let mut erased_set = pliron::utils::table::HSet::new();
+        for &op in &concats {
+            if erased_set.contains(&op) {
                 continue;
             }
             let mut sources = Vec::new();
@@ -283,6 +291,7 @@ pub(crate) fn fuse_arrays(root: Ptr<Operation>, ctx: &mut Context) -> bool {
             old.replace_all_uses_with(ctx, &new);
             Operation::erase(op, ctx);
             for prior in erased {
+                erased_set.insert(prior);
                 Operation::erase(prior, ctx);
             }
         }

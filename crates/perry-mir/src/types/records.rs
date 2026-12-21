@@ -1,12 +1,12 @@
 use super::{Context, Identifier, RecordKind, RecordType, Result, TypeHandle, TypedHandle};
-use std::collections::HashMap;
+use pliron::utils::table::HMap;
 
 type Fields = Vec<(String, TypeHandle)>;
 
 /// Nominal identities and canonical structural carriers in one compilation.
 #[derive(Default)]
 pub struct RecordLayouts {
-    records: HashMap<(RecordKind, Fields), TypedHandle<RecordType>>,
+    records: HMap<(RecordKind, Fields), TypedHandle<RecordType>>,
     next_record: usize,
 }
 

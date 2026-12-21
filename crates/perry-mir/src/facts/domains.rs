@@ -20,6 +20,14 @@ use pliron::{
 
 impl Presence {
     pub(super) fn declared(ctx: &Context, ty: TypeHandle) -> Self {
+        let view = ty.deref(ctx);
+        if !view.is::<crate::types::OptionalType>() {
+            return Self {
+                present: !view.is::<crate::NeverType>(),
+                absent: None,
+            };
+        }
+        drop(view);
         let carrier = crate::optional::Carrier::of(ctx, ty);
         Self {
             present: !carrier.present.deref(ctx).is::<crate::NeverType>(),
@@ -37,10 +45,12 @@ pub(super) trait MirInteger: Sized {
 impl MirInteger for Integer {
     fn from_type(ctx: &Context, ty: TypeHandle) -> Option<Self> {
         // Index and status carriers impose no arithmetic constraint.
-        let integer = crate::typed::<IntegerType>(ctx, ty)?;
-        if integer.deref(ctx).signedness() == Signedness::Signless {
+        let view = ty.deref(ctx);
+        let integer = view.downcast_ref::<IntegerType>()?;
+        if integer.signedness() == Signedness::Signless {
             return None;
         }
+        drop(view);
         crate::integer_domain(ctx, ty)
     }
 

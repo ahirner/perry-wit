@@ -29,14 +29,24 @@ fn branch_segments(
     ctx: &Context,
     op: Ptr<Operation>,
 ) -> impl Iterator<Item = (Ptr<BasicBlock>, Range<usize>)> + '_ {
-    (0..op.deref(ctx).get_num_successors()).filter_map(move |index| {
+    let count = op.deref(ctx).get_num_successors();
+    let segments = if count == 0 {
+        Vec::new()
+    } else {
         let dynamic = Operation::get_op_dyn(op, ctx);
-        let branch = op_cast::<dyn BranchOpInterface>(dynamic.as_ref())?;
-        Some((
-            op.deref(ctx).get_successor(index),
-            branch.successor_operand_range(ctx, index),
-        ))
-    })
+        op_cast::<dyn BranchOpInterface>(dynamic.as_ref()).map_or_else(Vec::new, |branch| {
+            let op_ref = op.deref(ctx);
+            (0..count)
+                .map(|index| {
+                    (
+                        op_ref.get_successor(index),
+                        branch.successor_operand_range(ctx, index),
+                    )
+                })
+                .collect()
+        })
+    };
+    segments.into_iter()
 }
 
 /// Pair each forwarded operand position with the block argument it defines.
@@ -63,14 +73,26 @@ pub fn forwarded_operand(
     op: Ptr<Operation>,
     position: usize,
 ) -> Option<ForwardedOperand> {
-    let (block, arm_operands) =
-        branch_segments(ctx, op).find(|(_, range)| range.contains(&position))?;
-    let argument = block.deref(ctx).get_argument(position - arm_operands.start);
-    Some(ForwardedOperand {
-        block,
-        argument,
-        arm_operands,
-    })
+    let count = op.deref(ctx).get_num_successors();
+    if count == 0 {
+        return None;
+    }
+    let dynamic = Operation::get_op_dyn(op, ctx);
+    let branch = op_cast::<dyn BranchOpInterface>(dynamic.as_ref())?;
+    let op_ref = op.deref(ctx);
+    for index in 0..count {
+        let arm_operands = branch.successor_operand_range(ctx, index);
+        if arm_operands.contains(&position) {
+            let block = op_ref.get_successor(index);
+            let argument = block.deref(ctx).get_argument(position - arm_operands.start);
+            return Some(ForwardedOperand {
+                block,
+                argument,
+                arm_operands,
+            });
+        }
+    }
+    None
 }
 
 /// Expand each distinct node once. A step appends its successors to the same set.

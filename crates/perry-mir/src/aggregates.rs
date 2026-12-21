@@ -29,7 +29,6 @@ use pliron::{
     context::{Context, Ptr},
     identifier::Identifier,
     irbuild::{
-        IRStatus,
         cloning::{IrMapping, clone_blocks_into},
         inserter::{Inserter, OpInsertionPoint},
         listener::DummyListener,
@@ -37,13 +36,14 @@ use pliron::{
         rewriter::{IRRewriter, Rewriter},
     },
     linked_list::{ContainsLinkedList, LinkedList},
-    op::Op,
+    op::{Op, op_cast},
     operation::Operation,
     result::Result,
     r#type::{TypeHandle, Typed, TypedHandle},
+    utils::table::HMap,
     value::Value,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 /// Callees with at most this many operations are inlined at every call site. Larger leaf
 /// functions are inlined only when they have a single caller and are private to the module.
@@ -114,16 +114,25 @@ impl InlineBody {
             }
             size += 1;
             candidate = size <= LIMIT && op.deref(ctx).num_regions() == 0;
-            match OperationKind::classify(ctx, op) {
-                OperationKind::Await
-                | OperationKind::Timer
-                | OperationKind::PromisePending
-                | OperationKind::PromiseSettle(_)
-                | OperationKind::Foreign(_) => candidate = false,
-                OperationKind::Return => returns = true,
-                _ => {}
+            let dynamic = Operation::get_op_dyn(op, ctx);
+            if let Some(semantics) =
+                op_cast::<dyn crate::semantics::PrimitiveSemantics>(dynamic.as_ref())
+            {
+                let kind = semantics.kind(ctx);
+                match kind {
+                    OperationKind::Await
+                    | OperationKind::Timer
+                    | OperationKind::PromisePending
+                    | OperationKind::PromiseSettle(_)
+                    | OperationKind::Foreign(_) => candidate = false,
+                    OperationKind::Return => returns = true,
+                    _ => {}
+                }
+                throws |= match kind {
+                    OperationKind::Intrinsic(i) => i.throws() && !i.bounded_buffer(ctx, op),
+                    _ => semantics.exception(ctx).is_some(),
+                };
             }
-            throws |= crate::intrinsics::may_throw(ctx, op);
         }
         // Without a return the caller's continuation would become unreachable.
         Self {
@@ -360,27 +369,25 @@ struct FieldReads {
 /// parameter per field read, rewriting callers to pass those fields at the call site.
 /// Applies when the callee preserves all record fields and stays synchronous, enabling
 /// caller-side scalar replacement via [DecomposeRecords].
-pub(crate) fn promote_arguments(root: Ptr<Operation>, ctx: &mut Context) -> Result<IRStatus> {
+pub(crate) fn promote_arguments(
+    root: Ptr<Operation>,
+    ctx: &mut crate::pipeline::Edits,
+) -> Result<()> {
     let functions = functions(root, ctx);
     // One asynchronous call rules out promotion for this callee.
-    let mut sites = vec![Some(Vec::new()); functions.len()];
-    let effects = crate::effects::prepare(ctx, &functions, |_, op, _, target| {
-        let Some(id) = target else { return };
+    let mut sites: Vec<Option<Vec<(FuncOp, CallOp)>>> = vec![Some(Vec::new()); functions.len()];
+    let writes = crate::effects::may_change_fields(ctx, &functions, |from, op, id| {
         if let Some(call) = Operation::get_op::<CallOp>(op, ctx) {
             if let Some(row) = &mut sites[id] {
-                row.push(call);
+                row.push((functions[from], call));
             }
         } else {
             sites[id] = None;
         }
-    })?;
-    let mut status = IRStatus::Unchanged;
-    for ((function, effect), row) in functions.iter().zip(effects).zip(sites) {
+    });
+    for ((&function, writes_fields), row) in functions.iter().zip(writes).zip(sites) {
         let Some(calls) = row else { continue };
-        if !private(ctx, function)
-            || is_async(ctx, function)
-            || effect.may_change(crate::effects::Observed::Fields)
-        {
+        if !private(ctx, &function) || is_async(ctx, &function) || writes_fields {
             continue;
         }
         let entry = function.get_entry_block(ctx);
@@ -396,15 +403,19 @@ pub(crate) fn promote_arguments(root: Ptr<Operation>, ctx: &mut Context) -> Resu
             let Some(fields) = read_only_fields(ctx, parameter) else {
                 continue;
             };
-            for field in fields.values() {
-                let position = BasicBlock::push_argument(entry, ctx, field.ty);
-                let value = entry.deref(ctx).get_argument(position);
-                for &op in &field.reads {
-                    rewriter.replace_operation_with_values(ctx, op, vec![value]);
+            {
+                let ctx = ctx.edit(function);
+                for field in fields.values() {
+                    let position = BasicBlock::push_argument(entry, ctx, field.ty);
+                    let value = entry.deref(ctx).get_argument(position);
+                    for &op in &field.reads {
+                        rewriter.replace_operation_with_values(ctx, op, vec![value]);
+                    }
                 }
+                BasicBlock::remove_argument(entry, ctx, index);
             }
-            BasicBlock::remove_argument(entry, ctx, index);
-            for site in &calls {
+            for &(caller, site) in &calls {
+                let ctx = ctx.edit(caller);
                 let call = site.get_operation();
                 let record = Operation::remove_operand(call, ctx, index);
                 for field in fields.keys() {
@@ -416,6 +427,7 @@ pub(crate) fn promote_arguments(root: Ptr<Operation>, ctx: &mut Context) -> Resu
             promoted = true;
         }
         if promoted {
+            let ctx = ctx.edit(function);
             let arguments = entry
                 .deref(ctx)
                 .arguments()
@@ -424,10 +436,9 @@ pub(crate) fn promote_arguments(root: Ptr<Operation>, ctx: &mut Context) -> Resu
             let results = function.get_type(ctx).deref(ctx).res_types();
             let ty = FunctionType::get(ctx, arguments, results);
             function.set_attr_builtin_func_type(ctx, TypeAttr::new(ty.into()));
-            status = IRStatus::Changed;
         }
     }
-    Ok(status)
+    Ok(())
 }
 
 /// Split a record into local field slots when all uses are direct field reads and writes.
@@ -472,7 +483,7 @@ impl MatchRewrite for DecomposeRecords {
         let record = TypedHandle::<RecordType>::from_handle(reference.get_type(ctx), ctx)?;
         let fields = record.deref(ctx).fields()?.to_vec();
         let initial: Vec<_> = allocation.get_operation().deref(ctx).operands().collect();
-        let mut slots = HashMap::with_capacity(fields.len());
+        let mut slots = HMap::with_capacity(fields.len());
         let mut ordered_slots = Vec::with_capacity(fields.len());
         rewriter.set_insertion_point_to_block_start(function.get_entry_block(ctx));
         for (name, ty) in fields {

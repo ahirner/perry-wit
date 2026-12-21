@@ -16,8 +16,8 @@ use pliron::{
     operation::Operation,
     result::Result,
     r#type::Typed,
+    utils::table::HSet,
 };
-use std::collections::HashSet;
 
 /// Ownership analysis establishes exclusive sequence headers before this pass runs. A
 /// successful try-append mutates that header in place, and a full header falls back to an
@@ -25,7 +25,7 @@ use std::collections::HashSet;
 /// determine its roots.
 #[derive(Default)]
 pub(crate) struct ExpandAppends {
-    expanded: HashSet<Ptr<Operation>>,
+    expanded: HSet<Ptr<Operation>>,
 }
 
 impl MatchRewrite for ExpandAppends {

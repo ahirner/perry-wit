@@ -7,6 +7,7 @@ use pliron::{
     operation::Operation,
     pass::{Analysis, AnalysisManager},
     result::Result,
+    utils::table::HMap,
     value::Value,
 };
 use std::{collections::HashMap, ops::Range};
@@ -15,8 +16,8 @@ use std::{collections::HashMap, ops::Range};
 /// start at 2. Each half-open interval ends at the last use or continues to a successor.
 #[derive(Default)]
 pub struct LiveValues {
-    positions: HashMap<Ptr<Operation>, (usize, u32)>,
-    blocks: HashMap<Ptr<BasicBlock>, usize>,
+    positions: HMap<Ptr<Operation>, (usize, u32)>,
+    blocks: HMap<Ptr<BasicBlock>, usize>,
     intervals: Vec<Vec<(Value, Range<u32>)>>,
 }
 

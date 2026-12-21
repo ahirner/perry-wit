@@ -163,20 +163,174 @@ pub(crate) fn observable(ctx: &Context, op: Ptr<Operation>) -> bool {
 /// its operands: an effectful intrinsic, or an observable operation of unknown kind whose
 /// effects go beyond its exception.
 pub(crate) fn writes_operands(ctx: &Context, op: Ptr<Operation>, kind: OperationKind) -> bool {
+    let operation = op.deref(ctx);
+    if operation.get_num_operands() == 0 {
+        return false;
+    }
+    let dynamic = (kind == OperationKind::Unknown).then(|| Operation::get_op_dyn(op, ctx));
+    let has_exception = dynamic
+        .as_deref()
+        .and_then(op_cast::<dyn PrimitiveSemantics>)
+        .is_some_and(|semantics| semantics.exception(ctx).is_some());
+    writes_operands_with(ctx, dynamic.as_deref(), &operation, kind, has_exception)
+}
+
+fn writes_operands_with(
+    ctx: &Context,
+    dynamic: Option<&dyn pliron::op::Op>,
+    operation: &Operation,
+    kind: OperationKind,
+    has_exception: bool,
+) -> bool {
+    if operation.get_num_operands() == 0 {
+        return false;
+    }
     let unmodelled = match kind {
         OperationKind::Intrinsic(intrinsic) => {
             intrinsic.policy().effect != crate::intrinsics::ServiceEffect::Pure
         }
         OperationKind::Unknown => {
-            crate::semantics::exception(ctx, op).is_none() && observable(ctx, op)
+            !has_exception
+                && dynamic
+                    .and_then(op_cast::<dyn pliron::opts::dce::SideEffects>)
+                    .is_none_or(|effects| effects.has_self_side_effects(ctx))
         }
         _ => false,
     };
     unmodelled
-        && op
-            .deref(ctx)
+        && operation
             .operands()
             .any(|value| may_hold_heap(ctx, value.get_type(ctx)))
+}
+
+fn classify_op(
+    ctx: &Context,
+    dynamic: &dyn pliron::op::Op,
+) -> (OperationKind, Allocation, Option<crate::attrs::ErrorKind>) {
+    if let Some(semantics) = op_cast::<dyn PrimitiveSemantics>(dynamic) {
+        (
+            semantics.kind(ctx),
+            semantics.allocation(ctx),
+            semantics.exception(ctx),
+        )
+    } else if op_cast::<dyn pliron::builtin::op_interfaces::BranchOpInterface>(dynamic).is_some() {
+        (OperationKind::Branch, Allocation::None, None)
+    } else {
+        (OperationKind::Unknown, Allocation::None, None)
+    }
+}
+
+fn call_callee(
+    ctx: &Context,
+    op: Ptr<Operation>,
+    asynchronous: bool,
+) -> Option<pliron::identifier::Identifier> {
+    if asynchronous {
+        Operation::get_op::<crate::AsyncCallOp>(op, ctx).map(|call| call.callee(ctx))
+    } else {
+        Operation::get_op::<crate::CallOp>(op, ctx).map(|call| call.callee(ctx))
+    }
+}
+
+/// Fast transitive check for `Effects::may_change(Observed::Fields)` used by argument promotion,
+/// avoiding SCC region analysis and unrelated effect bits.
+pub(crate) fn may_change_fields(
+    ctx: &Context,
+    functions: &[FuncOp],
+    mut visit_call: impl FnMut(usize, Ptr<Operation>, usize),
+) -> Vec<bool> {
+    let mut graph = CallGraph::new(ctx, functions);
+    let mut changes = vec![false; functions.len()];
+    for (index, function) in functions.iter().enumerate() {
+        let mut writes = is_async(ctx, function);
+        for (_, op) in crate::block_operations(ctx, function) {
+            if let Some(call) = Operation::get_op::<crate::CallOp>(op, ctx) {
+                if let Some(target) = graph.connect(index, &call.callee(ctx)) {
+                    visit_call(index, op, target);
+                } else {
+                    writes = true;
+                }
+                continue;
+            }
+            if let Some(call) = Operation::get_op::<crate::AsyncCallOp>(op, ctx) {
+                if let Some(target) = graph.connect(index, &call.callee(ctx)) {
+                    visit_call(index, op, target);
+                }
+                writes = true;
+                continue;
+            }
+            if writes {
+                continue;
+            }
+            if Operation::is_op::<crate::FieldSetOp>(op, ctx)
+                || crate::is_any::<(
+                    crate::AwaitOp,
+                    crate::ForwardOp,
+                    crate::ForeignOp,
+                    crate::ResourceOp,
+                    crate::PromiseCombinatorOp,
+                )>(ctx, op)
+            {
+                writes = true;
+                continue;
+            }
+            let operation = op.deref(ctx);
+            if operation.get_num_operands() == 0 {
+                continue;
+            }
+            if let Some(intr) = Operation::get_op::<crate::IntrinsicOp>(op, ctx) {
+                if intr.intrinsic(ctx).policy().effect != crate::intrinsics::ServiceEffect::Pure
+                    && operation
+                        .operands()
+                        .any(|value| may_hold_heap(ctx, value.get_type(ctx)))
+                {
+                    writes = true;
+                }
+                continue;
+            }
+            let dynamic = Operation::get_op_dyn(op, ctx);
+            let (kind, _, exc) = classify_op(ctx, dynamic.as_ref());
+            if writes_operands_with(ctx, Some(dynamic.as_ref()), &operation, kind, exc.is_some()) {
+                writes = true;
+            }
+        }
+        changes[index] = writes;
+    }
+    for group in graph.callees_first() {
+        let writes = group
+            .nodes
+            .iter()
+            .any(|&i| changes[i] || graph.callees[i].iter().any(|&j| changes[j]));
+        for i in group.nodes {
+            changes[i] = writes;
+        }
+    }
+    changes
+}
+
+fn cyclic_blocks(
+    ctx: &Context,
+    function: &FuncOp,
+) -> pliron::utils::table::HSet<Ptr<pliron::basic_block::BasicBlock>> {
+    use pliron::linked_list::ContainsLinkedList;
+    let region = function.get_region(ctx);
+    let mut blocks = region.deref(ctx).iter(ctx);
+    if let (Some(only), None) = (blocks.next(), blocks.next()) {
+        let self_loop = only
+            .deref(ctx)
+            .get_terminator(ctx)
+            .is_some_and(|term| term.deref(ctx).successors().any(|succ| succ == only));
+        let mut set = pliron::utils::table::HSet::new();
+        if self_loop {
+            set.insert(only);
+        }
+        return set;
+    }
+    sccs_in_topological_order(ctx, &region)
+        .into_iter()
+        .filter(|component| component.is_cyclic)
+        .flat_map(|component| component.nodes)
+        .collect()
 }
 
 /// Resolve context-independent effects once. Failure still depends on handlers and promise outcomes.
@@ -206,27 +360,25 @@ pub(crate) fn prepare(
             may_suspend: meta.asynchronous,
             ..Effects::default()
         };
-        let cyclic_blocks: pliron::utils::table::HSet<_> =
-            sccs_in_topological_order(ctx, &function.get_region(ctx))
-                .into_iter()
-                .filter(|component| component.is_cyclic)
-                .flat_map(|component| component.nodes)
-                .collect();
+        let cyclic_blocks = cyclic_blocks(ctx, function);
+        let has_cycles = !cyclic_blocks.is_empty();
         for (block, op) in crate::block_operations(ctx, function) {
-            let kind = OperationKind::classify(ctx, op);
-            let call = matches!(kind, OperationKind::Call { .. });
+            let dynamic = Operation::get_op_dyn(op, ctx);
+            let (kind, allocation, exc) = classify_op(ctx, dynamic.as_ref());
+            let (call, async_call) = match kind {
+                OperationKind::Call { asynchronous } => (true, asynchronous),
+                _ => (false, false),
+            };
             let target = if call {
-                crate::calls::callee(ctx, op).and_then(|name| graph.connect(index, &name))
+                call_callee(ctx, op, async_call).and_then(|name| graph.connect(index, &name))
             } else {
                 None
             };
             visit(index, op, kind, target);
-            let allocation = allocation(ctx, op);
             let intrinsic = match kind {
                 OperationKind::Intrinsic(i) => Some(i),
                 _ => None,
             };
-            let async_call = kind == OperationKind::Call { asynchronous: true };
             let wait = kind == OperationKind::Await;
             let foreign = matches!(kind, OperationKind::Foreign(_));
             if atomic {
@@ -241,7 +393,7 @@ pub(crate) fn prepare(
                         |i| i.name().to_owned(),
                     );
                     return pliron::verify_err!(
-                        Operation::get_op_dyn(op, ctx).loc(ctx),
+                        dynamic.loc(ctx),
                         AtomicConstructionError {
                             function: function.get_symbol_name(ctx).to_string(),
                             operation
@@ -252,9 +404,10 @@ pub(crate) fn prepare(
             effects.writes_record |= matches!(kind, OperationKind::Mutate(Mutation::Field { .. }));
             effects.writes_state |= matches!(kind, OperationKind::Mutate(_)) || foreign;
             effects.shrinks_arrays |= kind == OperationKind::Mutate(Mutation::Truncate);
-            let opaque_write = writes_operands(ctx, op, kind);
-            effects.writes_operands |= opaque_write;
             let operation = op.deref(ctx);
+            let opaque_write =
+                writes_operands_with(ctx, Some(dynamic.as_ref()), &operation, kind, exc.is_some());
+            effects.writes_operands |= opaque_write;
             // The destination may be an alias of any retained child. Extension
             // can replace the backing allocation even for scalar arrays.
             let retention = match kind {
@@ -306,7 +459,10 @@ pub(crate) fn prepare(
                             })
                     });
             if !wait && (!call || async_call) {
-                let throws = crate::intrinsics::may_throw(ctx, op);
+                let throws = match intrinsic {
+                    Some(i) => i.throws() && !i.bounded_buffer(ctx, op),
+                    None => exc.is_some(),
+                };
                 // The raw ABI keeps the unwrap status even when a presence
                 // proof removes the check and the need for a WIT error channel.
                 if throws || Operation::is_op::<crate::UnwrapOp>(op, ctx) {
@@ -315,7 +471,7 @@ pub(crate) fn prepare(
             }
             let allocates = allocation != Allocation::None || async_call;
             effects.allocates |= allocates;
-            if cyclic_blocks.contains(&block) {
+            if has_cycles && cyclic_blocks.contains(&block) {
                 effects.repeated_allocations |= allocates;
                 if let Some(target) = target {
                     loop_calls[index].push(target);

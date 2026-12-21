@@ -63,7 +63,7 @@ impl Binding {
         }
     }
 
-    fn ready(&mut self, call: &Operation, values: &IMap<Value, ValueState>) -> bool {
+    fn ready(&mut self, call: &Operation, values: &HMap<Value, ValueState>) -> bool {
         let start = match self.status {
             Status::Current(_) => return false,
             Status::Stale(_) => return true,

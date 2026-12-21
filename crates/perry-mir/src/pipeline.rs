@@ -20,6 +20,7 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
+    #[cfg(test)]
     pub(crate) fn all(root: Ptr<Operation>, ctx: &Context) -> Self {
         Self {
             local: crate::functions(root, ctx).into_iter().collect(),
@@ -211,7 +212,9 @@ pub(crate) fn run_to_fixpoint(
 
 /// Promote locals and simplify to a fixed point before ownership and lifetime lowering.
 pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisManager> {
-    verify_operation(root, ctx)?;
+    if cfg!(any(test, debug_assertions)) {
+        verify_operation(root, ctx)?;
+    }
     let mut analyses = AnalysisManager::default();
     analyses.set_config(PMConfig {
         verify_after_all: cfg!(debug_assertions),
@@ -221,11 +224,19 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     preparation.add_pass(Mem2RegPass);
     preparation.add_pass(pass("prove-initialized", crate::globals::prove_initialized));
     preparation.add_pass(pass("specialize-numeric-domains", crate::facts::specialize));
-    preparation.add_pass(inline(Pending::default()));
-    preparation.add_pass(pass("promote-arguments", |root, ctx, _| {
-        Ok(changed(crate::aggregates::promote_arguments(root, ctx)?))
-    }));
     preparation.run(root, ctx, &mut analyses)?;
+
+    // Keep inline summaries warm across preparation and the cleanup fixed points.
+    let mut pending = Pending::default();
+    apply(&mut inline(&mut pending), root, ctx, &mut analyses)?;
+    apply(
+        &mut editing(&mut pending, "promote-arguments", |root, ctx, _| {
+            crate::aggregates::promote_arguments(root, ctx)
+        }),
+        root,
+        ctx,
+        &mut analyses,
+    )?;
 
     let mut cleanup = Passes::default();
     // The outer loop owns the fixed point. Run one worklist per round.
@@ -238,16 +249,21 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
         "decompose-records",
         crate::aggregates::DecomposeRecords,
     ));
-    cleanup.add_pass(Mem2RegPass);
+    cleanup.add_pass(pass("mem2reg", |op, ctx, analyses| {
+        if has_locals(ctx, op) {
+            Mem2RegPass.run(op, ctx, analyses)
+        } else {
+            Ok(PassResult::default())
+        }
+    }));
     cleanup.add_pass(DCEPass);
-    cleanup.add_pass(PassWrapper::new(
-        "fold-counted-loops",
-        crate::counted_loops::Fold,
-    ));
+    cleanup.add_pass(pass("fold-counted-loops", |root, ctx, _| {
+        Ok(changed(crate::counted_loops::fold(root, ctx)))
+    }));
     cleanup.add_pass(SimplifyCFGPass);
     // Folding removes the calls and throws of branches a specialized argument rules out, and
     // shrinks inlined copies, which leaves more functions to inline.
-    let mut pending = Pending::all(root, ctx);
+    pending.local = crate::functions(root, ctx).into_iter().collect();
     let mut rounds = run_to_fixpoint(&mut cleanup, &mut pending, root, ctx, &mut analyses)?;
 
     // Reopen only the functions changed between fixed points.
@@ -255,16 +271,28 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
         let mut p = editing(&mut pending, name, step);
         apply(&mut p, root, ctx, &mut analyses)
     };
+    rewrite("reuse-unwraps", crate::unwraps::reuse_unwraps)?;
     rewrite("project-fulfilled", crate::facts::project_fulfilled)?;
     rewrite("normalize-json-copy", crate::json_copy::normalize_json_copy)?;
-    rewrite("reuse-unwraps", crate::unwraps::reuse_unwraps)?;
     rewrite("prove-bounds", |root, ctx, analyses| {
         ctx.result
             .set_preserved::<pliron::graph::dominance::DomInfo>();
-        let mut dom = pliron::graph::dominance::DomInfo::default();
         loop {
+            analyses.compute_analysis::<crate::ProgramFacts>(root, ctx)?;
+            analyses.compute_analysis::<pliron::graph::dominance::DomInfo>(root, ctx)?;
             let bounds = {
-                let facts = analyses.get_analysis::<crate::ProgramFacts>(root, ctx)?;
+                let Some(facts) = analyses.try_get_analysis::<crate::ProgramFacts>(root) else {
+                    return pliron::input_err_noloc!(perry_wit_diagnostics::Diagnostic::internal(
+                        "missing program facts"
+                    ));
+                };
+                let Some(mut dom) =
+                    analyses.try_get_analysis_mut::<pliron::graph::dominance::DomInfo>(root)
+                else {
+                    return pliron::input_err_noloc!(perry_wit_diagnostics::Diagnostic::internal(
+                        "missing dominance info"
+                    ));
+                };
                 crate::ranges::prove_bounds(root, ctx, &facts, &mut dom)?
             };
             if !bounds.apply(ctx)? {
@@ -305,9 +333,21 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     root.deref_mut(ctx)
         .attributes
         .set(STATISTICS.clone(), measured);
-    verify_operation(root, ctx)?;
+    if cfg!(any(test, debug_assertions)) {
+        verify_operation(root, ctx)?;
+    }
     crate::facts::verify_lossless_operations(root, ctx)?;
     Ok(analyses)
+}
+
+fn has_locals(ctx: &Context, function: Ptr<Operation>) -> bool {
+    use pliron::linked_list::ContainsLinkedList;
+    function.deref(ctx).get_region(0).iter(ctx).any(|block| {
+        block
+            .deref(ctx)
+            .iter(ctx)
+            .any(|op| Operation::is_op::<crate::LocalOp>(op, ctx))
+    })
 }
 
 fn apply(

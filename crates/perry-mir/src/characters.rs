@@ -16,9 +16,9 @@ use pliron::{
     op::Op,
     operation::Operation,
     result::Result,
+    utils::table::HMap,
     value::Value,
 };
-use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
 enum CompareOperand {
@@ -107,7 +107,7 @@ fn lower_compare_operand(
 /// retain their ordinary representation. The existing append pass supplies ownership proof.
 #[derive(Default)]
 pub(crate) struct ScalarizeCharacters {
-    order: HashMap<Ptr<Operation>, HashMap<Ptr<Operation>, usize>>,
+    order: HMap<Ptr<Operation>, HMap<Ptr<Operation>, usize>>,
 }
 
 impl ScalarizeCharacters {

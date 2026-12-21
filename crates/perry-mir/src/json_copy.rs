@@ -1,5 +1,3 @@
-use std::collections::{HashMap, HashSet};
-
 use pliron::builtin::ops::FuncOp;
 use pliron::context::{Context, Ptr};
 use pliron::irbuild::{
@@ -12,6 +10,7 @@ use pliron::operation::Operation;
 use pliron::pass::AnalysisManager;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed, TypedHandle};
+use pliron::utils::table::{HMap, HSet};
 use pliron::value::Value;
 
 use crate::JsonSchema;
@@ -33,10 +32,10 @@ pub(crate) fn normalize_json_copy(
     let mut missed = 0;
 
     for func in crate::functions(root, ctx) {
-        for op in crate::operations(ctx, &func) {
-            let Some(site) = ParseStringifySite::at(ctx, op) else {
-                continue;
-            };
+        let sites: Vec<_> = crate::block_operations(ctx, &func)
+            .filter_map(|(_, op)| ParseStringifySite::at(ctx, op))
+            .collect();
+        for site in sites {
             let facts = analyses.get_analysis::<crate::ProgramFacts>(root, ctx)?;
             if can_rewrite_parse_stringify(ctx, &facts, func, &site)? {
                 rewrites.push((func, site));
@@ -201,7 +200,7 @@ fn can_rewrite_parse_stringify(
 
 /// Whether a `ty` value may hold a record. `seen` holds the types already visited, so a
 /// recursive type ends its cycle: revisiting adds no new answer to an `any`.
-fn type_may_contain_record(ctx: &Context, ty: TypeHandle, seen: &mut HashSet<TypeHandle>) -> bool {
+fn type_may_contain_record(ctx: &Context, ty: TypeHandle, seen: &mut HSet<TypeHandle>) -> bool {
     if !seen.insert(ty) {
         return false;
     }
@@ -219,12 +218,13 @@ fn type_may_contain_record(ctx: &Context, ty: TypeHandle, seen: &mut HashSet<Typ
 }
 
 fn value_reaches_stringify(ctx: &Context, root: Value) -> bool {
-    let may_contain_record = |ty| type_may_contain_record(ctx, ty, &mut HashSet::new());
+    let may_contain_record = |ty| type_may_contain_record(ctx, ty, &mut HSet::new());
     if !may_contain_record(root.get_type(ctx)) {
         return false;
     }
     let mut worklist = vec![root];
-    let mut visited = HashSet::from([root]);
+    let mut visited = HSet::new();
+    visited.insert(root);
     while let Some(val) = worklist.pop() {
         for use_site in val.uses(ctx) {
             let user = use_site.user_op();
@@ -280,11 +280,11 @@ impl CopySlot {
 }
 
 pliron::dict_key!(COPY_PLANS, "perry_json_copy_plans");
-type CopyPlans = HashMap<TypePair, JsonCopyPlan>;
+type CopyPlans = HMap<TypePair, JsonCopyPlan>;
 
 #[derive(Default)]
 pub struct JsonCopyPlan {
-    slots: HashMap<TypePair, Vec<Option<CopySlot>>>,
+    slots: HMap<TypePair, Vec<Option<CopySlot>>>,
     adds_fields: bool,
     drops_fields: bool,
 }
@@ -413,7 +413,7 @@ impl JsonCopyPlan {
             }
             (Some(JsonSchema::Variant(s)), Some(JsonSchema::Variant(t))) if s == t => {
                 let variant = s.deref(ctx);
-                let mut shapes = HashSet::new();
+                let mut shapes = HSet::new();
                 for (_, payload) in variant.cases() {
                     let child = if let Some(ty) = *payload {
                         if !shapes.insert(PayloadShape::of(ctx, ty))

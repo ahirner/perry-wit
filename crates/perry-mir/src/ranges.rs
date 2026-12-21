@@ -119,7 +119,7 @@ pub(crate) fn prove_bounds(
     let mut deferred_read = false;
     let mut rewrites = Vec::new();
     for function in functions(root, ctx) {
-        let mut intervals = GuardedFacts::new(ctx, numeric, &function);
+        let mut intervals = None;
         for (block, op) in crate::block_operations(ctx, &function) {
             if let Some(length) = Operation::get_op::<ArrayLenOp>(op, ctx) {
                 if let Some((min, max)) = numeric.array_length(&function, length.get_operand(ctx))
@@ -164,6 +164,8 @@ pub(crate) fn prove_bounds(
                     continue;
                 }
             }
+            let intervals =
+                intervals.get_or_insert_with(|| GuardedFacts::new(ctx, numeric, &function));
             let index_bounds = if kind != Object::String {
                 intervals.at(dominance, op, index)
             } else {

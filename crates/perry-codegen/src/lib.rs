@@ -118,9 +118,11 @@ pub fn compile(
         pliron_wasm::reducible::make_reducible(ctx, &function)
             .map_err(perry_wit_diagnostics::Diagnostic::internal)?;
     }
-    verify_operation(wasm.get_operation(), ctx)
-        .to_diag(ctx)
-        .map_err(|err| err.with_internal_context("verifying the lowered wasm module"))?;
+    if cfg!(any(test, debug_assertions)) {
+        verify_operation(wasm.get_operation(), ctx)
+            .to_diag(ctx)
+            .map_err(|err| err.with_internal_context("verifying the lowered wasm module"))?;
+    }
     let end = DATA_BASE as usize + data.len();
     let options = EmitOptions {
         exports_only: true,

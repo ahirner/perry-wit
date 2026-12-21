@@ -50,13 +50,15 @@ impl ContextPlan {
                 Constraint::Edge { .. } => 1,
             };
             for position in 0..count {
-                let value = match constraint {
-                    Constraint::Op { op, .. } => op.deref(ctx).get_result(position),
-                    Constraint::Edge { to, .. } => to,
+                let (value, known_kind) = match constraint {
+                    Constraint::Op { op, kind, .. } => {
+                        (op.deref(ctx).get_result(position), Some(kind))
+                    }
+                    Constraint::Edge { to, .. } => (to, None),
                 };
                 let original = value.get_type(ctx);
                 let integer = state.representation(value);
-                let source = Retyping::of(ctx, state, value);
+                let source = Retyping::of_kind(ctx, state, value, known_kind);
                 let can_specialize = matches!(source, Retyping::Scalar);
                 let layout = analysis.specialized_value_type(ctx, id, value, &source, cache)?;
                 let ty = if can_specialize && let Some(integer) = integer {

@@ -88,8 +88,10 @@ pub(super) fn prove_initialized(
     _: &mut pliron::pass::AnalysisManager,
 ) -> Result<pliron::pass::PassResult> {
     let mut result = pliron::pass::PassResult::default();
-    use pliron::builtin::op_interfaces::{OneOpdInterface, SymbolOpInterface};
-    use std::collections::HashSet;
+    use pliron::{
+        builtin::op_interfaces::{OneOpdInterface, SymbolOpInterface},
+        utils::table::HSet,
+    };
     let functions = crate::aggregates::functions(root, ctx);
     let Some(init) = functions
         .iter()
@@ -101,7 +103,7 @@ pub(super) fn prove_initialized(
         return Ok(result);
     }
     let entry = init.get_entry_block(ctx);
-    let mut initialized = HashSet::new();
+    let mut initialized = HSet::new();
     for (block, op) in crate::block_operations(ctx, init) {
         if crate::may_throw(ctx, op)
             || crate::calls::callee(ctx, op).is_some()

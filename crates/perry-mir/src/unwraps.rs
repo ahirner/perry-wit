@@ -16,9 +16,9 @@ use pliron::{
     pass::AnalysisManager,
     result::Result,
     r#type::{TypeHandle, Typed},
+    utils::table::HMap,
     value::Value,
 };
-use std::collections::HashMap;
 
 type Key = (Value, TypeHandle);
 
@@ -30,17 +30,19 @@ pub(crate) fn reuse_unwraps(
     ctx.result.set_preserved::<DomInfo>();
     let mut dominance = analyses.get_analysis_mut::<DomInfo>(root, ctx)?;
     let mut rewriter = IRRewriter::<DummyListener>::default();
+    let mut ops = Vec::new();
     for function in functions(root, ctx) {
         let region = function.get_region(ctx);
         let tree = dominance.get_dom_tree(ctx, region);
-        let mut state = (HashMap::<Key, Value>::new(), Vec::<Vec<Key>>::new());
+        let mut state = (HMap::<Key, Value>::new(), Vec::<Vec<Key>>::new(), &mut ops);
         let _ = tree.walk(
             &mut state,
             Direction::Forward,
-            |(successful, scopes), block| {
-                let operations: Vec<_> = block.deref(ctx).iter(ctx).collect();
+            |(successful, scopes, ops), block| {
+                ops.clear();
+                ops.extend(block.deref(ctx).iter(ctx));
                 let mut introduced = Vec::new();
-                for op in operations {
+                for &op in ops.iter() {
                     if Operation::get_op::<UnwrapOp>(op, ctx).is_none() || caught(ctx, op).is_some()
                     {
                         continue;
@@ -60,9 +62,11 @@ pub(crate) fn reuse_unwraps(
                 scopes.push(introduced);
                 walk_advance::<()>()
             },
-            |(successful, scopes), _| {
-                for key in scopes.pop().expect("entered dominance scope") {
-                    successful.remove(&key);
+            |(successful, scopes, _), _| {
+                if let Some(keys) = scopes.pop() {
+                    for key in keys {
+                        successful.remove(&key);
+                    }
                 }
                 walk_advance()
             },

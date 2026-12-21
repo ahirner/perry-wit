@@ -94,7 +94,8 @@ impl Solver {
             op,
             kind: OperationKind::Call { .. },
             target: Some(target),
-            ..
+            has_aggregate,
+            has_promise_operand,
         } = self.analysis.body(id).constraints[index]
         else {
             return Ok(());
@@ -106,7 +107,7 @@ impl Solver {
         {
             self.analysis.call_work.arguments += 1;
         }
-        if input.get_type(ctx).deref(ctx).is::<PromiseType>() {
+        if has_promise_operand && input.get_type(ctx).deref(ctx).is::<PromiseType>() {
             self.require(id, input, Demand::Original);
         }
         let specialized = self.analysis.keys[id].specialize;
@@ -126,14 +127,16 @@ impl Solver {
             parameter,
             self.analysis.states[id].value(input).parameter(),
         );
-        self.heap_alias(
-            ctx,
-            id,
-            input,
-            child,
-            parameter,
-            Work::Argument(id, index, position),
-        )?;
+        if has_aggregate {
+            self.heap_alias(
+                ctx,
+                id,
+                input,
+                child,
+                parameter,
+                Work::Argument(id, index, position),
+            )?;
+        }
         if specialized {
             let demand = match fixed {
                 Some(integer) => Demand::Truncated(Width::Fixed(integer)),
@@ -418,8 +421,15 @@ impl Solver {
     pub(super) fn process(&mut self, ctx: &Context, id: usize, index: usize) -> Result<()> {
         let body = self.analysis.body(id);
         let (op, kind, target, has_aggregate, has_promise_operand) = match body.constraints[index] {
-            Constraint::Edge { from, to, promise } => {
-                self.heap_alias(ctx, id, from, id, to, Work::Operation(id, index))?;
+            Constraint::Edge {
+                from,
+                to,
+                promise,
+                aggregate,
+            } => {
+                if aggregate {
+                    self.heap_alias(ctx, id, from, id, to, Work::Operation(id, index))?;
+                }
                 // Promises cannot cast their payload. The target's demand flows back to each input.
                 if promise {
                     let state = &self.analysis.states[id];
@@ -482,7 +492,9 @@ impl Solver {
                 }
             }
             if let Some(child) = next {
-                self.heap_call_results(ctx, id, index, child, op)?;
+                if has_aggregate {
+                    self.heap_call_results(ctx, id, index, child, op)?;
+                }
                 self.call_results(ctx, id, child, op, asynchronous);
             }
             return Ok(());
@@ -507,9 +519,15 @@ impl Solver {
         }
         let heap_facts = self.heap_operation(ctx, id, index, op, kind, has_aggregate)?;
         if kind == OperationKind::Branch {
-            for (position, input) in operation.operands().enumerate() {
-                if pliron_control::forwarded_operand(ctx, op, position).is_none() {
-                    self.require(id, input, Demand::Observed(None));
+            if Operation::is_op::<crate::BrOp>(op, ctx) {
+                // Every operand of an unconditional branch is forwarded.
+            } else if crate::is_any::<(CondBrOp, crate::BrTableOp)>(ctx, op) {
+                self.require(id, operation.get_operand(0), Demand::Observed(None));
+            } else {
+                for (position, input) in operation.operands().enumerate() {
+                    if pliron_control::forwarded_operand(ctx, op, position).is_none() {
+                        self.require(id, input, Demand::Observed(None));
+                    }
                 }
             }
         } else if !matches!(
@@ -740,7 +758,11 @@ impl Solver {
                 |facts| facts.outcome,
             ),
         };
-        let number = integral(ctx, op);
+        let number = if kind == OperationKind::Unknown {
+            integral(ctx, op)
+        } else {
+            None
+        };
         let fact = if matches!(number, Some(Integral::Literal(_))) {
             Fact::Literal
         } else if let Some(integer) = Integer::from_type(ctx, result.get_type(ctx)) {

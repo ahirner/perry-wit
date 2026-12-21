@@ -71,6 +71,10 @@ fn replace_with_scalar(
     let ty = result.get_type(ctx);
     let integer = Integer::from_type(ctx, ty);
     if let Some(domain) = integer
+        && matches!(
+            kind,
+            OperationKind::Unknown | OperationKind::Intrinsic(Intrinsic::ParseInt)
+        )
         && let Some(bits) = literal(ctx, original)
     {
         let constant = domain.constant(ctx, bits).get_operation();

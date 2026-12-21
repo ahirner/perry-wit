@@ -207,7 +207,7 @@ pub fn attach_caller_notes(
         && let Some(frames) = module.deref(ctx).attributes.get::<CallerFrames>(&FRAMES)
     {
         let mut notes = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = pliron::utils::table::HSet::new();
         let mut name = origin.as_str();
         while let Ok(index) = frames
             .0

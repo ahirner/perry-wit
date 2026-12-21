@@ -1,6 +1,6 @@
 //! Bounded frame storage for closed scalar records with no escaping aliases.
 use crate::{
-    aggregates::{functions, operations},
+    aggregates::{block_operations, functions},
     attrs::Tier,
     heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp},
 };
@@ -11,6 +11,7 @@ use pliron::{
     op::Op,
     operation::Operation,
     r#type::{Typed, TypedHandle},
+    utils::table::HSet,
 };
 
 /// A fixed small frame permits iteration reuse only when the allocation's SSA value never
@@ -20,14 +21,13 @@ fn frame_candidates(
     ctx: &Context,
     function: &FuncOp,
     summaries: &crate::facts::ProgramFacts,
-) -> Vec<AllocOp> {
+) -> HSet<Ptr<Operation>> {
     if crate::calls::is_async(ctx, function) {
-        return vec![];
+        return HSet::new();
     }
     let mut bytes = 0;
-    operations(ctx, function)
-        .into_iter()
-        .filter_map(|op| Operation::get_op::<AllocOp>(op, ctx))
+    block_operations(ctx, function)
+        .filter_map(|(_, op)| Operation::get_op::<AllocOp>(op, ctx))
         .filter(|allocation| {
             let value = allocation.get_result(ctx);
             let record =
@@ -73,6 +73,7 @@ fn frame_candidates(
             }
             local
         })
+        .map(|allocation| allocation.get_operation())
         .collect()
 }
 
@@ -83,11 +84,8 @@ pub(crate) fn assign(
 ) -> IRStatus {
     let mut status = IRStatus::Unchanged;
     for function in functions(root, ctx) {
-        let frame: std::collections::HashSet<_> = frame_candidates(ctx, &function, summaries)
-            .into_iter()
-            .map(|allocation| allocation.get_operation())
-            .collect();
-        for op in operations(ctx, &function) {
+        let frame = frame_candidates(ctx, &function, summaries);
+        for (_, op) in block_operations(ctx, &function) {
             if let Some(allocation) = Operation::get_op::<AllocOp>(op, ctx) {
                 let tier = if frame.contains(&op) {
                     Tier::Frame

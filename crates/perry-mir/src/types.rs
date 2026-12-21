@@ -36,7 +36,7 @@ pub fn nested_types(
     ctx: &Context,
     roots: impl IntoIterator<Item = TypeHandle>,
 ) -> impl Iterator<Item = TypeHandle> + '_ {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = pliron::utils::table::HSet::new();
     let mut pending: Vec<_> = roots.into_iter().filter(|ty| seen.insert(*ty)).collect();
     std::iter::from_fn(move || {
         let ty = pending.pop()?;

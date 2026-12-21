@@ -4,13 +4,15 @@ use pliron::builtin::op_interfaces::OneResultInterface;
 
 impl Outcomes {
     pub(super) fn unknown(ctx: &Context, mut ty: TypeHandle) -> Self {
-        while let Some(inner) = crate::optional::optional_value(ctx, ty) {
-            ty = inner;
-        }
-        if ty.deref(ctx).is::<PromiseType>() {
-            Self::ANY
-        } else {
-            Self::default()
+        loop {
+            let view = ty.deref(ctx);
+            if view.is::<PromiseType>() {
+                return Self::ANY;
+            }
+            let Some(optional) = view.downcast_ref::<crate::types::OptionalType>() else {
+                return Self::default();
+            };
+            ty = optional.value();
         }
     }
 }

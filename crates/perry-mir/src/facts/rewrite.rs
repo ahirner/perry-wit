@@ -58,6 +58,9 @@ pub(crate) fn specialize(
     if !plan.roots.is_empty() {
         verify_lossless_module(root, ctx, &plan)?;
     }
+    if specializations != 0 {
+        prune_unreachable_originals(root, ctx);
+    }
     let previous = crate::pipeline::optimization_statistics(root, ctx);
     root.deref_mut(ctx).attributes.set(
         crate::pipeline::STATISTICS.clone(),
@@ -137,6 +140,15 @@ pub(super) enum Retyping {
 
 impl Retyping {
     pub(super) fn of(ctx: &Context, state: &super::State, value: Value) -> Self {
+        Self::of_kind(ctx, state, value, None)
+    }
+
+    pub(super) fn of_kind(
+        ctx: &Context,
+        state: &super::State,
+        value: Value,
+        known_kind: Option<OperationKind>,
+    ) -> Self {
         use crate::intrinsics::Intrinsic;
         let mut rule = if value.get_type(ctx).deref(ctx).is::<OptionalType>() {
             Self::Numeric
@@ -146,7 +158,8 @@ impl Retyping {
         let Some(op) = value.defining_op() else {
             return rule;
         };
-        let intrinsic = match OperationKind::classify(ctx, op) {
+        let kind = known_kind.unwrap_or_else(|| OperationKind::classify(ctx, op));
+        let intrinsic = match kind {
             OperationKind::Project(read) => {
                 return Self::Project(op.deref(ctx).get_operand(0), read);
             }
@@ -265,18 +278,28 @@ fn rewrite(
             )?;
         }
     }
+    let mut live_values_cache: HMap<Ptr<Operation>, HSet<Value>> = HMap::new();
+    let mut verified_ops: HSet<Ptr<Operation>> = HSet::new();
     for &id in &reachable {
         if analysis.keys[id].specialize {
             let implementation = implementations.of(id);
+            let func_op = implementation.function.get_operation();
+            let live_values = live_values_cache
+                .entry(func_op)
+                .or_insert_with(|| crate::function_values(ctx, &implementation.function));
+            let check_ops = verified_ops.insert(func_op);
             verify_lossless_context(
                 ctx,
                 analysis,
                 id,
                 implementation.function,
-                Some(&implementation.mapping),
+                Some((&implementation.mapping, live_values)),
                 roots.contains_key(&id),
                 &mut cache,
             )?;
+            if check_ops {
+                verify_lossless_function_ops(ctx, implementation.function)?;
+            }
         }
     }
     // The plan still refers to the original status reads. Replace them only after
@@ -330,6 +353,75 @@ fn rewrite(
             .set(SPECIALIZATION.clone(), IdentifierAttr::new(name));
     }
     Ok(changed.len())
+}
+
+/// After specialization redirects entries to specialized implementations, remove private
+/// unspecialized functions that became unreachable. Unreachable WIT-constrained originals retain
+/// their symbol, signature, and `perry_specialization` attribute as minimal stubs so export
+/// finalization can still resolve them without pinning dead unspecialized callees.
+fn prune_unreachable_originals(root: Ptr<Operation>, ctx: &mut Context) {
+    let all = crate::aggregates::functions(root, ctx);
+    let mut entry_roots = ISet::default();
+    for &f in &all {
+        let name = f.get_symbol_name(ctx);
+        if super::wit_signature(ctx, &f).is_some() {
+            entry_roots.insert(super::specialized_implementation(ctx, &f));
+        } else if super::is_entry(ctx, &f) {
+            entry_roots.insert(name);
+            entry_roots.insert(super::specialized_implementation(ctx, &f));
+        }
+    }
+    if entry_roots.is_empty() {
+        return;
+    }
+    let active = pliron_control::reachable_symbols(ctx, &all, entry_roots);
+    for &f in &all {
+        let name = f.get_symbol_name(ctx);
+        if active.contains(&name) {
+            continue;
+        }
+        if super::wit_signature(ctx, &f).is_some()
+            && f.get_operation()
+                .deref(ctx)
+                .attributes
+                .0
+                .contains_key(&SPECIALIZATION)
+        {
+            stub_specialized_original(ctx, f);
+        } else {
+            Operation::erase(f.get_operation(), ctx);
+        }
+    }
+}
+
+fn stub_specialized_original(ctx: &mut Context, function: FuncOp) {
+    use pliron::{
+        basic_block::BasicBlock, builtin::op_interfaces::OneRegionInterface,
+        linked_list::ContainsLinkedList,
+    };
+    let region = function.get_region(ctx);
+    let blocks: Vec<_> = region.deref(ctx).iter(ctx).collect();
+    for &block in &blocks {
+        BasicBlock::drop_all_uses(block, ctx);
+    }
+    for block in blocks {
+        BasicBlock::erase(block, ctx);
+    }
+    let (arg_types, res_types) = {
+        let ty = function.get_type(ctx).deref(ctx);
+        (ty.arg_types(), ty.res_types())
+    };
+    let entry = BasicBlock::new(ctx, None, arg_types);
+    entry.insert_at_front(region, ctx);
+    let mut results = Vec::with_capacity(res_types.len());
+    for ty in res_types {
+        let undef = crate::locals::UndefOp::new(ctx, ty);
+        undef.get_operation().insert_at_back(entry, ctx);
+        results.push(undef.get_result(ctx));
+    }
+    crate::control::ReturnOp::new(ctx, results)
+        .get_operation()
+        .insert_at_back(entry, ctx);
 }
 
 /// Reachable specialized contexts whose types change, plus their specialized callers, which
@@ -433,6 +525,7 @@ pub(crate) fn verify_lossless_module(
         let original = function(name)?;
         let func = function(&super::specialized_implementation(ctx, &original))?;
         verify_lossless_context(ctx, analysis, id, func, None, true, &mut cache)?;
+        verify_lossless_function_ops(ctx, func)?;
     }
     Ok(())
 }
@@ -457,10 +550,12 @@ fn is_lossless_type(ctx: &Context, ty: TypeHandle) -> bool {
 }
 
 fn verify_lossless_function_ops(ctx: &Context, function: FuncOp) -> Result<()> {
-    for op in crate::aggregates::operations(ctx, &function) {
-        if let Some(projection) = lossless_projection(ctx, op)
-            && is_fp64_carrier(ctx, op.deref(ctx).get_result(0).get_type(ctx))
-        {
+    for (_, op) in crate::aggregates::block_operations(ctx, &function) {
+        let has_fp64_result = {
+            let op_ref = op.deref(ctx);
+            op_ref.get_num_results() > 0 && is_fp64_carrier(ctx, op_ref.get_result(0).get_type(ctx))
+        };
+        if has_fp64_result && let Some(projection) = lossless_projection(ctx, op) {
             return pliron::verify_err!(
                 function.loc(ctx).clone(),
                 LosslessRepresentationErr(format!("{projection} degraded to f64 carrier"))
@@ -499,7 +594,7 @@ fn verify_lossless_context(
     analysis: &ProgramFacts,
     id: usize,
     function: FuncOp,
-    mapping: Option<&IrMapping>,
+    mapping: Option<(&IrMapping, &HSet<Value>)>,
     is_root: bool,
     cache: &mut super::heap::LayoutCache,
 ) -> Result<()> {
@@ -551,12 +646,11 @@ fn verify_lossless_context(
             }
         }
     }
-    if let Some(mapping) = mapping {
-        let live_values: HSet<_> = crate::function_values(ctx, &function);
-        let values = state.values.keys().chain(
+    if let Some((mapping, live_values)) = mapping {
+        let values = state.values.unstable_keys().chain(
             state
                 .heap_values
-                .keys()
+                .unstable_keys()
                 .filter(|value| !state.values.contains_key(*value)),
         );
         for &orig_val in values {
@@ -595,5 +689,5 @@ fn verify_lossless_context(
             }
         }
     }
-    verify_lossless_function_ops(ctx, function)
+    Ok(())
 }

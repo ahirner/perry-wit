@@ -140,7 +140,52 @@ enum Constraint {
         from: Value,
         to: Value,
         promise: bool,
+        aggregate: bool,
     },
+}
+
+struct Dependents {
+    ranges: HMap<Value, std::ops::Range<u32>>,
+    edges: Box<[Dependency]>,
+}
+
+impl Dependents {
+    fn build(entries: Vec<(Value, Dependency)>) -> Self {
+        debug_assert!(entries.len() <= u32::MAX as usize);
+        let mut ranges: HMap<Value, std::ops::Range<u32>> = HMap::new();
+        for &(value, _) in &entries {
+            ranges.entry(value).or_insert(0..0).end += 1;
+        }
+        let mut total = 0u32;
+        for range in ranges.unstable_values_mut() {
+            let count = range.end;
+            *range = total..total;
+            total += count;
+        }
+        let mut edges = vec![
+            Dependency {
+                constraint: 0,
+                port: Port::Operand,
+            };
+            entries.len()
+        ];
+        for (value, edge) in entries {
+            if let Some(range) = ranges.get_mut(&value) {
+                edges[range.end as usize] = edge;
+                range.end += 1;
+            }
+        }
+        Self {
+            ranges,
+            edges: edges.into_boxed_slice(),
+        }
+    }
+
+    fn get(&self, value: &Value) -> &[Dependency] {
+        self.ranges
+            .get(value)
+            .map_or(&[], |r| &self.edges[r.start as usize..r.end as usize])
+    }
 }
 
 struct Body {
@@ -148,7 +193,7 @@ struct Body {
     /// The function's own type, resolved once so later phases need not re-check it.
     signature: TypedHandle<FunctionType>,
     constraints: Box<[Constraint]>,
-    dependents: HMap<Value, Vec<Dependency>>,
+    dependents: Dependents,
     parameters: ISet<Value>,
     returns: Rows<Value>,
     wit: Option<Declared>,
@@ -195,12 +240,9 @@ impl Body {
     ) -> Result<Self> {
         let fn_ty = function.get_type(ctx);
         let mut constraints = Vec::with_capacity(operations.len());
-        let mut dependents: HMap<Value, Vec<Dependency>> = HMap::new();
+        let mut dependent_entries = Vec::with_capacity(operations.len() * 2);
         let mut listen = |value, constraint, port| {
-            dependents
-                .entry(value)
-                .or_insert_with(|| Vec::with_capacity(2))
-                .push(Dependency { constraint, port });
+            dependent_entries.push((value, Dependency { constraint, port }));
         };
         use crate::{foreign::Phase, intrinsics::Intrinsic};
         let mut returns = Vec::<ISet<Value>>::new();
@@ -238,7 +280,7 @@ impl Body {
                     | OperationKind::PromiseSettle(_) => i == 1,
                     _ => false,
                 };
-                if escapes {
+                if escapes && crate::types::is_reference(ctx, ty) {
                     retained.insert(value);
                 }
                 // Edge constraints own forwarded operands and branch conditions have fixed demand.
@@ -265,18 +307,27 @@ impl Body {
                 has_aggregate,
                 has_promise_operand,
             });
-            for (position, to) in pliron_control::forwarded_arguments(ctx, op) {
-                let from = operation.get_operand(position);
-                let index = constraints.len();
-                let promise = from.get_type(ctx).deref(ctx).is::<PromiseType>();
-                constraints.push(Constraint::Edge { from, to, promise });
-                listen(from, index, Port::Operand);
-                let port = if promise {
-                    Port::JoinedPromise
-                } else {
-                    Port::Demand
-                };
-                listen(to, index, port);
+            if operation.get_num_successors() > 0 {
+                for (position, to) in pliron_control::forwarded_arguments(ctx, op) {
+                    let from = operation.get_operand(position);
+                    let index = constraints.len();
+                    let ty = from.get_type(ctx);
+                    let promise = ty.deref(ctx).is::<PromiseType>();
+                    let aggregate = heap::aggregate(ctx, ty);
+                    constraints.push(Constraint::Edge {
+                        from,
+                        to,
+                        promise,
+                        aggregate,
+                    });
+                    listen(from, index, Port::Operand);
+                    let port = if promise {
+                        Port::JoinedPromise
+                    } else {
+                        Port::Demand
+                    };
+                    listen(to, index, port);
+                }
             }
         }
         Ok(Self {
@@ -286,7 +337,7 @@ impl Body {
             signature: fn_ty,
             effects,
             constraints: constraints.into(),
-            dependents,
+            dependents: Dependents::build(dependent_entries),
             parameters: function
                 .get_entry_block(ctx)
                 .deref(ctx)
@@ -332,12 +383,12 @@ impl FactLimits {
 
 #[derive(Default)]
 struct State {
-    values: IMap<Value, ValueState>,
+    values: HMap<Value, ValueState>,
     calls: IMap<Ptr<Operation>, Binding>,
     results: Vec<ResultFact>,
     callers: BTreeSet<(usize, usize)>,
     summary: crate::effects::Summary,
-    heap_values: IMap<Value, heap::CellId>,
+    heap_values: HMap<Value, heap::CellId>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -617,7 +668,7 @@ impl Solver {
 
     fn changed(&mut self, id: usize, value: Value, (before, after): (ValueState, ValueState)) {
         let body = &self.analysis.bodies[self.analysis.keys[id].body];
-        let dependents = body.dependents.get(&value).into_iter().flatten();
+        let dependents = body.dependents.get(&value);
         let parameter = body.parameters.get_index_of(&value);
         let mut request = None;
         for &edge in dependents {
@@ -705,9 +756,14 @@ impl ProgramFacts {
     fn resolve_escapes(&mut self, ctx: &Context, live: ISet<Value>) {
         use crate::types::is_reference;
         crate::reachable(live, |v, visit| {
+            if !is_reference(ctx, v.get_type(ctx)) {
+                return;
+            }
             if let Some(op) = v.defining_op() {
-                if is_reference(ctx, v.get_type(ctx)) {
-                    op.deref(ctx).operands().for_each(visit);
+                for operand in op.deref(ctx).operands() {
+                    if is_reference(ctx, operand.get_type(ctx)) {
+                        visit(operand);
+                    }
                 }
                 return;
             }
@@ -715,23 +771,24 @@ impl ProgramFacts {
                 return;
             };
             let body = self.body(id);
-            for edge in body.dependents.get(&v).into_iter().flatten() {
+            for edge in body.dependents.get(&v) {
                 if let Constraint::Edge { from, to, .. } = body.constraints[edge.constraint]
                     && to == v
                 {
                     visit(from);
                 }
             }
-            if let Some(pos) = body.parameters.get_index_of(&v)
-                && is_reference(ctx, v.get_type(ctx))
-            {
+            if let Some(pos) = body.parameters.get_index_of(&v) {
                 self.states[id].summary.escapes.insert(pos);
                 for &(caller, index) in &self.states[id].callers {
                     let key = &self.keys[caller];
                     if !key.specialize
                         && let Constraint::Op { op, .. } = self.bodies[key.body].constraints[index]
                     {
-                        visit(op.deref(ctx).get_operand(pos));
+                        let arg = op.deref(ctx).get_operand(pos);
+                        if is_reference(ctx, arg.get_type(ctx)) {
+                            visit(arg);
+                        }
                     }
                 }
             }
@@ -772,7 +829,11 @@ impl ProgramFacts {
             },
             retained,
             layouts: Default::default(),
-            families: (0..functions.len()).map(|_| Family::default()).collect(),
+            families: if roots.is_some() {
+                (0..functions.len()).map(|_| Family::default()).collect()
+            } else {
+                Vec::new()
+            },
             work: Worklist::default(),
             started: (0, 0),
         };

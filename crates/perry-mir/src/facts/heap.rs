@@ -317,9 +317,20 @@ impl Aliases {
     }
 }
 
-pub(super) fn aggregate(ctx: &Context, ty: TypeHandle) -> bool {
-    let ty = payload(ctx, ty).deref(ctx);
-    ty.is::<RecordType>() || ty.is::<ArrayType>()
+pub(super) fn aggregate(ctx: &Context, mut ty: TypeHandle) -> bool {
+    loop {
+        let view = ty.deref(ctx);
+        if view.is::<RecordType>() || view.is::<ArrayType>() {
+            return true;
+        }
+        ty = if let Some(optional) = view.downcast_ref::<crate::types::OptionalType>() {
+            optional.value()
+        } else if let Some(promise) = view.downcast_ref::<PromiseType>() {
+            promise.value()
+        } else {
+            return false;
+        };
+    }
 }
 
 fn global(ctx: &Context, slot: Value) -> Option<Identifier> {
