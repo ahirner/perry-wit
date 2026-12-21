@@ -1,23 +1,10 @@
 //! Exposed storage is indexed in the scope that can name it. Calls substitute
 //! those names before a retained operation can reach the caller's objects.
 use super::*;
-use perry_mir::worklist::Position;
 
 mod closure;
 
 impl closure::ExposeTarget for Solver<'_, '_> {
-    fn node(&self, pos: Position) -> OriginNode {
-        self.facts.origins.sets.view().0[pos.index()]
-    }
-
-    fn word(&self, pos: Position) -> OriginWord {
-        self.facts.origins.sets.pool()[pos.index()]
-    }
-
-    fn exposed_sets(&mut self) -> &mut Bitmap {
-        &mut self.facts.origins.exposed_sets
-    }
-
     fn is_exposed(&self, id: OriginId) -> bool {
         self.facts.origins.objects[id].visibility.exposed()
     }
@@ -50,6 +37,20 @@ impl closure::ExposeTarget for Solver<'_, '_> {
 }
 
 impl Solver<'_, '_> {
+    fn with_exposure_dag<R>(
+        &mut self,
+        f: impl FnOnce(closure::OriginDag<'_>, &mut Bitmap, &mut Self) -> R,
+    ) -> R {
+        let sets = std::mem::take(&mut self.facts.origins.sets);
+        let mut marks = std::mem::take(&mut self.facts.origins.exposed_sets);
+        let (nodes, words) = sets.view();
+        let out = f(closure::OriginDag { nodes, words }, &mut marks, self);
+        debug_assert_eq!(self.facts.origins.sets.len(), 0);
+        self.facts.origins.sets = sets;
+        self.facts.origins.exposed_sets = marks;
+        out
+    }
+
     #[inline]
     pub(in crate::engine::solve) fn expose(&mut self, bases: Provenance) {
         let root = bases.members();
@@ -59,8 +60,10 @@ impl Solver<'_, '_> {
             Members::Set(id) if self.facts.origins.exposed_sets.contains(id.index()) => return,
             _ => {}
         }
-        let mut visits = closure::Visits::empty();
-        closure::close(self, root, &mut visits);
+        self.with_exposure_dag(|dag, marks, solver| {
+            let mut visits = closure::Visits::empty();
+            closure::close(dag, marks, solver, root, &mut visits);
+        });
     }
 
     fn observe_exposed_slot(&mut self, key: Selector, ty: Ty) {
@@ -234,8 +237,18 @@ impl Solver<'_, '_> {
                     solver.facts.write(solver.types, loc, needed);
                 }
             }
-            let mut visits = closure::Visits::empty();
-            if closure::expose_written(solver, base, value.origin.members(), &mut visits) {
+            let exposed = solver.with_exposure_dag(|dag, marks, solver| {
+                let mut visits = closure::Visits::empty();
+                closure::expose_written(
+                    dag,
+                    marks,
+                    solver,
+                    base,
+                    value.origin.members(),
+                    &mut visits,
+                )
+            });
+            if exposed {
                 solver.observe_exposed_slot(key, value.ty);
             }
         });

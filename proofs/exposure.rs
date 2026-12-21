@@ -30,6 +30,9 @@ proof fn mark_set_cost(nodes: Seq<OriginNode>, a: Bitmap, b: Bitmap, id: OriginS
 // --- Immutable topological DAG, target model & termination ---
 
 pub(super) struct Dag { pub(super) nodes: Seq<OriginNode>, pub(super) words: Seq<OriginWord> }
+impl OriginDag<'_> {
+    #[verifier::inline] pub(super) open spec fn view(self) -> Dag { Dag { nodes: self.nodes@, words: self.words@ } }
+}
 impl Dag {
     pub(super) open spec fn valid(self) -> bool {
         self.nodes.len() <= usize::MAX && self.words.len() <= usize::MAX
@@ -39,10 +42,9 @@ impl Dag {
             }
     }
     pub(super) open spec fn valid_member(self, m: Members) -> bool { match m { Members::Set(id) => id.0 < self.nodes.len(), _ => true } }
-    pub(super) open spec fn span(self, s: int, e: int) -> ISet<OriginId> decreases e - s { if e <= s { ISet::empty() } else { self.span(s, e - 1) + word_members(self.words[e - 1]) } }
     pub(super) open spec fn node(self, id: OriginSetId) -> ISet<OriginId> decreases id.0 {
         if id.0 < self.nodes.len() { match self.nodes[id.0 as int] {
-            OriginNode::Words((s, e)) => self.span(s as int, e as int),
+            OriginNode::Words((s, e)) => words_span(self.words, s as int, e as int),
             OriginNode::Fork(_, c) if c[0].0 < id.0 && c[1].0 < id.0 => self.node(c[0]) + self.node(c[1]), _ => ISet::empty(),
         }} else { ISet::empty() }
     }
@@ -57,25 +59,19 @@ impl Dag {
 }
 
 pub(super) trait ExposeModel: Sized {
-    spec fn nodes(&self) -> Seq<OriginNode>;
-    spec fn words(&self) -> Seq<OriginWord>;
-    spec fn marks(&self) -> Bitmap;
     spec fn exposed(&self) -> ISet<OriginId>;
     spec fn slot_origins(&self, id: OriginId) -> Seq<Members>;
 }
 
 struct Snap { marks: Bitmap, pending: Seq<OriginId>, visits: Visits }
-#[verifier::inline] pub(super) open spec fn dag<T: ExposeModel>(t: &T) -> Dag { Dag { nodes: t.nodes(), words: t.words() } }
-#[verifier::inline] spec fn snap<T: ExposeModel>(t: &T, pending: Seq<OriginId>, visits: Visits) -> Snap { Snap { marks: t.marks(), pending, visits } }
-pub(super) open spec fn same_graph<T: ExposeModel>(a: &T, b: &T) -> bool { a.nodes() == b.nodes() && a.words() == b.words() && forall |x: OriginId| #[trigger] a.slot_origins(x) == b.slot_origins(x) }
-pub(super) open spec fn marks_mut<T: ExposeModel>(a: &T, b: &T, om: Bitmap, nm: Bitmap) -> bool { om == a.marks() && nm == b.marks() && same_graph(a, b) && b.exposed() == a.exposed() }
-pub(super) open spec fn exposed_step<T: ExposeModel>(a: &T, b: &T, id: OriginId, oo: Seq<Members>, no: Seq<Members>) -> bool { same_graph(a, b) && b.marks() == a.marks() && b.exposed() == a.exposed().insert(id) && no == oo + a.slot_origins(id) }
-pub(super) open spec fn target_adj<T: ExposeModel>(t: &T) -> spec_fn(OriginId) -> ISet<OriginId> { |x: OriginId| dag(t).slots_members(t.slot_origins(x)) }
+pub(super) open spec fn same_slots<T: ExposeModel>(a: &T, b: &T) -> bool { forall |x: OriginId| #[trigger] a.slot_origins(x) == b.slot_origins(x) }
+pub(super) open spec fn exposed_step<T: ExposeModel>(a: &T, b: &T, id: OriginId, oo: Seq<Members>, no: Seq<Members>) -> bool { same_slots(a, b) && b.exposed() == a.exposed().insert(id) && no == oo + a.slot_origins(id) }
+pub(super) open spec fn target_adj<T: ExposeModel>(d: Dag, t: &T) -> spec_fn(OriginId) -> ISet<OriginId> { |x: OriginId| d.slots_members(t.slot_origins(x)) }
 #[verifier::inline] pub(super) open spec fn marks_progress(nodes: Seq<OriginNode>, m0: Bitmap, m1: Bitmap, v0: Visits, v1: Visits) -> bool {
     m0.view() <= m1.view() && (space() ==> marks::space_bounded(m0, m1, nodes.len())) && (work() ==> work_bounded(nodes, m0, m1, v0, v1))
 }
-#[verifier::inline] pub(super) open spec fn marks_ok<T: ExposeModel>(a: &T, b: &T, cov: ISet<OriginId>, v0: Visits, v1: Visits) -> bool {
-    same_graph(a, b) && dag(b).marks_valid(b.marks(), cov) && marks_progress(b.nodes(), a.marks(), b.marks(), v0, v1)
+#[verifier::inline] pub(super) open spec fn marks_ok(d: Dag, m0: Bitmap, m1: Bitmap, cov: ISet<OriginId>, v0: Visits, v1: Visits) -> bool {
+    d.marks_valid(m1, cov) && marks_progress(d.nodes, m0, m1, v0, v1)
 }
 spec fn dag_size(nodes: Seq<OriginNode>, id: OriginSetId) -> nat decreases id.0 {
     if id.0 < nodes.len() { match nodes[id.0 as int] { OriginNode::Fork(_, c) if c[0].0 < id.0 && c[1].0 < id.0 => 1 + dag_size(nodes, c[0]) + dag_size(nodes, c[1]), _ => 1 } } else { 1 }
@@ -89,21 +85,25 @@ spec fn stack_weight(nodes: Seq<OriginNode>, stack: Seq<OriginSetId>) -> nat dec
 
 // --- expand contracts & step proofs ---
 
-spec fn leaf_pre<T: ExposeModel>(t: &T, s: usize, e: usize) -> bool { s <= e && e <= t.words().len() && forall |i: int| s <= i < e ==> (#[trigger] t.words()[i]).index.0 <= u32::MAX / 32 }
-spec fn leaf_inv<T: ExposeModel>(t: &T, bl: Seq<OriginId>, po: Seq<OriginId>, s: usize, e: usize, done: int, w0: Reads, w1: Reads) -> bool {
-    let sp = dag(t).span(s as int, s + done);
-    s <= e && e <= t.words().len() && 0 <= done <= e - s && bl.to_iset() <= po.to_iset() && po.to_iset() <= bl.to_iset() + sp
-        && sp <= t.exposed() + po.to_iset() && (work() ==> w1.positions().len() == w0.positions().len() + done)
+pub(super) open spec fn words_span(words: Seq<OriginWord>, s: int, e: int) -> ISet<OriginId> decreases e - s {
+    if e <= s { ISet::empty() } else { words_span(words, s, e - 1) + word_members(words[e - 1]) }
 }
-spec fn word_inv<T: ExposeModel>(t: &T, bl: Seq<OriginId>, po: Seq<OriginId>, s: usize, i: usize, cur: OriginWord) -> bool {
-    let orig = t.words()[i as int]; let cov = t.exposed() + po.to_iset();
-    s <= i < t.words().len() && cur.index == orig.index && word_members(cur) <= word_members(orig) && word_members(orig) <= word_members(cur) + cov
-        && dag(t).span(s as int, i as int) <= cov && bl.to_iset() <= po.to_iset() && po.to_iset() <= bl.to_iset() + dag(t).span(s as int, i as int + 1)
+
+spec fn leaf_pre(words: Seq<OriginWord>, s: usize, e: usize) -> bool { s <= e && e <= words.len() && forall |i: int| s <= i < e ==> (#[trigger] words[i]).index.0 <= u32::MAX / 32 }
+spec fn leaf_inv(words: Seq<OriginWord>, exposed: ISet<OriginId>, bl: Seq<OriginId>, po: Seq<OriginId>, s: usize, e: usize, done: int, w0: Reads, w1: Reads) -> bool {
+    let sp = words_span(words, s as int, s + done);
+    s <= e && e <= words.len() && 0 <= done <= e - s && bl.to_iset() <= po.to_iset() && po.to_iset() <= bl.to_iset() + sp
+        && sp <= exposed + po.to_iset() && (work() ==> w1.positions().len() == w0.positions().len() + done)
+}
+spec fn word_inv(words: Seq<OriginWord>, exposed: ISet<OriginId>, bl: Seq<OriginId>, po: Seq<OriginId>, s: usize, i: usize, cur: OriginWord) -> bool {
+    let orig = words[i as int]; let cov = exposed + po.to_iset();
+    s <= i < words.len() && cur.index == orig.index && word_members(cur) <= word_members(orig) && word_members(orig) <= word_members(cur) + cov
+        && words_span(words, s as int, i as int) <= cov && bl.to_iset() <= po.to_iset() && po.to_iset() <= bl.to_iset() + words_span(words, s as int, i as int + 1)
 }
 
 struct Walk { dag: Dag, target: ISet<OriginId>, exposed: ISet<OriginId>, start: Snap }
-#[verifier::inline] spec fn walk<T: ExposeModel>(a: &T, member: Members, p0: Seq<OriginId>, v0: Visits) -> Walk {
-    Walk { dag: dag(a), target: dag(a).members(member), exposed: a.exposed(), start: snap(a, p0, v0) }
+#[verifier::inline] spec fn walk(d: Dag, m0: Bitmap, exposed: ISet<OriginId>, member: Members, p0: Seq<OriginId>, v0: Visits) -> Walk {
+    Walk { dag: d, target: d.members(member), exposed, start: Snap { marks: m0, pending: p0, visits: v0 } }
 }
 spec fn node_entered(nodes: Seq<OriginNode>, s1: Snap, s2: Snap, cur: OriginSetId) -> bool {
     s1.marks.inserted(s2.marks, cur.0 as usize, true) && (work() ==>
@@ -163,11 +163,11 @@ impl Walk {
     proof fn step_leaf(self, s1: Snap, s2: Snap, rest: Seq<OriginSetId>, cur: OriginSetId, s: usize, e: usize)
         requires cur.0 < self.dag.nodes.len(), self.dag.nodes[cur.0 as int] == OriginNode::Words((s, e)),
             self.state(s1, rest.push(cur)), node_entered(self.dag.nodes, s1, s2, cur),
-            s1.pending.to_iset() <= s2.pending.to_iset(), s2.pending.to_iset() <= s1.pending.to_iset() + self.dag.span(s as int, e as int),
-            self.dag.span(s as int, e as int) <= self.base(s2),
+            s1.pending.to_iset() <= s2.pending.to_iset(), s2.pending.to_iset() <= s1.pending.to_iset() + words_span(self.dag.words, s as int, e as int),
+            words_span(self.dag.words, s as int, e as int) <= self.base(s2),
         ensures self.popped(s2, rest, cur),
     {
-        assert(rest.push(cur)[rest.len() as int] == cur && self.dag.node(cur) =~= self.dag.span(s as int, e as int));
+        assert(rest.push(cur)[rest.len() as int] == cur && self.dag.node(cur) =~= words_span(self.dag.words, s as int, e as int));
         if work() { mark_set_cost(self.dag.nodes, s1.marks, s2.marks, cur); }
         self.advance(s1, s2, rest, cur, rest);
     }
@@ -195,63 +195,63 @@ impl Walk {
     }
 }
 
-spec fn expand_pre<T: ExposeModel>(t: &T, member: Members, ps: Seq<OriginSetId>, po: Seq<OriginId>) -> bool {
-    let d = dag(t); d.valid() && d.valid_member(member) && ps.len() == 0 && d.marks_valid(t.marks(), t.exposed() + po.to_iset())
+spec fn expand_pre(d: Dag, marks: Bitmap, exposed: ISet<OriginId>, member: Members, ps: Seq<OriginSetId>, po: Seq<OriginId>) -> bool {
+    d.valid() && d.valid_member(member) && ps.len() == 0 && d.marks_valid(marks, exposed + po.to_iset())
 }
-spec fn expand_post<T: ExposeModel>(a: &T, b: &T, member: Members, p0: Seq<OriginId>, p1: Seq<OriginId>, ps: Seq<OriginSetId>, v0: Visits, v1: Visits) -> bool {
-    let m = dag(a).members(member); let cov = b.exposed() + p1.to_iset();
-    marks_ok(a, b, cov, v0, v1) && b.exposed() == a.exposed() && ps.len() == 0 && p0.to_iset() <= p1.to_iset() && p1.to_iset() <= p0.to_iset() + m && m <= cov
+spec fn expand_post(d: Dag, m0: Bitmap, m1: Bitmap, exposed: ISet<OriginId>, member: Members, p0: Seq<OriginId>, p1: Seq<OriginId>, ps: Seq<OriginSetId>, v0: Visits, v1: Visits) -> bool {
+    let m = d.members(member); let cov = exposed + p1.to_iset();
+    marks_ok(d, m0, m1, cov, v0, v1) && ps.len() == 0 && p0.to_iset() <= p1.to_iset() && p1.to_iset() <= p0.to_iset() + m && m <= cov
 }
-spec fn expand_inv<T: ExposeModel>(a: &T, b: &T, member: Members, p0: Seq<OriginId>, ps: Seq<OriginSetId>, cur: OriginSetId, po: Seq<OriginId>, v0: Visits, v1: Visits) -> bool {
-    same_graph(a, b) && b.exposed() == a.exposed() && cur.0 < b.nodes().len() && walk(a, member, p0, v0).state(snap(b, po, v1), ps.push(cur))
+spec fn expand_inv(d: Dag, m0: Bitmap, m1: Bitmap, exposed: ISet<OriginId>, member: Members, p0: Seq<OriginId>, ps: Seq<OriginSetId>, cur: OriginSetId, po: Seq<OriginId>, v0: Visits, v1: Visits) -> bool {
+    cur.0 < d.nodes.len() && walk(d, m0, exposed, member, p0, v0).state(Snap { marks: m1, pending: po, visits: v1 }, ps.push(cur))
 }
 
 // --- Least monotone closure & later-write invariant ---
 
-pub(super) open spec fn target_step<T: ExposeModel>(t: &T) -> spec_fn(OriginId, OriginId) -> bool {
-    |x: OriginId, y: OriginId| target_adj(t)(x).contains(y)
+pub(super) open spec fn target_step<T: ExposeModel>(d: Dag, t: &T) -> spec_fn(OriginId, OriginId) -> bool {
+    |x: OriginId, y: OriginId| target_adj(d, t)(x).contains(y)
 }
-#[verifier::inline] pub(super) open spec fn closure<T: ExposeModel>(t: &T, root: Members) -> Closure<OriginId> {
-    Closure { base: t.exposed(), seed: dag(t).members(root), step: target_step(t) }
+#[verifier::inline] pub(super) open spec fn closure<T: ExposeModel>(d: Dag, t: &T, root: Members) -> Closure<OriginId> {
+    Closure { base: t.exposed(), seed: d.members(root), step: target_step(d, t) }
 }
 #[verifier::inline] spec fn all_needed(c: Closure<OriginId>, e: ISet<OriginId>, po: Seq<OriginId>) -> bool {
     forall |x: OriginId| #![trigger e.contains(x)] #![trigger po.to_iset().contains(x)] (e + po.to_iset()).contains(x) ==> c.needed(x)
 }
 
 pub(super) open spec fn valid_slots(d: Dag, slots: Seq<Members>) -> bool { slots.all(|m: Members| d.valid_member(m)) }
-pub(super) open spec fn close_pre<T: ExposeModel>(t: &T, root: Members) -> bool {
-    let d = dag(t); d.valid() && d.valid_member(root) && (forall |x: OriginId| valid_slots(d, #[trigger] t.slot_origins(x))) && d.marks_valid(t.marks(), t.exposed())
+pub(super) open spec fn close_pre<T: ExposeModel>(d: Dag, marks: Bitmap, t: &T, root: Members) -> bool {
+    d.valid() && d.valid_member(root) && (forall |x: OriginId| valid_slots(d, #[trigger] t.slot_origins(x))) && d.marks_valid(marks, t.exposed())
 }
-pub(super) open spec fn close_post<T: ExposeModel>(a: &T, b: &T, root: Members, v0: Visits, v1: Visits) -> bool {
-    marks_ok(a, b, b.exposed(), v0, v1) && closure(a, root).least(b.exposed())
+pub(super) open spec fn close_post<T: ExposeModel>(d: Dag, m0: Bitmap, m1: Bitmap, a: &T, b: &T, root: Members, v0: Visits, v1: Visits) -> bool {
+    same_slots(a, b) && marks_ok(d, m0, m1, b.exposed(), v0, v1) && closure(d, a, root).least(b.exposed())
 }
-spec fn close_state<T: ExposeModel>(a: &T, b: &T, root: Members, active: Option<OriginId>, ps: Seq<OriginSetId>, po: Seq<OriginId>, out: Seq<Members>, v0: Visits, v1: Visits) -> bool {
-    let d = dag(b); let c = closure(a, root); let cov = b.exposed() + po.to_iset(); let pout = d.slots_members(out);
-    marks_ok(a, b, cov, v0, v1) && ps.len() == 0 && a.exposed() <= b.exposed() && c.seed <= cov && all_needed(c, b.exposed(), po)
+spec fn close_state<T: ExposeModel>(d: Dag, m0: Bitmap, m1: Bitmap, a: &T, b: &T, root: Members, active: Option<OriginId>, ps: Seq<OriginSetId>, po: Seq<OriginId>, out: Seq<Members>, v0: Visits, v1: Visits) -> bool {
+    let c = closure(d, a, root); let cov = b.exposed() + po.to_iset(); let pout = d.slots_members(out);
+    same_slots(a, b) && marks_ok(d, m0, m1, cov, v0, v1) && ps.len() == 0 && a.exposed() <= b.exposed() && c.seed <= cov && all_needed(c, b.exposed(), po)
         && (forall |x: OriginId, y: OriginId| #[trigger] b.exposed().contains(x) && !a.exposed().contains(x) && active != Some(x) && #[trigger] (c.step)(x, y) ==> cov.contains(y))
         && match active {
             None => out.len() == 0,
-            Some(id) => b.exposed().contains(id) && !a.exposed().contains(id) && target_adj(a)(id) <= cov + pout && valid_slots(d, out) && pout <= target_adj(a)(id),
+            Some(id) => b.exposed().contains(id) && !a.exposed().contains(id) && target_adj(d, a)(id) <= cov + pout && valid_slots(d, out) && pout <= target_adj(d, a)(id),
         }
 }
-proof fn begin_drain<T: ExposeModel>(a: &T, b: &T, root: Members, id: OriginId, before: ISet<OriginId>, po: Seq<OriginId>, out: Seq<Members>)
-    requires same_graph(a, b), close_pre(a, root), !before.contains(id), b.exposed() == before.insert(id), a.exposed() <= before, out == a.slot_origins(id),
+proof fn begin_drain<T: ExposeModel>(d: Dag, a: &T, b: &T, root: Members, id: OriginId, before: ISet<OriginId>, po: Seq<OriginId>, out: Seq<Members>)
+    requires same_slots(a, b), forall |x: OriginId| valid_slots(d, #[trigger] a.slot_origins(x)), !before.contains(id), b.exposed() == before.insert(id), a.exposed() <= before, out == a.slot_origins(id),
     ensures remaining_objects(b.exposed()) < remaining_objects(before), b.exposed() + po.to_iset() =~= before + po.push(id).to_iset(),
-        valid_slots(dag(b), out), dag(b).slots_members(out) =~= target_adj(a)(id),
+        valid_slots(d, out), d.slots_members(out) =~= target_adj(d, a)(id),
 {
     reveal(remaining_objects);
     let bset = Set::<int>::range(0, u32::MAX as int + 1).filter(|i: int| !before.contains(OriginId(i as u32)));
     let aset = Set::<int>::range(0, u32::MAX as int + 1).filter(|i: int| !b.exposed().contains(OriginId(i as u32)));
-    assert(bset.contains(id.0 as int) && aset =~= bset.remove(id.0 as int) && valid_slots(dag(a), a.slot_origins(id)));
+    assert(bset.contains(id.0 as int) && aset =~= bset.remove(id.0 as int) && valid_slots(d, a.slot_origins(id)));
 }
-proof fn step_drain<T: ExposeModel>(a: &T, b: &T, root: Members, active: OriginId, next: Members, bo: Seq<OriginId>, ao: Seq<OriginId>, rest: Seq<Members>)
-    requires same_graph(a, b), !a.exposed().contains(active), closure(a, root).needed(active), all_needed(closure(a, root), b.exposed(), bo),
-        dag(b).slots_members(rest.push(next)) <= target_adj(a)(active), target_adj(a)(active) <= b.exposed() + bo.to_iset() + dag(b).slots_members(rest.push(next)),
-        bo.to_iset() <= ao.to_iset(), ao.to_iset() <= bo.to_iset() + dag(b).members(next), dag(b).members(next) <= b.exposed() + ao.to_iset(),
-    ensures dag(b).slots_members(rest) <= target_adj(a)(active), target_adj(a)(active) <= b.exposed() + ao.to_iset() + dag(b).slots_members(rest),
-        all_needed(closure(a, root), b.exposed(), ao),
+proof fn step_drain<T: ExposeModel>(d: Dag, a: &T, b: &T, root: Members, active: OriginId, next: Members, bo: Seq<OriginId>, ao: Seq<OriginId>, rest: Seq<Members>)
+    requires same_slots(a, b), !a.exposed().contains(active), closure(d, a, root).needed(active), all_needed(closure(d, a, root), b.exposed(), bo),
+        d.slots_members(rest.push(next)) <= target_adj(d, a)(active), target_adj(d, a)(active) <= b.exposed() + bo.to_iset() + d.slots_members(rest.push(next)),
+        bo.to_iset() <= ao.to_iset(), ao.to_iset() <= bo.to_iset() + d.members(next), d.members(next) <= b.exposed() + ao.to_iset(),
+    ensures d.slots_members(rest) <= target_adj(d, a)(active), target_adj(d, a)(active) <= b.exposed() + ao.to_iset() + d.slots_members(rest),
+        all_needed(closure(d, a, root), b.exposed(), ao),
 {
-    let d = dag(b); let c = closure(a, root);
+    let c = closure(d, a, root);
     assert(rest.push(next).drop_last() =~= rest && rest.push(next).last() == next);
     assert forall |x: OriginId| #![trigger b.exposed().contains(x)] #![trigger ao.to_iset().contains(x)] (b.exposed() + ao.to_iset()).contains(x) implies c.needed(x) by {
         if !b.exposed().contains(x) && !bo.to_iset().contains(x) {
@@ -261,14 +261,14 @@ proof fn step_drain<T: ExposeModel>(a: &T, b: &T, root: Members, active: OriginI
     };
 }
 
-pub(super) open spec fn write_pre<T: ExposeModel>(t: &T, base: OriginId, written: Members) -> bool {
-    let step = target_step(t); let added = dag(t).members(written);
-    close_pre(t, written) && added <= target_adj(t)(base) && forall |x: OriginId, y: OriginId|
+pub(super) open spec fn write_pre<T: ExposeModel>(d: Dag, marks: Bitmap, t: &T, base: OriginId, written: Members) -> bool {
+    let step = target_step(d, t); let added = d.members(written);
+    close_pre(d, marks, t, written) && added <= target_adj(d, t)(base) && forall |x: OriginId, y: OriginId|
         #[trigger] t.exposed().contains(x) && #[trigger] step(x, y) ==> t.exposed().contains(y) || (x == base && added.contains(y))
 }
-pub(super) open spec fn write_post<T: ExposeModel>(a: &T, b: &T, base: OriginId, written: Members, v0: Visits, v1: Visits) -> bool {
-    let step = target_step(a);
-    marks_ok(a, b, b.exposed(), v0, v1) && a.exposed() <= b.exposed() && closed(b.exposed(), step)
+pub(super) open spec fn write_post<T: ExposeModel>(d: Dag, m0: Bitmap, m1: Bitmap, a: &T, b: &T, base: OriginId, written: Members, v0: Visits, v1: Visits) -> bool {
+    let step = target_step(d, a);
+    same_slots(a, b) && marks_ok(d, m0, m1, b.exposed(), v0, v1) && a.exposed() <= b.exposed() && closed(b.exposed(), step)
         && forall |m: ISet<OriginId>| a.exposed() <= m && #[trigger] closed(m, step) ==> b.exposed() <= m
 }
 }
