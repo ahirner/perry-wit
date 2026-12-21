@@ -14,7 +14,7 @@ impl closure::ExposeTarget for Solver<'_, '_> {
         self.facts.origins.sets.pool()[pos.index()]
     }
 
-    fn exposed_sets(&mut self) -> &mut Vec<bool> {
+    fn exposed_sets(&mut self) -> &mut Bitmap {
         &mut self.facts.origins.exposed_sets
     }
 
@@ -56,17 +56,7 @@ impl Solver<'_, '_> {
         match root {
             Members::Empty => return,
             Members::One(id) if self.facts.origins.objects[id].visibility.exposed() => return,
-            Members::Set(id)
-                if self
-                    .facts
-                    .origins
-                    .exposed_sets
-                    .get(id.index())
-                    .copied()
-                    .unwrap_or(false) =>
-            {
-                return;
-            }
+            Members::Set(id) if self.facts.origins.exposed_sets.contains(id.index()) => return,
             _ => {}
         }
         let mut visits = closure::Visits::empty();

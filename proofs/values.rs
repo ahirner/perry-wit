@@ -4,14 +4,8 @@ use std::hash::{BuildHasher, Hash};
 use vstd::set_lib::lemma_len_subset;
 
 verus! {
-mod bits {
-    use super::*;
-    #[verifier::bit_vector]
-    pub(super) broadcast proof fn bit_union(a: u8, b: u8, m: u8)
-        ensures #[trigger] ((a | b) & m) != 0 <==> (a & m) != 0 || (b & m) != 0 {}
-}
 partial_order!(Presence, open(crate) self <= b { (self.present ==> b.present) && self.absent.le(b.absent) });
-broadcast use { bits::bit_union, Range::least_hull };
+broadcast use { crate::bitmap::bit_union, Range::least_hull };
 
 impl Outcomes {
     pub(super) closed spec fn permits(self, flag: u8) -> bool { self.0 & flag != 0 }

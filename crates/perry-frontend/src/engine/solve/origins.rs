@@ -2,7 +2,7 @@
 use super::*;
 use crate::engine::plans::{SiteRows, lookup};
 use crate::engine::types::{
-    EdgeId, ExprIdx, Interned, InvocationId, KeySpan, Keyed, NameId, OriginId, OriginNode,
+    Bitmap, EdgeId, ExprIdx, Interned, InvocationId, KeySpan, Keyed, NameId, OriginId, OriginNode,
     OriginSetId, OriginSets, OriginUnion, OriginWord, ProjectionId, SubstitutionId,
 };
 use perry_mir::join::Monotone;
@@ -235,7 +235,7 @@ pub(super) struct Origins {
     pub(super) prototypes_checked: Option<(Reader, u16, bool)>,
     inventories: inventory::Inventories,
     literals: BitSet,
-    exposed_sets: Vec<bool>,
+    exposed_sets: Bitmap,
     reconfigured: BitSet,
     escaped_accessors: rustc_hash::FxHashSet<Option<NameId>>,
     calls: Keyed<InvocationId, InvocationKey, InvocationInputs, FxBuildHasher>,

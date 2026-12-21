@@ -1,5 +1,5 @@
 use super::Members;
-use crate::engine::types::{Idx, OriginId, OriginNode, OriginSetId, OriginWord, materialize};
+use crate::engine::types::{Bitmap, Idx, OriginId, OriginNode, OriginSetId, OriginWord};
 use perry_mir::worklist::{Position, Reads};
 
 #[cfg(not(verus_keep_ghost))]
@@ -26,29 +26,14 @@ pub(super) trait ExposeTarget: ExposeModel {
     #[cfg_attr(verus_keep_ghost, verus_spec(requires pos.offset() < self.words().len(), returns self.words()[pos.offset() as int]))]
     fn word(&self, pos: Position) -> OriginWord;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures marks_mut(old(self), final(self), out@, final(out)@)))]
-    fn exposed_sets(&mut self) -> &mut Vec<bool>;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures marks_mut(old(self), final(self), *out, *final(out))))]
+    fn exposed_sets(&mut self) -> &mut Bitmap;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.exposed().contains(id)))]
     fn is_exposed(&self, id: OriginId) -> bool;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(requires !old(self).exposed().contains(id), ensures exposed_step(old(self), final(self), id, old(outgoing)@, final(outgoing)@)))]
     fn expose_object(&mut self, id: OriginId, outgoing: &mut Vec<Members>);
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(returns false))]
-fn unmarked() -> bool {
-    false
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(out => requires id.0 < usize::MAX, ensures set_marked(old(marks)@, final(marks)@, id, out)))]
-fn mark_set(marks: &mut Vec<bool>, id: OriginSetId) -> bool {
-    let slot = materialize(marks, id.index(), unmarked);
-    if *slot {
-        return false;
-    }
-    *slot = true;
-    true
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(requires leaf_pre(target, start, end), ensures leaf_inv(target, old(pending_objects)@, final(pending_objects)@, start, end, end - start, *old(words), *final(words))))]
@@ -92,7 +77,7 @@ fn expand<T: ExposeTarget>(
     #[cfg_attr(verus_keep_ghost, verus_spec(invariant expand_inv(old(target), target, member, old(pending_objects)@, pending_sets@, current, pending_objects@, *old(visits), *visits), decreases stack_weight(target.nodes(), pending_sets@.push(current))))]
     loop {
         proof_decl! { let ghost (w, prev) = (walk(old(target), member, old(pending_objects)@, *old(visits)), snap(target, pending_objects@, *visits)); }
-        let fresh = mark_set(target.exposed_sets(), current);
+        let fresh = target.exposed_sets().insert(current.index());
         if fresh {
             match target.node(visits.nodes.at(current.index())) {
                 OriginNode::Words((start, end)) => {

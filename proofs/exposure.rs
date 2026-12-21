@@ -1,3 +1,4 @@
+use crate::bitmap::word_members;
 use crate::{space, work};
 
 mod base {
@@ -19,78 +20,45 @@ mod base {
 verus! {
 broadcast use { vstd::seq_lib::lemma_seq_contains_after_push, base::pop_push, base::push_at_len, base::pop_already_covered };
 
-// --- Bit-level OriginWord semantics ---
+// --- Monotone bitmap potential & work accounting ---
 
-pub(crate) open spec fn word_members(w: OriginWord) -> ISet<OriginId> {
-    ISet::new(|id: OriginId| w.bits != 0 && id.0 / 32 == w.index.0 && (w.bits & (1u32 << (id.0 % 32))) != 0)
-}
-pub(crate) open spec fn word_popped(a: OriginWord, b: OriginWord, out: Option<OriginId>) -> bool {
-    match out {
-        None => a.bits == 0 && b == a && word_members(a) =~= ISet::empty(),
-        Some(id) => b.index == a.index && b.bits < a.bits && word_members(a).contains(id)
-            && !word_members(b).contains(id) && word_members(a) =~= word_members(b).insert(id),
-    }
-}
-#[verifier::bit_vector]
-proof fn bv_bit_step(b: u32, k: u32)
-    requires k < 32,
-    ensures (b & sub(1u32 << 0u32, 1u32)) == 0, ((b & (1u32 << k)) != 0) == (((b >> k) & 1u32) == 1u32),
-        k < 31 && (b & sub(1u32 << k, 1u32)) == 0 && (b & (1u32 << k)) == 0 ==> (b & sub(1u32 << add(k, 1u32), 1u32)) == 0, {}
-#[verifier::bit_vector]
-proof fn bv_clear_lowest(b: u32, bit: u32, j: u32)
-    requires b != 0, bit < 32, (b & (1u32 << bit)) != 0, (b & sub(1u32 << bit, 1u32)) == 0, j < 32,
-    ensures (b & sub(b, 1u32)) < b, (((b & sub(b, 1u32)) & (1u32 << j)) != 0) ==> (b & sub(b, 1u32)) != 0,
-        (((b & sub(b, 1u32)) & (1u32 << j)) != 0) == ((b & (1u32 << j)) != 0 && j != bit), {}
-proof fn low_bits_zero(b: u32, k: u32)
-    requires k < 32, forall |i: u32| i < k ==> ((#[trigger] (b >> i)) & 1u32) == 0u32,
-    ensures (b & sub(1u32 << k, 1u32)) == 0, decreases k,
-{ if k == 0 { bv_bit_step(b, 0); } else { let p = (k - 1) as u32; low_bits_zero(b, p); assert(((b >> p) & 1u32) == 0u32); bv_bit_step(b, p); } }
-#[verifier::spinoff_prover]
-pub(crate) proof fn lemma_word_pop(a: OriginWord, b: OriginWord, bit: u32)
-    requires a.bits != 0, a.index.0 <= u32::MAX / 32, bit == a.bits.trailing_zeros(),
-        b.index == a.index, b.bits == (a.bits & sub(a.bits, 1u32)),
-    ensures bit < 32, a.index.0 * 32 + bit <= u32::MAX, word_popped(a, b, Some(OriginId((a.index.0 * 32 + bit) as u32))),
-{
-    vstd::std_specs::bits::axiom_u32_trailing_zeros(a.bits);
-    bv_bit_step(a.bits, bit); low_bits_zero(a.bits, bit);
-    let popped = OriginId((a.index.0 * 32 + bit) as u32); bv_clear_lowest(a.bits, bit, bit);
-    assert(popped.0 / 32 == a.index.0 && popped.0 % 32 == bit);
-    assert forall |id: OriginId| #[trigger] word_members(a).contains(id) <==> word_members(b).insert(popped).contains(id) by {
-        if id.0 / 32 == a.index.0 { bv_clear_lowest(a.bits, bit, id.0 % 32); assert((id.0 % 32 == bit) == (id == popped)); }
-    }
-}
-
-// --- Monotone mark potential & work accounting ---
-
-pub(super) open spec fn marked(marks: Seq<bool>, id: OriginSetId) -> bool { id.0 < marks.len() && marks[id.0 as int] }
-pub(super) open spec fn marks_mono(a: Seq<bool>, b: Seq<bool>) -> bool { forall |id: OriginSetId| #[trigger] marked(a, id) ==> marked(b, id) }
+pub(super) open spec fn marked(marks: Bitmap, id: OriginSetId) -> bool { marks.has(id.0 as usize) }
+pub(super) open spec fn marks_mono(a: Bitmap, b: Bitmap) -> bool { a.view() <= b.view() }
 pub(super) open spec fn node_words(node: OriginNode) -> nat { match node { OriginNode::Words((s, e)) if s <= e => (e - s) as nat, _ => 0 } }
-#[verifier::opaque] pub(super) open spec fn count_marked(m: Seq<bool>) -> nat decreases m.len() {
-    if m.len() == 0 { 0 } else { count_marked(m.drop_last()) + if m.last() { 1nat } else { 0nat } }
+#[verifier::opaque] pub(super) open spec fn count_marked(m: ISet<usize>, bound: nat) -> nat decreases bound {
+    if bound == 0 { 0 } else { let i = (bound - 1) as nat; count_marked(m, i) + if m.contains(i as usize) { 1nat } else { 0nat } }
 }
-#[verifier::opaque] pub(super) open spec fn marked_words(nodes: Seq<OriginNode>, m: Seq<bool>) -> nat decreases m.len() {
-    if m.len() == 0 { 0 } else { let i = m.len() - 1; marked_words(nodes, m.drop_last()) + if m.last() && i < nodes.len() { node_words(nodes[i]) } else { 0 } }
+#[verifier::opaque] pub(super) open spec fn marked_words(nodes: Seq<OriginNode>, m: ISet<usize>, bound: nat) -> nat decreases bound {
+    if bound == 0 { 0 } else { let i = (bound - 1) as nat; marked_words(nodes, m, i) + if m.contains(i as usize) && i < nodes.len() { node_words(nodes[i as int]) } else { 0 } }
 }
-pub(super) open spec fn work_bounded(nodes: Seq<OriginNode>, m0: Seq<bool>, m1: Seq<bool>, v0: Visits, v1: Visits) -> bool {
-    v1.nodes.positions().len() + count_marked(m0) == v0.nodes.positions().len() + count_marked(m1)
-        && v1.words.positions().len() + marked_words(nodes, m0) == v0.words.positions().len() + marked_words(nodes, m1)
+pub(super) open spec fn work_bounded(nodes: Seq<OriginNode>, m0: Bitmap, m1: Bitmap, v0: Visits, v1: Visits) -> bool {
+    v1.nodes.positions().len() + count_marked(m0.view(), nodes.len()) == v0.nodes.positions().len() + count_marked(m1.view(), nodes.len())
+        && v1.words.positions().len() + marked_words(nodes, m0.view(), nodes.len()) == v0.words.positions().len() + marked_words(nodes, m1.view(), nodes.len())
 }
-spec fn marks_inserted(a: Seq<bool>, b: Seq<bool>, id: OriginSetId) -> bool {
-    a.len() <= b.len() && id.0 < b.len() && (b.len() <= a.len() || b.len() <= id.0 + 1)
-        && forall |j: int| 0 <= j < b.len() ==> b[j] == (j == id.0 || (j < a.len() && a[j]))
-}
-proof fn pad_false_cost(nodes: Seq<OriginNode>, a: Seq<bool>, b: Seq<bool>)
-    requires a.len() <= b.len(), forall |j: int| 0 <= j < b.len() ==> b[j] == (j < a.len() && a[j]),
-    ensures count_marked(b) == count_marked(a), marked_words(nodes, b) == marked_words(nodes, a), decreases b.len() - a.len(),
-{ reveal(count_marked); reveal(marked_words); if b.len() == a.len() { assert(a =~= b); } else { pad_false_cost(nodes, a, b.drop_last()); } }
 #[verifier::spinoff_prover]
-proof fn mark_set_cost(nodes: Seq<OriginNode>, a: Seq<bool>, b: Seq<bool>, id: OriginSetId)
-    requires id.0 < nodes.len(), !marked(a, id), marks_inserted(a, b, id),
-    ensures count_marked(b) == count_marked(a) + 1, marked_words(nodes, b) == marked_words(nodes, a) + node_words(nodes[id.0 as int]), decreases b.len(),
+proof fn mark_set_cost(nodes: Seq<OriginNode>, a: Bitmap, b: Bitmap, id: OriginSetId, bound: nat)
+    requires id.0 < bound, bound <= nodes.len(), bound <= usize::MAX, !marked(a, id), b.view() =~= a.view().insert(id.0 as usize),
+    ensures count_marked(b.view(), bound) == count_marked(a.view(), bound) + 1,
+        marked_words(nodes, b.view(), bound) == marked_words(nodes, a.view(), bound) + node_words(nodes[id.0 as int]),
+    decreases bound,
 {
     reveal(count_marked); reveal(marked_words);
-    let ap = if a.len() == b.len() { a.drop_last() } else { a };
-    if b.len() - 1 == id.0 { pad_false_cost(nodes, ap, b.drop_last()); } else { mark_set_cost(nodes, ap, b.drop_last(), id); }
+    let i = (bound - 1) as nat;
+    assert(b.view().contains(i as usize) == (i == id.0 || a.view().contains(i as usize)));
+    if i == id.0 {
+        eq_marked_cost(nodes, a.view(), b.view(), i);
+    } else {
+        mark_set_cost(nodes, a, b, id, i);
+    }
+}
+proof fn eq_marked_cost(nodes: Seq<OriginNode>, a: ISet<usize>, b: ISet<usize>, bound: nat)
+    requires bound <= usize::MAX, forall |j: usize| (j as nat) < bound ==> #[trigger] b.contains(j) == a.contains(j),
+    ensures count_marked(b, bound) == count_marked(a, bound),
+        marked_words(nodes, b, bound) == marked_words(nodes, a, bound),
+    decreases bound,
+{
+    reveal(count_marked); reveal(marked_words);
+    if bound > 0 { eq_marked_cost(nodes, a, b, (bound - 1) as nat); }
 }
 
 // --- Immutable topological DAG, target model & termination ---
@@ -117,29 +85,28 @@ impl Dag {
     spec fn covered(self, base: ISet<OriginId>, stack: Seq<OriginSetId>, bound: nat) -> ISet<OriginId> {
         base + ISet::new(|x: OriginId| exists |i: int| 0 <= i < stack.len() && (#[trigger] stack[i]).0 < bound && self.node(stack[i]).contains(x))
     }
-    pub(super) open spec fn marks_valid(self, marks: Seq<bool>, base: ISet<OriginId>) -> bool { forall |id: OriginSetId| #[trigger] marked(marks, id) ==> id.0 < self.nodes.len() && self.node(id) <= base }
-    spec fn marks_covered(self, marks: Seq<bool>, base: ISet<OriginId>, stack: Seq<OriginSetId>) -> bool { forall |id: OriginSetId| #[trigger] marked(marks, id) ==> id.0 < self.nodes.len() && self.node(id) <= self.covered(base, stack, id.0 as nat) }
+    pub(super) open spec fn marks_valid(self, marks: Bitmap, base: ISet<OriginId>) -> bool { forall |id: OriginSetId| #[trigger] marked(marks, id) ==> id.0 < self.nodes.len() && self.node(id) <= base }
+    spec fn marks_covered(self, marks: Bitmap, base: ISet<OriginId>, stack: Seq<OriginSetId>) -> bool { forall |id: OriginSetId| #[trigger] marked(marks, id) ==> id.0 < self.nodes.len() && self.node(id) <= self.covered(base, stack, id.0 as nat) }
     spec fn stack_ok(self, m: ISet<OriginId>, stack: Seq<OriginSetId>) -> bool { forall |i: int| 0 <= i < stack.len() ==> { let s = #[trigger] stack[i]; s.0 < self.nodes.len() && self.node(s) <= m } }
 }
 
 pub(super) trait ExposeModel: Sized {
     spec fn nodes(&self) -> Seq<OriginNode>;
     spec fn words(&self) -> Seq<OriginWord>;
-    spec fn marks(&self) -> Seq<bool>;
+    spec fn marks(&self) -> Bitmap;
     spec fn exposed(&self) -> ISet<OriginId>;
     spec fn slot_origins(&self, id: OriginId) -> Seq<Members>;
 }
 
-struct Snap { marks: Seq<bool>, pending: Seq<OriginId>, visits: Visits }
+struct Snap { marks: Bitmap, pending: Seq<OriginId>, visits: Visits }
 #[verifier::inline] pub(super) open spec fn dag<T: ExposeModel>(t: &T) -> Dag { Dag { nodes: t.nodes(), words: t.words() } }
 #[verifier::inline] spec fn snap<T: ExposeModel>(t: &T, pending: Seq<OriginId>, visits: Visits) -> Snap { Snap { marks: t.marks(), pending, visits } }
 pub(super) open spec fn same_graph<T: ExposeModel>(a: &T, b: &T) -> bool { a.nodes() == b.nodes() && a.words() == b.words() && forall |x: OriginId| #[trigger] a.slot_origins(x) == b.slot_origins(x) }
-pub(super) open spec fn marks_mut<T: ExposeModel>(a: &T, b: &T, om: Seq<bool>, nm: Seq<bool>) -> bool { om == a.marks() && nm == b.marks() && same_graph(a, b) && b.exposed() == a.exposed() }
+pub(super) open spec fn marks_mut<T: ExposeModel>(a: &T, b: &T, om: Bitmap, nm: Bitmap) -> bool { om == a.marks() && nm == b.marks() && same_graph(a, b) && b.exposed() == a.exposed() }
 pub(super) open spec fn exposed_step<T: ExposeModel>(a: &T, b: &T, id: OriginId, oo: Seq<Members>, no: Seq<Members>) -> bool { same_graph(a, b) && b.marks() == a.marks() && b.exposed() == a.exposed().insert(id) && no == oo + a.slot_origins(id) }
 pub(super) open spec fn target_adj<T: ExposeModel>(t: &T) -> spec_fn(OriginId) -> ISet<OriginId> { |x: OriginId| dag(t).slots_members(t.slot_origins(x)) }
-spec fn set_marked(a: Seq<bool>, b: Seq<bool>, id: OriginSetId, fresh: bool) -> bool { fresh == !marked(a, id) && (!fresh ==> b =~= a) && marks_inserted(a, b, id) }
-#[verifier::inline] pub(super) open spec fn marks_progress(nodes: Seq<OriginNode>, m0: Seq<bool>, m1: Seq<bool>, v0: Visits, v1: Visits) -> bool {
-    marks_mono(m0, m1) && (space() ==> m1.len() <= m0.len() || m1.len() <= nodes.len()) && (work() ==> work_bounded(nodes, m0, m1, v0, v1))
+#[verifier::inline] pub(super) open spec fn marks_progress(nodes: Seq<OriginNode>, m0: Bitmap, m1: Bitmap, v0: Visits, v1: Visits) -> bool {
+    marks_mono(m0, m1) && (space() ==> m1.words_len() <= m0.words_len() || m1.words_len() <= (nodes.len() + 63) / 64) && (work() ==> work_bounded(nodes, m0, m1, v0, v1))
 }
 #[verifier::inline] pub(super) open spec fn marks_ok<T: ExposeModel>(a: &T, b: &T, cov: ISet<OriginId>, v0: Visits, v1: Visits) -> bool {
     same_graph(a, b) && dag(b).marks_valid(b.marks(), cov) && marks_progress(b.nodes(), a.marks(), b.marks(), v0, v1)
@@ -173,8 +140,8 @@ struct Walk { dag: Dag, target: ISet<OriginId>, exposed: ISet<OriginId>, start: 
     Walk { dag: dag(a), target: dag(a).members(member), exposed: a.exposed(), start: snap(a, p0, v0) }
 }
 spec fn node_entered(nodes: Seq<OriginNode>, s1: Snap, s2: Snap, cur: OriginSetId) -> bool {
-    marks_inserted(s1.marks, s2.marks, cur) && (work() ==> !marked(s1.marks, cur)
-        && s2.visits.nodes.positions().len() == s1.visits.nodes.positions().len() + 1
+    s1.marks.inserted(s2.marks, cur.0 as usize, true) && (work() ==>
+        s2.visits.nodes.positions().len() == s1.visits.nodes.positions().len() + 1
         && s2.visits.words.positions().len() == s1.visits.words.positions().len() + node_words(nodes[cur.0 as int]))
 }
 
@@ -235,7 +202,7 @@ impl Walk {
         ensures self.popped(s2, rest, cur),
     {
         assert(rest.push(cur)[rest.len() as int] == cur && self.dag.node(cur) =~= self.dag.span(s as int, e as int));
-        if work() { mark_set_cost(self.dag.nodes, s1.marks, s2.marks, cur); }
+        if work() { mark_set_cost(self.dag.nodes, s1.marks, s2.marks, cur, self.dag.nodes.len()); }
         self.advance(s1, s2, rest, cur, rest);
     }
     #[verifier::spinoff_prover]
@@ -257,7 +224,7 @@ impl Walk {
                 if self.dag.node(l).contains(x) { assert(ns[ri + 1] == l); } else { assert(ns[ri] == r); }
             }
         };
-        if work() { mark_set_cost(self.dag.nodes, s1.marks, s2.marks, cur); }
+        if work() { mark_set_cost(self.dag.nodes, s1.marks, s2.marks, cur, self.dag.nodes.len()); }
         self.advance(s1, s2, rest, cur, ns);
     }
 }
