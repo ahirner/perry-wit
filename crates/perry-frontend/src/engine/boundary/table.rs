@@ -146,6 +146,18 @@ impl Homes {
         self.0 & other.0 != 0
     }
 
+    pub(crate) fn iter(self) -> impl Iterator<Item = Home> {
+        let mut bits = self.0;
+        std::iter::from_fn(move || {
+            if bits == 0 {
+                return None;
+            }
+            let idx = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            Home::ALL.get(idx).copied()
+        })
+    }
+
     /// The prototype homes reachable through a built-in value and its own fields.
     pub(crate) fn instance(name: &str) -> Self {
         Self::reachable(Home::prototype(name))

@@ -258,7 +258,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             };
             for &(member, template) in &info.members {
                 if member.name == name.text {
-                    self.template_uses[template].observe(s.inst, read);
+                    self.observe_template(template, s.inst, read);
                 }
             }
         }

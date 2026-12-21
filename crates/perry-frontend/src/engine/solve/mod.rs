@@ -108,9 +108,12 @@ pub(in crate::engine) struct TemplateUse {
 }
 
 impl TemplateUse {
-    fn observe(&mut self, reader: InstanceId, observed: MemberRead) {
+    fn observe(&mut self, reader: InstanceId, observed: MemberRead) -> bool {
         if self.reader.is_none_or(|(_, prior)| observed > prior) {
             self.reader = Some((reader, observed));
+            true
+        } else {
+            false
         }
     }
 
@@ -279,6 +282,14 @@ struct Solver<'h, 'a> {
     dispatch_arms: DispatchArms,
     boxed: IdxVec<BoxedId, DispatchArm>,
     template_uses: IdxVec<TemplateId, TemplateUse>,
+    activation_state: activation::ActivationState,
+    observed_epoch: u32,
+    pending_builtins: Vec<TemplateId>,
+    pending_class_methods: Vec<(TemplateId, ClassId, ClassHome)>,
+    string_iterator_home: Option<MemberRead>,
+    dynamic_types: BitSet,
+    dynamic_pending: Vec<Ty>,
+    dynamic_visited: Vec<LocId>,
     helpers: Helpers,
     collapsed_locals: IdxVec<LocalIdx, Option<LocId>>,
     observations: origins::Observations,
@@ -395,6 +406,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             dispatch_arms: DispatchArms::default(),
             boxed: Default::default(),
             template_uses: index.views.filled(TemplateUse::default()),
+            activation_state: Default::default(),
+            observed_epoch: 0,
+            pending_builtins: Vec::new(),
+            pending_class_methods: Vec::new(),
+            string_iterator_home: None,
+            dynamic_types: BitSet::default(),
+            dynamic_pending: Vec::new(),
+            dynamic_visited: Vec::new(),
             helpers: Helpers::default(),
             collapsed_locals: index.locals.rows.filled(None),
             guards: Default::default(),

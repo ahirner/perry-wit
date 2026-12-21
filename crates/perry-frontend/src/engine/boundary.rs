@@ -5,7 +5,7 @@ use super::solve::{PropertyCall, SiteResolution};
 pub(crate) use super::types::LocalFlags;
 use super::types::{
     BindingSpan, Capture, CaptureSpan, ClassId, Idx, IdxVec, InitialValue, LocId, LocalIdx,
-    LocalInfo, LocalStorage, Pool, Rebinding, Sharing, TemplateId, Ty, TypeTable,
+    LocalInfo, LocalStorage, NameId, Pool, Rebinding, Sharing, TemplateId, Ty, TypeTable,
 };
 use crate::hir_compat;
 use crate::source::{ClassHome, MemberKind, NamedMember};
@@ -15,6 +15,7 @@ use perry_hir::{
     walker::{stmt_any_expr, walk_expr_children},
 };
 use pliron::context::Context;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeSet, HashMap};
 
 mod table;
@@ -226,6 +227,22 @@ impl<'h> TemplateView<'h> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct BuiltinEntry {
+    pub(super) template: TemplateId,
+    pub(super) home: Home,
+    pub(super) key: BuiltinKey<'static>,
+    pub(super) is_data: bool,
+    pub(super) primary: bool,
+}
+
+#[derive(Default)]
+pub(super) struct ClassMembers<'h> {
+    pub(super) all: Vec<(MemberKind, &'h str, TemplateId)>,
+    pub(super) by_name: FxHashMap<&'h str, Vec<(MemberKind, TemplateId)>>,
+    pub(super) numeric: Vec<(Option<u32>, MemberKind, TemplateId)>,
+}
+
 pub(crate) struct ClassInfo<'h> {
     pub(crate) declaration: &'h perry_hir::ir::Class,
     pub(crate) ty: Ty,
@@ -236,6 +253,7 @@ pub(crate) struct ClassInfo<'h> {
     pub(super) hierarchy: bool,
     pub(super) fields: Vec<(&'h perry_hir::ir::ClassField, Ty)>,
     pub(super) members: Vec<(NamedMember<'h>, TemplateId)>,
+    pub(super) effective_members: [ClassMembers<'h>; 2],
     pub(super) static_fields: super::types::LocationSpan,
     /// Whether a function defines the class, anew on each call.
     pub(super) per_evaluation: bool,
@@ -280,6 +298,19 @@ pub(crate) struct ModuleIndex<'h> {
     bindings: Pool<BindingSpan, (LocalIdx, Binding<'h>)>,
     capture_pool: Pool<CaptureSpan, LocalIdx>,
     pub(crate) classes: indexmap::IndexMap<ClassId, ClassInfo<'h>>,
+    pub(super) has_class_inheritance: bool,
+    pub(super) builtins_by_name: FxHashMap<&'static str, Vec<BuiltinEntry>>,
+    pub(super) global_builtins: FxHashMap<&'static str, TemplateId>,
+    pub(super) builtins_by_symbol: FxHashMap<&'static str, Vec<BuiltinEntry>>,
+    pub(super) symbol_builtins: Vec<(Option<NameId>, BuiltinEntry)>,
+    pub(super) getter_builtins: Vec<BuiltinEntry>,
+    pub(super) numeric_builtins: Vec<(Option<u32>, BuiltinEntry)>,
+    pub(super) builtins_by_home: Vec<Vec<BuiltinEntry>>,
+    pub(super) named_builtin_templates: Vec<TemplateId>,
+    pub(super) class_methods_by_name: FxHashMap<&'h str, Vec<TemplateId>>,
+    pub(super) all_public_class_methods: Vec<TemplateId>,
+    pub(super) numeric_class_methods: Vec<TemplateId>,
+    pub(super) class_member_activation: FxHashMap<TemplateId, (ClassId, ClassHome)>,
     pub(crate) locals: hir_compat::Locals<'h>,
     pub(crate) capture_free_templates: BitSet,
     pub(crate) returns_empty_list: BitSet,
@@ -337,14 +368,25 @@ impl<'h> ModuleIndex<'h> {
     }
 
     pub(super) fn builtin_at(&self, homes: Homes, name: &str) -> Option<TemplateId> {
-        self.builtins()
-            .find_map(|(id, row)| row.keys_at(homes).any(|key| key.named(name)).then_some(id))
+        self.builtins_by_name.get(name)?.iter().find_map(|entry| {
+            homes
+                .intersects(Homes::of(&[entry.home]))
+                .then_some(entry.template)
+        })
     }
 
     pub(super) fn method_template(&self, homes: &[Home], key: BuiltinKey) -> Option<TemplateId> {
+        let entries = match key {
+            BuiltinKey::Name(name) | BuiltinKey::Getter(name) => self.builtins_by_name.get(name)?,
+            BuiltinKey::Symbol(name) | BuiltinKey::SymbolGetter(name) => {
+                self.builtins_by_symbol.get(name)?
+            }
+            BuiltinKey::Field(_) => return None,
+        };
         homes.iter().find_map(|&home| {
-            self.builtins()
-                .find_map(|(id, row)| (row.data().is_none() && row.member(home, key)).then_some(id))
+            entries
+                .iter()
+                .find_map(|entry| (!entry.is_data && entry.home == home && entry.key == key).then_some(entry.template))
         })
     }
 
@@ -360,9 +402,7 @@ impl<'h> ModuleIndex<'h> {
 
     /// The row of the global function `name`.
     pub(super) fn global_builtin(&self, name: &str) -> Option<TemplateId> {
-        self.builtins().find_map(|(id, row)| {
-            (row.home == Home::Global && row.key == BuiltinKey::Name(name)).then_some(id)
-        })
+        self.global_builtins.get(name).copied()
     }
 
     pub(crate) fn closure_owner(&self, t: TemplateId) -> Option<TemplateId> {
@@ -459,28 +499,18 @@ impl<'h> ModuleIndex<'h> {
         std::iter::successors(Some(class), |id| self.class(*id).parent).take(self.classes.len())
     }
     /// The nearest descriptor shadows both halves of any inherited accessor.
-    pub(super) fn class_members<'a>(
-        &'a self,
+    pub(super) fn class_members(
+        &self,
         class: ClassId,
         home: ClassHome,
-        name: &'a str,
-    ) -> impl Iterator<Item = (MemberKind, TemplateId)> + 'a {
-        self.ancestry(class)
-            .find_map(|id| {
-                let mut matching = self
-                    .class(id)
-                    .members
-                    .iter()
-                    .filter(move |(member, _)| {
-                        !member.private() && member.home == home && member.name == name
-                    })
-                    .peekable();
-                matching.peek()?;
-                Some(matching)
-            })
+        name: &str,
+    ) -> impl Iterator<Item = (MemberKind, TemplateId)> + '_ {
+        self.class(class).effective_members[home as usize]
+            .by_name
+            .get(name)
             .into_iter()
             .flatten()
-            .map(|(member, template)| (member.kind, *template))
+            .copied()
     }
 
     pub(super) fn prototype_member(

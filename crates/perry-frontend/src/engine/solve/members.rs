@@ -751,15 +751,20 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else if bytes_union
             && self
                 .index
-                .builtins()
-                .any(|(_, row)| row.key == BuiltinKey::Getter(property))
+                .builtins_by_name
+                .get(property)
+                .is_some_and(|entries| {
+                    entries
+                        .iter()
+                        .any(|entry| entry.primary && entry.key == BuiltinKey::Getter(property))
+                })
         {
             // A byte view in a union reads its getters through the dispatcher.
             self.facts
                 .flags
                 .homes
                 .insert(Homes::of(&[Home::TypedArrayPrototype]));
-            self.read_builtins(inst, |key| key.named(property));
+            self.read_builtins_at(inst, Homes::ALL, property);
             self.boxed_dispatcher();
             self.record_site(inst, site, SiteResolution::DynamicMember(None));
         }
@@ -818,7 +823,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 || self.builtin_member(stripped, property).is_some()
             {
                 self.make_dynamic(stripped);
-                self.read_builtins(inst, |key| key.named(property));
+                self.read_builtins_at(inst, Homes::ALL, property);
             }
             self.record_site(inst, site, SiteResolution::DynamicMember(None));
             return Ok(Some(Ty::DYNAMIC));

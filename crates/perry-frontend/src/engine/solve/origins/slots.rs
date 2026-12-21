@@ -178,6 +178,14 @@ impl Origins {
         }
     }
 
+    pub(super) fn has_overlapping_slots(&self, base: OriginId) -> bool {
+        let Some(id) = self.objects[base].slots else {
+            return false;
+        };
+        let (first, head) = self.slots.row(id);
+        head.deleted || head.computed(id, first).is_some()
+    }
+
     pub(super) fn sole_slot(&self, base: OriginId, key: Selector) -> Option<LocId> {
         let mut rows = self.candidates(Target::Named(base), key);
         let (stored, slot) = rows.entry(&self.slots)?;

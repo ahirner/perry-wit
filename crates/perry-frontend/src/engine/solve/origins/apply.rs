@@ -125,6 +125,9 @@ impl Solver<'_, '_> {
     fn import_value(&mut self, app: &Application<'_>, loc: LocId) -> (Value, Delivery) {
         let (value, delivery) = self.subscribed_value(app.actuals.site.owner, loc);
         let origin = match value.origin {
+            Provenance::Pending | Provenance::EMPTY | Provenance::UNKNOWN => {
+                return (value, delivery);
+            }
             Provenance::Parameter(i) => {
                 if app.actuals.spread.is_none()
                     && let Some(actual) = app.actuals.args.get(i as usize)
@@ -331,11 +334,80 @@ impl Solver<'_, '_> {
         origin
     }
 
+    fn allocated_slot_synced(
+        &mut self,
+        caller: InstanceId,
+        (id, object): (OriginId, OriginId),
+        (orig_key, key): (Selector, Selector),
+        slot: LocId,
+        value: Value,
+        class: bool,
+    ) -> bool {
+        debug_assert!(matches!(
+            self.facts.origins.objects[object].name,
+            Origin::Alloc(_)
+        ));
+        if self.types.has_layout(value.ty)
+            || matches!(key, Selector::Sent | Member(Getter | Setter, _))
+        {
+            return false;
+        }
+        let self_slot = object == id && key == orig_key && self.facts.values[slot] == value;
+        if !class && matches!(key, Member(Data, Property::Field(_))) {
+            let storage = if self_slot {
+                if !self.facts.origins.has_overlapping_slots(id) {
+                    Some(slot)
+                } else {
+                    self.facts.origins.sole_slot(id, key)
+                }
+            } else {
+                self.facts
+                    .origins
+                    .sole_slot(object, key)
+                    .filter(|&storage| self.facts.values[storage] == value)
+            };
+            let Some(storage) = storage else {
+                return false;
+            };
+            if !self_slot {
+                self.facts.subscriptions.read(caller, Fact::Origin(object));
+                self.facts
+                    .subscriptions
+                    .read(caller, Fact::Storage(storage));
+            }
+            return true;
+        }
+        if !class && matches!(key, Selector::CollectionKey | Selector::CollectionValue) {
+            if self_slot {
+                return true;
+            }
+            let Some(storage) = self.facts.origins.lookup(object, key) else {
+                return false;
+            };
+            if self.facts.values[storage] != value {
+                return false;
+            }
+            self.facts.subscriptions.read(caller, Fact::Origin(object));
+            self.facts
+                .subscriptions
+                .read(caller, Fact::Storage(storage));
+            return true;
+        }
+        self_slot
+            || (value == Value::pending(Ty::BOTTOM) && !matches!(key, Selector::Capture(_)))
+            || self
+                .facts
+                .origins
+                .lookup(object, key)
+                .is_some_and(|storage| self.facts.values[storage] == value)
+    }
+
     fn transfer_slots(&mut self, app: &Application<'_>, id: OriginId, base: Provenance) {
         let caller = app.actuals.site.owner;
         let timing = self.facts.subscriptions.read(caller, Fact::Origin(id));
-        if self.facts.origins.objects[id].visibility.exposed() {
+        if self.facts.origins.objects[id].visibility.exposed() && base != Provenance::one(id) {
             self.expose(base);
+            self.expose_ancestors(base);
         }
         if self.facts.origins.objects[id].accepts_caller_properties(timing) {
             self.connect_demands(app.edge, id, base);
@@ -348,31 +420,53 @@ impl Solver<'_, '_> {
             }
         }
         let allocated = matches!(self.facts.origins.objects[id].name, Origin::Alloc(_));
+        let dest_alloc = match (allocated, base) {
+            (true, Provenance::Known(Members::One(object))) => Some(object),
+            _ => None,
+        };
         let class =
             allocated && matches!(self.allocation_site(id), Some(SiteResolution::ClassNew(_)));
         let mut rows = Cursor::All(self.facts.origins.objects[id].slots);
-        while let Some((key, slot)) = rows.entry(&self.facts.origins.slots) {
-            let key = key.import_key(self.types, self.ctx, app.actuals);
+        while let Some((orig_key, slot)) = rows.entry(&self.facts.origins.slots) {
+            let key = orig_key.import_key(self.types, self.ctx, app.actuals);
             if let Selector::Lookup(probe) = key {
                 if let Some(found) = self.presence(caller, base, probe) {
                     self.facts.write(self.types, slot, found.evidence());
                 }
                 continue;
             }
-            let (value, delivery) = self.import_value(app, slot);
-            if allocated && let Provenance::Known(Members::One(object)) = base {
-                if !class
-                    && matches!(key, Member(Data, Property::Field(_)))
-                    && !self.types.has_layout(value.ty)
-                    && let Some(storage) = self.facts.origins.sole_slot(object, key)
-                    && self.facts.values[storage] == value
-                {
-                    self.facts.subscriptions.read(caller, Fact::Origin(object));
-                    self.facts
-                        .subscriptions
-                        .read(caller, Fact::Storage(storage));
-                    continue;
-                }
+            if let Some(object) = dest_alloc {
+                let raw = self.facts.values[slot];
+                let value = if matches!(
+                    raw.origin,
+                    Provenance::Pending | Provenance::EMPTY | Provenance::UNKNOWN
+                ) {
+                    self.facts.subscriptions.read(caller, Fact::Storage(slot));
+                    if self.allocated_slot_synced(
+                        caller,
+                        (id, object),
+                        (orig_key, key),
+                        slot,
+                        raw,
+                        class,
+                    ) {
+                        continue;
+                    }
+                    raw
+                } else {
+                    let (value, _) = self.import_value(app, slot);
+                    if self.allocated_slot_synced(
+                        caller,
+                        (id, object),
+                        (orig_key, key),
+                        slot,
+                        value,
+                        class,
+                    ) {
+                        continue;
+                    }
+                    value
+                };
                 self.store(caller, base, key, value);
                 match key {
                     // Only demand travels back. Keep the argument in the caller until substitution.
@@ -396,6 +490,7 @@ impl Solver<'_, '_> {
                 }
                 continue;
             }
+            let (value, delivery) = self.import_value(app, slot);
             self.import_effect(delivery, |solver| {
                 solver.mutate(caller, Value::dynamic(base), key, value);
             });
@@ -601,6 +696,7 @@ impl Solver<'_, '_> {
     ) -> Provenance {
         for origin in inputs {
             self.expose(origin);
+            self.expose_ancestors(origin);
         }
         let unknown = Value::dynamic(Provenance::UNKNOWN);
         self.note_element_write(unknown.ty);
@@ -946,8 +1042,21 @@ impl Evaluate for Solver<'_, '_> {
         let end = self.facts.origins.scopes[target].outputs.len();
         for index in (0..end).rev() {
             let id = self.facts.origins.scopes[target].outputs[index];
+            let object = &self.facts.origins.objects[id];
+            if !matches!(object.name, Origin::Invoke(_))
+                && object.slots.is_none()
+                && !object.visibility.exposed()
+                && object.calls[0] != Interest::Waiting
+                && object.calls[1] != Interest::Waiting
+                && !self.facts.origins.inventories.has_demands(id)
+            {
+                self.facts.subscriptions.read(caller, Fact::Origin(id));
+                continue;
+            }
             let base = self.import_object(&app, id, None);
-            if !matches!(self.facts.origins.objects[id].name, Origin::Invoke(_)) {
+            if base != Provenance::Pending
+                && !matches!(self.facts.origins.objects[id].name, Origin::Invoke(_))
+            {
                 self.transfer_slots(&app, id, base);
             }
         }

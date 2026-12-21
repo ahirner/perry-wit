@@ -33,14 +33,61 @@ impl<'h> ModuleIndex<'h> {
             ..TemplateView::synthetic(TemplateKind::ModuleInit, "<init>")
         });
         debug_assert_eq!(init_tid, TemplateId::INIT);
+        idx.builtins_by_home = vec![Vec::new(); Home::ALL.len()];
         for builtin in BUILTINS
             .iter()
             .filter(|row| !matches!(row.key, BuiltinKey::Field(_)))
         {
-            idx.add_template(TemplateView {
+            let template = idx.add_template(TemplateView {
                 result: Ty::DYNAMIC,
                 ..TemplateView::synthetic(TemplateKind::Builtin(builtin), builtin.key.name())
             });
+            if builtin.home == Home::Global
+                && let BuiltinKey::Name(name) = builtin.key
+            {
+                idx.global_builtins.entry(name).or_insert(template);
+            }
+            let is_data = builtin.data().is_some();
+            let mut has_named = false;
+            for (home, key) in builtin.properties() {
+                let entry = BuiltinEntry {
+                    template,
+                    home,
+                    key,
+                    is_data,
+                    primary: home == builtin.home && key == builtin.key,
+                };
+                idx.builtins_by_home[home as usize].push(entry);
+                match key {
+                    BuiltinKey::Name(name) => {
+                        has_named = true;
+                        idx.builtins_by_name.entry(name).or_default().push(entry);
+                        if !is_data && crate::engine::types::numeric_name(name) {
+                            idx.numeric_builtins
+                                .push((perry_mir::array_index(name.as_bytes()), entry));
+                        }
+                    }
+                    BuiltinKey::Getter(name) => {
+                        has_named = true;
+                        idx.builtins_by_name.entry(name).or_default().push(entry);
+                        idx.getter_builtins.push(entry);
+                    }
+                    BuiltinKey::Symbol(name) | BuiltinKey::SymbolGetter(name) => {
+                        if name == "toStringTag" {
+                            has_named = true;
+                        }
+                        idx.builtins_by_symbol.entry(name).or_default().push(entry);
+                        let symbol_id = Expr::WellKnownSymbol(name)
+                            .known_symbol()
+                            .map(|s| types.intern_name(&s));
+                        idx.symbol_builtins.push((symbol_id, entry));
+                    }
+                    BuiltinKey::Field(_) => {}
+                }
+            }
+            if has_named {
+                idx.named_builtin_templates.push(template);
+            }
         }
         let mut scan = ScanCtx {
             locations,
@@ -113,6 +160,7 @@ impl<'h> ModuleIndex<'h> {
                         .map(|f| (f, scan.types.intern_hir(ctx, &f.ty, true)))
                         .collect(),
                     members: Vec::new(),
+                    effective_members: Default::default(),
                     static_fields: Default::default(),
                     per_evaluation: false,
                 },
@@ -254,8 +302,58 @@ impl<'h> ModuleIndex<'h> {
                 if let Some(parent) = parent.filter(|p| idx.classes.contains_key(p)) {
                     idx.classes[&id].parent = Some(parent);
                     idx.classes[&parent].hierarchy = true;
+                    idx.has_class_inheritance = true;
                 }
             }
+        }
+        let class_ids: Vec<ClassId> = idx.classes.keys().copied().collect();
+        for cid in class_ids {
+            for &(member, template) in &idx.classes[&cid].members {
+                if member.private() || member.kind == MemberKind::Method {
+                    idx.class_member_activation
+                        .insert(template, (cid, member.home));
+                }
+                if !member.private() && member.kind == MemberKind::Method {
+                    idx.class_methods_by_name
+                        .entry(member.name)
+                        .or_default()
+                        .push(template);
+                    idx.all_public_class_methods.push(template);
+                    if crate::engine::types::numeric_name(member.name) {
+                        idx.numeric_class_methods.push(template);
+                    }
+                }
+            }
+            let effective = [ClassHome::Prototype, ClassHome::Constructor].map(|home| {
+                let mut resolved = ClassMembers::default();
+                let mut seen = FxHashSet::default();
+                for ancestor in idx.ancestry(cid) {
+                    let start = resolved.all.len();
+                    for &(member, template) in &idx.classes[&ancestor].members {
+                        if member.home != home || member.private() || seen.contains(member.name) {
+                            continue;
+                        }
+                        resolved.all.push((member.kind, member.name, template));
+                        resolved
+                            .by_name
+                            .entry(member.name)
+                            .or_default()
+                            .push((member.kind, template));
+                        if crate::engine::types::numeric_name(member.name) {
+                            resolved.numeric.push((
+                                perry_mir::array_index(member.name.as_bytes()),
+                                member.kind,
+                                template,
+                            ));
+                        }
+                    }
+                    for &(_, name, _) in &resolved.all[start..] {
+                        seen.insert(name);
+                    }
+                }
+                resolved
+            });
+            idx.classes[&cid].effective_members = effective;
         }
         let mut static_fields = HashMap::new();
         for class in idx.classes.values_mut() {

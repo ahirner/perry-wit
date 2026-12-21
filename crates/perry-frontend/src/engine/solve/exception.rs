@@ -11,11 +11,13 @@ pub(super) enum PayloadUse {
 }
 
 impl<'h> Solver<'h, '_> {
-    pub(super) fn observe_exception(&mut self, reason: Ty) {
+    pub(super) fn observe_exception(&mut self, reason: Ty) -> bool {
+        let mut cell_free = true;
         for i in 0..self.types.alternatives(&reason).len() {
             let ty = self.types.alternatives(&reason)[i];
             match self.types.kind(ty) {
                 TyKind::Cell { loc, kind } if kind.is_array() => {
+                    cell_free = false;
                     self.mark_exception_observed(ty);
                     let (_, element) = self.facts.read_layout(loc);
                     let receiver = self.types.array(element);
@@ -28,6 +30,7 @@ impl<'h> Solver<'h, '_> {
                 _ => {}
             }
         }
+        cell_free
     }
 
     pub(super) fn mark_exception_observed(&mut self, ty: Ty) {

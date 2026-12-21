@@ -12,6 +12,7 @@ pub(super) struct Facts {
     pub(super) escaping: BitSet,
     pub(super) dynamic: BitSet,
     pub(super) escaped_constructors: BitSet,
+    pub(super) dynamic_epoch: u32,
     pub(super) identified: BitSet,
     declared: BitSet,
     pub(super) self_nested: BitSet,
@@ -133,6 +134,7 @@ impl Facts {
         if let Some(template) = template
             && self.dynamic.insert(template.index())
         {
+            self.dynamic_epoch = self.dynamic_epoch.wrapping_add(1);
             self.mark(Fact::Flag(Flag::Dynamic(template)));
         }
     }
@@ -140,6 +142,7 @@ impl Facts {
     pub(super) fn escape_constructor(&mut self, index: &ModuleIndex<'_>, id: ClassId) {
         for ancestor in index.ancestry(id) {
             if self.escaped_constructors.insert(ancestor.0 as usize) {
+                self.dynamic_epoch = self.dynamic_epoch.wrapping_add(1);
                 self.mark(Fact::Flag(Flag::EscapedConstructor(ancestor)));
             }
             self.mark_dynamic(index.class(ancestor).identity_template());

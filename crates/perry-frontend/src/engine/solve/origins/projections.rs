@@ -15,14 +15,49 @@ impl Solver<'_, '_> {
         self.load(Site::new(owner, Operation::Expression(index)), bases, key)
     }
 
+    fn static_prototype_class(&self, id: OriginId) -> Option<(ClassId, ClassHome)> {
+        let Origin::Input(_, Port::Class(class, home)) = self.facts.origins.objects[id].name else {
+            return None;
+        };
+        Some((self.index.class(class).parent?, home))
+    }
+
+    fn static_prototype(&mut self, reader: InstanceId, id: OriginId) -> Option<Provenance> {
+        let (parent, home) = self.static_prototype_class(id)?;
+        Some(self.facts.input(reader, Port::Class(parent, home)))
+    }
+
+    pub(in crate::engine::solve) fn expose_ancestors(&mut self, bases: Provenance) {
+        if !self.index.has_class_inheritance {
+            return;
+        }
+        self.for_origins(bases, |solver, id| {
+            if let Origin::Input(owner, Port::Class(class, home)) =
+                solver.facts.origins.objects[id].name
+            {
+                for parent in solver.index.ancestry(class).skip(1) {
+                    let ancestor = solver.facts.input(owner, Port::Class(parent, home));
+                    solver.expose(ancestor);
+                }
+            }
+        });
+    }
+
     pub(super) fn lookup_chain(&mut self, reader: InstanceId, bases: Provenance) -> Provenance {
-        if self
+        let dynamic = self
             .facts
             .subscriptions
             .project(reader, Fact::Prototypes(reader))
-            == Delivery::Never
-        {
-            return bases;
+            != Delivery::Never;
+        if !dynamic {
+            if !self.index.has_class_inheritance {
+                return bases;
+            }
+            match bases.members() {
+                Members::Empty => return bases,
+                Members::One(id) if self.static_prototype_class(id).is_none() => return bases,
+                _ => {}
+            }
         }
         if let Some(chain) = self
             .facts
@@ -39,12 +74,21 @@ impl Solver<'_, '_> {
         loop {
             let mut targets = current.targets(reader);
             while let Some(target) = targets.next(&self.facts.origins) {
-                let (_, values) =
-                    self.facts
-                        .projections(self.types, reader, target, Selector::Prototype);
-                for (_, parent) in values {
-                    if parent.origin != bases && !parents.contains(&parent.origin) {
-                        parents.push(parent.origin);
+                if let Target::Named(id) = target
+                    && let Some(parent) = self.static_prototype(reader, id)
+                    && parent != bases
+                    && !parents.contains(&parent)
+                {
+                    parents.push(parent);
+                }
+                if dynamic {
+                    let (_, values) =
+                        self.facts
+                            .projections(self.types, reader, target, Selector::Prototype);
+                    for (_, parent) in values {
+                        if parent.origin != bases && !parents.contains(&parent.origin) {
+                            parents.push(parent.origin);
+                        }
                     }
                 }
             }
@@ -206,6 +250,12 @@ impl Solver<'_, '_> {
             self.inherited_methods(reader, bases, key, |solver, arm| {
                 sources.push(solver.facts.input(reader, Port::Function(arm)));
             });
+        } else if key == Selector::Prototype && self.index.has_class_inheritance {
+            self.for_origins(bases, |solver, id| {
+                if let Some(parent) = solver.static_prototype(reader, id) {
+                    sources.push(parent);
+                }
+            });
         }
         let later = cached.map_or_else(
             || {
@@ -244,14 +294,7 @@ impl Solver<'_, '_> {
         class: ClassId,
         home: ClassHome,
     ) -> Provenance {
-        let base = self.facts.input(reader, Port::Class(class, home));
-        let mut current = base;
-        for parent in self.index.ancestry(class).skip(1) {
-            let next = self.facts.input(reader, Port::Class(parent, home));
-            self.store(reader, current, Selector::Prototype, Value::dynamic(next));
-            current = next;
-        }
-        base
+        self.facts.input(reader, Port::Class(class, home))
     }
 
     pub(super) fn static_key(&mut self, class: ClassId, key: hir_compat::FieldKey<'_>) -> Property {
@@ -288,24 +331,154 @@ impl Solver<'_, '_> {
         let Some((class, home)) = self.origin_class(base) else {
             return;
         };
-        let index = self.index;
-        for cls in index.ancestry(class) {
-            for &(member, template) in &index.class(cls).members {
-                if member.home != home || member.private() {
-                    continue;
+        for &(kind, name, template) in &self.index.class(class).effective_members[home as usize].all
+        {
+            let part = match kind {
+                MemberKind::Method => Data,
+                MemberKind::Getter => Getter,
+                MemberKind::Setter => Setter,
+            };
+            let k = Property::Field(self.types.intern_name(name));
+            visit(self, part, k, template);
+        }
+    }
+
+    fn inherited_class_methods(
+        &mut self,
+        reader: InstanceId,
+        base: OriginId,
+        part_filter: Option<Part>,
+        prop: Property,
+        visit: &mut impl FnMut(&mut Self, BoxedId),
+    ) {
+        let Some((class, home)) = self.origin_class(base) else {
+            return;
+        };
+        let members = &self.index.class(class).effective_members[home as usize];
+        let mut report = |solver: &mut Self, kind: MemberKind, template: TemplateId| {
+            let part = match kind {
+                MemberKind::Method => Data,
+                MemberKind::Getter => Getter,
+                MemberKind::Setter => Setter,
+            };
+            if part_filter.is_none_or(|wanted| wanted == part) {
+                solver
+                    .facts
+                    .subscriptions
+                    .project(reader, Fact::Flag(Flag::Dynamic(template)));
+                if let Some(arm) = solver.template_uses[template].arm {
+                    visit(solver, arm);
                 }
-                let part = match member.kind {
-                    MemberKind::Method => Data,
-                    MemberKind::Getter => Getter,
-                    MemberKind::Setter => Setter,
-                };
-                let k = Property::Field(self.types.intern_name(member.name));
-                if cls == class
-                    || index
-                        .class_members(class, home, member.name)
-                        .any(|(_, t)| t == template)
+            }
+        };
+        match prop {
+            Property::Field(name) => {
+                if let Some(entries) = members.by_name.get(self.types.name_str(name)) {
+                    for &(kind, template) in entries {
+                        report(self, kind, template);
+                    }
+                }
+            }
+            Property::Symbol(_) | Property::AnySymbol => {}
+            Property::Item(pos) => {
+                for &(item, kind, template) in &members.numeric {
+                    if item == Some(pos) {
+                        report(self, kind, template);
+                    }
+                }
+            }
+            Property::Element => {
+                for &(_, kind, template) in &members.numeric {
+                    report(self, kind, template);
+                }
+            }
+            Property::Index | Property::Any | Property::Argument(_) => {
+                for &(kind, _, template) in &members.all {
+                    report(self, kind, template);
+                }
+            }
+        }
+    }
+
+    fn inherited_builtin_methods(
+        &mut self,
+        reader: InstanceId,
+        homes: Homes,
+        prop: Property,
+        visit: &mut impl FnMut(&mut Self, BoxedId),
+    ) {
+        let mut observe = |solver: &mut Self, entry: crate::engine::boundary::BuiltinEntry| {
+            if !entry.is_data && homes.intersects(Homes::of(&[entry.home])) {
+                solver
+                    .facts
+                    .flags
+                    .homes
+                    .insert(Homes::of(entry.home.chain()));
+                solver
+                    .facts
+                    .subscriptions
+                    .project(reader, Fact::Flag(Flag::Dynamic(entry.template)));
+                if let Some(arm) = solver.template_uses[entry.template].arm {
+                    visit(solver, arm);
+                }
+            }
+        };
+        match prop {
+            Property::Field(name) => {
+                if let Some(entries) = self
+                    .index
+                    .builtins_by_name
+                    .get(self.types.name_str(name))
                 {
-                    visit(self, part, k, template);
+                    for &entry in entries {
+                        if matches!(entry.key, BuiltinKey::Name(_)) {
+                            observe(self, entry);
+                        }
+                    }
+                }
+            }
+            Property::Symbol(sym_id) => {
+                for &(id, entry) in &self.index.symbol_builtins {
+                    if id == Some(sym_id) && matches!(entry.key, BuiltinKey::Symbol(_)) {
+                        observe(self, entry);
+                    }
+                }
+            }
+            Property::AnySymbol => {
+                for &(_, entry) in &self.index.symbol_builtins {
+                    if matches!(entry.key, BuiltinKey::Symbol(_)) {
+                        observe(self, entry);
+                    }
+                }
+            }
+            Property::Item(pos) => {
+                for &(item, entry) in &self.index.numeric_builtins {
+                    if item == Some(pos) {
+                        observe(self, entry);
+                    }
+                }
+            }
+            Property::Element => {
+                for &(_, entry) in &self.index.numeric_builtins {
+                    observe(self, entry);
+                }
+            }
+            Property::Index => {
+                for home in homes.iter() {
+                    for &entry in &self.index.builtins_by_home[home as usize] {
+                        if matches!(entry.key, BuiltinKey::Name(_)) {
+                            observe(self, entry);
+                        }
+                    }
+                }
+            }
+            Property::Any | Property::Argument(_) => {
+                for home in homes.iter() {
+                    for &entry in &self.index.builtins_by_home[home as usize] {
+                        if matches!(entry.key, BuiltinKey::Name(_) | BuiltinKey::Symbol(_)) {
+                            observe(self, entry);
+                        }
+                    }
                 }
             }
         }
@@ -318,19 +491,14 @@ impl Solver<'_, '_> {
         key: Selector,
         mut visit: impl FnMut(&mut Self, BoxedId),
     ) {
+        let (part_filter, prop) = match key {
+            Member(part, prop) => (Some(part), prop),
+            Selector::Has(prop) => (None, prop),
+            _ => return,
+        };
         let mut homes = Homes::default();
         self.for_origins(objects, |solver, base| {
-            solver.class_properties(base, |solver, part, k, template| {
-                if key.overlaps(Member(part, k), solver.types) {
-                    solver
-                        .facts
-                        .subscriptions
-                        .project(reader, Fact::Flag(Flag::Dynamic(template)));
-                    if let Some(arm) = solver.template_uses[template].arm {
-                        visit(solver, arm);
-                    }
-                }
-            });
+            solver.inherited_class_methods(reader, base, part_filter, prop, &mut visit);
             if !matches!(key, Member(Data, _) | Selector::Has(_)) {
                 return;
             }
@@ -355,37 +523,8 @@ impl Solver<'_, '_> {
             };
             homes.insert(Homes::of(chain));
         });
-        if homes == Homes::default() {
-            return;
-        }
-        for (template, row) in self.index.builtins() {
-            if row.data().is_some() {
-                continue;
-            }
-            for (home, member) in row.properties() {
-                if !homes.intersects(Homes::of(&[home])) {
-                    continue;
-                }
-                let selector = match member {
-                    BuiltinKey::Name(name) => {
-                        Member(Data, Property::Field(self.types.intern_name(name)))
-                    }
-                    BuiltinKey::Symbol(name) => {
-                        Member(Data, self.symbol_key(&Expr::WellKnownSymbol(name)))
-                    }
-                    _ => continue,
-                };
-                if !key.overlaps(selector, self.types) {
-                    continue;
-                }
-                self.facts.flags.homes.insert(Homes::of(home.chain()));
-                self.facts
-                    .subscriptions
-                    .project(reader, Fact::Flag(Flag::Dynamic(template)));
-                if let Some(arm) = self.template_uses[template].arm {
-                    visit(self, arm);
-                }
-            }
+        if homes != Homes::default() {
+            self.inherited_builtin_methods(reader, homes, prop, &mut visit);
         }
     }
 

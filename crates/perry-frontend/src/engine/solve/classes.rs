@@ -185,7 +185,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         } else {
                             MemberRead::Exact
                         };
-                        self.template_uses[template].observe(reader, read);
+                        self.observe_template(template, reader, read);
                     }
                 } else if member.kind != MemberKind::Method
                     || member.home == ClassHome::Prototype

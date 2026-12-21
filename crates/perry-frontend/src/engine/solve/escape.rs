@@ -169,12 +169,84 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Record the runtime protocols and boxing requirements of a type. Object
     /// exposure and later writes are tracked at their projected slots.
     pub(super) fn make_dynamic(&mut self, ty: Ty) {
-        let mut pending = vec![ty];
-        let mut visited = Vec::new();
+        match self.types.kind(ty) {
+            TyKind::Bottom
+            | TyKind::Open
+            | TyKind::Dynamic
+            | TyKind::Never
+            | TyKind::Void
+            | TyKind::Null
+            | TyKind::Timer
+            | TyKind::BoxedReason
+            | TyKind::TypeVar(_)
+            | TyKind::WitCarrier(_)
+            | TyKind::Variant(_)
+            | TyKind::Signature { .. } => return,
+            TyKind::String | TyKind::Literal(_) => {
+                debug_assert!(
+                    self.facts
+                        .flags
+                        .homes
+                        .intersects(Homes::of(&[Home::StringPrototype]))
+                );
+                return;
+            }
+            TyKind::Boolean | TyKind::BooleanLiteral(_) => {
+                self.facts
+                    .flags
+                    .homes
+                    .insert(Homes::of(&[Home::BooleanPrototype]));
+                return;
+            }
+            TyKind::Number | TyKind::Int32 | TyKind::NumberLiteral(_) => {
+                self.facts
+                    .flags
+                    .homes
+                    .insert(Homes::of(&[Home::NumberPrototype]));
+                return;
+            }
+            TyKind::BigInt => {
+                self.facts
+                    .flags
+                    .homes
+                    .insert(Homes::of(&[Home::BigIntPrototype]));
+                return;
+            }
+            TyKind::Symbol => {
+                self.facts
+                    .flags
+                    .homes
+                    .insert(Homes::of(&[Home::SymbolPrototype]));
+                return;
+            }
+            TyKind::Regex(_) => {
+                self.facts
+                    .flags
+                    .homes
+                    .insert(Homes::of(&[Home::RegExpPrototype]));
+                self.facts.add_source(DynamicSource::PrototypeConversion);
+                return;
+            }
+            _ => {}
+        }
+        if self.dynamic_types.contains(ty.index()) {
+            return;
+        }
+        debug_assert!(self.dynamic_pending.is_empty());
+        let mut pending = std::mem::take(&mut self.dynamic_pending);
+        let mut visited = std::mem::take(&mut self.dynamic_visited);
+        pending.push(ty);
         let mut converts = false;
-        while let Some(ty) = pending.pop() {
-            for i in 0..self.types.alternatives(&ty).len() {
-                let alternative = self.types.alternatives(&ty)[i];
+        let mut cell_free = true;
+        while let Some(item) = pending.pop() {
+            if self.dynamic_types.contains(item.index()) {
+                continue;
+            }
+            for i in 0..self.types.alternatives(&item).len() {
+                let alternative = self.types.alternatives(&item)[i];
+                if self.dynamic_types.contains(alternative.index()) {
+                    continue;
+                }
                 let kind = self.types.kind(alternative);
                 let homes = self.direct_homes(kind);
                 converts |= homes.intersects(Homes::of(&[
@@ -187,17 +259,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                     // A dynamic read reaches every field, index value, element, tuple item and
                     // type argument.
                     TyKind::Caught(reason) => {
-                        self.observe_exception(reason);
+                        cell_free &= self.observe_exception(reason);
                         continue;
                     }
                     TyKind::Promise(value, reason) => {
-                        self.observe_exception(reason);
+                        cell_free &= self.observe_exception(reason);
                         pending.push(value);
                         continue;
                     }
                     kind if let Some((name, _)) = kind.nominal()
                         && let Some(class) = self.decls.symbol(name).and_then(|s| s.class_id()) =>
                     {
+                        cell_free = false;
                         if let Some((reader, _)) = self.facts.subscriptions.active_site {
                             self.facts
                                 .subscriptions
@@ -224,6 +297,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         continue;
                     }
                     TyKind::Cell { loc, kind } => {
+                        cell_free = false;
                         if !visited.contains(&loc) {
                             visited.push(loc);
                             let (_, stored) = self.facts.read_layout(loc);
@@ -244,6 +318,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         Some(identity.template)
                     }
                     TyKind::ClassInst(id) => {
+                        cell_free = false;
                         let instance = &self.class_insts[id];
                         let class = instance.class;
                         let parent = instance.parent;
@@ -274,6 +349,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         if converts {
             self.facts.add_source(DynamicSource::PrototypeConversion);
         }
+        if cell_free {
+            self.dynamic_types.insert(ty.index());
+        }
+        visited.clear();
+        self.dynamic_pending = pending;
+        self.dynamic_visited = visited;
     }
 
     /// Makes the functions that the fields of a plain object `ty` hold dynamic, so the object
@@ -639,7 +720,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         if ty != Ty::BOTTOM {
             self.track_function_escapes(ty, inst);
             if ty != Ty::DYNAMIC && !self.types.is_function_set(ty) {
-                self.expose(self.operand(expr).origin);
+                let origin = self.operand(expr).origin;
+                self.expose(origin);
+                self.expose_ancestors(origin);
             }
             self.make_dynamic(ty);
         }

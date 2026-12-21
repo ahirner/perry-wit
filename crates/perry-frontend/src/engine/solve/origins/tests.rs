@@ -1057,23 +1057,79 @@ fn inherited_setter_and_mutual_recursion_share_the_receiver_and_argument() {
     inspect(
         r#"
 class Base {
+    static shared: number[] = [9];
     list: number[] = [];
     set value(v: number[]) { this.list = v; }
+    read() { return this.list; }
 }
-class Child extends Base {}
+class Child extends Base {
+    readViaSuper() { return super.read(); }
+}
+function getChild() { return Child; }
+function readStatic() { return Child.shared; }
 function odd(v:number[],n:number):number[] {return n>0 ? even(v,n-1):v}
 function even(v:number[],n:number):number[] {return n>0 ? odd(v,n-1):v}
 const a=[1], box=new Child(), other=new Child();
 box.value=odd(a,5);
-const result=box.list, untouched=other.list;
-console.log(result,untouched);
+const result=box.list, viaSuper=box.readViaSuper(), untouched=other.list;
+const inheritedStatic = readStatic(), proto = Object.getPrototypeOf(getChild());
+console.log(result, viaSuper, untouched, inheritedStatic, proto);
 "#,
         |s, owner| {
             let origin = |name| binding(s, owner, name).origin;
             let graph = &s.facts.origins;
             let a = single(origin("a"));
             assert!(graph.ids(origin("result")).any(|id| id == a));
+            assert!(graph.ids(origin("viaSuper")).any(|id| id == a));
             assert!(graph.ids(origin("untouched")).all(|id| id != a));
+            // Static class inheritance resolves without storing Selector::Prototype or cascading outputs.
+            let base_class = s
+                .index
+                .classes
+                .iter()
+                .find_map(|(&id, info)| (info.declaration.name == "Base").then_some(id))
+                .unwrap();
+            let base_ctor = s
+                .facts
+                .origins
+                .find(Origin::Input(
+                    owner,
+                    Port::Class(base_class, ClassHome::Constructor),
+                ))
+                .unwrap();
+            let proto = origin("proto");
+            assert!(graph.ids(proto).any(|id| id == base_ctor));
+            let inherited = origin("inheritedStatic");
+            assert!(graph.ids(inherited).next().is_some());
+            assert!(
+                s.facts.subscriptions.delivery(Fact::Prototypes(owner)) == Delivery::Never,
+                "static class inheritance must not announce dynamic Prototypes"
+            );
+            let get_child = s
+                .instances
+                .iter_enumerated()
+                .find_map(|(id, inst)| {
+                    (s.index.view(inst.template).name == "getChild").then_some(id)
+                })
+                .unwrap();
+            assert!(
+                s.facts.origins.scopes[get_child].outputs.is_empty(),
+                "referencing a derived class must not cascade Port::Class into outputs"
+            );
+            let read_static = s
+                .instances
+                .iter_enumerated()
+                .find_map(|(id, inst)| {
+                    (s.index.view(inst.template).name == "readStatic").then_some(id)
+                })
+                .unwrap();
+            assert!(
+                s.facts.origins.scopes[read_static]
+                    .outputs
+                    .iter()
+                    .all(|&id| s.facts.origins.lookup(id, Selector::Prototype).is_none()),
+                "static class inheritance must not store Selector::Prototype slots"
+            );
         },
     )
 }

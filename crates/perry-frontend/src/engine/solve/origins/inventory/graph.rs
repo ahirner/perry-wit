@@ -23,6 +23,12 @@ pub(in crate::engine::solve::origins) struct Inventories {
 }
 
 impl Inventories {
+    pub(in crate::engine::solve::origins) fn has_demands(&self, source: OriginId) -> bool {
+        self.index
+            .get(source)
+            .is_some_and(|demands| demands[0].is_some() || demands[1].is_some())
+    }
+
     fn registered(
         &self,
         source: OriginId,
