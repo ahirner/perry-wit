@@ -384,9 +384,9 @@ impl<'h> ModuleIndex<'h> {
             BuiltinKey::Field(_) => return None,
         };
         homes.iter().find_map(|&home| {
-            entries
-                .iter()
-                .find_map(|entry| (!entry.is_data && entry.home == home && entry.key == key).then_some(entry.template))
+            entries.iter().find_map(|entry| {
+                (!entry.is_data && entry.home == home && entry.key == key).then_some(entry.template)
+            })
         })
     }
 

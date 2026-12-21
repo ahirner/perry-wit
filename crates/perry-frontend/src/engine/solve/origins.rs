@@ -170,6 +170,7 @@ impl Object {
             visibility: Visibility::Private,
             calls: [Interest::Idle; 2],
             slots: None,
+            rev: 0,
         }
     }
 }
@@ -226,6 +227,12 @@ pub(super) struct Origins {
     substitutions: apply::Substitutions,
     edges: Interned<EdgeId, Edge, FxBuildHasher>,
     images: FxHashMap<(EdgeId, OriginId), LocId>,
+    slot_owners: IdxVec<LocId, Option<OriginId>>,
+    instance_gen: IdxVec<InstanceId, u16>,
+    synced_allocs: FxHashMap<apply::AllocSyncKey, apply::SyncedAlloc>,
+    synced_slots: Vec<apply::SyncedSlot>,
+    load_targets: FxHashMap<(EdgeId, OriginId), OriginId>,
+    pub(super) prototypes_checked: Option<(Reader, u16, bool)>,
     inventories: inventory::Inventories,
     literals: BitSet,
     exposed_sets: Vec<bool>,
@@ -264,7 +271,28 @@ impl Targets {
     }
 }
 
+#[inline]
+fn same_origin_identity(name: Origin, key: Origin<()>) -> bool {
+    match (name, key) {
+        (Origin::Alloc(a), Origin::Alloc(b)) => a == b,
+        (Origin::Load(sa, ka, _), Origin::Load(sb, kb, _)) => ka == kb && sa == sb,
+        (Origin::Input(ia, pa), Origin::Input(ib, pb)) => ia == ib && pa == pb,
+        (Origin::Invoke(a), Origin::Invoke(b)) => a == b,
+        _ => false,
+    }
+}
+
 impl Origins {
+    pub(super) fn retire_instance(&mut self, id: InstanceId) {
+        self.prototypes_checked = None;
+        let epoch = self.instance_gen.slot(id);
+        *epoch = epoch.wrapping_add(1);
+    }
+
+    pub(super) fn instance_gen(&self, id: InstanceId) -> u16 {
+        self.instance_gen.get(id).copied().unwrap_or(0)
+    }
+
     pub(super) fn sizes(&self) -> [usize; 5] {
         [
             self.objects.len(),
@@ -278,7 +306,7 @@ impl Origins {
     fn find(&self, key: Origin<()>) -> Option<OriginId> {
         self.index
             .find(FxBuildHasher.hash_one(key), |&id| {
-                self.objects[id].name.identity() == key
+                same_origin_identity(self.objects[id].name, key)
             })
             .copied()
     }
@@ -316,6 +344,20 @@ impl Origins {
         std::iter::from_fn(move || ids.next(&self.sets))
     }
 
+    #[inline]
+    fn join_members(&mut self, a: Members, b: Members) -> Members {
+        match (a, b) {
+            (Members::Empty, m) | (m, Members::Empty) => m,
+            (m, n) if m == n => m,
+            (Members::Set(id), Members::One(x)) | (Members::One(x), Members::Set(id)) => {
+                Members::Set(self.sets.include(id, OriginWord::one(x)))
+            }
+            (Members::Set(x), Members::Set(y)) => Members::Set(self.sets.merge(x, y)),
+            (Members::One(x), Members::One(y)) => Members::Set(self.sets.pair(x, y)),
+        }
+    }
+
+    #[inline]
     pub(super) fn join(&mut self, a: Provenance, b: Provenance) -> Provenance {
         match (a, b) {
             (_, Provenance::Pending) => a,
@@ -323,11 +365,19 @@ impl Origins {
             _ if a == b => a,
             (Provenance::Field(left, x), Provenance::Field(right, y)) if x == y => {
                 Provenance::field(
-                    self.union(&[Provenance::Known(left), Provenance::Known(right)]),
+                    self.join(Provenance::Known(left), Provenance::Known(right)),
                     x,
                 )
             }
-            _ => self.union(&[a, b]),
+            _ => {
+                let open = a.is_open() | b.is_open();
+                let members = self.join_members(a.members(), b.members());
+                if open {
+                    Provenance::Open(members)
+                } else {
+                    Provenance::Known(members)
+                }
+            }
         }
     }
 
@@ -355,11 +405,8 @@ impl Origins {
                 continue;
             }
             if !merging {
-                if let (Members::Set(id), Members::One(x)) | (Members::One(x), Members::Set(id)) =
-                    (members, next)
-                    && inputs.peek().is_none()
-                {
-                    members = Members::Set(self.sets.include(id, OriginWord::one(x)));
+                if inputs.peek().is_none() {
+                    members = self.join_members(members, next);
                     break;
                 }
                 self.scratch.start();
@@ -421,23 +468,29 @@ impl Facts {
         call
     }
 
+    fn extend_load_bases(&mut self, id: OriginId, added: Members) {
+        if let Origin::Load(site, selector, old) = self.origins.objects[id].name
+            && old != added
+        {
+            let bases = self
+                .origins
+                .join(Provenance::Known(old), Provenance::Known(added))
+                .members();
+            if bases != old {
+                self.origins.objects[id].name = Origin::Load(site, selector, bases);
+                self.mark(Fact::Origin(id));
+            }
+        }
+    }
+
     fn intern(&mut self, name: Origin) -> OriginId {
         if let Origin::Invoke(call) = name {
             return self.origins.calls.row_at(call).1.outcome;
         }
         let key = name.identity();
         if let Some(id) = self.origins.find(key) {
-            if let (Origin::Load(site, selector, old), Origin::Load(_, _, added)) =
-                (self.origins.objects[id].name, name)
-            {
-                let bases = self
-                    .origins
-                    .join(Provenance::Known(old), Provenance::Known(added))
-                    .members();
-                if bases != old {
-                    self.origins.objects[id].name = Origin::Load(site, selector, bases);
-                    self.mark(Fact::Origin(id));
-                }
+            if let Origin::Load(_, _, added) = name {
+                self.extend_load_bases(id, added);
             }
             return id;
         }
@@ -515,6 +568,9 @@ impl Facts {
         }
         let next = self.origins.head(target);
         let slot = self.alloc(Ty::BOTTOM);
+        if let Target::Named(id) = target {
+            *self.origins.slot_owners.slot(slot) = Some(id);
+        }
         let id = slots::link(&mut self.origins.slots, target, key, slot, next);
         let head = Some(id);
         self.mark(target.fact());
@@ -523,6 +579,7 @@ impl Facts {
                 Target::Named(id) => self.origins.owner(self.origins.objects[id].name),
                 Target::Residual(owner) => owner,
             };
+            self.origins.prototypes_checked = None;
             self.subscriptions.announce(
                 &mut self.pending,
                 Fact::Prototypes(owner),
@@ -564,6 +621,22 @@ impl Facts {
             self.origins.scopes[owner].outputs.push(id);
             self.origins.objects[id].visibility = Visibility::Output;
             self.mark(Fact::Effects(owner));
+        }
+    }
+
+    pub(super) fn bump_origin_rev(&mut self, fact: Fact) {
+        match fact {
+            Fact::Origin(id) => {
+                let rev = &mut self.origins.objects[id].rev;
+                *rev = rev.wrapping_add(1);
+            }
+            Fact::Storage(loc) => {
+                if let Some(id) = self.origins.slot_owners.get(loc).copied().flatten() {
+                    let rev = &mut self.origins.objects[id].rev;
+                    *rev = rev.wrapping_add(1);
+                }
+            }
+            _ => {}
         }
     }
 

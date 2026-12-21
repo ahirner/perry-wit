@@ -129,8 +129,7 @@ impl Property {
 }
 
 impl Write {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self matches Write::Property(target, key)
-        && (target.is_none() || target == Some(base)) && intersects(types, key, field)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self matches Write::Property(target, key) && (target.is_none() || target == Some(base)) && intersects(types, key, field)))]
     pub(super) fn overlaps<T: TypeStore>(self, base: OriginId, field: Property, types: &T) -> bool {
         matches!(self, Self::Property(target, key) if (target.is_none() || target == Some(base))
             && key.overlaps(field, types))
@@ -237,8 +236,7 @@ impl Property {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires valid_args(old(types), call.args@),
-        ensures resolves(old(types), final(types), call, self, out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires valid_args(old(types), call.args@), ensures resolves(old(types), final(types), call, self, out)))]
     pub(super) fn import_property<T: TypeStore, H: Copy>(
         self,
         types: &mut T,
@@ -260,8 +258,7 @@ impl Property {
 }
 
 impl Selector {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires valid_args(old(types), call.args@),
-        ensures rebased(old(types), final(types), call, self, out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires valid_args(old(types), call.args@), ensures rebased(old(types), final(types), call, self, out)))]
     pub(super) fn import_key<T: TypeStore, H: Copy>(
         mut self,
         types: &mut T,
@@ -280,16 +277,14 @@ impl Selector {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => requires crate::coverage::finite(candidates),
-    ensures direct(types, field, candidates.remaining(), out, true)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires crate::coverage::finite(candidates), ensures direct(types, field, candidates.remaining(), out, true)))]
 pub(super) fn exclusive_data<T: TypeStore>(
     types: &T,
     field: Property,
     candidates: impl Iterator<Item = (Selector, LocId)>,
 ) -> Option<LocId> {
     let mut slot = None;
-    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(),
-            direct(types, field, it.seq().take(it.index@), slot, false)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(), direct(types, field, it.seq().take(it.index@), slot, false)))]
     for (selector, id) in candidates {
         match selector {
             Selector::Member(Part::Data, k) if k == field => slot = Some(id),

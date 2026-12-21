@@ -250,13 +250,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         if named && !self.runs_natively(reader) && query.matches_symbol("toStringTag") {
             self.facts.flags.reads_to_string_tag = true;
         }
-        let observe_at_homes = |solver: &mut Self, entries: &[crate::engine::boundary::BuiltinEntry]| {
-            for &entry in entries {
-                if homes.intersects(Homes::of(&[entry.home])) {
-                    solver.observe_template(entry.template, reader, observed);
+        let observe_at_homes =
+            |solver: &mut Self, entries: &[crate::engine::boundary::BuiltinEntry]| {
+                for &entry in entries {
+                    if homes.intersects(Homes::of(&[entry.home])) {
+                        solver.observe_template(entry.template, reader, observed);
+                    }
                 }
-            }
-        };
+            };
         match query {
             KeyQuery::Name(name) => {
                 if let Some(entries) = self.index.builtins_by_name.get(name) {

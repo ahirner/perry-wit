@@ -113,9 +113,7 @@ use core::marker::Sized as PlanModel;
 pub(super) trait Planner: PlanModel {
     type Error;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
-        *out == old(self).routes(), *final(out) == final(self).routes(),
-        final(self).events() == old(self).events(), final(self).active_site() == old(self).active_site()))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures *out == old(self).routes(), *final(out) == final(self).routes(), final(self).events() == old(self).events(), final(self).active_site() == old(self).active_site()))]
     fn iterations(&mut self) -> &mut Sites<IteratorTargets>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.active_site()))]
@@ -130,16 +128,14 @@ pub(super) trait Planner: PlanModel {
         (caller, expr)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Ok(target) ==>
-        emitted(old(self), final(self), Event::Link(caller, function, target))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Ok(target) ==> emitted(old(self), final(self), Event::Link(caller, function, target))))]
     fn resolve_runtime(
         &mut self,
         caller: InstanceId,
         function: Runtime,
     ) -> Result<InstanceId, Self::Error>;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires ready(old(self)),
-        ensures planned(old(self), final(self), caller, out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires ready(old(self)), ensures planned(old(self), final(self), caller, out)))]
     fn plan_iteration(&mut self, caller: InstanceId) -> Result<(), Self::Error> {
         let (_, site) = self.generated_site(caller);
         let targets = IteratorTargets {
@@ -157,16 +153,13 @@ pub(super) trait Planner: PlanModel {
 pub(super) trait Evaluate: Planner {
     type Home: Copy;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures emitted(old(self), final(self), Event::Probe(owner, source, probe, out))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures emitted(old(self), final(self), Event::Probe(owner, source, probe, out))))]
     fn probe(&mut self, owner: InstanceId, source: Provenance, probe: Probe) -> Option<CallProbe>;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures
-        emitted(old(self), final(self), Event::Reentry(owner, source))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures emitted(old(self), final(self), Event::Reentry(owner, source))))]
     fn reenter(&mut self, owner: InstanceId, source: Provenance);
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures emitted(old(self), final(self), imported(actuals, role, target, out))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures emitted(old(self), final(self), imported(actuals, role, target, out))))]
     fn apply_instance(
         &mut self,
         actuals: Actuals<'_, Self::Home>,
@@ -174,8 +167,7 @@ pub(super) trait Evaluate: Planner {
         target: InstanceId,
     ) -> Provenance;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures emitted(old(self), final(self),
-            Event::Import(site, function, target, args@, out))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures emitted(old(self), final(self), Event::Import(site, function, target, args@, out))))]
     fn apply_generated(
         &mut self,
         site: CallSite,
@@ -187,8 +179,7 @@ pub(super) trait Evaluate: Planner {
         self.apply_instance(Actuals::plain(site, args), Role::Call(0), target)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires ready(old(self)),
-        ensures planned_iteration(old(self), final(self), owner, source, out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires ready(old(self)), ensures planned_iteration(old(self), final(self), owner, source, out)))]
     fn implicit_next(&mut self, owner: InstanceId, source: Provenance) -> Provenance {
         let site = self.generated_site(owner);
         let Some(targets) = at(self.iterations(), site.1, owner.raw()) else {

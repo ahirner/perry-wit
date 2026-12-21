@@ -41,8 +41,7 @@ fn empty_dependency() -> Dependency {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verifier::loop_isolation(true), verus_spec(i => requires ordered(old(readers)@),
-    ensures inserted(old(readers)@, final(readers)@, reader, i)))]
+#[cfg_attr(verus_keep_ghost, verifier::loop_isolation(true), verus_spec(i => requires ordered(old(readers)@), ensures inserted(old(readers)@, final(readers)@, reader, i)))]
 fn insert_reader(readers: &mut Vec<Reader>, reader: Reader) -> usize {
     let (mut lo, mut hi) = (0, readers.len());
     #[cfg_attr(verus_keep_ghost, verus_spec(invariant partitioned(readers@, reader, lo as int, hi as int), decreases hi - lo))]
@@ -72,8 +71,7 @@ impl<V, H> Subscriptions<V, H> {
     }
 
     #[inline]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).ready(), project ==> !(fact is Writes),
-        ensures added(*old(self), *final(self), fact, owner, project, out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).ready(), project ==> !(fact is Writes), ensures added(*old(self), *final(self), fact, owner, project, out)))]
     pub(super) fn subscribe(&mut self, owner: InstanceId, fact: Fact, project: bool) -> Delivery {
         let reader = match self.active_site {
             Some(site) if site.0 == owner => Reader::at(site),
@@ -91,8 +89,7 @@ impl<V, H> Subscriptions<V, H> {
         row.delivery
     }
 
-    #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(true), verifier::spinoff_prover, verus_spec(requires old(self).ready(),
-        ensures announced(*old(self), *final(self), *old(pending), *final(pending), fact, phase)))]
+    #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(true), verifier::spinoff_prover, verus_spec(requires old(self).ready(), ensures announced(*old(self), *final(self), *old(pending), *final(pending), fact, phase)))]
     pub(super) fn announce<B: Notify>(
         &mut self,
         pending: &mut B,
@@ -118,9 +115,7 @@ impl<V, H> Subscriptions<V, H> {
         if let Some(row) = row {
             let mut current = None;
             let readers = row.readers.as_slice();
-            #[cfg_attr(verus_keep_ghost, verus_spec(it =>
-                invariant current == retained(active, readers@.take(it.index@)),
-                    offers(*old(pending), *pending, readers@.take(it.index@))))]
+            #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant current == retained(active, readers@.take(it.index@)), offers(*old(pending), *pending, readers@.take(it.index@))))]
             for &reader in readers {
                 pending.insert(reader);
                 if active == Some(reader) {

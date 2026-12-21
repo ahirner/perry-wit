@@ -35,11 +35,15 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn record_timing(&mut self, fact: Fact) {
+        let before = self.facts.subscriptions.delivery(fact);
         self.facts.subscriptions.announce(
             &mut self.facts.pending,
             fact,
             Some(self.guards.execution),
         );
+        if self.facts.subscriptions.delivery(fact) != before {
+            self.facts.bump_origin_rev(fact);
+        }
     }
 
     pub(super) fn import_effect<R>(

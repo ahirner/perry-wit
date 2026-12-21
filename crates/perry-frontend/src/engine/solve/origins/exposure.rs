@@ -50,9 +50,27 @@ impl closure::ExposeTarget for Solver<'_, '_> {
 }
 
 impl Solver<'_, '_> {
+    #[inline]
     pub(in crate::engine::solve) fn expose(&mut self, bases: Provenance) {
+        let root = bases.members();
+        match root {
+            Members::Empty => return,
+            Members::One(id) if self.facts.origins.objects[id].visibility.exposed() => return,
+            Members::Set(id)
+                if self
+                    .facts
+                    .origins
+                    .exposed_sets
+                    .get(id.index())
+                    .copied()
+                    .unwrap_or(false) =>
+            {
+                return;
+            }
+            _ => {}
+        }
         let mut visits = closure::Visits::empty();
-        closure::close(self, bases.members(), &mut visits);
+        closure::close(self, root, &mut visits);
     }
 
     fn observe_exposed_slot(&mut self, key: Selector, ty: Ty) {

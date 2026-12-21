@@ -28,11 +28,23 @@ impl Solver<'_, '_> {
     }
 
     pub(super) fn lookup_chain(&mut self, reader: InstanceId, bases: Provenance) -> Provenance {
-        let dynamic = self
-            .facts
-            .subscriptions
-            .project(reader, Fact::Prototypes(reader))
-            != Delivery::Never;
+        let active = match self.facts.subscriptions.active_site {
+            Some(site) if site.0 == reader => Reader::at(site),
+            _ => Reader::Body(reader),
+        };
+        let eval = self.facts.subscriptions.evaluation;
+        let dynamic = match self.facts.origins.prototypes_checked {
+            Some((r, e, d)) if r == active && e == eval => d,
+            _ => {
+                let d = self
+                    .facts
+                    .subscriptions
+                    .project(reader, Fact::Prototypes(reader))
+                    != Delivery::Never;
+                self.facts.origins.prototypes_checked = Some((active, eval, d));
+                d
+            }
+        };
         if !dynamic {
             if !self.index.has_class_inheritance {
                 return bases;
@@ -97,35 +109,38 @@ impl Solver<'_, '_> {
         chain
     }
 
+    pub(super) fn load_site_override(&self, reader: InstanceId, bases: Members) -> Option<Site> {
+        let Members::One(id) = bases else {
+            return None;
+        };
+        match self.facts.origins.objects[id].name {
+            // A single property copy can call several getters.
+            Origin::Invoke(call) => Some(Site::new(reader, Operation::Invocation(call))),
+            // Repeated reads share the binding until substitution supplies its call context.
+            Origin::Input(_, Port::Binding(local)) => {
+                Some(Site::new(reader, Operation::Binding(local)))
+            }
+            Origin::Load(source, Selector::Capture(local), _)
+                if source == Site::new(reader, Operation::Binding(local)) =>
+            {
+                Some(source)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn load(&mut self, site: Site, bases: Provenance, key: Selector) -> Provenance {
         let reader = site.owner;
         let (data, bases) = self.read_projection(reader, bases, key);
         if bases == Members::Empty {
             return data;
         }
-        let site = if let Members::One(id) = bases {
-            match self.facts.origins.objects[id].name {
-                // A single property copy can call several getters.
-                Origin::Invoke(call) => Site::new(reader, Operation::Invocation(call)),
-                // Repeated reads share the binding until substitution supplies its call context.
-                Origin::Input(_, Port::Binding(local)) => {
-                    Site::new(reader, Operation::Binding(local))
-                }
-                Origin::Load(source, Selector::Capture(local), _)
-                    if source == Site::new(reader, Operation::Binding(local)) =>
-                {
-                    source
-                }
-                _ => site,
-            }
-        } else {
-            site
-        };
+        let site = self.load_site_override(reader, bases).unwrap_or(site);
         let load = self.facts.intern(Origin::Load(site, key, bases));
         self.facts.origins.join(data, Provenance::one(load))
     }
 
-    fn read_projection(
+    pub(super) fn read_projection(
         &mut self,
         reader: InstanceId,
         bases: Provenance,

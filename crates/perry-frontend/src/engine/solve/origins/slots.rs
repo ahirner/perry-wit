@@ -335,6 +335,7 @@ pub(super) struct Object {
     pub(super) name: Origin,
     pub(super) visibility: Visibility,
     pub(super) slots: Option<ProjectionId>,
+    pub(super) rev: u32,
 }
 
 impl Object {

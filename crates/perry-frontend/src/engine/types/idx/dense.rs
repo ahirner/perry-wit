@@ -79,19 +79,24 @@ impl<I: Idx, T> IdxVec<I, T> {
     }
 }
 
+#[cold]
+#[cfg_attr(verus_keep_ghost, verus_spec(requires n < usize::MAX, initialize.requires(()), ensures n < final(rows)@.len(), crate::coverage::growing(old(rows)@, final(rows)@, n, initialize, None)))]
+fn grow<T, F: Fn() -> T>(rows: &mut Vec<T>, n: usize, initialize: F) {
+    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant rows@.len() == old(rows)@.len() + it.index@, crate::coverage::growing(old(rows)@, rows@, n, initialize, None)))]
+    for _ in rows.len()..=n {
+        rows.push(initialize());
+    }
+}
+
 #[inline]
-#[cfg_attr(verus_keep_ghost, verus_spec(out => requires n < usize::MAX, initialize.requires(()),
-    ensures n < final(rows)@.len(), final(rows)@[n as int] == *final(out),
-        crate::coverage::growing(old(rows)@, final(rows)@, n, initialize, Some(*out))))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires n < usize::MAX, initialize.requires(()), ensures n < final(rows)@.len(), final(rows)@[n as int] == *final(out), crate::coverage::growing(old(rows)@, final(rows)@, n, initialize, Some(*out))))]
 pub(in crate::engine) fn materialize<T, F: Fn() -> T>(
     rows: &mut Vec<T>,
     n: usize,
     initialize: F,
 ) -> &mut T {
-    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant rows@.len() == old(rows)@.len() + it.index@,
-        crate::coverage::growing(old(rows)@, rows@, n, initialize, None)))]
-    for _ in rows.len()..=n {
-        rows.push(initialize());
+    if n >= rows.len() {
+        grow(rows, n, initialize);
     }
     &mut rows[n]
 }

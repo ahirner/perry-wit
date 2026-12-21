@@ -121,6 +121,7 @@ impl Solver<'_, '_> {
         if !fresh {
             return id;
         }
+        self.facts.bump_origin_rev(Fact::Origin(source));
         let seed = |row: &mut Row, part, key| {
             if kind.includes(part) {
                 row.accept((id, Input::Descriptor((part, key))));

@@ -29,6 +29,7 @@ pub(super) enum DynamicSource {
 }
 
 impl DynamicSource {
+    #[inline]
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.index()))]
     pub(super) fn index(self) -> usize {
         self as usize
@@ -61,9 +62,7 @@ impl Conversions {
         temporal || matches!(self, Self::Intrinsic)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(changed =>
-        ensures final(self).direct(false) == (old(self).direct(false) && !key.conversion()),
-            changed == (*old(self) != *final(self))))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(changed => ensures final(self).direct(false) == (old(self).direct(false) && !key.conversion()), changed == (*old(self) != *final(self))))]
     pub(super) fn record(&mut self, key: WriteKey<'_>) -> bool {
         if matches!(self, Self::Observable) {
             return false;
@@ -112,6 +111,7 @@ pub(super) enum Flag {
 pub(super) const KINDS: usize = 16;
 
 impl Reader {
+    #[inline]
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.priority()))]
     pub(super) fn priority(self) -> u64 {
         match self {
@@ -120,6 +120,7 @@ impl Reader {
         }
     }
 
+    #[inline]
     #[cfg_attr(verus_keep_ghost, verus_spec(returns current(Some(site), site.0)))]
     pub(super) fn at(site: (InstanceId, Option<Point>)) -> Self {
         match site.1 {
@@ -131,8 +132,7 @@ impl Reader {
 
 impl Fact {
     #[inline]
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec(address), open), verus_spec(out => requires usize::BITS == 64,
-        ensures out == self.address(), out.0 < KINDS, out.1 < usize::MAX))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec(address), open), verus_spec(out => requires usize::BITS == 64, ensures out == self.address(), out.0 < KINDS, out.1 < usize::MAX))]
     pub(super) fn key(self) -> (usize, usize) {
         match self {
             Self::Flag(Flag::Escape(id)) => (0, id.index()),

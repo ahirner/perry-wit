@@ -127,6 +127,7 @@ impl Facts {
     }
 
     pub(super) fn mark(&mut self, fact: Fact) {
+        self.bump_origin_rev(fact);
         self.subscriptions.announce(&mut self.pending, fact, None);
     }
 

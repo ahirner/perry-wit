@@ -15,7 +15,8 @@ pub(super) mod sealed {
 
 pub(crate) trait Idx: Copy + Eq {
     #[cfg(verus_keep_ghost)]
-    #[verus_spec] #[verifier::spec]
+    #[verus_spec]
+    #[verifier::spec]
     fn ordinal(self) -> usize;
 
     #[cfg_attr(verus_keep_ghost, verifier::when_used_as_spec(ordinal), verus_spec(returns self.ordinal()))]
@@ -27,9 +28,7 @@ pub(crate) trait Idx: Copy + Eq {
     fn raw(self) -> u32;
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out =>
-    ensures crate::order::agreement(*old(answers), *final(answers), Some(None),
-        if out.is_some() { Some(out) } else { None })))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures crate::order::agreement(*old(answers), *final(answers), Some(None), if out.is_some() { Some(out) } else { None })))]
 pub(crate) fn known<'a, I: Idx + 'a, T: Eq + Structural, F: FnMut(&'a I) -> Option<T>>(
     answers: &mut core::iter::Map<core::slice::Iter<'a, I>, F>,
 ) -> Option<T> {

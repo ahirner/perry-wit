@@ -20,10 +20,7 @@ pub(crate) struct Contents {
     pub(super) absent: Option<Absence>,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => requires canonical(old(t)), old(t).valid(ty),
-    ensures introduced(old(t), final(t), out), included(final(t), ty, out),
-        ty != Ty::BOTTOM ==> forall |v: Absent| #[trigger] accepts(states, v) ==>
-            included(final(t), if v is Null { Ty::NULL } else { Ty::VOID }, out)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires canonical(old(t)), old(t).valid(ty), ensures introduced(old(t), final(t), out), included(final(t), ty, out), ty != Ty::BOTTOM ==> forall |v: Absent| #[trigger] accepts(states, v) ==> included(final(t), if v is Null { Ty::NULL } else { Ty::VOID }, out)))]
 pub(super) fn with_absences<T: TypeStore>(t: &mut T, ty: Ty, states: Option<Absence>) -> Ty {
     match states {
         None => ty,
@@ -34,8 +31,7 @@ pub(super) fn with_absences<T: TypeStore>(t: &mut T, ty: Ty, states: Option<Abse
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => requires pair(old(types), initial, stored),
-    ensures joined(old(types), final(types), initial, stored, out)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires pair(old(types), initial, stored), ensures joined(old(types), final(types), initial, stored, out)))]
 pub(in crate::engine) fn field_storage<T: TypeStore>(types: &mut T, initial: Ty, stored: Ty) -> Ty {
     if stored == Ty::BOTTOM || initial == stored || initial == Ty::DYNAMIC {
         return initial;

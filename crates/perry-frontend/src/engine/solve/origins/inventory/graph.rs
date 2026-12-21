@@ -11,7 +11,7 @@ pub(in crate::engine::solve::origins) struct Inventories {
     index: IdxVec<OriginId, Demands>,
     pub(super) rows: IdxVec<InventoryId, Row>,
     pub(super) pending: Worklist<Job>,
-    connected: FxHashMap<Context, Members>,
+    connected: FxHashMap<Context, (Members, bool)>,
     #[cfg(test)]
     pub(crate) contributions: usize,
     #[cfg(test)]
@@ -96,17 +96,37 @@ impl Solver<'_, '_> {
         for (kind, id) in self.facts.origins.inventories.registered(target) {
             let reader = self.facts.origins.edges[edge].caller;
             let (current, unknown) = self.inventory_sources(reader, bases, kind);
-            if let Some(key) = unknown {
-                self.facts.propagate(id, Input::Descriptor(key));
+            if let Some(&(prior, propagated_unknown)) =
+                self.facts.origins.inventories.connected.get(&(edge, id))
+                && prior == current
+                && (unknown.is_none() || propagated_unknown)
+            {
+                continue;
             }
-            let prior = self
+            let entry = self
                 .facts
                 .origins
                 .inventories
                 .connected
-                .insert((edge, id), current)
-                .unwrap_or(Members::Empty);
-            self.attach_sources(id, kind, Difference { current, prior });
+                .entry((edge, id))
+                .or_insert((Members::Empty, false));
+            let (prior, propagated_unknown) = *entry;
+            let send_unknown = if unknown.is_some() && !propagated_unknown {
+                entry.1 = true;
+                unknown
+            } else {
+                None
+            };
+            let delta = (prior != current).then(|| {
+                entry.0 = current;
+                Difference { current, prior }
+            });
+            if let Some(key) = send_unknown {
+                self.facts.propagate(id, Input::Descriptor(key));
+            }
+            if let Some(delta) = delta {
+                self.attach_sources(id, kind, delta);
+            }
         }
     }
 

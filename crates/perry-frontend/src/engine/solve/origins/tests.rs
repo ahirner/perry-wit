@@ -70,6 +70,34 @@ fn overlapping_sets_have_one_key_across_sparse_word_boundaries() {
     assert_eq!(all, g.union(&[d, b, e, c, a, b]));
     assert!(g.ids(all).eq([a, b, c, d, e].map(single)));
     assert_eq!(g.union(&[b, c, d]), right);
+
+    // Structural Patricia merge matches flattened union across Fork/Fork and Fork/Words shapes.
+    let low_fork: Vec<_> = (0..20)
+        .map(|w| facts.input(owner, Port::Parameter(w * 32)))
+        .collect();
+    let mid_fork: Vec<_> = (10..30)
+        .map(|w| facts.input(owner, Port::Parameter(w * 32 + 1)))
+        .collect();
+    let high_fork: Vec<_> = (100..120)
+        .map(|w| facts.input(owner, Port::Parameter(w * 32)))
+        .collect();
+    let straddle: Vec<_> = [0, 15, 128]
+        .map(|w| facts.input(owner, Port::Parameter(w * 32 + 2)))
+        .to_vec();
+    let g = &mut facts.origins;
+    let [fl, fm, fh, sw] = [&low_fork, &mid_fork, &high_fork, &straddle].map(|v| g.union(v));
+    for (x, vx, y, vy) in [
+        (fl, &low_fork, fm, &mid_fork),
+        (fl, &low_fork, fh, &high_fork),
+        (fm, &mid_fork, sw, &straddle),
+        (sw, &straddle, fh, &high_fork),
+    ] {
+        let combined: Vec<_> = vx.iter().chain(vy).copied().collect();
+        let expected = g.union(&combined);
+        assert_eq!(g.join(x, y), expected);
+        assert_eq!(g.join(y, x), expected);
+        assert_eq!(g.join(expected, x), expected);
+    }
 }
 
 #[test]

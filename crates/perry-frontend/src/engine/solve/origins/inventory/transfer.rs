@@ -45,8 +45,7 @@ impl Descriptors {
 }
 
 impl Row {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires probe_valid(rows@, source, delta, pos),
-        returns delta.batch(source, rows@[source.0 as int].view())[pos.offset() as int].1))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires probe_valid(rows@, source, delta, pos), returns delta.batch(source, rows@[source.0 as int].view())[pos.offset() as int].1))]
     fn contribution(
         rows: &[Self],
         source: InventoryId,
@@ -129,8 +128,7 @@ pub(super) struct Drain<'a, S, V, B> {
 }
 
 impl<S, V, B: Notify> Drain<'_, S, V, B> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).accepts(job),
-        ensures old(self).admission(final(self), job.0, job.1)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).accepts(job), ensures old(self).admission(final(self), job.0, job.1)))]
     fn offer(&mut self, job: Job) {
         let (source, input) = job;
         #[cfg(test)]
@@ -145,13 +143,11 @@ impl<S, V, B: Notify> Drain<'_, S, V, B> {
         proof! { advance(old(self).graph(), self.graph(), source, input); }
     }
 
-    #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(true), verifier::spinoff_prover,
-        verus_spec(requires old(self).entry(first), ensures old(self).completed(first, final(self))))]
+    #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(true), verifier::spinoff_prover, verus_spec(requires old(self).entry(first), ensures old(self).completed(first, final(self))))]
     pub(super) fn propagate(&mut self, first: Job) {
         self.offer(first);
         proof! { begin(old(self).extension(first), self.graph()); }
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.running(old(self).extension(first), seq![]),
-            decreases self.graph().remaining()))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.running(old(self).extension(first), seq![]), decreases self.graph().remaining()))]
         loop {
             proof_decl! { let ghost was = self.graph(); }
             let Some((origin, delta)) = self.jobs.pop() else {
@@ -173,8 +169,7 @@ impl<S, V, B: Notify> Drain<'_, S, V, B> {
                     },
                 },
             };
-            #[cfg_attr(verus_keep_ghost, verus_spec(it =>
-                invariant self.sending(old(self).extension(first), was, origin, delta, n, it.index@)))]
+            #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant self.sending(old(self).extension(first), was, origin, delta, n, it.index@)))]
             for i in 0..n {
                 proof_decl! { let ghost before = self.graph(); }
                 let (target, key) = Row::contribution(self.rows, origin, delta, self.reads.at(i));

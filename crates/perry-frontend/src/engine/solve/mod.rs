@@ -60,8 +60,8 @@ use pliron::context::Context;
 use protocol::{Evaluate, Planner};
 pub(crate) use protocol::{IteratorTargets, Runtime};
 pub(crate) use runtime::GeneratedCalls;
+use rustc_hash::FxHashMap as HashMap;
 pub(super) use sites::PropertyCall;
-use std::collections::HashMap;
 mod property;
 use property::Write;
 use writes::Writes;
@@ -400,8 +400,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             exception_displays: Default::default(),
             payload_uses: Default::default(),
             instances: IdxVec::default(),
-            list_exports: HashMap::new(),
-            instance_index: HashMap::with_capacity(64),
+            list_exports: HashMap::default(),
+            instance_index: HashMap::with_capacity_and_hasher(64, Default::default()),
             template_counts: index.views.filled(0),
             dispatch_arms: DispatchArms::default(),
             boxed: Default::default(),
@@ -424,11 +424,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             collapsed_closures: BitSet::default(),
 
             class_insts: IdxVec::default(),
-            class_index: HashMap::with_capacity(16),
+            class_index: HashMap::with_capacity_and_hasher(16, Default::default()),
             type_bindings: IdxVec::default(),
             result_contracts: Default::default(),
             promise_rejections: Default::default(),
-            callback_results: HashMap::new(),
+            callback_results: HashMap::default(),
             last_func_id: index.max_func_id,
             generated_calls: GeneratedCalls::default(),
             places_dynamic: false,
@@ -709,6 +709,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             } else if self.inst_superseded.insert(idx) {
                 self.inst_sites[id].0.clear();
+                self.facts.origins.retire_instance(id);
                 retired = true;
             }
         }
