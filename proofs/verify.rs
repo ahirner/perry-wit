@@ -22,6 +22,7 @@ macro_rules! checked {
 }
 
 mod order;
+mod closure;
 use vstd::prelude::verus;
 verus! {
 pub open spec fn work() -> bool { !cfg!(semantics_only) }
@@ -71,6 +72,7 @@ checked!(fields, "lattice.rs", "../crates/perry-frontend/src/engine/types/fields
 checked!(words, "../crates/perry-frontend/src/engine/types/idx/words.rs");
 use dense::materialize;
 checked!(bitmap, "../crates/perry-frontend/src/engine/types/idx/bitmap.rs", "bitmap.rs");
+mod marks;
 mod types { pub(crate) use crate::{ keys::*, Form, records::TypeStore, dense::materialize, bitmap::Bitmap, words::{OriginNode, OriginWord} }; }
 
 checked!(execution, "../crates/perry-frontend/src/narrowing/execution.rs", "execution.rs");

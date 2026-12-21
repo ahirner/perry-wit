@@ -1,4 +1,6 @@
 use crate::bitmap::word_members;
+use crate::closure::{Closure, closed};
+use crate::marks;
 use crate::{space, work};
 
 mod base {
@@ -23,42 +25,22 @@ broadcast use { vstd::seq_lib::lemma_seq_contains_after_push, base::pop_push, ba
 // --- Monotone bitmap potential & work accounting ---
 
 pub(super) open spec fn marked(marks: Bitmap, id: OriginSetId) -> bool { marks.has(id.0 as usize) }
-pub(super) open spec fn marks_mono(a: Bitmap, b: Bitmap) -> bool { a.view() <= b.view() }
 pub(super) open spec fn node_words(node: OriginNode) -> nat { match node { OriginNode::Words((s, e)) if s <= e => (e - s) as nat, _ => 0 } }
-#[verifier::opaque] pub(super) open spec fn count_marked(m: ISet<usize>, bound: nat) -> nat decreases bound {
-    if bound == 0 { 0 } else { let i = (bound - 1) as nat; count_marked(m, i) + if m.contains(i as usize) { 1nat } else { 0nat } }
-}
-#[verifier::opaque] pub(super) open spec fn marked_words(nodes: Seq<OriginNode>, m: ISet<usize>, bound: nat) -> nat decreases bound {
-    if bound == 0 { 0 } else { let i = (bound - 1) as nat; marked_words(nodes, m, i) + if m.contains(i as usize) && i < nodes.len() { node_words(nodes[i as int]) } else { 0 } }
+#[verifier::inline] pub(super) open spec fn word_weight(nodes: Seq<OriginNode>) -> spec_fn(int) -> nat {
+    |i: int| if 0 <= i < nodes.len() { node_words(nodes[i]) } else { 0 }
 }
 pub(super) open spec fn work_bounded(nodes: Seq<OriginNode>, m0: Bitmap, m1: Bitmap, v0: Visits, v1: Visits) -> bool {
-    v1.nodes.positions().len() + count_marked(m0.view(), nodes.len()) == v0.nodes.positions().len() + count_marked(m1.view(), nodes.len())
-        && v1.words.positions().len() + marked_words(nodes, m0.view(), nodes.len()) == v0.words.positions().len() + marked_words(nodes, m1.view(), nodes.len())
+    marks::accounted(m0, m1, nodes.len(), marks::unit(), v0.nodes, v1.nodes)
+        && marks::accounted(m0, m1, nodes.len(), word_weight(nodes), v0.words, v1.words)
 }
-#[verifier::spinoff_prover]
-proof fn mark_set_cost(nodes: Seq<OriginNode>, a: Bitmap, b: Bitmap, id: OriginSetId, bound: nat)
-    requires id.0 < bound, bound <= nodes.len(), bound <= usize::MAX, !marked(a, id), b.view() =~= a.view().insert(id.0 as usize),
-    ensures count_marked(b.view(), bound) == count_marked(a.view(), bound) + 1,
-        marked_words(nodes, b.view(), bound) == marked_words(nodes, a.view(), bound) + node_words(nodes[id.0 as int]),
-    decreases bound,
+proof fn mark_set_cost(nodes: Seq<OriginNode>, a: Bitmap, b: Bitmap, id: OriginSetId)
+    requires id.0 < nodes.len(), nodes.len() <= usize::MAX, !marked(a, id), b.view() =~= a.view().insert(id.0 as usize),
+    ensures
+        marks::weighted(b.view(), nodes.len(), marks::unit()) == marks::weighted(a.view(), nodes.len(), marks::unit()) + 1,
+        marks::weighted(b.view(), nodes.len(), word_weight(nodes)) == marks::weighted(a.view(), nodes.len(), word_weight(nodes)) + node_words(nodes[id.0 as int]),
 {
-    reveal(count_marked); reveal(marked_words);
-    let i = (bound - 1) as nat;
-    assert(b.view().contains(i as usize) == (i == id.0 || a.view().contains(i as usize)));
-    if i == id.0 {
-        eq_marked_cost(nodes, a.view(), b.view(), i);
-    } else {
-        mark_set_cost(nodes, a, b, id, i);
-    }
-}
-proof fn eq_marked_cost(nodes: Seq<OriginNode>, a: ISet<usize>, b: ISet<usize>, bound: nat)
-    requires bound <= usize::MAX, forall |j: usize| (j as nat) < bound ==> #[trigger] b.contains(j) == a.contains(j),
-    ensures count_marked(b, bound) == count_marked(a, bound),
-        marked_words(nodes, b, bound) == marked_words(nodes, a, bound),
-    decreases bound,
-{
-    reveal(count_marked); reveal(marked_words);
-    if bound > 0 { eq_marked_cost(nodes, a, b, (bound - 1) as nat); }
+    marks::insert_weight(a, b, id.0 as usize, nodes.len(), marks::unit());
+    marks::insert_weight(a, b, id.0 as usize, nodes.len(), word_weight(nodes));
 }
 
 // --- Immutable topological DAG, target model & termination ---
@@ -106,7 +88,7 @@ pub(super) open spec fn marks_mut<T: ExposeModel>(a: &T, b: &T, om: Bitmap, nm: 
 pub(super) open spec fn exposed_step<T: ExposeModel>(a: &T, b: &T, id: OriginId, oo: Seq<Members>, no: Seq<Members>) -> bool { same_graph(a, b) && b.marks() == a.marks() && b.exposed() == a.exposed().insert(id) && no == oo + a.slot_origins(id) }
 pub(super) open spec fn target_adj<T: ExposeModel>(t: &T) -> spec_fn(OriginId) -> ISet<OriginId> { |x: OriginId| dag(t).slots_members(t.slot_origins(x)) }
 #[verifier::inline] pub(super) open spec fn marks_progress(nodes: Seq<OriginNode>, m0: Bitmap, m1: Bitmap, v0: Visits, v1: Visits) -> bool {
-    marks_mono(m0, m1) && (space() ==> m1.words_len() <= m0.words_len() || m1.words_len() <= (nodes.len() + 63) / 64) && (work() ==> work_bounded(nodes, m0, m1, v0, v1))
+    m0.view() <= m1.view() && (space() ==> marks::space_bounded(m0, m1, nodes.len())) && (work() ==> work_bounded(nodes, m0, m1, v0, v1))
 }
 #[verifier::inline] pub(super) open spec fn marks_ok<T: ExposeModel>(a: &T, b: &T, cov: ISet<OriginId>, v0: Visits, v1: Visits) -> bool {
     same_graph(a, b) && dag(b).marks_valid(b.marks(), cov) && marks_progress(b.nodes(), a.marks(), b.marks(), v0, v1)
@@ -202,7 +184,7 @@ impl Walk {
         ensures self.popped(s2, rest, cur),
     {
         assert(rest.push(cur)[rest.len() as int] == cur && self.dag.node(cur) =~= self.dag.span(s as int, e as int));
-        if work() { mark_set_cost(self.dag.nodes, s1.marks, s2.marks, cur, self.dag.nodes.len()); }
+        if work() { mark_set_cost(self.dag.nodes, s1.marks, s2.marks, cur); }
         self.advance(s1, s2, rest, cur, rest);
     }
     #[verifier::spinoff_prover]
@@ -224,7 +206,7 @@ impl Walk {
                 if self.dag.node(l).contains(x) { assert(ns[ri + 1] == l); } else { assert(ns[ri] == r); }
             }
         };
-        if work() { mark_set_cost(self.dag.nodes, s1.marks, s2.marks, cur, self.dag.nodes.len()); }
+        if work() { mark_set_cost(self.dag.nodes, s1.marks, s2.marks, cur); }
         self.advance(s1, s2, rest, cur, ns);
     }
 }
@@ -242,34 +224,14 @@ spec fn expand_inv<T: ExposeModel>(a: &T, b: &T, member: Members, p0: Seq<Origin
 
 // --- Least monotone closure & later-write invariant ---
 
-pub(super) open spec fn closed(e: ISet<OriginId>, adj: spec_fn(OriginId) -> ISet<OriginId>) -> bool {
-    forall |x: OriginId, y: OriginId| #[trigger] e.contains(x) && #[trigger] adj(x).contains(y) ==> e.contains(y)
+pub(super) open spec fn target_step<T: ExposeModel>(t: &T) -> spec_fn(OriginId, OriginId) -> bool {
+    |x: OriginId, y: OriginId| target_adj(t)(x).contains(y)
 }
-pub(super) struct Closure { pub(super) adj: spec_fn(OriginId) -> ISet<OriginId>, pub(super) e0: ISet<OriginId>, pub(super) r: ISet<OriginId> }
-#[verifier::inline] pub(super) open spec fn closure<T: ExposeModel>(t: &T, root: Members) -> Closure {
-    Closure { adj: target_adj(t), e0: t.exposed(), r: dag(t).members(root) }
+#[verifier::inline] pub(super) open spec fn closure<T: ExposeModel>(t: &T, root: Members) -> Closure<OriginId> {
+    Closure { base: t.exposed(), seed: dag(t).members(root), step: target_step(t) }
 }
-impl Closure {
-    pub(super) open spec fn extends(self, m: ISet<OriginId>) -> bool {
-        self.e0 <= m && self.r <= m && forall |x: OriginId, y: OriginId| #[trigger] m.contains(x) && !self.e0.contains(x) && #[trigger] (self.adj)(x).contains(y) ==> m.contains(y)
-    }
-    pub(super) open spec fn needed(self, x: OriginId) -> bool { forall |m: ISet<OriginId>| #[trigger] self.extends(m) ==> m.contains(x) }
-    pub(super) open spec fn least(self, e: ISet<OriginId>) -> bool {
-        self.extends(e) && (forall |x: OriginId| #[trigger] e.contains(x) <==> self.needed(x))
-            && (closed(self.e0, self.adj) ==> (closed(e, self.adj) && forall |m: ISet<OriginId>| self.e0 <= m && self.r <= m && #[trigger] closed(m, self.adj) ==> e <= m))
-    }
-    #[verifier::inline] spec fn all_needed(self, e: ISet<OriginId>, po: Seq<OriginId>) -> bool {
-        forall |x: OriginId| #![trigger e.contains(x)] #![trigger po.to_iset().contains(x)] (e + po.to_iset()).contains(x) ==> self.needed(x)
-    }
-    proof fn finish(self, e: ISet<OriginId>)
-        requires self.extends(e), forall |x: OriginId| #[trigger] e.contains(x) ==> self.needed(x), ensures self.least(e),
-    {
-        assert forall |x: OriginId| #[trigger] e.contains(x) <==> self.needed(x) by { if self.needed(x) { assert(self.extends(e)); } };
-        if closed(self.e0, self.adj) {
-            assert(closed(e, self.adj));
-            assert forall |m: ISet<OriginId>| self.e0 <= m && self.r <= m && #[trigger] closed(m, self.adj) implies e <= m by { assert(self.extends(m)); };
-        }
-    }
+#[verifier::inline] spec fn all_needed(c: Closure<OriginId>, e: ISet<OriginId>, po: Seq<OriginId>) -> bool {
+    forall |x: OriginId| #![trigger e.contains(x)] #![trigger po.to_iset().contains(x)] (e + po.to_iset()).contains(x) ==> c.needed(x)
 }
 
 pub(super) open spec fn valid_slots(d: Dag, slots: Seq<Members>) -> bool { slots.all(|m: Members| d.valid_member(m)) }
@@ -281,11 +243,11 @@ pub(super) open spec fn close_post<T: ExposeModel>(a: &T, b: &T, root: Members, 
 }
 spec fn close_state<T: ExposeModel>(a: &T, b: &T, root: Members, active: Option<OriginId>, ps: Seq<OriginSetId>, po: Seq<OriginId>, out: Seq<Members>, v0: Visits, v1: Visits) -> bool {
     let d = dag(b); let c = closure(a, root); let cov = b.exposed() + po.to_iset(); let pout = d.slots_members(out);
-    marks_ok(a, b, cov, v0, v1) && ps.len() == 0 && a.exposed() <= b.exposed() && c.r <= cov && c.all_needed(b.exposed(), po)
-        && (forall |x: OriginId, y: OriginId| #[trigger] b.exposed().contains(x) && !a.exposed().contains(x) && active != Some(x) && #[trigger] (c.adj)(x).contains(y) ==> cov.contains(y))
+    marks_ok(a, b, cov, v0, v1) && ps.len() == 0 && a.exposed() <= b.exposed() && c.seed <= cov && all_needed(c, b.exposed(), po)
+        && (forall |x: OriginId, y: OriginId| #[trigger] b.exposed().contains(x) && !a.exposed().contains(x) && active != Some(x) && #[trigger] (c.step)(x, y) ==> cov.contains(y))
         && match active {
             None => out.len() == 0,
-            Some(id) => b.exposed().contains(id) && !a.exposed().contains(id) && (c.adj)(id) <= cov + pout && valid_slots(d, out) && pout <= (c.adj)(id),
+            Some(id) => b.exposed().contains(id) && !a.exposed().contains(id) && target_adj(a)(id) <= cov + pout && valid_slots(d, out) && pout <= target_adj(a)(id),
         }
 }
 proof fn begin_drain<T: ExposeModel>(a: &T, b: &T, root: Members, id: OriginId, before: ISet<OriginId>, po: Seq<OriginId>, out: Seq<Members>)
@@ -299,39 +261,37 @@ proof fn begin_drain<T: ExposeModel>(a: &T, b: &T, root: Members, id: OriginId, 
     assert(bset.contains(id.0 as int) && aset =~= bset.remove(id.0 as int) && valid_slots(dag(a), a.slot_origins(id)));
 }
 proof fn step_drain<T: ExposeModel>(a: &T, b: &T, root: Members, active: OriginId, next: Members, bo: Seq<OriginId>, ao: Seq<OriginId>, rest: Seq<Members>)
-    requires same_graph(a, b), !a.exposed().contains(active), closure(a, root).needed(active), closure(a, root).all_needed(b.exposed(), bo),
+    requires same_graph(a, b), !a.exposed().contains(active), closure(a, root).needed(active), all_needed(closure(a, root), b.exposed(), bo),
         dag(b).slots_members(rest.push(next)) <= target_adj(a)(active), target_adj(a)(active) <= b.exposed() + bo.to_iset() + dag(b).slots_members(rest.push(next)),
         bo.to_iset() <= ao.to_iset(), ao.to_iset() <= bo.to_iset() + dag(b).members(next), dag(b).members(next) <= b.exposed() + ao.to_iset(),
     ensures dag(b).slots_members(rest) <= target_adj(a)(active), target_adj(a)(active) <= b.exposed() + ao.to_iset() + dag(b).slots_members(rest),
-        closure(a, root).all_needed(b.exposed(), ao),
+        all_needed(closure(a, root), b.exposed(), ao),
 {
     let d = dag(b); let c = closure(a, root);
     assert(rest.push(next).drop_last() =~= rest && rest.push(next).last() == next);
     assert forall |x: OriginId| #![trigger b.exposed().contains(x)] #![trigger ao.to_iset().contains(x)] (b.exposed() + ao.to_iset()).contains(x) implies c.needed(x) by {
         if !b.exposed().contains(x) && !bo.to_iset().contains(x) {
-            assert(d.members(next).contains(x) && (c.adj)(active).contains(x));
-            assert forall |m: ISet<OriginId>| #[trigger] c.extends(m) implies m.contains(x) by { assert(m.contains(active)); };
+            assert(d.members(next).contains(x) && (c.step)(active, x));
+            c.step_needed(active, x);
         }
     };
 }
 
 pub(super) open spec fn write_pre<T: ExposeModel>(t: &T, base: OriginId, written: Members) -> bool {
-    let adj = target_adj(t); let added = dag(t).members(written);
-    close_pre(t, written) && added <= adj(base) && forall |x: OriginId, y: OriginId|
-        #[trigger] t.exposed().contains(x) && #[trigger] adj(x).contains(y) ==> t.exposed().contains(y) || (x == base && added.contains(y))
+    let step = target_step(t); let added = dag(t).members(written);
+    close_pre(t, written) && added <= target_adj(t)(base) && forall |x: OriginId, y: OriginId|
+        #[trigger] t.exposed().contains(x) && #[trigger] step(x, y) ==> t.exposed().contains(y) || (x == base && added.contains(y))
 }
 pub(super) open spec fn write_post<T: ExposeModel>(a: &T, b: &T, base: OriginId, written: Members, v0: Visits, v1: Visits) -> bool {
-    let adj = target_adj(a);
-    marks_ok(a, b, b.exposed(), v0, v1) && a.exposed() <= b.exposed() && closed(b.exposed(), adj)
-        && forall |m: ISet<OriginId>| a.exposed() <= m && #[trigger] closed(m, adj) ==> b.exposed() <= m
+    let step = target_step(a);
+    marks_ok(a, b, b.exposed(), v0, v1) && a.exposed() <= b.exposed() && closed(b.exposed(), step)
+        && forall |m: ISet<OriginId>| a.exposed() <= m && #[trigger] closed(m, step) ==> b.exposed() <= m
 }
 proof fn finish_exposed_write<T: ExposeModel>(a: &T, b: &T, base: OriginId, written: Members)
     requires write_pre(a, base, written), a.exposed().contains(base), same_graph(a, b), closure(a, written).least(b.exposed()),
-    ensures a.exposed() <= b.exposed(), closed(b.exposed(), target_adj(a)),
-        forall |m: ISet<OriginId>| a.exposed() <= m && #[trigger] closed(m, target_adj(a)) ==> b.exposed() <= m,
+    ensures a.exposed() <= b.exposed(), closed(b.exposed(), target_step(a)),
+        forall |m: ISet<OriginId>| a.exposed() <= m && #[trigger] closed(m, target_step(a)) ==> b.exposed() <= m,
 {
-    let c = closure(a, written);
-    assert(closed(b.exposed(), c.adj));
-    assert forall |m: ISet<OriginId>| c.e0 <= m && #[trigger] closed(m, c.adj) implies b.exposed() <= m by { assert(m.contains(base) && c.r <= m && c.extends(m)); };
+    closure(a, written).incremental_write(b.exposed(), base);
 }
 }

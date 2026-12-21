@@ -99,8 +99,9 @@ impl Graph {
     }
 }
 
+use crate::closure::Closure;
+
 // Each closed extension contains the prior facts, the submission and the image on every edge.
-type Model = spec_fn(Contribution) -> bool;
 struct Extension { base: Graph, root: Job, reads: Reads }
 impl Extension {
     spec fn seed(self, c: Contribution) -> bool { self.base.received(c) || self.root == (c.0, Input::Descriptor(c.1)) }
@@ -108,13 +109,19 @@ impl Extension {
         let links = self.base.row(s).consumers();
         match self.root.1 { Input::Inspection(t) if s == self.root.0 => links.insert(t), _ => links }
     }
-    spec fn solution(self, m: Model) -> bool {
-        &&& forall |c: Contribution| c.0.0 < self.base.rows.len() && self.seed(c) ==> #[trigger] m(c)
-        &&& forall |s: InventoryId, t: InventoryId, k: Key| s.0 < self.base.rows.len()
-            && #[trigger] self.edges(s).contains(t) && #[trigger] m((s, k)) ==> m((t, cross(k)))
+    spec fn closure(self) -> Closure<Contribution> {
+        Closure {
+            base: ISet::empty(),
+            seed: ISet::new(|c: Contribution| c.0.0 < self.base.rows.len() && self.seed(c)),
+            step: |a: Contribution, b: Contribution| a.0.0 < self.base.rows.len()
+                && self.edges(a.0).contains(b.0) && b.1 == cross(a.1),
+        }
+    }
+    spec fn received_set(g: Graph) -> ISet<Contribution> {
+        ISet::new(|c: Contribution| c.0.0 < g.rows.len() && g.received(c))
     }
     spec fn needed(self, c: Contribution) -> bool {
-        c.0.0 < self.base.rows.len() && forall |m: Model| #[trigger] self.solution(m) ==> m(c)
+        c.0.0 < self.base.rows.len() && self.closure().needed(c)
     }
     // Lower bound, exact edges and membership in every closed extension.
     spec fn fits(self, g: Graph) -> bool {
@@ -124,8 +131,7 @@ impl Extension {
             (self.seed(c) ==> g.received(c)) && (g.received(c) ==> self.needed(c))
     }
     spec fn least(self, g: Graph) -> bool {
-        &&& self.fits(g) && self.solution(|c: Contribution| g.received(c))
-        &&& forall |c: Contribution| c.0.0 < g.rows.len() ==> (#[trigger] g.received(c) <==> self.needed(c))
+        self.fits(g) && self.closure().least(Self::received_set(g))
     }
     spec fn progress(self, g: Graph, b: Seq<Derivation>) -> bool {
         &&& g.ready() && self.fits(g) && g.covered(b)
@@ -153,12 +159,13 @@ proof fn finish(p: Extension, a: Graph, g: Graph)
         work() ==> p.balance(g, 0, true),
 {
     assert(a.issued() =~= g.issued());
-    assert forall |s: InventoryId, t: InventoryId, k: Key| s.0 < g.rows.len()
-        && #[trigger] p.edges(s).contains(t) && #[trigger] g.received((s, k)) implies g.received((t, cross(k))) by {
-        projected_image(g.row(s).local, g.row(s).visible);
-        assert(g.issued().contains((s, (t, cross(k)))));
+    let e = Extension::received_set(g);
+    let cl = p.closure();
+    assert forall |x: Contribution, y: Contribution| #[trigger] e.contains(x) && #[trigger] (cl.step)(x, y) implies e.contains(y) by {
+        projected_image(g.row(x.0).local, g.row(x.0).visible);
+        assert(g.issued().contains((x.0, y)));
     }
-    assert(p.solution(|c: Contribution| g.received(c)));
+    cl.finish(e);
 }
 
 #[verifier::spinoff_prover]
@@ -186,10 +193,8 @@ proof fn service(p: Extension, a: Graph, g: Graph, j: Job)
         assert(items.to_set().contains(items[i]));
         let c = items[i].1;
         let k = choose |k: Key| #[trigger] r.local.to_set().contains(k) && cross(k) == c.1;
-        assert forall |m: Model| #[trigger] p.solution(m) implies m(c) by {
-            assert(g.received((s, k)));
-            assert(p.edges(s).contains(c.0) && m((s, k)));
-        }
+        assert(g.received((s, k)) && p.edges(s).contains(c.0));
+        p.closure().step_needed((s, k), c);
     }
     assert(g.issued() =~= a.issued() + items.to_iset());
     if work() {
