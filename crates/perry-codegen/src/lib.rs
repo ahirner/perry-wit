@@ -30,6 +30,7 @@ use perry_wit_diagnostics::{Result, internal};
 use pliron::{
     builtin::ops::ModuleOp,
     context::Context,
+    irbuild::IRStatus,
     op::Op,
     operation::verify_operation,
     opts::{dce::DCEPass, simplify_cfg::SimplifyCFGPass},
@@ -105,19 +106,15 @@ pub fn compile(
     let mut cleanup = Passes::default();
     cleanup.add_pass(SimplifyCFGPass);
     cleanup.add_pass(DCEPass);
-    let mut lowered_analyses = AnalysisManager::default();
-    lowered_analyses.set_config(PMConfig {
+    let mut local = AnalysisManager::default();
+    local.set_config(PMConfig {
         verify_after_all: cfg!(debug_assertions),
         ..PMConfig::default()
     });
-    while cleanup
-        .run(wasm.get_operation(), ctx, &mut lowered_analyses)
-        .to_diag(ctx)?
-        .ir_changed
-        == pliron::irbuild::IRStatus::Changed
-    {}
-    // Resuming an `await` inside a loop enters the loop at a second block.
     for function in perry_mir::functions(wasm.get_operation(), ctx) {
+        let op = function.get_operation();
+        while cleanup.run(op, ctx, &mut local).to_diag(ctx)?.ir_changed == IRStatus::Changed {}
+        // Resuming an `await` inside a loop enters the loop at a second block.
         pliron_wasm::reducible::make_reducible(ctx, &function)
             .map_err(perry_wit_diagnostics::Diagnostic::internal)?;
     }
