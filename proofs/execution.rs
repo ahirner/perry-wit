@@ -10,7 +10,5 @@ pub(crate) open spec fn delivered(old: Delivery, e: Execution, new: Delivery, ch
     &&& new != Delivery::Never
 }
 
-ranked_order!(Delivery, open(crate) self <= b { self.level() <= b.level() }, rank {
-    match self { Self::Never => 0, Self::Queued => 1, Self::Immediate => 2 }
-});
+partial_order!(Delivery, open(crate) self <= b { self is Never || b is Immediate || self == b });
 }

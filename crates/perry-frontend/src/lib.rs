@@ -6,6 +6,9 @@ use std::collections::BTreeMap;
 macro_rules! proof {
     ($($tokens:tt)*) => {};
 }
+macro_rules! proof_decl {
+    ($($tokens:tt)*) => {};
+}
 
 mod lower;
 pub use lower::{ExportTarget, LoweredProgram, MAIN};

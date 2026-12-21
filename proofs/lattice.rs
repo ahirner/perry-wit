@@ -12,10 +12,10 @@ pub(crate) open spec fn record<T: RecordModel>(t: &T, r: Ty) -> bool {
         v is Other && x.all(|p: ObjectProp| admits(t, p, v))
 }
 
-ranked_order!(crate::RegexShape, open self <= other {
+partial_order!(crate::RegexShape, open self <= other {
     &&& other.global.is_some() ==> self.global == other.global
     &&& other.captures.is_some() ==> self.captures == other.captures
-}, rank { self.global.is_none() as nat + self.captures.is_none() as nat });
+});
 
 pub(crate) open spec fn canonical<T: RecordModel>(t: &T) -> bool {
     &&& super::form::builtins(|x: Ty| if t.valid(x) { Some(t.tag(x)) } else { None })

@@ -19,7 +19,6 @@ impl Monotone for Absence {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Absence {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns if loose { Self::Both } else { singleton(value) }))]
     pub fn matching(value: Absent, loose: bool) -> Self {

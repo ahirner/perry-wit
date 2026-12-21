@@ -1,8 +1,6 @@
 use crate::order::{Order, least};
 verus! {
-ranked_order!(Absence, open self <= other {
-    self == other || other is Both
-}, rank { (self is Both) as nat });
+partial_order!(Absence, open self <= other { self == other || other is Both });
 
 pub open spec fn singleton(v: Absent) -> Absence {
     if v is Null { Absence::Null } else { Absence::Undefined }
@@ -19,7 +17,7 @@ pub proof fn union(a: Option<Absence>, b: Option<Absence>, r: Option<Absence>)
     requires least(a, b, r),
     ensures forall |v: Absent| #[trigger] accepts(r, v) == (accepts(a, v) || accepts(b, v)),
 {
-    if !accepts(a, Absent::Null) && !accepts(b, Absent::Null) { assert(a.le(Some(Absence::Undefined))); }
-    if !accepts(a, Absent::Undefined) && !accepts(b, Absent::Undefined) { assert(a.le(Some(Absence::Null))); }
+    if !accepts(a, Absent::Null) && !accepts(b, Absent::Null) { assert(a.le(Some(Absence::Undefined)) && b.le(Some(Absence::Undefined))); }
+    if !accepts(a, Absent::Undefined) && !accepts(b, Absent::Undefined) { assert(a.le(Some(Absence::Null)) && b.le(Some(Absence::Null))); }
 }
 }

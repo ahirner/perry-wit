@@ -105,8 +105,7 @@ macro_rules! kinds {
 catalog!(kinds);
 
 impl ValueKind {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(out => ensures
         out.is_none() == matches!(self, Self::Json | Self::Exception | Self::ValueUnion), returns self.class()))]
     pub fn class(self) -> Option<crate::ValueClass> {
         use crate::ValueClass as T;

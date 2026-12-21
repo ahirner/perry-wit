@@ -10,9 +10,6 @@ use std::collections::HashSet;
 pub(super) type Key = (Part, Property);
 pub(super) type Job = (InventoryId, Input);
 
-#[cfg(not(verus_keep_ghost))]
-use proof as proof_decl;
-
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Input {
@@ -48,10 +45,8 @@ impl Descriptors {
 }
 
 impl Row {
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires source.0 < rows@.len(), rows@[source.0 as int].view().valid(),
-            pos.offset() < delta.batch(source,rows@[source.0 as int].view()).len(),
-        returns delta.batch(source,rows@[source.0 as int].view())[pos.offset() as int].1))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires probe_valid(rows@, source, delta, pos),
+        returns delta.batch(source, rows@[source.0 as int].view())[pos.offset() as int].1))]
     fn contribution(
         rows: &[Self],
         source: InventoryId,
@@ -62,6 +57,7 @@ impl Row {
         match delta {
             Input::Descriptor(key) => (row.consumers.as_ref().unwrap().at(pos), key),
             Input::Inspection(target) => {
+                proof! { reveal(projected); }
                 let row = row.keys.as_ref().unwrap();
                 let i = pos.index();
                 let key = match row.suffix() {
@@ -91,7 +87,7 @@ impl Transfer<Job> for Row {
                 };
             }
         };
-        proof! { extend_summary(old(self).view().local, key); }
+        proof! { extend_summary(old(self).view().local, old(self).view().visible, key); }
         let row = match &mut self.keys {
             Some(row) => row,
             None => self.keys.insert(Box::new(Descriptors {
@@ -100,7 +96,6 @@ impl Transfer<Job> for Row {
                 members: HashSet::default(),
             })),
         };
-        proof! { assert(row.members@.contains(Mark::Wildcard(key.0)) == old(self).view().visible.contains((key.0,Property::Any))); }
         if !row.members.insert(Mark::Local(key)) {
             return Change::Unchanged;
         }
@@ -111,13 +106,13 @@ impl Transfer<Job> for Row {
         row.local.push(key);
         proof! { assert(row.local.len() == row.local@.len()); }
         if exported.1 == Property::Any && !row.members.insert(Mark::Wildcard(key.0)) {
-            proof! {assert(self.view().visible =~= old(self).view().visible);}
+            proof! { assert(self.view().visible =~= old(self).view().visible); }
             return Change::Local;
         }
         if let Some((_, keys)) = &mut row.image {
             keys.push(exported);
         }
-        proof! {assert(self.view().visible =~= old(self).view().visible.push(exported));}
+        proof! { assert(self.view().visible =~= old(self).view().visible.push(exported)); }
         Change::Forward((source, Input::Descriptor(exported)))
     }
 }
@@ -150,10 +145,8 @@ impl<S, V, B: Notify> Drain<'_, S, V, B> {
         proof! { advance(old(self).graph(), self.graph(), source, input); }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).entry(first),
-        ensures old(self).completed(first, final(self))))]
-    #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(true))]
-    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+    #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(true), verifier::spinoff_prover,
+        verus_spec(requires old(self).entry(first), ensures old(self).completed(first, final(self))))]
     pub(super) fn propagate(&mut self, first: Job) {
         self.offer(first);
         proof! { begin(old(self).extension(first), self.graph()); }
@@ -183,10 +176,10 @@ impl<S, V, B: Notify> Drain<'_, S, V, B> {
             #[cfg_attr(verus_keep_ghost, verus_spec(it =>
                 invariant self.sending(old(self).extension(first), was, origin, delta, n, it.index@)))]
             for i in 0..n {
+                proof_decl! { let ghost before = self.graph(); }
                 let (target, key) = Row::contribution(self.rows, origin, delta, self.reads.at(i));
-                proof! { let v = was.row(origin).scan;
-                assert(i < v.len() ==> v.take(i+1).drop_last() =~= v.take(i as int)); }
                 self.offer((target, Input::Descriptor(key)));
+                proof! { step_batch(old(self).extension(first), was, before, self.graph(), origin, delta, n as int, i as int); }
             }
         }
     }

@@ -2,25 +2,22 @@
 #![feature(proc_macro_hygiene)]
 #![allow(dead_code)]
 
-macro_rules! ranked_order {
-    ($domain:path, open$(($scope:ident))? $this:ident <= $other:ident $order:tt, rank $rank:tt) => { verus! {
+macro_rules! partial_order {
+    ($domain:path, open$(($scope:ident))? $this:ident <= $other:ident $order:tt) => {
+        partial_order!($domain, open$(($scope))? $this <= $other $order, c => {});
+    };
+    ($domain:path, open$(($scope:ident))? $this:ident <= $other:ident $order:tt, $c:ident => $body:tt) => { verus! {
         impl $crate::order::Order for $domain {
             open$(($scope))? spec fn le($this, $other: Self) -> bool $order
-            open$(($scope))? spec fn level($this) -> nat $rank
-            proof fn ordered($this, $other: Self, c: Self) {}
+            proof fn ordered($this, $other: Self, $c: Self) $body
         }
     }};
 }
-
 macro_rules! checked {
     ($vis:vis $name:ident $({ $($item:item)* })?, $($file:literal),+ $(,)?) => {
         #[vstd::prelude::verus_verify]
         #[verifier::loop_isolation(false)]
-        $vis mod $name {
-            use vstd::{prelude::*, std_specs::iter::IteratorSpec as _};
-            $($($item)*)?
-            $(include!($file);)+
-        }
+        $vis mod $name { use vstd::{prelude::*, std_specs::iter::IteratorSpec as _}; $($($item)*)? $(include!($file);)+ }
     };
 }
 
@@ -32,7 +29,7 @@ pub open spec fn space() -> bool { !cfg!(ignore_space) }
 }
 checked!(pub join {
     use crate::order::*;
-    verus! { broadcast use { strict, reflexive, chain, crate::coverage::prefix_index, vstd::seq_lib::lemma_seq_skip_index2 }; }
+    verus! { broadcast use { strict, reflexive, chain, vstd::seq::lemma_seq_subrange_index_alt }; }
 }, "../runtime/abi/src/join.rs");
 mod numeric;
 use numeric::{Integer, Interval};
@@ -84,7 +81,7 @@ type LocalId = u32;
 checked!(property,
     "../crates/perry-frontend/src/engine/solve/property.rs", "property.rs");
 use property::{Part, Property, Selector, Provenance, Members, Value};
-checked!(transfer, "projection.rs", "ratchet.rs", "drain.rs",
+checked!(transfer, "projection.rs", "drain.rs",
     "../crates/perry-frontend/src/engine/solve/origins/inventory/transfer.rs");
 
 extern crate self as perry_rt_sys;

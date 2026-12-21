@@ -83,10 +83,6 @@ pub(super) closed spec fn planned<P: PlanModel, E>(a: &P, b: &P, c: InstanceId, 
     } else { true }
 }
 
-proof fn distinct_sites(a: Option<ExprIdx>, b: Option<ExprIdx>, c: InstanceId, d: InstanceId)
-    ensures (ordinal(a), c.0) == (ordinal(b), d.0) <==> (a, c) == (b, d),
-{}
-
 pub(super) closed spec fn imported<H: Copy>(a: Actuals<H>, role: Role, target: InstanceId, out: Provenance) -> Event {
     match a.site.operation {
         Operation::Generated(p, f) if role == Role::Call(0) && a.site.context.is_none()

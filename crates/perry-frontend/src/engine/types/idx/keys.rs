@@ -15,12 +15,10 @@ pub(super) mod sealed {
 
 pub(crate) trait Idx: Copy + Eq {
     #[cfg(verus_keep_ghost)]
-    #[verus_spec]
-    #[verifier::spec]
+    #[verus_spec] #[verifier::spec]
     fn ordinal(self) -> usize;
 
-    #[cfg_attr(verus_keep_ghost, verifier::when_used_as_spec(ordinal))]
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.ordinal()))]
+    #[cfg_attr(verus_keep_ghost, verifier::when_used_as_spec(ordinal), verus_spec(returns self.ordinal()))]
     fn index(self) -> usize {
         self.raw() as usize
     }
@@ -49,7 +47,7 @@ macro_rules! id_type {
             impl Idx for $name {
                 #[cfg(verus_keep_ghost)]
                 verus_trait_impl! { open spec fn ordinal(self) -> usize { self.0 as usize } }
-                fn raw(self) -> u32 { self.0 }
+                fn raw(self) -> u32 { proof! { let _ = <$name as Idx>::ordinal(self); } self.0 }
             }
             impl sealed::MintIdx for $name {
                 fn from_usize(n: usize) -> Self {

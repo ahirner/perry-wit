@@ -3,50 +3,53 @@ checked!(sites, "../crates/perry-mir/src/facts/requirements/sites.rs", "sites.rs
 use crate::{order::*, work, worklist::Transition};
 
 verus! {
-ranked_order!(Width, open(crate) self <= b {
-    b is Mixed || ((self, b) matches (Self::Fixed(i), Self::Fixed(j)) && i.range().inside(j.range()))
-}, rank {
-    match self { Self::Fixed(i) => i.height(), Self::Mixed => 1 + Integer::U64.height() }
-});
+broadcast use ascending;
 
+partial_order!(Width, open(crate) self <= b {
+    b is Mixed || ((self, b) matches (Self::Fixed(i), Self::Fixed(j)) && i.range().inside(j.range()))
+});
+impl Width {
+    pub(crate) open spec fn height(self) -> nat { match self { Self::Fixed(i) => i.height(), Self::Mixed => 5 } }
+    proof fn higher(self, b: Self) requires self.le(b), self != b ensures self.height() < b.height() {}
+}
 impl Demand {
     pub(crate) open spec fn requested(self) -> Option<Width> {
         match self { Self::Truncated(x) => Some(x), Self::Observed(x) => x, _ => None }
     }
 }
-ranked_order!(Demand, open(crate) self <= b {
+partial_order!(Demand, open(crate) self <= b {
     self is None || b is Original || !(self is Original || b is None)
         && (self is Observed ==> b is Observed) && self.requested().le(b.requested())
-}, rank {
-    match self {
-        Self::None => 0, Self::Truncated(w) => w.level(),
-        Self::Observed(w) => 1 + if let Some(x) = w { x.level() } else { 0nat },
-        Self::Original => 2 + Width::Mixed.level(),
+}, c => { self.requested().ordered(b.requested(), c.requested()); });
+impl Ranked for Demand {
+    open(crate) spec fn level(self) -> nat {
+        match self { Self::None => 0, Self::Truncated(w) => w.height(),
+            Self::Observed(w) => 1 + if let Some(x) = w { x.height() } else { 0nat }, Self::Original => 7 }
     }
-});
-
+    proof fn ranked(self, b: Self) {
+        if let (Some(x), Some(y)) = (self.requested(), b.requested()) { if x != y { x.higher(y); } }
+    }
+}
+spec fn summary(d: Demand, given: Set<Demand>) -> bool {
+    forall |u: Demand| #[trigger] d.le(u) ==
+        (forall |x: Demand| #![trigger given.contains(x)] #![trigger x.le(u)] given.contains(x) ==> x.le(u))
+}
 pub(crate) open spec fn fixed(domains: Seq<Option<Integer>>, p: usize) -> Option<Integer> {
     if p < domains.len() { domains[p as int] } else { None }
 }
-
 impl<O> Transition<Job<O>, (usize, usize, Demand)> for Demand {
     open spec fn valid(&self) -> bool { true }
     open spec fn rank(&self) -> nat { self.level() }
     open(crate) spec fn step(&self, z: &Self, i: (usize, usize, Demand), e: Change<Job<O>>) -> bool {
-        &&& advanced(*self, i.2, *z, self != z)
-        &&& e == Change::Forward(Job::ResultDemand(i.0, i.1)) || self == z && e == Change::Unchanged
+        advanced(*self, i.2, *z, self != z) && (e == Change::Forward(Job::ResultDemand(i.0, i.1)) || self == z && e == Change::Unchanged)
     }
 }
-
 pub(super) trait Delivery<V>: Sized {
     spec fn available(&self, c: usize, p: usize) -> bool;
     spec fn current(&self, c: usize, p: usize) -> Demand;
     spec fn sent(&self) -> Seq<(usize, V, Demand)>;
 }
-
-pub(super) open spec fn delivered<V, T: Delivery<V>>(
-    a: &T, b: &T, c: usize, p: usize, sites: Seq<V>,
-) -> bool {
+pub(super) open spec fn delivered<V, T: Delivery<V>>(a: &T, b: &T, c: usize, p: usize, sites: Seq<V>) -> bool {
     b.sent() =~= a.sent() + sites.map_values(|v: V| (c, v, a.current(c, p)))
 }
 
@@ -77,19 +80,14 @@ impl<O: Copy + Eq + Hash, S: BuildHasher + Default> Queue<O, S> {
         if fixed(domains, p).is_some() { d == t && self == z }
         else { exists |change| #[trigger] self.submitted(z, &d, &t, (c, p, incoming), change) }
     }
-
     spec fn consistent(self, j: Job<O>, current: Demand, sent: Demand, requests: Set<Demand>) -> bool {
         &&& self.ready() && summary(current, requests) && sent.le(current)
         &&& !self.jobs().to_set().contains(j) ==> sent == current
         &&& work() ==> (self.jobs().to_set().contains(j) ==> sent != current)
             && self.used(Some(j)) <= current.level() <= Demand::Original.level()
     }
-
-    proof fn initial(self, j: Job<O>)
-        requires self.ready(), self.empty(),
-        ensures self.consistent(j, Demand::None, Demand::None, Set::empty()),
-    {}
-
+    proof fn initial(self, j: Job<O>) requires self.ready(), self.empty()
+        ensures self.consistent(j, Demand::None, Demand::None, Set::empty()) {}
     proof fn arrival(self, z: Self, c: usize, p: usize, domains: Seq<Option<Integer>>,
         d: Demand, t: Demand, incoming: Demand, sent: Demand, requests: Set<Demand>)
         requires self.consistent(Job::ResultDemand(c, p), d, sent, requests),
@@ -101,7 +99,6 @@ impl<O: Copy + Eq + Hash, S: BuildHasher + Default> Queue<O, S> {
             d != t || work() ==> z.jobs() == if d == t { self.jobs() }
                 else { crate::coverage::add(self.jobs(), Job::ResultDemand(c, p)) },
     {}
-
     proof fn unrelated(self, z: Self, j: Job<O>, d: Demand, sent: Demand, inputs: Set<Demand>,
         e: Option<Job<O>>, submit: bool)
         requires self.consistent(j, d, sent, inputs), e != Some(j),

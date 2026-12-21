@@ -41,6 +41,27 @@ fn empty_dependency() -> Dependency {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verifier::loop_isolation(true), verus_spec(i => requires ordered(old(readers)@),
+    ensures inserted(old(readers)@, final(readers)@, reader, i)))]
+fn insert_reader(readers: &mut Vec<Reader>, reader: Reader) -> usize {
+    let (mut lo, mut hi) = (0, readers.len());
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant partitioned(readers@, reader, lo as int, hi as int), decreases hi - lo))]
+    while lo < hi {
+        proof! { reveal(ordered); }
+        let mid = lo + (hi - lo) / 2;
+        if readers[mid].priority() < reader.priority() {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if lo == readers.len() || readers[lo] != reader {
+        proof! { place(readers@, reader, lo as int); }
+        readers.insert(lo, reader);
+    }
+    lo
+}
+
 impl<V, H> Subscriptions<V, H> {
     #[cfg_attr(verus_keep_ghost, verus_spec(ensures old(self).finished(*final(self))))]
     pub(super) fn finish_evaluation(&mut self) {
@@ -61,23 +82,8 @@ impl<V, H> Subscriptions<V, H> {
         let evaluation = self.evaluation;
         let (kind, id) = fact.key();
         let row = materialize(&mut self.rows[kind], id, empty_dependency);
-        let readers = &mut row.readers;
-        if row.recent >= readers.len() || readers[row.recent] != reader {
-            let (mut lo, mut hi) = (0, readers.len());
-            #[cfg_attr(verus_keep_ghost, verus_spec(invariant partitioned(readers@,reader,lo as int,hi as int), decreases hi-lo))]
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2;
-                if readers[mid].priority() < reader.priority() {
-                    lo = mid + 1;
-                } else {
-                    hi = mid;
-                }
-            }
-            if lo == readers.len() || readers[lo] != reader {
-                proof! { place(readers@,reader,lo as int); }
-                readers.insert(lo, reader);
-            }
-            row.recent = lo;
+        if row.recent >= row.readers.len() || row.readers[row.recent] != reader {
+            row.recent = insert_reader(&mut row.readers, reader);
         }
         if project {
             row.projected = Some(evaluation);
@@ -85,9 +91,8 @@ impl<V, H> Subscriptions<V, H> {
         row.delivery
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).ready(),
+    #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(true), verifier::spinoff_prover, verus_spec(requires old(self).ready(),
         ensures announced(*old(self), *final(self), *old(pending), *final(pending), fact, phase)))]
-    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     pub(super) fn announce<B: Notify>(
         &mut self,
         pending: &mut B,

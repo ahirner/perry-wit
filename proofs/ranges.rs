@@ -5,14 +5,16 @@ impl Fact {
         self is Numeric || (self matches Fact::Integer(i) && i.domain().0 == 64)
     }
 }
-ranked_order!(Range, open(crate) self <= r {
-    self is Bottom || r is Unknown
-        || ((self, r) matches (Self::Bounds(a), Self::Bounds(b)) && a.inside(b))
-}, rank {
-    match self {
-        Self::Bottom => 0,
-        Self::Bounds(a) => (1 + (i128::MAX as int - a.lower) + (a.upper as int - i128::MIN)) as nat,
-        Self::Unknown => (2 + 2 * (i128::MAX as int - i128::MIN)) as nat,
-    }
+partial_order!(Range, open(crate) self <= r {
+    self is Bottom || r is Unknown || ((self, r) matches (Self::Bounds(a), Self::Bounds(b)) && a.inside(b))
 });
+impl Range {
+    pub(crate) open spec fn hull(self, other: Self) -> Self {
+        match (self, other) { (Self::Bottom, x) | (x, Self::Bottom) => x,
+            (Self::Bounds(a), Self::Bounds(b)) => Self::Bounds(a.span(b)), _ => Self::Unknown }
+    }
+    pub(crate) broadcast proof fn least_hull(self, other: Self, j: Self)
+        requires #[trigger] crate::order::least(self, other, j) ensures j == self.hull(other)
+    { assert(self.le(self.hull(other)) && other.le(self.hull(other))); }
+}
 }

@@ -131,8 +131,7 @@ impl Reader {
 
 impl Fact {
     #[inline]
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec(address), open))]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires usize::BITS == 64,
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec(address), open), verus_spec(out => requires usize::BITS == 64,
         ensures out == self.address(), out.0 < KINDS, out.1 < usize::MAX))]
     pub(super) fn key(self) -> (usize, usize) {
         match self {

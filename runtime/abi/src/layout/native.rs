@@ -35,13 +35,12 @@ pub const UNDEFINED_BOOL: i32 = 2;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Absent {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns match self { Self::Null => numeric::NULL, Self::Undefined => numeric::UNDEFINED, Self::Omitted => numeric::OMITTED }))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns match self { Self::Null => numeric::NULL, Self::Undefined => numeric::UNDEFINED, Self::Omitted => numeric::OMITTED }))]
     pub const fn tag(self) -> i32 {
         numeric::UNDEFINED + self as i32
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |a: Self| out == Some(a) <==> tag as int == numeric::UNDEFINED + a as int))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |a: Self| (out == Some(a)) <==> tag == #[trigger] a.tag()))]
     pub fn from_tag(tag: i32) -> Option<Self> {
         if tag < numeric::UNDEFINED {
             None
@@ -50,7 +49,7 @@ impl Absent {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |a: Self| out == Some(a) <==> offset == a as u64))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns Self::from_offset(offset)))]
     fn from_offset(offset: u64) -> Option<Self> {
         match offset {
             0 => Some(Self::Undefined),
@@ -61,7 +60,7 @@ impl Absent {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures forall |a: Self| (out == Some(a)) == match a.bits(repr) {
+        ensures forall |a: Self| (out == Some(a)) == match #[trigger] a.bits(repr) {
             Some(Sentinel::Tag(t)) => tag == t, Some(s) => bits == s.payload(), None => false,
         }))]
     pub(super) fn decode(repr: Repr, bits: u64, tag: i32) -> Option<Self> {
@@ -71,8 +70,7 @@ impl Absent {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open))]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.is_some() == !(repr is Integer), returns self.bits(repr)))]
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(out => ensures out.is_some() == !(repr is Integer), returns self.bits(repr)))]
     pub fn bits(self, repr: Repr) -> Option<Sentinel> {
         match repr {
             Repr::F64 => Some(Sentinel::FloatBits(UNDEFINED_BITS + self as u64)),

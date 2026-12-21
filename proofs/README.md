@@ -6,7 +6,7 @@
 
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
-| [Join laws](order.rs) | R1 | Least joins are idempotent, commutative, associative and monotone. Strict growth increases rank. | Each domain supplies its order and rank. |
+| [Join laws](order.rs) | R1 | Least joins are idempotent, commutative, associative and monotone. Strict growth increases rank. | Each domain supplies its order; ranked domains also supply a rank. |
 | [Monotone updates](../runtime/abi/src/join.rs) | R2 | An update extends the least summary. An input already covered leaves it unchanged. | The initial summary is least. Instances include [ranges](ranges.rs), [absence](absence.rs), [execution phase](execution.rs), [regex shape](lattice.rs) and [demand](demand.rs). |
 | [Consensus](../runtime/abi/src/join.rs) | R2 | A nonempty sequence yields a value exactly when every answer agrees, including agreement on `None`. Empty and mixed inputs have distinct results. A known fold requires agreement on a present answer. | The iterator obeys its contract. Callers select reachable alternatives and project their answers. |
 | [Variant payloads](carrier.rs) | R3 | Among surviving tags, [selection and admission](../crates/perry-mir/src/optional/carrier.rs) agree on the least carrier. Present payloads must agree on their type. Every absence survives the join, and empty cases contribute `undefined`. | The frontend supplies the tags. The set and iterator obey their contracts. Type decomposition, construction, the void fallback and emitted dispatch remain outside the proof. |

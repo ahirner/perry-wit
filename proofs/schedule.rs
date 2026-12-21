@@ -67,10 +67,8 @@ impl<T: Copy + Eq + Hash, S: BuildHasher + Default, const MARKS: usize> Worklist
         &&& forall |k| #[trigger] z.starts(k) == self.starts(k)
         &&& z.trace() == if let Some(job) = t { start.push(Event::Insert(job)) } else { start }
         &&& if let Some(job) = t {
-            &&& z.jobs() == if MARKS == 0 { seq![job] + self.jobs() }
-                else { crate::coverage::add(self.jobs(), job) }
-            &&& z.jobs().to_set() =~= self.jobs().to_set().insert(job)
-            &&& z.jobs().to_set().contains(job)
+            &&& z.jobs() == if MARKS == 0 { seq![job] + self.jobs() } else { crate::coverage::add(self.jobs(), job) }
+            &&& z.jobs().to_set() =~= self.jobs().to_set().insert(job) && z.jobs().to_set().contains(job)
             &&& self.jobs().no_duplicates() && !self.jobs().to_set().contains(job) ==> z.jobs().no_duplicates()
         } else { z.jobs() == self.jobs() }
     }
