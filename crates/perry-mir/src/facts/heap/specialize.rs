@@ -5,6 +5,43 @@ use crate::semantics::Projection;
 use pliron::identifier::Legaliser;
 use std::fmt::Write;
 
+/// Per-rewrite memoization of converged cell layouts, projected value retypings, and lossless checks.
+#[derive(Default)]
+pub(in crate::facts) struct LayoutCache {
+    cell_types: HMap<(TypeHandle, CellId), Option<TypeHandle>>,
+    value_types: HMap<Value, Option<TypeHandle>>,
+    verified_lossless: HSet<(TypeHandle, CellId)>,
+}
+
+impl LayoutCache {
+    pub(in crate::facts) fn clear_values(&mut self) {
+        self.value_types.clear();
+    }
+}
+
+impl HeapFacts {
+    fn is_affected(&self, root: CellId) -> bool {
+        let changed = self.affected.get_or_init(|| {
+            if !self
+                .cells
+                .iter()
+                .any(|entry| entry.layout == Layout::Numeric)
+            {
+                return ISet::default();
+            }
+            affected(&self.cells, |entry, add| {
+                if let Layout::Slots(row) = entry.layout {
+                    for field in row.iter() {
+                        add(self.layout_root(field).0);
+                    }
+                }
+                entry.layout == Layout::Numeric
+            })
+        });
+        !changed.is_empty() && changed.contains(&root.0)
+    }
+}
+
 impl ProgramFacts {
     /// The specialized type of `value` in context `id`, if its layout or domain changes.
     pub(in crate::facts) fn specialized_value_type(
@@ -13,6 +50,27 @@ impl ProgramFacts {
         id: usize,
         value: Value,
         source: &Retyping,
+        cache: &mut LayoutCache,
+    ) -> Result<Option<TypeHandle>> {
+        if matches!(source, Retyping::Project(..))
+            && let Some(&cached) = cache.value_types.get(&value)
+        {
+            return Ok(cached);
+        }
+        let result = self.compute_specialized_value_type(ctx, id, value, source, cache)?;
+        if matches!(source, Retyping::Project(..)) {
+            cache.value_types.insert(value, result);
+        }
+        Ok(result)
+    }
+
+    fn compute_specialized_value_type(
+        &self,
+        ctx: &Context,
+        id: usize,
+        value: Value,
+        source: &Retyping,
+        cache: &mut LayoutCache,
     ) -> Result<Option<TypeHandle>> {
         let ty = value.get_type(ctx);
         if ty.deref(ctx).is::<crate::SlotType>()
@@ -21,12 +79,12 @@ impl ProgramFacts {
         {
             let inner = self.heap[cell].ty;
             return Ok(self
-                .specialized_cell_type(ctx, inner, cell)?
+                .specialized_cell_type(ctx, inner, cell, cache)?
                 .map(|layout| crate::SlotType::get(ctx, layout).into()));
         }
         if aggregate(ctx, ty)
             && let Some(&cell) = self.states[id].heap_values.get(&value)
-            && let Some(spec) = self.specialized_cell_type(ctx, ty, cell)?
+            && let Some(spec) = self.specialized_cell_type(ctx, ty, cell, cache)?
         {
             return Ok(Some(spec));
         }
@@ -34,7 +92,7 @@ impl ProgramFacts {
             Retyping::Keep => return Ok(None),
             Retyping::Project(base, read) => {
                 let rule = Retyping::of(ctx, &self.states[id], *base);
-                if let Some(base) = self.specialized_value_type(ctx, id, *base, &rule)? {
+                if let Some(base) = self.specialized_value_type(ctx, id, *base, &rule, cache)? {
                     return Ok(read.project(ctx, base, ty).filter(|new| *new != ty));
                 }
                 if matches!(read, Projection::Field(_) | Projection::Element { .. }) {
@@ -61,12 +119,13 @@ impl ProgramFacts {
         id: usize,
         pos: usize,
         ty: TypeHandle,
+        cache: &mut LayoutCache,
     ) -> Result<Option<TypeHandle>> {
         let res = &self.states[id].results[pos];
         if aggregate(ctx, ty) {
             return res
                 .heap
-                .map(|cell| self.specialized_cell_type(ctx, ty, cell))
+                .map(|cell| self.specialized_cell_type(ctx, ty, cell, cache))
                 .transpose()
                 .map(Option::flatten);
         }
@@ -85,11 +144,21 @@ impl ProgramFacts {
         ctx: &Context,
         ty: TypeHandle,
         cell: CellId,
+        cache: &mut LayoutCache,
     ) -> Result<Option<TypeHandle>> {
-        let nodes = LayoutPlanner::nodes(ctx, &self.heap, ty, cell);
-        LayoutPlan::new(nodes)
-            .map(|plan| plan.materialize(ctx, 0, &mut HashMap::new()))
-            .transpose()
+        let root = self.heap.layout_root(cell);
+        if !self.heap.is_affected(root) {
+            return Ok(None);
+        }
+        if let Some(&cached) = cache.cell_types.get(&(ty, root)) {
+            return Ok(cached);
+        }
+        let nodes = LayoutPlanner::nodes(ctx, &self.heap, ty, root);
+        let specialized = LayoutPlan::new(nodes)
+            .map(|plan| plan.materialize(ctx, 0, &mut HMap::new()))
+            .transpose()?;
+        cache.cell_types.insert((ty, root), specialized);
+        Ok(specialized)
     }
 
     pub(in crate::facts) fn verify_cell_layout_lossless(
@@ -98,8 +167,13 @@ impl ProgramFacts {
         loc: &pliron::location::Location,
         ty: TypeHandle,
         cell: CellId,
+        cache: &mut LayoutCache,
     ) -> pliron::result::Result<()> {
-        let nodes = LayoutPlanner::nodes(ctx, &self.heap, ty, cell);
+        let root = self.heap.layout_root(cell);
+        if !self.heap.is_affected(root) || cache.verified_lossless.contains(&(ty, root)) {
+            return Ok(());
+        }
+        let nodes = LayoutPlanner::nodes(ctx, &self.heap, ty, root);
         for node in &nodes {
             for (index, &child) in node.children().iter().enumerate() {
                 if !matches!(nodes[child], LayoutNode::Numeric(_)) {
@@ -118,6 +192,7 @@ impl ProgramFacts {
                 );
             }
         }
+        cache.verified_lossless.insert((ty, root));
         Ok(())
     }
 }
@@ -158,7 +233,7 @@ impl LayoutNode {
 struct LayoutPlanner<'a> {
     ctx: &'a Context,
     heap: &'a HeapFacts,
-    visiting: HashMap<TypeHandle, usize>,
+    visiting: HMap<TypeHandle, usize>,
     nodes: Vec<LayoutNode>,
 }
 
@@ -175,7 +250,7 @@ impl LayoutPlan {
         &self,
         ctx: &Context,
         node: usize,
-        constructed: &mut HashMap<usize, TypeHandle>,
+        constructed: &mut HMap<usize, TypeHandle>,
     ) -> Result<TypeHandle> {
         if let Some(&ty) = constructed.get(&node) {
             return Ok(ty);
@@ -274,27 +349,14 @@ fn affected<T>(rows: &[T], edges: impl Fn(&T, &mut dyn FnMut(usize)) -> bool) ->
 }
 
 impl LayoutPlanner<'_> {
-    fn nodes(ctx: &Context, heap: &HeapFacts, ty: TypeHandle, cell: CellId) -> Vec<LayoutNode> {
-        let changed = heap.affected.get_or_init(|| {
-            affected(&heap.cells, |entry, add| {
-                if let Layout::Slots(row) = entry.layout {
-                    for field in row.iter() {
-                        add(heap.layout_root(field).0);
-                    }
-                }
-                entry.layout == Layout::Numeric
-            })
-        });
-        if !changed.contains(&heap.layout_root(cell).0) {
-            return Vec::new();
-        }
+    fn nodes(ctx: &Context, heap: &HeapFacts, ty: TypeHandle, root: CellId) -> Vec<LayoutNode> {
         let mut planner = LayoutPlanner {
             ctx,
             heap,
-            visiting: HashMap::new(),
+            visiting: HMap::new(),
             nodes: Vec::new(),
         };
-        planner.visit(ty, cell);
+        planner.visit(ty, root);
         planner.nodes
     }
 

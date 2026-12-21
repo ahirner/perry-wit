@@ -8,12 +8,11 @@ use crate::{
     optional::present_type,
     types::{ArrayType, RecordType},
 };
-use std::collections::{HashMap, HashSet};
-use std::ops::Bound::{Excluded, Unbounded};
 
 mod operations;
 mod queries;
 mod specialize;
+pub(super) use specialize::LayoutCache;
 
 use crate::semantics::OperationKind;
 
@@ -63,13 +62,91 @@ enum Layout {
     Link(CellId),
 }
 
+/// Sorted, deduplicated allocation identities for a heap cell.
+/// Inline up to one identity; capped at `FactLimits::max_origins`.
+#[derive(Default)]
+enum Objects {
+    #[default]
+    Empty,
+    One(ObjectId),
+    Many(Vec<ObjectId>),
+}
+
+impl Objects {
+    fn as_slice(&self) -> &[ObjectId] {
+        match self {
+            Self::Empty => &[],
+            Self::One(only) => std::slice::from_ref(only),
+            Self::Many(list) => list,
+        }
+    }
+
+    fn iter(&self) -> std::slice::Iter<'_, ObjectId> {
+        self.as_slice().iter()
+    }
+
+    fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    fn first(&self) -> Option<&ObjectId> {
+        self.as_slice().first()
+    }
+
+    fn contains(&self, object: ObjectId) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::One(only) => *only == object,
+            Self::Many(list) => list.binary_search(&object).is_ok(),
+        }
+    }
+
+    fn insert(&mut self, object: ObjectId) -> bool {
+        match self {
+            Self::Empty => {
+                *self = Self::One(object);
+                true
+            }
+            Self::One(only) => {
+                if *only == object {
+                    return false;
+                }
+                let list = if *only < object {
+                    vec![*only, object]
+                } else {
+                    vec![object, *only]
+                };
+                *self = Self::Many(list);
+                true
+            }
+            Self::Many(list) => match list.binary_search(&object) {
+                Ok(_) => false,
+                Err(index) => {
+                    list.insert(index, object);
+                    true
+                }
+            },
+        }
+    }
+
+    fn replace_with_single(&mut self, object: ObjectId) {
+        *self = Self::One(object);
+    }
+}
+
+type Readers = SmallSet<Work, 2>;
+
 pub(super) struct Cell {
     layout: Layout,
     ty: TypeHandle,
-    objects: BTreeSet<ObjectId>,
+    objects: Objects,
     summarized: bool,
     facts: ValueFacts,
-    readers: BTreeSet<Work>,
+    readers: Readers,
 }
 
 pub(super) struct Object {
@@ -84,7 +161,7 @@ enum Contents {
         element: CellId,
         length: Range,
         holes: bool,
-        readers: BTreeSet<Work>,
+        readers: Readers,
     },
 }
 
@@ -112,19 +189,32 @@ pub(super) struct HeapFacts {
     cells: Vec<Cell>,
     affected: std::cell::OnceCell<ISet<usize>>,
     objects: Vec<Object>,
-    summaries: HashMap<TypeHandle, ObjectId>,
-    recursive_layouts: HashMap<TypeHandle, Slots>,
-    shared: HashMap<Shared, CellId>,
+    summaries: HMap<TypeHandle, ObjectId>,
+    recursive_layouts: HMap<TypeHandle, Option<Slots>>,
+    shared: HMap<Shared, CellId>,
 }
 
 /// Whether the aggregate layout of `ty` reaches a recursive layout through its children: one
 /// that reaches itself, or one whose fields are not yet resolved.
-fn reaches_recursive_layout(ctx: &Context, ty: TypeHandle) -> bool {
+/// Caches every acyclic aggregate discovered during the walk into `known`.
+fn reaches_recursive_layout(
+    ctx: &Context,
+    ty: TypeHandle,
+    known: &mut HMap<TypeHandle, Option<Slots>>,
+) -> bool {
     let leaf = |ty| {
         let ty = present_type(ctx, ty);
+        if let Some(cached) = known.get(&ty) {
+            return (ty, Some(cached.is_some()));
+        }
         (ty, (!aggregate(ctx, ty)).then_some(false))
     };
-    crate::types::reaches_cycle(ctx, ty, &leaf, &mut Vec::new(), &mut HashSet::new())
+    let mut acyclic = HSet::new();
+    let cyclic = crate::types::reaches_cycle(ctx, ty, &leaf, &mut Vec::new(), &mut acyclic);
+    for &ty in acyclic.unstable_iter() {
+        known.insert(ty, None);
+    }
+    cyclic
 }
 
 impl HeapFacts {
@@ -201,14 +291,28 @@ fn payload(ctx: &Context, mut ty: TypeHandle) -> TypeHandle {
 /// A transfer can add aliases while traversing the original cell.
 struct Aliases {
     cell: CellId,
-    start: std::ops::Bound<ObjectId>,
+    index: usize,
+    next_id: usize,
 }
 
 impl Aliases {
     fn next(&mut self, heap: &HeapFacts) -> Option<ObjectId> {
-        let objects = &heap[self.cell].objects;
-        let &object = objects.range((self.start, Unbounded)).next()?;
-        self.start = Excluded(object);
+        let objects = heap[self.cell].objects.as_slice();
+        if self.index == objects.len() && objects.last().is_none_or(|&last| last.0 < self.next_id) {
+            return None;
+        }
+        let idx = if objects
+            .get(self.index)
+            .is_some_and(|&o| o.0 >= self.next_id)
+            && (self.index == 0 || objects[self.index - 1].0 < self.next_id)
+        {
+            self.index
+        } else {
+            objects.partition_point(|&o| o.0 < self.next_id)
+        };
+        let &object = objects.get(idx)?;
+        self.index = idx + 1;
+        self.next_id = object.0 + 1;
         Some(object)
     }
 }
@@ -229,6 +333,19 @@ impl HeapFacts {
         }
         cell
     }
+
+    fn layout_root_mut(&mut self, cell: CellId) -> CellId {
+        let root = self.layout_root(cell);
+        let mut current = cell;
+        while let Layout::Link(next) = self[current].layout {
+            if next == root {
+                break;
+            }
+            self[current].layout = Layout::Link(root);
+            current = next;
+        }
+        root
+    }
 }
 
 impl Solver {
@@ -237,10 +354,10 @@ impl Solver {
         self.analysis.heap.cells.push(Cell {
             layout: Layout::Unknown,
             ty,
-            objects: BTreeSet::new(),
+            objects: Objects::Empty,
             summarized: false,
             facts: ValueFacts::default(),
-            readers: BTreeSet::new(),
+            readers: Readers::new(),
         });
         id
     }
@@ -291,7 +408,7 @@ impl Solver {
                 element: self.heap_cell(array.deref(ctx).element()),
                 length: Range::Bottom,
                 holes: open,
-                readers: BTreeSet::new(),
+                readers: Readers::new(),
             })
         }
     }
@@ -299,14 +416,20 @@ impl Solver {
     /// Recursive references have one finite set of positions. Allocations keep their own facts.
     fn recursive_layout(&mut self, ctx: &Context, ty: TypeHandle) -> Result<Option<Slots>> {
         let ty = present_type(ctx, ty);
-        if let Some(fields) = self.analysis.heap.recursive_layouts.get(&ty) {
-            return Ok(Some(*fields));
+        if !aggregate(ctx, ty) {
+            return Ok(None);
         }
-        if !reaches_recursive_layout(ctx, ty) {
+        if let Some(&fields) = self.analysis.heap.recursive_layouts.get(&ty) {
+            return Ok(fields);
+        }
+        if !reaches_recursive_layout(ctx, ty, &mut self.analysis.heap.recursive_layouts) {
             return Ok(None);
         }
         let fields = self.contents(ctx, ty, false)?.slots();
-        self.analysis.heap.recursive_layouts.insert(ty, fields);
+        self.analysis
+            .heap
+            .recursive_layouts
+            .insert(ty, Some(fields));
         for slot in fields.iter() {
             if let Some(child) = self.recursive_layout(ctx, self.analysis.heap[slot].ty)? {
                 self.constrain_layout(slot, Layout::Slots(child));
@@ -369,7 +492,8 @@ impl Solver {
         self.analysis.heap[cell].readers.insert(reader);
         Aliases {
             cell,
-            start: Unbounded,
+            index: 0,
+            next_id: 0,
         }
     }
 
@@ -390,8 +514,8 @@ impl Solver {
     /// Join physical positions before descending so recursive fields close on the same pair.
     fn share_layout(&mut self, a: CellId, b: CellId) {
         let heap = &mut self.analysis.heap;
-        let a = heap.layout_root(a);
-        let b = heap.layout_root(b);
+        let a = heap.layout_root_mut(a);
+        let b = heap.layout_root_mut(b);
         if a == b {
             return;
         }
@@ -418,7 +542,7 @@ impl Solver {
     }
 
     fn constrain_layout(&mut self, cell: CellId, incoming: Layout) {
-        let root = self.analysis.heap.layout_root(cell);
+        let root = self.analysis.heap.layout_root_mut(cell);
         match (self.analysis.heap[root].layout, incoming) {
             (Layout::Unknown, layout @ (Layout::Slots(_) | Layout::Numeric)) => {
                 self.analysis.heap[root].layout = layout;
@@ -433,7 +557,7 @@ impl Solver {
 
     /// A read from an empty collection still constrains the physical type of the result.
     fn projected_slots(&mut self, ctx: &Context, cell: CellId) -> Result<Slots> {
-        let root = self.analysis.heap.layout_root(cell);
+        let root = self.analysis.heap.layout_root_mut(cell);
         if let Layout::Slots(fields) = self.analysis.heap[root].layout {
             return Ok(fields);
         }
@@ -447,27 +571,33 @@ impl Solver {
     }
 
     fn add_object(&mut self, ctx: &Context, cell: CellId, object: ObjectId) -> Result<()> {
-        if self.analysis.heap[cell].objects.contains(&object) {
+        if self.analysis.heap[cell].summarized {
+            if self.analysis.heap[cell].objects.contains(object) {
+                return Ok(());
+            }
+            self.constrain_layout(
+                cell,
+                Layout::Slots(self.analysis.heap[object].contents.slots()),
+            );
+            self.mark_open(object);
+            return Ok(());
+        }
+        if !self.analysis.heap[cell].objects.insert(object) {
             return Ok(());
         }
         self.constrain_layout(
             cell,
             Layout::Slots(self.analysis.heap[object].contents.slots()),
         );
-        if self.analysis.heap[cell].summarized {
-            self.mark_open(object);
-            return Ok(());
-        }
-        self.analysis.heap[cell].objects.insert(object);
         if self.analysis.heap[cell].objects.len() > self.limits.max_origins {
             // Existing aliases must also lose precision, including newly arriving objects.
             let ty = self.analysis.heap[cell].ty;
             let summary = self.heap_summary(ctx, ty)?;
             self.open_aliases(cell, Work::OpenObject(summary));
-            let targets = &mut self.analysis.heap[cell];
-            targets.objects.clear();
-            targets.objects.insert(summary);
-            targets.summarized = true;
+            self.analysis.heap[cell]
+                .objects
+                .replace_with_single(summary);
+            self.analysis.heap[cell].summarized = true;
             self.constrain_layout(
                 cell,
                 Layout::Slots(self.analysis.heap[summary].contents.slots()),
@@ -516,13 +646,12 @@ impl Solver {
     }
 
     pub(super) fn seed_heap_parameters(&mut self, ctx: &Context, id: usize) -> Result<()> {
-        let body = &self.analysis.bodies[&self.analysis.keys[id].function];
+        let body = self.analysis.body(id);
         if !body.external {
             return Ok(());
         }
         for position in 0..body.parameters.len() {
-            let parameter =
-                self.analysis.bodies[&self.analysis.keys[id].function].parameters[position];
+            let parameter = self.analysis.body(id).parameters[position];
             if let Some(cell) = self.heap_value(ctx, id, parameter) {
                 let object = self.heap_summary(ctx, parameter.get_type(ctx))?;
                 self.add_object(ctx, cell, object)?;

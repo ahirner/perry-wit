@@ -3,7 +3,7 @@ use super::*;
 /// The emitted body and the facts that affect operand conversion and scalar replacement.
 #[derive(PartialEq, Eq, Hash)]
 pub(super) struct BodyPlan {
-    function: Identifier,
+    body: usize,
     parameter_layouts: Vec<Option<TypeHandle>>,
     pub(super) results: Vec<TypeHandle>,
     pub(super) values: Vec<ValuePlan>,
@@ -33,9 +33,11 @@ impl ContextPlan {
         analysis: &ProgramFacts,
         id: usize,
         is_root: bool,
+        cache: &mut super::super::heap::LayoutCache,
     ) -> Result<Self> {
+        cache.clear_values();
         let key = &analysis.keys[id];
-        let body = &analysis.bodies[&key.function];
+        let body = &analysis.bodies[key.body];
         let state = &analysis.states[id];
         let mut changed = false;
         let mut values = Vec::new();
@@ -56,7 +58,7 @@ impl ContextPlan {
                 let integer = state.representation(value);
                 let source = Retyping::of(ctx, state, value);
                 let can_specialize = matches!(source, Retyping::Scalar);
-                let layout = analysis.specialized_value_type(ctx, id, value, &source)?;
+                let layout = analysis.specialized_value_type(ctx, id, value, &source, cache)?;
                 let ty = if can_specialize && let Some(integer) = integer {
                     let scalar = integer.ty(ctx);
                     if original.deref(ctx).is::<PromiseType>() {
@@ -117,6 +119,7 @@ impl ContextPlan {
                 id,
                 param,
                 &Retyping::of(ctx, state, param),
+                cache,
             )?;
             parameter_layouts.push(layout);
             let new = integer
@@ -133,7 +136,7 @@ impl ContextPlan {
             let integer = (!promise && !ty.deref(ctx).is::<crate::types::OptionalType>())
                 .then(|| state.results[pos].facts.domain.integer())
                 .flatten();
-            let layout = analysis.specialized_result_type(ctx, id, pos, *ty)?;
+            let layout = analysis.specialized_result_type(ctx, id, pos, *ty, cache)?;
             result_facts.push((integer, layout));
             let new = match integer {
                 Some(integer) => Some(integer.ty(ctx)),
@@ -146,7 +149,7 @@ impl ContextPlan {
         }
         Ok(Self {
             body: BodyPlan {
-                function: key.function.clone(),
+                body: key.body,
                 parameter_layouts,
                 results,
                 result_facts,

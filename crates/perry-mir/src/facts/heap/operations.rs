@@ -76,10 +76,12 @@ impl Solver {
 
     /// A read keeps its allocation facts and the numeric representation shared by its layout.
     fn slot_facts(&mut self, slot: CellId, reader: Work) -> ValueFacts {
-        let layout = self.analysis.heap.layout_root(slot);
+        let layout = self.analysis.heap.layout_root_mut(slot);
         let heap = &mut self.analysis.heap;
         heap[slot].readers.insert(reader);
-        heap[layout].readers.insert(reader);
+        if layout != slot {
+            heap[layout].readers.insert(reader);
+        }
         let mut facts = heap[slot].facts;
         if heap[layout].layout == Layout::Numeric && !facts.domain.needs_lossless_64() {
             facts.domain = Fact::Numeric;
@@ -157,6 +159,7 @@ impl Solver {
         index: usize,
         op: Ptr<Operation>,
         kind: OperationKind,
+        has_aggregate: bool,
     ) -> Result<Option<ValueFacts>> {
         let reader = Work::Operation(id, index);
         let operation = op.deref(ctx);
@@ -167,10 +170,12 @@ impl Solver {
         );
         if let Some(input) = kind.aliased_operand() {
             let input = operation.get_operand(input);
-            if let (Some(from), Some(to)) = (
-                self.heap_value(ctx, id, input),
-                self.heap_value(ctx, id, operation.get_result(0)),
-            ) {
+            if has_aggregate
+                && let (Some(from), Some(to)) = (
+                    self.heap_value(ctx, id, input),
+                    self.heap_value(ctx, id, operation.get_result(0)),
+                )
+            {
                 if matches!(kind, OperationKind::Await | OperationKind::PromiseValue) {
                     self.read_projection(ctx, from, Slot::FIRST, Some(to), reader)?;
                 } else {
@@ -184,11 +189,7 @@ impl Solver {
             }
             return Ok(Some(self.analysis.states[id].value(input)));
         }
-        if !operation
-            .operands()
-            .chain(operation.results())
-            .any(|value| aggregate(ctx, value.get_type(ctx)))
-        {
+        if !has_aggregate {
             return Ok(None);
         }
         if let Some((name, value)) = Shared::stored(ctx, op, kind) {
@@ -405,7 +406,7 @@ impl Solver {
                 return Ok(Some(facts));
             }
             OperationKind::Return => {
-                let is_external = self.analysis.bodies[&self.analysis.keys[id].function].external;
+                let is_external = self.analysis.body(id).external;
                 for (position, value) in operation.operands().enumerate() {
                     if let Some(from) = self.heap_value(ctx, id, value) {
                         if is_external {

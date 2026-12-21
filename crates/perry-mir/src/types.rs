@@ -80,7 +80,7 @@ pub(crate) fn reaches_cycle(
     ty: TypeHandle,
     leaf: &impl Fn(TypeHandle) -> (TypeHandle, Option<bool>),
     path: &mut Vec<TypeHandle>,
-    acyclic: &mut std::collections::HashSet<TypeHandle>,
+    acyclic: &mut pliron::utils::table::HSet<TypeHandle>,
 ) -> bool {
     let (ty, cyclic) = leaf(ty);
     if let Some(cyclic) = cyclic {

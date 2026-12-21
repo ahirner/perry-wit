@@ -33,10 +33,12 @@ use pliron::{
     pass::{AnalysisManager, PassResult},
     result::Result,
     r#type::{TypeHandle, Typed, TypedHandle},
-    utils::apint::{APInt, bw},
+    utils::{
+        apint::{APInt, bw},
+        table::{HMap, HSet, IMap, ISet},
+    },
     value::Value,
 };
-use std::collections::{HashMap, HashSet};
 
 mod operands;
 mod plan;
@@ -89,7 +91,7 @@ struct Implementation {
 #[derive(Default)]
 struct Implementations {
     unique: Vec<Implementation>,
-    of: HashMap<usize, usize>,
+    of: HMap<usize, usize>,
 }
 
 impl Implementations {
@@ -192,22 +194,24 @@ fn rewrite(
             .filter_map(|link| link.child())
             .for_each(visit)
     });
+    let mut cache = super::heap::LayoutCache::default();
     let plans = reachable
         .iter()
         .map(|&id| {
-            ContextPlan::new(ctx, analysis, id, roots.contains_key(&id)).map(|plan| (id, plan))
+            ContextPlan::new(ctx, analysis, id, roots.contains_key(&id), &mut cache)
+                .map(|plan| (id, plan))
         })
-        .collect::<Result<HashMap<_, _>>>()?;
+        .collect::<Result<IMap<_, _>>>()?;
     let changed = changed_contexts(analysis, &plans);
     let mut implementations = Implementations::default();
-    let mut groups: HashMap<&BodyPlan, Vec<sharing::Group>> = HashMap::new();
+    let mut groups: IMap<&BodyPlan, Vec<sharing::Group>> = IMap::default();
     for (id, key) in analysis
         .keys
         .iter()
         .enumerate()
         .filter(|(id, _)| reachable.contains(id))
     {
-        let body = &analysis.bodies[&key.function];
+        let body = &analysis.bodies[key.body];
         let plan = &plans[&id];
         let next = implementations.unique.len();
         if changed.contains(&id) && !roots.contains_key(&id) {
@@ -271,6 +275,7 @@ fn rewrite(
                 implementation.function,
                 Some(&implementation.mapping),
                 roots.contains_key(&id),
+                &mut cache,
             )?;
         }
     }
@@ -278,7 +283,7 @@ fn rewrite(
     // rewriting the copies and before an entry function can be erased.
     for implementation in &implementations.unique {
         let id = implementation.primary_context;
-        let original = analysis.bodies[&analysis.keys[id].function].function;
+        let original = analysis.body(id).function;
         if changed.contains(&id)
             && let Some(sites) = receivers.get(&original)
         {
@@ -329,10 +334,7 @@ fn rewrite(
 
 /// Reachable specialized contexts whose types change, plus their specialized callers, which
 /// must call the rewritten clone.
-fn changed_contexts(
-    analysis: &ProgramFacts,
-    plans: &HashMap<usize, ContextPlan>,
-) -> pliron::utils::table::ISet<usize> {
+fn changed_contexts(analysis: &ProgramFacts, plans: &IMap<usize, ContextPlan>) -> ISet<usize> {
     let roots = plans
         .iter()
         .filter_map(|(&id, plan)| (analysis.keys[id].specialize && plan.changed).then_some(id));
@@ -353,8 +355,7 @@ fn clone_implementation(
     implementation: &mut Implementation,
 ) {
     let id = implementation.primary_context;
-    let key = &analysis.keys[id];
-    let body = &analysis.bodies[&key.function];
+    let body = analysis.body(id);
     let cloned = clone_operation(
         body.function.get_operation(),
         ctx,
@@ -364,7 +365,8 @@ fn clone_implementation(
     let function = Operation::get_op::<FuncOp>(cloned, ctx).expect("cloned function");
     // Legalising a prefix of identifier characters plus an existing identifier is
     // the identity, so names stay as before without a fallible conversion.
-    let mut name = Legaliser::default().legalise(&format!("__perry_integer_{id}_{}", key.function));
+    let orig_name = body.function.get_symbol_name(ctx);
+    let mut name = Legaliser::default().legalise(&format!("__perry_integer_{id}_{orig_name}"));
     while analysis.bodies.contains_key(&name) {
         name = Legaliser::default().legalise(&format!("_{name}"));
     }
@@ -404,7 +406,7 @@ pub(crate) fn verify_lossless_module(
     info: &Specializations,
 ) -> Result<()> {
     let analysis = &info.facts;
-    let funcs: HashMap<Identifier, FuncOp> = crate::aggregates::functions(root, ctx)
+    let funcs: HMap<Identifier, FuncOp> = crate::aggregates::functions(root, ctx)
         .into_iter()
         .map(|f| (f.get_symbol_name(ctx), f))
         .collect();
@@ -420,10 +422,17 @@ pub(crate) fn verify_lossless_module(
             Ok,
         )
     };
+    let mut cache = super::heap::LayoutCache::default();
     for &id in info.roots.keys() {
-        let original = function(&analysis.keys[id].function)?;
+        let Some((name, _)) = analysis.bodies.get_index(analysis.keys[id].body) else {
+            return pliron::verify_err!(
+                pliron::location::Location::Unknown,
+                LosslessRepresentationErr(format!("invalid body index for context {id}"))
+            );
+        };
+        let original = function(name)?;
         let func = function(&super::specialized_implementation(ctx, &original))?;
-        verify_lossless_context(ctx, analysis, id, func, None, true)?;
+        verify_lossless_context(ctx, analysis, id, func, None, true, &mut cache)?;
     }
     Ok(())
 }
@@ -492,6 +501,7 @@ fn verify_lossless_context(
     function: FuncOp,
     mapping: Option<&IrMapping>,
     is_root: bool,
+    cache: &mut super::heap::LayoutCache,
 ) -> Result<()> {
     let loc = function.loc(ctx);
     let fail = |message: String| -> Result<()> {
@@ -499,7 +509,7 @@ fn verify_lossless_context(
     };
     let key = &analysis.keys[id];
     let state = &analysis.states[id];
-    let body = &analysis.bodies[&key.function];
+    let body = &analysis.bodies[key.body];
     let entry = function.get_entry_block(ctx);
     let orig_arg_types = body.signature.deref(ctx).arg_types();
     for (pos, &param) in body.parameters.iter().enumerate() {
@@ -521,7 +531,7 @@ fn verify_lossless_context(
             return fail(format!("Fact::Numeric parameter {pos} has f64 carrier"));
         }
         if let Some(&cell) = state.heap_values.get(&param) {
-            analysis.verify_cell_layout_lossless(ctx, &loc, arg_ty, cell)?;
+            analysis.verify_cell_layout_lossless(ctx, &loc, arg_ty, cell, cache)?;
         }
     }
     let orig_res_types = body.signature.deref(ctx).res_types();
@@ -537,12 +547,12 @@ fn verify_lossless_context(
                 return fail(format!("result {pos} with {domain:?} has f64 carrier"));
             }
             if let Some(cell) = res_fact.heap {
-                analysis.verify_cell_layout_lossless(ctx, &loc, actual_ty, cell)?;
+                analysis.verify_cell_layout_lossless(ctx, &loc, actual_ty, cell, cache)?;
             }
         }
     }
     if let Some(mapping) = mapping {
-        let live_values: HashSet<_> = crate::function_values(ctx, &function);
+        let live_values: HSet<_> = crate::function_values(ctx, &function);
         let values = state.values.keys().chain(
             state
                 .heap_values
@@ -581,7 +591,7 @@ fn verify_lossless_context(
                 }
             }
             if let Some(&cell) = state.heap_values.get(&orig_val) {
-                analysis.verify_cell_layout_lossless(ctx, &loc, actual_ty, cell)?;
+                analysis.verify_cell_layout_lossless(ctx, &loc, actual_ty, cell, cache)?;
             }
         }
     }

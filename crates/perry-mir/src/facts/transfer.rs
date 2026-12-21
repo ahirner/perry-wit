@@ -75,7 +75,7 @@ fn magnitude(i: Interval) -> Option<Interval> {
 impl Solver {
     fn fail(&mut self, ctx: &Context, id: usize, op: Ptr<Operation>, escapes: bool) {
         let current = self.analysis.states[id].summary.effects.failure;
-        let body = &self.analysis.bodies[&self.analysis.keys[id].function];
+        let body = self.analysis.body(id);
         let failure = current.raised(ctx, &body.function, op, escapes);
         if failure != current {
             self.analysis.states[id].summary.effects.failure = failure;
@@ -94,7 +94,8 @@ impl Solver {
             op,
             kind: OperationKind::Call { .. },
             target: Some(target),
-        } = self.analysis.bodies[&self.analysis.keys[id].function].constraints[index]
+            ..
+        } = self.analysis.body(id).constraints[index]
         else {
             return Ok(());
         };
@@ -117,7 +118,7 @@ impl Solver {
         } else {
             generic
         };
-        let body = &self.analysis.bodies[&self.analysis.keys[child].function];
+        let body = self.analysis.body(child);
         let parameter = body.parameters[position];
         let fixed = declared(body.declared_args(), position);
         self.update(
@@ -184,7 +185,7 @@ impl Solver {
     }
 
     pub(super) fn require_result(&mut self, child: usize, position: usize, incoming: Demand) {
-        let body = &self.analysis.bodies[&self.analysis.keys[child].function];
+        let body = &self.analysis.bodies[self.analysis.keys[child].body];
         self.work.request(
             child,
             position,
@@ -415,8 +416,8 @@ impl Solver {
     }
 
     pub(super) fn process(&mut self, ctx: &Context, id: usize, index: usize) -> Result<()> {
-        let body = &self.analysis.bodies[&self.analysis.keys[id].function];
-        let (op, kind, target) = match body.constraints[index] {
+        let body = self.analysis.body(id);
+        let (op, kind, target, has_aggregate, has_promise_operand) = match body.constraints[index] {
             Constraint::Edge { from, to, promise } => {
                 self.heap_alias(ctx, id, from, id, to, Work::Operation(id, index))?;
                 // Promises cannot cast their payload. The target's demand flows back to each input.
@@ -437,7 +438,13 @@ impl Solver {
                 self.update(id, to, self.analysis.states[id].value(from));
                 return Ok(());
             }
-            Constraint::Op { op, kind, target } => (op, kind, target),
+            Constraint::Op {
+                op,
+                kind,
+                target,
+                has_aggregate,
+                has_promise_operand,
+            } => (op, kind, target, has_aggregate, has_promise_operand),
         };
         if let (OperationKind::Call { asynchronous }, Some(target)) = (kind, target) {
             let generic = self.analysis.generic[target];
@@ -452,8 +459,7 @@ impl Solver {
             let mut revisit = first;
             let next = if self.analysis.keys[id].specialize {
                 let previous = self.analysis.states[id].child(op);
-                let callee = self.analysis.keys[generic].function.clone();
-                let next = self.select_call(ctx, id, op, &callee, asynchronous)?;
+                let next = self.select_call(ctx, id, op, target, asynchronous)?;
                 if let Some(child) = next
                     && next != previous
                 {
@@ -489,7 +495,8 @@ impl Solver {
         {
             self.fail(ctx, id, op, true);
         }
-        if !matches!(kind, OperationKind::Await | OperationKind::PromiseValue)
+        if has_promise_operand
+            && !matches!(kind, OperationKind::Await | OperationKind::PromiseValue)
             && kind != OperationKind::Branch
         {
             for value in operation.operands() {
@@ -498,7 +505,7 @@ impl Solver {
                 }
             }
         }
-        let heap_facts = self.heap_operation(ctx, id, index, op, kind)?;
+        let heap_facts = self.heap_operation(ctx, id, index, op, kind, has_aggregate)?;
         if kind == OperationKind::Branch {
             for (position, input) in operation.operands().enumerate() {
                 if pliron_control::forwarded_operand(ctx, op, position).is_none() {
@@ -524,11 +531,8 @@ impl Solver {
             let mut changed = false;
             for (position, value) in operation.operands().enumerate() {
                 let key = &self.analysis.keys[id];
-                let declared = declared(
-                    self.analysis.bodies[&key.function].declared_results(),
-                    position,
-                )
-                .filter(|_| {
+                let body = &self.analysis.bodies[key.body];
+                let declared = declared(body.declared_results(), position).filter(|_| {
                     !value
                         .get_type(ctx)
                         .deref(ctx)
@@ -538,7 +542,7 @@ impl Solver {
                 let (incoming, demand) = required.return_value(
                     self.analysis.states[id].value(value),
                     declared,
-                    self.analysis.bodies[&key.function].external,
+                    body.external,
                 );
                 self.require(id, value, demand);
                 let specialize =

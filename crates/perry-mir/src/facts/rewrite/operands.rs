@@ -14,7 +14,7 @@ pub(super) fn rewrite_implementation(
     let id = implementation.primary_context;
     let mapping = &implementation.mapping;
     let state = &analysis.states[id];
-    let body = &analysis.bodies[&analysis.keys[id].function];
+    let body = analysis.body(id);
     for value in &plan.body.values {
         if !body.parameters.contains(&value.value) {
             mapping
@@ -412,7 +412,8 @@ fn coerce_operands(
         if ty.deref(ctx).is::<crate::types::NumericType>()
             && let Some(child) = state.child(original)
             && let Some(val_int) = Integer::from_type(ctx, value.get_type(ctx))
-            && analysis.bodies[&analysis.keys[child].function]
+            && analysis
+                .body(child)
                 .parameters
                 .get_index(index)
                 .is_some_and(|&p| analysis.states[child].is_constrained(p))

@@ -9,7 +9,7 @@ pub(super) struct Signature<A = ArgumentDomain, R = ResultDomain> {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Key {
-    pub(super) function: Identifier,
+    pub(super) body: usize,
     pub(super) signature: Signature,
     pub(super) specialize: bool,
 }
@@ -167,10 +167,10 @@ impl Solver {
     pub(super) fn admit(
         &mut self,
         ctx: &Context,
-        callee: &Identifier,
+        callee: usize,
         proposed: Signature,
     ) -> Result<usize> {
-        let family = self.families.entry(callee.clone()).or_default();
+        let family = &mut self.families[callee];
         let fresh = self.analysis.keys.len();
         let signature = if family.precise.len() < self.limits.max_precise_contexts {
             family.precise.push(fresh);
@@ -192,7 +192,7 @@ impl Solver {
         self.allocate_context(
             ctx,
             Key {
-                function: callee.clone(),
+                body: callee,
                 signature,
                 specialize: true,
             },
@@ -204,7 +204,7 @@ impl Solver {
         ctx: &Context,
         id: usize,
         op: Ptr<Operation>,
-        callee: &Identifier,
+        callee: usize,
         asynchronous: bool,
     ) -> Result<Option<usize>> {
         let operation = op.deref(ctx);
@@ -239,7 +239,7 @@ impl Solver {
                 .collect();
             Signature { args, results }
         };
-        let family = self.families.entry(callee.clone()).or_default();
+        let family = &self.families[callee];
         let additions = &family.precise[link.distances.len()..];
         let proposal = (!additions.is_empty()).then(|| {
             let requested = signature();
@@ -251,19 +251,25 @@ impl Solver {
             requested
         });
         let next = if let Some(row) = link.distances.iter().position(|&n| n == 0) {
-            family.precise[row]
+            let chosen = family.precise[row];
+            link.status = Status::Current(chosen);
+            chosen
         } else if let Some(summary) = family.summary {
             self.analysis.summarized_contexts += 1;
+            link.status = Status::Current(summary);
             summary
         } else {
             let proposed = proposal.unwrap_or_else(signature);
-            self.admit(ctx, callee, proposed)?
+            let fresh = self.admit(ctx, callee, proposed)?;
+            if let Some(link) = self.analysis.states[id].calls.get_mut(&op) {
+                link.status = Status::Current(fresh);
+            }
+            fresh
         };
         #[cfg(test)]
         {
             self.analysis.call_work.slots += slots.get();
         }
-        self.analysis.states[id].calls[&op].status = Status::Current(next);
         Ok(Some(next))
     }
 }

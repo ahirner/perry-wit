@@ -2,7 +2,6 @@
 use super::*;
 use crate::effects::{Mutation, Observed};
 use pliron::builtin::op_interfaces::OneOpdInterface;
-use std::collections::HashSet;
 
 /// The allocations reachable through value aliases, and whether they may hold unmodelled contents.
 fn reachable_heap(
@@ -11,7 +10,7 @@ fn reachable_heap(
     state: &State,
     mut value: Value,
 ) -> (ISet<ObjectId>, bool) {
-    let mut visited = HashSet::new();
+    let mut visited = HSet::new();
     let root = loop {
         if let Some(&cell) = state.heap_values.get(&value) {
             break cell;
@@ -108,7 +107,7 @@ struct Interference<'a> {
     ctx: &'a Context,
     observed: Observed,
     tracked: Tracked<'a>,
-    calls: HashMap<usize, bool>,
+    calls: HMap<usize, bool>,
 }
 
 impl Interference<'_> {
@@ -175,7 +174,7 @@ impl ProgramFacts {
             ctx,
             observed,
             tracked,
-            calls: HashMap::new(),
+            calls: HMap::new(),
         }
     }
 
@@ -183,7 +182,7 @@ impl ProgramFacts {
     /// `aliases`, through its own operations or its callees'.
     fn call_changes(&self, root: usize, aliases: &Aliases<'_>, observed: Observed) -> bool {
         let mut pending = vec![root];
-        let mut seen = HashSet::new();
+        let mut seen = HSet::new();
         while let Some(id) = pending.pop() {
             if !seen.insert(id) {
                 continue;
@@ -196,8 +195,11 @@ impl ProgramFacts {
             if !effects.may_change(observed) {
                 continue;
             }
-            for constraint in &self.bodies[&self.keys[id].function].constraints {
-                let Constraint::Op { op, kind, target } = *constraint else {
+            for constraint in &self.body(id).constraints {
+                let Constraint::Op {
+                    op, kind, target, ..
+                } = *constraint
+                else {
                     continue;
                 };
                 if !matches!(kind, OperationKind::Call { .. }) {

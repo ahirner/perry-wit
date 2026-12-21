@@ -19,9 +19,9 @@ use pliron::{
     operation::Operation,
     region::Region,
     r#type::Typed,
+    utils::table::{HMap, HSet},
     value::Value,
 };
-use std::collections::HashMap;
 
 /// `smaller < larger` (`strict`) or `smaller <= larger` in `target`, a branch successor
 /// without other predecessors. False edges hold only for operands that are not NaN.
@@ -101,20 +101,20 @@ enum Requirement {
 pub(crate) struct GuardedFacts<'a> {
     ctx: &'a Context,
     facts: &'a ProgramFacts,
-    cache: HashMap<(Ptr<BasicBlock>, Value), Range>,
-    orders: HashMap<Value, Vec<Order>>,
+    cache: HMap<(Ptr<BasicBlock>, Value), Range>,
+    orders: HMap<Value, Vec<Order>>,
     /// The function body, whose dominator tree orders the branch edges.
     region: Ptr<Region>,
     /// The condition and the truth holding in each branch successor with a single predecessor.
-    branches: HashMap<Ptr<BasicBlock>, (Value, bool)>,
-    states: HashMap<(Ptr<BasicBlock>, Value, u8), Presence>,
-    restrictions: HashMap<(Value, Requirement, Value, u8), Presence>,
+    branches: HMap<Ptr<BasicBlock>, (Value, bool)>,
+    states: HMap<(Ptr<BasicBlock>, Value, u8), Presence>,
+    restrictions: HMap<(Value, Requirement, Value, u8), Presence>,
 }
 
 impl<'a> GuardedFacts<'a> {
     pub(crate) fn new(ctx: &'a Context, facts: &'a ProgramFacts, function: &FuncOp) -> Self {
-        let mut by_operand: HashMap<_, Vec<_>> = HashMap::new();
-        let mut branches = HashMap::new();
+        let mut by_operand: HMap<_, Vec<_>> = HMap::new();
+        let mut branches = HMap::new();
         let region = function.get_region(ctx);
         for block in region.deref(ctx).iter(ctx) {
             let Some(branch) = block
@@ -141,11 +141,11 @@ impl<'a> GuardedFacts<'a> {
             ctx,
             facts,
             orders: by_operand,
-            cache: HashMap::new(),
+            cache: HMap::new(),
             region,
             branches,
-            states: HashMap::new(),
-            restrictions: HashMap::new(),
+            states: HMap::new(),
+            restrictions: HMap::new(),
         }
     }
 
@@ -526,7 +526,7 @@ pub(crate) fn join_origins<T>(
     leaf: impl Fn(Ptr<Operation>) -> Option<T>,
     join: impl Fn(T, T) -> Option<T>,
 ) -> Option<T> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HSet::new();
     let mut pending = vec![value];
     let mut common = None;
     while let Some(value) = pending.pop() {

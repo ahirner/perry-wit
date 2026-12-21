@@ -21,7 +21,7 @@ use pliron::{
     pass::{Analysis, AnalysisManager},
     result::Result,
     r#type::{TypeHandle, Typed, TypedHandle},
-    utils::table::{FxHasher, HMap, IMap, ISet},
+    utils::table::{FxHasher, HMap, HSet, IMap, ISet, SmallSet},
     value::Value,
 };
 use std::collections::BTreeSet;
@@ -133,6 +133,8 @@ enum Constraint {
         op: Ptr<Operation>,
         kind: OperationKind,
         target: Option<usize>,
+        has_aggregate: bool,
+        has_promise_operand: bool,
     },
     Edge {
         from: Value,
@@ -212,10 +214,14 @@ impl Body {
             if kind == OperationKind::JsonDecode && Operation::is_op::<crate::JsonCopyOp>(op, ctx) {
                 op.deref(ctx).verify(ctx)?;
             }
-            constraints.push(Constraint::Op { op, kind, target });
             let operation = op.deref(ctx);
             let call = target.is_some();
+            let mut has_aggregate = false;
+            let mut has_promise_operand = false;
             for (i, value) in operation.operands().enumerate() {
+                let ty = value.get_type(ctx);
+                has_aggregate |= heap::aggregate(ctx, ty);
+                has_promise_operand |= ty.deref(ctx).is::<PromiseType>();
                 if kind == OperationKind::Return {
                     if i == returns.len() {
                         returns.push(ISet::default());
@@ -242,8 +248,9 @@ impl Body {
                     listen(value, index, Port::Operand);
                 }
             }
-            if kind.reads_demand() {
-                for (i, value) in operation.results().enumerate() {
+            for (i, value) in operation.results().enumerate() {
+                has_aggregate |= heap::aggregate(ctx, value.get_type(ctx));
+                if kind.reads_demand() {
                     listen(
                         value,
                         index,
@@ -251,6 +258,13 @@ impl Body {
                     );
                 }
             }
+            constraints.push(Constraint::Op {
+                op,
+                kind,
+                target,
+                has_aggregate,
+                has_promise_operand,
+            });
             for (position, to) in pliron_control::forwarded_arguments(ctx, op) {
                 let from = operation.get_operand(position);
                 let index = constraints.len();
@@ -430,6 +444,10 @@ impl ProgramFacts {
         }
     }
 
+    fn body(&self, id: usize) -> &Body {
+        &self.bodies[self.keys[id].body]
+    }
+
     fn generic_context(&self, name: &Identifier) -> Option<usize> {
         Some(self.generic[self.bodies.get_index_of(name)?])
     }
@@ -523,16 +541,19 @@ impl ProgramFacts {
     /// Generic and specialized context counts of `function`, for testing the context budget.
     #[cfg(test)]
     pub(crate) fn context_counts(&self, function: &Identifier) -> (usize, usize) {
-        self.keys.iter().filter(|k| &k.function == function).fold(
-            (0, 0),
-            |(generic, specialized), key| {
+        let Some(body) = self.bodies.get_index_of(function) else {
+            return (0, 0);
+        };
+        self.keys
+            .iter()
+            .filter(|k| k.body == body)
+            .fold((0, 0), |(generic, specialized), key| {
                 if key.specialize {
                     (generic, specialized + 1)
                 } else {
                     (generic + 1, specialized)
                 }
-            },
-        )
+            })
     }
 }
 
@@ -544,7 +565,7 @@ struct Solver {
     layouts: pliron::utils::union_find::UnionFind<heap::CellId>,
     limits: FactLimits,
     analysis: ProgramFacts,
-    families: HMap<Identifier, Family>,
+    families: Vec<Family>,
     work: Worklist,
     started: (usize, usize),
 }
@@ -552,7 +573,7 @@ struct Solver {
 impl Solver {
     fn allocate_context(&mut self, ctx: &Context, key: Key) -> Result<usize> {
         let id = self.analysis.keys.len();
-        let body = &self.analysis.bodies[&key.function];
+        let body = &self.analysis.bodies[key.body];
         let mut state = State {
             results: vec![ResultFact::default(); key.signature.results.len()],
             summary: crate::effects::Summary {
@@ -595,7 +616,7 @@ impl Solver {
     }
 
     fn changed(&mut self, id: usize, value: Value, (before, after): (ValueState, ValueState)) {
-        let body = &self.analysis.bodies[&self.analysis.keys[id].function];
+        let body = &self.analysis.bodies[self.analysis.keys[id].body];
         let dependents = body.dependents.get(&value).into_iter().flatten();
         let parameter = body.parameters.get_index_of(&value);
         let mut request = None;
@@ -615,14 +636,14 @@ impl Solver {
                 && let Some(link) = self.analysis.states[id].calls.get_mut(&op)
                 && let Some(child) = link.child()
             {
-                let function = &self.analysis.keys[child].function;
-                let callee = &self.analysis.bodies[function];
+                let callee_body = self.analysis.keys[child].body;
+                let callee = &self.analysis.bodies[callee_body];
                 if let Some((position, demand)) = link.refresh(
                     port,
                     callee.contract(asynchronous),
                     before,
                     after,
-                    &self.families[function],
+                    &self.families[callee_body],
                     &self.analysis.keys,
                 ) {
                     request = Some((child, position, demand));
@@ -693,7 +714,7 @@ impl ProgramFacts {
             let Some(id) = self.context(ctx, v) else {
                 return;
             };
-            let body = &self.bodies[&self.keys[id].function];
+            let body = self.body(id);
             for edge in body.dependents.get(&v).into_iter().flatten() {
                 if let Constraint::Edge { from, to, .. } = body.constraints[edge.constraint]
                     && to == v
@@ -708,8 +729,7 @@ impl ProgramFacts {
                 for &(caller, index) in &self.states[id].callers {
                     let key = &self.keys[caller];
                     if !key.specialize
-                        && let Constraint::Op { op, .. } =
-                            self.bodies[&key.function].constraints[index]
+                        && let Constraint::Op { op, .. } = self.bodies[key.body].constraints[index]
                     {
                         visit(op.deref(ctx).get_operand(pos));
                     }
@@ -752,10 +772,11 @@ impl ProgramFacts {
             },
             retained,
             layouts: Default::default(),
-            families: HMap::new(),
+            families: (0..functions.len()).map(|_| Family::default()).collect(),
             work: Worklist::default(),
             started: (0, 0),
         };
+        debug_assert_eq!(solver.analysis.bodies.len(), functions.len());
         let bodies = &solver.analysis.bodies;
         let has_integer_constraints = roots.is_some() && {
             let persistent = bodies
@@ -765,11 +786,10 @@ impl ProgramFacts {
                 .values()
                 .any(|body| body.needs_integers(ctx, persistent))
         };
-        for function in functions {
-            let name = function.get_symbol_name(ctx);
-            let declared = Declared::of(ctx, solver.analysis.bodies[&name].signature);
+        for (body_idx, function) in functions.into_iter().enumerate() {
+            let declared = Declared::of(ctx, solver.analysis.bodies[body_idx].signature);
             let key = Key {
-                function: name.clone(),
+                body: body_idx,
                 signature: declared.bind(false),
                 specialize: false,
             };
@@ -790,12 +810,12 @@ impl ProgramFacts {
             {
                 continue;
             }
-            let wit = solver.analysis.bodies[&name].wit.as_ref();
+            let wit = solver.analysis.bodies[body_idx].wit.as_ref();
             if wit.is_none() && !(has_integer_constraints && is_entry(ctx, &function)) {
                 continue;
             }
             let signature = wit.unwrap_or(&declared).bind(true);
-            let id = solver.admit(ctx, &name, signature)?;
+            let id = solver.admit(ctx, body_idx, signature)?;
             roots.insert(id, function);
         }
         while let Some(item) = solver.work.pop() {
@@ -803,9 +823,9 @@ impl ProgramFacts {
                 // Initial jobs are consecutive in allocation order. Release each before
                 // processing it so a change during service can schedule another visit.
                 Work::Body(id) => {
-                    let body = &solver.analysis.bodies[&solver.analysis.keys[id].function];
-                    solver.analysis.constraint_visits += body.constraints.len();
-                    for i in 0..body.constraints.len() {
+                    let count = solver.analysis.body(id).constraints.len();
+                    solver.analysis.constraint_visits += count;
+                    for i in 0..count {
                         solver.started = (id, i + 1);
                         solver.process(ctx, id, i)?;
                     }
@@ -814,7 +834,7 @@ impl ProgramFacts {
                 Work::Operation(id, index) => solver.process(ctx, id, index)?,
                 Work::Argument(id, index, position) => solver.argument(ctx, id, index, position)?,
                 Work::ResultDemand(id, position) => {
-                    let body = &solver.analysis.bodies[&solver.analysis.keys[id].function];
+                    let body = solver.analysis.body(id);
                     let pass = body.returns.begin();
                     requirements::deliver(&mut solver, id, position, pass);
                 }
