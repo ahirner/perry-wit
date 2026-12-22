@@ -21,6 +21,16 @@ console.log('copies', Object.keys(sparse.slice()).join(','), Object.keys(sparse.
   }
   const tail = Array.prototype.slice.call(huge, -2);
   console.log("slice-tail", tail.length, Object.keys(tail).join(","), tail[1]);
+  const reversed = { get length() { return huge.length; }, get 4294967296() { return huge[0]; } };
+  order = "";
+  try { Array.prototype.toReversed.call(reversed); }
+  catch (error) { console.log("reverse-limit", order, (error as Error).name); }
+  order = "";
+  try { Array.prototype.toSorted.call(huge); }
+  catch (error) { console.log("sort-limit", order, (error as Error).name); }
+  order = "";
+  try { Array.prototype.with.call(huge, bound("P", 1) as any, 7); }
+  catch (error) { console.log("with-limit", order, (error as Error).name); }
 }
 console.log('materialized', Object.keys([...sparse]).join(','), Object.keys(Array.from(sparse)).join(','));
 console.log('reverse', JSON.stringify(sparse.toReversed()), Object.keys(sparse.toReversed()).join(','));

@@ -141,8 +141,10 @@ export function arrayReverse(this: unknown) {
 }
 export function arrayToReversed(this: unknown) {
   const array = objectThis(this, "toReversed");
+  const length = lengthOf(array);
+  checkArrayLengthLimit(length);
   const result = [];
-  for (let i = lengthOf(array) - 1; i >= 0; i--) { result.push(array[i]); }
+  for (let i = length - 1; i >= 0; i--) { result.push(array[i]); }
   return result;
 }
 export function arrayIndexOf<V, F>(this: unknown, search: V, from: F): number {
@@ -226,6 +228,7 @@ export function arrayToSorted<F>(this: unknown, compare: F) {
     for (const value of array) { values.push(value); }
   } else {
     const length = lengthOf(array);
+    checkArrayLengthLimit(length);
     for (let i = 0; i < length; i++) { values.push(array[i]); }
   }
   sortValues(values, compare);
@@ -387,6 +390,7 @@ export function arrayWith<I, V>(this: unknown, index: I, value: V) {
   const relative = integerOf(index);
   const position = relative >= 0 ? relative : length + relative;
   if (position < 0 || position >= length) { throw new RangeError("Invalid index : " + relative); }
+  checkArrayLengthLimit(length);
   const result = [];
   for (let i = 0; i < length; i++) { result.push(i === position ? value : array[i]); }
   return result;
