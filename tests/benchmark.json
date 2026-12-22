@@ -456,13 +456,13 @@
   },
   {
     "workload": "example: merge_task",
-    "bytes": 19456,
-    "core_bytes": 19064,
+    "bytes": 19431,
+    "core_bytes": 19039,
     "defined_functions": 54,
     "helper_functions": 48,
     "optimization": {
-      "cleanup_rounds": 5,
-      "constraint_visits": 333,
+      "cleanup_rounds": 6,
+      "constraint_visits": 324,
       "numeric_contexts": 5,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
