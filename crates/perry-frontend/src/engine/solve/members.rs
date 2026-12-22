@@ -317,7 +317,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut resolver = Resolver::new(self.ctx, self.decls, self.types);
         let reflective = |id: ClassInstId| classes[id].mode.reflective();
         let TyKind::Union(span) = resolver.types.kind(ty) else {
-            return resolver.boxed_member(ty, reflective);
+            return resolver.boxed_member(ty, reflective)
+                || resolver.types.kind(ty).iterator_view(self.ctx).is_some();
         };
         let members = resolver.types.ty_slice(span).to_vec();
         resolver.union_family(&members, reflective) == UnionFamily::Boxed

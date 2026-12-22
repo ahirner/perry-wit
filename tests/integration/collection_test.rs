@@ -51,6 +51,23 @@ function sum(input: number, make: (n: number) => Generator<number, void, undefin
     for (const n of make(input)) total += n;
     return total;
 }
+export function forwarded(install: number) {
+    const cursor = [1, 2].values();
+    function* relay() {
+        return yield* {
+            [Symbol.iterator]() { return this; },
+            next() { return cursor.next(); },
+            throw(value: number) { return cursor.throw(value); }
+        };
+    }
+    const outer = relay();
+    if (outer.next().value !== 1) return -1;
+    if (install) {
+        cursor.throw = function(value) { return { done: true, value: this === cursor ? value : -2 }; };
+    }
+    try { return Number(outer.throw(7).value); }
+    catch (e) { return e instanceof TypeError ? Number(cursor.next().value) : -3; }
+}
 export function delegated() {
     let closed = 0;
     const step = { done: false, value: 7 };
@@ -151,6 +168,8 @@ export function recursive(n: number) { return sum(n, x => countdown(x)); }
             ("recursive", &[7.0], 30.0),
             ("depth", &[], 10.0),
             ("parameters", &[7.0], 11.0),
+            ("forwarded", &[0.0], 2.0),
+            ("forwarded", &[1.0], 7.0),
             ("delegated", &[], 1.0),
             ("checkBrand", &[], 1.0),
             ("storage", &[], 1.0),
