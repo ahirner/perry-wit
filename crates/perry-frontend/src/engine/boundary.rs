@@ -15,7 +15,7 @@ use perry_hir::{
     walker::{stmt_any_expr, walk_expr_children},
 };
 use pliron::context::Context;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use std::collections::{BTreeSet, HashMap};
 
 mod table;
@@ -236,12 +236,7 @@ pub(super) struct BuiltinEntry {
     pub(super) primary: bool,
 }
 
-#[derive(Default)]
-pub(super) struct ClassMembers<'h> {
-    pub(super) all: Vec<(MemberKind, &'h str, TemplateId)>,
-    pub(super) by_name: FxHashMap<&'h str, Vec<(MemberKind, TemplateId)>>,
-    pub(super) numeric: Vec<(Option<u32>, MemberKind, TemplateId)>,
-}
+type Descriptor = smallvec::SmallVec<[(MemberKind, TemplateId); 1]>;
 
 pub(crate) struct ClassInfo<'h> {
     pub(crate) declaration: &'h perry_hir::ir::Class,
@@ -253,7 +248,7 @@ pub(crate) struct ClassInfo<'h> {
     pub(super) hierarchy: bool,
     pub(super) fields: Vec<(&'h perry_hir::ir::ClassField, Ty)>,
     pub(super) members: Vec<(NamedMember<'h>, TemplateId)>,
-    pub(super) effective_members: [ClassMembers<'h>; 2],
+    descriptors: [FxHashMap<&'h str, Descriptor>; 2],
     pub(super) static_fields: super::types::LocationSpan,
     /// Whether a function defines the class, anew on each call.
     pub(super) per_evaluation: bool,
@@ -505,9 +500,8 @@ impl<'h> ModuleIndex<'h> {
         home: ClassHome,
         name: &str,
     ) -> impl Iterator<Item = (MemberKind, TemplateId)> + '_ {
-        self.class(class).effective_members[home as usize]
-            .by_name
-            .get(name)
+        self.ancestry(class)
+            .find_map(|owner| self.class(owner).descriptors[home as usize].get(name))
             .into_iter()
             .flatten()
             .copied()

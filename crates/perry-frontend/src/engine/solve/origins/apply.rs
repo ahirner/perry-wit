@@ -5,7 +5,7 @@ use super::*;
 mod import;
 mod site;
 use import::Application;
-pub(super) use import::{AllocSyncKey, Substitutions, SyncedAlloc, SyncedSlot};
+pub(super) use import::{Substitutions, Transfers};
 
 type Actuals<'a> = sites::Actuals<'a, Home>;
 
@@ -28,6 +28,16 @@ impl<'a> Actuals<'a> {
 enum Callee {
     Local,
     Supplied,
+}
+
+impl Origins {
+    fn has_no_transfer(&self, id: OriginId) -> bool {
+        let object = &self.objects[id];
+        object.slots.is_none()
+            && !object.visibility.exposed()
+            && !object.calls.contains(&Interest::Waiting)
+            && !self.inventories.has_demands(id)
+    }
 }
 
 impl Solver<'_, '_> {
@@ -587,11 +597,7 @@ impl Evaluate for Solver<'_, '_> {
         } else {
             edge
         };
-        let app = self
-            .facts
-            .origins
-            .substitutions
-            .enter(edge, read_edge, actuals);
+        let app = self.facts.enter_application(edge, read_edge, actuals);
         if self.instances[target].invocation.boxed() {
             for (slot, value) in self.instances[target]
                 .activation
@@ -614,13 +620,7 @@ impl Evaluate for Solver<'_, '_> {
         for index in (0..end).rev() {
             let id = self.facts.origins.scopes[target].outputs[index];
             let object = &self.facts.origins.objects[id];
-            if !matches!(object.name, Origin::Invoke(_))
-                && object.slots.is_none()
-                && !object.visibility.exposed()
-                && object.calls[0] != Interest::Waiting
-                && object.calls[1] != Interest::Waiting
-                && !self.facts.origins.inventories.has_demands(id)
-            {
+            if !matches!(object.name, Origin::Invoke(_)) && self.facts.origins.has_no_transfer(id) {
                 self.facts.subscriptions.read(caller, Fact::Origin(id));
                 continue;
             }
@@ -628,7 +628,7 @@ impl Evaluate for Solver<'_, '_> {
             if base != Provenance::Pending
                 && !matches!(self.facts.origins.objects[id].name, Origin::Invoke(_))
             {
-                self.transfer_slots(&app, id, base, None);
+                self.transfer_slots(&app, id, base);
             }
         }
         let (result, _) = self.import_value(&app, self.instances[target].return_loc);

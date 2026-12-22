@@ -27,14 +27,6 @@ impl OriginWord {
     }
 
     #[inline]
-    pub(in crate::engine) fn before(self, id: OriginId) -> Self {
-        Self {
-            index: self.index,
-            bits: self.bits & !(u32::MAX << (id.0 % u32::BITS)),
-        }
-    }
-
-    #[inline]
     pub(in crate::engine) fn behind(self, rhs: Self) -> bool {
         self.is_empty() || self.index.0 < rhs.index.0
     }

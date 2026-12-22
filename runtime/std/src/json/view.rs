@@ -228,7 +228,7 @@ impl ArrayValue {
         // SAFETY: a live JSON array or compiled array.
         unsafe {
             match self {
-                Self::Json(array) => object::set_element(array, index, object::hole()),
+                Self::Json(array) => object::make_hole(array, index),
                 Self::Compiled {
                     origin, elements, ..
                 } => perry_rt_sys::array_hole(origin, index, elements),
@@ -254,17 +254,20 @@ impl ArrayValue {
         }
     }
 
-    /// Stores `value` as element `index` of a compiled array, as a compiled write does, after
-    /// holes that extend the array to it. False when its elements cannot hold `value`.
-    pub(super) fn store_compiled(self, index: u32, value: Json) -> bool {
-        let Self::Compiled {
-            origin,
-            elements,
-            element,
-            ..
-        } = self
-        else {
-            return false;
+    /// Whether the dense buffer accepted the element. A distant index or incompatible
+    /// compiled element can still be defined in the property object.
+    pub(super) fn store_dense(self, index: u32, value: Json) -> bool {
+        let (origin, elements, element) = match self {
+            Self::Json(array) => {
+                // SAFETY: a live ARRAY, an array index and an element node.
+                return unsafe { object::store_element(array, index, element_value(value)) };
+            }
+            Self::Compiled {
+                origin,
+                elements,
+                element,
+                ..
+            } => (origin, elements, element),
         };
         let Some((_, bits)) = slot_bits(element, value) else {
             return false;
@@ -343,18 +346,15 @@ pub(super) fn array_length(value: Json) -> Option<u32> {
     }
 }
 
-#[inline(always)]
-fn to_length_with(value: Json, inherited: bool) -> u64 {
-    indexed_length(value).map(u64::from).unwrap_or_else(|| {
-        let name = Name::from_bytes(b"length");
-        let length = properties::read(value, name, Read::data(inherited));
-        let n = json_to_number(length, inherited);
-        (n as u64).min((1 << 53) - 1)
-    })
-}
+const MAX_LENGTH: u64 = (1 << 53) - 1;
 
-pub(super) fn to_length(value: Json) -> u64 {
-    to_length_with(value, true)
+pub(super) fn to_length(value: Json, inherited: bool) -> Option<u64> {
+    if let Some(len) = indexed_length(value) {
+        return Some(u64::from(len));
+    }
+    let name = Name::from_bytes(b"length");
+    let length = properties::read(value, name, Read::data(inherited));
+    Some((json_to_number(length, inherited)? as u64).min(MAX_LENGTH))
 }
 
 #[unsafe(no_mangle)]
@@ -399,18 +399,29 @@ pub(crate) unsafe extern "C" fn std_json_array_push(array: *mut u8, args: &array
     if !checked(array, Access::Read(Name::from_bytes(b"push"))) {
         return 0.0;
     }
-    // Without items, push only sets the length, which read-only length or freezing refuses.
-    let level = crate::weak::integrity(array);
-    if !properties::array_length_writable(array) {
-        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AssignReadOnly));
-        return 0.0;
-    }
-    if args.len > 0 && level != Integrity::Extensible {
-        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AddProperty));
-        return 0.0;
-    }
     let schema = native_schema(array, &[d::ARRAY]);
-    let mut length = to_length(array) as f64;
+    let Some(length) = to_length(array, true) else {
+        return 0.0;
+    };
+    if length + u64::from(args.len) > MAX_LENGTH {
+        perry_rt_sys::raise_static!(
+            TYPE_ERROR,
+            "Array-like length exceeds the maximum safe integer"
+        );
+        return 0.0;
+    }
+    // Only the compiled append bypasses ordinary property writes.
+    if schema.is_some() {
+        if !properties::array_length_writable(array) {
+            perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AssignReadOnly));
+            return 0.0;
+        }
+        if args.len > 0 && crate::weak::integrity(array) != Integrity::Extensible {
+            perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AddProperty));
+            return 0.0;
+        }
+    }
+    let mut length = length as f64;
     unsafe {
         for item in super::arguments(args) {
             if let Some(schema) = schema {
@@ -418,19 +429,14 @@ pub(crate) unsafe extern "C" fn std_json_array_push(array: *mut u8, args: &array
                     perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid array element");
                     return length;
                 }
-            } else if word(array, 0) == ARRAY {
-                append(array, item, null_mut());
-            } else {
-                properties::std_json_property_write(
-                    array,
-                    std_json_from_number(length),
-                    item,
-                    false,
-                );
+            } else if properties::write_property(array, std_json_from_number(length), item, false)
+                .is_none()
+            {
+                return length;
             }
             length += 1.0;
         }
-        if schema.is_none() && word(array, 0) != ARRAY {
+        if schema.is_none() {
             properties::std_json_property_write(
                 array,
                 keys::LENGTH.node(),
@@ -447,6 +453,9 @@ fn json_array_join(array: *mut u8, separator: *mut u8, inherited: bool) -> *mut 
     if !checked(array, Access::Read(Name::from_bytes(b"join"))) {
         return null_mut();
     }
+    let Some(length) = to_length(array, inherited) else {
+        return null_mut();
+    };
     let separator = if separator.is_null() {
         crate::runtime::from_static(perry_rt_sys::static_text!(","))
     } else {
@@ -457,7 +466,7 @@ fn json_array_join(array: *mut u8, separator: *mut u8, inherited: bool) -> *mut 
         text
     };
     let mut text = perry_rt_sys::StringBuffer::default();
-    for index in 0..to_length_with(array, inherited) {
+    for index in 0..length {
         if index > 0 {
             unsafe { text.append(separator) };
         }
@@ -568,9 +577,10 @@ pub(super) fn own_element(value: Json, index: u32) -> Option<Json> {
             return elements.get(index).map(std_json_from_number);
         }
         let len = array_length(value)?;
-        (index < len)
-            .then(|| indexed_slot(origin, schema, index))
-            .flatten()
+        if index >= len {
+            return None;
+        }
+        indexed_slot(origin, schema, index).or_else(|| properties::stored_element(value, index))
     }
 }
 
@@ -680,7 +690,7 @@ pub(crate) extern "C" fn std_json_iteration_bound(value: Json, array_like: bool)
         return -1.0;
     }
     match nullish(value) {
-        None if array_like => return to_length(value) as f64,
+        None if array_like => return to_length(value, true).unwrap_or_default() as f64,
         // `Array.from` reads the iterator method of a nullish value first.
         Some(_) if array_like => raise_not_iterable(value),
         _ => perry_rt_sys::raise_static!(TYPE_ERROR, "value is not iterable"),
@@ -1003,9 +1013,6 @@ pub(super) fn valid_length(number: f64) -> Option<u32> {
 /// it to with holes.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_array_set_length(array: *mut u8, length: f64) -> f64 {
-    let Some(length) = valid_length(length) else {
-        return 0.0;
-    };
     let graph = crate::weak::graph(array);
     let level = crate::weak::closed(array);
     // SAFETY: a live compiled array.
@@ -1014,6 +1021,9 @@ pub(crate) extern "C" fn std_array_set_length(array: *mut u8, length: f64) -> f6
         perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AssignReadOnly));
         return f64::from(current);
     }
+    let Some(length) = valid_length(length) else {
+        return 0.0;
+    };
     if length < current {
         let kept = kept_length_with(
             graph,

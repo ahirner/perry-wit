@@ -2,6 +2,16 @@
 use super::*;
 
 impl<'h> Solver<'h, '_> {
+    pub(super) fn sparse_length(&self, expr: &Expr, ty: Ty) -> bool {
+        let n = match (expr, self.types.kind(ty)) {
+            (Expr::Integer(n), _) => *n as f64,
+            (Expr::Number(n), _) => *n,
+            (_, TyKind::NumberLiteral(bits)) => f64::from_bits(bits),
+            _ => return false,
+        };
+        n > f64::from(perry_mir::MAX_DENSE_LENGTH)
+    }
+
     /// Native arrays with compatible element layouts can copy their slots, including holes.
     pub(super) fn matching_array_layouts(
         &mut self,

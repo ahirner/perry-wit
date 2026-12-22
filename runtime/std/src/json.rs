@@ -362,7 +362,6 @@ pub(crate) unsafe extern "C" fn std_json_field(value: *mut u8, name: *mut u8) ->
 #[inline(always)]
 pub(super) fn json_index(value: *mut u8, index: f64, inherited: bool) -> *mut u8 {
     if tag(value) == ARRAY
-        && properties::existing_storage(value).is_null()
         && let Some(index) = perry_rt_sys::json::numeric_index(index)
     {
         return if inherited {
@@ -390,17 +389,14 @@ pub(crate) extern "C" fn std_json_index_own(value: *mut u8, index: f64) -> *mut 
 
 fn array_slot(value: Json, index: u32) -> Option<Json> {
     // SAFETY: all callers have established the ARRAY tag.
-    let element = unsafe {
-        if index >= object::length(value) {
-            return None;
-        }
-        object::element(value, index)
-    };
+    let element = unsafe { object::element(value, index) };
     (tag(data(element)) != ABSENT).then_some(element)
 }
 
 fn own_array_element(value: Json, index: u32) -> Option<Json> {
-    array_slot(value, index).map(member_value)
+    array_slot(value, index)
+        .map(member_value)
+        .or_else(|| properties::stored_element(value, index))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -488,7 +484,11 @@ fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
     }
     unsafe {
         let kind = word(value, 0);
-        let indexed = view::indexed_length(value);
+        let indexed = if kind == ARRAY {
+            Some(object::dense_length(value))
+        } else {
+            view::indexed_length(value)
+        };
         let graph = match kind {
             VIEW => view::key_graph(value),
             FUNCTION => reflection::function_properties(value, core::ptr::null_mut()),
@@ -499,52 +499,45 @@ fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
         } else {
             word(graph, MEMBER_COUNT)
         };
+        let array = view::ArrayValue::of(value);
+        let mut indexed = indexed.filter(|_| keys != Keys::Symbols);
         let mut out = crate::runtime::ReferenceArray::with_capacity(indexed.unwrap_or(count));
-        let is_array = view::array_length(value).is_some();
-        if let Some(len) = indexed
-            && keys != Keys::Symbols
-        {
-            let sparse = view::native_schema(value, &[descriptor::ARRAY]).is_some();
-            for i in 0..len {
-                let dense = if kind == ARRAY {
-                    tag(object::element(value, i)) != ABSENT
-                } else {
-                    !sparse || view::array_present(pointer(value, 8), i)
-                };
-                if dense {
-                    out.push(index_text(i));
-                } else if is_array && !graph.is_null() {
-                    let mut buf = [0u8; 10];
-                    let name = Name::from_bytes(properties::index_bytes(i, &mut buf));
-                    if let Some(member) = properties::own(graph, name) {
-                        let entry = Entry::member(graph, member);
-                        let listed = !enumerable || entry.attributes & member::ENUMERABLE != 0;
-                        if listed && tag(entry.data()) != ABSENT {
-                            out.push(index_text(i));
-                        }
+        let mut stored = members(graph);
+        let mut start = 0;
+        loop {
+            let item = stored.next();
+            if let Some(len) = indexed {
+                // Emit each dense run before the next sparse key, then length before the first name.
+                let sparse =
+                    array.and_then(|_| item.and_then(|(m, _)| object::member_index(graph, m)));
+                let end = sparse.map_or(len, |i| i.min(len));
+                for i in start..end {
+                    if array.is_none_or(|a| a.dense_present(i)) {
+                        out.push(index_text(i));
+                    }
+                }
+                start = end;
+                if sparse.is_none() {
+                    indexed = None;
+                    if !enumerable && view::typed_array_length(value).is_none() {
+                        out.push(keys::LENGTH.node());
                     }
                 }
             }
-            if !enumerable && view::typed_array_length(value).is_none() {
-                out.push(keys::LENGTH.node());
-            }
-        }
-        for (member, entry) in members(graph) {
-            let key = object::key(graph, member);
+            let Some((member, entry)) = item else { break };
             let flags = entry.attributes;
-            let listed =
-                (!enumerable || flags & member::ENUMERABLE != 0) && flags & member::PRIVATE == 0;
+            if flags & member::PRIVATE != 0 || (enumerable && flags & member::ENUMERABLE == 0) {
+                continue;
+            }
+            let key = object::key(graph, member);
             if flags & member::SYMBOL_KEY != 0 {
-                if listed && (keys == Keys::Symbols || property_keys) {
+                if keys == Keys::Symbols || property_keys {
                     out.push(key);
                 }
-            } else if listed && keys != Keys::Symbols && tag(entry.data()) != ABSENT {
-                if is_array && let Some(len) = indexed {
-                    let text = crate::runtime::bytes(key);
-                    if text == b"length" || array_index(text).is_some_and(|i| i < len) {
-                        continue;
-                    }
-                }
+            } else if keys != Keys::Symbols
+                && tag(entry.data()) != ABSENT
+                && !(array.is_some() && crate::runtime::bytes(key) == b"length")
+            {
                 out.push(key);
             }
         }
@@ -653,41 +646,37 @@ fn primitive_number(value: Json) -> Option<f64> {
     })
 }
 
-/// ECMAScript ToNumber of a JSON value, which rejects a BigInt; an object converts through its
-/// built-in methods.
-/// # Safety
-/// `value` must be a JSON node or null.
-#[inline(always)]
-pub(super) fn json_to_number(value: *mut u8, inherited: bool) -> f64 {
+fn invalid_number(value: Json) {
+    match tag(value) {
+        BIGINT => perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::BigIntToNumber)),
+        SYMBOL => {
+            perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot convert a Symbol value to a number")
+        }
+        _ => perry_rt_sys::raise_static!(TYPE_ERROR, "JSON value is not a number"),
+    }
+}
+
+/// ToNumber through built-in methods. None after a raise.
+fn json_to_number(value: Json, inherited: bool) -> Option<f64> {
     if let Some(number) = primitive_number(value) {
-        return number;
+        return Some(number);
     }
-    if tag(value) == BIGINT {
-        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::BigIntToNumber));
-        return 0.0;
+    if !is_object(value) {
+        invalid_number(value);
+        return None;
     }
-    if is_object(value) {
-        // ToPrimitive with the number hint: the built-in `valueOf` of an object other than a
-        // Date returns the object, so its `toString` converts it.
-        let text = reflection::builtin_string_with(value, inherited);
-        return if text.is_null() {
-            f64::NAN
-        } else {
-            unsafe { std_string_to_number(text) }
-        };
-    }
-    perry_rt_sys::raise_static!(TYPE_ERROR, "JSON value is not a number");
-    0.0
+    let text = reflection::builtin_string_with(value, inherited);
+    (!text.is_null()).then(|| unsafe { std_string_to_number(text) })
 }
 
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_to_number(value: *mut u8) -> f64 {
-    json_to_number(value, true)
+    json_to_number(value, true).unwrap_or_default()
 }
 
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_to_number_plain(value: *mut u8) -> f64 {
-    json_to_number(value, false)
+    json_to_number(value, false).unwrap_or_default()
 }
 
 /// `Number(value)` of a JSON value: ToNumber, except that a BigInt converts to a number.
@@ -706,13 +695,7 @@ pub(crate) unsafe extern "C" fn std_json_number_call(value: *mut u8) -> f64 {
 pub(crate) fn to_number(value: Json) -> Option<f64> {
     let number = primitive_number(value);
     if number.is_none() {
-        if tag(value) == BIGINT {
-            perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::BigIntToNumber));
-        } else {
-            // ToPrimitive of an object can call a guest valueOf or toString, which only
-            // generated code can call.
-            perry_rt_sys::raise_static!(TYPE_ERROR, "JSON value is not a number");
-        }
+        invalid_number(value);
     }
     number
 }
@@ -938,6 +921,6 @@ pub(crate) extern "C" fn std_json_element(value: *mut u8, index: u32) -> *mut u8
         if index >= object::length(value) {
             return core::ptr::null_mut();
         }
-        properties::materialized(object::element(value, index))
+        own_array_element(value, index).map_or_else(object::hole, properties::materialized)
     }
 }

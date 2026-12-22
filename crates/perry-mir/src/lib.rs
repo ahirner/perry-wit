@@ -141,6 +141,8 @@ pub use perry_abi::json::function;
 pub use perry_abi::json::{
     Absent, PrivateAccess, TypeOf, ValueClass, array_index, member as property_flags, numeric_index,
 };
+/// Largest element count addressable even with the narrowest dense slots on Wasm32.
+pub const MAX_DENSE_LENGTH: u32 = u32::MAX / perry_abi::layout::array::SLOT;
 pub use perry_abi::layout::exception::error_statuses;
 /// The node flags of the integrity levels `Object.preventExtensions`, `Object.seal` and
 /// `Object.freeze` raise an object to.

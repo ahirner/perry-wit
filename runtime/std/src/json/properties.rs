@@ -550,21 +550,27 @@ pub(super) fn freeze_array_length(value: Json) {
     }
 }
 
+fn array_member(graph: Json, index: u32) -> Option<Member> {
+    if graph.is_null() {
+        return None;
+    }
+    // SAFETY: a finished property object with its indices in ascending order.
+    let (i, member) = unsafe { object::last_index(graph, index + 1)? };
+    (i == index).then_some(member)
+}
+
 pub(super) fn delete_array_element(array: ArrayValue, index: u32) -> bool {
     let level = crate::weak::integrity(array.value());
     let graph = existing_storage(array.value());
-    if !graph.is_null() {
-        let mut buf = [0u8; 10];
-        let name = Name::from_bytes(index_bytes(index, &mut buf));
-        if let Some(member) = own(graph, name) {
-            let flags = unsafe { object::attributes(graph, member) };
-            if level >= Integrity::Sealed || flags & PERMANENT != 0 {
-                return false;
-            }
-            unsafe { object::remove(graph, member) };
-            return true;
+    if let Some(member) = array_member(graph, index) {
+        let flags = unsafe { object::attributes(graph, member) };
+        if level >= Integrity::Sealed || flags & PERMANENT != 0 {
+            return false;
         }
+        unsafe { object::remove(graph, member) };
+        return true;
     }
+
     if index < array.length() && array.dense_present(index) {
         if level >= Integrity::Sealed {
             return false;
@@ -577,15 +583,7 @@ pub(super) fn delete_array_element(array: ArrayValue, index: u32) -> bool {
 /// Convert `value` to an array length (ToUint32 == ToNumber), raising TypeError for BigInt/Symbol
 /// and RangeError for non-uint32 numbers (including plain objects whose ToNumber is NaN).
 pub(super) fn to_array_length(value: Json) -> Option<u32> {
-    if tag(value) == BIGINT {
-        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::BigIntToNumber));
-        return None;
-    }
-    if tag(value) == SYMBOL {
-        perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot convert a Symbol value to a number");
-        return None;
-    }
-    view::valid_length(json_to_number(value, true))
+    view::valid_length(json_to_number(value, true)?)
 }
 
 /// Write an array element or, as ArraySetLength does, the length; false after a raise.
@@ -594,22 +592,19 @@ fn write_array(array: ArrayValue, key: ArrayKey, value: Json, frozen: Option<Mes
     match key {
         ArrayKey::Element(index) => {
             let graph = existing_storage(array.value());
-            if !graph.is_null() {
-                let mut buf = [0u8; 10];
-                let name = Name::from_bytes(index_bytes(index, &mut buf));
-                if let Some(member) = own(graph, name) {
-                    let flags = unsafe { object::attributes(graph, member) };
-                    if level == Integrity::Frozen || flags & READ_ONLY != 0 {
-                        if let Some(frozen) = frozen {
-                            perry_rt_sys::raise(TYPE_ERROR, messages::text(frozen));
-                        }
-                        return false;
+            if let Some(member) = array_member(graph, index) {
+                let flags = unsafe { object::attributes(graph, member) };
+                if level == Integrity::Frozen || flags & READ_ONLY != 0 {
+                    if let Some(frozen) = frozen {
+                        perry_rt_sys::raise(TYPE_ERROR, messages::text(frozen));
                     }
-                    let key_node = unsafe { object::key(graph, member) };
-                    store(graph, Some(member), key_node, value, null_mut(), flags);
-                    return true;
+                    return false;
                 }
+                let key_node = unsafe { object::key(graph, member) };
+                store(graph, Some(member), key_node, value, null_mut(), flags);
+                return true;
             }
+
             let refused = level == Integrity::Frozen
                 || (index >= array.length() && !array_length_writable(array.value()))
                 || (level != Integrity::Extensible && !array.dense_present(index));
@@ -619,16 +614,20 @@ fn write_array(array: ArrayValue, key: ArrayKey, value: Json, frozen: Option<Mes
                 }
                 return false;
             }
-            match array {
-                ArrayValue::Json(array) => unsafe {
-                    object::set_element(array, index, element_value(value))
-                },
-                compiled => {
-                    if !compiled.store_compiled(index, value) {
-                        raise_invalid_value();
-                        return false;
-                    }
-                }
+            if !array.store_dense(index, value) {
+                let ArrayValue::Json(raw) = array else {
+                    raise_invalid_value();
+                    return false;
+                };
+                array.hole(index);
+                store(
+                    storage(raw),
+                    None,
+                    index_text(index),
+                    value,
+                    null_mut(),
+                    ENUMERABLE,
+                );
             }
         }
         ArrayKey::Length => {
@@ -640,11 +639,10 @@ fn write_array(array: ArrayValue, key: ArrayKey, value: Json, frozen: Option<Mes
                 configurable: None,
                 kind: attributes::KindPatch::Data {
                     writable: None,
-                    has_value: true,
-                    same_value: false,
+                    value: Some(length),
                 },
             };
-            if !attributes::array_set_length(&mut define::ArrayTarget(array), Some(length), patch) {
+            if !attributes::array_set_length(&mut define::ArrayTarget(array), patch) {
                 if frozen.is_some() {
                     let msg = if array_length_writable(array.value()) {
                         Message::DeleteProperty
@@ -679,6 +677,18 @@ pub(super) fn own_entry(value: Json, name: Name) -> Option<Entry> {
         .map(|(_, entry)| entry)
 }
 
+/// A reconfigured element replaces its dense slot. An accessor shadows the prototype
+/// even on native data reads, which cannot call the getter.
+pub(super) fn stored_element(array: Json, index: u32) -> Option<Json> {
+    let graph = existing_storage(array);
+    if graph.is_null() {
+        return None;
+    }
+    let mut buf = [0; 10];
+    let entry = Store.stored_entry(graph, Name::from_bytes(index_bytes(index, &mut buf)))?;
+    Some(Store.data_value(entry).unwrap_or(null_mut()))
+}
+
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_property_key(key: Json) -> Json {
     if matches!(tag(key), STRING | SYMBOL) {
@@ -699,10 +709,15 @@ pub(crate) extern "C" fn std_json_property_write(
     value: Json,
     resolve: bool,
 ) -> Json {
+    write_property(object, key, value, resolve).unwrap_or(value)
+}
+
+/// Returns the assigned value or the setter slot, and None after a raise.
+pub(super) fn write_property(object: Json, key: Json, value: Json, resolve: bool) -> Option<Json> {
     let key = unsafe { std_json_property_key(key) };
     let name = unsafe { Name::of(key) };
     if !settable(object, name) {
-        return value;
+        return None;
     }
     let found = Store.lookup_holder(object, name, true);
     let private =
@@ -711,7 +726,7 @@ pub(crate) extern "C" fn std_json_property_write(
         && entry.is_error_stack()
     {
         entry.set_error_stack(value);
-        return value;
+        return Some(value);
     }
     if let Some((holder, entry)) = found
         && let attributes = match holder == object {
@@ -728,7 +743,7 @@ pub(crate) extern "C" fn std_json_property_write(
         && attributes & (READ_ONLY | ACCESSOR) != 0
     {
         if resolve && !entry.is_data() && !Store.accessor(entry.slot, true).is_null() {
-            return entry.slot;
+            return Some(entry.slot);
         }
         // Node's setter of a built-in member names the key in a template, which throws when it
         // converts a symbol.
@@ -737,7 +752,7 @@ pub(crate) extern "C" fn std_json_property_write(
             && is_override(holder, own_attributes(holder, name, entry))
         {
             symbols::symbol_text(key);
-            return value;
+            return None;
         }
         let message = if entry.is_data() {
             Message::AssignReadOnly
@@ -745,32 +760,31 @@ pub(crate) extern "C" fn std_json_property_write(
             Message::SetGetterOnly
         };
         perry_rt_sys::raise(TYPE_ERROR, messages::text(message));
-        return value;
+        return None;
     }
     if let Some(array) = ArrayValue::of(object)
         && let Some(name) = name.bytes()
         && let Some(element) = array_key(name)
     {
-        write_array(array, element, value, Some(Message::AddProperty));
+        return write_array(array, element, value, Some(Message::AddProperty)).then_some(value);
     } else if let Some(elements) = view::typed_elements(object)
         && let element @ (ElementKey::Element(_) | ElementKey::Invalid) =
             element_key(name, elements.length())
     {
         // The value converts before the key is checked, so a BigInt throws at any key.
-        if let Some(number) = to_number(value)
-            && let ElementKey::Element(index) = element
-        {
+        let number = to_number(value)?;
+        if let ElementKey::Element(index) = element {
             elements.set(index, number);
         }
-    } else if let Some((target, prior)) = target(object, name, Some(Message::AddProperty), private)
-    {
+    } else {
+        let (target, prior) = target(object, name, Some(Message::AddProperty), private)?;
         let place = (target, key, prior);
         let attributes = prior.map_or(ENUMERABLE, |member| unsafe {
             object::attributes(target, member) & !NATIVE_FIELD
         });
-        store_own(object, place, value, null_mut(), attributes);
+        return store_own(object, place, value, null_mut(), attributes).then_some(value);
     }
-    value
+    Some(value)
 }
 
 /// An object key can run user code. A nullish base fails before that conversion.

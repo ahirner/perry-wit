@@ -833,6 +833,30 @@ class Scale {
   };
   const setErr = t(() => { setArr.length = primLen; });
   const setHints = hints.join(",");
+  const unchanged = [1, 2];
+  const length: any = { valueOf() {
+    Object.defineProperty(unchanged, "length", { writable: false });
+    return 2;
+  } };
+  const sameLength = t(() => (unchanged.length = length) === length);
+  const arrayLike: any = {};
+  Object.defineProperty(arrayLike, "length", { value: 0 });
+  const pushError = t(() => Array.prototype.push.call(arrayLike, "B"));
+  const blocked: any = { length: 0 };
+  Object.defineProperty(blocked, "1", { value: "barrier" });
+  const partialPush = t(() => Array.prototype.push.call(blocked, "A", "B", "C"));
+  const invalid: any = { length: 1n };
+  const invalidPush = t(() => Array.prototype.push.call(invalid, "A"));
+  const last = 4294967294;
+  const indexed = [1];
+  indexed[last] = 2;
+  const resized = [1];
+  resized.length = last;
+  const far: any = new Array(4294967295);
+  far[4294967294] = "last";
+  Object.defineProperty(far, "3000000000", { value: "pinned" });
+  const keysBefore = Object.getOwnPropertyNames(far).join();
+  const truncated = Reflect.defineProperty(far, "length", { value: 3000000000, writable: false });
   const reflectSetArr = [1, 2, 3];
   const rHints: string[] = [];
   const rPrimLen: any = {};
@@ -849,6 +873,7 @@ class Scale {
     2 in partial,
     partialLen?.writable,
     single[0],
+    [single].join(),
     Object.keys(single).join(","),
     JSON.stringify(single),
     t(() => { single[0] = 9; }),
@@ -861,6 +886,20 @@ class Scale {
     calls,
     setErr,
     setHints,
+    sameLength,
+    pushError,
+    arrayLike[0],
+    partialPush,
+    blocked[0], blocked[2], blocked.length,
+    invalidPush,
+    0 in invalid, typeof invalid.length,
+    indexed.length, indexed[last], resized.length, new Array(last).length,
+    keysBefore,
+    truncated,
+    far.length,
+    far[3000000000],
+    far[4294967294],
+    Object.getOwnPropertyDescriptor(far, "length")?.writable,
     rSetRes,
     rHints.join(","),
   );

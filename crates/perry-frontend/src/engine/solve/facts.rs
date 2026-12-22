@@ -44,6 +44,7 @@ pub(crate) struct ProgramFlags {
     pub(crate) reads_to_string_tag: bool,
     pub(super) mutates_dynamic: bool,
     pub(super) shows_descriptors: bool,
+    pub(super) coerces_array_length: bool,
     pub(super) tests_integrity: bool,
 }
 
@@ -87,10 +88,6 @@ impl Facts {
     pub(super) fn conversions(&mut self, reader: InstanceId) -> Conversions {
         self.subscriptions.read(reader, Fact::Conversion);
         self.conversions
-    }
-
-    pub(super) fn has_conversion_hooks(&self) -> bool {
-        !self.conversions.direct(false)
     }
 
     pub(super) fn write_key(&mut self, key: WriteKey<'_>) {

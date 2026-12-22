@@ -1,103 +1,53 @@
 verus! {
-// --- Independent ECMA-262 10.1.6.3 ValidateAndApplyPropertyDescriptor model ---
-
-pub(super) open spec fn is_data_patch(k: KindPatch) -> bool { k is Data }
-pub(super) open spec fn is_accessor_patch(k: KindPatch) -> bool { k is Accessor }
-
-pub(super) open spec fn compatible(cur: Current, patch: Patch) -> bool {
-    match cur {
-        Current::Absent => false,
-        Current::Data { enumerable: e, configurable: c, writable: w } => {
-            &&& c || patch.configurable != Some(true)
-            &&& c || (patch.enumerable.is_none() || patch.enumerable == Some(e))
-            &&& c || !is_accessor_patch(patch.kind)
-            &&& match patch.kind {
-                KindPatch::Data { writable, has_value, same_value } =>
-                    c || w || (writable != Some(true) && (!has_value || same_value)),
-                _ => true,
-            }
-        }
-        Current::Accessor { enumerable: e, configurable: c } => {
-            &&& c || patch.configurable != Some(true)
-            &&& c || (patch.enumerable.is_none() || patch.enumerable == Some(e))
-            &&& c || !is_data_patch(patch.kind)
-            &&& match patch.kind {
-                KindPatch::Accessor { has_get, has_set, same_get, same_set } =>
-                    c || ((!has_get || same_get) && (!has_set || same_set)),
-                _ => true,
-            }
-        }
+// Only an existing field of the same kind can supply an omitted value.
+pub(super) open spec fn patched_kind(cur: Current, patch: KindPatch<bool>) -> ResultKind {
+    match (cur, patch) {
+        (Current::Data { writable, .. }, KindPatch::Generic) =>
+            ResultKind::Data { writable, keep_value: true },
+        (Current::Accessor { .. }, KindPatch::Generic) =>
+            ResultKind::Accessor { keep_get: true, keep_set: true },
+        (Current::Data { writable: w, .. }, KindPatch::Data { writable, value }) =>
+            ResultKind::Data { writable: writable.unwrap_or(w), keep_value: value.is_none() },
+        (Current::Accessor { .. }, KindPatch::Accessor { same_get, same_set }) =>
+            ResultKind::Accessor { keep_get: same_get.is_none(), keep_set: same_set.is_none() },
+        (_, KindPatch::Accessor { .. }) => ResultKind::Accessor { keep_get: false, keep_set: false },
+        (_, KindPatch::Data { writable, .. }) =>
+            ResultKind::Data { writable: writable.unwrap_or(false), keep_value: false },
+        (_, KindPatch::Generic) => ResultKind::Data { writable: false, keep_value: false },
     }
 }
 
-pub(super) open spec fn expected_apply(cur: Current, patch: Patch) -> (bool, bool, ResultKind) {
-    match cur {
-        Current::Absent => (
-            patch.enumerable.unwrap_or(false),
-            patch.configurable.unwrap_or(false),
-            match patch.kind {
-                KindPatch::Accessor { .. } => ResultKind::Accessor { keep_get: false, keep_set: false },
-                KindPatch::Data { writable, .. } => ResultKind::Data { writable: writable.unwrap_or(false), keep_value: false },
-                KindPatch::Generic => ResultKind::Data { writable: false, keep_value: false },
-            },
-        ),
-        Current::Data { enumerable: e, configurable: c, writable: w } => (
-            patch.enumerable.unwrap_or(e),
-            patch.configurable.unwrap_or(c),
-            match patch.kind {
-                KindPatch::Generic => ResultKind::Data { writable: w, keep_value: true },
-                KindPatch::Data { writable, has_value, .. } => ResultKind::Data { writable: writable.unwrap_or(w), keep_value: !has_value },
-                KindPatch::Accessor { .. } => ResultKind::Accessor { keep_get: false, keep_set: false },
-            },
-        ),
-        Current::Accessor { enumerable: e, configurable: c } => (
-            patch.enumerable.unwrap_or(e),
-            patch.configurable.unwrap_or(c),
-            match patch.kind {
-                KindPatch::Generic => ResultKind::Accessor { keep_get: true, keep_set: true },
-                KindPatch::Data { writable, .. } => ResultKind::Data { writable: writable.unwrap_or(false), keep_value: false },
-                KindPatch::Accessor { has_get, has_set, .. } => ResultKind::Accessor { keep_get: !has_get, keep_set: !has_set },
-            },
-        ),
-    }
-}
-
-pub(super) open spec fn is_unchanged(cur: Current, patch: Patch) -> bool {
-    match cur {
-        Current::Absent => false,
-        Current::Data { enumerable: e, configurable: c, writable: w } =>
-            patch.enumerable.unwrap_or(e) == e && patch.configurable.unwrap_or(c) == c && match patch.kind {
-                KindPatch::Generic => true,
-                KindPatch::Data { writable, has_value, same_value } =>
-                    writable.unwrap_or(w) == w && (!has_value || same_value),
-                KindPatch::Accessor { .. } => false,
-            },
-        Current::Accessor { enumerable: e, configurable: c } =>
-            patch.enumerable.unwrap_or(e) == e && patch.configurable.unwrap_or(c) == c && match patch.kind {
-                KindPatch::Generic => true,
-                KindPatch::Accessor { has_get, has_set, same_get, same_set } =>
-                    (!has_get || same_get) && (!has_set || same_set),
-                KindPatch::Data { .. } => false,
-            },
-    }
-}
-
+// A fixed property permits edits to a writable data field. Every other
+// supplied field must already agree with the stored descriptor.
 pub(super) open spec fn validates(extensible: bool, cur: Current, patch: Patch, out: Transition) -> bool {
-    match cur {
-        Current::Absent => if !extensible {
-            out == Transition::NotExtensible
-        } else {
-            let (e, c, k) = expected_apply(cur, patch);
-            out == Transition::Apply { enumerable: e, configurable: c, kind: k }
-        },
-        _ => if !compatible(cur, patch) {
-            out == Transition::CannotRedefine
-        } else if is_unchanged(cur, patch) {
-            out == Transition::NoOp
-        } else {
-            let (e, c, k) = expected_apply(cur, patch);
-            out == Transition::Apply { enumerable: e, configurable: c, kind: k }
-        },
+    let (e, c) = match cur {
+        Current::Data { enumerable, configurable, .. }
+        | Current::Accessor { enumerable, configurable } => (enumerable, configurable),
+        Current::Absent => (false, false),
+    };
+    let enumerable = patch.enumerable.unwrap_or(e);
+    let configurable = patch.configurable.unwrap_or(c);
+    let flags_equal = enumerable == e && configurable == c;
+    let (allowed, equal) = match (cur, patch.kind) {
+        (_, KindPatch::Generic) => (true, true),
+        (Current::Data { writable: w, .. }, KindPatch::Data { writable, value }) => {
+            let unchanged = writable.unwrap_or(w) == w && value != Some(false);
+            (w || unchanged, unchanged)
+        }
+        (Current::Accessor { .. }, KindPatch::Accessor { same_get, same_set }) => {
+            let unchanged = same_get != Some(false) && same_set != Some(false);
+            (unchanged, unchanged)
+        }
+        _ => (false, false),
+    };
+    out == if cur is Absent && !extensible {
+        Transition::NotExtensible
+    } else if !(cur is Absent) && !c && !(flags_equal && allowed) {
+        Transition::CannotRedefine
+    } else if !(cur is Absent) && flags_equal && equal {
+        Transition::NoOp
+    } else {
+        Transition::Apply { enumerable, configurable, kind: patched_kind(cur, patch.kind) }
     }
 }
 
@@ -125,12 +75,8 @@ pub(super) open spec fn deleted(a: ArrayState, b: ArrayState, index: u32, ok: bo
     &&& b == if ok { a.without(index) } else { a }
 }
 
-pub(super) open spec fn length_patch_valid(new_len: Option<u32>, patch: Patch) -> bool {
-    new_len.is_some() ==> patch.kind matches KindPatch::Data { has_value: true, .. }
-}
-
-pub(super) open spec fn no_pinned_in(pinned: ISet<u32>, lo: u32, hi: u32) -> bool {
-    forall |j: u32| lo <= j < hi ==> !#[trigger] pinned.contains(j)
+pub(super) open spec fn empty_range(indices: ISet<u32>, lo: u32, hi: u32) -> bool {
+    forall |j: u32| lo <= j < hi ==> !#[trigger] indices.contains(j)
 }
 
 pub(super) open spec fn removed_range(a: ISet<u32>, b: ISet<u32>, lo: u32, hi: u32) -> bool {
@@ -140,30 +86,22 @@ pub(super) open spec fn removed_range(a: ISet<u32>, b: ISet<u32>, lo: u32, hi: u
 spec fn shrink_inv(a: ArrayState, cur: ArrayState, new_len: u32, i: u32) -> bool {
     &&& a.writable && cur.writable && cur.len == a.len && cur.pinned == a.pinned
     &&& new_len <= i <= a.len
-    &&& no_pinned_in(a.pinned, i, a.len)
+    &&& empty_range(a.pinned, i, a.len)
     &&& removed_range(a.present, cur.present, i, a.len)
 }
 
 pub(super) open spec fn set_length_result(
     a: ArrayState,
     b: ArrayState,
-    new_len: Option<u32>,
-    patch: Patch,
+    patch: Patch<u32>,
     ok: bool,
 ) -> bool {
-    let cur = Current::Data { enumerable: false, configurable: false, writable: a.writable };
-    let checked = match (new_len, patch.kind) {
-        (Some(n), KindPatch::Data { writable, .. }) => Patch {
-            kind: KindPatch::Data { writable, has_value: true, same_value: n == a.len },
-            ..patch
-        },
-        _ => patch,
+    let (new_len, want_writable) = match patch.kind {
+        KindPatch::Data { value, writable } => (value, writable.unwrap_or(a.writable)),
+        _ => (None, a.writable),
     };
-    let want_writable = match patch.kind {
-        KindPatch::Data { writable: Some(false), .. } => false,
-        _ => a.writable,
-    };
-    if !compatible(cur, checked) {
+    if patch.kind is Accessor || patch.configurable == Some(true) || patch.enumerable == Some(true)
+        || (!a.writable && (want_writable || new_len.unwrap_or(a.len) != a.len)) {
         !ok && b == a
     } else {
         match new_len {
@@ -172,11 +110,11 @@ pub(super) open spec fn set_length_result(
             Some(n) => {
                 &&& b.pinned == a.pinned
                 &&& b.writable == want_writable
-                &&& if no_pinned_in(a.pinned, n, a.len) {
+                &&& if empty_range(a.pinned, n, a.len) {
                     ok && b.len == n && removed_range(a.present, b.present, n, a.len)
                 } else {
                     !ok && exists |k: u32| n <= k < a.len && #[trigger] a.pinned.contains(k)
-                        && no_pinned_in(a.pinned, (k + 1) as u32, a.len)
+                        && empty_range(a.pinned, (k + 1) as u32, a.len)
                         && b.len == k + 1
                         && removed_range(a.present, b.present, (k + 1) as u32, a.len)
                 }

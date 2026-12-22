@@ -107,11 +107,14 @@ impl Descriptor {
     }
 
     fn patch(&self, current: Option<(Entry, u32)>) -> Patch {
+        let stored = current
+            .filter(|&(_, attrs)| attrs & ACCESSOR == 0)
+            .map(|(entry, _)| entry.value());
+        self.patch_with_value(current, same_value(self.value, stored))
+    }
+
+    fn patch_with_value<V>(&self, current: Option<(Entry, u32)>, value: Option<V>) -> Patch<V> {
         let truthy = |flag| std_json_truthy(flag) != 0;
-        let same = |field: Option<Json>, stored: Option<Json>| match (field, stored) {
-            (Some(v), Some(s)) => reflection::std_json_same_value(v, s, true),
-            _ => false,
-        };
         let kind = if self.get.is_some() || self.set.is_some() {
             // An override member that no descriptor showed has functions no field can hold.
             let (cur_get, cur_set) = current
@@ -119,19 +122,13 @@ impl Descriptor {
                 .and_then(|(entry, _)| entry.accessors())
                 .unzip();
             KindPatch::Accessor {
-                has_get: self.get.is_some(),
-                has_set: self.set.is_some(),
-                same_get: same(self.get, cur_get),
-                same_set: same(self.set, cur_set),
+                same_get: same_value(self.get, cur_get),
+                same_set: same_value(self.set, cur_set),
             }
-        } else if self.value.is_some() || self.writable.is_some() {
-            let cur_val = current
-                .filter(|&(_, attrs)| attrs & ACCESSOR == 0)
-                .map(|(entry, _)| entry.value());
+        } else if value.is_some() || self.writable.is_some() {
             KindPatch::Data {
                 writable: self.writable.map(truthy),
-                has_value: self.value.is_some(),
-                same_value: same(self.value, cur_val),
+                value,
             }
         } else {
             KindPatch::Generic
@@ -142,6 +139,10 @@ impl Descriptor {
             kind,
         }
     }
+}
+
+fn same_value(field: Option<Json>, stored: Option<Json>) -> Option<bool> {
+    field.map(|value| stored.is_some_and(|old| reflection::std_json_same_value(value, old, true)))
 }
 
 fn current_from(entry: Option<(Entry, u32)>) -> Current {
@@ -249,6 +250,21 @@ impl ArrayLengthTarget for ArrayTarget {
         array_length_writable(self.0.value())
     }
 
+    fn prefix_end(&self, end: u32) -> u32 {
+        let ArrayValue::Json(array) = self.0 else {
+            return end;
+        };
+        // SAFETY: a live ARRAY with an optional, finished property object.
+        unsafe {
+            let dense = object::dense_length(array);
+            let graph = object::array_properties(array, false);
+            if end <= dense || graph.is_null() {
+                return end.min(dense);
+            }
+            object::last_index(graph, end).map_or(dense, |(i, _)| dense.max(i + 1))
+        }
+    }
+
     fn delete_element(&mut self, index: u32) -> bool {
         delete_array_element(self.0, index)
     }
@@ -283,8 +299,8 @@ fn define_array(
             },
             None => None,
         };
-        let patch = desc.patch(None);
-        return if attributes::array_set_length(&mut ArrayTarget(array), new_len, patch) {
+        let patch = desc.patch_with_value(None, new_len);
+        return if attributes::array_set_length(&mut ArrayTarget(array), patch) {
             true
         } else {
             refuse(throw, Message::RedefineProperty, text)
@@ -346,24 +362,11 @@ fn define_array(
     } else {
         own(existing, name)
     };
-    // Keep default data elements in the dense buffer unless a compiled array rejects the value.
-    if attrs == ENUMERABLE {
-        match array {
-            ArrayValue::Json(raw) => {
-                if let Some(member) = prior {
-                    unsafe { object::remove(existing, member) };
-                }
-                unsafe { object::set_element(raw, index, element_value(data)) };
-                return true;
-            }
-            compiled if prior.is_none() && compiled.store_compiled(index, data) => return true,
-            _ => {}
-        }
+    if attrs == ENUMERABLE && prior.is_none() && array.store_dense(index, data) {
+        return true;
     }
     array.hole(index);
-    let holder = storage(array.value());
-    let prior = own(holder, name);
-    store(holder, prior, property, data, setter, attrs);
+    store(storage(array.value()), prior, property, data, setter, attrs);
     true
 }
 

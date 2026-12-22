@@ -159,6 +159,7 @@ impl Slots {
 
 #[derive(Default)]
 pub(super) struct Scope {
+    transfers: apply::Transfers,
     outputs: Vec<OriginId>,
     residual: Option<ProjectionId>,
 }
@@ -228,9 +229,6 @@ pub(super) struct Origins {
     edges: Interned<EdgeId, Edge, FxBuildHasher>,
     images: FxHashMap<(EdgeId, OriginId), LocId>,
     slot_owners: IdxVec<LocId, Option<OriginId>>,
-    instance_gen: IdxVec<InstanceId, u16>,
-    synced_allocs: FxHashMap<apply::AllocSyncKey, apply::SyncedAlloc>,
-    synced_slots: Vec<apply::SyncedSlot>,
     load_targets: FxHashMap<(EdgeId, OriginId), OriginId>,
     pub(super) prototypes_checked: Option<(Reader, u16, bool)>,
     inventories: inventory::Inventories,
@@ -285,12 +283,7 @@ fn same_origin_identity(name: Origin, key: Origin<()>) -> bool {
 impl Origins {
     pub(super) fn retire_instance(&mut self, id: InstanceId) {
         self.prototypes_checked = None;
-        let epoch = self.instance_gen.slot(id);
-        *epoch = epoch.wrapping_add(1);
-    }
-
-    pub(super) fn instance_gen(&self, id: InstanceId) -> u16 {
-        self.instance_gen.get(id).copied().unwrap_or(0)
+        self.scopes[id].transfers = Default::default();
     }
 
     pub(super) fn sizes(&self) -> [usize; 5] {
@@ -309,10 +302,6 @@ impl Origins {
                 same_origin_identity(self.objects[id].name, key)
             })
             .copied()
-    }
-
-    pub(super) fn has_reconfigured(&self) -> bool {
-        !self.reconfigured.is_empty()
     }
 
     fn owner(&self, name: Origin) -> InstanceId {
@@ -632,12 +621,12 @@ impl Facts {
         match fact {
             Fact::Origin(id) => {
                 let rev = &mut self.origins.objects[id].rev;
-                *rev = rev.wrapping_add(1);
+                *rev = rev.saturating_add(1);
             }
             Fact::Storage(loc) => {
                 if let Some(id) = self.origins.slot_owners.get(loc).copied().flatten() {
                     let rev = &mut self.origins.objects[id].rev;
-                    *rev = rev.wrapping_add(1);
+                    *rev = rev.saturating_add(1);
                 }
             }
             _ => {}

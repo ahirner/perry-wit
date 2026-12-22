@@ -27,3 +27,20 @@ impl Reads {
         Position(index)
     }
 }
+
+/// Keeps the input and its read positions together, so callers cannot bypass a read by indexing.
+pub struct ReadSlice<'a, T>(&'a [T], Reads);
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out.items() == values@, out.reads().positions() == seq![]))]
+pub fn read_slice<T>(values: &[T]) -> ReadSlice<'_, T> {
+    ReadSlice(values, Reads::EMPTY)
+}
+
+impl<T: Copy> ReadSlice<'_, T> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires i < old(self).items().len(),
+        ensures final(self).items() == old(self).items(), out == old(self).items()[i as int],
+            final(self).reads().positions() == old(self).reads().positions().push(i)))]
+    pub fn get(&mut self, i: usize) -> T {
+        self.0[self.1.at(i).index()]
+    }
+}

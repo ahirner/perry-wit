@@ -238,38 +238,22 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(())
     }
 
-    /// `array.length = value`, as ArraySetLength runs it once a frozen array's read-only
-    /// length let the write through: the runtime shortens the array, and holes extend it.
     pub(super) fn set_array_length(
         &mut self,
         ctx: &mut Context,
         array: Value,
         assigned: Value,
     ) -> Result<()> {
-        if self.shapes.specialization.freezes_objects {
-            let (yes, no) = (self.boolean(ctx, true), self.boolean(ctx, false));
-            self.intrinsic_void(ctx, VoidIntrinsic::CheckMutable, vec![array, yes, no]);
+        // A guest conversion can change the length descriptor between Set and DefineOwnProperty.
+        if !matches!(
+            Kind::of(ctx, assigned.get_type(ctx)),
+            Some(Kind::Number | Kind::Boolean | Kind::String)
+        ) {
+            let key = self.string(ctx, "length");
+            self.dynamic_property(ctx, array, key, Some(assigned))?;
+            return Ok(());
         }
-        // ArraySetLength asks for ToUint32 and then ToNumber. A guest valueOf
-        // can return different values on those calls.
-        let first = self.primitive_operand(ctx, assigned, "number")?;
-        let number = self.convert_number(ctx, first, Intrinsic::JsonToNumber)?;
-        let number = if first == assigned {
-            number
-        } else {
-            let zero = self.number(ctx, 0.0);
-            let length = self.intrinsic(ctx, Intrinsic::ShiftRightUnsigned, vec![number, zero]);
-            let second = self.primitive_operand(ctx, assigned, "number")?;
-            let again = self.convert_number(ctx, second, Intrinsic::JsonToNumber)?;
-            let valid = self.compare(ctx, CompareKind::Eq, length, again);
-            self.choose(
-                ctx,
-                number.get_type(ctx),
-                valid,
-                |_, _| Ok(length),
-                |b, ctx| Ok(b.number(ctx, f64::NAN)),
-            )?
-        };
+        let number = self.convert_number(ctx, assigned, Intrinsic::JsonToNumber)?;
         let length = self.intrinsic(ctx, Intrinsic::ArraySetLength, vec![array, number]);
         let current = self.array_length(ctx, array);
         let grows = self.compare(ctx, CompareKind::Gt, length, current);

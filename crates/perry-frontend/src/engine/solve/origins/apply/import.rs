@@ -1,11 +1,12 @@
 //! DAG-aware substitution of origin sets, objects, and allocation slots across calls.
 use super::*;
-use crate::engine::types::{Scoped, SetImageId};
+use crate::engine::types::{Scoped, SetImageId, TransferId};
 
 pub(super) struct Application<'a> {
     pub(super) edge: EdgeId,
     pub(super) read_edge: EdgeId,
     pub(super) actuals: Actuals<'a>,
+    transfer: TransferId,
     objects: SubstitutionId,
     sets: SetImageId,
 }
@@ -16,28 +17,15 @@ enum Image {
     Known(Provenance),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Identity {
-    Changed,
-    Fresh,
-    Matched,
-}
-
+#[derive(Clone, Copy)]
 enum Progress {
     Words {
-        start: u32,
-        cur: u32,
-        end: u32,
+        cur: usize,
+        end: usize,
         active: OriginWord,
-        current: Option<OriginId>,
-        identity: Identity,
     },
-    Fork {
-        left: OriginSetId,
-        right: OriginSetId,
-        mapped_left: Option<(Provenance, bool)>,
-    },
-    Ready(Provenance, bool),
+    Children([Option<OriginSetId>; 2]),
+    Ready(Provenance),
 }
 
 struct SetImage {
@@ -46,22 +34,60 @@ struct SetImage {
     cyclic: bool,
 }
 
-pub(in crate::engine::solve::origins) type AllocSyncKey = (u32, EdgeId, u32, OriginId);
+#[derive(Default)]
+pub(in crate::engine::solve::origins) struct Transfers {
+    contexts: Interned<TransferId, (Reader, EdgeId, Option<EdgeId>), FxBuildHasher>,
+    rows: FxHashMap<(TransferId, OriginId), SyncedAlloc>,
+}
 
-#[derive(Clone, Copy)]
-pub(in crate::engine::solve::origins) struct SyncedSlot {
-    slot: LocId,
-    expected: Provenance,
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Revision {
+    source: u32,
+    dest: u32,
+}
+
+// Source and destination revisions cover stored values. Only substitutions can
+// change between two imports of the same edge with both revisions intact.
+type Slot = (LocId, Expected);
+type Checks = smallvec::SmallVec<[Slot; 4]>;
+
+#[derive(Clone)]
+enum SlotChecks {
+    Empty,
+    One(Slot),
+    Many(std::rc::Rc<Checks>),
+}
+
+impl SlotChecks {
+    fn as_slice(&self) -> &[Slot] {
+        match self {
+            Self::Empty => &[],
+            Self::One(slot) => std::slice::from_ref(slot),
+            Self::Many(slots) => slots,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::engine::solve::origins) struct SyncedAlloc {
+enum Expected {
+    Pending,
+    Stored(LocId),
+}
+
+#[derive(Clone)]
+struct SyncedAlloc {
     object: OriginId,
-    src_rev: u32,
-    dst_rev: u32,
-    start: u32,
-    len: u16,
-    reader_gen: u16,
+    revision: Revision,
+    slots: SlotChecks,
+}
+
+impl Origins {
+    fn revision(&self, source: OriginId, dest: OriginId) -> Revision {
+        Revision {
+            source: self.objects[source].rev,
+            dest: self.objects[dest].rev,
+        }
+    }
 }
 
 fn has_argument_key(key: Selector) -> bool {
@@ -84,22 +110,33 @@ pub(in crate::engine::solve::origins) struct Substitutions {
     pending_pool: Vec<Vec<Provenance>>,
 }
 
-impl Substitutions {
-    pub(super) fn enter<'a>(
-        &self,
+impl Facts {
+    pub(super) fn enter_application<'a>(
+        &mut self,
         edge: EdgeId,
         read_edge: EdgeId,
         actuals: Actuals<'a>,
     ) -> Application<'a> {
+        let owner = actuals.site.owner;
+        let reader = self.subscriptions.reader(owner);
+        let outer = actuals.site.context.map(|(edge, _)| edge);
+        let transfer = self.origins.scopes[owner]
+            .transfers
+            .contexts
+            .insert((reader, edge, outer));
+        let substitutions = &self.origins.substitutions;
         Application {
             edge,
             read_edge,
             actuals,
-            objects: self.objects.start(),
-            sets: self.sets.start(),
+            transfer,
+            objects: substitutions.objects.start(),
+            sets: substitutions.sets.start(),
         }
     }
+}
 
+impl Substitutions {
     pub(super) fn leave(&mut self, app: Application<'_>) {
         if !self.visiting_readers.is_empty() {
             if app.objects.index() == 0 {
@@ -139,22 +176,11 @@ impl Substitutions {
     }
 
     #[inline]
-    fn take_pending(&mut self) -> Vec<Provenance> {
-        self.pending_pool.pop().unwrap_or_default()
-    }
-
-    #[inline]
     fn recycle_pending(&mut self, mut buf: Vec<Provenance>) {
         if buf.capacity() > 0 && self.pending_pool.len() < 32 {
             buf.clear();
             self.pending_pool.push(buf);
         }
-    }
-}
-
-fn push_word_origins(pending: &mut Vec<Provenance>, mut word: OriginWord) {
-    while let Some(id) = word.pop() {
-        pending.push(Provenance::one(id));
     }
 }
 
@@ -174,12 +200,18 @@ impl Solver<'_, '_> {
                 }
                 Provenance::EMPTY
             }
+            origin => self.import_slot_origin(app, origin),
+        };
+        (Value { origin, ..value }, delivery)
+    }
+
+    fn import_slot_origin(&mut self, app: &Application<'_>, origin: Provenance) -> Provenance {
+        match origin {
             Provenance::Field(base, name) => {
                 Provenance::field(self.import_origin(app, Provenance::Known(base)), name)
             }
             origin => self.import_origin(app, origin),
-        };
-        (Value { origin, ..value }, delivery)
+        }
     }
 
     pub(super) fn import_origin(
@@ -190,7 +222,7 @@ impl Solver<'_, '_> {
         let mapped = match origin.members() {
             Members::Empty => return origin,
             Members::One(id) => self.import_object(app, id, None),
-            Members::Set(set) => self.import_set(app, set),
+            Members::Set(set) => self.import_set_node(app, set).0,
         };
         if origin.is_open() {
             self.facts.origins.join(mapped, Provenance::UNKNOWN)
@@ -199,218 +231,78 @@ impl Solver<'_, '_> {
         }
     }
 
-    /// Reentry can finish a leaf or fork while a member is being imported.
-    /// Once complete, only changed back edges can add new contributions,
-    /// propagating up any `Fork` parents that observed a provisional child.
-    fn import_set(&mut self, app: &Application<'_>, set: OriginSetId) -> Provenance {
-        self.import_set_node(app, set).0
-    }
-
+    // Before recursing, leave the current input visible to back edges. A recursive
+    // visit finishes the row, so only the innermost visit commits the step.
     fn import_set_node(
         &mut self,
         app: &Application<'_>,
         set: OriginSetId,
-    ) -> (Provenance, bool, SetImageId, bool) {
-        if let Some((row, mapped)) = self.facts.origins.substitutions.sets.get(set, app.sets)
-            && let Progress::Ready(value, unchanged) = mapped.progress
-            && mapped.pending.is_empty()
-        {
-            return (value, unchanged, row, mapped.cyclic);
-        }
+    ) -> (Provenance, Option<SetImageId>) {
         let Origins {
-            sets: origin_sets,
+            sets,
             substitutions,
             ..
         } = &mut self.facts.origins;
-        let (row, _) = substitutions.sets.bind(set, app.sets, || {
-            let progress = match origin_sets.node(set) {
-                OriginNode::Words((start, end)) => Progress::Words {
-                    start: start as u32,
-                    cur: start as u32,
-                    end: end as u32,
+        let (row, _) = substitutions.sets.bind(set, app.sets, || SetImage {
+            progress: match sets.node(set) {
+                OriginNode::Words((cur, end)) => Progress::Words {
+                    cur,
+                    end,
                     active: OriginWord::empty(),
-                    current: None,
-                    identity: Identity::Fresh,
                 },
-                OriginNode::Fork(_, [left, right]) => Progress::Fork {
-                    left,
-                    right,
-                    mapped_left: None,
-                },
-            };
-            SetImage {
-                progress,
-                pending: Vec::new(),
-                cyclic: false,
-            }
+                OriginNode::Fork(_, children) => Progress::Children(children.map(Some)),
+            },
+            pending: substitutions.pending_pool.pop().unwrap_or_default(),
+            cyclic: false,
         });
         loop {
             let origins = &mut self.facts.origins;
             let mapped = origins.substitutions.sets.at(row);
-            match &mut mapped.progress {
-                Progress::Ready(value, unchanged) if mapped.pending.is_empty() => {
-                    return (*value, *unchanged, row, mapped.cyclic);
+            let mut cursor = mapped.progress;
+            let value = match &mut cursor {
+                Progress::Ready(value) if mapped.pending.is_empty() => {
+                    return (*value, mapped.cyclic.then_some(row));
                 }
-                Progress::Ready(value, _) => {
+                Progress::Ready(value) => {
                     mapped.pending.push(*value);
+                    None
                 }
-                Progress::Fork {
-                    left,
-                    right,
-                    mapped_left,
-                } => {
-                    let (left, right, left_done) = (*left, *right, *mapped_left);
-                    if let Some((left_val, left_unchanged)) = left_done {
-                        let (right_val, right_unchanged, child_row, child_cyclic) =
-                            self.import_set_node(app, right);
-                        if child_cyclic {
-                            self.facts
-                                .origins
-                                .substitutions
-                                .link_dependent(child_row, row);
-                        }
-                        let origins = &mut self.facts.origins;
-                        let mapped = origins.substitutions.sets.at(row);
-                        if !matches!(mapped.progress, Progress::Fork { .. }) {
-                            continue;
-                        }
-                        let (value, unchanged) =
-                            if left_unchanged && right_unchanged && mapped.pending.is_empty() {
-                                (Provenance::Known(Members::Set(set)), true)
-                            } else if mapped.pending.is_empty() {
-                                let value = origins.join(left_val, right_val);
-                                (value, value == Provenance::Known(Members::Set(set)))
-                            } else {
-                                mapped.pending.push(left_val);
-                                mapped.pending.push(right_val);
-                                let terms = std::mem::take(&mut mapped.pending);
-                                let value = origins.union(&terms);
-                                origins.substitutions.recycle_pending(terms);
-                                (value, value == Provenance::Known(Members::Set(set)))
-                            };
-                        let mapped = origins.substitutions.sets.at(row);
-                        mapped.progress = Progress::Ready(value, unchanged);
-                        return (value, unchanged, row, mapped.cyclic);
+                Progress::Words { cur, end, active } => {
+                    while active.is_empty() && *cur < *end {
+                        *active = origins.sets.pool()[*cur];
+                        *cur += 1;
                     }
-                    let (val, unchanged, child_row, child_cyclic) = self.import_set_node(app, left);
-                    if child_cyclic {
-                        self.facts
-                            .origins
-                            .substitutions
-                            .link_dependent(child_row, row);
-                    }
-                    let mapped = self.facts.origins.substitutions.sets.at(row);
-                    if let Progress::Fork { mapped_left, .. } = &mut mapped.progress {
-                        *mapped_left = Some((val, unchanged));
-                    }
-                    continue;
+                    active
+                        .pop()
+                        .map(|id| self.import_object(app, id, Some(row)))
                 }
-                Progress::Words {
-                    start,
-                    cur,
-                    end,
-                    active,
-                    current,
-                    identity,
-                } => {
-                    let id = match *current {
-                        Some(id) => Some(id),
-                        None => loop {
-                            if let Some(id) = active.pop() {
-                                break Some(id);
-                            }
-                            if *cur == *end {
-                                break None;
-                            }
-                            *active = origins.sets.pool()[*cur as usize];
-                            *cur += 1;
-                        },
-                    };
-                    if let Some(id) = id {
-                        *current = Some(id);
-                        let next = self.import_object(app, id, Some(row));
-                        let origins = &mut self.facts.origins;
-                        let needs_buf = matches!(
-                            origins.substitutions.sets.at(row).progress,
-                            Progress::Words {
-                                identity: Identity::Fresh | Identity::Matched,
-                                ..
-                            }
-                        ) && next != Provenance::one(id)
-                            && origins.substitutions.sets.at(row).pending.capacity() == 0;
-                        let recycled = needs_buf.then(|| origins.substitutions.take_pending());
-                        let mapped = origins.substitutions.sets.at(row);
-                        if let Progress::Words {
-                            start,
-                            cur,
-                            current,
-                            identity,
-                            ..
-                        } = &mut mapped.progress
-                        {
-                            *current = None;
-                            if *identity != Identity::Changed {
-                                if next == Provenance::one(id) {
-                                    *identity = Identity::Matched;
-                                    continue;
-                                }
-                                if let Some(buf) = recycled {
-                                    mapped.pending = buf;
-                                }
-                                let had_prior = *identity == Identity::Matched;
-                                *identity = Identity::Changed;
-                                if had_prior {
-                                    let cur_word = (*cur - 1) as usize;
-                                    let pool = origins.sets.pool();
-                                    for &word in &pool[*start as usize..cur_word] {
-                                        push_word_origins(&mut mapped.pending, word);
-                                    }
-                                    push_word_origins(
-                                        &mut mapped.pending,
-                                        pool[cur_word].before(id),
-                                    );
-                                }
-                            }
-                            if next != Provenance::Pending && mapped.pending.last() != Some(&next) {
-                                mapped.pending.push(next);
-                            }
+                Progress::Children([first, last]) => {
+                    first.take().or_else(|| last.take()).map(|child| {
+                        let (value, dependency) = self.import_set_node(app, child);
+                        if let Some(child) = dependency {
+                            self.facts.origins.substitutions.link_dependent(child, row);
                         }
-                        continue;
-                    }
-                    let (start, end, was_identity) = (
-                        *start as usize,
-                        *end as usize,
-                        *identity != Identity::Changed,
-                    );
-                    if was_identity && mapped.pending.is_empty() {
-                        let pool = origins.sets.pool();
-                        let value = if end - start == 1 {
-                            let mut word = pool[start];
-                            match word.pop() {
-                                Some(id) if word.is_empty() => Provenance::one(id),
-                                _ => Provenance::Known(Members::Set(set)),
-                            }
-                        } else {
-                            Provenance::Known(Members::Set(set))
-                        };
-                        let mapped = origins.substitutions.sets.at(row);
-                        mapped.progress = Progress::Ready(value, true);
-                        return (value, true, row, mapped.cyclic);
-                    }
-                    if was_identity {
-                        for &word in &origins.sets.pool()[start..end] {
-                            push_word_origins(&mut mapped.pending, word);
-                        }
+                        value
+                    })
+                }
+            };
+            if let Some(next) = value {
+                let mapped = self.facts.origins.substitutions.sets.at(row);
+                if !matches!(mapped.progress, Progress::Ready(_)) {
+                    mapped.progress = cursor;
+                    if next != Provenance::Pending && mapped.pending.last() != Some(&next) {
+                        mapped.pending.push(next);
                     }
                 }
+                continue;
             }
-            let terms = std::mem::take(&mut mapped.pending);
+            let origins = &mut self.facts.origins;
+            let terms = std::mem::take(&mut origins.substitutions.sets.at(row).pending);
             let value = origins.union(&terms);
             origins.substitutions.recycle_pending(terms);
-            let unchanged = value == Provenance::Known(Members::Set(set));
             let mapped = origins.substitutions.sets.at(row);
-            mapped.progress = Progress::Ready(value, unchanged);
-            return (value, unchanged, row, mapped.cyclic);
+            mapped.progress = Progress::Ready(value);
+            return (value, mapped.cyclic.then_some(row));
         }
     }
 
@@ -426,14 +318,14 @@ impl Solver<'_, '_> {
             self.facts.origins.work.imports += 1;
         }
         let objects = &mut self.facts.origins.substitutions.objects;
-        if let Some((row, image)) = objects.get(id, app.objects) {
-            return match *image {
-                Image::Known(origin) => origin,
-                Image::Visiting => self.import_cyclic_object(app, id, row, subscriber),
-            };
+        let (row, fresh) = objects.bind(id, app.objects, || Image::Visiting);
+        if fresh {
+            return self.instantiate_object(app, id, row);
         }
-        let (row, _) = objects.bind(id, app.objects, || Image::Visiting);
-        self.instantiate_object(app, id, row)
+        match *objects.at(row) {
+            Image::Known(origin) => origin,
+            Image::Visiting => self.import_cyclic_object(app, id, row, subscriber),
+        }
     }
 
     #[cold]
@@ -533,14 +425,12 @@ impl Solver<'_, '_> {
                 }
             },
             Origin::Alloc(site) => {
-                let callback = self.active_callback(reader);
-                let outer = actuals
-                    .site
-                    .context
-                    .map_or(u32::MAX, |(edge, _)| edge.raw());
-                let sync_key = (callback, app.edge, outer, id);
-                let cached = self.facts.origins.synced_allocs.get(&sync_key).copied();
-                let base = match cached {
+                let cached = self.facts.origins.scopes[reader]
+                    .transfers
+                    .rows
+                    .get(&(app.transfer, id))
+                    .cloned();
+                let base = match &cached {
                     Some(entry) => Provenance::one(entry.object),
                     None => self
                         .facts
@@ -548,21 +438,15 @@ impl Solver<'_, '_> {
                 };
                 *self.facts.origins.substitutions.objects.at(row) = Image::Known(base);
                 if let Some(entry) = cached
-                    && self.alloc_sync_hit(app, reader, id, entry)
+                    && self.alloc_sync_hit(app, id, entry)
                 {
                     return base;
                 }
-                let object = &self.facts.origins.objects[id];
-                if object.slots.is_none()
-                    && !object.visibility.exposed()
-                    && object.calls[0] != Interest::Waiting
-                    && object.calls[1] != Interest::Waiting
-                    && !self.facts.origins.inventories.has_demands(id)
-                {
+                if self.facts.origins.has_no_transfer(id) {
                     self.facts.subscriptions.read(reader, Fact::Origin(id));
                     return base;
                 }
-                self.transfer_slots(app, id, base, Some((sync_key, cached)));
+                self.transfer_slots(app, id, base);
                 return base;
             }
             Origin::Invoke(call) => self.apply_callback(call, Some(app)),
@@ -632,7 +516,7 @@ impl Solver<'_, '_> {
         origin
     }
 
-    fn allocated_slot_synced(
+    fn synced_slot(
         &mut self,
         caller: InstanceId,
         (id, object): (OriginId, OriginId),
@@ -640,116 +524,55 @@ impl Solver<'_, '_> {
         slot: LocId,
         value: Value,
         class: bool,
-    ) -> bool {
-        debug_assert!(matches!(
-            self.facts.origins.objects[object].name,
-            Origin::Alloc(_)
-        ));
+    ) -> Option<Expected> {
         if self.types.has_layout(value.ty)
             || matches!(key, Selector::Sent | Member(Getter | Setter, _))
         {
-            return false;
+            return None;
         }
-        let self_slot = object == id && key == orig_key && self.facts.values[slot] == value;
-        if !class && matches!(key, Member(Data, Property::Field(_))) {
-            let storage = if self_slot {
-                if !self.facts.origins.has_overlapping_slots(id) {
-                    Some(slot)
-                } else {
-                    self.facts.origins.sole_slot(id, key)
-                }
-            } else {
-                self.facts
-                    .origins
-                    .sole_slot(object, key)
-                    .filter(|&storage| self.facts.values[storage] == value)
-            };
-            let Some(storage) = storage else {
-                return false;
-            };
-            if !self_slot {
-                self.facts.subscriptions.read(caller, Fact::Origin(object));
-                self.facts
-                    .subscriptions
-                    .read(caller, Fact::Storage(storage));
-            }
-            return true;
+        let field = !class && matches!(key, Member(Data, Property::Field(_)));
+        let observe =
+            field || !class && matches!(key, Selector::CollectionKey | Selector::CollectionValue);
+        let same = object == id && key == orig_key && self.facts.values[slot] == value;
+        if same && (!field || !self.facts.origins.has_overlapping_slots(id)) {
+            return Some(Expected::Stored(slot));
         }
-        if !class && matches!(key, Selector::CollectionKey | Selector::CollectionValue) {
-            if self_slot {
-                return true;
-            }
-            let Some(storage) = self.facts.origins.lookup(object, key) else {
-                return false;
-            };
-            if self.facts.values[storage] != value {
-                return false;
-            }
+        if !observe && value == Value::pending(Ty::BOTTOM) && !matches!(key, Selector::Capture(_)) {
+            return Some(Expected::Pending);
+        }
+        let storage = if field {
+            self.facts.origins.sole_slot(object, key)
+        } else {
+            self.facts.origins.lookup(object, key)
+        };
+        let storage = storage.filter(|&loc| self.facts.values[loc] == value)?;
+        if observe && !same {
             self.facts.subscriptions.read(caller, Fact::Origin(object));
             self.facts
                 .subscriptions
                 .read(caller, Fact::Storage(storage));
-            return true;
         }
-        self_slot
-            || (value == Value::pending(Ty::BOTTOM) && !matches!(key, Selector::Capture(_)))
-            || self
-                .facts
-                .origins
-                .lookup(object, key)
-                .is_some_and(|storage| self.facts.values[storage] == value)
+        Some(Expected::Stored(storage))
     }
 
-    #[inline]
-    fn active_callback(&self, owner: InstanceId) -> u32 {
-        match self.facts.subscriptions.active_site {
-            Some((site_owner, Some(Point::Invocation(call)))) if site_owner == owner => call.raw(),
-            _ => u32::MAX,
-        }
-    }
-
-    fn alloc_sync_hit(
-        &mut self,
-        app: &Application<'_>,
-        caller: InstanceId,
-        id: OriginId,
-        cached: SyncedAlloc,
-    ) -> bool {
-        let object = cached.object;
-        let src_rev = self.facts.origins.objects[id].rev;
-        let dst_rev = self.facts.origins.objects[object].rev;
-        if cached.src_rev != src_rev
-            || cached.dst_rev != dst_rev
-            || cached.reader_gen != self.facts.origins.instance_gen(caller)
-        {
+    fn alloc_sync_hit(&mut self, app: &Application<'_>, id: OriginId, cached: SyncedAlloc) -> bool {
+        let revision = cached.revision;
+        if self.facts.origins.revision(id, cached.object) != revision {
             return false;
         }
-        let start = cached.start as usize;
-        let end = start + cached.len as usize;
-        for index in start..end {
-            let entry = self.facts.origins.synced_slots[index];
-            let raw = self.facts.values[entry.slot].origin;
-            let mapped = match raw {
-                Provenance::Field(base, name) => {
-                    Provenance::field(self.import_origin(app, Provenance::Known(base)), name)
-                }
-                origin => self.import_origin(app, origin),
+        for &(slot, expected) in cached.slots.as_slice() {
+            let expected = match expected {
+                Expected::Pending => Provenance::Pending,
+                Expected::Stored(dest) => self.facts.values[dest].origin,
             };
-            if mapped != entry.expected {
+            if self.import_slot_origin(app, self.facts.values[slot].origin) != expected {
                 return false;
             }
         }
-        self.facts.origins.objects[id].rev == src_rev
-            && self.facts.origins.objects[object].rev == dst_rev
+        self.facts.origins.revision(id, cached.object) == revision
     }
 
-    pub(super) fn transfer_slots(
-        &mut self,
-        app: &Application<'_>,
-        id: OriginId,
-        base: Provenance,
-        sync_target: Option<(AllocSyncKey, Option<SyncedAlloc>)>,
-    ) {
+    pub(super) fn transfer_slots(&mut self, app: &Application<'_>, id: OriginId, base: Provenance) {
         let caller = app.actuals.site.owner;
         let name = self.facts.origins.objects[id].name;
         let allocated = matches!(name, Origin::Alloc(_));
@@ -765,17 +588,12 @@ impl Solver<'_, '_> {
         };
         let accepts_demands = self.facts.origins.objects[id].accepts_caller_properties(timing)
             && self.facts.origins.inventories.has_demands(id);
-        let mut cacheable = sync_target.is_some()
-            && dest_alloc.is_some()
+        let start = dest_alloc.map(|object| (object, self.facts.origins.revision(id, object)));
+        let mut cacheable = start.is_some()
             && !accepts_demands
-            && self.facts.origins.objects[id].calls[0] != Interest::Waiting
-            && self.facts.origins.objects[id].calls[1] != Interest::Waiting;
-        let start_revs = dest_alloc.map(|object| {
-            (
-                self.facts.origins.objects[id].rev,
-                self.facts.origins.objects[object].rev,
-            )
-        });
+            && !self.facts.origins.objects[id]
+                .calls
+                .contains(&Interest::Waiting);
         if self.facts.origins.objects[id].visibility.exposed() && base != Provenance::one(id) {
             self.expose(base);
         }
@@ -791,7 +609,7 @@ impl Solver<'_, '_> {
         }
         let class =
             allocated && matches!(self.allocation_site(id), Some(SiteResolution::ClassNew(_)));
-        let mut dynamic_slots = smallvec::SmallVec::<[SyncedSlot; 4]>::new();
+        let mut slots = Checks::new();
         let mut rows = Cursor::All(self.facts.origins.objects[id].slots);
         while let Some((orig_key, slot)) = rows.entry(&self.facts.origins.slots) {
             if cacheable && has_argument_key(orig_key) {
@@ -805,49 +623,21 @@ impl Solver<'_, '_> {
                 }
                 continue;
             }
+            let (value, delivery) = self.import_value(app, slot);
             if let Some(object) = dest_alloc {
-                let raw = self.facts.values[slot];
-                let value = if matches!(
-                    raw.origin,
-                    Provenance::Pending | Provenance::EMPTY | Provenance::UNKNOWN
-                ) {
-                    self.facts.subscriptions.read(caller, Fact::Storage(slot));
-                    if self.allocated_slot_synced(
-                        caller,
-                        (id, object),
-                        (orig_key, key),
-                        slot,
-                        raw,
-                        class,
-                    ) {
-                        continue;
-                    }
-                    cacheable = false;
-                    raw
-                } else {
-                    if matches!(raw.origin, Provenance::Parameter(_)) {
-                        cacheable = false;
-                    }
-                    let (value, _) = self.import_value(app, slot);
-                    if self.allocated_slot_synced(
-                        caller,
-                        (id, object),
-                        (orig_key, key),
-                        slot,
-                        value,
-                        class,
-                    ) {
-                        if cacheable {
-                            dynamic_slots.push(SyncedSlot {
-                                slot,
-                                expected: value.origin,
-                            });
+                if let Some(expected) =
+                    self.synced_slot(caller, (id, object), (orig_key, key), slot, value, class)
+                {
+                    if cacheable {
+                        match self.facts.values[slot].origin {
+                            Provenance::Pending | Provenance::EMPTY | Provenance::UNKNOWN => {}
+                            Provenance::Parameter(_) => cacheable = false,
+                            _ => slots.push((slot, expected)),
                         }
-                        continue;
                     }
-                    cacheable = false;
-                    value
-                };
+                    continue;
+                }
+                cacheable = false;
                 self.store(caller, base, key, value);
                 match key {
                     // Only demand travels back. Keep the argument in the caller until substitution.
@@ -871,7 +661,6 @@ impl Solver<'_, '_> {
                 }
                 continue;
             }
-            let (value, delivery) = self.import_value(app, slot);
             self.import_effect(delivery, |solver| {
                 solver.mutate(caller, Value::dynamic(base), key, value);
             });
@@ -883,35 +672,21 @@ impl Solver<'_, '_> {
             }
         }
         if cacheable
-            && let (Some((sync_key, prior)), Some(object), Some((src_rev, dst_rev))) =
-                (sync_target, dest_alloc, start_revs)
-            && self.facts.origins.objects[id].rev == src_rev
-            && self.facts.origins.objects[object].rev == dst_rev
-            && let Ok(len) = u16::try_from(dynamic_slots.len())
+            && let Some((object, revision)) = start
+            && revision.source != u32::MAX
+            && revision.dest != u32::MAX
+            && revision == self.facts.origins.revision(id, object)
         {
-            let start = match prior {
-                Some(prev) if prev.len >= len => {
-                    let s = prev.start as usize;
-                    self.facts.origins.synced_slots[s..s + len as usize]
-                        .copy_from_slice(&dynamic_slots);
-                    prev.start
-                }
-                _ => {
-                    let s = self.facts.origins.synced_slots.len() as u32;
-                    self.facts.origins.synced_slots.extend(dynamic_slots);
-                    s
-                }
-            };
-            let reader_gen = self.facts.origins.instance_gen(caller);
-            self.facts.origins.synced_allocs.insert(
-                sync_key,
+            self.facts.origins.scopes[caller].transfers.rows.insert(
+                (app.transfer, id),
                 SyncedAlloc {
                     object,
-                    src_rev,
-                    dst_rev,
-                    start,
-                    len,
-                    reader_gen,
+                    revision,
+                    slots: match slots.as_slice() {
+                        [] => SlotChecks::Empty,
+                        &[one] => SlotChecks::One(one),
+                        _ => SlotChecks::Many(std::rc::Rc::new(slots)),
+                    },
                 },
             );
         }
@@ -964,7 +739,7 @@ fn recursive_set_includes_each_back_edge_once() {
                 }
             }
             let actuals = Actuals::plain(site, &[]);
-            let app = s.facts.origins.substitutions.enter(edge, edge, actuals);
+            let app = s.facts.enter_application(edge, edge, actuals);
             let before = s.facts.origins.work.imports;
             let observed = s.import_origin(&app, sources);
             let count = s.facts.origins.work.imports;
@@ -987,15 +762,64 @@ fn recursive_set_includes_each_back_edge_once() {
                 let args: Vec<_> = params.iter().copied().map(Value::dynamic).collect();
                 let identity = s.facts.origins.union(&params);
                 let sets_before = s.facts.origins.sets.len();
-                let id_app =
-                    s.facts
-                        .origins
-                        .substitutions
-                        .enter(edge, edge, Actuals::plain(site, &args));
+                let id_app = s
+                    .facts
+                    .enter_application(edge, edge, Actuals::plain(site, &args));
                 assert_eq!(s.import_origin(&id_app, identity), identity);
                 assert_eq!(s.facts.origins.sets.len(), sets_before);
                 s.facts.origins.substitutions.leave(id_app);
             }
         });
     }
+}
+
+#[test]
+fn allocation_transfers_follow_new_slots_actuals_and_subscriptions() {
+    super::super::tests::inspect("", |s, owner| {
+        s.facts.subscriptions.active_site = Some((owner, None));
+        let site = Site::new(owner, Operation::Recursive);
+        let edge = super::super::tests::call_edge(s, owner, 0);
+        let [formal, first, second] = [0, 1, 2].map(|i| s.facts.input(owner, Port::Parameter(i)));
+        let base = s.facts.allocation(site);
+        let apply = |s: &mut Solver<'_, '_>, arg| {
+            let args = [Value::dynamic(arg)];
+            let app = s
+                .facts
+                .enter_application(edge, edge, Actuals::plain(site, &args));
+            let mapped = s.import_origin(&app, base);
+            s.facts.origins.substitutions.leave(app);
+            let Provenance::Known(Members::One(id)) = mapped else {
+                panic!()
+            };
+            id
+        };
+        for i in 0..16 {
+            s.store(
+                owner,
+                base,
+                Member(Data, Property::Item(i)),
+                Value::dynamic(formal),
+            );
+            apply(s, first);
+            apply(s, first);
+            let transfers = &s.facts.origins.scopes[owner].transfers.rows;
+            assert_eq!(transfers.len(), 1);
+            assert_eq!(
+                transfers.values().next().unwrap().slots.as_slice().len(),
+                i as usize + 1
+            );
+        }
+        let target = apply(s, second);
+        let both = s.facts.origins.join(first, second);
+        for i in 0..16 {
+            let slot = s
+                .facts
+                .origins
+                .lookup(target, Member(Data, Property::Item(i)))
+                .unwrap();
+            assert_eq!(s.facts.values[slot].origin, both);
+        }
+        s.facts.origins.retire_instance(owner);
+        assert!(s.facts.origins.scopes[owner].transfers.rows.is_empty());
+    });
 }

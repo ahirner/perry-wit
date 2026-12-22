@@ -724,7 +724,9 @@ export function assignPropertyWithLength(target: unknown, name: unknown, value: 
   if (Array.isArray(target) && name === "length" && isObject(value)) {
     const own: any = Object.getOwnPropertyDescriptor(target, "length");
     if (own !== undefined && own.writable) {
-      value = arrayLength(value);
+      // Coercion can freeze length. Finish the original Set with its value-only descriptor.
+      Object.defineProperty(target, name, { value: arrayLength(value) });
+      return value;
     }
   }
   return assignProperty(target, name, value);

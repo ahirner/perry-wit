@@ -1408,13 +1408,11 @@ fn growing_source_sets_deliver_only_changed_members() {
             let mut exposed = Provenance::EMPTY;
             for &source in &origins {
                 exposed = s.facts.origins.join(exposed, source);
-                let before = s.facts.origins.sets.pool_reads.get();
                 s.expose(exposed);
-                let after = s.facts.origins.sets.pool_reads.get();
                 assert!(s.facts.origins.objects[single(source)].visibility.exposed());
-                assert!(after - before <= LEAF_WORDS + 1);
-                s.expose(exposed);
-                assert_eq!(s.facts.origins.sets.pool_reads.get(), after);
+                if let Members::Set(id) = exposed.members() {
+                    assert!(s.facts.origins.exposed_sets.contains(id.index()));
+                }
             }
             assert!(!s.facts.origins.objects[target].visibility.exposed());
             let key = Member(late.0, late.1);

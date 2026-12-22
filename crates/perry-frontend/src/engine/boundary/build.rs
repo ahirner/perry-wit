@@ -160,7 +160,7 @@ impl<'h> ModuleIndex<'h> {
                         .map(|f| (f, scan.types.intern_hir(ctx, &f.ty, true)))
                         .collect(),
                     members: Vec::new(),
-                    effective_members: Default::default(),
+                    descriptors: Default::default(),
                     static_fields: Default::default(),
                     per_evaluation: false,
                 },
@@ -306,14 +306,20 @@ impl<'h> ModuleIndex<'h> {
                 }
             }
         }
-        let class_ids: Vec<ClassId> = idx.classes.keys().copied().collect();
-        for cid in class_ids {
-            for &(member, template) in &idx.classes[&cid].members {
+        for (&cid, class) in &mut idx.classes {
+            for &(member, template) in &class.members {
                 if member.private() || member.kind == MemberKind::Method {
                     idx.class_member_activation
                         .insert(template, (cid, member.home));
                 }
-                if !member.private() && member.kind == MemberKind::Method {
+                if member.private() {
+                    continue;
+                }
+                class.descriptors[member.home as usize]
+                    .entry(member.name)
+                    .or_default()
+                    .push((member.kind, template));
+                if member.kind == MemberKind::Method {
                     idx.class_methods_by_name
                         .entry(member.name)
                         .or_default()
@@ -324,36 +330,6 @@ impl<'h> ModuleIndex<'h> {
                     }
                 }
             }
-            let effective = [ClassHome::Prototype, ClassHome::Constructor].map(|home| {
-                let mut resolved = ClassMembers::default();
-                let mut seen = FxHashSet::default();
-                for ancestor in idx.ancestry(cid) {
-                    let start = resolved.all.len();
-                    for &(member, template) in &idx.classes[&ancestor].members {
-                        if member.home != home || member.private() || seen.contains(member.name) {
-                            continue;
-                        }
-                        resolved.all.push((member.kind, member.name, template));
-                        resolved
-                            .by_name
-                            .entry(member.name)
-                            .or_default()
-                            .push((member.kind, template));
-                        if crate::engine::types::numeric_name(member.name) {
-                            resolved.numeric.push((
-                                perry_mir::array_index(member.name.as_bytes()),
-                                member.kind,
-                                template,
-                            ));
-                        }
-                    }
-                    for &(_, name, _) in &resolved.all[start..] {
-                        seen.insert(name);
-                    }
-                }
-                resolved
-            });
-            idx.classes[&cid].effective_members = effective;
         }
         let mut static_fields = HashMap::new();
         for class in idx.classes.values_mut() {

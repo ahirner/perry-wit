@@ -83,6 +83,7 @@ proof fn incremental(local: Seq<Key>, before: Seq<Key>, delta: Seq<Key>, future:
     received(summary(before), delta); received(local, before + delta); received(local, before);
 }
 
+#[verifier::spinoff_prover]
 proof fn extend_summary(local: Seq<Key>, visible: Seq<Key>, key: Key)
     requires projected(local, visible),
     ensures

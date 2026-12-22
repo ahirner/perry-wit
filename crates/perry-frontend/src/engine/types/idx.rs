@@ -39,17 +39,6 @@ impl<K: Idx, I: sealed::MintIdx + Ord, V> Scoped<K, I, V> {
         self.stack.next_id()
     }
 
-    #[inline]
-    pub(in crate::engine) fn get(&self, key: K, start: I) -> Option<(I, &V)> {
-        let cur = *self.current.get(key)?;
-        if cur > start.raw() {
-            let row = I::from_usize((cur - 1) as usize);
-            Some((row, &self.stack[row].2))
-        } else {
-            None
-        }
-    }
-
     /// Return the current frame’s row and whether this call created it.
     #[inline]
     pub(in crate::engine) fn bind(

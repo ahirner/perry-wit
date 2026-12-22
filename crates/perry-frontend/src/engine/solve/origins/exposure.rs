@@ -1,6 +1,7 @@
 //! Exposed storage is indexed in the scope that can name it. Calls substitute
 //! those names before a retained operation can reach the caller's objects.
 use super::*;
+use perry_mir::worklist::read_slice;
 
 mod closure;
 
@@ -39,12 +40,16 @@ impl closure::ExposeTarget for Solver<'_, '_> {
 impl Solver<'_, '_> {
     fn with_exposure_dag<R>(
         &mut self,
-        f: impl FnOnce(closure::OriginDag<'_>, &mut Bitmap, &mut Self) -> R,
+        f: impl FnOnce(&mut closure::OriginDag<'_>, &mut Bitmap, &mut Self) -> R,
     ) -> R {
         let sets = std::mem::take(&mut self.facts.origins.sets);
         let mut marks = std::mem::take(&mut self.facts.origins.exposed_sets);
         let (nodes, words) = sets.view();
-        let out = f(closure::OriginDag { nodes, words }, &mut marks, self);
+        let mut dag = closure::OriginDag {
+            nodes: read_slice(nodes),
+            words: read_slice(words),
+        };
+        let out = f(&mut dag, &mut marks, self);
         debug_assert_eq!(self.facts.origins.sets.len(), 0);
         self.facts.origins.sets = sets;
         self.facts.origins.exposed_sets = marks;
@@ -61,8 +66,7 @@ impl Solver<'_, '_> {
             _ => {}
         }
         self.with_exposure_dag(|dag, marks, solver| {
-            let mut visits = closure::Visits::empty();
-            closure::close(dag, marks, solver, root, &mut visits);
+            closure::close(dag, marks, solver, root);
         });
     }
 
@@ -74,7 +78,7 @@ impl Solver<'_, '_> {
         }
     }
 
-    fn affects_array(&self, key: Property) -> bool {
+    pub(super) fn affects_array(&self, key: Property) -> bool {
         key.overlaps(Property::Element, self.types)
             || matches!(key, Property::Field(name) if self.types.name_str(name) == "length")
     }
@@ -252,15 +256,7 @@ impl Solver<'_, '_> {
                 }
             }
             let exposed = solver.with_exposure_dag(|dag, marks, solver| {
-                let mut visits = closure::Visits::empty();
-                closure::expose_written(
-                    dag,
-                    marks,
-                    solver,
-                    base,
-                    value.origin.members(),
-                    &mut visits,
-                )
+                closure::expose_written(dag, marks, solver, base, value.origin.members())
             });
             if exposed {
                 solver.observe_exposed_slot(key, value.ty);

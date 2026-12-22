@@ -96,30 +96,18 @@ impl Solver<'_, '_> {
         for (kind, id) in self.facts.origins.inventories.registered(target) {
             let reader = self.facts.origins.edges[edge].caller;
             let (current, unknown) = self.inventory_sources(reader, bases, kind);
-            if let Some(&(prior, propagated_unknown)) =
-                self.facts.origins.inventories.connected.get(&(edge, id))
-                && prior == current
-                && (unknown.is_none() || propagated_unknown)
-            {
-                continue;
-            }
-            let entry = self
+            let (prior, sent) = self
                 .facts
                 .origins
                 .inventories
                 .connected
                 .entry((edge, id))
                 .or_insert((Members::Empty, false));
-            let (prior, propagated_unknown) = *entry;
-            let send_unknown = if unknown.is_some() && !propagated_unknown {
-                entry.1 = true;
-                unknown
-            } else {
-                None
-            };
-            let delta = (prior != current).then(|| {
-                entry.0 = current;
-                Difference { current, prior }
+            let send_unknown = unknown.filter(|_| !*sent);
+            *sent |= send_unknown.is_some();
+            let delta = (*prior != current).then(|| Difference {
+                current,
+                prior: std::mem::replace(prior, current),
             });
             if let Some(key) = send_unknown {
                 self.facts.propagate(id, Input::Descriptor(key));

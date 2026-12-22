@@ -53,6 +53,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if !self.collapsed_closures.insert(tid.index()) {
             return;
         }
+        self.facts.subscriptions.changed = true;
         for &lidx in self.index.template_captures(tid) {
             let local = self.index.locals.rows[lidx];
             let cloc =

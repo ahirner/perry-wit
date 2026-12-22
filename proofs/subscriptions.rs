@@ -14,13 +14,13 @@ mod ordering {
     pub(super) open spec fn partitioned(s: Seq<Reader>, x: Reader, lo: int, hi: int) -> bool {
         &&& 0 <= lo <= hi <= s.len() && ordered(s)
         &&& forall |i: int| 0 <= i < lo ==> (#[trigger] s[i]).priority() < x.priority()
-        &&& forall |i: int| hi <= i < s.len() ==> (#[trigger] s[i]).priority() >= x.priority()
+        &&& forall |i: int| hi <= i < s.len() ==> (#[trigger] s[i]).priority() > x.priority()
     }
     pub(super) open spec fn inserted(a: Seq<Reader>, b: Seq<Reader>, x: Reader, i: usize) -> bool {
         ordered(b) && i < b.len() && b[i as int] == x && b.to_set() =~= a.to_set().insert(x)
     }
     pub(super) proof fn place(s: Seq<Reader>, x: Reader, i: int)
-        requires partitioned(s, x, i, i), i == s.len() || s[i] != x,
+        requires partitioned(s, x, i, i),
         ensures s.insert(i, x)[i] == x, ordered(s.insert(i, x)), s.insert(i, x).to_set() =~= s.to_set().insert(x),
     {
         reveal(ordered);

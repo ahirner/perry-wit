@@ -1,6 +1,14 @@
 //! Reads follow explicit prototype links. Copies and writes use only the receiver's slots.
 use super::*;
 
+fn member_part(kind: MemberKind) -> Part {
+    match kind {
+        MemberKind::Method => Data,
+        MemberKind::Getter => Getter,
+        MemberKind::Setter => Setter,
+    }
+}
+
 impl Solver<'_, '_> {
     pub(in crate::engine::solve) fn project(
         &mut self,
@@ -28,10 +36,7 @@ impl Solver<'_, '_> {
     }
 
     pub(super) fn lookup_chain(&mut self, reader: InstanceId, bases: Provenance) -> Provenance {
-        let active = match self.facts.subscriptions.active_site {
-            Some(site) if site.0 == reader => Reader::at(site),
-            _ => Reader::Body(reader),
-        };
+        let active = self.facts.subscriptions.reader(reader);
         let eval = self.facts.subscriptions.evaluation;
         let dynamic = match self.facts.origins.prototypes_checked {
             Some((r, e, d)) if r == active && e == eval => d,
@@ -184,8 +189,8 @@ impl Solver<'_, '_> {
         {
             return (origin, deferred);
         }
-        let mut sources = Vec::new();
-        let mut pending = Vec::new();
+        let mut sources = smallvec::SmallVec::<[Provenance; 3]>::new();
+        let mut pending = smallvec::SmallVec::<[Provenance; 3]>::new();
         let mut fields = FxHashMap::<_, Vec<Provenance>>::default();
         // Only a caller can supply a deferred projection. The module has none.
         let defer = self.facts.origins.module != Some(reader) && cached.is_none();
@@ -330,15 +335,20 @@ impl Solver<'_, '_> {
         let Some((class, home)) = self.origin_class(base) else {
             return;
         };
-        for &(kind, name, template) in &self.index.class(class).effective_members[home as usize].all
-        {
-            let part = match kind {
-                MemberKind::Method => Data,
-                MemberKind::Getter => Getter,
-                MemberKind::Setter => Setter,
-            };
-            let k = Property::Field(self.types.intern_name(name));
-            visit(self, part, k, template);
+        let mut owners = FxHashMap::default();
+        for owner in self.index.ancestry(class) {
+            for &(member, template) in &self.index.class(owner).members {
+                if member.home != home || member.private() {
+                    continue;
+                }
+                if self.index.class(class).parent.is_some()
+                    && *owners.entry(member.name).or_insert(owner) != owner
+                {
+                    continue;
+                }
+                let key = Property::Field(self.types.intern_name(member.name));
+                visit(self, member_part(member.kind), key, template);
+            }
         }
     }
 
@@ -350,16 +360,7 @@ impl Solver<'_, '_> {
         prop: Property,
         visit: &mut impl FnMut(&mut Self, BoxedId),
     ) {
-        let Some((class, home)) = self.origin_class(base) else {
-            return;
-        };
-        let members = &self.index.class(class).effective_members[home as usize];
-        let mut report = |solver: &mut Self, kind: MemberKind, template: TemplateId| {
-            let part = match kind {
-                MemberKind::Method => Data,
-                MemberKind::Getter => Getter,
-                MemberKind::Setter => Setter,
-            };
+        let mut report = |solver: &mut Self, part: Part, template: TemplateId| {
             if part_filter.is_none_or(|wanted| wanted == part) {
                 solver
                     .facts
@@ -372,30 +373,22 @@ impl Solver<'_, '_> {
         };
         match prop {
             Property::Field(name) => {
-                if let Some(entries) = members.by_name.get(self.types.name_str(name)) {
-                    for &(kind, template) in entries {
-                        report(self, kind, template);
-                    }
+                let Some((class, home)) = self.origin_class(base) else {
+                    return;
+                };
+                for (kind, template) in
+                    self.index
+                        .class_members(class, home, self.types.name_str(name))
+                {
+                    report(self, member_part(kind), template);
                 }
             }
             Property::Symbol(_) | Property::AnySymbol => {}
-            Property::Item(pos) => {
-                for &(item, kind, template) in &members.numeric {
-                    if item == Some(pos) {
-                        report(self, kind, template);
-                    }
+            _ => self.class_properties(base, |solver, part, key, template| {
+                if prop.overlaps(key, solver.types) {
+                    report(solver, part, template);
                 }
-            }
-            Property::Element => {
-                for &(_, kind, template) in &members.numeric {
-                    report(self, kind, template);
-                }
-            }
-            Property::Index | Property::Any | Property::Argument(_) => {
-                for &(kind, _, template) in &members.all {
-                    report(self, kind, template);
-                }
-            }
+            }),
         }
     }
 
@@ -531,13 +524,15 @@ impl Solver<'_, '_> {
     }
 
     pub(super) fn scalar_key(&mut self, ty: Ty) -> Option<Property> {
-        if ty == Ty::SYMBOL {
-            return Some(Property::AnySymbol);
+        use activation::Key;
+        match self.key(ty) {
+            Key::Name(name) => Some(Property::Field(self.types.intern_name(name.get(self.ctx)))),
+            Key::Number(Some(i)) | Key::IndexName(i) if i >= perry_mir::MAX_DENSE_LENGTH => {
+                Some(Property::Item(i))
+            }
+            _ if ty == Ty::SYMBOL => Some(Property::AnySymbol),
+            _ => None,
         }
-        if let activation::Key::Name(name) = self.key(ty) {
-            return Some(Property::Field(self.types.intern_name(name.get(self.ctx))));
-        }
-        None
     }
 
     pub(super) fn property_key(
@@ -573,7 +568,11 @@ impl Solver<'_, '_> {
         };
         if let Some(i) = position {
             return match kind {
-                TyKind::Array(_) | TyKind::Cell { .. } => Property::Element,
+                TyKind::Array(_) | TyKind::Cell { .. }
+                    if i < perry_mir::MAX_DENSE_LENGTH as usize =>
+                {
+                    Property::Element
+                }
                 TyKind::ClassInst(_) | TyKind::Object { .. } => {
                     Property::Field(self.types.intern_name(&i.to_string()))
                 }
@@ -900,11 +899,25 @@ impl Solver<'_, '_> {
                 return Provenance::EMPTY;
             }
         };
-        if self.type_may_be_array(base.ty)
-            && (key.overlaps(Property::Element, self.types)
-                || matches!(key, Property::Field(name) if self.types.name_str(name) == "length"))
-        {
+        if self.type_may_be_array(base.ty) && self.affects_array(key) {
             self.record_holes(site.owner, base.origin);
+            let indirect = match key {
+                Property::Item(i) => i >= perry_mir::MAX_DENSE_LENGTH,
+                Property::Field(name) if self.types.name_str(name) == "length" => {
+                    self.may_be_object(value.ty)
+                        || self.types.widened(value.ty) == Ty::STRING
+                        || matches!(access, hir_compat::Access::Assign(expr) if self.sparse_length(expr, value.ty))
+                }
+                _ => false,
+            };
+            if indirect {
+                self.store(
+                    site.owner,
+                    base.origin,
+                    Selector::Reconfigured(key),
+                    Value::scalar(Ty::VOID),
+                );
+            }
         }
         self.property_access(site, base.origin, base, key, PropertyOp::Set(value))
     }

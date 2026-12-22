@@ -199,7 +199,10 @@ pub(crate) extern "C" fn std_json_bytes_new(value: Json, offset: Json, length: J
 /// The elements of an array-like object, converted as typed array elements.
 fn array_like_bytes(value: Json) -> *mut u8 {
     use crate::bytes::*;
-    let result = std_bytes_new(view::to_length(value) as f64);
+    let Some(len) = view::to_length(value, true) else {
+        return null_mut();
+    };
+    let result = std_bytes_new(len as f64);
     for i in 0..std_bytes_length(result) as u32 {
         let Some(element) = to_number(std_json_index(value, f64::from(i))) else {
             return result;

@@ -1,3 +1,4 @@
+use crate::engine::types::OriginSetId;
 use crate::bitmap::word_members;
 use crate::closure::{Closure, closed};
 use crate::marks;
@@ -13,9 +14,9 @@ pub(super) open spec fn node_words(node: OriginNode) -> nat { match node { Origi
 #[verifier::inline] pub(super) open spec fn word_weight(nodes: Seq<OriginNode>) -> spec_fn(int) -> nat {
     |i: int| if 0 <= i < nodes.len() { node_words(nodes[i]) } else { 0 }
 }
-pub(super) open spec fn work_bounded(nodes: Seq<OriginNode>, m0: Bitmap, m1: Bitmap, v0: Visits, v1: Visits) -> bool {
-    marks::accounted(m0, m1, nodes.len(), marks::unit(), v0.nodes, v1.nodes)
-        && marks::accounted(m0, m1, nodes.len(), word_weight(nodes), v0.words, v1.words)
+pub(super) open spec fn work_bounded(nodes: Seq<OriginNode>, m0: Bitmap, m1: Bitmap, v0: OriginDag<'_>, v1: OriginDag<'_>) -> bool {
+    marks::accounted(m0, m1, nodes.len(), marks::unit(), v0.nodes.reads(), v1.nodes.reads())
+        && marks::accounted(m0, m1, nodes.len(), word_weight(nodes), v0.words.reads(), v1.words.reads())
 }
 proof fn mark_set_cost(nodes: Seq<OriginNode>, a: Bitmap, b: Bitmap, id: OriginSetId)
     requires id.0 < nodes.len(), nodes.len() <= usize::MAX, !marked(a, id), b.view() =~= a.view().insert(id.0 as usize),
@@ -31,7 +32,7 @@ proof fn mark_set_cost(nodes: Seq<OriginNode>, a: Bitmap, b: Bitmap, id: OriginS
 
 pub(super) struct Dag { pub(super) nodes: Seq<OriginNode>, pub(super) words: Seq<OriginWord> }
 impl OriginDag<'_> {
-    #[verifier::inline] pub(super) open spec fn view(self) -> Dag { Dag { nodes: self.nodes@, words: self.words@ } }
+    #[verifier::inline] pub(super) open spec fn view(self) -> Dag { Dag { nodes: self.nodes.items(), words: self.words.items() } }
 }
 impl Dag {
     pub(super) open spec fn valid(self) -> bool {
@@ -50,12 +51,7 @@ impl Dag {
     }
     pub(super) open spec fn members(self, m: Members) -> ISet<OriginId> { match m { Members::Empty => ISet::empty(), Members::One(id) => ISet::empty().insert(id), Members::Set(id) => self.node(id) } }
     pub(super) open spec fn slots_members(self, slots: Seq<Members>) -> ISet<OriginId> decreases slots.len() { if slots.len() == 0 { ISet::empty() } else { self.slots_members(slots.drop_last()) + self.members(slots.last()) } }
-    spec fn covered(self, base: ISet<OriginId>, stack: Seq<OriginSetId>, bound: nat) -> ISet<OriginId> {
-        base + ISet::new(|x: OriginId| exists |i: int| 0 <= i < stack.len() && (#[trigger] stack[i]).0 < bound && self.node(stack[i]).contains(x))
-    }
     pub(super) open spec fn marks_valid(self, marks: Bitmap, base: ISet<OriginId>) -> bool { forall |id: OriginSetId| #[trigger] marked(marks, id) ==> id.0 < self.nodes.len() && self.node(id) <= base }
-    spec fn marks_covered(self, marks: Bitmap, base: ISet<OriginId>, stack: Seq<OriginSetId>) -> bool { forall |id: OriginSetId| #[trigger] marked(marks, id) ==> id.0 < self.nodes.len() && self.node(id) <= self.covered(base, stack, id.0 as nat) }
-    spec fn stack_ok(self, m: ISet<OriginId>, stack: Seq<OriginSetId>) -> bool { forall |i: int| 0 <= i < stack.len() ==> { let s = #[trigger] stack[i]; s.0 < self.nodes.len() && self.node(s) <= m } }
 }
 
 pub(super) trait ExposeModel: Sized {
@@ -63,37 +59,30 @@ pub(super) trait ExposeModel: Sized {
     spec fn slot_origins(&self, id: OriginId) -> Seq<Members>;
 }
 
-struct Snap { marks: Bitmap, pending: Seq<OriginId>, visits: Visits }
 pub(super) open spec fn same_slots<T: ExposeModel>(a: &T, b: &T) -> bool { forall |x: OriginId| #[trigger] a.slot_origins(x) == b.slot_origins(x) }
 pub(super) open spec fn exposed_step<T: ExposeModel>(a: &T, b: &T, id: OriginId, oo: Seq<Members>, no: Seq<Members>) -> bool { same_slots(a, b) && b.exposed() == a.exposed().insert(id) && no == oo + a.slot_origins(id) }
 pub(super) open spec fn target_adj<T: ExposeModel>(d: Dag, t: &T) -> spec_fn(OriginId) -> ISet<OriginId> { |x: OriginId| d.slots_members(t.slot_origins(x)) }
-#[verifier::inline] pub(super) open spec fn marks_progress(nodes: Seq<OriginNode>, m0: Bitmap, m1: Bitmap, v0: Visits, v1: Visits) -> bool {
-    m0.view() <= m1.view() && (space() ==> marks::space_bounded(m0, m1, nodes.len())) && (work() ==> work_bounded(nodes, m0, m1, v0, v1))
+#[verifier::inline] pub(super) open spec fn marks_progress(nodes: Seq<OriginNode>, m0: Bitmap, m1: Bitmap, v0: OriginDag<'_>, v1: OriginDag<'_>) -> bool {
+    v0.view() == v1.view() && m0.view() <= m1.view() && (space() ==> marks::space_bounded(m0, m1, nodes.len())) && (work() ==> work_bounded(nodes, m0, m1, v0, v1))
 }
-#[verifier::inline] pub(super) open spec fn marks_ok(d: Dag, m0: Bitmap, m1: Bitmap, cov: ISet<OriginId>, v0: Visits, v1: Visits) -> bool {
+#[verifier::inline] pub(super) open spec fn marks_ok(d: Dag, m0: Bitmap, m1: Bitmap, cov: ISet<OriginId>, v0: OriginDag<'_>, v1: OriginDag<'_>) -> bool {
     d.marks_valid(m1, cov) && marks_progress(d.nodes, m0, m1, v0, v1)
-}
-spec fn dag_size(nodes: Seq<OriginNode>, id: OriginSetId) -> nat decreases id.0 {
-    if id.0 < nodes.len() { match nodes[id.0 as int] { OriginNode::Fork(_, c) if c[0].0 < id.0 && c[1].0 < id.0 => 1 + dag_size(nodes, c[0]) + dag_size(nodes, c[1]), _ => 1 } } else { 1 }
-}
-spec fn stack_weight(nodes: Seq<OriginNode>, stack: Seq<OriginSetId>) -> nat decreases stack.len() {
-    if stack.len() == 0 { 0 } else { stack_weight(nodes, stack.drop_last()) + dag_size(nodes, stack.last()) }
 }
 #[verifier::opaque] spec fn remaining_objects(exposed: ISet<OriginId>) -> nat {
     Set::<int>::range(0, u32::MAX as int + 1).filter(|i: int| !exposed.contains(OriginId(i as u32))).len()
 }
 
-// --- expand contracts & step proofs ---
+// Membership and ordered traversal of each word span
 
 pub(super) open spec fn words_span(words: Seq<OriginWord>, s: int, e: int) -> ISet<OriginId> decreases e - s {
     if e <= s { ISet::empty() } else { words_span(words, s, e - 1) + word_members(words[e - 1]) }
 }
 
 spec fn leaf_pre(words: Seq<OriginWord>, s: usize, e: usize) -> bool { s <= e && e <= words.len() && forall |i: int| s <= i < e ==> (#[trigger] words[i]).index.0 <= u32::MAX / 32 }
-spec fn leaf_inv(words: Seq<OriginWord>, exposed: ISet<OriginId>, bl: Seq<OriginId>, po: Seq<OriginId>, s: usize, e: usize, done: int, w0: Reads, w1: Reads) -> bool {
+spec fn leaf_inv(words: Seq<OriginWord>, exposed: ISet<OriginId>, bl: Seq<OriginId>, po: Seq<OriginId>, s: usize, e: usize, done: int, w0: ReadSlice<'_, OriginWord>, w1: ReadSlice<'_, OriginWord>) -> bool {
     let sp = words_span(words, s as int, s + done);
-    s <= e && e <= words.len() && 0 <= done <= e - s && bl.to_iset() <= po.to_iset() && po.to_iset() <= bl.to_iset() + sp
-        && sp <= exposed + po.to_iset() && (work() ==> w1.positions().len() == w0.positions().len() + done)
+    w0.items() == w1.items() && s <= e && e <= words.len() && 0 <= done <= e - s && bl.to_iset() <= po.to_iset() && po.to_iset() <= bl.to_iset() + sp
+        && sp <= exposed + po.to_iset() && (work() ==> w1.reads().positions().len() == w0.reads().positions().len() + done)
 }
 spec fn word_inv(words: Seq<OriginWord>, exposed: ISet<OriginId>, bl: Seq<OriginId>, po: Seq<OriginId>, s: usize, i: usize, cur: OriginWord) -> bool {
     let orig = words[i as int]; let cov = exposed + po.to_iset();
@@ -101,109 +90,24 @@ spec fn word_inv(words: Seq<OriginWord>, exposed: ISet<OriginId>, bl: Seq<Origin
         && words_span(words, s as int, i as int) <= cov && bl.to_iset() <= po.to_iset() && po.to_iset() <= bl.to_iset() + words_span(words, s as int, i as int + 1)
 }
 
-struct Walk { dag: Dag, target: ISet<OriginId>, exposed: ISet<OriginId>, start: Snap }
-#[verifier::inline] spec fn walk(d: Dag, m0: Bitmap, exposed: ISet<OriginId>, member: Members, p0: Seq<OriginId>, v0: Visits) -> Walk {
-    Walk { dag: d, target: d.members(member), exposed, start: Snap { marks: m0, pending: p0, visits: v0 } }
-}
-spec fn node_entered(nodes: Seq<OriginNode>, s1: Snap, s2: Snap, cur: OriginSetId) -> bool {
-    s1.marks.inserted(s2.marks, cur.0 as usize, true) && (work() ==>
-        s2.visits.nodes.positions().len() == s1.visits.nodes.positions().len() + 1
-        && s2.visits.words.positions().len() == s1.visits.words.positions().len() + node_words(nodes[cur.0 as int]))
+spec fn rank(m: Members) -> nat {
+    match m { Members::Set(id) => id.0 as nat + 1, _ => 0 }
 }
 
-impl Walk {
-    #[verifier::inline] spec fn base(self, s: Snap) -> ISet<OriginId> { self.exposed + s.pending.to_iset() }
-    spec fn state(self, s: Snap, stack: Seq<OriginSetId>) -> bool {
-        self.dag.valid() && marks_progress(self.dag.nodes, self.start.marks, s.marks, self.start.visits, s.visits)
-            && self.dag.stack_ok(self.target, stack) && self.start.pending.to_iset() <= s.pending.to_iset()
-            && s.pending.to_iset() <= self.start.pending.to_iset() + self.target
-            && self.target <= self.dag.covered(self.base(s), stack, self.dag.nodes.len()) && self.dag.marks_covered(s.marks, self.base(s), stack)
-    }
-    spec fn popped(self, s: Snap, rest: Seq<OriginSetId>, cur: OriginSetId) -> bool {
-        self.state(s, rest)
-            && (rest.len() == 0 ==> self.target <= self.base(s) && self.dag.marks_valid(s.marks, self.base(s)))
-            && (rest.len() > 0 ==> rest.last().0 < self.dag.nodes.len() && stack_weight(self.dag.nodes, rest) < stack_weight(self.dag.nodes, rest.push(cur)))
-    }
-    #[verifier::spinoff_prover]
-    proof fn advance(self, s1: Snap, s2: Snap, rest: Seq<OriginSetId>, cur: OriginSetId, next: Seq<OriginSetId>)
-        requires cur.0 < self.dag.nodes.len(), self.state(s1, rest.push(cur)), rest.len() <= next.len(),
-            forall |i: int| 0 <= i < rest.len() ==> #[trigger] next[i] == rest[i],
-            s1.pending.to_iset() <= s2.pending.to_iset(), s2.pending.to_iset() <= self.start.pending.to_iset() + self.target,
-            self.dag.node(cur) <= self.dag.covered(self.base(s2), next, cur.0 as nat),
-            forall |id: OriginSetId| #[trigger] marked(s2.marks, id) ==> id == cur || marked(s1.marks, id),
-            marks_progress(self.dag.nodes, self.start.marks, s2.marks, self.start.visits, s2.visits),
-            next != rest ==> self.dag.stack_ok(self.target, next),
-        ensures self.state(s2, next), next == rest ==> self.popped(s2, rest, cur),
-    {
-        let stack = rest.push(cur); let b0 = self.base(s1); let b1 = self.base(s2);
-        assert(stack.drop_last() =~= rest && stack.last() == cur);
-        if next == rest && rest.len() > 0 { assert(stack[rest.len() - 1] == rest.last()); }
-        assert forall |bound: nat, x: OriginId| self.dag.covered(b0, stack, bound).contains(x) implies self.dag.covered(b1, next, bound).contains(x) by {
-            if !b0.contains(x) {
-                let i = choose |i: int| 0 <= i < stack.len() && (#[trigger] stack[i]).0 < bound && self.dag.node(stack[i]).contains(x);
-                if i < rest.len() { assert(next[i] == stack[i]); } else if !b1.contains(x) {
-                    let j = choose |j: int| 0 <= j < next.len() && (#[trigger] next[j]).0 < cur.0 && self.dag.node(next[j]).contains(x);
-                    assert(next[j].0 < bound);
-                }
-            }
-        };
-        if next.len() == 0 { assert forall |bound: nat| self.dag.covered(b1, next, bound) =~= b1 by {}; }
-    }
-    proof fn step_skip(self, s: Snap, rest: Seq<OriginSetId>, cur: OriginSetId)
-        requires cur.0 < self.dag.nodes.len(), marked(s.marks, cur), self.state(s, rest.push(cur)), ensures self.popped(s, rest, cur),
-    {
-        let stack = rest.push(cur); let b = self.base(s);
-        assert(self.dag.node(cur) <= self.dag.covered(b, rest, cur.0 as nat)) by {
-            assert forall |x: OriginId| #[trigger] self.dag.node(cur).contains(x) implies self.dag.covered(b, rest, cur.0 as nat).contains(x) by {
-                if !b.contains(x) { let j = choose |j: int| 0 <= j < stack.len() && (#[trigger] stack[j]).0 < cur.0 && self.dag.node(stack[j]).contains(x); assert(j < rest.len() && rest[j] == stack[j]); }
-            }
-        };
-        self.advance(s, s, rest, cur, rest);
-    }
-    proof fn step_leaf(self, s1: Snap, s2: Snap, rest: Seq<OriginSetId>, cur: OriginSetId, s: usize, e: usize)
-        requires cur.0 < self.dag.nodes.len(), self.dag.nodes[cur.0 as int] == OriginNode::Words((s, e)),
-            self.state(s1, rest.push(cur)), node_entered(self.dag.nodes, s1, s2, cur),
-            s1.pending.to_iset() <= s2.pending.to_iset(), s2.pending.to_iset() <= s1.pending.to_iset() + words_span(self.dag.words, s as int, e as int),
-            words_span(self.dag.words, s as int, e as int) <= self.base(s2),
-        ensures self.popped(s2, rest, cur),
-    {
-        assert(rest.push(cur)[rest.len() as int] == cur && self.dag.node(cur) =~= words_span(self.dag.words, s as int, e as int));
-        if work() { mark_set_cost(self.dag.nodes, s1.marks, s2.marks, cur); }
-        self.advance(s1, s2, rest, cur, rest);
-    }
-    #[verifier::spinoff_prover]
-    proof fn step_fork(self, s1: Snap, s2: Snap, rest: Seq<OriginSetId>, cur: OriginSetId, l: OriginSetId, r: OriginSetId)
-        requires cur.0 < self.dag.nodes.len(), self.dag.nodes[cur.0 as int] matches OriginNode::Fork(_, [a, b]) && a == l && b == r,
-            self.state(s1, rest.push(cur)), node_entered(self.dag.nodes, s1, s2, cur), s2.pending == s1.pending,
-        ensures self.state(s2, rest.push(r).push(l)),
-            l.0 < self.dag.nodes.len() && stack_weight(self.dag.nodes, rest.push(r).push(l)) < stack_weight(self.dag.nodes, rest.push(cur)),
-    {
-        let stack = rest.push(cur); let ns = rest.push(r).push(l); let b = self.base(s1); let ri = rest.len() as int;
-        assert(stack.drop_last() =~= rest && ns.drop_last() =~= rest.push(r) && rest.push(r).drop_last() =~= rest && stack[ri] == cur);
-        assert(dag_size(self.dag.nodes, cur) == 1 + dag_size(self.dag.nodes, l) + dag_size(self.dag.nodes, r) && self.dag.node(cur) =~= self.dag.node(l) + self.dag.node(r));
-        assert(stack_weight(self.dag.nodes, rest.push(r)) == stack_weight(self.dag.nodes, rest) + dag_size(self.dag.nodes, r));
-        assert(stack_weight(self.dag.nodes, ns) == stack_weight(self.dag.nodes, rest.push(r)) + dag_size(self.dag.nodes, l));
-        assert(stack_weight(self.dag.nodes, stack) == stack_weight(self.dag.nodes, rest) + dag_size(self.dag.nodes, cur));
-        assert forall |i: int| 0 <= i < ns.len() implies { let s = #[trigger] ns[i]; s.0 < self.dag.nodes.len() && self.dag.node(s) <= self.target } by { if i < ri { assert(ns[i] == stack[i]); } };
-        assert(self.dag.node(cur) <= self.dag.covered(b, ns, cur.0 as nat)) by {
-            assert forall |x: OriginId| #[trigger] self.dag.node(cur).contains(x) implies self.dag.covered(b, ns, cur.0 as nat).contains(x) by {
-                if self.dag.node(l).contains(x) { assert(ns[ri + 1] == l); } else { assert(ns[ri] == r); }
-            }
-        };
-        if work() { mark_set_cost(self.dag.nodes, s1.marks, s2.marks, cur); }
-        self.advance(s1, s2, rest, cur, ns);
-    }
+// An unfinished ancestor has a higher ID. Only a smaller subtree can be skipped.
+spec fn expand_pre(d: Dag, marks: Bitmap, exposed: ISet<OriginId>, m: Members, pending: Seq<OriginId>) -> bool {
+    d.valid() && d.valid_member(m) && forall |id: OriginSetId|
+        marked(marks, id) && id.0 < rank(m) ==> #[trigger] d.node(id) <= exposed + pending.to_iset()
 }
 
-spec fn expand_pre(d: Dag, marks: Bitmap, exposed: ISet<OriginId>, member: Members, ps: Seq<OriginSetId>, po: Seq<OriginId>) -> bool {
-    d.valid() && d.valid_member(member) && ps.len() == 0 && d.marks_valid(marks, exposed + po.to_iset())
-}
-spec fn expand_post(d: Dag, m0: Bitmap, m1: Bitmap, exposed: ISet<OriginId>, member: Members, p0: Seq<OriginId>, p1: Seq<OriginId>, ps: Seq<OriginSetId>, v0: Visits, v1: Visits) -> bool {
-    let m = d.members(member); let cov = exposed + p1.to_iset();
-    marks_ok(d, m0, m1, cov, v0, v1) && ps.len() == 0 && p0.to_iset() <= p1.to_iset() && p1.to_iset() <= p0.to_iset() + m && m <= cov
-}
-spec fn expand_inv(d: Dag, m0: Bitmap, m1: Bitmap, exposed: ISet<OriginId>, member: Members, p0: Seq<OriginId>, ps: Seq<OriginSetId>, cur: OriginSetId, po: Seq<OriginId>, v0: Visits, v1: Visits) -> bool {
-    cur.0 < d.nodes.len() && walk(d, m0, exposed, member, p0, v0).state(Snap { marks: m1, pending: po, visits: v1 }, ps.push(cur))
+spec fn expand_post(d: Dag, m0: Bitmap, m1: Bitmap, exposed: ISet<OriginId>, m: Members,
+                    p0: Seq<OriginId>, p1: Seq<OriginId>, v0: OriginDag<'_>, v1: OriginDag<'_>) -> bool {
+    let cov = exposed + p1.to_iset();
+    &&& marks_progress(d.nodes, m0, m1, v0, v1)
+    &&& p0.to_iset() <= p1.to_iset() && p1.to_iset() <= p0.to_iset() + d.members(m)
+    &&& d.members(m) <= cov
+    &&& forall |id: OriginSetId| #[trigger] marked(m1, id) && !marked(m0, id)
+        ==> id.0 < rank(m) && d.node(id) <= cov
 }
 
 // --- Least monotone closure & later-write invariant ---
@@ -222,12 +126,12 @@ pub(super) open spec fn valid_slots(d: Dag, slots: Seq<Members>) -> bool { slots
 pub(super) open spec fn close_pre<T: ExposeModel>(d: Dag, marks: Bitmap, t: &T, root: Members) -> bool {
     d.valid() && d.valid_member(root) && (forall |x: OriginId| valid_slots(d, #[trigger] t.slot_origins(x))) && d.marks_valid(marks, t.exposed())
 }
-pub(super) open spec fn close_post<T: ExposeModel>(d: Dag, m0: Bitmap, m1: Bitmap, a: &T, b: &T, root: Members, v0: Visits, v1: Visits) -> bool {
+pub(super) open spec fn close_post<T: ExposeModel>(d: Dag, m0: Bitmap, m1: Bitmap, a: &T, b: &T, root: Members, v0: OriginDag<'_>, v1: OriginDag<'_>) -> bool {
     same_slots(a, b) && marks_ok(d, m0, m1, b.exposed(), v0, v1) && closure(d, a, root).least(b.exposed())
 }
-spec fn close_state<T: ExposeModel>(d: Dag, m0: Bitmap, m1: Bitmap, a: &T, b: &T, root: Members, active: Option<OriginId>, ps: Seq<OriginSetId>, po: Seq<OriginId>, out: Seq<Members>, v0: Visits, v1: Visits) -> bool {
+spec fn close_state<T: ExposeModel>(d: Dag, m0: Bitmap, m1: Bitmap, a: &T, b: &T, root: Members, active: Option<OriginId>, po: Seq<OriginId>, out: Seq<Members>, v0: OriginDag<'_>, v1: OriginDag<'_>) -> bool {
     let c = closure(d, a, root); let cov = b.exposed() + po.to_iset(); let pout = d.slots_members(out);
-    same_slots(a, b) && marks_ok(d, m0, m1, cov, v0, v1) && ps.len() == 0 && a.exposed() <= b.exposed() && c.seed <= cov && all_needed(c, b.exposed(), po)
+    same_slots(a, b) && marks_ok(d, m0, m1, cov, v0, v1) && a.exposed() <= b.exposed() && c.seed <= cov && all_needed(c, b.exposed(), po)
         && (forall |x: OriginId, y: OriginId| #[trigger] b.exposed().contains(x) && !a.exposed().contains(x) && active != Some(x) && #[trigger] (c.step)(x, y) ==> cov.contains(y))
         && match active {
             None => out.len() == 0,
@@ -266,7 +170,7 @@ pub(super) open spec fn write_pre<T: ExposeModel>(d: Dag, marks: Bitmap, t: &T, 
     close_pre(d, marks, t, written) && added <= target_adj(d, t)(base) && forall |x: OriginId, y: OriginId|
         #[trigger] t.exposed().contains(x) && #[trigger] step(x, y) ==> t.exposed().contains(y) || (x == base && added.contains(y))
 }
-pub(super) open spec fn write_post<T: ExposeModel>(d: Dag, m0: Bitmap, m1: Bitmap, a: &T, b: &T, base: OriginId, written: Members, v0: Visits, v1: Visits) -> bool {
+pub(super) open spec fn write_post<T: ExposeModel>(d: Dag, m0: Bitmap, m1: Bitmap, a: &T, b: &T, base: OriginId, written: Members, v0: OriginDag<'_>, v1: OriginDag<'_>) -> bool {
     let step = target_step(d, a);
     same_slots(a, b) && marks_ok(d, m0, m1, b.exposed(), v0, v1) && a.exposed() <= b.exposed() && closed(b.exposed(), step)
         && forall |m: ISet<OriginId>| a.exposed() <= m && #[trigger] closed(m, step) ==> b.exposed() <= m

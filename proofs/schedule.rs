@@ -99,4 +99,8 @@ impl Reads {
         self.positions() =~= start + Seq::new(n, |i: int| i as usize)
     }
 }
+impl<T> ReadSlice<'_, T> {
+    pub closed spec fn items(self) -> Seq<T> { self.0@ }
+    pub closed spec fn reads(self) -> Reads { self.1 }
+}
 }

@@ -246,6 +246,31 @@ pub unsafe fn find(object: *mut u8, name: Name) -> Option<Member> {
     }
 }
 
+/// The numeric index of an indexed property.
+///
+/// # Safety
+/// As [key].
+pub unsafe fn member_index(object: *mut u8, member: Member) -> Option<u32> {
+    unsafe {
+        if word(pointer(object, LAYOUT), HEADER + 8 * member.0 as usize) & INDEX == 0 {
+            return None;
+        }
+        super::array_index(crate::bytes(key(object, member)))
+    }
+}
+
+/// Last array-index key before `end`. Index keys are the sorted prefix of the layout.
+///
+/// # Safety
+/// `object` is a live, finished `OBJECT`.
+pub unsafe fn last_index(object: *mut u8, end: u32) -> Option<(u32, Member)> {
+    unsafe {
+        let rank = position(pointer(object, LAYOUT), word(object, COUNT), Some(end));
+        let member = Member(rank.checked_sub(1)?);
+        Some((member_index(object, member)?, member))
+    }
+}
+
 /// Give `object` a layout of its own with room for `extra` more members.
 ///
 /// # Safety
@@ -807,25 +832,44 @@ pub fn with_capacity(capacity: u32) -> *mut u8 {
     array
 }
 
-/// An array's element at `index`, a hole being the `ABSENT` node; null past the end.
+/// Materialized prefix of a live `ARRAY`. Higher indices can only occur in its property object.
+///
+/// # Safety
+/// `array` is a live `ARRAY` node.
+pub unsafe fn dense_length(array: *mut u8) -> u32 {
+    unsafe { length(array).min(word(array, ARRAY_CAPACITY)) }
+}
+
+/// Dense element, or a hole for every index outside the materialized prefix.
 ///
 /// # Safety
 /// `array` is a live `ARRAY` node.
 pub unsafe fn element(array: *mut u8, index: u32) -> *mut u8 {
     unsafe {
-        if index >= word(array, COUNT) {
-            return core::ptr::null_mut();
+        if index >= dense_length(array) {
+            return hole();
         }
         pointer(pointer(array, SLOTS), 4 * index as usize)
     }
 }
 
-/// Set element `index`, growing the array with holes; `value` is a live node, null for
-/// `undefined`, or [hole] to delete.
+/// A write that fits in the current buffer or its next geometric growth step.
+/// A more distant index belongs in the array's ordered property object.
 ///
 /// # Safety
-/// `array` is a live `ARRAY` node; `index` is an array index, below `u32::MAX`.
-pub unsafe fn set_element(array: *mut u8, index: u32, value: *mut u8) {
+/// `array` is a live `ARRAY`; `index` is below `u32::MAX`. `value` is a live node or null.
+pub unsafe fn store_element(array: *mut u8, index: u32, value: *mut u8) -> bool {
+    unsafe {
+        let cap = word(array, ARRAY_CAPACITY);
+        if index >= cap && (length(array) > cap || index >= cap.saturating_mul(2).max(4)) {
+            return false;
+        }
+        write_dense(array, index, value);
+        true
+    }
+}
+
+unsafe fn write_dense(array: *mut u8, index: u32, value: *mut u8) {
     unsafe {
         let length = word(array, COUNT);
         if index >= length {
@@ -846,25 +890,39 @@ pub unsafe fn set_element(array: *mut u8, index: u32, value: *mut u8) {
     }
 }
 
-/// Truncate the array to `length` elements, or grow it with holes.
+/// Make an index absent in the dense prefix. Extend the logical length if needed.
 ///
 /// # Safety
-/// `array` is a live `ARRAY` node.
-pub unsafe fn set_length(array: *mut u8, length: u32) {
+/// `array` is a live `ARRAY`; `index` is below `u32::MAX`.
+pub unsafe fn make_hole(array: *mut u8, index: u32) {
     unsafe {
-        match length.checked_sub(1) {
-            Some(last) if length > word(array, COUNT) => set_element(array, last, hole()),
-            _ => set_word(array, COUNT, length.min(word(array, COUNT))),
+        if index >= length(array) {
+            set_length(array, index + 1);
+        } else if index < dense_length(array) {
+            write_dense(array, index, hole());
         }
     }
 }
 
-/// Append an element.
+/// Resize without allocating storage for holes outside the dense prefix.
 ///
 /// # Safety
-/// As [set_element].
+/// `array` is a live `ARRAY`; any truncated properties have already been removed.
+pub unsafe fn set_length(array: *mut u8, len: u32) {
+    unsafe {
+        for i in length(array)..len.min(word(array, ARRAY_CAPACITY)) {
+            set_word(pointer(array, SLOTS), 4 * i as usize, address(hole()));
+        }
+        set_word(array, COUNT, len);
+    }
+}
+
+/// Append to an array under construction.
+///
+/// # Safety
+/// The live `ARRAY` has only dense elements, and room in its length for one more.
 pub unsafe fn push(array: *mut u8, value: *mut u8) {
-    unsafe { set_element(array, word(array, COUNT), value) }
+    unsafe { write_dense(array, length(array), value) }
 }
 
 /// The array's length.
@@ -876,7 +934,7 @@ pub unsafe fn length(array: *mut u8) -> u32 {
 }
 
 /// Lazy ordinary-property object attached to an `ARRAY` node at offset 12 (traced by
-/// `ARRAY_SHAPE`), holding non-index own properties and any overridden prototype.
+/// `ARRAY_SHAPE`), holding sparse and reconfigured indices, named properties and any overridden prototype.
 ///
 /// # Safety
 /// `array` is a live `ARRAY` node.

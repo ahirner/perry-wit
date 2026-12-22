@@ -174,7 +174,10 @@ impl<S, V, B: Notify> Drain<'_, S, V, B> {
                 proof_decl! { let ghost before = self.graph(); }
                 let (target, key) = Row::contribution(self.rows, origin, delta, self.reads.at(i));
                 self.offer((target, Input::Descriptor(key)));
-                proof! { step_batch(old(self).extension(first), was, before, self.graph(), origin, delta, n as int, i as int); }
+                proof! {
+                    broadcast use idempotent;
+                    step_batch(old(self).extension(first), was, before, self.graph(), origin, delta, n as int, i as int);
+                }
             }
         }
     }

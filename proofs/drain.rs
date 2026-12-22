@@ -66,12 +66,16 @@ impl Graph {
             Input::Inspection(t) => self.jobs().len() == 0 && t.0 < self.rows.len(),
         }
     }
+    #[verifier::inline]
     spec fn advanced(self, b: Self, s: InventoryId, x: Input) -> bool {
+        &&& self.extended(b, s, x)
+        &&& work() ==> self.queue.progress(b.queue, 1,
+            free(self.rows) - free(b.rows) + (!b.broadcasts_only()) as int, 0)
+    }
+    spec fn extended(self, b: Self, s: InventoryId, x: Input) -> bool {
         let u = self.row(s); let v = b.row(s);
         &&& b.ready() && self.issued() =~= b.issued()
         &&& !b.broadcasts_only() <==> (x is Inspection && u.plan(x).is_some())
-        &&& work() ==> self.queue.progress(b.queue, 1,
-            free(self.rows) - free(b.rows) + (!b.broadcasts_only()) as int, 0)
         &&& b.rows == self.rows.update(s.0 as int, v) && u.admits(v, x)
         &&& forall |c: Contribution| c.0.0 < self.rows.len() ==> (#[trigger] b.received(c) <==>
             self.received(c) || (s == c.0 && x == Input::Descriptor(c.1)))
@@ -98,6 +102,15 @@ impl Graph {
                 && self.row(t).local == receive(was.row(t).local, r.scan.take(i)),
         }
     }
+}
+
+broadcast proof fn idempotent(a: Graph, b: Graph, c: Graph, s: InventoryId, k: Key)
+    requires s.0 < a.rows.len(),
+        #[trigger] a.extended(b, s, Input::Descriptor(k)), #[trigger] b.extended(c, s, Input::Descriptor(k)),
+    ensures a.extended(c, s, Input::Descriptor(k)),
+{
+    broadcast use vstd::seq_lib::lemma_seq_contains_after_push;
+    assert(c.rows =~= a.rows.update(s.0 as int, c.row(s)));
 }
 
 use crate::closure::Closure;

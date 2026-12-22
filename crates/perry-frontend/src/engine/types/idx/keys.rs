@@ -68,6 +68,7 @@ id_type!(
     LocId,
     OriginId,
     InventoryId,
+    TransferId,
     SubstitutionId,
     SetImageId,
     ProjectionId,

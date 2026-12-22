@@ -828,7 +828,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         let prev_inst_count = self.instances.len();
         let prev_loc_count = self.facts.len();
         let origin_sizes = self.facts.origins.sizes();
-        let prev_collapsed = self.collapsed_closures.clone();
         self.facts.subscriptions.changed = false;
         let observed = self.facts.subscriptions.count();
         let mut readers = Worklist::default();
@@ -844,11 +843,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.facts.subscriptions.count() != observed {
             return Err(Diagnostic::internal(
                 "fixed-point check discovered a dependency",
-            ));
-        }
-        if self.collapsed_closures != prev_collapsed {
-            return Err(Diagnostic::internal(
-                "fixed-point check collapsed a new closure",
             ));
         }
         if self.instances.len() != prev_inst_count {

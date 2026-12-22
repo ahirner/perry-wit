@@ -16,15 +16,6 @@ pub(crate) open spec fn sum_nat(len: nat, f: spec_fn(int) -> nat) -> nat
     }
 }
 
-proof fn sum_eq(len: nat, a: spec_fn(int) -> nat, b: spec_fn(int) -> nat)
-    requires forall |j: int| 0 <= j < len ==> #[trigger] b(j) == a(j),
-    ensures sum_nat(len, b) == sum_nat(len, a),
-    decreases len,
-{
-    reveal(sum_nat);
-    if len > 0 { sum_eq((len - 1) as nat, a, b); }
-}
-
 #[verifier::spinoff_prover]
 pub(crate) proof fn sum_point_update(
     len: nat,
@@ -32,14 +23,14 @@ pub(crate) proof fn sum_point_update(
     b: spec_fn(int) -> nat,
     idx: int,
 )
-    requires 0 <= idx < len, forall |j: int| 0 <= j < len && j != idx ==> #[trigger] b(j) == a(j),
-    ensures sum_nat(len, b) + a(idx) == sum_nat(len, a) + b(idx),
+    requires 0 <= idx, forall |j: int| 0 <= j < len && j != idx ==> #[trigger] b(j) == a(j),
+    ensures
+        idx < len ==> sum_nat(len, b) + a(idx) == sum_nat(len, a) + b(idx),
+        idx >= len ==> sum_nat(len, b) == sum_nat(len, a),
     decreases len,
 {
     reveal(sum_nat);
-    let i = (len - 1) as int;
-    if i == idx { sum_eq(i as nat, a, b); }
-    else { sum_point_update(i as nat, a, b, idx); }
+    if len > 0 { sum_point_update((len - 1) as nat, a, b, idx); }
 }
 
 pub(crate) open spec fn unit() -> spec_fn(int) -> nat { |_i: int| 1nat }

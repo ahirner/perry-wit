@@ -48,16 +48,17 @@ fn insert_reader(readers: &mut Vec<Reader>, reader: Reader) -> usize {
     while lo < hi {
         proof! { reveal(ordered); }
         let mid = lo + (hi - lo) / 2;
-        if readers[mid].priority() < reader.priority() {
+        let priority = readers[mid].priority();
+        if priority < reader.priority() {
             lo = mid + 1;
-        } else {
+        } else if priority > reader.priority() {
             hi = mid;
+        } else {
+            return mid;
         }
     }
-    if lo == readers.len() || readers[lo] != reader {
-        proof! { place(readers@, reader, lo as int); }
-        readers.insert(lo, reader);
-    }
+    proof! { place(readers@, reader, lo as int); }
+    readers.insert(lo, reader);
     lo
 }
 
@@ -71,12 +72,18 @@ impl<V, H> Subscriptions<V, H> {
     }
 
     #[inline]
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).ready(), project ==> !(fact is Writes), ensures added(*old(self), *final(self), fact, owner, project, out)))]
-    pub(super) fn subscribe(&mut self, owner: InstanceId, fact: Fact, project: bool) -> Delivery {
-        let reader = match self.active_site {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns current(self.active_site, owner)))]
+    pub(super) fn reader(&self, owner: InstanceId) -> Reader {
+        match self.active_site {
             Some(site) if site.0 == owner => Reader::at(site),
             _ => Reader::Body(owner),
-        };
+        }
+    }
+
+    #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).ready(), project ==> !(fact is Writes), ensures added(*old(self), *final(self), fact, owner, project, out)))]
+    pub(super) fn subscribe(&mut self, owner: InstanceId, fact: Fact, project: bool) -> Delivery {
+        let reader = self.reader(owner);
         let evaluation = self.evaluation;
         let (kind, id) = fact.key();
         let row = materialize(&mut self.rows[kind], id, empty_dependency);

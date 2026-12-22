@@ -116,19 +116,17 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn plan_property_calls(&mut self) -> Result<()> {
-        if self.facts.flags.observes(DynamicSource::BoxedCall) {
+        let boxed = self.facts.flags.observes(DynamicSource::BoxedCall);
+        if boxed {
             self.require_shared(Runtime::OrdinaryGet)?;
-            let coerced = self.facts.has_conversion_hooks()
-                || self.facts.origins.has_reconfigured()
-                || self.facts.flags.observes(DynamicSource::ReconfiguredArray);
-            if coerced {
-                let target = self.runtime_instance(Runtime::AssignPropertyWithLength, None)?;
-                self.generated_calls
-                    .shared
-                    .insert(Runtime::AssignProperty, target);
-            } else {
-                self.require_shared(Runtime::AssignProperty)?;
-            }
+        }
+        if self.facts.flags.coerces_array_length {
+            let target = self.runtime_instance(Runtime::AssignPropertyWithLength, None)?;
+            self.generated_calls
+                .shared
+                .insert(Runtime::AssignProperty, target);
+        } else if boxed {
+            self.require_shared(Runtime::AssignProperty)?;
         }
         if self.facts.flags.shows_descriptors && self.facts.flags.reads_prototype {
             // A descriptor of a built-in prototype's configurable data property shows the getter
