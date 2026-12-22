@@ -525,7 +525,7 @@ impl Solver<'_, '_> {
         }
     }
 
-    pub(super) fn scalar_key(&mut self, ty: Ty) -> Option<Property> {
+    pub(in crate::engine::solve) fn scalar_key(&mut self, ty: Ty) -> Option<Property> {
         use activation::Key;
         match self.key(ty) {
             Key::Name(name) => Some(Property::Field(self.types.intern_name(name.get(self.ctx)))),
@@ -590,7 +590,7 @@ impl Solver<'_, '_> {
         // substitution when a known method can contribute a reference.
         let (key, opaque) = match probe {
             Probe::Field(name) => (Selector::Has(Property::Field(name)), true),
-            Probe::Iterator => (Selector::Has(self.iterator_key), false),
+            Probe::Method(key) => (Selector::Has(key), false),
             Probe::Holes => (Selector::Holes, true),
         };
         let objects = if probe == Probe::Holes {
@@ -756,14 +756,14 @@ impl Solver<'_, '_> {
                 || origins
                     .ids(bases)
                     .any(|base| origins.objects[base].visibility.exposed())
-                    && std::iter::once(None)
-                        .chain(props.iter().map(|p| Some(p.name)))
-                        .any(|key| {
-                            self.facts
-                                .subscriptions
-                                .read(reader, Fact::EscapedAccessor(key));
-                            origins.escaped_accessors.contains(&key)
-                        })
+                    && props.iter().any(|p| {
+                        self.facts.modified_at(
+                            self.types,
+                            reader,
+                            Change::Descriptor,
+                            Property::Field(p.name),
+                        )
+                    })
             {
                 for field in props {
                     self.make_dynamic(field.ty);

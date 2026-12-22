@@ -23,7 +23,7 @@ impl PropertyCall {
         let i = prior.len() as int;
         match types.tag(receiver) {
             crate::Form::Generic { args, .. } if spread.is_none() && self.column(i).is_some()
-                && i < types.lists()[args].len() => Some(types.lists()[args][i]),
+                && i < types.lists()[args].len() && types.fixed(types.lists()[args][i]) => Some(types.lists()[args][i]),
             _ => None,
         }
     }
@@ -62,7 +62,6 @@ pub(super) closed spec fn at_site<V>(m: Map<(Option<u32>, u32), V>, p: Option<Ex
 pub(super) enum Event {
     Link(InstanceId, Runtime, InstanceId),
     Probe(InstanceId, Provenance, Probe, Option<CallProbe>),
-    Source(InstanceId, DynamicSource, bool),
     Reentry(InstanceId, Provenance),
     Import(CallSite, Runtime, InstanceId, Seq<Value>, Provenance),
     Other,
@@ -110,16 +109,8 @@ pub(super) closed spec fn imported<H: Copy>(a: Actuals<H>, role: Role, target: I
     }
 }
 
-pub(super) open spec fn resolved(s: Seq<Event>, e: Seq<Event>, c: InstanceId,
-    src: Provenance, p: Probe, out: Option<CallProbe>) -> bool {
-    let opaque = Some(CallProbe::Opaque);
-    ||| (p != Probe::Iterator || out != opaque) && e == s.push(Event::Probe(c, src, p, out))
-    ||| p == Probe::Iterator && (out == opaque || out.is_none()) &&
-        e == s.push(Event::Probe(c, src, p, opaque)).push(Event::Source(c, DynamicSource::UnboundIteratorWrite, out.is_some()))
-}
-
 pub(super) closed spec fn planned_iteration<P: PlanModel>(
-    a: &P, b: &P, c: InstanceId, src: Provenance, out: Provenance) -> bool {
+    a: &P, b: &P, c: InstanceId, src: Provenance, method: crate::Property, out: Provenance) -> bool {
     use Event::Import;
     use Runtime::*;
     let p = point(a, c);
@@ -127,14 +118,13 @@ pub(super) closed spec fn planned_iteration<P: PlanModel>(
     let e = b.events();
     let n = s.len() as int;
     if let Some(t) = at_site(a.routes()@, p, c.0) {
-        let q = Event::Probe(c, src, Probe::Iterator, Some(CallProbe::Known));
+        let q = Event::Probe(c, src, Probe::Method(method), Some(CallProbe::Known));
         let opened = e[n + 1]->Import_4;
         let dynamic = |origin: Provenance| Value { ty: Ty::DYNAMIC, origin };
         let scalar = |ty: Ty| Value { ty, origin: Provenance::EMPTY };
         let receiver = dynamic(opened);
-        ||| (resolved(s, e, c, src, Probe::Iterator, None) && out == Provenance::EMPTY)
-        ||| (e == s.push(Event::Probe(c, src, Probe::Iterator, Some(CallProbe::Opaque)))
-            .push(Event::Source(c, DynamicSource::UnboundIteratorWrite, true))
+        ||| (e == s.push(Event::Probe(c, src, Probe::Method(method), None)) && out == Provenance::EMPTY)
+        ||| (e == s.push(Event::Probe(c, src, Probe::Method(method), Some(CallProbe::Opaque)))
             .push(Event::Reentry(c, src)) && out == Provenance::UNKNOWN)
         ||| e =~~= s.push(q)
             .push(Import((c, p), OpenIterator, t.open, seq![dynamic(src), scalar(Ty::BOOLEAN)], opened))

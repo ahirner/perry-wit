@@ -28,12 +28,6 @@ impl Invocation {
     }
 }
 
-pub(super) struct Writer {
-    pub invocation: Invocation,
-    pub runtime: bool,
-    pub constructor: bool,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ArgumentPack {
     All,
@@ -137,7 +131,7 @@ impl PropertyCall {
         let Form::Generic { args, .. } = types.inspect(receiver) else {
             return None;
         };
-        types.ty_slice(args).get(position).copied()
+        types.literal_context(*types.ty_slice(args).get(position)?)
     }
 }
 

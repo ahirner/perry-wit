@@ -19,6 +19,20 @@ pub(crate) type Kind<T> = super::Form<
 pub(crate) trait TypeStore: RecordModel {
     type Context;
 
+    /// Whether the annotation `ty` fixes the layout of what it binds. Values decide the layout
+    /// under an open annotation, such as `any`, `object` or `{}`, and one that admits a function.
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.fixed(ty)))]
+    fn fixes_layout(&self, ty: Ty) -> bool;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns if self.fixed(ty) {Some(ty)} else {None}))]
+    fn literal_context(&self, ty: Ty) -> Option<Ty> {
+        if self.fixes_layout(ty) {
+            Some(ty)
+        } else {
+            None
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires pair(old(self), a, b), ensures joined(old(self), final(self), a, b, out)))]
     fn join(&mut self, a: Ty, b: Ty) -> Ty;
 

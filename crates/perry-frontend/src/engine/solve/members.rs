@@ -566,7 +566,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Named(name, _) => self.types.literal(self.ctx, name),
             Computed(index, _) => self.operand(index).ty,
         };
-        self.write_member(s.inst, receiver, key_type, updated)?;
+        self.write_member(s.inst, receiver, (key, key_type), updated)?;
         Ok(updated)
     }
 
@@ -742,8 +742,23 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.index
             .method_template(&[Home::GeneratorPrototype], BuiltinKey::Name(property))
             .is_some()
-            || hir_compat::member(site)
-                .is_some_and(|(object, _)| self.has_field(inst, object, property))
+            || hir_compat::member(site).is_some_and(|(object, _)| {
+                let key = Property::Field(self.types.intern_name(property));
+                self.has_property(
+                    inst,
+                    self.operand(object).origin,
+                    origins::Probe::Method(key),
+                )
+            })
+    }
+
+    fn regexp_modified(&mut self, inst: InstanceId, property: &str) -> bool {
+        self.protocol_write(inst, property)
+            || self.protocol_write(inst, "__proto__")
+            || property == "flags"
+                && self.index.builtins_by_home[Home::RegExpPrototype as usize]
+                    .iter()
+                    .any(|m| matches!(m.key, BuiltinKey::Getter(k) if self.protocol_write(inst, k)))
     }
 
     pub(super) fn member_type(
@@ -770,7 +785,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .any(|&a| matches!(self.types.kind(a), TyKind::ClassConstructor(_)));
         let dynamic_receiver = constructor
             || self.regex_annotation(stripped)
-                && self.facts.has_source(inst, DynamicSource::RegexWrite)
+                && self.regexp_modified(inst, property)
                 && self
                     .member_function(stripped, BuiltinKey::Getter(property))?
                     .is_some();
@@ -925,11 +940,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if obj_ty == Ty::DYNAMIC {
             self.record_key(s.inst, obj_ty, (key, ty), MemberRead::Integrity);
         }
-        let index = match key {
-            hir_compat::MemberKey::Computed(index, _) => Some(index),
-            hir_compat::MemberKey::Named(..) => None,
-        };
-        self.note_protocol_write(s.inst, index, ty);
+        self.note_protocol_write(s.inst, key.expression(), ty);
         // A delete from an error removes an own property of its dynamic view.
         if self.types.alternatives(&obj_ty).iter().any(|&a| {
             matches!(

@@ -83,7 +83,7 @@ impl<'h> Solver<'h, '_> {
             ]),
             None => {
                 let item = self.load(site, source.origin, Member(Data, Property::Element));
-                let next = self.implicit_next(site.owner, source.origin);
+                let next = self.implicit_next(site.owner, source.origin, self.iterator_key);
                 return self.facts.origins.join(item, next);
             }
         };
@@ -551,15 +551,10 @@ impl<'h> Solver<'h, '_> {
                 .keys
                 .to_vec();
             for (_, key) in keys {
-                self.facts.write_key(match key {
-                    Property::Field(id) => WriteKey::Name(self.types.name_str(id)),
-                    Property::Item(_) | Property::Element => continue,
-                    Property::Symbol(_) | Property::AnySymbol => WriteKey::Symbol(None),
-                    _ => WriteKey::Any,
-                });
+                self.facts.modified(Change::Protocol, key);
             }
         } else {
-            self.facts.write_key(WriteKey::Any);
+            self.facts.modified(Change::Protocol, Property::Any);
         }
     }
 
@@ -1108,11 +1103,14 @@ impl<'h> Solver<'h, '_> {
             let Some(key) = self.property_key(site, base.ty, reference.key) else {
                 return Provenance::Pending;
             };
-            let index = match reference.key {
-                hir_compat::MemberKey::Computed(expr, _) => Some(expr),
-                hir_compat::MemberKey::Named(..) => None,
-            };
-            return self.member_effect(site, base, key, reference.access, ty, index);
+            return self.member_effect(
+                site,
+                base,
+                key,
+                reference.access,
+                ty,
+                reference.key.expression(),
+            );
         }
         let append = match expr {
             Expr::ArrayPush {

@@ -582,6 +582,10 @@ pub(in crate::engine) fn numeric_name(name: &str) -> bool {
 impl TypeStore for TypeTable {
     type Context = Context;
 
+    fn fixes_layout(&self, ty: Ty) -> bool {
+        !self.is_open(ty) && !self.annotates_function(ty)
+    }
+
     fn join(&mut self, a: Ty, b: Ty) -> Ty {
         algebra::merge(self, a, b, Mode::Plain).0
     }

@@ -46,7 +46,7 @@ use crate::{
 use eval::first_type_var_name;
 pub(crate) use facts::ProgramFlags;
 mod events;
-use events::{Conversions, DynamicSource, Fact, Flag, Point, WriteKey};
+use events::{DynamicSource, Fact, Flag, Point};
 use facts::Facts;
 pub(crate) use ir::*;
 use layouts::ArgumentKey;
@@ -57,6 +57,7 @@ use perry_hir::{
 };
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
+use property::{Change, Property};
 use protocol::{Evaluate, Planner};
 pub(crate) use protocol::{IteratorTargets, Runtime};
 pub(crate) use runtime::GeneratedCalls;
@@ -267,7 +268,7 @@ struct Solver<'h, 'a> {
 
     decls: &'a Declarations<'a>,
     types: &'a mut TypeTable,
-    iterator_key: property::Property,
+    iterator_key: Property,
     facts: Facts,
     worklist: Worklist,
     instances: IdxVec<InstanceId, Instance>,
@@ -389,7 +390,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             hir,
             index,
             decls,
-            iterator_key: property::Property::symbol(types, &Expr::WellKnownSymbol("iterator")),
+            iterator_key: Property::symbol(types, &Expr::WellKnownSymbol("iterator")),
             types,
             facts,
             worklist: Worklist::default(),

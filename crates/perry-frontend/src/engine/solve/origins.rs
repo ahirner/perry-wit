@@ -243,7 +243,6 @@ pub(super) struct Origins {
     inventories: inventory::Inventories,
     literals: BitSet,
     exposed_sets: Bitmap,
-    escaped_accessors: rustc_hash::FxHashSet<Option<NameId>>,
     calls: Keyed<InvocationId, InvocationKey, InvocationInputs, FxBuildHasher>,
 }
 

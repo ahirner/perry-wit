@@ -484,21 +484,29 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.runs_natively(reader) {
             return;
         }
-        if let Some(Expr::WellKnownSymbol(name)) = index {
-            self.facts.write_key(WriteKey::Symbol(Some(name)));
+        if let Some(expr @ (Expr::WellKnownSymbol(_) | Expr::SymbolFor(_))) = index {
+            self.facts
+                .modified(Change::Protocol, Property::symbol(self.types, expr));
             return;
         }
-        for &ty in self.types.alternatives(&key) {
-            self.facts.write_key(match self.types.kind(ty) {
-                TyKind::Symbol => WriteKey::Symbol(None),
-                TyKind::Dynamic | TyKind::Open => WriteKey::Any,
-                _ => match self.key(ty) {
-                    Key::Name(name) => WriteKey::Name(name.get(self.ctx)),
-                    Key::Unknown => WriteKey::Text,
-                    _ => continue,
-                },
-            });
+        for ty in self.types.alternatives(&key).to_vec() {
+            let name = if let Some(field) = self.scalar_key(ty) {
+                field
+            } else if matches!(ty, Ty::DYNAMIC | Ty::OPEN) {
+                Property::Any
+            } else if matches!(self.key(ty), Key::Unknown) {
+                Property::Index
+            } else {
+                continue;
+            };
+            self.facts.modified(Change::Protocol, name);
         }
+    }
+
+    pub(super) fn protocol_write(&mut self, reader: InstanceId, name: &str) -> bool {
+        let key = origins::Property::Field(self.types.intern_name(name));
+        self.facts
+            .modified_at(self.types, reader, Change::Protocol, key)
     }
 
     /// Records that `reader` mutates a dynamic object, unless it is a `runtime.ts` function.

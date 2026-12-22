@@ -19,10 +19,7 @@ pub(super) enum Point {
 pub(super) enum DynamicSource {
     CallableProperty,
     PrototypeConversion,
-    IteratorProtocol,
-    UnboundIteratorWrite,
-    ThenWrite,
-    RegexWrite,
+    DynamicIterable,
     BoxedCall,
     DynamicArray,
     DynamicElementWrite,
@@ -38,49 +35,14 @@ impl DynamicSource {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum WriteKey<'a> {
-    Name(&'a str),
-    Symbol(Option<&'a str>),
-    Text,
-    Any,
-}
-
-#[derive(Clone, Copy, Default)]
-pub(super) enum Conversions {
-    #[default]
-    Intrinsic,
-    Observable,
-}
+pub(super) const CONVERSION_KEYS: [&str; 3] = ["toString", "valueOf", "__proto__"];
 
 pub(super) fn conversion_key(name: &str) -> bool {
-    name == "toString" || name == "valueOf" || name == "__proto__"
-}
-
-impl Conversions {
-    pub(super) fn direct(self, temporal: bool) -> bool {
-        temporal || matches!(self, Self::Intrinsic)
-    }
-
-    pub(super) fn record(&mut self, key: WriteKey<'_>) -> bool {
-        if matches!(self, Self::Observable) {
-            return false;
-        }
-        let affects = match key {
-            WriteKey::Name(name) => conversion_key(name),
-            WriteKey::Symbol(Some(name)) => name == "toPrimitive",
-            _ => true,
-        };
-        if affects {
-            *self = Self::Observable;
-        }
-        affects
-    }
+    CONVERSION_KEYS.contains(&name)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Fact {
-    Conversion,
     Source(DynamicSource),
     Flag(Flag),
     Storage(LocId),
@@ -89,7 +51,7 @@ pub(super) enum Fact {
     Effects(InstanceId),
     Prototypes(InstanceId),
     Writes(Reader),
-    EscapedAccessor(Option<NameId>),
+    Property(Option<NameId>),
     ClassInstances(ClassId),
     Exception(Ty),
 }
@@ -107,7 +69,7 @@ pub(super) enum Flag {
 }
 
 /// The number of [Fact] kinds.
-pub(super) const KINDS: usize = 16;
+pub(super) const KINDS: usize = 15;
 
 impl Reader {
     #[inline]
@@ -135,7 +97,6 @@ impl Fact {
     pub(super) fn key(self) -> (usize, usize) {
         match self {
             Self::Flag(Flag::Escape(id)) => (0, id.index()),
-            Self::Conversion => (15, 0),
             Self::Storage(id) => (1, id.index()),
             Self::Flag(Flag::Dynamic(id)) => (2, id.index()),
             Self::Flag(Flag::EscapedConstructor(id)) => (3, id.0 as usize),
@@ -145,8 +106,8 @@ impl Fact {
             Self::Origin(id) => (7, id.index()),
             Self::Effects(id) => (8, id.index()),
             Self::Prototypes(id) => (14, id.index()),
-            Self::EscapedAccessor(None) => (9, 0),
-            Self::EscapedAccessor(Some(id)) => (9, id.index() + 1),
+            Self::Property(None) => (9, 0),
+            Self::Property(Some(id)) => (9, id.index() + 1),
             Self::ClassInstances(id) => (10, id.0 as usize),
             Self::Inventory(id) => (11, id.index()),
             Self::Writes(Reader::Body(id)) => (12, id.index()),

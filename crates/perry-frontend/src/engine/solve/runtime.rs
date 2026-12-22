@@ -232,7 +232,7 @@ impl<'h> Solver<'h, '_> {
             && self.has_property(
                 caller,
                 self.operand(operand).origin,
-                origins::Probe::Iterator,
+                origins::Probe::Method(self.iterator_key),
             )
     }
 
@@ -268,7 +268,13 @@ impl<'h> Solver<'h, '_> {
                     .has_source(caller, DynamicSource::CallableProperty)
                     || self
                         .facts
-                        .has_source(caller, DynamicSource::IteratorProtocol))
+                        .has_source(caller, DynamicSource::DynamicIterable)
+                    || self.facts.modified_at(
+                        self.types,
+                        caller,
+                        Change::Protocol,
+                        self.iterator_key,
+                    ))
         {
             self.plan_iteration(caller)?;
         }
@@ -326,7 +332,7 @@ impl<'h> Solver<'h, '_> {
                 && (self
                     .facts
                     .has_source(caller, DynamicSource::PrototypeConversion)
-                    || !self.facts.conversions(caller).direct(false))
+                    || self.conversion_changed(caller))
     }
 
     pub(super) fn may_be_object(&self, ty: Ty) -> bool {
@@ -456,7 +462,17 @@ impl<'h> Solver<'h, '_> {
         // Temporal values have no dynamic form on which to install a conversion hook.
         let temporal = builtins::native_kind(self.ctx, self.decls, self.types.kind(ty))
             .is_some_and(perry_mir::ValueKind::is_temporal);
-        !self.facts.conversions(reader).direct(temporal)
+        !temporal && self.conversion_changed(reader)
+    }
+
+    fn conversion_changed(&mut self, reader: InstanceId) -> bool {
+        let primitive =
+            origins::Property::symbol(self.types, &Expr::WellKnownSymbol("toPrimitive"));
+        self.facts
+            .modified_at(self.types, reader, Change::Protocol, primitive)
+            || events::CONVERSION_KEYS
+                .into_iter()
+                .any(|key| self.protocol_write(reader, key))
     }
 
     /// The instance that converts a built-in object of type `ty` with ToPrimitive and `hint`:

@@ -47,7 +47,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.note_element_write(receiver);
             return Ok(ty);
         }
-        self.write_member(s.inst, receiver, key_type, ty)?;
+        self.write_member(s.inst, receiver, (key, key_type), ty)?;
         // A class value is its constructor object, which holds the static members and inherits
         // from the constructor of the class it extends.
         let mut constructor = false;
@@ -267,7 +267,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         reader: InstanceId,
         receiver: Ty,
-        key: Ty,
+        (field, key): (hir_compat::MemberKey<'_>, Ty),
         value: Ty,
     ) -> Result<()> {
         let indexed = self.may_index(key);
@@ -283,7 +283,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.is_index(key) {
             return Ok(());
         }
-        self.note_protocol_write(reader, None, key);
+        self.note_protocol_write(reader, field.expression(), key);
         if matches!(self.types.kind(receiver), TyKind::Object { .. })
             && (!matches!(self.types.kind(key), TyKind::Literal(_))
                 || self.may_name(key, events::conversion_key))

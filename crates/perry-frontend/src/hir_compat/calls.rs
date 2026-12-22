@@ -133,6 +133,13 @@ impl<'h> MemberKey<'h> {
             Self::Named(_, offset) | Self::Computed(_, offset) => offset,
         }
     }
+    pub(crate) fn expression(self) -> Option<&'h Expr> {
+        match self {
+            Self::Computed(index, _) => Some(index),
+            Self::Named(..) => None,
+        }
+    }
+
     pub(crate) fn name(self) -> Option<&'h str> {
         match self {
             Self::Named(name, _) => Some(name),
@@ -277,15 +284,13 @@ impl<'h> Reference<'h> {
     }
 
     pub(crate) fn operands(self) -> impl Iterator<Item = &'h Expr> {
-        let index = match self.key {
-            MemberKey::Computed(index, _) => Some(index),
-            MemberKey::Named(..) => None,
-        };
         let rhs = match self.access {
             Access::Assign(value) => Some(value),
             _ => None,
         };
-        std::iter::once(self.object).chain(index).chain(rhs)
+        std::iter::once(self.object)
+            .chain(self.key.expression())
+            .chain(rhs)
     }
 }
 

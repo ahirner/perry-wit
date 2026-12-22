@@ -1,4 +1,5 @@
-use super::origins::ShapeReads;
+use super::origins::{Property, ShapeReads};
+use super::property::Changes;
 use super::*;
 use std::ops::Index;
 
@@ -18,7 +19,7 @@ pub(super) struct Facts {
     pub(super) self_nested: BitSet,
     pub(super) declared_arrays: BitSet,
     pub(super) flags: ProgramFlags,
-    conversions: Conversions,
+    pub(super) changes: Changes,
     pub(super) reads_constructor: bool,
 }
 
@@ -85,33 +86,20 @@ impl Facts {
         self.flags.observes(source)
     }
 
-    pub(super) fn conversions(&mut self, reader: InstanceId) -> Conversions {
-        self.subscriptions.read(reader, Fact::Conversion);
-        self.conversions
+    pub(super) fn modified(&mut self, kind: Change, key: Property) {
+        self.changes
+            .record(kind, key, &mut self.subscriptions, &mut self.pending);
     }
 
-    pub(super) fn write_key(&mut self, key: WriteKey<'_>) {
-        use crate::engine::boundary::script_member;
-        use WriteKey::*;
-        if self.conversions.record(key) {
-            self.mark(Fact::Conversion);
-        }
-        if matches!(key, Symbol(None | Some("iterator")) | Any) {
-            self.add_source(DynamicSource::IteratorProtocol);
-        }
-        if matches!(key, Name("then") | Text | Any) {
-            self.add_source(DynamicSource::ThenWrite);
-        }
-        let regex = match key {
-            Name("__proto__") | Text | Any => true,
-            Name(name) => {
-                script_member(&[Home::RegExpPrototype], BuiltinKey::Getter(name)).is_some()
-            }
-            Symbol(_) => false,
-        };
-        if regex {
-            self.add_source(DynamicSource::RegexWrite);
-        }
+    pub(super) fn modified_at(
+        &mut self,
+        types: &TypeTable,
+        reader: InstanceId,
+        kind: Change,
+        key: Property,
+    ) -> bool {
+        self.changes
+            .observes(types, kind, key, &mut self.subscriptions, reader)
     }
 
     pub(super) fn add_source(&mut self, source: DynamicSource) {

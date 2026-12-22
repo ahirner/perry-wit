@@ -1,9 +1,10 @@
 use super::{
-    InvocationId, LocId, LocalId, LocalIdx,
-    events::DynamicSource,
-    sites::{Actuals, Writer},
+    InstanceId, InvocationId, LocId, LocalId, LocalIdx,
+    events::Fact,
+    sites::{Actuals, Invocation},
+    subscriptions::{Notify, Subscriptions},
 };
-use crate::engine::types::{Form, NameId, OriginId, OriginSetId, Ty, TypeStore};
+use crate::engine::types::{Form, NameId, OriginId, OriginSetId, Ty, TypeStore, materialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum CallProbe {
@@ -33,7 +34,7 @@ impl CallProbe {
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Probe {
     Field(NameId),
-    Iterator,
+    Method(Property),
     Holes,
 }
 
@@ -77,6 +78,7 @@ pub(super) enum Write {
 #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Selector {
     Member(Part, Property),
+    Reentry,
     Own(Part, Property),
     Enumerated(Part, Property),
     Prototype,
@@ -105,7 +107,171 @@ pub(super) enum Selector {
     Prefix,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub(super) enum Change {
+    /// A guest write may shadow a built-in property.
+    Protocol,
+    /// A callback can install this key without a direct edge to the receiver.
+    Indirect,
+    /// A descriptor change can require dynamic storage on an escaped input.
+    Descriptor,
+}
+
+type Edit = (Change, Property);
+
+pub(super) struct Writer {
+    pub invocation: Invocation,
+    pub runtime: bool,
+    pub constructor: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Changes(Vec<Vec<Edit>>);
+
+impl Changes {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires usize::BITS == 64, self.indexed(), old(subs).ready(), crate::coverage::finite(rows),
+        ensures self.probed(types, reader, target, key, rows.remaining(), *old(subs), *final(subs), out)))]
+    pub(super) fn probe<T: TypeStore, V, H>(
+        &self,
+        types: &T,
+        reader: InstanceId,
+        target: Fact,
+        key: Selector,
+        rows: impl Iterator<Item = (Selector, LocId)>,
+        subs: &mut Subscriptions<V, H>,
+    ) -> Option<CallProbe> {
+        let residual = matches!(target, Fact::Effects(_));
+        let mut reentry = false;
+        let mut opaque = false;
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(),
+            scan(types, target, key, it.seq().take(it.index@)) == (false, opaque, reentry)))]
+        for (field, _) in rows {
+            if key.overlaps(field, types) {
+                if !residual || !field.erases_origin() {
+                    return Some(CallProbe::Known);
+                }
+                opaque = true;
+            }
+            reentry |= field == Selector::Reentry;
+        }
+        if let Selector::Has(name) = key {
+            opaque = opaque
+                || residual
+                    && reentry
+                    && self.observes(types, Change::Indirect, name, subs, reader);
+        }
+        if opaque {
+            Some(CallProbe::Opaque)
+        } else {
+            None
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires usize::BITS == 64, old(self).indexed(), old(subs).ready(),
+        ensures final(self).indexed(), old(self).installed(*final(self), site, base, local, field, *old(subs), *final(subs), *old(jobs), *final(jobs))))]
+    pub(super) fn install<V, H, B: Notify>(
+        &mut self,
+        site: Writer,
+        base: Provenance,
+        local: Option<OriginId>,
+        field: Selector,
+        subs: &mut Subscriptions<V, H>,
+        jobs: &mut B,
+    ) {
+        let key = match field {
+            Selector::Member(_, key) => key,
+            Selector::Prototype => Property::Any,
+            _ => return,
+        };
+        if site.invocation.runs_natively(site.runtime) {
+            return;
+        }
+        // A direct call substitutes the actual receiver. A boxed function or
+        // constructor can also run without an edge back to this object.
+        let escaped = match base {
+            Provenance::Open(_) => true,
+            Provenance::Known(Members::One(_) | Members::Set(_)) => {
+                local.is_none() && (site.invocation.boxed() || site.constructor)
+            }
+            _ => false,
+        };
+        if escaped {
+            self.record(Change::Indirect, key, subs, jobs);
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires usize::BITS == 64, old(self).indexed(), old(subs).ready(),
+        ensures final(self).indexed(), old(self).published(*final(self), kind, key, *old(subs), *final(subs), *old(jobs), *final(jobs))))]
+    pub(super) fn record<V, H, B: Notify>(
+        &mut self,
+        kind: Change,
+        key: Property,
+        subs: &mut Subscriptions<V, H>,
+        jobs: &mut B,
+    ) {
+        let target = Fact::Property(key.bucket());
+        let row = materialize(&mut self.0, target.key().1, Vec::new);
+        let entry = (kind, key.unresolved());
+        if !row.contains(&entry) {
+            row.push(entry);
+            subs.announce(jobs, target, None);
+        }
+        proof! { old(self).preserve(*self, entry); }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires usize::BITS == 64, self.indexed(), old(subs).ready(),
+        ensures self.observed(types, kind, key, *old(subs), *final(subs), owner, out)))]
+    pub(super) fn observes<T: TypeStore, V, H>(
+        &self,
+        types: &T,
+        kind: Change,
+        key: Property,
+        subs: &mut Subscriptions<V, H>,
+        owner: InstanceId,
+    ) -> bool {
+        let Some(id) = key.bucket() else {
+            return true;
+        };
+        subs.subscribe(owner, Fact::Property(None), false);
+        if self.touches(types, kind, key, None) {
+            return true;
+        }
+        subs.subscribe(owner, Fact::Property(Some(id)), false);
+        self.touches(types, kind, key, Some(id))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires usize::BITS == 64,
+        ensures out == touched(types, self.row(name), kind, key)))]
+    fn touches<T: TypeStore>(
+        &self,
+        types: &T,
+        kind: Change,
+        key: Property,
+        name: Option<NameId>,
+    ) -> bool {
+        let Some(row) = self.0.get(Fact::Property(name).key().1) else {
+            return false;
+        };
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant !touched(types, row@.take(it.index@ as int), kind, key)))]
+        for &(change, stored) in row {
+            if kind == change && stored.overlaps(key, types) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 impl Property {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.channel()))]
+    pub(super) fn bucket(self) -> Option<NameId> {
+        match self {
+            Self::Field(id) | Self::Symbol(id) => Some(id),
+            _ => None,
+        }
+    }
+
     pub(super) fn item(i: usize) -> Self {
         if i < u32::MAX as usize {
             Self::Item(i as u32)
@@ -146,28 +312,14 @@ impl Write {
 
 use Part::Data;
 impl Selector {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures publishes_iterator(types, self, base, local, site, iterator, out)))]
-    pub(super) fn indirect_write<T: TypeStore>(
-        self,
-        types: &T,
-        base: Provenance,
-        local: Option<OriginId>,
-        site: Writer,
-        iterator: Property,
-    ) -> Option<DynamicSource> {
-        if site.invocation.runs_natively(site.runtime) {
-            return None;
-        }
-        let unbound = site.invocation.boxed() || site.constructor;
-        let unresolved = match base {
-            Provenance::Open(_) => true,
-            Provenance::Known(Members::One(_) | Members::Set(_)) => unbound && local.is_none(),
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns erased(self)))]
+    pub(super) fn erases_origin(self) -> bool {
+        use Property::*;
+        match self {
+            Self::Member(_, k) | Self::Own(_, k) | Self::Enumerated(_, k) => {
+                matches!(k, Any | Argument(_) | Index | AnySymbol)
+            }
             _ => false,
-        };
-        if unresolved && (self == Self::Prototype || Self::Has(iterator).overlaps(self, types)) {
-            Some(DynamicSource::UnboundIteratorWrite)
-        } else {
-            None
         }
     }
 
@@ -175,7 +327,9 @@ impl Selector {
     pub(super) fn overlaps<T: TypeStore>(self, other: Self, types: &T) -> bool {
         use Selector::*;
         match (self, other) {
-            (Enumerated(..), Member(..)) => true,
+            (Enumerated(..), Member(..) | Reentry) | (Member(Data, _) | Own(Data, _), Reentry) => {
+                true
+            }
             (Has(a), Member(_, b)) => a.overlaps(b, types),
             (Holes, Absent(k)) => k.overlaps(Property::Element, types),
             (Has(_) | Holes, _) => false,
@@ -346,7 +500,7 @@ pub(super) fn exclusive_data<T: TypeStore>(
                     return None;
                 }
             }
-            Selector::Prototype | Selector::Integrity => return None,
+            Selector::Prototype | Selector::Integrity | Selector::Reentry => return None,
             _ => {}
         }
     }

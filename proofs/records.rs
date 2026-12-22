@@ -7,6 +7,7 @@ pub(crate) enum Observation { Array(int), Undefined, Null, Other(int) }
 
 pub(crate) trait RecordModel: Handles {
     spec fn spelling(&self, name: NameId) -> Seq<u8>;
+    spec fn fixed(&self, ty: Ty) -> bool;
     spec fn numeric_name(&self, name: NameId) -> bool;
     spec fn text(&self, name: Self::Name) -> Seq<u8>;
     spec fn tag(&self, ty: Ty) -> Kind<Self>;

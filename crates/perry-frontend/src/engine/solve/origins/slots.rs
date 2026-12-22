@@ -28,12 +28,6 @@ pub(super) struct Projection {
 }
 
 impl Selector {
-    fn erases_origin(self) -> bool {
-        use Property::*;
-        matches!(self, Self::Member(_, k) | Self::Own(_, k) | Self::Enumerated(_, k)
-            if matches!(k, Any | Argument(_) | Index | AnySymbol))
-    }
-
     // When both receiver and key are unknown, exposure covers the payload.
     // Its type still constrains storage, but it cannot identify a callback.
     pub(super) fn residual(self, mut value: Value) -> Value {
@@ -51,6 +45,7 @@ impl Projection {
             | Selector::Absent(Property::Field(_))
             | Selector::Reconfigured(Property::Field(_)) => self.indirect,
             Selector::Member(..)
+            | Selector::Reentry
             | Selector::Own(..)
             | Selector::Absent(_)
             | Selector::Reconfigured(_) => Some(id),
@@ -80,7 +75,7 @@ pub(super) fn link(
     };
     match key {
         Selector::Member(part, _) | Selector::Own(part, _) => parts.include(part),
-        Selector::Absent(_) => parts.include(Part::Data),
+        Selector::Absent(_) | Selector::Reentry => parts.include(Part::Data),
         _ => {}
     }
     table.insert_row(
@@ -124,25 +119,19 @@ impl Cursor {
         *head = if sparse { row.indirect } else { row.next };
         Some((key, row.slot))
     }
-
-    fn matching(
-        &mut self,
-        origins: &Origins,
-        types: &TypeTable,
-        key: Selector,
-    ) -> Option<(Selector, LocId)> {
-        while let Some((field, slot)) = self.entry(&origins.slots) {
-            #[cfg(test)]
-            origins.work.visit_projection();
-            if key.overlaps(field, types) {
-                return Some((field, slot));
-            }
-        }
-        None
-    }
 }
 
 impl Origins {
+    fn scan(&self, target: Target, key: Selector) -> impl Iterator<Item = (Selector, LocId)> + '_ {
+        let mut cursor = self.candidates(target, key);
+        std::iter::from_fn(move || {
+            let item = cursor.entry(&self.slots)?;
+            #[cfg(test)]
+            self.work.visit_projection();
+            Some(item)
+        })
+    }
+
     fn candidates(&self, target: Target, query: Selector) -> Cursor {
         use Selector::{Absent, Enumerated, Has, Holes, Member, Own};
         let Some(id) = self.head(target) else {
@@ -256,22 +245,29 @@ impl Facts {
         key: Selector,
     ) -> (Delivery, impl Iterator<Item = (Selector, Value)> + 'a) {
         let delivery = self.subscriptions.project(reader, target.fact());
-        let mut cursor = self.origins.candidates(target, key);
-        let rows = std::iter::from_fn(move || {
-            let (field, slot) = cursor.matching(&self.origins, types, key)?;
-            self.subscriptions.project(reader, Fact::Storage(slot));
-            let value = self.values[slot];
-            Some((
-                field,
-                match target {
+        let subs = &mut self.subscriptions;
+        let values = &self.values;
+        let rows = self
+            .origins
+            .scan(target, key)
+            .filter(move |(field, _)| key.overlaps(*field, types))
+            .map(move |(field, slot)| {
+                subs.project(reader, Fact::Storage(slot));
+                let value = values[slot];
+                let field = if field == Selector::Reentry {
+                    Member(Data, Property::Any)
+                } else {
+                    field
+                };
+                let value = match target {
                     Target::Named(_) => value,
                     Target::Residual(_) if matches!(key, Selector::Enumerated(..)) => {
                         field.residual(value)
                     }
                     Target::Residual(_) => key.residual(value),
-                },
-            ))
-        });
+                };
+                (field, value)
+            });
         (delivery, rows)
     }
 
@@ -283,14 +279,14 @@ impl Facts {
         key: Selector,
     ) -> (Delivery, Option<CallProbe>) {
         let delivery = self.subscriptions.read(reader, target.fact());
-        let mut cursor = self.origins.candidates(target, key);
-        let mut found = None;
-        while let Some((field, _)) = cursor.matching(&self.origins, types, key) {
-            if matches!(target, Target::Named(_)) || !field.erases_origin() {
-                return (delivery, Some(CallProbe::Known));
-            }
-            found = Some(CallProbe::Opaque);
-        }
+        let found = self.changes.probe(
+            types,
+            reader,
+            target.fact(),
+            key,
+            self.origins.scan(target, key),
+            &mut self.subscriptions,
+        );
         (delivery, found)
     }
 
@@ -303,8 +299,10 @@ impl Facts {
         mut layout: Ty,
     ) -> Ty {
         self.subscriptions.read(reader, Fact::Origin(base));
-        let mut cursor = self.origins.candidates(Target::Named(base), key);
-        while let Some((_, slot)) = cursor.matching(&self.origins, types, key) {
+        for (field, slot) in self.origins.scan(Target::Named(base), key) {
+            if !key.overlaps(field, types) {
+                continue;
+            }
             self.subscriptions.read(reader, Fact::Storage(slot));
             let ty = self.values[slot].ty;
             layout = if matches!(key, Selector::CollectionKey | Selector::CollectionValue)

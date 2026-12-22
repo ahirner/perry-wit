@@ -1,7 +1,4 @@
-use super::{
-    InstanceId, Ty,
-    events::{DynamicSource, Point},
-};
+use super::{InstanceId, Ty, events::Point};
 use super::{
     Provenance, Value,
     property::{CallProbe, Probe},
@@ -161,26 +158,10 @@ pub(super) trait Evaluate: Planner {
     type Home: Copy;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures emitted(old(self), final(self), Event::Probe(owner, source, probe, out))))]
-    fn lookup(&mut self, owner: InstanceId, source: Provenance, probe: Probe) -> Option<CallProbe>;
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures emitted(old(self), final(self), Event::Source(owner, source, out))))]
-    fn observes(&mut self, owner: InstanceId, source: DynamicSource) -> bool;
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures resolved(old(self).events(), final(self).events(), owner, source, probe, out)))]
-    fn probe(&mut self, owner: InstanceId, source: Provenance, probe: Probe) -> Option<CallProbe> {
-        let found = self.lookup(owner, source, probe);
-        match (probe, found) {
-            (Probe::Iterator, Some(CallProbe::Opaque))
-                if !self.observes(owner, DynamicSource::UnboundIteratorWrite) =>
-            {
-                None
-            }
-            _ => found,
-        }
-    }
+    fn probe(&mut self, owner: InstanceId, source: Provenance, probe: Probe) -> Option<CallProbe>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures exists |r: Option<CallProbe>|
-        #[trigger] resolved(old(self).events(), final(self).events(), reader, objects, probe, r) && out == r.is_some()))]
+        #[trigger] emitted(old(self), final(self), Event::Probe(reader, objects, probe, r)) && out == r.is_some()))]
     fn has_property(&mut self, reader: InstanceId, objects: Provenance, probe: Probe) -> bool {
         self.probe(reader, objects, probe).is_some()
     }
@@ -208,13 +189,18 @@ pub(super) trait Evaluate: Planner {
         self.apply_instance(Actuals::plain(site, args), Role::Call(0), target)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires ready(old(self)), ensures planned_iteration(old(self), final(self), owner, source, out)))]
-    fn implicit_next(&mut self, owner: InstanceId, source: Provenance) -> Provenance {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires ready(old(self)), ensures planned_iteration(old(self), final(self), owner, source, method, out)))]
+    fn implicit_next(
+        &mut self,
+        owner: InstanceId,
+        source: Provenance,
+        method: super::Property,
+    ) -> Provenance {
         let site = self.generated_site(owner);
         let Some(targets) = at(self.iterations(), site.1, owner.raw()) else {
             return Provenance::EMPTY;
         };
-        match self.probe(owner, source, Probe::Iterator) {
+        match self.probe(owner, source, Probe::Method(method)) {
             None => return Provenance::EMPTY,
             Some(CallProbe::Opaque) => {
                 self.reenter(owner, source);

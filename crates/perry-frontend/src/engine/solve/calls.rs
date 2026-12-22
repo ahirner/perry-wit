@@ -155,8 +155,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         for (position, (name, expr)) in pairs.enumerate() {
             let context = fields
                 .and_then(|props| self.types.named_field(props, position, name))
-                .map(|(_, field)| field.ty)
-                .filter(|&ty| self.types.fixes_layout(ty));
+                .and_then(|(_, field)| self.types.literal_context(field.ty));
             let ty = self.eval_expected(s, expr, context)?;
             let ty = context
                 .and_then(|target| self.contextual_array(expr, ty, target))
@@ -561,7 +560,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         {
                             return Ok(view);
                         }
-                        self.facts.add_source(DynamicSource::IteratorProtocol);
+                        self.facts.add_source(DynamicSource::DynamicIterable);
                         self.read_home(s.inst, home);
                         self.record_coercion(s.inst, input, source, Ty::DYNAMIC);
                         return Ok(Ty::DYNAMIC);
@@ -1006,10 +1005,8 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Ty> {
         let target = context.and_then(|(template, receiver)| {
             let view = self.index.view(template);
-            if let Some(call) = view.property_call
-                && let Some(ty) = call.write_context(self.types, receiver, inputs)
-            {
-                return self.types.fixes_layout(ty).then_some(ty);
+            if let Some(call) = view.property_call {
+                return call.write_context(self.types, receiver, inputs);
             }
             let bound = view.argument_bound(inputs.0.len())?;
             let item = self.types.listed(receiver)?;
