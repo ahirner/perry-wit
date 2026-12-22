@@ -67,89 +67,20 @@ enum Layout {
     Link(CellId),
 }
 
-/// Sorted, deduplicated allocation identities for a heap cell.
-/// Inline up to one identity; capped at `FactLimits::max_origins`.
-#[derive(Default)]
-enum Objects {
-    #[default]
-    Empty,
-    One(ObjectId),
-    Many(Vec<ObjectId>),
-}
-
-impl Objects {
-    fn as_slice(&self) -> &[ObjectId] {
-        match self {
-            Self::Empty => &[],
-            Self::One(only) => std::slice::from_ref(only),
-            Self::Many(list) => list,
-        }
-    }
-
-    fn iter(&self) -> std::slice::Iter<'_, ObjectId> {
-        self.as_slice().iter()
-    }
-
-    fn len(&self) -> usize {
-        self.as_slice().len()
-    }
-
-    fn is_empty(&self) -> bool {
-        matches!(self, Self::Empty)
-    }
-
-    fn first(&self) -> Option<&ObjectId> {
-        self.as_slice().first()
-    }
-
-    fn contains(&self, object: ObjectId) -> bool {
-        match self {
-            Self::Empty => false,
-            Self::One(only) => *only == object,
-            Self::Many(list) => list.binary_search(&object).is_ok(),
-        }
-    }
-
-    fn insert(&mut self, object: ObjectId) -> bool {
-        match self {
-            Self::Empty => {
-                *self = Self::One(object);
-                true
-            }
-            Self::One(only) => {
-                if *only == object {
-                    return false;
-                }
-                let list = if *only < object {
-                    vec![*only, object]
-                } else {
-                    vec![object, *only]
-                };
-                *self = Self::Many(list);
-                true
-            }
-            Self::Many(list) => match list.binary_search(&object) {
-                Ok(_) => false,
-                Err(index) => {
-                    list.insert(index, object);
-                    true
-                }
-            },
-        }
-    }
-
-    fn replace_with_single(&mut self, object: ObjectId) {
-        *self = Self::One(object);
-    }
-}
-
 type Readers = SmallSet<Work, 2>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Exposure {
+    Local,
+    Exposed,
+    Summarized,
+}
 
 pub(super) struct Cell {
     layout: Layout,
     ty: TypeHandle,
-    objects: Objects,
-    summarized: bool,
+    objects: smallvec::SmallVec<[ObjectId; 2]>,
+    exposure: Exposure,
     facts: ValueFacts,
     readers: Readers,
 }
@@ -265,7 +196,6 @@ impl ProgramFacts {
         };
         let cell = &self.heap[base];
         !cell.objects.is_empty()
-            && !cell.summarized
             && cell.objects.iter().all(|&object| {
                 matches!(
                     self.heap[object].contents,
@@ -349,8 +279,8 @@ impl Solver {
         self.analysis.heap.cells.push(Cell {
             layout: Layout::Unknown,
             ty,
-            objects: Objects::Empty,
-            summarized: false,
+            objects: smallvec::SmallVec::new(),
+            exposure: Exposure::Local,
             facts: ValueFacts::default(),
             readers: Readers::new(),
         });
@@ -463,10 +393,13 @@ impl Solver {
             self.share_fields(contents.slots(), layout)?;
         }
         let id = ObjectId(self.analysis.heap.objects.len());
-        self.analysis.heap.objects.push(Object { contents, open });
+        self.analysis.heap.objects.push(Object {
+            contents,
+            open: false,
+        });
         if open {
             self.analysis.heap.summaries.insert(ty, id);
-            self.work.insert(Work::OpenObject(id));
+            self.mark_open(id);
         }
         Ok(id)
     }
@@ -522,10 +455,13 @@ impl Solver {
         }
     }
 
-    fn open_aliases(&mut self, cell: CellId, reader: Work) {
-        let mut aliases = self.aliases(cell, reader);
-        while let Some(object) = aliases.next(&self.analysis.heap) {
-            self.mark_open(object);
+    fn open_aliases(&mut self, cell: CellId) {
+        if self.analysis.heap[cell].exposure != Exposure::Local {
+            return;
+        }
+        self.analysis.heap[cell].exposure = Exposure::Exposed;
+        for i in 0..self.analysis.heap[cell].objects.len() {
+            self.mark_open(self.analysis.heap[cell].objects[i]);
         }
     }
 
@@ -645,27 +581,27 @@ impl Solver {
     }
 
     fn add_object(&mut self, ctx: &Context, cell: CellId, object: ObjectId) -> Result<()> {
-        if self.analysis.heap[cell].summarized {
-            if self.analysis.heap[cell].objects.contains(object) {
+        let target = &self.analysis.heap[cell];
+        let Err(position) = target.objects.binary_search(&object) else {
+            return Ok(());
+        };
+        let exposure = target.exposure;
+        self.bind_object(ctx, cell, object)?;
+        if exposure != Exposure::Local {
+            self.mark_open(object);
+            if exposure == Exposure::Summarized {
                 return Ok(());
             }
-            self.bind_object(ctx, cell, object)?;
-            self.mark_open(object);
-            return Ok(());
         }
-        if !self.analysis.heap[cell].objects.insert(object) {
-            return Ok(());
-        }
-        self.bind_object(ctx, cell, object)?;
-        if self.analysis.heap[cell].objects.len() > self.limits.max_origins {
-            // Existing aliases must also lose precision, including newly arriving objects.
-            let ty = self.analysis.heap[cell].ty;
+        let target = &mut self.analysis.heap[cell];
+        target.objects.insert(position, object);
+        if target.objects.len() > self.limits.max_origins {
+            let ty = target.ty;
             let summary = self.heap_summary(ctx, ty)?;
-            self.open_aliases(cell, Work::OpenObject(summary));
-            self.analysis.heap[cell]
-                .objects
-                .replace_with_single(summary);
-            self.analysis.heap[cell].summarized = true;
+            self.open_aliases(cell);
+            let target = &mut self.analysis.heap[cell];
+            target.objects = smallvec::smallvec![summary];
+            target.exposure = Exposure::Summarized;
             self.bind_object(ctx, cell, summary)?;
             self.analysis.summarized_heap_sets += 1;
         }
@@ -740,7 +676,7 @@ impl Solver {
             facts.presence = Presence::declared(ctx, ty);
             self.update_slot(cell, facts)?;
             if aggregate(ctx, ty) {
-                self.open_aliases(cell, Work::OpenObject(object));
+                self.open_aliases(cell);
                 let summary = self.heap_summary(ctx, ty)?;
                 self.add_object(ctx, cell, summary)?;
             }

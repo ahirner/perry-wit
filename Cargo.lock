@@ -1388,6 +1388,7 @@ dependencies = [
  "pliron",
  "pliron-control",
  "regex",
+ "smallvec",
  "thiserror",
 ]
 

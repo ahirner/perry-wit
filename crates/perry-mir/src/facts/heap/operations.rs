@@ -453,7 +453,7 @@ impl Solver {
                 for (position, value) in operation.operands().enumerate() {
                     if let Some(from) = self.heap_value(ctx, id, value) {
                         if is_external {
-                            self.open_aliases(from, reader);
+                            self.open_aliases(from);
                         }
                         let to = if let Some(to) = self.analysis.states[id].results[position].heap {
                             to
@@ -474,13 +474,12 @@ impl Solver {
                 ) {
                     self.analysis.heap[to].readers.insert(reader);
                     self.analysis.heap[from].readers.insert(reader);
-                    let src_open = self.analysis.heap[from].summarized
-                        || self.analysis.heap[from]
-                            .objects
-                            .iter()
-                            .any(|&obj| self.analysis.heap[obj].open);
+                    let src_open = self.analysis.heap[from]
+                        .objects
+                        .iter()
+                        .any(|&obj| self.analysis.heap[obj].open);
                     if src_open {
-                        self.open_aliases(to, reader);
+                        self.open_aliases(to);
                     }
                 }
             }
@@ -517,7 +516,7 @@ impl Solver {
                 // Unmodelled storage may retain aliases or mutate reachable objects.
                 for value in operation.operands() {
                     if let Some(cell) = self.heap_value(ctx, id, value) {
-                        self.open_aliases(cell, reader);
+                        self.open_aliases(cell);
                     }
                 }
                 for value in operation.results() {

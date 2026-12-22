@@ -390,7 +390,7 @@
     "helper_functions": 14,
     "optimization": {
       "cleanup_rounds": 2,
-      "constraint_visits": 133,
+      "constraint_visits": 101,
       "numeric_contexts": 1,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
@@ -408,7 +408,7 @@
     "helper_functions": 156,
     "optimization": {
       "cleanup_rounds": 6,
-      "constraint_visits": 1223,
+      "constraint_visits": 1209,
       "numeric_contexts": 26,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
@@ -426,7 +426,7 @@
     "helper_functions": 175,
     "optimization": {
       "cleanup_rounds": 5,
-      "constraint_visits": 1521,
+      "constraint_visits": 1507,
       "numeric_contexts": 30,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,

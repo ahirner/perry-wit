@@ -29,12 +29,11 @@ fn reachable_heap(
         };
         value = operand;
     };
-    let mut open = heap[root].summarized || heap[root].objects.is_empty();
+    let mut open = heap[root].objects.is_empty();
     let objects = crate::reachable(heap[root].objects.iter().copied().collect(), |id, visit| {
         let object = &heap[id];
         open |= object.open;
         for slot in object.contents.slots().iter() {
-            open |= heap[slot].summarized;
             heap[slot].objects.iter().copied().for_each(&mut *visit);
         }
     });
