@@ -176,7 +176,7 @@ proof fn finish(p: Extension, a: Graph, g: Graph)
     let e = Extension::received_set(g);
     let cl = p.closure();
     assert forall |x: Contribution, y: Contribution| #[trigger] e.contains(x) && #[trigger] (cl.step)(x, y) implies e.contains(y) by {
-        projected_image(g.row(x.0).local, g.row(x.0).visible);
+        reveal(projected);
         assert(g.issued().contains((x.0, y)));
     }
     cl.finish(e);
@@ -202,7 +202,6 @@ proof fn service(p: Extension, a: Graph, g: Graph, j: Job)
             Input::Inspection(t) => r.visible.to_set().lemma_map_contains(|k: Key| (s,(t,k)), d),
         }
     }
-    projected_image(r.local, r.visible);
     assert forall |i: int| 0 <= i < items.len() implies p.needed(#[trigger] items[i].1) by {
         assert(items.to_set().contains(items[i]));
         let c = items[i].1;
@@ -246,11 +245,9 @@ proof fn advance(a: Graph, b: Graph, s: InventoryId, x: Input)
         x matches Input::Descriptor(k) ==> a.received((s, k)) ==> a.row(s).visible.to_set().contains(cross(k)),
 {
     broadcast use { Seq::<_>::lemma_push_to_set_commute, vstd::seq_lib::lemma_seq_skip_contains };
-    if let Input::Descriptor(k) = x {
-        if a.received((s, k)) { projected_image(a.row(s).local, a.row(s).visible); }
-    }
     replace(a.rows, s.0 as int, b.row(s));
     assert(b.issued() =~= a.issued());
+    reveal(projected);
 }
 
 impl<S, V, B: Notify> Drain<'_, S, V, B> {

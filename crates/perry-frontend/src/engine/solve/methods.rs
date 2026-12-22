@@ -22,9 +22,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         site: &'h Expr,
         template: TemplateId,
         receiver: Option<Ty>,
-        inputs: Vec<Ty>,
+        inputs: (Vec<Ty>, Option<usize>),
     ) -> Result<Ty> {
-        if inputs.contains(&Ty::BOTTOM) {
+        if inputs.0.contains(&Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
         }
         let (target, ret) = self.request_member(inst_id, site, template, receiver, inputs)?;
@@ -39,15 +39,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         site: &'h Expr,
         template: TemplateId,
         receiver: Option<Ty>,
-        mut inputs: Vec<Ty>,
+        inputs: (Vec<Ty>, Option<usize>),
     ) -> Result<(InstanceId, Ty)> {
         let view = self.index.view(template);
-        let given = view.accepted_inputs(&inputs).len();
-        inputs.truncate(given);
-        inputs.resize(given.max(view.fixed_params()), Ty::VOID);
+        let (args, given) = self.call_parameters(inst_id, view, inputs);
         self.request_call(InstanceReq {
             invocation: Invocation::Member,
-            ..InstanceReq::new(template, &inputs, Some(inst_id))
+            ..InstanceReq::new(template, view.accepted_inputs(&args), Some(inst_id))
                 .given(given)
                 .receiver(receiver.map(|ty| Receiver::Object(self.types.widened(ty))))
                 .at(site.byte_offset().unwrap_or(0))
@@ -280,16 +278,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 return self.eval_dynamic_method(s, call, object, stripped, name);
             }
-            let Some((arg_tys, spread)) =
-                self.reachable_call_inputs(s, call, Some((template, stripped)))?
+            let Some(inputs) = self.reachable_call_inputs(s, call, Some((template, stripped)))?
             else {
                 return Ok(Ty::NEVER);
             };
-            if call.args.plain().is_none() {
-                let callee = self.types.func(template.uncaptured());
-                return self.eval_callable(s, call, callee, Some(stripped), &arg_tys, spread);
-            }
-            return self.member_call(s.inst, call.site, template, Some(stripped), arg_tys);
+            return self.member_call(s.inst, call.site, template, Some(stripped), inputs);
         }
         if !self.types.may_reference(stripped) && crate::engine::boundary::prototype_method(name) {
             return self.eval_dynamic_method(s, call, object, stripped, name);

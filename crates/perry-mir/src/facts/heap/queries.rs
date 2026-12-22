@@ -264,29 +264,14 @@ impl ProgramFacts {
         move |op| interference.invalidates(op)
     }
 
-    /// Whether `value` in `function` may originate from an open/unmodelled JSON source
-    /// that could carry extra unvalidated JSON fields beyond its static MIR type.
-    pub(crate) fn may_have_json_residue(
-        &self,
-        ctx: &Context,
-        function: &FuncOp,
-        value: Value,
-    ) -> bool {
-        let Some(&id) = self.generic.get(&function.get_operation()) else {
-            return true;
-        };
-        let state = &self.states[id];
-        let (_, open_or_summarized) = reachable_heap(ctx, &self.heap, state, value);
-        open_or_summarized
-    }
-
     /// Whether any operation on a path from the stringify to the consumer of `site` may change
-    /// state reachable from its source, or is observable before an exception the rewrite moves.
+    /// the source or move a parse exception past an observable effect.
     pub(crate) fn may_prevent_json_copy_between(
         &self,
         ctx: &Context,
         function: &FuncOp,
         site: &crate::json_copy::ParseStringifySite,
+        records: bool,
     ) -> bool {
         let parse = site.intermediate_parse_op;
         let mut interference = self.interference(
@@ -295,6 +280,11 @@ impl ProgramFacts {
             site.source(ctx),
             Observed::Contents,
         );
+        if records
+            && !matches!(&interference.tracked, Tracked::Objects(_, aliases) if !aliases.open)
+        {
+            return true;
+        }
         // Walking backwards, the state is whether `op` runs after a parse that may throw.
         !super::super::paths::preserves(
             ctx,
@@ -313,8 +303,7 @@ impl ProgramFacts {
                     return Some(parse_throws);
                 }
                 // An exception the rewrite moves to the consumer would follow these effects.
-                let reorders =
-                    (site.text_may_throw || parse_throws) && crate::effects::observable(ctx, op);
+                let reorders = parse_throws && crate::effects::observable(ctx, op);
                 (!reorders && !interference.invalidates(op)).then_some(parse_throws)
             },
         )

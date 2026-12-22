@@ -13,13 +13,11 @@ use pliron::r#type::{TypeHandle, Typed, TypedHandle};
 use pliron::utils::table::{HMap, HSet};
 use pliron::value::Value;
 
-use crate::JsonSchema;
-use crate::attrs::Absence;
-use crate::calls::CallOp;
-use crate::control::{BrOp, CondBrOp};
 use crate::intrinsics::{Intrinsic, JsonStringifyOp, intrinsic_of};
 use crate::optional::{UnwrapOp, absence, present_type};
 use crate::types::RecordType;
+use crate::{Absent, JsonSchema};
+use perry_abi::layout::descriptor::{COPY_ELEMENT, COPY_FIELD, COPY_ROOT, Repr};
 
 /// MIR pass that recognizes `JSON.parse<T>(JSON.stringify(value))` and rewrites
 /// provably compatible schemas into a schema-driven deep-copy and normalization helper.
@@ -59,21 +57,24 @@ pub(crate) fn normalize_json_copy(
     Ok(())
 }
 
-/// A `JSON.parse(JSON.stringify(source))` site. The rewrite copies the source at the consumer,
-/// which moves the stringify, and any exception producing the text raises, to the consumer.
 pub(crate) struct ParseStringifySite {
     pub(crate) stringify_op: Ptr<Operation>,
     pub(crate) unwrap_op: Option<Ptr<Operation>>,
     pub(crate) consumer_op: Ptr<Operation>,
     pub(crate) intermediate_parse_op: Option<Ptr<Operation>>,
     target_ty: TypeHandle,
-    /// Whether the stringify or its unwrap may throw.
-    pub(crate) text_may_throw: bool,
 }
 
 impl ParseStringifySite {
     pub(crate) fn source(&self, ctx: &Context) -> Value {
         self.stringify_op.deref(ctx).get_operand(0)
+    }
+
+    fn producers(&self) -> impl Iterator<Item = Ptr<Operation>> {
+        self.intermediate_parse_op
+            .into_iter()
+            .chain(self.unwrap_op)
+            .chain([self.stringify_op])
     }
 
     pub(crate) fn at(ctx: &Context, op: Ptr<Operation>) -> Option<Self> {
@@ -86,7 +87,7 @@ impl ParseStringifySite {
             let parses = intrinsic_of(ctx, parse_op) == Some(Intrinsic::JsonParse);
             (parses && parse_op.deref(ctx).get_num_operands() == 1)
                 .then(|| (Some(parse_op), parse_op.deref(ctx).get_operand(0)))?
-        } else if is_text_decoder(ctx, op)
+        } else if Operation::is_op::<crate::JsonDecodeOp>(op, ctx)
             || intrinsic_of(ctx, op) == Some(Intrinsic::JsonParse)
             // A parse a value decoder consumes is matched from that decoder instead.
             && !op.deref(ctx).get_result(0).uses(ctx).iter().any(|use_site| {
@@ -112,31 +113,14 @@ impl ParseStringifySite {
         if !Operation::is_op::<JsonStringifyOp>(stringify_op, ctx) || !is_unary(ctx, stringify_op) {
             return None;
         }
-        let source_ty = stringify_op.deref(ctx).get_operand(0).get_type(ctx);
-        // Stringification throws on a cycle; its result is undefined only for an absent value.
-        let stringify_throws = crate::may_throw(ctx, stringify_op) && may_be_cyclic(ctx, source_ty);
-        let unwrap_throws = unwrap_op.is_some_and(|unwrap| crate::may_throw(ctx, unwrap))
-            && (absence(ctx, source_ty).is_some()
-                || source_ty.deref(ctx).is::<crate::types::JsonType>());
         Some(Self {
             stringify_op,
             unwrap_op,
             consumer_op: op,
             intermediate_parse_op,
             target_ty: op.deref(ctx).get_result(0).get_type(ctx),
-            text_may_throw: stringify_throws || unwrap_throws,
         })
     }
-}
-
-/// Whether a `ty` value may reach itself. A JSON value or a type without a JSON schema may.
-fn may_be_cyclic(ctx: &Context, ty: TypeHandle) -> bool {
-    let leaf = |ty| {
-        let ty = present_type(ctx, ty);
-        let opaque = matches!(JsonSchema::of(ctx, ty), None | Some(JsonSchema::Value));
-        (ty, opaque.then_some(true))
-    };
-    crate::types::reaches_cycle(ctx, ty, &leaf, &mut Vec::new(), &mut Default::default())
 }
 
 fn is_unary(ctx: &Context, op: Ptr<Operation>) -> bool {
@@ -144,23 +128,16 @@ fn is_unary(ctx: &Context, op: Ptr<Operation>) -> bool {
     operation.get_num_operands() == 1 && operation.get_num_results() == 1
 }
 
-fn is_text_decoder(ctx: &Context, op: Ptr<Operation>) -> bool {
-    Operation::is_op::<crate::JsonDecodeOp>(op, ctx)
-        && op
-            .deref(ctx)
-            .get_operand(0)
-            .get_type(ctx)
-            .deref(ctx)
-            .is::<crate::StringType>()
-}
-
-/// Whether `op` decodes a parsed JSON value or performs numeric coercion.
+/// Whether the consumer decodes a JSON graph instead of parsing text directly.
 fn is_value_decoder(ctx: &Context, op: Ptr<Operation>) -> bool {
-    Operation::is_op::<crate::JsonDecodeOp>(op, ctx) && !is_text_decoder(ctx, op)
-        || matches!(
-            intrinsic_of(ctx, op),
-            Some(Intrinsic::JsonToNumber | Intrinsic::JsonNumberCall)
-        )
+    if Operation::is_op::<crate::JsonDecodeOp>(op, ctx) {
+        let input = op.deref(ctx).get_operand(0).get_type(ctx);
+        return !input.deref(ctx).is::<crate::StringType>();
+    }
+    matches!(
+        intrinsic_of(ctx, op),
+        Some(Intrinsic::JsonToNumber | Intrinsic::JsonNumberCall)
+    )
 }
 
 fn can_rewrite_parse_stringify(
@@ -169,124 +146,45 @@ fn can_rewrite_parse_stringify(
     func: FuncOp,
     site: &ParseStringifySite,
 ) -> Result<bool> {
-    if [
-        Some(site.stringify_op),
-        site.unwrap_op,
-        site.intermediate_parse_op,
-    ]
-    .into_iter()
-    .flatten()
-    .any(|op| op.deref(ctx).get_result(0).uses(ctx).len() != 1)
+    if site
+        .producers()
+        .any(|op| op.deref(ctx).get_result(0).uses(ctx).len() != 1)
     {
         return Ok(false);
     }
 
     let source = site.source(ctx);
     let pair = (source.get_type(ctx), site.target_ty);
-    let Some((adds_fields, drops_fields)) =
-        ctx.copy_plan(pair, |_, plan| (plan.adds_fields, plan.drops_fields))?
-    else {
-        return Ok(false);
-    };
-    let consumer = site.consumer_op.deref(ctx).get_result(0);
-    let stringify = value_reaches_stringify(ctx, consumer);
-    if stringify && drops_fields
-        || (stringify || adds_fields) && facts.may_have_json_residue(ctx, &func, source)
-    {
-        return Ok(false);
-    }
-    Ok(!facts.may_prevent_json_copy_between(ctx, &func, site))
-}
-
-/// Whether a `ty` value may hold a record. `seen` holds the types already visited, so a
-/// recursive type ends its cycle: revisiting adds no new answer to an `any`.
-fn type_may_contain_record(ctx: &Context, ty: TypeHandle, seen: &mut HSet<TypeHandle>) -> bool {
-    if !seen.insert(ty) {
-        return false;
-    }
-    let ty = present_type(ctx, ty);
-    let Some(schema) = JsonSchema::of(ctx, ty) else {
-        return false;
-    };
-    match schema {
-        JsonSchema::Value => true,
-        JsonSchema::Record(rec) if !rec.deref(ctx).is_tuple() => true,
-        _ => crate::types::type_children(&*ty.deref(ctx)).is_none_or(|mut children| {
-            children.any(|child| type_may_contain_record(ctx, child, seen))
-        }),
-    }
-}
-
-fn value_reaches_stringify(ctx: &Context, root: Value) -> bool {
-    let may_contain_record = |ty| type_may_contain_record(ctx, ty, &mut HSet::new());
-    if !may_contain_record(root.get_type(ctx)) {
-        return false;
-    }
-    let mut worklist = vec![root];
-    let mut visited = HSet::new();
-    visited.insert(root);
-    while let Some(val) = worklist.pop() {
-        for use_site in val.uses(ctx) {
-            let user = use_site.user_op();
-            if Operation::get_op::<JsonStringifyOp>(user, ctx).is_some()
-                || Operation::get_op::<CallOp>(user, ctx).is_some()
-            {
-                return true;
-            }
-            let op_ref = user.deref(ctx);
-            if matches!(intrinsic_of(ctx, user), Some(Intrinsic::JsonSpread))
-                && op_ref.get_num_operands() >= 2
-                && val == op_ref.get_operand(1)
-            {
-                let next = op_ref.get_operand(0);
-                if may_contain_record(next.get_type(ctx)) && visited.insert(next) {
-                    worklist.push(next);
-                }
-            }
-            if Operation::get_op::<BrOp>(user, ctx).is_some()
-                || Operation::get_op::<CondBrOp>(user, ctx).is_some()
-            {
-                for dest in op_ref.successors() {
-                    for arg in dest.deref(ctx).arguments() {
-                        if may_contain_record(arg.get_type(ctx)) && visited.insert(arg) {
-                            worklist.push(arg);
-                        }
-                    }
-                }
-            }
-            for res in op_ref.results() {
-                if may_contain_record(res.get_type(ctx)) && visited.insert(res) {
-                    worklist.push(res);
-                }
-            }
-        }
-    }
-    false
+    Ok(ctx
+        .copy_plan(pair, |ctx, plan| {
+            (site.intermediate_parse_op.is_none()
+                || !plan.needs_validation
+                || absence(ctx, pair.0).is_none() && facts.exact_integer(ctx, source))
+                && !facts.may_prevent_json_copy_between(ctx, &func, site, plan.has_records)
+        })?
+        .unwrap_or(false))
 }
 
 pub(crate) type TypePair = (TypeHandle, TypeHandle);
 
-pub enum CopySlot {
-    Payload(TypePair),
-    Field(TypePair, TypedHandle<RecordType>, usize),
-}
-
-impl CopySlot {
-    pub fn types(&self) -> TypePair {
-        match *self {
-            Self::Payload(pair) | Self::Field(pair, ..) => pair,
-        }
-    }
-}
+mod record;
+pub type CopySlot = record::Transfer<TypeHandle, TypedHandle<RecordType>>;
 
 pliron::dict_key!(COPY_PLANS, "perry_json_copy_plans");
 type CopyPlans = HMap<TypePair, JsonCopyPlan>;
 
 #[derive(Default)]
 pub struct JsonCopyPlan {
-    slots: HMap<TypePair, Vec<Option<CopySlot>>>,
-    adds_fields: bool,
-    drops_fields: bool,
+    has_records: bool,
+    pub graph_numbers: bool,
+    needs_validation: bool,
+    // A reference to an unfinished node is a cycle. Only completed plans reach codegen.
+    nodes: HMap<TypePair, Option<CopyNode>>,
+}
+
+struct CopyNode {
+    depth: u32,
+    slots: Vec<Option<CopySlot>>,
 }
 
 impl JsonCopyPlan {
@@ -333,85 +231,79 @@ impl JsonCopyPlan {
     }
 
     fn analyze(ctx: &Context, pair: TypePair) -> Option<Self> {
-        let mut plan = Self::default();
-        plan.visit(ctx, pair)?;
-        Some(plan)
+        if crate::admits_undefined(ctx, pair.0) {
+            return None;
+        }
+        // Only a graph decoder can produce a target the cursor cannot read.
+        let mut plan = Self {
+            graph_numbers: !JsonSchema::supports_cursor(ctx, pair.1),
+            ..Self::default()
+        };
+        let depth = plan.visit(ctx, pair, COPY_ROOT)?;
+        (depth <= perry_abi::json::MAX_DEPTH).then_some(plan)
     }
 
     pub fn slots(&self, types: TypePair) -> Option<&[Option<CopySlot>]> {
-        self.slots.get(&types).map(Vec::as_slice)
+        Some(&self.nodes.get(&types)?.as_ref()?.slots)
     }
 
-    fn visit(&mut self, ctx: &Context, pair @ (source, target): TypePair) -> Option<()> {
-        if self.slots.contains_key(&pair) {
-            return Some(());
+    fn visit(
+        &mut self,
+        ctx: &Context,
+        pair @ (source, target): TypePair,
+        position: i32,
+    ) -> Option<u32> {
+        use JsonSchema::*;
+        let src = crate::optional::Carrier::of(ctx, source);
+        let dst = crate::optional::Carrier::of(ctx, target);
+        // A graph decoder reports errors by kind. The text decoder has one schema error.
+        self.needs_validation |= src
+            .absent
+            .is_some_and(|s| !s.serializes_into(position, dst.absent));
+        if let Some(node) = self.nodes.get(&pair) {
+            return Some(node.as_ref()?.depth);
         }
-        self.slots.insert(pair, Vec::new());
-        let strip_undefined = |mut ty| {
-            while let Some((inner, Absence::Undefined)) = crate::optional_parts(ctx, ty) {
-                ty = inner;
-            }
-            ty
-        };
-        let (source, target) = (strip_undefined(source), strip_undefined(target));
-        let source_absence = absence(ctx, source);
-        let target_absence = absence(ctx, target);
-        if source_absence == Some(Absence::Both)
-            || target_absence == Some(Absence::Both)
-            || source_absence == Some(Absence::Null) && target_absence != source_absence
-        {
-            return None;
-        }
-        let (source, target) = (present_type(ctx, source), present_type(ctx, target));
-        let schemas = (JsonSchema::of(ctx, source), JsonSchema::of(ctx, target));
+        self.nodes.insert(pair, None);
+        let source = JsonSchema::of(ctx, src.present)?;
+        let target = JsonSchema::of(ctx, dst.present)?;
+        let nullable = dst.absent.is_some_and(|a| a.admits(Absent::Null));
+        let mut position = COPY_FIELD;
         let mut slots = Vec::new();
-        match schemas {
-            (Some(JsonSchema::Record(from)), Some(JsonSchema::Record(to))) => {
+        let mut depth = 1;
+        match (source, target) {
+            (Record(from), Record(to)) => {
                 let (src, dst) = (from.deref(ctx), to.deref(ctx));
                 let (source_fields, target_fields) = (src.fields().ok()?, dst.fields().ok()?);
-                if src.kind() != dst.kind()
-                    || src.is_tuple() && source_fields.len() != target_fields.len()
+                if src.kind() != dst.kind() {
+                    return None;
+                }
+                self.has_records = true;
+                if src.is_tuple() {
+                    position = COPY_ELEMENT;
+                }
+                slots = record::project(source_fields, target_fields, from, src.is_tuple())?;
+                if target_fields
+                    .iter()
+                    .zip(&slots)
+                    .any(|((_, ty), slot)| slot.is_none() && !crate::admits_undefined(ctx, *ty))
                 {
                     return None;
                 }
-                for (i, (name, ty)) in target_fields.iter().enumerate() {
-                    let field = if src.kind() == crate::RecordKind::Tuple {
-                        source_fields.get(i).map(|(_, ty)| (i, *ty))
-                    } else {
-                        src.field(name)
-                    };
-                    if let Some((index, source_ty)) = field {
-                        slots.push(Some(CopySlot::Field((source_ty, *ty), from, index)));
-                    } else {
-                        if absence(ctx, *ty) != Some(Absence::Undefined) {
-                            return None;
-                        }
-                        self.adds_fields = true;
-                        self.visit(ctx, (*ty, *ty))?;
-                        slots.push(None);
-                    }
-                }
-                if !src.is_tuple() {
-                    for (name, ty) in source_fields {
-                        if dst.field(name).is_none() {
-                            self.drops_fields = true;
-                            self.visit(ctx, (*ty, *ty))?;
-                        }
-                    }
-                }
             }
-            (Some(JsonSchema::Array(s)), Some(JsonSchema::Array(t))) => {
-                slots.push(Some(CopySlot::Payload((s, t))))
+            (Array(s), Array(t)) => {
+                position = COPY_ELEMENT;
+                self.needs_validation |= !absence(ctx, t).is_some_and(|a| a.admits(Absent::Null));
+                slots.push(Some(CopySlot::payload(s, t)))
             }
             (
-                Some(JsonSchema::Dictionary {
+                Dictionary {
                     entry: s, value, ..
-                }),
-                Some(JsonSchema::Dictionary { entry: t, .. }),
+                },
+                Dictionary { entry: t, .. },
             ) if !crate::admits_undefined(ctx, value) => {
-                slots.push(Some(CopySlot::Payload((s.into(), t.into()))))
+                slots.push(Some(CopySlot::payload(s.into(), t.into())))
             }
-            (Some(JsonSchema::Variant(s)), Some(JsonSchema::Variant(t))) if s == t => {
+            (Variant(s), Variant(t)) if s == t => {
                 let variant = s.deref(ctx);
                 let mut shapes = HSet::new();
                 for (_, payload) in variant.cases() {
@@ -421,36 +313,31 @@ impl JsonCopyPlan {
                         {
                             return None;
                         }
-                        Some(CopySlot::Payload((ty, ty)))
+                        Some(CopySlot::payload(ty, ty))
                     } else {
                         None
                     };
                     slots.push(child);
                 }
             }
-            _ if scalar_copy(ctx, source, target) => {}
+            (Integer(i), Integer(t)) if Repr::Integer(t).holds(i) => {
+                self.needs_validation |= !Repr::F64.holds(i);
+                depth = 0;
+            }
+            (Number, Number) => {
+                self.needs_validation |= !nullable && !self.graph_numbers;
+                depth = 0;
+            }
+            (Integer(_), Number) | (Boolean, Boolean) | (String, String) | (Empty, Empty) => {
+                depth = 0
+            }
             _ => return None,
         }
         for slot in slots.iter().flatten() {
-            self.visit(ctx, slot.types())?;
+            depth = depth.max(1 + self.visit(ctx, slot.types, position)?);
         }
-        self.slots.insert(pair, slots);
-        Some(())
-    }
-}
-
-fn scalar_copy(ctx: &Context, source: TypeHandle, target: TypeHandle) -> bool {
-    use perry_abi::layout::descriptor::Codec;
-    let codec = |ty| JsonSchema::scalar_descriptor(ctx, ty).map(|(kind, _)| Codec::of(kind));
-    match codec(target) {
-        Some(Codec::Number) => matches!(
-            codec(source),
-            Some(Codec::Number | Codec::Signed | Codec::Unsigned)
-        ),
-        Some(Codec::Signed | Codec::Unsigned | Codec::Boolean | Codec::String | Codec::Empty) => {
-            source == target
-        }
-        Some(Codec::Value | Codec::Opaque | Codec::Aggregate) | None => false,
+        self.nodes.insert(pair, Some(CopyNode { depth, slots }));
+        Some(depth)
     }
 }
 
@@ -479,14 +366,7 @@ fn rewrite_site(ctx: &mut Context, site: &ParseStringifySite) {
     // Keep any CaughtOp immediately following `site.consumer_op` intact so it now
     // checks whether normalization raised an exception inside a try block.
     rewriter.replace_operation(ctx, site.consumer_op, call.get_operation());
-    for op in [
-        site.intermediate_parse_op,
-        site.unwrap_op,
-        Some(site.stringify_op),
-    ]
-    .into_iter()
-    .flatten()
-    {
+    for op in site.producers() {
         crate::exceptions::clear_caught(ctx, op);
         rewriter.erase_operation(ctx, op);
     }
@@ -523,22 +403,20 @@ mod tests {
         };
         let wide_outer = outer(ctx, pliron::ident!("WideOuter"), wide)?;
         let narrow_outer = outer(ctx, pliron::ident!("NarrowOuter"), narrow)?;
-        for (source, target, adds, drops) in [
-            (wide, narrow, false, true),
-            (narrow, wide, true, false),
-            (wide, wide, false, false),
-            (wide_outer, narrow_outer, false, true),
-            (narrow_outer, wide_outer, true, false),
+        for (source, target, allowed) in [
+            (wide, narrow, false),
+            (narrow, wide, true),
+            (wide, wide, true),
+            (wide_outer, narrow_outer, false),
+            (narrow_outer, wide_outer, true),
         ] {
-            let plan = JsonCopyPlan::analyze(ctx, (source, target)).unwrap();
-            assert_eq!((plan.adds_fields, plan.drops_fields), (adds, drops));
+            assert_eq!(JsonCopyPlan::compatible(ctx, (source, target)), allowed);
         }
         Ok(())
     }
 
-    /// Only a recursive type lets the stringify throw on a cycle.
     #[test]
-    fn recursive_sources_may_be_cyclic() -> Result<()> {
+    fn only_bounded_shapes_can_skip_stringification() -> Result<()> {
         let ctx = &mut Context::new();
         let number: TypeHandle = FP64Type::get(ctx).into();
         let leaf: TypeHandle = RecordType::get(
@@ -555,11 +433,14 @@ mod tests {
             pliron::ident!("Node"),
             Some(vec![("next".into(), next)]),
         )?;
-        assert!(JsonCopyPlan::analyze(ctx, (node, node)).is_some());
-        let leaves = ArrayType::get(ctx, leaf).into();
-        for (ty, cyclic) in [(leaf, false), (leaves, false), (node, true), (next, true)] {
-            assert_eq!(may_be_cyclic(ctx, ty), cyclic);
+        assert!(!JsonCopyPlan::compatible(ctx, (node, node)));
+        let mut chain = leaf;
+        for _ in 1..perry_abi::json::MAX_DEPTH {
+            chain = ArrayType::get(ctx, chain).into();
         }
+        assert!(JsonCopyPlan::compatible(ctx, (chain, chain)));
+        let deeper = ArrayType::get(ctx, chain).into();
+        assert!(!JsonCopyPlan::compatible(ctx, (deeper, deeper)));
         Ok(())
     }
 }

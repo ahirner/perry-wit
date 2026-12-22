@@ -29,7 +29,10 @@ use std::collections::BTreeSet;
 mod carriers;
 mod domains;
 use carriers::{Fact, Range};
-use perry_abi::layout::numeric::{Integer, Interval};
+use perry_abi::layout::{
+    descriptor::Repr,
+    numeric::{Integer, Interval},
+};
 pub(crate) mod guards;
 mod heap;
 pub(crate) mod paths;

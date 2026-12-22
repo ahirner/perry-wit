@@ -46,7 +46,6 @@ fn insert_reader(readers: &mut Vec<Reader>, reader: Reader) -> usize {
     let (mut lo, mut hi) = (0, readers.len());
     #[cfg_attr(verus_keep_ghost, verus_spec(invariant partitioned(readers@, reader, lo as int, hi as int), decreases hi - lo))]
     while lo < hi {
-        proof! { reveal(ordered); }
         let mid = lo + (hi - lo) / 2;
         let priority = readers[mid].priority();
         if priority < reader.priority() {

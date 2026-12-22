@@ -98,20 +98,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let args = source.and_then(|call| call.args.plain());
         let view = self.index.view(identity.template);
-        // A fixed parameter after an array spread takes one of its elements or `undefined`,
-        // and a rest parameter all of them.
-        let expanded;
-        let arg_tys = match spread {
-            Some(at) if at < view.fixed_params() => {
-                let mut inputs = self.spread_parameters(s.inst, arg_tys, at, view);
-                if view.params.iter().any(|param| param.is_rest) {
-                    inputs.extend(arg_tys.iter().skip(at).copied());
-                }
-                expanded = inputs;
-                &expanded
-            }
-            _ => arg_tys,
-        };
         if let Some(site) = view.kind.resolve_site()
             && let Some(&ty) = arg_tys.first()
             && let Some(value) = args.and_then(|args| args.first())
@@ -142,28 +128,27 @@ impl<'h, 'a> Solver<'h, 'a> {
         let recv = recv_ty
             .filter(|_| view.takes_receiver())
             .map(Receiver::Object);
-        let call_args = if source.is_some() && !view.kind.is_class_member() {
-            arg_tys
+        let (parameters, given) = if source.is_some() {
+            self.call_parameters(s.inst, view, (arg_tys, spread))
         } else {
-            view.accepted_inputs(arg_tys)
+            (arg_tys.into(), Some(arg_tys.len()))
+        };
+        let call_args = if source.is_some() && !view.kind.is_class_member() {
+            parameters.as_ref()
+        } else {
+            view.accepted_inputs(&parameters)
         };
         let type_args = self.eval_type_args(s.inst, type_args);
-        let variable = spread.is_some();
-        // An argument a source call omits is undefined.
-        let mut padded = call_args.to_vec();
-        if source.is_some() && !variable {
-            padded.resize(padded.len().max(view.fixed_params()), Ty::VOID);
-        }
         let (target, ret) = self.request_call(
-            InstanceReq::new(identity.template, &padded, Some(s.inst))
-                .given(call_args.len())
-                .variable_arity(variable)
+            InstanceReq::new(identity.template, call_args, Some(s.inst))
+                .given(given)
                 .receiver(recv)
                 .owner(identity.capture_owner)
                 .type_args(&type_args)
                 .at(byte_offset),
         )?;
-        self.check_callback_params(s.inst, target, arg_tys, byte_offset)?;
+        let supplied = given.map_or(parameters.as_ref(), |_| arg_tys);
+        self.check_callback_params(s.inst, target, supplied, byte_offset)?;
         Ok((
             DispatchArm {
                 link: ArmLink::End,
@@ -225,11 +210,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let arms = self.dispatch_arms.intern(arms.as_slice());
         let arg_tys = match spread {
             Some(at) => {
-                let (known, variadic) = inputs.split_at(at.min(inputs.len()));
-                let element = variadic
-                    .iter()
-                    .fold(Ty::BOTTOM, |joined, &ty| self.types.join(joined, ty));
-                let mut arguments = known.to_vec();
+                let (mut arguments, element) = self.spread_types(inputs, at);
                 arguments.push(self.types.array(element));
                 self.types.tuple(&arguments)
             }

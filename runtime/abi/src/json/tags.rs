@@ -49,11 +49,17 @@ impl Absent {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns value matches Some(v) && !(v is Null)))]
+    pub fn reads_undefined(value: Option<Self>) -> bool {
+        matches!(value, Some(Self::Undefined | Self::Omitted))
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(returns if self is Null { ValueClass::Null } else { ValueClass::Undefined }))]
     pub fn class(self) -> ValueClass {
-        match self {
-            Self::Null => ValueClass::Null,
-            Self::Undefined | Self::Omitted => ValueClass::Undefined,
+        if Self::reads_undefined(Some(self)) {
+            ValueClass::Undefined
+        } else {
+            ValueClass::Null
         }
     }
 

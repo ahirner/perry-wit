@@ -194,7 +194,7 @@ pub(crate) struct ModuleState<'e> {
     pub(crate) record_layouts: &'e RecordLayouts,
     pub(crate) wit_slots: crate::boundary::WitSlots,
     pub(crate) json_copy_plans: HashMap<(TypeHandle, TypeHandle), u32>,
-    pub(crate) json_result: Option<u32>,
+    pub(crate) json_results: [Option<u32>; 2],
     pub(crate) retains_json: bool,
     /// Whether allocations use precise collectible storage.
     pub(crate) collectible: bool,
@@ -364,7 +364,7 @@ pub(crate) fn lower(
         layout_descriptors: HashMap::new(),
         exception_sites: HashMap::new(),
         json_copy_plans: HashMap::new(),
-        json_result: None,
+        json_results: [None; 2],
         retains_json: functions.iter().any(|function| {
             perry_mir::block_operations(ctx, function).any(|(_, op)| {
                 if Operation::get_op::<perry_mir::FieldSetOp>(op, ctx)

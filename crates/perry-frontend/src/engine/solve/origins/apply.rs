@@ -47,6 +47,7 @@ impl Solver<'_, '_> {
         req: InstanceReq<'_>,
     ) -> Result<(InstanceId, Ty)> {
         let (caller, args, receiver) = (req.caller, req.args, req.receiver);
+        let given = req.given;
         let target = self.request_instance(req)?;
         let Some(reader) = caller else {
             return Ok((target, Ty::BOTTOM));
@@ -61,9 +62,7 @@ impl Solver<'_, '_> {
         {
             let callee = &self.instances[target];
             let actual = match (port, receiver) {
-                (Port::Parameter(i), _) if callee.invocation != Invocation::VariableArity => {
-                    args.get(i as usize).copied()
-                }
+                (Port::Parameter(i), _) if given.is_some() => args.get(i as usize).copied(),
                 (Port::Receiver, Some(Receiver::Object(ty)))
                     if !self.index.view(callee.template).captures_this =>
                 {

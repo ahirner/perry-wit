@@ -147,10 +147,7 @@ fn json_integer<T: TryFrom<i64> + TryFrom<u64> + Default>(value: Json) -> T {
             Number::Float(_) => None,
         })
         .unwrap_or_else(|| {
-            perry_rt_sys::raise_static!(
-                TYPE_ERROR,
-                "JSON value does not match the declared schema"
-            );
+            raise(TYPE_ERROR, static_text!(descriptor::SCHEMA_MISMATCH));
             T::default()
         })
 }
@@ -652,7 +649,7 @@ fn invalid_number(value: Json) {
         SYMBOL => {
             perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot convert a Symbol value to a number")
         }
-        _ => perry_rt_sys::raise_static!(TYPE_ERROR, "JSON value is not a number"),
+        _ => raise(TYPE_ERROR, static_text!(descriptor::NOT_NUMBER)),
     }
 }
 
@@ -709,7 +706,7 @@ pub(crate) unsafe extern "C" fn std_json_require_number(value: *mut u8) -> f64 {
     if let Some(number) = json_number(value) {
         return number.as_f64();
     }
-    perry_rt_sys::raise_static!(TYPE_ERROR, "JSON value is not a number");
+    raise(TYPE_ERROR, static_text!(descriptor::NOT_NUMBER));
     0.0
 }
 

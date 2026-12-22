@@ -4,6 +4,7 @@ use crate::order::{Order, least};
 checked!(abi, "../runtime/abi/src/layout/numeric.rs");
 pub(crate) use abi::{Integer, Interval, UNDEFINED, NULL, OMITTED};
 use abi::Tag;
+use crate::native::{Elements, StringUnit, Repr};
 
 verus! {
 impl vstd::std_specs::convert::TryFromSpecImpl<i32> for Tag {
@@ -19,6 +20,24 @@ impl Tag {
 }
 pub open spec fn fits_allocation(bytes: int) -> bool {
     (bytes + 8 + 1023) / 1024 * 1024 <= i32::MAX
+}
+pub open spec fn capacity(kind: Elements, request: u32, out: Option<u32>) -> bool {
+    let fits = |n: u32| fits_allocation(if kind is Numeric { n * 16 } else { n * 8 });
+    fits(request) == out.is_some() && (out matches Some(n) ==> n >= request && fits(n))
+}
+pub open spec fn text_size(unit: StringUnit, size: int, out: Option<u32>) -> bool {
+    out.is_some() == (size <= if unit is Bytes { u32::MAX / 4 } else { 536870888 })
+        && (out matches Some(n) ==> n == size && fits_allocation(n as int))
+}
+pub open spec fn json_number(bits: u64) -> Option<u64> {
+    if 0x7ff0_0000_0000_0000 <= bits < 0x8000_0000_0000_0000 || 0xfff0_0000_0000_0000 <= bits { None }
+    else if bits == 0x8000_0000_0000_0000 { Some(0) } else { Some(bits) }
+}
+pub open spec fn lossless(repr: Repr, i: Integer) -> bool {
+    match repr {
+        Repr::Integer(t) => i.range().le(t.range()),
+        Repr::Numeric => true, Repr::F64 => i.domain().0 <= 32, _ => false,
+    }
 }
 impl Integer {
     pub open spec fn domain(self) -> (u32, nat, i128, i128) {

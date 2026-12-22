@@ -15,17 +15,9 @@ pub(super) closed spec fn summary(keys: Seq<Key>) -> Seq<Key> { receive(seq![], 
 spec fn projected(local: Seq<Key>, visible: Seq<Key>) -> bool {
     &&& visible == summary(local) && visible.map_values(|k: Key| cross(k)) =~= visible
     &&& local.map_values(|k: Key| cross(k)).to_set() == visible.to_set()
+    &&& forall |v: Key| #[trigger] visible.to_set().contains(v) <==>
+        exists |k: Key| #[trigger] local.to_set().contains(k) && cross(k) == v
     &&& visible.len() == visible.to_set().len() && visible.len() <= local.len()
-}
-
-proof fn projected_image(local: Seq<Key>, visible: Seq<Key>)
-    requires projected(local, visible),
-    ensures forall |v: Key| #[trigger] visible.to_set().contains(v) <==>
-        exists |k: Key| #[trigger] local.to_set().contains(k) && cross(k) == v,
-{
-    reveal(projected);
-    broadcast use { Seq::<_>::lemma_to_set_map_commutes, Set::<_>::lemma_map_contains };
-    assert(local.to_set().map(|k: Key| cross(k)) == visible.to_set());
 }
 
 broadcast proof fn concatenate(local: Seq<Key>, a: Seq<Key>, b: Seq<Key>)
@@ -61,13 +53,12 @@ proof fn exact_image(s: Seq<Key>)
     ensures projected(s, summary(s)),
 {
     reveal(projected);
-    broadcast use Seq::<_>::lemma_to_set_map_commutes;
+    broadcast use { Seq::<_>::lemma_to_set_map_commutes, Set::<_>::lemma_map_contains };
     received(seq![], s);
     summary(s).unique_seq_to_set();
     assert(s.map_values(|k: Key| cross(k)).to_set() == summary(s).to_set());
     assert forall |i: int| 0 <= i < summary(s).len() implies cross(#[trigger] summary(s)[i]) == summary(s)[i] by {
         assert(summary(s).to_set().contains(summary(s)[i]));
-        broadcast use Set::<_>::lemma_map_contains;
     }
 }
 
@@ -99,7 +90,7 @@ proof fn extend_summary(local: Seq<Key>, visible: Seq<Key>, key: Key)
 {
     reveal(projected);
     broadcast use Seq::<_>::lemma_push_to_set_commute;
-    projected_image(local, visible);
+    assert(local.to_set().contains(key) ==> visible.to_set().contains(cross(key)));
     if !local.to_set().contains(key) {
         assert(local.push(key).drop_last() == local);
         assert(visible.push(cross(key)).drop_last() == visible);
@@ -113,7 +104,8 @@ pub(super) open spec fn observes<T: RecordModel>(t: &T, q: Selector, s: Seq<Key>
 proof fn factor_lookup<T: RecordModel>(t: &T, q: Selector, s: Seq<Key>)
     ensures observes(t, q, s) == observes(t, q, summary(s)),
 {
-    exact_image(s); projected_image(s, summary(s));
+    reveal(projected);
+    exact_image(s);
     assert forall |k: Key| #[trigger] s.to_set().contains(k) implies summary(s).to_set().contains(cross(k)) by {}
 }
 

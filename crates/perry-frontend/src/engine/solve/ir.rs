@@ -61,7 +61,6 @@ impl Receiver {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Invocation {
-    VariableArity,
     Boxed,
     /// A `runtime.ts` function boxed as a built-in member, whose body runs as source code does:
     /// it calls guest hooks, and its reflective reads are observed.

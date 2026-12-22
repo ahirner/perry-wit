@@ -143,7 +143,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let template = self
                     .index
                     .runtime_template(Runtime::PromiseResolve.name())?;
-                return self.member_call(s.inst, expr, template, None, args_ty);
+                return self.member_call(s.inst, expr, template, None, (args_ty, None));
             }
             Resolve(_) => {
                 let (plan, reason) = self.adoption(s.inst, first, 0, Adoption::Observe)?;
@@ -172,7 +172,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         Combinator::Race => Runtime::PromiseRace,
                     };
                     let template = self.index.runtime_template(helper.name())?;
-                    return self.member_call(s.inst, expr, template, None, args_ty);
+                    return self.member_call(s.inst, expr, template, None, (args_ty, None));
                 };
                 if settlement.value() == Ty::BOTTOM {
                     return Ok(Ty::BOTTOM);

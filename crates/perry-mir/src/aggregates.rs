@@ -129,7 +129,7 @@ impl InlineBody {
                     _ => {}
                 }
                 throws |= match kind {
-                    OperationKind::Intrinsic(i) => i.throws() && !i.bounded_buffer(ctx, op),
+                    OperationKind::Intrinsic(i) => i.throws_at(ctx, op),
                     _ => semantics.exception(ctx).is_some(),
                 };
             }

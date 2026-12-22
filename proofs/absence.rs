@@ -1,7 +1,18 @@
+use crate::native::{COPY_ROOT, COPY_FIELD, COPY_ELEMENT};
 use crate::order::{Order, least};
 verus! {
 partial_order!(Absence, open self <= other { self == other || other is Both });
 
+pub open spec fn distinct_positions() -> bool {
+    COPY_ROOT != COPY_FIELD && COPY_ROOT != COPY_ELEMENT && COPY_FIELD != COPY_ELEMENT
+}
+pub open spec fn serialized(value: Absent, position: i32) -> Option<Absent> {
+    if value is Null || position == COPY_ELEMENT { Some(Absent::Null) }
+    else if position == COPY_FIELD { Some(Absent::Omitted) } else { None }
+}
+pub open spec fn encodable(a: Absence, p: i32, b: Option<Absence>) -> bool {
+    forall |v: Absent| #[trigger] accepts(Some(a), v) ==> (serialized(v, p) matches Some(w) && accepts(b, w))
+}
 pub open spec fn singleton(v: Absent) -> Absence {
     if v is Null { Absence::Null } else { Absence::Undefined }
 }

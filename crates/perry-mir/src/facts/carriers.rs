@@ -1,4 +1,4 @@
-use super::{Integer, Interval};
+use super::{Integer, Interval, Repr};
 use crate::join::Monotone;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -97,9 +97,7 @@ impl Fact {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self is Numeric || (!preserves_integer && self.wide())))]
     pub(super) fn needs_numeric(self, preserves_integer: bool) -> bool {
         match self {
-            Self::Integer(i) => {
-                !preserves_integer && !i.limits().is_subset_of(Interval::CONSECUTIVE_DOUBLES)
-            }
+            Self::Integer(i) => !preserves_integer && !Repr::F64.holds(i),
             _ => self == Self::Numeric,
         }
     }

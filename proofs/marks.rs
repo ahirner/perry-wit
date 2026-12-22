@@ -4,7 +4,6 @@ use vstd::prelude::*;
 
 verus! {
 /// Additive finite sum over `0..len`, shared by bitmap mark potentials and worklist slack.
-#[verifier::opaque]
 pub(crate) open spec fn sum_nat(len: nat, f: spec_fn(int) -> nat) -> nat
     decreases len,
 {
@@ -16,7 +15,6 @@ pub(crate) open spec fn sum_nat(len: nat, f: spec_fn(int) -> nat) -> nat
     }
 }
 
-#[verifier::spinoff_prover]
 pub(crate) proof fn sum_point_update(
     len: nat,
     a: spec_fn(int) -> nat,
@@ -29,7 +27,6 @@ pub(crate) proof fn sum_point_update(
         idx >= len ==> sum_nat(len, b) == sum_nat(len, a),
     decreases len,
 {
-    reveal(sum_nat);
     if len > 0 { sum_point_update((len - 1) as nat, a, b, idx); }
 }
 
@@ -59,7 +56,6 @@ pub(crate) open spec fn accounted(
         == r0.positions().len() + weighted(b.view(), bound, weight)
 }
 
-#[verifier::spinoff_prover]
 pub(crate) proof fn insert_weight(
     a: Bitmap,
     b: Bitmap,
@@ -73,9 +69,6 @@ pub(crate) proof fn insert_weight(
 {
     let fa = |i: int| if a.view().contains(i as usize) { weight(i) } else { 0 };
     let fb = |i: int| if b.view().contains(i as usize) { weight(i) } else { 0 };
-    assert forall |j: int| 0 <= j < bound && j != index as int implies #[trigger] fb(j) == fa(j) by {
-        assert(b.view().contains(j as usize) == a.view().contains(j as usize));
-    };
     sum_point_update(bound, fa, fb, index as int);
 }
 }

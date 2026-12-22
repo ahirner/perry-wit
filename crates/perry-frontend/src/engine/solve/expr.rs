@@ -985,7 +985,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                         _ => function,
                     };
                     if let Some(template) = function {
-                        return self.member_call(s.inst, expr, template, Some(stripped), arg_tys);
+                        return self.member_call(
+                            s.inst,
+                            expr,
+                            template,
+                            Some(stripped),
+                            (arg_tys, None),
+                        );
                     }
                     if hir_compat::is_array_insertion(method)
                         && self.push_values(s.inst, stripped, args, &arg_tys)

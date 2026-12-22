@@ -244,13 +244,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         let instance = &self.instances[ctor];
         let slots = instance.activation.locations();
         let view = self.index.view(instance.template);
-        let expanded = match call {
-            Construction::Super(_, Some(start)) => {
-                Some(self.spread_parameters(reader, args, start, view))
-            }
-            _ => None,
+        let args = match call {
+            Construction::Super(_, spread) => self.call_parameters(reader, view, (args, spread)).0,
+            _ => args.into(),
         };
-        let args = expanded.as_deref().unwrap_or(args);
         for (i, (slot, param)) in slots.zip(view.source_params()).enumerate() {
             if param.is_rest {
                 let rest = self.facts[slot];
@@ -395,7 +392,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.request_instance(
                 InstanceReq::new(template, &[], caller)
                     .receiver(Some(Receiver::Class(cinst_id)))
-                    .variable_arity(self.index.view(template).arguments.is_some())
+                    .given(None)
                     .at(byte_offset),
             )
         };

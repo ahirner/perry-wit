@@ -34,6 +34,7 @@ checked!(pub join {
 }, "../runtime/abi/src/join.rs");
 mod numeric;
 use numeric::{Integer, Interval};
+use native::Repr;
 checked!(native, "../runtime/abi/src/layout/native.rs");
 checked!(carriers { use crate::order::Order; }, "../crates/perry-mir/src/facts/carriers.rs");
 use carriers::{Range, Fact};
@@ -58,6 +59,7 @@ mod dense {
 checked!(absence, "../crates/perry-mir/src/attrs/absence.rs", "absence.rs");
 pub use absence::Absence;
 checked!(optional, "../crates/perry-mir/src/optional/carrier.rs", "carrier.rs");
+checked!(record, "../crates/perry-mir/src/json_copy/record.rs", "mapping.rs");
 checked!(shape, "../crates/perry-mir/src/regex/shape.rs");
 pub use shape::RegexShape;
 checked!(catalog, "../crates/perry-mir/src/types/kinds/catalog.rs");

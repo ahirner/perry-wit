@@ -438,8 +438,8 @@
   },
   {
     "workload": "example: merge_docs",
-    "bytes": 137716,
-    "core_bytes": 131250,
+    "bytes": 137606,
+    "core_bytes": 131140,
     "defined_functions": 262,
     "helper_functions": 255,
     "optimization": {
@@ -756,8 +756,8 @@
   },
   {
     "workload": "1,024 adjacent global regex matches",
-    "bytes": 6406,
-    "core_bytes": 6315,
+    "bytes": 6620,
+    "core_bytes": 6529,
     "defined_functions": 47,
     "helper_functions": 44,
     "optimization": {
@@ -772,7 +772,7 @@
       "summarized_heap_sets": 0
     },
     "initialization_fuel": 647,
-    "invocation_fuel": 396168,
+    "invocation_fuel": 396152,
     "initial_memory": 65536,
     "memory": 65536
   },

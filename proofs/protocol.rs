@@ -7,18 +7,19 @@ broadcast use {
     vstd::std_specs::btree::lemma_btree_map_insert_ensures_if_obeys_cmp_concrete_eq,
 };
 
+pub(super) open spec fn positions<T>(args: &[T], spread: Option<usize>) -> (Seq<T>, Option<usize>) {
+    if let Some(i) = spread { (args@.take(vstd::math::min(i as int, args.len() as int)), None) }
+    else { (args@, Some(args.len())) }
+}
+
 impl<'a, H: Copy> Actuals<'a, H> {
     pub(super) open spec fn unbound(site: Site<H>, args: &'a [Value]) -> Self {
         Self { site, args, receiver: Provenance::EMPTY, function: Provenance::EMPTY, reject: None, spread: None }
     }
-    pub(super) open spec fn fixed(&self, i: usize) -> Option<Value> {
-        if i < self.args.len() && (self.spread.is_none() || i < self.spread.unwrap()) {
-            Some(self.args[i as int])
-        } else { None }
-    }
 
     pub(super) open spec fn resolved(self, role: Role, call: Option<PropertyCall>, out: (Edge<H>, Effect<'a>)) -> bool {
-        let key = match self.fixed(1) { Some(v) => v.ty, None => Ty::DYNAMIC };
+        let fixed = positions(self.args, self.spread).0;
+        let key = if fixed.len() > 1 { fixed[1].ty } else { Ty::DYNAMIC };
         &&& out.0 == (Edge { caller: self.site.owner, operation: self.site.operation, role })
         &&& match call {
             None => out.1 matches Effect::Sources(s) && s.len() == 0,

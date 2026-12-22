@@ -460,7 +460,7 @@ pub(crate) fn prepare(
                     });
             if !wait && (!call || async_call) {
                 let throws = match intrinsic {
-                    Some(i) => i.throws() && !i.bounded_buffer(ctx, op),
+                    Some(i) => i.throws_at(ctx, op),
                     None => exc.is_some(),
                 };
                 // The raw ABI keeps the unwrap status even when a presence

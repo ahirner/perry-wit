@@ -34,6 +34,11 @@ console.log('copies', Object.keys(sparse.slice()).join(','), Object.keys(sparse.
 }
 {
   const high = Number("4294967294");
+  function set(...args: unknown[]) { return (Reflect.set as any)(...args); }
+  const target = [1], receiver = [2];
+  console.log("sparse-receiver", set(target, high, 9, receiver), receiver[high], receiver.length, target.length,
+    set(target, 0, 3, undefined), set(target, 0, 4), target[0]);
+
   const sized = new Array<number>(high);
   const resized: number[] = [7];
   resized.length = high;

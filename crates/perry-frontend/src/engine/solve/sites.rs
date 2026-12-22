@@ -92,6 +92,15 @@ pub(super) enum Effect<'a> {
     Sources(&'a [Value]),
 }
 
+/// An array spread stands for any number of arguments. Only the prefix has fixed positions.
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures (out.0@, out.1) == crate::protocol::positions(args, spread)))]
+pub(super) fn supplied<T>(args: &[T], spread: Option<usize>) -> (&[T], Option<usize>) {
+    match spread {
+        Some(i) => (&args[..i.min(args.len())], None),
+        None => (args, Some(args.len())),
+    }
+}
+
 impl<'a, H: Copy> Actuals<'a, H> {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns Self::unbound(site, args)))]
     pub(super) fn plain(site: Site<H>, args: &'a [Value]) -> Self {
@@ -105,16 +114,6 @@ impl<'a, H: Copy> Actuals<'a, H> {
         }
     }
 
-    /// Only arguments before the first spread have a fixed position.
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.fixed(i)))]
-    pub(super) fn argument(&self, i: usize) -> Option<Value> {
-        if matches!(self.spread, Some(start) if start <= i) {
-            None
-        } else {
-            self.args.get(i).copied()
-        }
-    }
-
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.resolved(role, call, out)))]
     pub(super) fn resolve(self, role: Role, call: Option<PropertyCall>) -> (Edge<H>, Effect<'a>) {
         let edge = Edge {
@@ -122,15 +121,17 @@ impl<'a, H: Copy> Actuals<'a, H> {
             operation: self.site.operation,
             role,
         };
-        let key = match self.argument(1) {
-            Some(value) => value.ty,
-            None => Ty::DYNAMIC,
+        let (fixed, count) = supplied(self.args, self.spread);
+        let key = if fixed.len() > 1 {
+            fixed[1].ty
+        } else {
+            Ty::DYNAMIC
         };
         let effect = match call {
             Some(PropertyCall::Get) => Effect::Read(key),
             Some(PropertyCall::Set) => Effect::Write(key),
-            Some(PropertyCall::Assign) if self.spread.is_some() => Effect::Write(Ty::DYNAMIC),
-            Some(PropertyCall::Assign) if self.args.len() > 1 => Effect::Sources(&self.args[1..]),
+            Some(PropertyCall::Assign) if count.is_none() => Effect::Write(Ty::DYNAMIC),
+            Some(PropertyCall::Assign) if fixed.len() > 1 => Effect::Sources(&fixed[1..]),
             Some(PropertyCall::Assign) | None => Effect::Sources(&[]),
         };
         (edge, effect)

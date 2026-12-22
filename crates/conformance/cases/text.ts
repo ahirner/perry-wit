@@ -41,6 +41,19 @@ function captureLayout(pattern: RegExp) {
   return "a".replace(pattern, (...args) => args.map(value => String(value)).join("|"));
 }
 console.log("replace-captures", captureLayout(/a/), captureLayout(/(a)/));
+{
+  const input = "a".repeat(65536);
+  const pattern = /(.+)/g;
+  pattern.lastIndex = 7;
+  try { input.replace(pattern, "$1".repeat(65536)); }
+  catch (error) { console.log("replace-overflow", error instanceof RangeError, pattern.lastIndex); }
+  try { input.replaceAll("a", "$'"); }
+  catch (error) { console.log("replace-suffix", error instanceof RangeError); }
+  const mixed = input.slice(1) + "é";
+  try { mixed.replace(mixed, "$&".repeat(8192)); }
+  catch (error) { console.log("replace-units", error instanceof RangeError); }
+  console.log("replace-fit", input.replace(/a+/g, "$$".repeat(65536)).length);
+}
 
 console.log("replace-patterns", "abc".replace(/b/, "[$&:$`:$':$$]"), "ab".replace(/(?:)/g, "-"), "Hello HELLO hello".replace(/hello/gi, "hi"));
 console.log("split-regex", JSON.stringify("ab".split(/(?:)/)), JSON.stringify("ab".split(/^/)), JSON.stringify("ab".split(/$/)), JSON.stringify("ab".split(/b$/)), JSON.stringify("".split(/$/)));

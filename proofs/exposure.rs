@@ -5,7 +5,7 @@ use crate::marks;
 use crate::{space, work};
 
 verus! {
-broadcast use crate::coverage::stack_ops;
+broadcast use { crate::coverage::pop_push, vstd::seq_lib::lemma_seq_contains_after_push };
 
 // --- Monotone bitmap potential & work accounting ---
 
@@ -68,7 +68,7 @@ pub(super) open spec fn target_adj<T: ExposeModel>(d: Dag, t: &T) -> spec_fn(Ori
 #[verifier::inline] pub(super) open spec fn marks_ok(d: Dag, m0: Bitmap, m1: Bitmap, cov: ISet<OriginId>, v0: OriginDag<'_>, v1: OriginDag<'_>) -> bool {
     d.marks_valid(m1, cov) && marks_progress(d.nodes, m0, m1, v0, v1)
 }
-#[verifier::opaque] spec fn remaining_objects(exposed: ISet<OriginId>) -> nat {
+spec fn remaining_objects(exposed: ISet<OriginId>) -> nat {
     Set::<int>::range(0, u32::MAX as int + 1).filter(|i: int| !exposed.contains(OriginId(i as u32))).len()
 }
 
@@ -143,7 +143,6 @@ proof fn begin_drain<T: ExposeModel>(d: Dag, a: &T, b: &T, root: Members, id: Or
     ensures remaining_objects(b.exposed()) < remaining_objects(before), b.exposed() + po.to_iset() =~= before + po.push(id).to_iset(),
         valid_slots(d, out), d.slots_members(out) =~= target_adj(d, a)(id),
 {
-    reveal(remaining_objects);
     let bset = Set::<int>::range(0, u32::MAX as int + 1).filter(|i: int| !before.contains(OriginId(i as u32)));
     let aset = Set::<int>::range(0, u32::MAX as int + 1).filter(|i: int| !b.exposed().contains(OriginId(i as u32)));
     assert(bset.contains(id.0 as int) && aset =~= bset.remove(id.0 as int) && valid_slots(d, a.slot_origins(id)));

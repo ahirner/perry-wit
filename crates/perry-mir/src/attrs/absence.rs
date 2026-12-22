@@ -54,6 +54,15 @@ impl Absence {
         Self::matching(value, false).is_subset_of(self)
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures distinct_positions(), returns encodable(self, position, target)))]
+    pub(crate) fn serializes_into(self, position: i32, target: Option<Self>) -> bool {
+        use Absent::*;
+        let undefined = Undefined.serialized(position);
+        (!self.admits(Null) || matches!(target, Some(t) if t.admits(Null)))
+            && (!self.admits(Undefined)
+                || matches!((target, undefined), (Some(t), Some(a)) if t.admits(a)))
+    }
+
     /// The states still possible when testing membership in `test` yields `truth`.
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures selected(self, test, truth, out)))]
     pub fn refine(self, test: Self, truth: bool) -> Option<Self> {

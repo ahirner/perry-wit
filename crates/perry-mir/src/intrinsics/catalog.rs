@@ -523,7 +523,7 @@ macro_rules! intrinsic_catalog {
                 StdRegexExec = "std_regex_exec" [RegexExec = "regex_exec" (String, Regex) -> (NullOptStringArray), Effectful, Atomic;];
                 StdRegexMatch = "std_regex_match" [RegexMatch = "regex_match" (String, Regex) -> (NullOptStringArray), Effectful, Atomic;];
                 StdRegexMatchGlobal = "std_regex_match_global" [RegexMatchGlobal = "regex_match_global" (String, Regex) -> (NullOptStringArray), Effectful, Atomic;];
-                StdRegexReplace = "std_regex_replace" [RegexReplace = "regex_replace" (String, Regex, String) -> (String), Effectful, Atomic;];
+                StdRegexReplace = "std_regex_replace" [RegexReplace = "regex_replace" (String, Regex, String) -> (String), Throws, Atomic;];
                 StdRegexSearch = "std_regex_search" [RegexSearch = "regex_search" (String, Regex) -> (Number), Pure, None;];
                 StdRegexSplit = "std_regex_split" [
                     RegexSplit = "regex_split" (String, Regex) -> (OptStringArray), Pure, Atomic;
@@ -540,12 +540,12 @@ macro_rules! intrinsic_catalog {
                 StdStringIndex = "std_string_index" [StringIndex = "string_index" (String, Number) -> (OptString), Pure, Atomic;];
                 StdStringIndexOf = "std_string_index_of" [StringIndexOf = "string_index_of" (String, String, Number) -> (Number), Pure, None;];
                 StdStringLastIndexOf = "std_string_last_index_of" [StringLastIndexOf = "string_last_index_of" (String, String, Number) -> (Number), Pure, None;];
-                StdStringPadEnd = "std_string_pad_end" [StringPadEnd = "string_pad_end" (String, Number, String) -> (String), Pure, Atomic;];
-                StdStringPadStart = "std_string_pad_start" [StringPadStart = "string_pad_start" (String, Number, String) -> (String), Pure, Atomic;];
+                StdStringPadEnd = "std_string_pad_end" [StringPadEnd = "string_pad_end" (String, Number, String) -> (String), Throws, Atomic;];
+                StdStringPadStart = "std_string_pad_start" [StringPadStart = "string_pad_start" (String, Number, String) -> (String), Throws, Atomic;];
                 StdStringNormalize = "std_string_normalize" [StringNormalize = "string_normalize" (String, String) -> (String), Throws, Atomic;];
                 StdStringRepeat = "std_string_repeat" [StringRepeat = "string_repeat" (String, Number) -> (String), Throws, Atomic;];
-                StdStringReplace = "std_string_replace" [StringReplace = "string_replace" (String, String, String) -> (String), Pure, Atomic;];
-                StdStringReplaceAll = "std_string_replace_all" [StringReplaceAll = "string_replace_all" (String, String, String) -> (String), Pure, Atomic;];
+                StdStringReplace = "std_string_replace" [StringReplace = "string_replace" (String, String, String) -> (String), Throws, Atomic;];
+                StdStringReplaceAll = "std_string_replace_all" [StringReplaceAll = "string_replace_all" (String, String, String) -> (String), Throws, Atomic;];
                 StdStringSlice = "std_string_slice" [StringSlice = "string_slice" (String, Number, Number) -> (String), Pure, Atomic;];
                 StringArrayJoin = "std_string_array_join" [StringArrayJoin = "string_array_join" (StringArray, String) -> (String), Effectful, Atomic;];
                 StdStringSplit = "std_string_split" [StringSplit = "string_split" (String, String) -> (StringArray), Pure, Atomic;];

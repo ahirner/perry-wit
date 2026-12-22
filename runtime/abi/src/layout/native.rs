@@ -2,16 +2,38 @@ use super::numeric::{self, Integer, Interval};
 use crate::join::Monotone;
 use crate::json::Absent;
 
-#[cfg_attr(verus_keep_ghost, verus_spec)]
 pub const SLOT: u32 = 8;
-#[cfg_attr(verus_keep_ghost, verus_spec)]
 pub const NUMERIC_SLOT: u32 = 2 * SLOT;
 
 /// Wasm32 heap pages round allocations up after the two-word header.
-#[cfg_attr(verus_keep_ghost, verus_spec)]
 pub const ALLOCATION_PAGE: u32 = 1024;
-#[cfg_attr(verus_keep_ghost, verus_spec)]
 pub const ALLOCATION_HEADER: u32 = 8;
+
+/// Node's 64-bit `buffer.constants.MAX_STRING_LENGTH` counts UTF-16 code units.
+pub const MAX_STRING_UNITS: u32 = 536_870_888;
+
+#[derive(Clone, Copy)]
+pub enum StringUnit {
+    Bytes,
+    Utf16,
+}
+
+impl StringUnit {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures numeric::text_size(self, prefix + count * width, out)))]
+    pub fn extend(self, prefix: usize, count: u64, width: usize) -> Option<u32> {
+        let total = count
+            .checked_mul(width as u64)?
+            .checked_add(prefix as u64)?;
+        let limit = match self {
+            Self::Bytes => u32::MAX / 4,
+            Self::Utf16 => MAX_STRING_UNITS,
+        };
+        if total > limit as u64 {
+            return None;
+        }
+        Some(total as u32)
+    }
+}
 
 /// Slot representations passed to the runtime by generated code.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,10 +57,7 @@ impl Elements {
     }
 
     /// The largest allocation fits a signed pointer offset after either allocator adds metadata.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
-        out.is_some() == numeric::fits_allocation(length * self.stride()),
-        out matches Some(n) ==> n >= length && numeric::fits_allocation(n * self.stride()),
-    ))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures numeric::capacity(self, length, out)))]
     pub fn capacity(self, current: u32, length: u32) -> Option<u32> {
         let bytes = i32::MAX as u32 / ALLOCATION_PAGE * ALLOCATION_PAGE - ALLOCATION_HEADER;
         let limit = bytes / self.stride();
@@ -118,13 +137,47 @@ impl Sentinel {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec)]
+pub const COPY_ROOT: i32 = 0;
+pub const COPY_FIELD: i32 = 1;
+pub const COPY_ELEMENT: i32 = 2;
+
+/// JSON numbers have one zero. Nonfinite binary64 values become null.
+#[cfg_attr(verus_keep_ghost, verus_spec(returns numeric::json_number(bits)))]
+pub fn json_float(bits: u64) -> Option<u64> {
+    match bits % 0x8000_0000_0000_0000 {
+        0 => Some(0),
+        0x7ff0_0000_0000_0000.. => None,
+        _ => Some(bits),
+    }
+}
+
+impl Repr {
+    /// Whether this storage can represent every integer in the source domain exactly.
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns numeric::lossless(self, domain)))]
+    pub fn holds(self, domain: Integer) -> bool {
+        match self {
+            Self::Integer(target) => domain.limits().is_subset_of(target.limits()),
+            Self::F64 => domain.limits().is_subset_of(Interval::CONSECUTIVE_DOUBLES),
+            Self::Numeric => true,
+            Self::Ref | Self::Bool => false,
+        }
+    }
+}
+
 pub const UNDEFINED_BITS: u64 = 0x7ff0_0000_0000_0001;
-#[cfg_attr(verus_keep_ghost, verus_spec)]
 pub const UNDEFINED_BOOL: i32 = 2;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Absent {
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures crate::absence::distinct_positions(), returns crate::absence::serialized(self, position)))]
+    pub fn serialized(self, position: i32) -> Option<Self> {
+        match (self.class(), position) {
+            (crate::json::ValueClass::Null, _) | (_, COPY_ELEMENT) => Some(Self::Null),
+            (_, COPY_FIELD) => Some(Self::Omitted),
+            _ => None,
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns match self { Self::Null => numeric::NULL, Self::Undefined => numeric::UNDEFINED, Self::Omitted => numeric::OMITTED }))]
     pub const fn tag(self) -> i32 {
         numeric::UNDEFINED + self as i32

@@ -225,7 +225,7 @@ impl FunctionLowering<'_, '_> {
         match (integer_domain(ctx, source), integer_domain(ctx, target)) {
             (Some(from), Some(to)) if to.bits() == 64 => Ok(self.integer_payload(ctx, value, from)),
             (Some(from), Some(to)) => {
-                if from.limits().is_subset_of(to.limits()) {
+                if Repr::Integer(to).holds(from) {
                     return Ok(value);
                 }
                 let bits = if from.bits() == 64 {

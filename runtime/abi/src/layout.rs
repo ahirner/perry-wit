@@ -86,6 +86,7 @@ pub mod variant {
 /// the JSON `STRING` node of its value: it starts with that kind, and its data, length and
 /// scalar count sit where JSON nodes keep them, so boxing and unboxing a string are the identity.
 pub mod string {
+    pub use super::native::{MAX_STRING_UNITS, StringUnit};
     pub const KIND: u32 = 0;
     pub const FLAGS: u32 = 4;
     pub const DATA: u32 = 8;
@@ -321,7 +322,10 @@ pub use native::{ALLOCATION_HEADER, ALLOCATION_PAGE};
 /// Native storage descriptors shared by cause reflection and JSON.
 /// Descriptor references carry absence flags in their low bits.
 pub mod descriptor {
-    pub use super::native::{Repr, Sentinel, UNDEFINED_BITS, UNDEFINED_BOOL};
+    pub use super::native::{
+        COPY_ELEMENT, COPY_FIELD, COPY_ROOT, Repr, Sentinel, UNDEFINED_BITS, UNDEFINED_BOOL,
+        json_float,
+    };
     use super::{array::Elements, numeric::Integer};
     pub use crate::json::Absent;
 
@@ -527,26 +531,24 @@ pub mod descriptor {
         }
     }
 
-    macro_rules! failures {
-        ($($code:ident => $text:literal,)+) => {
-            #[allow(non_camel_case_types)]
-            enum Failure { $($code,)+ }
-            $(pub const $code: i32 = -1 - Failure::$code as i32;)+
-            pub const FAILURE_MESSAGES: &[&str] = &[$($text,)+];
-        }
-    }
-    failures! {
-        COPY_UNDEFINED => "undefined value is not valid in JSON at this position",
-        COPY_ABSENT => "unexpected absent value in JSON copy",
-        COPY_NONFINITE => "non-finite number is not valid for non-nullable target schema",
-        VARIANT_TAG => "JSON tag is not a case of the declared variant",
-        TYPE_MISMATCH => "value does not match the declared JSON type",
+    pub const VARIANT_TAG: i32 = -1;
+    pub const TYPE_MISMATCH: i32 = -2;
+    pub const COPY_MISMATCH: i32 = -3;
+    pub const SCHEMA_MISMATCH: &str = "JSON value does not match the declared schema";
+    pub const NOT_NUMBER: &str = "JSON value is not a number";
+    pub const fn failure_messages(graph_numbers: bool) -> [&'static str; 3] {
+        let mismatch = if graph_numbers {
+            NOT_NUMBER
+        } else {
+            SCHEMA_MISMATCH
+        };
+        [
+            "JSON tag is not a case of the declared variant",
+            "value does not match the declared JSON type",
+            mismatch,
+        ]
     }
     pub const COPY_CHILDREN: i32 = 1;
-
-    pub const COPY_ROOT: i32 = 0;
-    pub const COPY_FIELD: i32 = 1;
-    pub const COPY_ELEMENT: i32 = 2;
 
     pub const FIELDS: u32 = 8;
     pub const FIELD_SIZE: u32 = 12;

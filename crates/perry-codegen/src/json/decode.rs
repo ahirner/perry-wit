@@ -1,12 +1,11 @@
 use crate::{function::FunctionLowering, runtime::Runtime};
 use perry_abi::layout::{array, descriptor};
-use perry_mir::{CopySlot, JsonCopyPlan, PlironResultExt};
+use perry_mir::{JsonCopyPlan, PlironResultExt};
 use perry_wit_diagnostics::{Result, internal};
 use pliron::{
     context::Context,
     operation::Operation,
     r#type::{TypeHandle, Typed},
-    value::Value,
 };
 use pliron_wasm::attrs::MemKind;
 
@@ -17,51 +16,47 @@ impl FunctionLowering<'_, '_> {
         op: pliron::context::Ptr<Operation>,
     ) -> Result<()> {
         let ty = op.deref(ctx).get_result(0).get_type(ctx);
-        let copy = Operation::is_op::<perry_mir::JsonCopyOp>(op, ctx);
         let operand = op.deref(ctx).get_operand(0);
-        let text = !copy
-            && operand
-                .get_type(ctx)
-                .deref(ctx)
-                .is::<perry_mir::StringType>();
+        let from = operand.get_type(ctx);
         let source = self.mapped_value(ctx, operand)?;
-        let input = if text {
-            self.runtime(ctx, Runtime::JsonCursorBegin, vec![source.scalar()?])
-        } else if copy {
-            self.i32_const(ctx, 0)
-        } else {
-            source.scalar()?
-        };
         let schema = self.layout_descriptor(ctx, ty)?;
-        let (bits, failed, tag) = if copy {
-            let pair = (operand.get_type(ctx), ty);
-            let plan = JsonCopyPlan::with(ctx, pair, |ctx, layout| {
-                self.json_copy_plan(ctx, layout, pair)
+        let schema = self.i32_const(ctx, schema as i32);
+        let copy = Operation::is_op::<perry_mir::JsonCopyOp>(op, ctx);
+        let (decoder, inputs, address, cursor) = if copy {
+            let pair = (from, ty);
+            let (plan, address) = JsonCopyPlan::with(ctx, pair, |ctx, layout| {
+                let out = self.json_result(layout.graph_numbers);
+                self.json_copy_plan(ctx, layout, pair, out)
+                    .map(|p| (p, out))
             })
             .to_diag(ctx)?
             .ok_or_else(|| internal!("incompatible JSON copy types"))??;
             let plan = self.i32_const(ctx, plan as i32);
-            let (bits, tag) = self.json_carrier_bits(ctx, operand.get_type(ctx), source);
+            let (bits, tag) = self.json_carrier_bits(ctx, from, source);
             let position = self.i32_const(ctx, descriptor::COPY_ROOT);
-            let schema = self.i32_const(ctx, schema as i32);
-            self.call_json_engine(
-                ctx,
-                Runtime::JsonDescriptorCopy,
-                [schema, bits, plan, tag, position],
-            )
+            let inputs = [bits, plan, tag, position];
+            (Runtime::JsonDescriptorCopy, inputs, address, None)
         } else {
-            let schema = self.i32_const(ctx, schema as i32);
+            let scalar = source.scalar()?;
+            let text = from.deref(ctx).is::<perry_mir::StringType>();
+            let cursor = text.then(|| self.runtime(ctx, Runtime::JsonCursorBegin, vec![scalar]));
+            let bits = self.slot_bits(ctx, cursor.unwrap_or(scalar));
             let mode = self.i32_const(ctx, i32::from(text));
-            let bits = self.slot_bits(ctx, input);
             let zero = self.i32_const(ctx, 0);
             let decoder = if text {
                 Runtime::JsonDescriptorCursor
             } else {
                 Runtime::JsonDescriptorGraph
             };
-            self.call_json_engine(ctx, decoder, [schema, bits, mode, zero, zero])
+            let inputs = [bits, mode, zero, zero];
+            (decoder, inputs, self.json_result(false), cursor)
         };
-        let status = if text {
+        let out = self.i32_const(ctx, address as i32);
+        let [bits, mode, tag, position] = inputs;
+        let failed = self.runtime(ctx, decoder, vec![schema, bits, mode, tag, position, out]);
+        let bits = self.load(ctx, MemKind::I64, out, descriptor::VALUE_BITS);
+        let tag = self.load(ctx, MemKind::I32, out, descriptor::VALUE_TAG);
+        let status = if let Some(input) = cursor {
             self.runtime_void(ctx, Runtime::JsonCursorFinish, vec![input, failed]);
             self.runtime(ctx, Runtime::Status, vec![])
         } else {
@@ -81,33 +76,15 @@ impl FunctionLowering<'_, '_> {
         Ok(())
     }
 
-    fn call_json_engine(
-        &mut self,
-        ctx: &mut Context,
-        decoder: Runtime,
-        input: [Value; 5],
-    ) -> (Value, Value, Value) {
-        let address = self.json_result();
-        let out = self.i32_const(ctx, address as i32);
-        let failed = self.runtime(ctx, decoder, input.into_iter().chain([out]).collect());
-        (
-            self.load(ctx, MemKind::I64, out, descriptor::VALUE_BITS),
-            failed,
-            self.load(ctx, MemKind::I32, out, descriptor::VALUE_TAG),
-        )
-    }
-
-    fn json_result(&mut self) -> u32 {
-        if let Some(address) = self.state.json_result {
-            return address;
-        }
-        let mut bytes = vec![0; array::NUMERIC_SLOT as usize];
-        for &message in descriptor::FAILURE_MESSAGES {
-            bytes.extend_from_slice(&self.state.data.string(message).to_le_bytes());
-        }
-        let address = self.state.data.append(8, &bytes);
-        self.state.json_result = Some(address);
-        address
+    fn json_result(&mut self, graph_numbers: bool) -> u32 {
+        let data = &mut self.state.data;
+        *self.state.json_results[usize::from(graph_numbers)].get_or_insert_with(|| {
+            let mut bytes = vec![0; array::NUMERIC_SLOT as usize];
+            for message in descriptor::failure_messages(graph_numbers) {
+                bytes.extend_from_slice(&data.string(message).to_le_bytes());
+            }
+            data.append(8, &bytes)
+        })
     }
 
     fn json_copy_plan(
@@ -115,6 +92,7 @@ impl FunctionLowering<'_, '_> {
         ctx: &Context,
         layout: &JsonCopyPlan,
         pair: (TypeHandle, TypeHandle),
+        result: u32,
     ) -> Result<u32> {
         if let Some(&plan) = self.state.json_copy_plans.get(&pair) {
             return Ok(plan);
@@ -122,34 +100,27 @@ impl FunctionLowering<'_, '_> {
         let slots = layout
             .slots(pair)
             .ok_or_else(|| internal!("missing JSON copy layout"))?;
-        // A scalar copy finishes before the next child is decoded.
-        let result = self.json_result();
-        let source = self.layout_descriptor(ctx, pair.0)?;
-        let plan = self.state.data.append(4, &vec![0; 8 + 8 * slots.len()]);
-        self.state.json_copy_plans.insert(pair, plan);
-        let mut words = vec![result, source];
+        let mut words = vec![result, self.layout_descriptor(ctx, pair.0)?];
         for slot in slots {
-            let entry = if let Some(slot) = slot {
-                let offset = match *slot {
-                    CopySlot::Field(_, record, index) => {
-                        self.state
-                            .record_layouts
-                            .get(ctx, record)?
-                            .fields
-                            .get_index(index)
-                            .ok_or_else(|| internal!("missing JSON copy source field"))?
-                            .1
-                            .offset
-                    }
-                    CopySlot::Payload(_) => 0,
-                };
-                [self.json_copy_plan(ctx, layout, slot.types())?, offset]
-            } else {
-                [0, 0]
+            let Some(slot) = slot else {
+                words.extend([0, 0]);
+                continue;
             };
-            words.extend(entry);
+            let offset = if let Some((record, index)) = slot.field {
+                let layout = self.state.record_layouts.get(ctx, record)?;
+                let (_, field) = layout
+                    .fields
+                    .get_index(index)
+                    .ok_or_else(|| internal!("missing JSON copy source field"))?;
+                field.offset
+            } else {
+                0
+            };
+            let child = self.json_copy_plan(ctx, layout, slot.types, result)?;
+            words.extend([child, offset]);
         }
-        self.write_data_words(plan, words);
+        let plan = self.state.data.words(words);
+        self.state.json_copy_plans.insert(pair, plan);
         Ok(plan)
     }
 }

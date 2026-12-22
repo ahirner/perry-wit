@@ -353,7 +353,7 @@ unsafe fn next_match(text: &[u8], mut pos: usize, program: *const u8) -> Option<
     None
 }
 
-unsafe fn matches(text: &[u8], program: *const u8) -> impl Iterator<Item = (usize, usize)> {
+unsafe fn matches(text: &[u8], program: *const u8) -> impl Iterator<Item = (usize, usize)> + Clone {
     crate::text::pattern::matches(text, move |from| unsafe { next_match(text, from, program) })
 }
 
@@ -415,24 +415,6 @@ impl Captures {
     }
 }
 
-pub(crate) fn push_substitution(
-    out: &mut runtime::Buffer,
-    text: &[u8],
-    start: usize,
-    end: usize,
-    replacement: &[u8],
-) {
-    substitute(
-        out,
-        text,
-        start,
-        end,
-        replacement,
-        &Captures::default(),
-        None,
-    );
-}
-
 #[derive(Clone, Copy)]
 struct Names(*const u8);
 
@@ -459,78 +441,66 @@ unsafe fn names(program: *const u8) -> Option<Names> {
     (unsafe { read_u16(table) } != 0).then_some(Names(table))
 }
 
-fn substitute(
-    out: &mut runtime::Buffer,
-    text: &[u8],
-    start: usize,
-    end: usize,
-    replacement: &[u8],
-    captures: &Captures,
+#[derive(Default)]
+pub(crate) struct Groups {
+    captures: Captures,
     names: Option<Names>,
-) {
-    let group_count = captures.count();
-    let mut index = 0;
-    while let Some(&ch) = replacement.get(index) {
-        if ch == b'$'
-            && let Some(&next) = replacement.get(index + 1)
-        {
-            match next {
-                b'$' => {
-                    out.push(b'$');
-                    index += 2;
-                }
-                b'&' => {
-                    out.extend_from_slice(&text[start..end]);
-                    index += 2;
-                }
-                b'`' => {
-                    out.extend_from_slice(&text[..start]);
-                    index += 2;
-                }
-                b'\'' => {
-                    out.extend_from_slice(&text[end..]);
-                    index += 2;
-                }
-                b'<' if let Some(mut names) = names
-                    && let Some(close) =
-                        replacement[index + 2..].iter().position(|&b| b == b'>') =>
+}
+
+impl Groups {
+    pub(crate) fn substitute<'a>(
+        &self,
+        text: &'a [u8],
+        start: usize,
+        end: usize,
+        mut replacement: &'a [u8],
+        mut append: impl FnMut(&'a [u8]) -> Option<()>,
+    ) -> Option<()> {
+        let count = self.captures.count();
+        let capture = |group| {
+            self.captures
+                .range(group)
+                .map_or(&[][..], |range| &text[range])
+        };
+        loop {
+            let (used, part) = match replacement {
+                [] => return Some(()),
+                [b'$', b'$', ..] => (2, &replacement[..1]),
+                [b'$', b'&', ..] => (2, &text[start..end]),
+                [b'$', b'`', ..] => (2, &text[..start]),
+                [b'$', b'\'', ..] => (2, &text[end..]),
+                [b'$', b'<', tail @ ..]
+                    if let Some(mut names) = self.names
+                        && let Some(close) = tail.iter().position(|&b| b == b'>') =>
                 {
-                    let name = &replacement[index + 2..index + 2 + close];
-                    if let Some((group, _)) = names.find(|(_, candidate)| *candidate == name)
-                        && let Some(range) = captures.range(group)
-                    {
-                        out.extend_from_slice(&text[range]);
-                    }
-                    index += close + 3;
+                    let found = names.find(|(_, name)| *name == &tail[..close]);
+                    (
+                        close + 3,
+                        found.map_or(&[][..], |(group, _)| capture(group)),
+                    )
                 }
-                b'0'..=b'9' if group_count > 0 => {
-                    let first = (next - b'0') as usize;
-                    let (group, length) = if let Some(&second @ b'0'..=b'9') =
-                        replacement.get(index + 2)
-                        && let n = first * 10 + (second - b'0') as usize
-                        && (1..=group_count).contains(&n)
+                [b'$', first @ b'0'..=b'9', tail @ ..] if count > 0 => {
+                    let first = (first - b'0') as usize;
+                    if let Some(second @ b'0'..=b'9') = tail.first()
+                        && let group = first * 10 + (second - b'0') as usize
+                        && (1..=count).contains(&group)
                     {
-                        (n, 3)
-                    } else if (1..=group_count).contains(&first) {
-                        (first, 2)
+                        (3, capture(group))
+                    } else if (1..=count).contains(&first) {
+                        (2, capture(first))
                     } else {
-                        out.push(b'$');
-                        index += 1;
-                        continue;
-                    };
-                    if let Some(range) = captures.range(group) {
-                        out.extend_from_slice(&text[range]);
+                        (1, &replacement[..1])
                     }
-                    index += length;
                 }
-                _ => {
-                    out.push(b'$');
-                    index += 1;
+                [_, tail @ ..] => {
+                    let len = 1 + tail.iter().position(|&b| b == b'$').unwrap_or(tail.len());
+                    (len, &replacement[..len])
                 }
+            };
+            replacement = &replacement[used..];
+            if !part.is_empty() {
+                append(part)?;
             }
-        } else {
-            out.push(ch);
-            index += 1;
         }
     }
 }
@@ -568,9 +538,9 @@ pub(crate) unsafe extern "C" fn std_regex_replace(
         unsafe { matches(text, program) },
         global,
         rep,
-        |out, start, end| {
-            let captures = unsafe { Captures::for_match(program, text, start, end) };
-            substitute(out, text, start, end, rep, &captures, names);
+        |start, end| Groups {
+            captures: unsafe { Captures::for_match(program, text, start, end) },
+            names,
         },
     )
 }

@@ -306,14 +306,27 @@ impl Intrinsic {
     }
 
     pub(crate) fn bounded_buffer(self, ctx: &Context, op: Ptr<Operation>) -> bool {
-        self == Self::BytesNew
-            && op
-                .deref(ctx)
-                .get_operand(0)
+        use perry_abi::layout::string::StringUnit;
+        let length = |index| {
+            op.deref(ctx)
+                .get_operand(index)
                 .defining_op()
                 .and_then(|length| crate::facts::literal(ctx, length))
-                .and_then(|length| perry_abi::layout::typed_array_bytes(length, 1))
-                .is_some()
+        };
+        match self {
+            Self::BytesNew => length(0)
+                .and_then(|n| perry_abi::layout::typed_array_bytes(n, 1))
+                .is_some(),
+            Self::StringPadStart | Self::StringPadEnd => length(1).is_some_and(|n| {
+                StringUnit::Bytes.extend(0, n, 4).is_some()
+                    && StringUnit::Utf16.extend(0, n, 2).is_some()
+            }),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn throws_at(self, ctx: &Context, op: Ptr<Operation>) -> bool {
+        self.throws() && !self.bounded_buffer(ctx, op)
     }
 
     /// Whether the service may throw (as an ECMAScript exception).
@@ -373,7 +386,7 @@ pub(crate) fn intrinsic_of(ctx: &Context, op: Ptr<Operation>) -> Option<Intrinsi
 /// Whether the operation contract permits throwing, including the selected intrinsic.
 pub fn may_throw(ctx: &Context, op: Ptr<Operation>) -> bool {
     if let Some(intrinsic) = intrinsic_of(ctx, op) {
-        return intrinsic.throws() && !intrinsic.bounded_buffer(ctx, op);
+        return intrinsic.throws_at(ctx, op);
     }
     crate::semantics::exception(ctx, op).is_some()
 }

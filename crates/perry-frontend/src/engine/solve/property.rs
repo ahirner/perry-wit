@@ -250,7 +250,8 @@ impl Property {
         let Self::Argument(index) = self else {
             return self;
         };
-        if let Some(value) = call.argument(index as usize) {
+        let (fixed, _) = super::sites::supplied(call.args, call.spread);
+        if let Some(value) = fixed.get(index as usize) {
             match (types.inspect(value.ty), value.origin) {
                 (Form::Literal(name), _) => return Self::Field(types.intern_symbol(ctx, name)),
                 (_, Provenance::Parameter(j)) => return Self::Argument(j),

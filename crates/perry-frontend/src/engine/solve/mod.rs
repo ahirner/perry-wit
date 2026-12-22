@@ -167,15 +167,14 @@ struct InstanceReq<'a> {
     call_byte_offset: u32,
     caller: Option<InstanceId>,
     invocation: Invocation,
-    /// The arguments the call passes, which `arguments.length` counts; `args` adds an
-    /// `undefined` for each one it omits.
-    given: usize,
+    /// Exact count before padding omitted parameters, absent for variable argument lists.
+    given: Option<usize>,
 }
 
 impl<'a> InstanceReq<'a> {
     fn new(template: TemplateId, args: &'a [Ty], caller: Option<InstanceId>) -> Self {
         Self {
-            given: args.len(),
+            given: Some(args.len()),
             template,
             witness: None,
             receiver: None,
@@ -199,18 +198,12 @@ impl<'a> InstanceReq<'a> {
         self.explicit_type_args = t;
         self
     }
-    fn given(mut self, count: usize) -> Self {
+    fn given(mut self, count: Option<usize>) -> Self {
         self.given = count;
         self
     }
     fn at(mut self, offset: u32) -> Self {
         self.call_byte_offset = offset;
-        self
-    }
-    fn variable_arity(mut self, variable: bool) -> Self {
-        if variable {
-            self.invocation = Invocation::VariableArity;
-        }
         self
     }
 }

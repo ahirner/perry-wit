@@ -35,19 +35,12 @@ impl<T> Closure<T> {
     pub(crate) proof fn step_needed(self, x: T, y: T)
         requires self.needed(x), !self.base.contains(x), (self.step)(x, y),
         ensures self.needed(y),
-    {
-        assert forall |m: ISet<T>| #[trigger] self.extends(m) implies m.contains(y) by {
-            assert(m.contains(x));
-        };
-    }
+    {}
 
     pub(crate) proof fn finish(self, e: ISet<T>)
         requires self.extends(e), forall |x: T| #[trigger] e.contains(x) ==> self.needed(x),
         ensures self.least(e),
     {
-        assert forall |x: T| #[trigger] e.contains(x) <==> self.needed(x) by {
-            if self.needed(x) { assert(self.extends(e)); }
-        };
         if closed(self.base, self.step) {
             assert(closed(e, self.step));
             assert forall |m: ISet<T>| self.base <= m && self.seed <= m && #[trigger] closed(m, self.step)

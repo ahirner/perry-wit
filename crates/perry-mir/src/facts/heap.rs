@@ -194,27 +194,30 @@ pub(super) struct HeapFacts {
     shared: HMap<Shared, CellId>,
 }
 
-/// Whether the aggregate layout of `ty` reaches a recursive layout through its children: one
-/// that reaches itself, or one whose fields are not yet resolved.
-/// Caches every acyclic aggregate discovered during the walk into `known`.
+/// Completed acyclic layouts go straight into the cache. An uncached revisit
+/// must therefore be on the active path.
 fn reaches_recursive_layout(
     ctx: &Context,
     ty: TypeHandle,
     known: &mut HMap<TypeHandle, Option<Slots>>,
+    visited: &mut HSet<TypeHandle>,
 ) -> bool {
-    let leaf = |ty| {
-        let ty = present_type(ctx, ty);
-        if let Some(cached) = known.get(&ty) {
-            return (ty, Some(cached.is_some()));
-        }
-        (ty, (!aggregate(ctx, ty)).then_some(false))
-    };
-    let mut acyclic = HSet::new();
-    let cyclic = crate::types::reaches_cycle(ctx, ty, &leaf, &mut Vec::new(), &mut acyclic);
-    for &ty in acyclic.unstable_iter() {
-        known.insert(ty, None);
+    let ty = present_type(ctx, ty);
+    if let Some(fields) = known.get(&ty) {
+        return fields.is_some();
     }
-    cyclic
+    if !aggregate(ctx, ty) {
+        return false;
+    }
+    if !visited.insert(ty)
+        || crate::types::type_children(&*ty.deref(ctx)).is_none_or(|mut children| {
+            children.any(|c| reaches_recursive_layout(ctx, c, known, visited))
+        })
+    {
+        return true;
+    }
+    known.insert(ty, None);
+    false
 }
 
 impl HeapFacts {
@@ -433,7 +436,12 @@ impl Solver {
         if let Some(&fields) = self.analysis.heap.recursive_layouts.get(&ty) {
             return Ok(fields);
         }
-        if !reaches_recursive_layout(ctx, ty, &mut self.analysis.heap.recursive_layouts) {
+        if !reaches_recursive_layout(
+            ctx,
+            ty,
+            &mut self.analysis.heap.recursive_layouts,
+            &mut HSet::new(),
+        ) {
             return Ok(None);
         }
         let fields = self.contents(ctx, ty, false)?.slots();

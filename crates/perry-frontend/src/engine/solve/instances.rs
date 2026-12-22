@@ -242,12 +242,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             _ => receiver,
         };
         let argc = match view.arguments {
-            Some(ArgumentsUse::Count(_))
-                if invocation == Invocation::VariableArity || invocation.boxed() =>
-            {
-                Ty::NUMBER
+            Some(ArgumentsUse::Count(_)) => {
+                given.map_or(Ty::NUMBER, |n| self.types.number_literal(n as f64))
             }
-            Some(ArgumentsUse::Count(_)) => self.types.number_literal(given as f64),
             Some(ArgumentsUse::Object(_)) => {
                 self.require_shared(Runtime::ArgumentObject)?;
                 for &ty in args {

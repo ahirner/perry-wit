@@ -274,7 +274,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Set => "initializeSet",
             })?;
             let (target, _) =
-                self.request_member(s.inst, expr, initializer, Some(ty), vec![input])?;
+                self.request_member(s.inst, expr, initializer, Some(ty), (vec![input], None))?;
             CollectionInit::Populate(target)
         } else if constructor.types.is_empty() {
             CollectionInit::Contextual

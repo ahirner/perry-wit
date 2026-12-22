@@ -1,12 +1,9 @@
 verus! {
 mod ordering {
     use super::*;
-    #[verifier::opaque]
     pub(crate) open spec fn ordered(s: Seq<Reader>) -> bool {
         forall |i: int, j: int| 0 <= i < j < s.len() ==> (#[trigger] s[i]).priority() < (#[trigger] s[j]).priority()
     }
-    pub(super) proof fn ordered_unique(s: Seq<Reader>) requires ordered(s) ensures s.no_duplicates() { reveal(ordered); }
-    pub(super) broadcast proof fn ordered_short(s: Seq<Reader>) requires s.len() <= 1 ensures #[trigger] ordered(s) { reveal(ordered); }
     pub(super) broadcast proof fn fact_unique(a: Fact, b: Fact)
         requires usize::BITS == 64,
         ensures #[trigger] a.address() == #[trigger] b.address() <==> a == b,
@@ -23,18 +20,15 @@ mod ordering {
         requires partitioned(s, x, i, i),
         ensures s.insert(i, x)[i] == x, ordered(s.insert(i, x)), s.insert(i, x).to_set() =~= s.to_set().insert(x),
     {
-        reveal(ordered);
-        s.insert_ensures(i, x);
-        assert forall |v: Reader| #[trigger] s.insert(i, x).to_set().contains(v) == s.to_set().insert(x).contains(v) by {
-            if s.to_set().contains(v) {
-                let k = choose |k: int| 0 <= k < s.len() && #[trigger] s[k] == v;
-                assert(s.insert(i, x)[if k < i { k } else { k + 1 }] == v);
-            }
-        }
+        let (a, b) = (s.take(i), s.skip(i));
+        vstd::seq_lib::seq_to_set_distributes_over_add(a.push(x), b);
+        vstd::seq_lib::seq_to_set_distributes_over_add(a, b);
+        a.lemma_push_to_set_commute(x);
+        assert(a + b =~= s);
     }
 }
 use ordering::{ordered, partitioned, inserted, place};
-broadcast use { ordering::fact_unique, ordering::ordered_short, crate::coverage::prefixes };
+broadcast use { ordering::fact_unique, crate::coverage::prefixes };
 
 pub(super) trait ReaderSequence: Sized { spec fn sequence(&self) -> Seq<Reader>; }
 pub(super) open spec fn offers<B: ReaderSequence>(p: B, q: B, readers: Seq<Reader>) -> bool { q.sequence() =~= p.sequence() + readers }

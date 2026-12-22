@@ -47,15 +47,15 @@ pub(super) open spec fn unknown(key: Property) -> Property {
 
 pub(super) open spec fn resolves<T: RecordModel, H: Copy>(
     t: &T, z: &T, call: Actuals<H>, k: Property, out: Property) -> bool {
-    crate::records::keeps_types(t, z) && if let Property::Argument(i) = k {
-        match call.fixed(i as usize) {
-            Some(v) => if let Form::Literal(n) = t.tag(v.ty) {
-                out matches Property::Field(f) && z.spelling(f) == t.text(n)
-            } else if let Provenance::Parameter(j) = v.origin { out == Property::Argument(j) }
-            else { out == Property::Any },
-            None => out == Property::Any,
-        }
-    } else { out == k }
+    let fixed = crate::protocol::positions(call.args, call.spread).0;
+    crate::records::keeps_types(t, z) && match k {
+        Property::Argument(i) if i < fixed.len() => match (t.tag(fixed[i as int].ty), fixed[i as int].origin) {
+            (Form::Literal(n), _) => out matches Property::Field(f) && z.spelling(f) == t.text(n),
+            (_, Provenance::Parameter(j)) => out == Property::Argument(j),
+            _ => out == Property::Any,
+        },
+        _ => out == unknown(k),
+    }
 }
 
 pub(super) open spec fn rebased<T: RecordModel, H: Copy>(

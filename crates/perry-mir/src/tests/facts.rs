@@ -496,7 +496,7 @@ builtin.module @paths { ^module():
             .find_map(|op| crate::json_copy::ParseStringifySite::at(ctx, op))
             .expect("parse of stringify");
         assert_eq!(
-            facts(ctx, module)?.may_prevent_json_copy_between(ctx, &run, &site),
+            facts(ctx, module)?.may_prevent_json_copy_between(ctx, &run, &site, false),
             blocks,
             "{position}: {operation}"
         );

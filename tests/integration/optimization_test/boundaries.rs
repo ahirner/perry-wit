@@ -401,10 +401,7 @@ export function run(n: number) {{ let sum = 0; {calls} return sum; }}
     );
 }
 
-/// Projections through resolved generic shapes, in-bounds character loops and typed String and
-/// Date methods, whose `builtins.ts` functions reduce to their standard library calls once their
-/// receiver test folds, cannot throw, so their exports carry no exception status result.
-/// `repeat` raises a RangeError and keeps it.
+/// Only calls that can still throw after specialization need a status result.
 #[test]
 fn proven_non_throwing_exports_have_no_status_result() -> Result<()> {
     let mut program = Program::from_wasm(perry_wit::compile_core(
@@ -434,10 +431,11 @@ export function charLoop(s: string) {
 }
 
 export function typedText(s: string, n: number) {
- return s.padStart(n, '*') + s.charAt(n) + s.slice(1, n) + s.trim().toUpperCase() + s.concat(s, 'x') + s.indexOf('-', n);
+ return s.padStart(8, '*') + s.charAt(n) + s.slice(1, n) + s.trim().toUpperCase() + s.concat(s, 'x') + s.indexOf('-', n);
 }
 
 export function repeated(s: string, n: number) { return s.repeat(n); }
+export function padded(s: string, n: number) { return s.padStart(n, '*'); }
 
 export function dated(ms: number) {
  const date = new Date(ms);
@@ -453,6 +451,7 @@ export function dated(ms: number) {
         ("charLoop", 1),
         ("typedText", 1),
         ("repeated", 2),
+        ("padded", 2),
         ("dated", 1),
     ] {
         let function = program

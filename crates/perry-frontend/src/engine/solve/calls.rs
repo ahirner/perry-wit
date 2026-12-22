@@ -2,6 +2,7 @@
 use super::*;
 use crate::engine::boundary::{BoxedBuiltin, Builtin, TemplateView};
 use crate::engine::types::WitView;
+use std::borrow::Cow;
 
 #[derive(Clone, Copy)]
 pub(super) enum CallOrigin<'h> {
@@ -346,11 +347,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             crate::source::Callee::Builtin(function)
             | crate::source::Callee::Constructor(function) => {
-                let Some((arg_tys, _)) = self.reachable_call_inputs(s, call, None)? else {
+                let Some(inputs) = self.reachable_call_inputs(s, call, None)? else {
                     return Ok(Ty::NEVER);
                 };
                 let template = self.index.runtime_template(function)?;
-                return self.member_call(s.inst, call.site, template, None, arg_tys);
+                return self.member_call(s.inst, call.site, template, None, inputs);
             }
             crate::source::Callee::Static { method, .. } => {
                 let arg_tys = self.call_argument_types(s, call.args)?;
@@ -736,7 +737,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let Some(template) =
                         self.member_function(receiver, BuiltinKey::Symbol("iterator"))?
                 {
-                    let inputs = self.call_argument_types(s, call.args)?;
+                    let inputs = self.call_inputs(s, call.args)?;
                     return self.member_call(s.inst, call.site, template, Some(receiver), inputs);
                 }
                 if self.index.expressions.is_dispose_key(index)
@@ -802,6 +803,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let args = vec![Ty::DYNAMIC; function.input_arity()];
         let target = self.request_instance(InstanceReq {
             invocation,
+            given: None,
             ..InstanceReq::new(template, &args, Some(caller))
                 .owner(identity.capture_owner)
                 .receiver(receiver.then_some(Receiver::Object(Ty::DYNAMIC)))
@@ -1056,9 +1058,28 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ty)
     }
 
+    pub(super) fn call_parameters<'i>(
+        &mut self,
+        reader: InstanceId,
+        view: &TemplateView<'_>,
+        (inputs, spread): (impl Into<Cow<'i, [Ty]>>, Option<usize>),
+    ) -> (Cow<'i, [Ty]>, Option<usize>) {
+        let mut inputs = inputs.into();
+        let (prefix, given) = sites::supplied(&inputs, spread);
+        let width = view.fixed_params();
+        if prefix.len() < width {
+            if given.is_some() {
+                inputs.to_mut().resize(width, Ty::VOID);
+            } else {
+                inputs = Cow::Owned(self.spread_parameters(reader, &inputs, prefix.len(), view));
+            }
+        }
+        (inputs, given)
+    }
+
     /// A spread can supply any of its elements to each remaining parameter. For an array
     /// parameter, retain the element layouts of the alternatives that are themselves arrays.
-    pub(super) fn spread_parameters(
+    fn spread_parameters(
         &mut self,
         reader: InstanceId,
         inputs: &[Ty],
@@ -1092,20 +1113,27 @@ impl<'h, 'a> Solver<'h, 'a> {
                 *actual = self.types.array(element);
             }
         }
+        if view.source_params().any(|p| p.is_rest) {
+            expanded.extend_from_slice(&inputs[spread..]);
+        }
         expanded
     }
 
     /// The inputs of `width` positional parameters bound from a call whose inputs from `spread`
     /// on stand for any number of arguments: each takes one of them or `undefined`.
     pub(super) fn spread_inputs(&mut self, inputs: &[Ty], spread: usize, width: usize) -> Vec<Ty> {
-        let (known, variadic) = inputs.split_at(spread.min(inputs.len()));
-        let element = variadic
+        let (mut expanded, element) = self.spread_types(inputs, spread);
+        let optional = self.types.union(&[element, Ty::VOID]);
+        expanded.resize(width.max(expanded.len()), optional);
+        expanded
+    }
+
+    pub(super) fn spread_types(&mut self, inputs: &[Ty], at: usize) -> (Vec<Ty>, Ty) {
+        let (known, _) = sites::supplied(inputs, Some(at));
+        let element = inputs[known.len()..]
             .iter()
             .fold(Ty::BOTTOM, |joined, &ty| self.types.join(joined, ty));
-        let optional = self.types.union(&[element, Ty::VOID]);
-        let mut expanded = known.to_vec();
-        expanded.resize(width.max(known.len()), optional);
-        expanded
+        (known.to_vec(), element)
     }
 
     pub(super) fn check_host_arguments(
