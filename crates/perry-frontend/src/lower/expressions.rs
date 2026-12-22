@@ -415,10 +415,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .collect::<Result<_>>()?;
                 self.numeric_values(ctx, op, values)?
             }
-            Expr::StructuredClone { value, .. } => {
-                let val = self.expression_with(ctx, value, expected)?;
-                self.clone_structured_value(ctx, val)?
-            }
             Expr::TextDecoderNew {
                 label,
                 fatal,

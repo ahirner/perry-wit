@@ -289,6 +289,16 @@ impl<'h> Reference<'h> {
     }
 }
 
+pub(crate) fn clone_arguments(expr: &Expr) -> Option<&[Expr]> {
+    match expr {
+        Expr::StructuredClone { value, .. } => Some(std::slice::from_ref(value)),
+        Expr::Call { callee, args, .. } if matches!(&**callee, Expr::ExternFuncRef { name, .. } if name == "structuredClone") => {
+            Some(args)
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn call_arguments(expr: &Expr) -> Option<&[Expr]> {
     match expr {
         Expr::New { args, .. } | Expr::Call { args, .. } | Expr::StaticMethodCall { args, .. } => {

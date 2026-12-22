@@ -1437,6 +1437,7 @@ impl<'h> Solver<'h, '_> {
                 base
             }
             Expr::Object(_) | Expr::New { .. } => self.facts.allocation(site),
+            expr if hir_compat::clone_arguments(expr).is_some() => self.facts.allocation(site),
             _ => Provenance::UNKNOWN,
         }
     }

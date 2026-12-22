@@ -43,10 +43,15 @@ console.log('copies', Object.keys(sparse.slice()).join(','), Object.keys(sparse.
   const jumps: number[] = [];
   for (let power = 2; power <= 4294967296; power *= 2) write(jumps, power - 2);
   console.log("sparse-writes", jumps.length, jumps[high], jumps[0], Object.keys(jumps).length);
+  const snapshot: number[] = structuredClone(jumps);
   jumps.length = 1;
   jumps.length = 4;
   jumps[2] = 9;
   console.log("sparse-regrow", Object.keys(jumps).join(","), JSON.stringify(jumps), high in jumps);
+  const dense = [5];
+  const copy = structuredClone(dense);
+  copy[high] = 3;
+  console.log("sparse-clone", snapshot.length, snapshot[high], 1 in snapshot, copy[high], dense.length);
 
   const source: number[] = [1];
   const nested: number[][] = [source];

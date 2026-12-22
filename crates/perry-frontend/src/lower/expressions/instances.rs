@@ -114,6 +114,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.closure_value(ctx, value, expected).map(Some);
         }
         use SiteResolution::*;
+        if let Some([source]) = hir_compat::clone_arguments(expr) {
+            let value = if matches!(site, Some(ResultType(Ty::DYNAMIC))) {
+                self.dynamic_operand(ctx, source)?
+            } else {
+                self.expression_with(ctx, source, expected)?
+            };
+            return self.clone_structured_value(ctx, value).map(Some);
+        }
         if let Expr::ObjectHasOwn(left, right)
         | Expr::In {
             property: left,

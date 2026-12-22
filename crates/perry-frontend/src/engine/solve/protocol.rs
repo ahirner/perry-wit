@@ -54,6 +54,7 @@ runtime_functions! {
     /// `assign(target, sources)`, Object.assign with its sources in an array.
     Assign = "assign",
     CopyProperties = "copyProperties",
+    CloneData = "cloneData",
     /// `argumentList(target, list)`, the callable check and CreateListFromArrayLike of
     /// `Function.prototype.apply`.
     ArgumentObject = "argumentObject",

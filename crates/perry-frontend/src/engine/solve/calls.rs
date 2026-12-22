@@ -445,12 +445,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             Some(args),
         ) = (callee, call.args.plain())
         {
-            if name == "structuredClone" {
-                return match args.first() {
-                    Some(value) => self.eval_expr(s, value),
-                    None => Ok(Ty::OPEN),
-                };
-            }
             let arg_tys = self.eval_args(s, args)?;
             if let Some(runtime_call) = hir_compat::runtime_call(callee, args) {
                 use hir_compat::RuntimeCall::*;

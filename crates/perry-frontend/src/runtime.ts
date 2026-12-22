@@ -972,6 +972,27 @@ export function copyProperties(target: unknown, source: unknown, excluded: any):
   }
 }
 
+export function cloneData(source: any): any {
+  const copies: Map<unknown, unknown> = new Map();
+  return cloneValue(source, copies);
+}
+
+function cloneValue(source: any, copies: Map<unknown, unknown>): any {
+  if (source === null || typeof source !== "object") return source;
+  const cached = copies.get(source);
+  if (cached !== undefined) return cached;
+  const target: any = Array.isArray(source) ? new Array(source.length) : {};
+  copies.set(source, target);
+  const keys = Object.keys(source);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (!json_enumerable_property(source, key)) continue;
+    const value = cloneValue(source[key], copies);
+    Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+  }
+  return target;
+}
+
 export function assign(target: unknown, sources: unknown): any {
   const {} = target;
   const receiver = Object(target);

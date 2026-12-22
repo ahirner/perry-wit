@@ -1,6 +1,6 @@
 //! Calls: module functions, WIT imports, imported built-ins and `Promise` statics.
 use super::*;
-use crate::engine::solve::{CallTarget, FunctionTarget};
+use crate::engine::solve::{CallTarget, FunctionTarget, Runtime};
 use crate::lower::{builder::LocalBinding, hir_compat::RuntimeCall, inline::InlineResult};
 
 pub(super) enum Invocation {
@@ -557,18 +557,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 _ => {}
             }
         }
-        if let Expr::ExternFuncRef { name, .. } = callee
-            && name == "structuredClone"
-        {
-            let [arg] = args else {
-                bail_diag!(
-                    codes::TYPE_MISMATCH,
-                    "structuredClone requires one argument"
-                );
-            };
-            let val = self.expression(ctx, arg)?;
-            return self.clone_structured_value(ctx, val).map(Some);
-        }
         if let Expr::FuncRef(id) = callee {
             return self.invoke_arguments(
                 ctx,
@@ -651,6 +639,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         val: Value,
     ) -> Result<Value> {
         let ty = val.get_type(ctx);
+        if ty.deref(ctx).is::<JsonType>() {
+            return self
+                .runtime_call(ctx, Runtime::CloneData, &[val])?
+                .ok_or_else(|| internal!("missing dynamic clone"));
+        }
         if perry_mir::typed::<ArrayType>(ctx, ty).is_some() {
             return Ok(self.emit_value(ConcatOp::from_sources(ctx, vec![val]), ctx));
         }

@@ -471,6 +471,27 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.eval_local_get(s, local, None)?;
             return Ok(result);
         }
+        if let Some(args) = hir_compat::clone_arguments(expr) {
+            let [source] = args else {
+                return Err(Diagnostic::new(
+                    codes::TYPE_MISMATCH,
+                    "structuredClone requires one argument",
+                ));
+            };
+            let input = self.eval_operand(s, source, None)?;
+            let native = self.types.kind(input.ty).is_array();
+            if native && !self.array_reconfigured(s.inst, expr) {
+                self.record_site(s.inst, expr, SiteResolution::TypedArray(input.ty));
+                return Ok(input.ty);
+            }
+            self.plan_runtime_call(s.inst, Runtime::CloneData)?;
+            if native || input.ty == Ty::DYNAMIC && self.facts.array_boundary(s.inst, input.origin)
+            {
+                self.record_coercion(s.inst, source, input.ty, Ty::DYNAMIC);
+                return Ok(self.array_object(s.inst, expr));
+            }
+            return Ok(input.ty);
+        }
         if let Some(call) = SourceCall::of(expr)
             && !(matches!(expr, Expr::New { .. }) && self.referenced_class(expr).is_some())
         {
@@ -768,7 +789,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Diagnostic::unsupported("process.nextTick is not supported"),
                 0,
             )),
-            Expr::StructuredClone { value, .. } => self.eval_expr(s, value),
             Expr::Array(elements, _) => self.array_literal(s, expr, elements, expected),
             Expr::ArraySpread(items) => self.eval_array_spread(s, expr, items),
             Expr::Object(_) | Expr::ObjectSpread { .. } | Expr::New { .. }
