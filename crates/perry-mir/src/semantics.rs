@@ -79,6 +79,9 @@ pub(crate) enum OperationKind {
     Foreign(Phase),
     Mutate(Mutation),
     Allocate { array: bool },
+    VariantNew(Option<Slot>),
+    VariantPayload,
+    VariantTag,
     Project(Projection),
     ArrayLength,
     StringLength,
@@ -237,12 +240,12 @@ primitive_semantics! { _ctx, _this;
         LoadOp => OperationKind::Load;
         RegexConstOp => OperationKind::Regex(_this.literal(_ctx));
         BigIntConstOp, ExceptionReceiverOp, GlobalInitializedOp, GlobalOp,
-        CallableEnvironmentOp, StringConstOp, ToStringOp, UndefOp,
-        VariantTagOp => OperationKind::Unknown;
+        CallableEnvironmentOp, StringConstOp, ToStringOp, UndefOp => OperationKind::Unknown;
+        VariantTagOp => OperationKind::VariantTag;
     }
     (Allocation::None, Some(ErrorKind::TypeError), true) {
         OptionalCastOp => OperationKind::Project(Projection::Cast);
-        VariantPayloadOp => OperationKind::Unknown;
+        VariantPayloadOp => OperationKind::VariantPayload;
     }
     (Allocation::None, _this.get_attr_perry_proven_present(_ctx).is_none().then_some(ErrorKind::TypeError), false) {
         UnwrapOp => OperationKind::Project(Projection::Present);
@@ -255,7 +258,8 @@ primitive_semantics! { _ctx, _this;
         ArrayNewOp => OperationKind::Allocate { array: true };
         ConcatOp => OperationKind::Concat { depth: 1 };
         ConcatSegmentsOp => OperationKind::Concat { depth: 2 };
-        NativeJsonOp, VariantNewOp => OperationKind::Unknown;
+        NativeJsonOp => OperationKind::Unknown;
+        VariantNewOp => OperationKind::VariantNew(payload_slot(_ctx, _this));
     }
     (if _this.boxing(_ctx) == crate::JsonBoxing::Runtime { Allocation::Atomic } else { Allocation::None }, None, false) {
         JsonBoxOp => OperationKind::Unknown;
@@ -298,6 +302,21 @@ fn bigint_result(ctx: &Context, op: &impl Op) -> bool {
         .get_type(ctx)
         .deref(ctx)
         .is::<BigIntType>()
+}
+
+fn payload_slot(ctx: &Context, op: &VariantNewOp) -> Option<Slot> {
+    let tag = op.get_attr_perry_variant_tag(ctx)?;
+    let ty = op
+        .get_operation()
+        .deref(ctx)
+        .results()
+        .next()?
+        .get_type(ctx);
+    crate::VariantType::of(ctx, ty)
+        .ok()?
+        .payloads()
+        .position(|(name, _)| name == tag.as_str())
+        .map(Slot)
 }
 
 fn field_slot(ctx: &Context, record: Value, field: Option<&StringAttr>) -> Option<Slot> {

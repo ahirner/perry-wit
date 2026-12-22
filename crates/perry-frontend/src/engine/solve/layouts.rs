@@ -445,7 +445,11 @@ impl Solver<'_, '_> {
             return Ty::OPEN;
         }
         let seed = match shape {
-            TyKind::Array(element) if !self.types.annotates_function(element) => element,
+            TyKind::Array(element) => element.array_input(
+                stored,
+                self.facts.declared_arrays.contains(root.index()),
+                self.types.annotates_function(element),
+            ),
             _ => stored,
         };
         stack.push(root);

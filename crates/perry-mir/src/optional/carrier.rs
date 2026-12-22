@@ -1,5 +1,8 @@
 use crate::{Absence, join::Monotone};
-use std::{collections::HashSet, hash::Hash};
+use std::{
+    collections::{HashMap, HashSet},
+    hash::Hash,
+};
 
 #[cfg(not(verus_keep_ghost))]
 use std::marker::Copy as Structural;
@@ -19,6 +22,23 @@ impl<T: Eq + Structural> Carrier<T> {
             Some(case) => self.present == case.present && case.absent.is_subset_of(self.absent),
             None => Some(Absence::Undefined).is_subset_of(self.absent),
         }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires crate::coverage::finite(cases),
+        ensures out@ == projection(self, cases.remaining())))]
+    pub(crate) fn project<K>(self, cases: impl Iterator<Item = (K, Option<Self>)>) -> Vec<(K, bool)>
+    where
+        T: Copy,
+    {
+        let mut tags = Vec::new();
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(),
+            tags@ == projection(self, it.seq().take(it.index@ as int))))]
+        for (tag, ty) in cases {
+            if self.admits_payload(ty) {
+                tags.push((tag, ty.is_some()));
+            }
+        }
+        tags
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires crate::coverage::finite(cases),
@@ -52,4 +72,21 @@ impl<T: Eq + Structural> Carrier<T> {
         }
         Some(result)
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires hash_map_inv(slots),
+    ensures out@ == aligned(cases@, slots@)))]
+pub(crate) fn payload_layouts<T: Copy, V: Copy>(
+    cases: &[(String, Option<T>)],
+    slots: &HashMap<String, V>,
+) -> Vec<(T, Option<V>)> {
+    let mut placed = Vec::new();
+    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant
+        placed@ == aligned(cases@.take(it.index@ as int), slots@)))]
+    for (name, payload) in cases {
+        if let Some(ty) = payload {
+            placed.push((*ty, slots.get(name).copied()));
+        }
+    }
+    placed
 }

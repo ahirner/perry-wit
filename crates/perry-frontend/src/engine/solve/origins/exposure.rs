@@ -162,14 +162,41 @@ impl Solver<'_, '_> {
             }
             _ => None,
         };
-        let write = match key {
+        // A direct call substitutes the actual receiver. A boxed function or
+        // constructor can also run without an edge back to this object.
+        let inst = &self.instances[owner];
+        let site = sites::Writer {
+            invocation: inst.invocation,
+            runtime: self.index.in_runtime(inst.template),
+            constructor: self.index.view(inst.template).kind.constructs_instance(),
+        };
+        if let Some(source) =
+            key.indirect_write(self.types, origin, target, site, self.iterator_key)
+        {
+            self.facts.add_source(source);
+        }
+        let write = self.write_effect(origin, target, key);
+        self.update_storage(owner, origin, key, value, write);
+    }
+
+    pub(super) fn apply_residual(&mut self, owner: InstanceId, key: Selector, value: Value) {
+        let write = self.write_effect(Provenance::UNKNOWN, None, key);
+        self.update_storage(owner, Provenance::UNKNOWN, key, value, write);
+    }
+
+    fn write_effect(
+        &self,
+        origin: Provenance,
+        target: Option<OriginId>,
+        key: Selector,
+    ) -> Option<Write> {
+        match key {
             Selector::Capture(local) => Some(Write::Local(self.index.locals.rows[local].id)),
             Member(Data, Property::Any) if origin.is_open() => Some(Write::Reentry),
             Member(_, prop) | Selector::Absent(prop) => Some(Write::Property(target, prop)),
             Selector::Prototype => Some(Write::Property(target, Property::Any)),
             _ => None,
-        };
-        self.update_storage(owner, origin, key, value, write);
+        }
     }
 
     pub(in crate::engine::solve) fn store(

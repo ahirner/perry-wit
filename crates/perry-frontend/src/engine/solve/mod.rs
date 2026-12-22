@@ -61,6 +61,7 @@ use protocol::{Evaluate, Planner};
 pub(crate) use protocol::{IteratorTargets, Runtime};
 pub(crate) use runtime::GeneratedCalls;
 use rustc_hash::FxHashMap as HashMap;
+pub(crate) use sites::Invocation;
 pub(super) use sites::PropertyCall;
 mod property;
 use property::Write;
@@ -266,6 +267,7 @@ struct Solver<'h, 'a> {
 
     decls: &'a Declarations<'a>,
     types: &'a mut TypeTable,
+    iterator_key: property::Property,
     facts: Facts,
     worklist: Worklist,
     instances: IdxVec<InstanceId, Instance>,
@@ -387,6 +389,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             hir,
             index,
             decls,
+            iterator_key: property::Property::symbol(types, &Expr::WellKnownSymbol("iterator")),
             types,
             facts,
             worklist: Worklist::default(),
@@ -529,11 +532,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn is_non_site_root(&self, inst_id: InstanceId) -> bool {
         let inst = &self.instances[inst_id];
-        inst.caller.is_none()
-            || matches!(
-                self.index.view(inst.template).kind,
-                TemplateKind::ClassConstructor(_) | TemplateKind::FieldInitializers(_)
-            )
+        inst.caller.is_none() || self.index.view(inst.template).kind.constructs_instance()
     }
 
     fn boxed_builtin_targets(&self) -> impl Iterator<Item = InstanceId> + '_ {

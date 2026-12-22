@@ -20,6 +20,7 @@ pub(super) enum DynamicSource {
     CallableProperty,
     PrototypeConversion,
     IteratorProtocol,
+    UnboundIteratorWrite,
     ThenWrite,
     RegexWrite,
     BoxedCall,

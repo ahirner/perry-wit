@@ -167,9 +167,6 @@ impl TypeTable {
     ) -> impl ExactSizeIterator<Item = TypeItem> + Clone + use<> {
         (0..self.members[list].len()).map(move |i| TypeItem(list, i))
     }
-    pub(crate) fn ty_slice(&self, span: TypeListId) -> &[Ty] {
-        &self.members[span]
-    }
     pub(crate) fn tuple_slice(&self, ty: Ty) -> &[Ty] {
         match self.kind(ty) {
             TyKind::Tuple(span) => self.ty_slice(span),
@@ -623,6 +620,10 @@ impl TypeStore for TypeTable {
 
     fn inspect(&self, t: Ty) -> TyKind {
         self.kind(t)
+    }
+
+    fn ty_slice(&self, span: TypeListId) -> &[Ty] {
+        &self.members[span]
     }
 
     fn union(&mut self, members: &[Ty]) -> Ty {

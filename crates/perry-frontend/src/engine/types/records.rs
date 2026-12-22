@@ -1,4 +1,4 @@
-use super::{NameId, ObjectProp, Ty, fields::Contents};
+use super::{NameId, ObjectProp, Ty, TypeListId, fields::Contents};
 #[cfg(not(verus_keep_ghost))]
 use Handles as RecordModel;
 
@@ -33,6 +33,9 @@ pub(crate) trait TypeStore: RecordModel {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.valid(t), ensures out == self.tag(t)))]
     fn inspect(&self, t: Ty) -> Kind<Self>;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.lists().contains_key(args), ensures out@ == self.lists()[args]))]
+    fn ty_slice(&self, args: TypeListId) -> &[Ty];
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires canonical(old(self)), members@.all(|t: Ty| old(self).valid(t)), ensures introduced(old(self), final(self), out), members@.all(|t: Ty| included(final(self), t, out))))]
     fn union(&mut self, members: &[Ty]) -> Ty;

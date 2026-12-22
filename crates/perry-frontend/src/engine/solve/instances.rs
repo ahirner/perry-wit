@@ -624,10 +624,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             name.to_owned()
         } else if !pliron::identifier::Identifier::is_valid(&view.name)
             || view.kind.is_class_member()
-            || matches!(
-                view.kind,
-                TemplateKind::ClassConstructor(_) | TemplateKind::FieldInitializers(_)
-            )
+            || view.kind.constructs_instance()
         {
             format!("{}{emitted_func_id}", self.hir.member_prefix)
         } else if template == TemplateId::INIT || keep_original {

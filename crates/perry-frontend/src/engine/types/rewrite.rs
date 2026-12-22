@@ -1,4 +1,4 @@
-use super::{NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeTable};
+use super::{NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeStore, TypeTable};
 
 /// Pool handles let consumers intern types between successive pairs.
 pub(in crate::engine) struct ChildPairs<T = TyKind> {

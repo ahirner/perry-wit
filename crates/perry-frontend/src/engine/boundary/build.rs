@@ -132,6 +132,9 @@ impl<'h> ModuleIndex<'h> {
             (Home::ObjectConstructor, "assign", PropertyCall::Assign),
             (Home::Reflect, "set", PropertyCall::Set),
             (Home::Reflect, "get", PropertyCall::Get),
+            (Home::MapPrototype, "get", PropertyCall::MapGet),
+            (Home::MapPrototype, "set", PropertyCall::MapSet),
+            (Home::SetPrototype, "add", PropertyCall::SetAdd),
         ] {
             if let Some(id) = script_member(&[home], BuiltinKey::Name(name))
                 .and_then(|member| idx.runtime_functions.get(member))

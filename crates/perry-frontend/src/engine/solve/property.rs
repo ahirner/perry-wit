@@ -1,4 +1,8 @@
-use super::{InvocationId, LocId, LocalId, LocalIdx, sites::Actuals};
+use super::{
+    InvocationId, LocId, LocalId, LocalIdx,
+    events::DynamicSource,
+    sites::{Actuals, Writer},
+};
 use crate::engine::types::{Form, NameId, OriginId, OriginSetId, Ty, TypeStore};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -142,6 +146,31 @@ impl Write {
 
 use Part::Data;
 impl Selector {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures publishes_iterator(types, self, base, local, site, iterator, out)))]
+    pub(super) fn indirect_write<T: TypeStore>(
+        self,
+        types: &T,
+        base: Provenance,
+        local: Option<OriginId>,
+        site: Writer,
+        iterator: Property,
+    ) -> Option<DynamicSource> {
+        if site.invocation.runs_natively(site.runtime) {
+            return None;
+        }
+        let unbound = site.invocation.boxed() || site.constructor;
+        let unresolved = match base {
+            Provenance::Open(_) => true,
+            Provenance::Known(Members::One(_) | Members::Set(_)) => unbound && local.is_none(),
+            _ => false,
+        };
+        if unresolved && (self == Self::Prototype || Self::Has(iterator).overlaps(self, types)) {
+            Some(DynamicSource::UnboundIteratorWrite)
+        } else {
+            None
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(returns matches_slot(types, self, other)))]
     pub(super) fn overlaps<T: TypeStore>(self, other: Self, types: &T) -> bool {
         use Selector::*;
@@ -167,6 +196,24 @@ pub(super) struct Value {
 }
 
 impl Value {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures address(self, receiver, number, out)))]
+    pub(super) fn computed_key<N, H, F, C>(
+        self,
+        receiver: Form<N, H, F, C>,
+        number: bool,
+    ) -> Option<Property> {
+        match (self.ty, self.origin) {
+            (Ty::BOTTOM, _) => None,
+            (Ty::STRING, Provenance::Parameter(i)) => Some(Property::Argument(i)),
+            _ if matches!(receiver, Form::Object { index: Some(_), .. }) => Some(Property::Index),
+            _ if number => Some(Property::Element),
+            _ if matches!(receiver, Form::Object { .. } | Form::ClassInst(_)) => {
+                Some(Property::Index)
+            }
+            _ => Some(Property::Any),
+        }
+    }
+
     pub(super) fn pending(ty: Ty) -> Self {
         Self {
             ty,

@@ -330,7 +330,7 @@ impl Facts {
     }
 
     fn can_widen(&self, root: LocId, incoming: Ty) -> bool {
-        incoming != Ty::DYNAMIC || !self.declared_arrays.contains(root.index())
+        incoming.widens_array(self.declared_arrays.contains(root.index()))
     }
 
     fn accepts_context(

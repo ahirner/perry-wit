@@ -9,7 +9,7 @@ mod carrier;
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OptionalPayload, OutputContract, ResultType, Ty};
 use crate::{attrs::Absence, types::OptionalType};
-pub(crate) use carrier::Carrier;
+pub(crate) use carrier::{Carrier, payload_layouts};
 use perry_abi::layout::descriptor::Absent;
 use pliron::{
     builtin::attributes::UnitAttr,

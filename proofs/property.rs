@@ -37,6 +37,25 @@ pub(super) open spec fn matches_slot<T: RecordModel>(t: &T, a: Selector, b: Sele
     }
 }
 
+pub(super) open spec fn address<N, H, F, C>(v: Value, r: Form<N, H, F, C>,
+    number: bool, out: Option<Property>) -> bool {
+    &&& out.is_none() <==> v.ty == Ty::BOTTOM
+    &&& out matches Some(k) ==> if v.ty == Ty::STRING && v.origin is Parameter {
+        v.origin matches Provenance::Parameter(i) && k == Property::Argument(i)
+    } else if number && !(r matches Form::Object { index: Some(_), .. }) { k is Element }
+    else if r is Object || r is ClassInst { k is Index } else { k is Any }
+}
+
+pub(super) open spec fn publishes_iterator<T: RecordModel>(t: &T, key: Selector, base: Provenance,
+    local: Option<OriginId>, site: Writer, iterator: Property, out: Option<DynamicSource>) -> bool {
+    let guest = !site.runtime || site.invocation is Member || site.invocation is Builtin;
+    let unbound = site.constructor || site.invocation is Boxed || site.invocation is Builtin;
+    let live = base is Open || (unbound && local.is_none() &&
+        (base matches Provenance::Known(m) && !(m is Empty)));
+    let method = key is Prototype || matches_slot(t, Selector::Has(iterator), key);
+    out == if guest && live && method { Some(DynamicSource::UnboundIteratorWrite) } else { None }
+}
+
 pub(super) open spec fn valid_args<T: RecordModel>(t: &T, a: Seq<Value>) -> bool {
     crate::fields::canonical(t) && a.all(|v: Value| t.valid(v.ty))
 }

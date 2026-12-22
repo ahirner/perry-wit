@@ -9,6 +9,15 @@ fn member_part(kind: MemberKind) -> Part {
     }
 }
 
+impl Property {
+    pub(in crate::engine::solve) fn symbol(types: &mut TypeTable, expr: &Expr) -> Self {
+        match expr.known_symbol() {
+            Some(name) => Property::Symbol(types.intern_name(&name)),
+            None => Property::AnySymbol,
+        }
+    }
+}
+
 impl Solver<'_, '_> {
     pub(in crate::engine::solve) fn project(
         &mut self,
@@ -516,13 +525,6 @@ impl Solver<'_, '_> {
         }
     }
 
-    fn symbol_key(&mut self, expr: &Expr) -> Property {
-        match expr.known_symbol() {
-            Some(name) => Property::Symbol(self.types.intern_name(&name)),
-            None => Property::AnySymbol,
-        }
-    }
-
     pub(super) fn scalar_key(&mut self, ty: Ty) -> Option<Property> {
         use activation::Key;
         match self.key(ty) {
@@ -537,64 +539,44 @@ impl Solver<'_, '_> {
         site: Site,
         receiver: Ty,
         key: hir_compat::MemberKey<'_>,
-    ) -> Property {
-        if let hir_compat::MemberKey::Computed(expr, _) = key {
-            if matches!(expr, Expr::WellKnownSymbol(_) | Expr::SymbolFor(_)) {
-                return self.symbol_key(expr);
-            }
-            let value = self.input_at(site, expr);
-            if let Provenance::Parameter(i) = value.origin
-                && value.ty == Ty::STRING
-            {
-                return Property::Argument(i);
-            }
-            if let Some(key) = self.scalar_key(value.ty) {
-                return key;
-            }
-        }
-        let ty = self.types.strip_nullish(receiver).0;
-        let kind = self.types.kind(ty);
-        if matches!(kind, TyKind::Object { index: Some(_), .. }) {
-            return Property::Index;
-        }
+    ) -> Option<Property> {
+        use hir_compat::MemberKey::*;
+        let receiver = self.types.strip_nullish(receiver).0;
+        let kind = self.types.kind(receiver);
+        let indexed = matches!(kind, TyKind::Object { index: Some(_), .. });
+        let named = matches!(kind, TyKind::Object { .. } | TyKind::ClassInst(_));
+        let sequence = matches!(kind, TyKind::Array(_) | TyKind::Cell { .. });
         let position = match key {
-            hir_compat::MemberKey::Named(name, _) => {
-                perry_mir::array_index(name.as_bytes()).map(|i| i as usize)
-            }
-            hir_compat::MemberKey::Computed(expr, _) => hir_compat::tuple_position(expr),
-        };
-        if let Some(i) = position {
-            return match kind {
-                TyKind::Array(_) | TyKind::Cell { .. } => Property::Element,
-                TyKind::ClassInst(_) | TyKind::Object { .. } => {
-                    Property::Field(self.types.intern_name(&i.to_string()))
+            Named(name, _) => {
+                if indexed {
+                    return Some(Property::Index);
                 }
-                _ => Property::item(i),
-            };
-        }
-        match key {
-            hir_compat::MemberKey::Named(name, _) => Property::Field(self.types.intern_name(name)),
-            hir_compat::MemberKey::Computed(expr, _)
-                if self.is_index(self.input_at(site, expr).ty) =>
-            {
-                Property::Element
+                match perry_mir::array_index(name.as_bytes()) {
+                    Some(i) => i as usize,
+                    None => return Some(Property::Field(self.types.intern_name(name))),
+                }
             }
-            hir_compat::MemberKey::Computed(..)
-                if matches!(kind, TyKind::Object { .. } | TyKind::ClassInst(_)) =>
-            {
-                Property::Index
+            Computed(expr, _) => {
+                if matches!(expr, Expr::WellKnownSymbol(_) | Expr::SymbolFor(_)) {
+                    return Some(Property::symbol(self.types, expr));
+                }
+                let value = self.input_at(site, expr);
+                if let Some(key) = self.scalar_key(value.ty) {
+                    return Some(key);
+                }
+                match hir_compat::tuple_position(expr) {
+                    Some(i) if !indexed => i,
+                    _ => return value.computed_key(kind, self.is_index(value.ty)),
+                }
             }
-            hir_compat::MemberKey::Computed(..) => Property::Any,
-        }
-    }
-
-    pub(in crate::engine::solve) fn has_property(
-        &mut self,
-        reader: InstanceId,
-        objects: Provenance,
-        probe: Probe,
-    ) -> bool {
-        self.presence(reader, objects, probe).is_some()
+        };
+        Some(if sequence {
+            Property::Element
+        } else if named {
+            Property::Field(self.types.intern_name(&position.to_string()))
+        } else {
+            Property::item(position)
+        })
     }
 
     pub(super) fn presence(
@@ -608,10 +590,7 @@ impl Solver<'_, '_> {
         // substitution when a known method can contribute a reference.
         let (key, opaque) = match probe {
             Probe::Field(name) => (Selector::Has(Property::Field(name)), true),
-            Probe::Iterator => (
-                Selector::Has(self.symbol_key(&Expr::WellKnownSymbol("iterator"))),
-                false,
-            ),
+            Probe::Iterator => (Selector::Has(self.iterator_key), false),
             Probe::Holes => (Selector::Holes, true),
         };
         let objects = if probe == Probe::Holes {
@@ -881,7 +860,7 @@ impl Solver<'_, '_> {
                     return None;
                 }
                 let base = self.input_at(site, object);
-                let key = self.property_key(site, base.ty, key);
+                let key = self.property_key(site, base.ty, key)?;
                 return Some(Value {
                     ty,
                     origin: self.property_access(site, base.origin, base, key, PropertyOp::Own),

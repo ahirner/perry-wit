@@ -1,5 +1,5 @@
+use crate::{Selector, sites::{Edge, Effect, PropertyCall}};
 use vstd::std_specs::btree::btree_map_inv;
-use crate::sites::{Edge, Effect, PropertyCall};
 verus! {
 broadcast use {
     vstd::laws_cmp::group_laws_cmp,
@@ -12,6 +12,23 @@ pub(super) open spec fn positions<T>(args: &[T], spread: Option<usize>) -> (Seq<
     else { (args@, Some(args.len())) }
 }
 
+impl PropertyCall {
+    pub(super) open spec fn column(self, i: int) -> Option<Selector> {
+        if i == 0 && (self is MapSet || self is SetAdd) { Some(Selector::CollectionKey) }
+        else if i == 1 && self is MapSet { Some(Selector::CollectionValue) } else { None }
+    }
+
+    pub(super) open spec fn context<T: crate::records::RecordModel>(self, types: &T, receiver: Ty,
+        prior: Seq<Ty>, spread: Option<usize>) -> Option<Ty> {
+        let i = prior.len() as int;
+        match types.tag(receiver) {
+            crate::Form::Generic { args, .. } if spread.is_none() && self.column(i).is_some()
+                && i < types.lists()[args].len() => Some(types.lists()[args][i]),
+            _ => None,
+        }
+    }
+}
+
 impl<'a, H: Copy> Actuals<'a, H> {
     pub(super) open spec fn unbound(site: Site<H>, args: &'a [Value]) -> Self {
         Self { site, args, receiver: Provenance::EMPTY, function: Provenance::EMPTY, reject: None, spread: None }
@@ -22,7 +39,7 @@ impl<'a, H: Copy> Actuals<'a, H> {
         let key = if fixed.len() > 1 { fixed[1].ty } else { Ty::DYNAMIC };
         &&& out.0 == (Edge { caller: self.site.owner, operation: self.site.operation, role })
         &&& match call {
-            None => out.1 matches Effect::Sources(s) && s.len() == 0,
+            None | Some(PropertyCall::MapGet | PropertyCall::MapSet | PropertyCall::SetAdd) => out.1 matches Effect::Sources(s) && s.len() == 0,
             Some(PropertyCall::Get) => out.1 == Effect::Read(key),
             Some(PropertyCall::Set) => out.1 == Effect::Write(key),
             Some(PropertyCall::Assign) => if self.spread.is_some() { out.1 == Effect::Write(Ty::DYNAMIC) }
@@ -45,6 +62,7 @@ pub(super) closed spec fn at_site<V>(m: Map<(Option<u32>, u32), V>, p: Option<Ex
 pub(super) enum Event {
     Link(InstanceId, Runtime, InstanceId),
     Probe(InstanceId, Provenance, Probe, Option<CallProbe>),
+    Source(InstanceId, DynamicSource, bool),
     Reentry(InstanceId, Provenance),
     Import(CallSite, Runtime, InstanceId, Seq<Value>, Provenance),
     Other,
@@ -92,6 +110,14 @@ pub(super) closed spec fn imported<H: Copy>(a: Actuals<H>, role: Role, target: I
     }
 }
 
+pub(super) open spec fn resolved(s: Seq<Event>, e: Seq<Event>, c: InstanceId,
+    src: Provenance, p: Probe, out: Option<CallProbe>) -> bool {
+    let opaque = Some(CallProbe::Opaque);
+    ||| (p != Probe::Iterator || out != opaque) && e == s.push(Event::Probe(c, src, p, out))
+    ||| p == Probe::Iterator && (out == opaque || out.is_none()) &&
+        e == s.push(Event::Probe(c, src, p, opaque)).push(Event::Source(c, DynamicSource::UnboundIteratorWrite, out.is_some()))
+}
+
 pub(super) closed spec fn planned_iteration<P: PlanModel>(
     a: &P, b: &P, c: InstanceId, src: Provenance, out: Provenance) -> bool {
     use Event::Import;
@@ -106,9 +132,10 @@ pub(super) closed spec fn planned_iteration<P: PlanModel>(
         let dynamic = |origin: Provenance| Value { ty: Ty::DYNAMIC, origin };
         let scalar = |ty: Ty| Value { ty, origin: Provenance::EMPTY };
         let receiver = dynamic(opened);
-        ||| (e == s.push(Event::Probe(c, src, Probe::Iterator, None)) && out == Provenance::EMPTY)
-        ||| (e == s.push(Event::Probe(c, src, Probe::Iterator, Some(CallProbe::Opaque))).push(Event::Reentry(c, src))
-            && out == Provenance::UNKNOWN)
+        ||| (resolved(s, e, c, src, Probe::Iterator, None) && out == Provenance::EMPTY)
+        ||| (e == s.push(Event::Probe(c, src, Probe::Iterator, Some(CallProbe::Opaque)))
+            .push(Event::Source(c, DynamicSource::UnboundIteratorWrite, true))
+            .push(Event::Reentry(c, src)) && out == Provenance::UNKNOWN)
         ||| e =~~= s.push(q)
             .push(Import((c, p), OpenIterator, t.open, seq![dynamic(src), scalar(Ty::BOOLEAN)], opened))
             .push(Import((c, p), StepIterator, t.step, seq![receiver, scalar(Ty::NUMBER)], e[n + 2]->Import_4))

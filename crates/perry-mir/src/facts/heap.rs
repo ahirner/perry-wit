@@ -6,7 +6,7 @@ use crate::{
     heap::FieldGetOp,
     intrinsics::Combinator,
     optional::present_type,
-    types::{ArrayType, RecordType},
+    types::{ArrayType, RecordType, ValueUnionType, VariantType},
 };
 
 mod operations;
@@ -54,11 +54,16 @@ impl Slots {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum Layout {
     Unknown,
     Numeric,
     Slots(Slots),
+    #[expect(
+        clippy::box_collection,
+        reason = "An inline case table enlarges every heap cell"
+    )]
+    Cases(Box<std::collections::HashMap<String, CellId>>),
     Link(CellId),
 }
 
@@ -156,6 +161,7 @@ pub(super) struct Object {
 
 enum Contents {
     Record(Slots),
+    Cases(TypeHandle, Slots),
     Promise(CellId),
     Array {
         element: CellId,
@@ -168,7 +174,7 @@ enum Contents {
 impl Contents {
     fn slots(&self) -> Slots {
         match self {
-            Self::Record(slots) => *slots,
+            Self::Record(slots) | Self::Cases(_, slots) => *slots,
             Self::Array { element, .. } | Self::Promise(element) => Slots {
                 start: *element,
                 end: element.0 + 1,
@@ -278,19 +284,6 @@ impl ProgramFacts {
     }
 }
 
-fn payload(ctx: &Context, mut ty: TypeHandle) -> TypeHandle {
-    loop {
-        let view = ty.deref(ctx);
-        ty = if let Some(optional) = view.downcast_ref::<crate::types::OptionalType>() {
-            optional.value()
-        } else if let Some(promise) = view.downcast_ref::<PromiseType>() {
-            promise.value()
-        } else {
-            return ty;
-        };
-    }
-}
-
 /// A transfer can add aliases while traversing the original cell.
 struct Aliases {
     cell: CellId,
@@ -320,20 +313,8 @@ impl Aliases {
     }
 }
 
-pub(super) fn aggregate(ctx: &Context, mut ty: TypeHandle) -> bool {
-    loop {
-        let view = ty.deref(ctx);
-        if view.is::<RecordType>() || view.is::<ArrayType>() {
-            return true;
-        }
-        ty = if let Some(optional) = view.downcast_ref::<crate::types::OptionalType>() {
-            optional.value()
-        } else if let Some(promise) = view.downcast_ref::<PromiseType>() {
-            promise.value()
-        } else {
-            return false;
-        };
-    }
+pub(super) fn aggregate(ctx: &Context, ty: TypeHandle) -> bool {
+    crate::types::references(ctx, ty).tracked
 }
 
 fn global(ctx: &Context, slot: Value) -> Option<Identifier> {
@@ -405,16 +386,29 @@ impl Solver {
     }
 
     fn contents(&mut self, ctx: &Context, ty: TypeHandle, open: bool) -> Result<Contents> {
-        if let Some(record) = ty.deref(ctx).downcast_ref::<RecordType>() {
+        let view = ty.deref(ctx);
+        if view.is::<RecordType>() || view.is::<VariantType>() || view.is::<ValueUnionType>() {
             let start = CellId(self.analysis.heap.cells.len());
-            for &(_, field) in record.fields()? {
-                self.heap_cell(field);
+            if let Some(record) = view.downcast_ref::<RecordType>() {
+                for &(_, field) in record.fields()? {
+                    self.heap_cell(field);
+                }
+            } else {
+                let variant = VariantType::of(ctx, ty)?;
+                for (_, field) in variant.payloads() {
+                    self.heap_cell(field);
+                }
             }
-            Ok(Contents::Record(Slots {
+            let fields = Slots {
                 start,
                 end: self.analysis.heap.cells.len(),
-            }))
-        } else if let Some(promise) = ty.deref(ctx).downcast_ref::<PromiseType>() {
+            };
+            Ok(if view.is::<RecordType>() {
+                Contents::Record(fields)
+            } else {
+                Contents::Cases(ty, fields)
+            })
+        } else if let Some(promise) = view.downcast_ref::<PromiseType>() {
             Ok(Contents::Promise(self.heap_cell(promise.value())))
         } else {
             let array = TypedHandle::<ArrayType>::from_handle(ty, ctx)?;
@@ -451,7 +445,12 @@ impl Solver {
             .insert(ty, Some(fields));
         for slot in fields.iter() {
             if let Some(child) = self.recursive_layout(ctx, self.analysis.heap[slot].ty)? {
-                self.constrain_layout(slot, Layout::Slots(child));
+                let ty = present_type(ctx, self.analysis.heap[slot].ty);
+                if ty.deref(ctx).is::<VariantType>() || ty.deref(ctx).is::<ValueUnionType>() {
+                    self.bind_cases(ctx, slot, ty, child)?;
+                } else {
+                    self.constrain_layout(slot, Layout::Slots(child))?;
+                }
             }
         }
         Ok(Some(fields))
@@ -461,7 +460,7 @@ impl Solver {
         let ty = present_type(ctx, ty);
         let contents = self.contents(ctx, ty, open)?;
         if let Some(layout) = self.recursive_layout(ctx, ty)? {
-            self.share_fields(contents.slots(), layout);
+            self.share_fields(contents.slots(), layout)?;
         }
         let id = ObjectId(self.analysis.heap.objects.len());
         self.analysis.heap.objects.push(Object { contents, open });
@@ -531,46 +530,102 @@ impl Solver {
     }
 
     /// Join physical positions before descending so recursive fields close on the same pair.
-    fn share_layout(&mut self, a: CellId, b: CellId) {
+    fn share_layout(&mut self, a: CellId, b: CellId) -> Result<()> {
         let heap = &mut self.analysis.heap;
         let a = heap.layout_root_mut(a);
         let b = heap.layout_root_mut(b);
         if a == b {
-            return;
+            return Ok(());
         }
         let (root, alias) = if a < b { (a, b) } else { (b, a) };
         let other = std::mem::replace(&mut heap[alias].layout, Layout::Link(root));
         self.heap_changed(alias);
-        self.constrain_layout(root, other);
+        self.constrain_layout(root, other)
     }
 
-    fn share_fields(&mut self, a: Slots, b: Slots) {
+    fn share_fields(&mut self, a: Slots, b: Slots) -> Result<()> {
         if a != b {
-            debug_assert_eq!(a.iter().len(), b.iter().len());
+            if a.iter().len() != b.iter().len() {
+                return pliron::verify_err_noloc!(
+                    crate::facts::rewrite::LosslessRepresentationErr(
+                        "different numbers of fields share a layout".into()
+                    )
+                );
+            }
             let groups = &mut self.layouts;
             if a.iter().len() > 1 {
                 if groups.in_same_set(a.start, b.start) {
-                    return;
+                    return Ok(());
                 }
                 groups.union(a.start, b.start);
             }
             for (left, right) in a.iter().zip(b.iter()) {
-                self.share_layout(left, right);
+                self.share_layout(left, right)?;
             }
         }
+        Ok(())
     }
 
-    fn constrain_layout(&mut self, cell: CellId, incoming: Layout) {
+    fn constrain_layout(&mut self, cell: CellId, incoming: Layout) -> Result<()> {
         let root = self.analysis.heap.layout_root_mut(cell);
-        match (self.analysis.heap[root].layout, incoming) {
-            (Layout::Unknown, layout @ (Layout::Slots(_) | Layout::Numeric)) => {
+        match (&self.analysis.heap[root].layout, incoming) {
+            (Layout::Unknown, layout) => {
+                let numeric = layout == Layout::Numeric;
                 self.analysis.heap[root].layout = layout;
-                if layout == Layout::Numeric {
+                if numeric {
                     self.heap_changed(root);
                 }
             }
-            (Layout::Slots(a), Layout::Slots(b)) => self.share_fields(a, b),
+            (Layout::Slots(a), Layout::Slots(b)) => self.share_fields(*a, b)?,
+            (Layout::Cases(_), Layout::Cases(cases)) => {
+                for (tag, other) in *cases {
+                    self.bind_case(root, &tag, other)?;
+                }
+            }
+            (Layout::Slots(_), Layout::Cases(_)) | (Layout::Cases(_), Layout::Slots(_)) => {
+                return pliron::verify_err_noloc!(crate::variants::InvalidVariant);
+            }
             _ => {}
+        }
+        Ok(())
+    }
+
+    /// A wider view can introduce earlier tags. Only equal tags share a payload position.
+    fn bind_case(&mut self, cell: CellId, tag: &str, other: CellId) -> Result<()> {
+        let root = self.analysis.heap.layout_root_mut(cell);
+        let layout = &mut self.analysis.heap[root].layout;
+        if matches!(layout, Layout::Unknown) {
+            *layout = Layout::Cases(Default::default());
+        }
+        let Layout::Cases(cases) = layout else {
+            return pliron::verify_err_noloc!(crate::variants::InvalidVariant);
+        };
+        if let Some(&known) = cases.get(tag) {
+            self.share_layout(known, other)?;
+        } else {
+            cases.insert(tag.into(), other);
+        }
+        Ok(())
+    }
+
+    fn bind_cases(
+        &mut self,
+        ctx: &Context,
+        cell: CellId,
+        ty: TypeHandle,
+        fields: Slots,
+    ) -> Result<()> {
+        let variant = VariantType::of(ctx, ty)?;
+        for ((tag, _), field) in variant.payloads().zip(fields.iter()) {
+            self.bind_case(cell, tag, field)?;
+        }
+        Ok(())
+    }
+
+    fn bind_object(&mut self, ctx: &Context, cell: CellId, object: ObjectId) -> Result<()> {
+        match self.analysis.heap[object].contents {
+            Contents::Cases(ty, fields) => self.bind_cases(ctx, cell, ty, fields),
+            ref contents => self.constrain_layout(cell, Layout::Slots(contents.slots())),
         }
     }
 
@@ -585,7 +640,7 @@ impl Solver {
             Some(fields) => fields,
             None => self.contents(ctx, ty, false)?.slots(),
         };
-        self.constrain_layout(root, Layout::Slots(fields));
+        self.constrain_layout(root, Layout::Slots(fields))?;
         Ok(fields)
     }
 
@@ -594,20 +649,14 @@ impl Solver {
             if self.analysis.heap[cell].objects.contains(object) {
                 return Ok(());
             }
-            self.constrain_layout(
-                cell,
-                Layout::Slots(self.analysis.heap[object].contents.slots()),
-            );
+            self.bind_object(ctx, cell, object)?;
             self.mark_open(object);
             return Ok(());
         }
         if !self.analysis.heap[cell].objects.insert(object) {
             return Ok(());
         }
-        self.constrain_layout(
-            cell,
-            Layout::Slots(self.analysis.heap[object].contents.slots()),
-        );
+        self.bind_object(ctx, cell, object)?;
         if self.analysis.heap[cell].objects.len() > self.limits.max_origins {
             // Existing aliases must also lose precision, including newly arriving objects.
             let ty = self.analysis.heap[cell].ty;
@@ -617,10 +666,7 @@ impl Solver {
                 .objects
                 .replace_with_single(summary);
             self.analysis.heap[cell].summarized = true;
-            self.constrain_layout(
-                cell,
-                Layout::Slots(self.analysis.heap[summary].contents.slots()),
-            );
+            self.bind_object(ctx, cell, summary)?;
             self.analysis.summarized_heap_sets += 1;
         }
         self.heap_changed(cell);
@@ -638,7 +684,7 @@ impl Solver {
         if from == to {
             return Ok(());
         }
-        self.share_layout(from, to);
+        self.share_layout(from, to)?;
         let mut aliases = self.aliases(from, reader);
         while let Some(object) = aliases.next(&self.analysis.heap) {
             self.add_object(ctx, to, object)?;
@@ -684,7 +730,7 @@ impl Solver {
         self.widen_length(object, Range::of(Some(Integer::U32)));
         for cell in self.analysis.heap[object].contents.slots().iter() {
             let ty = self.analysis.heap[cell].ty;
-            let integer = Integer::from_type(ctx, payload(ctx, ty));
+            let integer = Integer::from_type(ctx, crate::types::fulfilled(ctx, ty));
             let mut facts = ValueFacts::numeric(
                 integer.map_or(Fact::Original, Fact::Integer),
                 Range::of(integer),
@@ -692,7 +738,7 @@ impl Solver {
             facts.outcome = Outcomes::unknown(ctx, ty);
             facts.regex = Some(crate::RegexShape::default());
             facts.presence = Presence::declared(ctx, ty);
-            self.update_slot(cell, facts);
+            self.update_slot(cell, facts)?;
             if aggregate(ctx, ty) {
                 self.open_aliases(cell, Work::OpenObject(object));
                 let summary = self.heap_summary(ctx, ty)?;
@@ -765,14 +811,15 @@ impl Solver {
         }
     }
 
-    fn update_slot(&mut self, slot: CellId, incoming: ValueFacts) {
+    fn update_slot(&mut self, slot: CellId, incoming: ValueFacts) -> Result<()> {
         let cell = &mut self.analysis.heap[slot];
         if cell.facts.join(incoming, Representation::Storage).0 {
             if cell.facts.domain.needs_lossless_64() {
-                self.constrain_layout(slot, Layout::Numeric);
+                self.constrain_layout(slot, Layout::Numeric)?;
             }
             self.heap_changed(slot);
         }
+        Ok(())
     }
 
     fn write_slot(
@@ -783,7 +830,7 @@ impl Solver {
         value: Value,
         reader: Work,
     ) -> Result<()> {
-        self.update_slot(slot, self.analysis.states[id].value(value));
+        self.update_slot(slot, self.analysis.states[id].value(value))?;
         if let Some(from) = self.heap_value(ctx, id, value) {
             self.copy_aliases(ctx, from, slot, reader)?;
         }

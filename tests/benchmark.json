@@ -408,7 +408,7 @@
     "helper_functions": 156,
     "optimization": {
       "cleanup_rounds": 6,
-      "constraint_visits": 1216,
+      "constraint_visits": 1223,
       "numeric_contexts": 26,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
@@ -426,7 +426,7 @@
     "helper_functions": 175,
     "optimization": {
       "cleanup_rounds": 5,
-      "constraint_visits": 1514,
+      "constraint_visits": 1521,
       "numeric_contexts": 30,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,

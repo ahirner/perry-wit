@@ -1005,7 +1005,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         context: Option<(TemplateId, Ty)>,
     ) -> Result<Ty> {
         let target = context.and_then(|(template, receiver)| {
-            let bound = self.index.view(template).argument_bound(inputs.0.len())?;
+            let view = self.index.view(template);
+            if let Some(call) = view.property_call
+                && let Some(ty) = call.write_context(self.types, receiver, inputs)
+            {
+                return self.types.fixes_layout(ty).then_some(ty);
+            }
+            let bound = view.argument_bound(inputs.0.len())?;
             let item = self.types.listed(receiver)?;
             let element = self.array_context(s.inst, receiver, item);
             match (expr, bound) {

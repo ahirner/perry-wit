@@ -1,8 +1,38 @@
 use super::{
     BoxedId, InstanceId, InvocationId, LocId, LocalIdx, Provenance, Runtime, Value,
-    property::Property,
+    property::{Property, Selector},
 };
-use crate::engine::types::{EdgeId, ExprIdx, Ty};
+use crate::engine::types::{EdgeId, ExprIdx, Form, Ty, TypeStore};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Invocation {
+    Boxed,
+    /// A `runtime.ts` function boxed as a built-in member, whose body runs as source code does:
+    /// it calls guest hooks, and its reflective reads are observed.
+    Builtin,
+    /// A directly called built-in member specialized to its source arguments.
+    Member,
+    Function,
+}
+
+impl Invocation {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns runtime && !(self is Builtin || self is Member)))]
+    pub(super) fn runs_natively(self, runtime: bool) -> bool {
+        runtime && !matches!(self, Self::Builtin | Self::Member)
+    }
+
+    /// Whether the instance is called through the boxed dispatcher, with dynamic arguments.
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self is Boxed || self is Builtin))]
+    pub(crate) fn boxed(self) -> bool {
+        matches!(self, Self::Boxed | Self::Builtin)
+    }
+}
+
+pub(super) struct Writer {
+    pub invocation: Invocation,
+    pub runtime: bool,
+    pub constructor: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ArgumentPack {
@@ -77,6 +107,37 @@ pub(in crate::engine) enum PropertyCall {
     Get,
     Set,
     Assign,
+    MapGet,
+    MapSet,
+    SetAdd,
+}
+
+impl PropertyCall {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.column(position as int)))]
+    pub(super) fn write_slot(self, position: usize) -> Option<Selector> {
+        match (self, position) {
+            (Self::MapSet | Self::SetAdd, 0) => Some(Selector::CollectionKey),
+            (Self::MapSet, 1) => Some(Selector::CollectionValue),
+            _ => None,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires types.valid(receiver),
+        types.tag(receiver) matches Form::Generic { args, .. } ==> types.lists().contains_key(args),
+        returns self.context(types, receiver, inputs.0@, inputs.1)))]
+    pub(super) fn write_context<T: TypeStore>(
+        self,
+        types: &T,
+        receiver: Ty,
+        inputs: &(Vec<Ty>, Option<usize>),
+    ) -> Option<Ty> {
+        let position = supplied(&inputs.0, inputs.1).1?;
+        self.write_slot(position)?;
+        let Form::Generic { args, .. } = types.inspect(receiver) else {
+            return None;
+        };
+        types.ty_slice(args).get(position).copied()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -132,7 +193,7 @@ impl<'a, H: Copy> Actuals<'a, H> {
             Some(PropertyCall::Set) => Effect::Write(key),
             Some(PropertyCall::Assign) if count.is_none() => Effect::Write(Ty::DYNAMIC),
             Some(PropertyCall::Assign) if fixed.len() > 1 => Effect::Sources(&fixed[1..]),
-            Some(PropertyCall::Assign) | None => Effect::Sources(&[]),
+            _ => Effect::Sources(&[]),
         };
         (edge, effect)
     }

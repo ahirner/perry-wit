@@ -21,9 +21,6 @@ pub(crate) enum BoxedBuiltin {
 }
 
 pub(crate) const FUNCTION_BIND: &str = "functionBind";
-pub(crate) const MAP_SET: &str = "mapSet";
-pub(crate) const MAP_GET: &str = "mapGet";
-pub(crate) const SET_ADD: &str = "setAdd";
 
 /// The value of a built-in data property.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -804,13 +801,13 @@ builtins! {
     WeakSetPrototype, Name("has"), 1, Script("weakSetHas");
     MapPrototype, Getter("size"), 0, Script("mapSize");
     SetPrototype, Getter("size"), 0, Script("setSize");
-    MapPrototype, Name("set"), 2, Script(MAP_SET);
-    SetPrototype, Name("add"), 1, Script(SET_ADD);
+    MapPrototype, Name("set"), 2, Script("mapSet");
+    SetPrototype, Name("add"), 1, Script("setAdd");
     MapPrototype, Name("delete"), 1, Script("mapDelete");
     SetPrototype, Name("delete"), 1, Script("setDelete");
     MapPrototype, Name("clear"), 0, Script("mapClear");
     SetPrototype, Name("clear"), 0, Script("setClear");
-    MapPrototype, Name("get"), 1, Script(MAP_GET);
+    MapPrototype, Name("get"), 1, Script("mapGet");
     MapPrototype, Name("has"), 1, Script("mapHas");
     SetPrototype, Name("difference"), 1, Script("setDifference");
     SetPrototype, Name("intersection"), 1, Script("setIntersection");

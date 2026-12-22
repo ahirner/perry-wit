@@ -44,7 +44,21 @@ fn property_reads_preserve_identity_effects_and_absence() -> anyhow::Result<()> 
             &[("run", &[1.], 1.), ("run", &[0.], 7.), ("run", &[-1.], 7.)],
         )?;
     }
-    Ok(())
+    assert_numbers(
+        r#"
+        export function indirect(): number {
+            const items = [1];
+            function install(xs: any) { xs[Symbol.iterator] = () => [7].values(); }
+            const callbacks: any = new WeakMap();
+            const key = {};
+            callbacks.set(key, install);
+            callbacks.get(key)(items);
+            for (const n of items) return n;
+            return -1;
+        }
+        "#,
+        &[("indirect", &[], 7.)],
+    )
 }
 
 #[test]

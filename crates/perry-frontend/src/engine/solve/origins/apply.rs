@@ -280,7 +280,7 @@ impl Solver<'_, '_> {
         }
         let unknown = Value::dynamic(Provenance::UNKNOWN);
         self.note_element_write(unknown.ty);
-        self.mutate(reader, unknown, Member(Data, Property::Any), unknown);
+        self.apply_residual(reader, Member(Data, Property::Any), unknown);
         unknown.origin
     }
 
@@ -541,8 +541,12 @@ impl Solver<'_, '_> {
 impl Evaluate for Solver<'_, '_> {
     type Home = Home;
 
-    fn probe(&mut self, owner: InstanceId, source: Provenance, probe: Probe) -> Option<CallProbe> {
+    fn lookup(&mut self, owner: InstanceId, source: Provenance, probe: Probe) -> Option<CallProbe> {
         self.presence(owner, source, probe)
+    }
+
+    fn observes(&mut self, owner: InstanceId, source: DynamicSource) -> bool {
+        self.facts.has_source(owner, source)
     }
 
     fn reenter(&mut self, owner: InstanceId, source: Provenance) {
@@ -612,7 +616,7 @@ impl Evaluate for Solver<'_, '_> {
             let key = key.import_key(self.types, self.ctx, actuals);
             let (stored, delivery) = self.import_value(&app, slot);
             self.import_effect(delivery, |solver| {
-                solver.mutate(caller, Value::dynamic(Provenance::UNKNOWN), key, stored);
+                solver.apply_residual(caller, key, stored);
             });
         }
         let end = self.facts.origins.scopes[target].outputs.len();

@@ -94,7 +94,9 @@ impl<'h> Solver<'h, '_> {
     /// runtime module other than a built-in member, which runs as source code does.
     pub(super) fn runs_natively(&self, caller: InstanceId) -> bool {
         let instance = &self.instances[caller];
-        self.index.in_runtime(instance.template) && !instance.invocation.guest_member()
+        instance
+            .invocation
+            .runs_natively(self.index.in_runtime(instance.template))
     }
 
     pub(super) fn demand_runtime(&mut self, caller: InstanceId, function: Runtime) -> Result<()> {

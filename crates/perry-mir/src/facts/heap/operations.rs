@@ -91,7 +91,7 @@ impl Solver {
 
     fn copy_slot(&mut self, ctx: &Context, from: CellId, to: CellId, reader: Work) -> Result<()> {
         let facts = self.slot_facts(from, reader);
-        self.update_slot(to, facts);
+        self.update_slot(to, facts)?;
         self.copy_aliases(ctx, from, to, reader)
     }
 
@@ -112,7 +112,7 @@ impl Solver {
         let mut facts = ValueFacts::default();
         if let Some(result) = result {
             let slot = self.projected_slots(ctx, base)?.at(position);
-            self.share_layout(slot, result);
+            self.share_layout(slot, result)?;
         }
         while let Some(object) = aliases.next(&self.analysis.heap) {
             let slot = self.analysis.heap[object].contents.slots().at(position);
@@ -216,6 +216,49 @@ impl Solver {
             return Ok(None);
         }
         match kind {
+            OperationKind::VariantNew(slot) => {
+                let value = operation.get_result(0);
+                if let Some(object) = self.heap_allocation(ctx, id, value)?
+                    && let Some(slot) = slot
+                    && let Some(input) = operation.operands().next()
+                    && let Some(from) = self.heap_value(ctx, id, input)
+                {
+                    let to = self.analysis.heap[object].contents.slots().at(slot);
+                    self.copy_aliases(ctx, from, to, reader)?;
+                }
+            }
+            OperationKind::VariantPayload => {
+                let base = operation.get_operand(0);
+                let result = operation.get_result(0);
+                if let Some(from) = self.heap_value(ctx, id, base)
+                    && let Some(to) = self.heap_value(ctx, id, result)
+                {
+                    let view = VariantType::of(ctx, base.get_type(ctx))?;
+                    let ty = result.get_type(ctx);
+                    for (tag, payload) in view.payloads() {
+                        if crate::admits_payload(ctx, ty, Some(payload)) {
+                            self.bind_case(from, tag, to)?;
+                        }
+                    }
+                    let mut aliases = self.aliases(from, reader);
+                    while let Some(object) = aliases.next(&self.analysis.heap) {
+                        let Contents::Cases(allocated, fields) =
+                            self.analysis.heap[object].contents
+                        else {
+                            return pliron::verify_err_noloc!(crate::variants::InvalidVariant);
+                        };
+                        let storage = VariantType::of(ctx, allocated)?;
+                        for ((tag, _), slot) in storage.payloads().zip(fields.iter()) {
+                            if view
+                                .case(tag)
+                                .is_some_and(|payload| crate::admits_payload(ctx, ty, payload))
+                            {
+                                self.copy_aliases(ctx, slot, to, reader)?;
+                            }
+                        }
+                    }
+                }
+            }
             OperationKind::Allocate { array } => {
                 let value = operation.get_result(0);
                 let Some(object) = self.heap_allocation(ctx, id, value)? else {
@@ -385,7 +428,7 @@ impl Solver {
                         let slot = self.analysis.heap[object].contents.slots().start;
                         let mut facts = element_facts;
                         facts.outcome = Outcomes::unknown(ctx, self.analysis.heap[slot].ty);
-                        self.update_slot(slot, facts);
+                        self.update_slot(slot, facts)?;
                         if aggregate(ctx, self.analysis.heap[slot].ty) {
                             self.read_projection(ctx, element, Slot::FIRST, Some(slot), reader)?;
                         }
@@ -463,6 +506,7 @@ impl Solver {
                 }
             }
             OperationKind::Branch
+            | OperationKind::VariantTag
             | OperationKind::PresenceTest
             | OperationKind::Absent(_)
             | OperationKind::Stringify

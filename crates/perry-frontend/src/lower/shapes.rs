@@ -17,7 +17,7 @@ use pliron::{
 use std::collections::HashMap;
 
 mod collection_types;
-use crate::engine::types::{LocId, ObjectProp, PropertiesId, Ty, TyKind};
+use crate::engine::types::{LocId, ObjectProp, PropertiesId, Ty, TyKind, TypeStore};
 use crate::shapes::{Declarations, TypeName, generics::InstanceKey};
 
 mod generics;

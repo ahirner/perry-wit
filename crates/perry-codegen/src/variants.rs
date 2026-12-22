@@ -5,7 +5,7 @@ use crate::{
     runtime::Runtime,
 };
 use perry_abi::layout::variant;
-use perry_mir::{CompareKind, PlironResultExt as _, admits_payload};
+use perry_mir::{CompareKind, PlironResultExt as _};
 use perry_wit_diagnostics::{Diagnostic, Result};
 use pliron::{context::Context, r#type::TypeHandle, value::Value};
 use pliron_wasm::attrs::{MemKind, NumOpcode};
@@ -123,12 +123,11 @@ impl FunctionLowering<'_, '_> {
         object: Value,
         result: TypeHandle,
     ) -> Result<Value> {
-        let mut cases = perry_mir::variant_cases(ctx, ty).to_diag(ctx)?;
-        cases.retain(|(_, payload)| admits_payload(ctx, result, *payload));
+        let cases = perry_mir::projected_cases(ctx, ty, result).to_diag(ctx)?;
         let tag = self.load(ctx, MemKind::I32, object, variant::TAG);
         let names = cases
             .iter()
-            .map(|(name, payload)| (usize::from(payload.is_some()), name.as_str()));
+            .map(|(name, present)| (usize::from(*present), name.as_str()));
         let present = self.case_index(ctx, names, Tag::Interned(tag));
         let invalid = self.i32_const(ctx, -1);
         let invalid = self.num(ctx, NumOpcode::I32Eq, vec![present, invalid]);

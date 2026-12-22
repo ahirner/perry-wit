@@ -349,7 +349,7 @@ impl<'h> Solver<'h, '_> {
             DynamicMember(inherited) => {
                 let reference = hir_compat::Reference::of(expr).filter(|r| !r.writes())?;
                 let receiver = self.input_at(site, reference.object);
-                let key = self.property_key(site, receiver.ty, reference.key);
+                let key = self.property_key(site, receiver.ty, reference.key)?;
                 Some(self.member_origin(site, receiver, key, inherited))
             }
             Accessor(call) => {
@@ -404,7 +404,7 @@ impl<'h> Solver<'h, '_> {
                     }
                 };
                 let base = self.load(site, lookup, Selector::Prototype);
-                let key = self.property_key(site, Ty::DYNAMIC, member.key);
+                let key = self.property_key(site, Ty::DYNAMIC, member.key)?;
                 if let SuperAccess::Set(rhs) = member.access {
                     let value = self.input_at(site, rhs);
                     return Some(self.property_access(
@@ -432,7 +432,7 @@ impl<'h> Solver<'h, '_> {
                             let receiver = self.input_at(site, base);
                             actuals.receiver = receiver.origin;
                             if actuals.function == Provenance::Pending && target.needs_value() {
-                                let key = self.property_key(site, receiver.ty, key);
+                                let key = self.property_key(site, receiver.ty, key)?;
                                 let plan = self
                                     .index
                                     .expressions

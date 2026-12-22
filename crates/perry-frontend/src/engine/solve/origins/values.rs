@@ -202,7 +202,6 @@ impl<'h> Solver<'h, '_> {
 
     pub(in crate::engine::solve) fn seed_inputs(&mut self, inst: InstanceId) {
         let view = self.index.view(self.instances[inst].template);
-        use crate::engine::boundary::{MAP_GET, MAP_SET, SET_ADD};
         if let Some([_, _, sent, _]) = view.generator_controls
             && let Some(local) = self.index.local_idx(sent)
         {
@@ -210,8 +209,7 @@ impl<'h> Solver<'h, '_> {
             self.bind_value(inst, local, Value::dynamic(argument));
         }
         // Private entry arrays never alias guest arrays. Only keys and values escape.
-        let script = crate::modules::runtime_member(&view.name);
-        if script == Some(MAP_GET) {
+        if matches!(view.property_call, Some(PropertyCall::MapGet)) {
             let receiver = self.receiver_origin(inst);
             let value = self.load(
                 Site::new(inst, Operation::Builtin(Home::MapPrototype, None)),
@@ -238,11 +236,9 @@ impl<'h> Solver<'h, '_> {
             if ty == Ty::BOTTOM {
                 continue;
             }
-            let slot = match (script, i) {
-                (Some(MAP_SET | SET_ADD), 0) => Some(Selector::CollectionKey),
-                (Some(MAP_SET), 1) => Some(Selector::CollectionValue),
-                _ => None,
-            };
+            let slot = view
+                .property_call
+                .and_then(|call| call.write_slot(i as usize));
             let origin = if self.types.may_reference(ty) {
                 let port = if param.is_rest {
                     Port::Pack(ArgumentPack::Rest {
@@ -262,7 +258,7 @@ impl<'h> Solver<'h, '_> {
             } else {
                 continue;
             };
-            if i == 0 && matches!(view.property_call, Some(sites::PropertyCall::Assign)) {
+            if i == 0 && matches!(view.property_call, Some(PropertyCall::Assign)) {
                 self.sparse_array(inst, origin);
             }
             let value = Value { ty, origin };
@@ -977,7 +973,7 @@ impl<'h> Solver<'h, '_> {
                     site,
                     source.ty,
                     hir_compat::MemberKey::computed(args.next()?, 0),
-                );
+                )?;
                 if op == JsonOwnData {
                     return Some(self.load(site, object, Selector::Own(Data, k)));
                 }
@@ -1109,7 +1105,9 @@ impl<'h> Solver<'h, '_> {
                 }
                 return result;
             }
-            let key = self.property_key(site, base.ty, reference.key);
+            let Some(key) = self.property_key(site, base.ty, reference.key) else {
+                return Provenance::Pending;
+            };
             let index = match reference.key {
                 hir_compat::MemberKey::Computed(expr, _) => Some(expr),
                 hir_compat::MemberKey::Named(..) => None,
@@ -1143,11 +1141,13 @@ impl<'h> Solver<'h, '_> {
             match call {
                 Literal(hir_compat::LiteralOp::Accessor, [object, key, get, set]) => {
                     let base = self.input_at(site, object);
-                    let k = self.property_key(
+                    let Some(k) = self.property_key(
                         site,
                         Ty::DYNAMIC,
                         hir_compat::MemberKey::computed(key, 0),
-                    );
+                    ) else {
+                        return Provenance::Pending;
+                    };
                     for (slot, expr) in [(Member(Getter, k), get), (Member(Setter, k), set)] {
                         if !matches!(expr, Expr::Undefined) {
                             self.store(reader, base.origin, slot, self.input_at(site, expr));
@@ -1157,11 +1157,13 @@ impl<'h> Solver<'h, '_> {
                 }
                 Literal(hir_compat::LiteralOp::Data, [object, key, value]) => {
                     let base = self.input_at(site, object);
-                    let key = self.property_key(
+                    let Some(key) = self.property_key(
                         site,
                         Ty::DYNAMIC,
                         hir_compat::MemberKey::computed(key, 0),
-                    );
+                    ) else {
+                        return Provenance::Pending;
+                    };
                     self.store(
                         reader,
                         base.origin,
@@ -1307,7 +1309,9 @@ impl<'h> Solver<'h, '_> {
             if key.iterated() && !self.type_may_be_array(base.ty) {
                 return self.iterator_item(site, base, None);
             }
-            let key = self.property_key(site, base.ty, key);
+            let Some(key) = self.property_key(site, base.ty, key) else {
+                return Provenance::Pending;
+            };
             return self.property_access(site, base.origin, base, key, PropertyOp::Get);
         }
         if let Some(fields) = self.index.expressions.object_fields(expr) {
@@ -1402,8 +1406,11 @@ impl<'h> Solver<'h, '_> {
                         let key = Member(Data, Property::Field(self.types.intern_name(name)));
                         self.store(reader, base, key, value);
                     } else if let perry_hir::ir::ObjectPart::Computed { key, .. } = part {
-                        let key =
-                            self.property_key(site, ty, hir_compat::MemberKey::computed(key, 0));
+                        let Some(key) =
+                            self.property_key(site, ty, hir_compat::MemberKey::computed(key, 0))
+                        else {
+                            continue;
+                        };
                         self.store(reader, base, Member(Data, key), value);
                     } else {
                         self.copy_fields(reader, index, base, value, CopyMode::Spread(&[]));

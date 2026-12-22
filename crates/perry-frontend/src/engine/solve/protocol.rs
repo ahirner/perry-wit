@@ -1,4 +1,7 @@
-use super::{InstanceId, Ty, events::Point};
+use super::{
+    InstanceId, Ty,
+    events::{DynamicSource, Point},
+};
 use super::{
     Provenance, Value,
     property::{CallProbe, Probe},
@@ -158,7 +161,29 @@ pub(super) trait Evaluate: Planner {
     type Home: Copy;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures emitted(old(self), final(self), Event::Probe(owner, source, probe, out))))]
-    fn probe(&mut self, owner: InstanceId, source: Provenance, probe: Probe) -> Option<CallProbe>;
+    fn lookup(&mut self, owner: InstanceId, source: Provenance, probe: Probe) -> Option<CallProbe>;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures emitted(old(self), final(self), Event::Source(owner, source, out))))]
+    fn observes(&mut self, owner: InstanceId, source: DynamicSource) -> bool;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures resolved(old(self).events(), final(self).events(), owner, source, probe, out)))]
+    fn probe(&mut self, owner: InstanceId, source: Provenance, probe: Probe) -> Option<CallProbe> {
+        let found = self.lookup(owner, source, probe);
+        match (probe, found) {
+            (Probe::Iterator, Some(CallProbe::Opaque))
+                if !self.observes(owner, DynamicSource::UnboundIteratorWrite) =>
+            {
+                None
+            }
+            _ => found,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures exists |r: Option<CallProbe>|
+        #[trigger] resolved(old(self).events(), final(self).events(), reader, objects, probe, r) && out == r.is_some()))]
+    fn has_property(&mut self, reader: InstanceId, objects: Provenance, probe: Probe) -> bool {
+        self.probe(reader, objects, probe).is_some()
+    }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(ensures emitted(old(self), final(self), Event::Reentry(owner, source))))]
     fn reenter(&mut self, owner: InstanceId, source: Provenance);

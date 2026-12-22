@@ -485,17 +485,75 @@ impl Verify for ValueUnionType {
     }
 }
 
+pub(crate) fn fulfilled(ctx: &Context, mut ty: TypeHandle) -> TypeHandle {
+    loop {
+        let view = ty.deref(ctx);
+        ty = if let Some(optional) = view.downcast_ref::<OptionalType>() {
+            optional.value()
+        } else if let Some(promise) = view.downcast_ref::<PromiseType>() {
+            promise.value()
+        } else {
+            return ty;
+        };
+    }
+}
+
+/// Promise contents have tracked positions but cannot be mutated through the promise.
+/// A JSON object exposes mutable contents without a static field layout.
+#[derive(Clone, Copy, Default, Hash, PartialEq, Eq, Debug)]
+pub(crate) struct References {
+    pub tracked: bool,
+    pub exposed: bool,
+}
+
+pub(crate) fn references(ctx: &Context, ty: TypeHandle) -> References {
+    let ty = crate::present_type(ctx, ty);
+    let view = ty.deref(ctx);
+    if let Some(union) = view.downcast_ref::<ValueUnionType>() {
+        return references(ctx, union.variants());
+    }
+    if let Some(variant) = view.downcast_ref::<VariantType>() {
+        return variant.references;
+    }
+    if view.is::<PromiseType>() {
+        return References {
+            exposed: false,
+            ..references(ctx, fulfilled(ctx, ty))
+        };
+    }
+    let tracked = view.is::<RecordType>() || view.is::<ArrayType>();
+    References {
+        tracked,
+        exposed: tracked || view.is::<JsonType>(),
+    }
+}
+
 /// A closed tagged union. Only its active payload owns storage.
 #[pliron_type(name = "perry.variant")]
 #[derive(Hash, PartialEq, Eq, Debug)]
 pub struct VariantType {
     cases: Vec<(String, Option<TypeHandle>)>,
+    references: References,
 }
 
 impl VariantType {
     pub fn get(ctx: &Context, mut cases: Vec<(String, Option<TypeHandle>)>) -> TypedHandle<Self> {
         cases.sort_by(|a, b| a.0.cmp(&b.0));
-        Type::instantiate(Self { cases }, ctx)
+        let mut refs = References::default();
+        for &(_, payload) in &cases {
+            if let Some(ty) = payload {
+                let child = references(ctx, ty);
+                refs.tracked |= child.tracked;
+                refs.exposed |= child.exposed;
+            }
+        }
+        Type::instantiate(
+            Self {
+                cases,
+                references: refs,
+            },
+            ctx,
+        )
     }
 
     pub fn cases(&self) -> &[(String, Option<TypeHandle>)] {

@@ -1,6 +1,20 @@
 use super::{Absence, Ty, TypeStore};
 
 impl Ty {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns !declared || self != Ty::DYNAMIC))]
+    pub(in crate::engine) fn widens_array(self, declared: bool) -> bool {
+        self != Self::DYNAMIC || !declared
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures input_layout(self, stored, declared, callable, out)))]
+    pub(in crate::engine) fn array_input(self, stored: Ty, declared: bool, callable: bool) -> Ty {
+        if !callable && self.widens_array(declared) {
+            self
+        } else {
+            stored
+        }
+    }
+
     pub(crate) fn is_nullish_or_never(self) -> bool {
         self == Self::NEVER || self.absence().is_some()
     }

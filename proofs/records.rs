@@ -10,6 +10,7 @@ pub(crate) trait RecordModel: Handles {
     spec fn numeric_name(&self, name: NameId) -> bool;
     spec fn text(&self, name: Self::Name) -> Seq<u8>;
     spec fn tag(&self, ty: Ty) -> Kind<Self>;
+    spec fn lists(&self) -> Map<TypeListId, Seq<Ty>>;
     spec fn read(&self, object: Observation, name: NameId) -> Option<Observation>;
     spec fn valid(&self, ty: Ty) -> bool;
     spec fn fields(&self, ty: Ty) -> Option<Seq<ObjectProp>>;

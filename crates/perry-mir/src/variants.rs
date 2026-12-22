@@ -25,6 +25,12 @@ impl VariantType {
             .map_err(|_| pliron::verify_error_noloc!(InvalidVariant))
     }
 
+    pub(crate) fn payloads(&self) -> impl Iterator<Item = (&str, TypeHandle)> {
+        self.cases()
+            .iter()
+            .filter_map(|(name, ty)| ty.map(|t| (name.as_str(), t)))
+    }
+
     pub fn payload_type(
         &self,
         ctx: &Context,
@@ -63,7 +69,7 @@ pub fn value_tag(ctx: &Context, ty: TypeHandle) -> Option<&'static str> {
 
 #[derive(Debug, thiserror::Error)]
 #[error("variant operation has an invalid tag or payload type")]
-struct InvalidVariant;
+pub(crate) struct InvalidVariant;
 
 op_schema! {
     pub VariantNewOp(..operands) -> infallible;
@@ -126,17 +132,30 @@ pub fn admits_payload(ctx: &Context, result: TypeHandle, payload: Option<TypeHan
     Carrier::of(ctx, result).admits_payload(payload.map(|ty| Carrier::of(ctx, ty)))
 }
 
+pub fn projected_cases(
+    ctx: &Context,
+    source: TypeHandle,
+    result: TypeHandle,
+) -> Result<Vec<(String, bool)>> {
+    let source = VariantType::of(ctx, source)?;
+    let cases = source
+        .cases()
+        .iter()
+        .map(|(tag, ty)| (tag.clone(), ty.map(|p| Carrier::of(ctx, p))));
+    let tags = Carrier::of(ctx, result).project(cases);
+    if tags.is_empty() {
+        return pliron::verify_err_noloc!(InvalidVariant);
+    }
+    Ok(tags)
+}
+
 op_schema! {
     pub VariantPayloadOp(value) -> infallible;
     name = "perry.variant_payload";
     format = "$0 ` : ` type($0)";
     constructors { pub new(value: Value, result: TypeHandle) => explicit(result); }
-    prepare(_this) { let cases = variant_cases(ctx, value.get_type(ctx))?; }
-    result(ctx, cases: Vec<(String, Option<TypeHandle>)>): impl OutputContract =
-        Accepts(move |ctx: &Context, result| {
-            cases
-                .iter()
-                .any(|(_, payload)| admits_payload(ctx, result, *payload))
-        });
+    prepare(_this) { let source = value.get_type(ctx); }
+    result(ctx, source: TypeHandle): impl OutputContract =
+        Accepts(move |ctx: &Context, result| projected_cases(ctx, source, result).is_ok());
     error = InvalidVariant;
 }

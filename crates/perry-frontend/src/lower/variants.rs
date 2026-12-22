@@ -1,6 +1,6 @@
 //! Closed union construction and tag-based payload selection.
 use super::*;
-use crate::engine::solve::SiteResolution;
+use crate::engine::{solve::SiteResolution, types::TypeStore};
 use perry_mir::join::NoConsensus;
 use perry_mir::{VariantNewOp, VariantPayloadOp, VariantTagOp, VariantType};
 

@@ -1,6 +1,13 @@
 use crate::{records::*, ObjectProp, Absent, absence::accepts};
 
 verus! {
+pub(super) open spec fn input_layout(view: Ty, stored: Ty, declared: bool, callable: bool, out: Ty) -> bool {
+    &&& out == view || out == stored
+    &&& declared && stored != Ty::DYNAMIC ==> out != Ty::DYNAMIC
+    &&& callable ==> out == stored
+    &&& !callable && (!declared || view != Ty::DYNAMIC) ==> out == view
+}
+
 pub(crate) open spec fn admits<T: RecordModel>(t: &T, p: ObjectProp, v: Observation) -> bool {
     match t.read(v, p.name) { None => p.optional, Some(value) => t.values(p.ty).contains(value) }
 }

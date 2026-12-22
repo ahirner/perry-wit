@@ -124,25 +124,7 @@ pub fn allocates(ctx: &Context, op: Ptr<Operation>) -> bool {
 
 /// Whether a `ty` value may refer to a record, array or JSON object.
 pub(crate) fn may_hold_heap(ctx: &Context, ty: TypeHandle) -> bool {
-    let inner = crate::optional::present_type(ctx, ty);
-    let inner_ref = inner.deref(ctx);
-    if let Some(union) = inner_ref.downcast_ref::<crate::ValueUnionType>() {
-        return may_hold_heap(ctx, union.variants());
-    }
-    if inner_ref.is::<crate::types::RecordType>()
-        || inner_ref.is::<crate::types::ArrayType>()
-        || inner_ref.is::<crate::types::JsonType>()
-    {
-        return true;
-    }
-    if let Some(variant) = inner_ref.downcast_ref::<crate::types::VariantType>() {
-        return variant
-            .cases()
-            .iter()
-            .filter_map(|(_, payload)| *payload)
-            .any(|payload| may_hold_heap(ctx, payload));
-    }
-    false
+    crate::types::references(ctx, ty).exposed
 }
 
 /// Whether running `op` is observable beyond its results: it may throw or has another side

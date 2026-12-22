@@ -30,10 +30,14 @@ impl HeapFacts {
                 return ISet::default();
             }
             affected(&self.cells, |entry, add| {
-                if let Layout::Slots(row) = entry.layout {
-                    for field in row.iter() {
-                        add(self.layout_root(field).0);
-                    }
+                match &entry.layout {
+                    Layout::Slots(slots) => slots
+                        .iter()
+                        .for_each(|field| add(self.layout_root(field).0)),
+                    Layout::Cases(cases) => cases
+                        .values()
+                        .for_each(|field| add(self.layout_root(*field).0)),
+                    _ => {}
                 }
                 entry.layout == Layout::Numeric
             })
@@ -212,6 +216,10 @@ enum LayoutNode {
     },
     Array(usize),
     Promise(usize),
+    Variant {
+        ty: TypeHandle,
+        fields: Vec<usize>,
+    },
     Record {
         ty: TypedHandle<RecordType>,
         fields: Vec<usize>,
@@ -224,7 +232,7 @@ impl LayoutNode {
             Self::Optional { inner, .. } | Self::Array(inner) | Self::Promise(inner) => {
                 std::slice::from_ref(inner)
             }
-            Self::Record { fields, .. } => fields,
+            Self::Record { fields, .. } | Self::Variant { fields, .. } => fields,
             Self::Keep(_) | Self::Numeric(_) => &[],
         }
     }
@@ -269,6 +277,19 @@ impl LayoutPlan {
                 let element = self.materialize(ctx, *element, constructed)?;
                 Ok(ArrayType::get(ctx, element).into())
             }
+            LayoutNode::Variant { ty, fields } => {
+                let mut cases = crate::variant_cases(ctx, *ty)?;
+                let payloads = cases.iter_mut().filter_map(|(_, payload)| payload.as_mut());
+                for (payload, &child) in payloads.zip(fields) {
+                    *payload = self.materialize(ctx, child, constructed)?;
+                }
+                let variant = VariantType::get(ctx, cases).into();
+                Ok(if ty.deref(ctx).is::<ValueUnionType>() {
+                    ValueUnionType::get(ctx, variant).into()
+                } else {
+                    variant
+                })
+            }
             LayoutNode::Record {
                 ty,
                 fields: children,
@@ -311,10 +332,14 @@ impl LayoutPlan {
                 out.push('A');
                 self.write_key(ctx, *element, path, out);
             }
-            LayoutNode::Record { ty, fields } => {
-                let record = ty.deref(ctx);
-                out.push(if record.is_tuple() { 'T' } else { 'R' });
-                write_ident(out, record.name().as_ref());
+            LayoutNode::Record { fields, .. } | LayoutNode::Variant { fields, .. } => {
+                if let LayoutNode::Record { ty, .. } = &self.nodes[node] {
+                    let record = ty.deref(ctx);
+                    out.push(if record.is_tuple() { 'T' } else { 'R' });
+                    write_ident(out, record.name().as_ref());
+                } else {
+                    out.push('V');
+                }
                 let _ = write!(
                     out,
                     "{}_",
@@ -367,35 +392,47 @@ impl LayoutPlanner<'_> {
         let node = self.nodes.len();
         self.nodes.push(LayoutNode::Keep(ty));
         let root = self.heap.layout_root(cell);
-        let Layout::Slots(slots) = self.heap[root].layout else {
-            return node;
-        };
+        let layout = &self.heap[root].layout;
         self.visiting.insert(ty, node);
         let layout = if let Some((inner, absence)) = crate::optional::optional_parts(self.ctx, ty) {
             Some(LayoutNode::Optional {
                 absence,
                 inner: self.visit(inner, cell),
             })
-        } else if let Some(promise) = crate::typed::<PromiseType>(self.ctx, ty) {
-            Some(LayoutNode::Promise(
-                self.visit(promise.deref(self.ctx).value(), slots.start),
-            ))
-        } else if let Some(array) = crate::typed::<ArrayType>(self.ctx, ty) {
-            let element = array.deref(self.ctx).element();
-            Some(LayoutNode::Array(self.child(slots.start, element)))
-        } else if let Some(record) = crate::typed::<RecordType>(self.ctx, ty) {
-            record
-                .deref(self.ctx)
-                .fields()
+        } else if let Layout::Cases(cases) = layout {
+            VariantType::of(self.ctx, ty)
                 .ok()
-                .map(|fields| LayoutNode::Record {
-                    ty: record,
-                    fields: fields
-                        .iter()
-                        .zip(slots.iter())
-                        .map(|((_, ty), slot)| self.child(slot, *ty))
+                .map(|variant| LayoutNode::Variant {
+                    ty,
+                    fields: crate::optional::payload_layouts(variant.cases(), cases)
+                        .into_iter()
+                        .map(|(ty, slot)| self.child(slot, ty))
                         .collect(),
                 })
+        } else if let Layout::Slots(slots) = layout {
+            if let Some(promise) = crate::typed::<PromiseType>(self.ctx, ty) {
+                Some(LayoutNode::Promise(
+                    self.visit(promise.deref(self.ctx).value(), slots.start),
+                ))
+            } else if let Some(array) = crate::typed::<ArrayType>(self.ctx, ty) {
+                let element = array.deref(self.ctx).element();
+                Some(LayoutNode::Array(self.child(slots.start, element)))
+            } else if let Some(record) = crate::typed::<RecordType>(self.ctx, ty) {
+                record
+                    .deref(self.ctx)
+                    .fields()
+                    .ok()
+                    .map(|fields| LayoutNode::Record {
+                        ty: record,
+                        fields: fields
+                            .iter()
+                            .zip(slots.iter())
+                            .map(|((_, ty), slot)| self.child(slot, *ty))
+                            .collect(),
+                    })
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -406,7 +443,12 @@ impl LayoutPlanner<'_> {
         node
     }
 
-    fn child(&mut self, slot: CellId, ty: TypeHandle) -> usize {
+    fn child(&mut self, slot: impl Into<Option<CellId>>, ty: TypeHandle) -> usize {
+        let Some(slot) = slot.into() else {
+            let leaf = self.nodes.len();
+            self.nodes.push(LayoutNode::Keep(ty));
+            return leaf;
+        };
         if aggregate(self.ctx, ty) {
             return self.visit(ty, slot);
         }

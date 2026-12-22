@@ -53,6 +53,28 @@ pub(super) fn rewrite_implementation(
             &mut expected,
         )?;
         coerce_operands(ctx, rewriter, analysis, state, original, op, &expected);
+        match kind {
+            OperationKind::VariantNew(_) | OperationKind::Alias => {
+                use pliron::common_traits::Verify;
+                op.deref(ctx).verify(ctx)?;
+            }
+            OperationKind::VariantPayload => {
+                let projection = |op: Ptr<Operation>| {
+                    let op = op.deref(ctx);
+                    crate::projected_cases(
+                        ctx,
+                        op.get_operand(0).get_type(ctx),
+                        op.get_result(0).get_type(ctx),
+                    )
+                };
+                if projection(original)? != projection(op)? {
+                    return pliron::verify_err_noloc!(LosslessRepresentationErr(
+                        "specialization changed the accepted variant tags".into()
+                    ));
+                }
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -275,6 +297,8 @@ fn operand_types(
         | OperationKind::Mutate(Mutation::Truncate | Mutation::Hole)
         | OperationKind::NumericCast
         | OperationKind::Stringify
+        | OperationKind::VariantTag
+        | OperationKind::VariantPayload
         | OperationKind::ArrayLength => {
             // The first operand keeps its retyped type.
             expected[0] = operand_ty(ctx, 0);

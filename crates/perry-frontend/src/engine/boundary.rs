@@ -53,6 +53,10 @@ impl TemplateKind {
         matches!(self, Self::Function | Self::Builtin(_))
     }
 
+    pub(super) fn constructs_instance(self) -> bool {
+        matches!(self, Self::ClassConstructor(_) | Self::FieldInitializers(_))
+    }
+
     pub(super) fn is_class_member(self) -> bool {
         matches!(self, Self::ClassMember(..))
     }
