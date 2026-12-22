@@ -119,6 +119,9 @@ impl<'h> Solver<'h, '_> {
 
     pub(super) fn plan_property_calls(&mut self) -> Result<()> {
         let boxed = self.facts.flags.observes(DynamicSource::BoxedCall);
+        if boxed && self.facts.flags.reads_prototype {
+            self.require_shared(Runtime::InstallObjectAccessors)?;
+        }
         if boxed {
             self.require_shared(Runtime::OrdinaryGet)?;
         }

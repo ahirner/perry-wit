@@ -35,6 +35,7 @@ impl CallProbe {
 pub(super) enum Probe {
     Field(NameId),
     Method(Property),
+    Prototype,
     Holes,
 }
 
@@ -330,6 +331,7 @@ impl Selector {
             (Enumerated(..), Member(..) | Reentry) | (Member(Data, _) | Own(Data, _), Reentry) => {
                 true
             }
+            (Has(_), Prototype) => true,
             (Has(a), Member(_, b)) => a.overlaps(b, types),
             (Holes, Absent(k)) => k.overlaps(Property::Element, types),
             (Has(_) | Holes, _) => false,

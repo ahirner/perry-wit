@@ -591,9 +591,10 @@ impl Solver<'_, '_> {
         let (key, opaque) = match probe {
             Probe::Field(name) => (Selector::Has(Property::Field(name)), true),
             Probe::Method(key) => (Selector::Has(key), false),
+            Probe::Prototype => (Selector::Prototype, false),
             Probe::Holes => (Selector::Holes, true),
         };
-        let objects = if probe == Probe::Holes {
+        let objects = if matches!(probe, Probe::Holes | Probe::Prototype) {
             objects
         } else {
             self.lookup_chain(reader, objects)

@@ -331,6 +331,20 @@ export function iteratorBrands() {
   return 0;
 }
 
+export function changeParent(): number {
+  const values = [1];
+  const alias: any = values;
+  const parent = { [Symbol.iterator]() { return [7].values(); }, pop() { return 9; } };
+  alias.__proto__ = parent;
+  if (Object.hasOwn(values, "__proto__") || values.pop() !== 9) return 1;
+  let seen = 0;
+  for (const n of values) seen = n;
+  if (seen !== 7) return 2;
+  Object.setPrototypeOf(alias, null);
+  try { for (const n of values) return 4; } catch { return 0; }
+  return 3;
+}
+
 export function changeView() {
   const source = new Set([8, 9]);
   let current = source.values();
@@ -343,7 +357,11 @@ export function changeView() {
   return current.next().value === 8 && saved.next().value === 9 ? 0 : 3;
 }
 "#,
-        &[("iteratorBrands", &[], 0.0), ("changeView", &[], 0.0)],
+        &[
+            ("iteratorBrands", &[], 0.0),
+            ("changeView", &[], 0.0),
+            ("changeParent", &[], 0.0),
+        ],
     )
 }
 

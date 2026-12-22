@@ -442,6 +442,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                 );
             }
         }
+        if self
+            .runtime_target(Runtime::InstallObjectAccessors)
+            .is_some()
+        {
+            let name = self.string(ctx, Home::ObjectPrototype.name());
+            let holder = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
+            self.runtime_call(ctx, Runtime::InstallObjectAccessors, &[holder])?;
+        }
         // A global slot keeps the pair alive; the runtime holds the same pointer.
         if let Some(pair) = self.runtime_call(ctx, Runtime::StackAccessors, &[])? {
             let slot =

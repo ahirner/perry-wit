@@ -713,6 +713,17 @@ export function ordinaryGet(target: unknown, name: unknown, receiver: unknown): 
   return getter === undefined ? slot : Reflect.apply(getter, receiver, []);
 }
 
+export function installObjectAccessors(holder: any): void {
+  Object.defineProperty(holder, "__proto__", {
+    get: function(this: any) { return Object.getPrototypeOf(this); },
+    set: function(this: any, next: any) {
+      if (this === null || this === undefined) throw new TypeError("Invalid prototype receiver");
+      if (isObject(this) && (next === null || isObject(next))) Object.setPrototypeOf(this, next);
+    },
+    configurable: true
+  });
+}
+
 export function assignProperty(target: unknown, name: unknown, value: unknown): any {
   const slot = json_property_write(target, name, value, true);
   const setter = json_accessor(slot, true);

@@ -32,6 +32,7 @@ pub(super) open spec fn matches_slot<T: RecordModel>(t: &T, a: Selector, b: Sele
         (Member(Data, Property::Field(n)), Absent(k)) => intersects(t, k, Property::Field(n)),
         (Member(q, l) | Own(q, l), Member(p, k)) => p == q && intersects(t, k, l),
         (Enumerated(..), Member(..) | Reentry) | (Member(Data, _) | Own(Data, _), Reentry) => true,
+        (Has(_), Prototype) => true,
         (Has(l), Member(_, k)) => intersects(t, k, l),
         (Holes, Absent(k)) => intersects(t, k, Property::Element),
         _ => false,

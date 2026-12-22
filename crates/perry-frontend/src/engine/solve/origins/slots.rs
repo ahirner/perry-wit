@@ -46,6 +46,7 @@ impl Projection {
             | Selector::Reconfigured(Property::Field(_)) => self.indirect,
             Selector::Member(..)
             | Selector::Reentry
+            | Selector::Prototype
             | Selector::Own(..)
             | Selector::Absent(_)
             | Selector::Reconfigured(_) => Some(id),

@@ -241,6 +241,17 @@ impl Solver<'_, '_> {
             PropertyOp::Copy(_) => Selector::Enumerated(part, key),
             _ => Member(part, key),
         };
+        if matches!(op, PropertyOp::Get | PropertyOp::Set(_))
+            && let Property::Field(name) = key
+            && self.types.name_str(name) == "__proto__"
+            && !self.runs_natively(site.owner)
+        {
+            self.facts.flags.reads_prototype = true;
+            self.facts.add_source(DynamicSource::BoxedCall);
+            if let Some(parent) = value {
+                self.mutate(site.owner, receiver, Selector::Prototype, parent);
+            }
+        }
         let accessor = slot(part);
         let parts = match op {
             PropertyOp::Copy(parts) => parts,

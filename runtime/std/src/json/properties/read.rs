@@ -79,9 +79,25 @@ pub(super) trait Memory<N: Copy>: Model<N> {
     fn builtin(&self, v: Json, n: N) -> Option<Json>;
     #[cfg_attr(verus_keep_ghost, verus_spec(returns (self.heap().barrier)(v, n)))]
     fn indexed(&self, v: Json, n: N) -> bool;
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.heap().live(v), ensures out == (self.heap().parent)(v),
-        (self.heap().height)(out) < (self.heap().height)(v)))]
-    fn prototype(&self, v: Json) -> Json;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.heap().live(v),
+        ensures out == (self.heap().link)(v), out matches Some(p) ==> (self.heap().height)(p) < (self.heap().height)(v)))]
+    fn link(&self, v: Json) -> Option<Json>;
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.heap().live(v), (self.heap().link)(v).is_none(),
+        ensures out == (self.heap().intrinsic)(v), (self.heap().height)(out) < (self.heap().height)(v)))]
+    fn intrinsic_parent(&self, v: Json) -> Json;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == self.heap().parent(v),
+        self.heap().live(v) ==> (self.heap().height)(out) < (self.heap().height)(v)))]
+    fn prototype(&self, v: Json) -> Json {
+        if nullish(self.tag(v)).is_some() {
+            return null_mut();
+        }
+        match self.link(v) {
+            Some(parent) => parent,
+            None => self.intrinsic_parent(v),
+        }
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures guarded(old(self), final(self), v, n), ok == final(self).heap().live(v)))]
     fn checked(&mut self, v: Json, n: N) -> bool;
     #[cfg_attr(verus_keep_ghost, verus_spec(returns (self.heap().description)(v)))]
@@ -139,9 +155,12 @@ pub(super) trait Memory<N: Copy>: Model<N> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures guarded(old(self), final(self), value, name),
-        out == final(self).heap().nearest(value, name, inherited)))]
+        out == final(self).heap().nearest(value, name, inherited),
+        inherited ==> final(self).heap().history(value, name, out)))]
     #[inline(always)]
     fn lookup_holder(&mut self, value: Json, name: N, inherited: bool) -> Option<(Json, Entry)> {
+        #[cfg(verus_keep_ghost)]
+        proof! { self.heap().resolution(value, name); }
         if !self.checked(value, name) {
             return None;
         }

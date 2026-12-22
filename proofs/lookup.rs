@@ -57,7 +57,8 @@ pub(super) struct Heap<N> {
     pub(super) storage: spec_fn(Json) -> Json,
     pub(super) fields: spec_fn(Json) -> Json,
     pub(super) builtin: spec_fn(Json, N) -> Option<Json>,
-    pub(super) parent: spec_fn(Json) -> Json,
+    pub(super) link: spec_fn(Json) -> Option<Json>,
+    pub(super) intrinsic: spec_fn(Json) -> Json,
     pub(super) height: spec_fn(Json) -> nat,
     pub(super) barrier: spec_fn(Json, N) -> bool,
     pub(super) description: spec_fn(Json) -> Json,
@@ -92,15 +93,66 @@ impl<N> Heap<N> {
         }
     }
 
+    pub(super) open spec fn parent(self, v: Json) -> Json {
+        if !self.live(v) { null_mut() }
+        else { match (self.link)(v) { Some(p) => p, None => (self.intrinsic)(v) } }
+    }
+
     pub(super) closed spec fn nearest(self, v: Json, n: N, inherited: bool) -> Option<(Json, Entry)>
         decreases (self.height)(v),
     {
-        let p = (self.parent)(v);
+        let p = self.parent(v);
         if !self.live(v) { None }
         else if let Some(e) = self.own(v, n) { Some((v, e)) }
         else if inherited && !(self.barrier)(v, n) && (self.height)(p) < (self.height)(v) {
             self.nearest(p, n, true)
         } else { None }
+    }
+
+    // Compare the dependencies of one lookup in two heap snapshots. A changed
+    // link restarts at its new parent. An own property hides every later link.
+    spec fn restart(self, next: Self, v: Json, n: N) -> Option<Json>
+        decreases (self.height)(v),
+    {
+        if self.live(v) != next.live(v) || self.own(v, n) != next.own(v, n) { Some(v) }
+        else if !self.live(v) || self.own(v, n).is_some() { None }
+        else if (self.barrier)(v, n) != (next.barrier)(v, n) { Some(v) }
+        else if (self.barrier)(v, n) { None }
+        else if self.parent(v) != next.parent(v) { Some(next.parent(v)) }
+        else if (self.height)(self.parent(v)) < (self.height)(v) {
+            self.restart(next, self.parent(v), n)
+        } else { None }
+    }
+
+    spec fn acyclic(self) -> bool {
+        forall |v: Json| self.live(v) ==> (self.height)(#[trigger] self.parent(v)) < (self.height)(v)
+    }
+
+    // The snapshots can span arbitrarily many writes through any alias. Only
+    // descriptor resolution is reusable. Payloads and accessors come from next.
+    spec fn revised(self, next: Self, v: Json, n: N) -> Option<(Json, Entry)> {
+        match self.restart(next, v, n) {
+            Some(start) => next.nearest(start, n, true),
+            None => self.nearest(v, n, true),
+        }
+    }
+
+    pub(super) closed spec fn history(self, v: Json, n: N, found: Option<(Json, Entry)>) -> bool {
+        self.acyclic() ==> forall |prior: Self| prior.acyclic() ==>
+            found == #[trigger] prior.revised(self, v, n)
+    }
+
+    proof fn resolution(self, v: Json, n: N)
+        ensures self.history(v, n, self.nearest(v, n, true)),
+        decreases (self.height)(v),
+    {
+        assert forall |prior: Self| self.acyclic() && prior.acyclic() implies
+            self.nearest(v, n, true) == #[trigger] prior.revised(self, v, n) by {
+            if self.live(v) && self.own(v, n).is_none() && !(self.barrier)(v, n) {
+                self.resolution(self.parent(v), n);
+                assert(self.nearest(self.parent(v), n, true) == prior.revised(self, self.parent(v), n));
+            }
+        }
     }
 
     pub(super) open spec fn value(self, slot: Json) -> Json {

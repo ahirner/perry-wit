@@ -70,6 +70,7 @@ runtime_functions! {
     ErrorToString = "errorToString",
     /// `stackAccessors()`, the getter and setter of an error's `stack`. The initializer calls it.
     StackAccessors = "stackAccessors",
+    InstallObjectAccessors = "installObjectAccessors",
     /// `overrides(members)`, the getters and setters `node --frozen-intrinsics` shows for the
     /// built-in prototypes' configurable data properties, which `members` lists. The initializer
     /// calls it, not guest code.

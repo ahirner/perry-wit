@@ -270,6 +270,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         self.check_timer_member(stripped, byte_offset)?;
 
+        if self.native_sequence(stripped)
+            && !self.runs_natively(s.inst)
+            && self.has_property(
+                s.inst,
+                self.operand(object).origin,
+                origins::Probe::Prototype,
+            )
+        {
+            return self.eval_dynamic_method(s, call, object, stripped, name);
+        }
         if let Some(template) = self.member_function(stripped, BuiltinKey::Name(name))? {
             if self.native_error(stripped)
                 || events::conversion_key(name)

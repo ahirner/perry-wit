@@ -352,7 +352,10 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
             if (which === 6) atob('!');
             if (which === 7) Object.defineProperty(locked, 'z', { value: 9, writable: false });
             if (which === 8) Object.defineProperty(locked, 'missing', { value: 3 });
-            if (which === 9) Object.setPrototypeOf([1, 2], null);
+            if (which === 9) {
+                const values = [1, 2];
+                Object.setPrototypeOf(values, values);
+            }
             const Constructor: any = Date;
             if (which === 10) new Constructor();
             if (which === 11) Temporal.PlainDate.from('2024-01-01').add({ hours: 1 });
@@ -393,11 +396,7 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
             "TypeError",
             "Cannot define a read-only or accessor declared field",
         ),
-        (
-            9.0,
-            "TypeError",
-            "Own properties and prototype changes of this statically typed value are not supported",
-        ),
+        (9.0, "TypeError", "Cyclic __proto__ value"),
         (
             10.0,
             "TypeError",

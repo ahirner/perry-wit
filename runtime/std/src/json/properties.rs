@@ -14,7 +14,7 @@ use perry_rt_sys::json::{
     object::{self, Member},
 };
 pub(super) use prototypes::{ancestors, has_null_prototype, inherited_element, object_to_string};
-use prototypes::{builtin_prototype, prototype, prototype_value};
+use prototypes::{builtin_prototype, prototype_value};
 use view::ArrayValue;
 
 use read::Memory;
@@ -52,8 +52,11 @@ impl<'a> Memory<Name<'a>> for Store {
         view::typed_array_length(value)
             .is_some_and(|length| !matches!(element_key(name, length), ElementKey::Property))
     }
-    fn prototype(&self, value: Json) -> Json {
-        prototype(value)
+    fn link(&self, value: Json) -> Option<Json> {
+        prototypes::explicit_prototype(value)
+    }
+    fn intrinsic_parent(&self, value: Json) -> Json {
+        prototypes::default_prototype(value)
     }
     fn key_error(&mut self, _value: Json, base: &str, write: bool) {
         let prefix: &[u8] = if write {
