@@ -250,19 +250,17 @@ impl ArrayLengthTarget for ArrayTarget {
         array_length_writable(self.0.value())
     }
 
-    fn prefix_end(&self, end: u32) -> u32 {
-        let ArrayValue::Json(array) = self.0 else {
-            return end;
-        };
-        // SAFETY: a live ARRAY with an optional, finished property object.
-        unsafe {
-            let dense = object::dense_length(array);
-            let graph = object::array_properties(array, false);
-            if end <= dense || graph.is_null() {
-                return end.min(dense);
-            }
-            object::last_index(graph, end).map_or(dense, |(i, _)| dense.max(i + 1))
+    fn dense_length(&self) -> u32 {
+        // SAFETY: the target keeps the array live.
+        match self.0 {
+            ArrayValue::Json(array) => unsafe { object::dense_length(array) },
+            _ => self.0.length(),
         }
+    }
+
+    fn last_index(&self, end: u32) -> Option<u32> {
+        // SAFETY: the target keeps the property object live, if present.
+        unsafe { object::last_index(existing_storage(self.0.value()), end).map(|(i, _)| i) }
     }
 
     fn delete_element(&mut self, index: u32) -> bool {

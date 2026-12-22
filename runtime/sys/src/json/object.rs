@@ -9,17 +9,18 @@
 //! a hole is the static `ABSENT` node. Parents hold children only through these traced arrays,
 //! which start inline after the node and move out when they outgrow it.
 use super::{NODE_BYTES, SHARED_INTEGERS, address, kind::*, member, pointer, set_word, word};
+use crate::layout::array::ArrayExtent;
 
-/// `OBJECT`: its layout. `ARRAY`: the capacity of its element array.
+/// An object's own layout.
 const LAYOUT: usize = 8;
 /// `OBJECT`: its slots. `ARRAY`: its elements.
 const SLOTS: usize = 16;
 /// `OBJECT`: its member count. `ARRAY`: its length.
 const COUNT: usize = super::MEMBER_COUNT;
-/// An `ARRAY`'s element capacity.
-const ARRAY_CAPACITY: usize = 8;
-/// The capacity of the slots or elements stored inline after the node.
-const INLINE: usize = super::RESUME_INDEX;
+/// Number of initialized slots in an array, including explicit holes.
+const DENSE_END: usize = 8;
+/// Objects keep their inline capacity here, arrays their current buffer capacity.
+const CAPACITY: usize = super::RESUME_INDEX;
 /// The private slot immediately precedes the inline slots. Both are traced.
 static OBJECT_SHAPE: [u32; 5] = [
     crate::TAIL | super::METADATA as u32,
@@ -262,8 +263,11 @@ pub unsafe fn member_index(object: *mut u8, member: Member) -> Option<u32> {
 /// Last array-index key before `end`. Index keys are the sorted prefix of the layout.
 ///
 /// # Safety
-/// `object` is a live, finished `OBJECT`.
+/// `object` is null or a live, finished `OBJECT`.
 pub unsafe fn last_index(object: *mut u8, end: u32) -> Option<(u32, Member)> {
+    if object.is_null() {
+        return None;
+    }
     unsafe {
         let rank = position(pointer(object, LAYOUT), word(object, COUNT), Some(end));
         let member = Member(rank.checked_sub(1)?);
@@ -293,7 +297,7 @@ unsafe fn own_layout(object: *mut u8, extra: u32) -> *mut u8 {
                 8 * count as usize,
             );
         }
-        let slots = if word(object, INLINE) >= capacity
+        let slots = if word(object, CAPACITY) >= capacity
             && !super::ObjectSlot::Generator.matches(word(object, super::NODE_FLAGS))
         {
             inline(object)
@@ -687,7 +691,7 @@ fn container(kind: u32, capacity: u32) -> *mut u8 {
         set_word(node, 0, kind);
         if capacity != 0 {
             set_word(node, SLOTS, address(inline(node)));
-            set_word(node, INLINE, capacity);
+            set_word(node, CAPACITY, capacity);
         }
     }
     node
@@ -827,9 +831,7 @@ pub unsafe fn copy(object: *mut u8) -> *mut u8 {
 
 /// An empty array with room for `capacity` elements.
 pub fn with_capacity(capacity: u32) -> *mut u8 {
-    let array = container(ARRAY, capacity);
-    unsafe { set_word(array, ARRAY_CAPACITY, capacity) };
-    array
+    container(ARRAY, capacity)
 }
 
 /// Materialized prefix of a live `ARRAY`. Higher indices can only occur in its property object.
@@ -837,7 +839,7 @@ pub fn with_capacity(capacity: u32) -> *mut u8 {
 /// # Safety
 /// `array` is a live `ARRAY` node.
 pub unsafe fn dense_length(array: *mut u8) -> u32 {
-    unsafe { length(array).min(word(array, ARRAY_CAPACITY)) }
+    unsafe { word(array, DENSE_END) }
 }
 
 /// Dense element, or a hole for every index outside the materialized prefix.
@@ -853,40 +855,30 @@ pub unsafe fn element(array: *mut u8, index: u32) -> *mut u8 {
     }
 }
 
-/// A write that fits in the current buffer or its next geometric growth step.
-/// A more distant index belongs in the array's ordered property object.
+/// Overwrite or append one slot. A write across a gap goes to the ordered property object.
 ///
 /// # Safety
-/// `array` is a live `ARRAY`; `index` is below `u32::MAX`. `value` is a live node or null.
+/// `array` is a live `ARRAY`, `index` is below `u32::MAX`, and `value` is a live node or null.
 pub unsafe fn store_element(array: *mut u8, index: u32, value: *mut u8) -> bool {
     unsafe {
-        let cap = word(array, ARRAY_CAPACITY);
-        if index >= cap && (length(array) > cap || index >= cap.saturating_mul(2).max(4)) {
+        let end = dense_length(array);
+        let Some(next) = ArrayExtent::after_write(end, index) else {
             return false;
-        }
-        write_dense(array, index, value);
-        true
-    }
-}
-
-unsafe fn write_dense(array: *mut u8, index: u32, value: *mut u8) {
-    unsafe {
-        let length = word(array, COUNT);
-        if index >= length {
-            let needed = index + 1;
-            let capacity = word(array, ARRAY_CAPACITY);
-            if needed > capacity {
-                let grown = needed.max(capacity.saturating_mul(2)).max(4);
-                move_slots(array, new_pointers(grown), length);
-                set_word(array, ARRAY_CAPACITY, grown);
+        };
+        if next > end {
+            let capacity = word(array, CAPACITY);
+            if end == capacity {
+                let grown = capacity.saturating_mul(2).max(4);
+                move_slots(array, new_pointers(grown), end);
+                set_word(array, CAPACITY, grown);
             }
-            let elements = pointer(array, SLOTS);
-            for i in length..index {
-                set_word(elements, 4 * i as usize, address(hole()));
+            set_word(array, DENSE_END, next);
+            if end == length(array) {
+                set_word(array, COUNT, next);
             }
-            set_word(array, COUNT, needed);
         }
         set_word(pointer(array, SLOTS), 4 * index as usize, address(value));
+        true
     }
 }
 
@@ -899,7 +891,7 @@ pub unsafe fn make_hole(array: *mut u8, index: u32) {
         if index >= length(array) {
             set_length(array, index + 1);
         } else if index < dense_length(array) {
-            write_dense(array, index, hole());
+            set_word(pointer(array, SLOTS), 4 * index as usize, address(hole()));
         }
     }
 }
@@ -910,9 +902,7 @@ pub unsafe fn make_hole(array: *mut u8, index: u32) {
 /// `array` is a live `ARRAY`; any truncated properties have already been removed.
 pub unsafe fn set_length(array: *mut u8, len: u32) {
     unsafe {
-        for i in length(array)..len.min(word(array, ARRAY_CAPACITY)) {
-            set_word(pointer(array, SLOTS), 4 * i as usize, address(hole()));
-        }
+        set_word(array, DENSE_END, dense_length(array).min(len));
         set_word(array, COUNT, len);
     }
 }
@@ -922,7 +912,7 @@ pub unsafe fn set_length(array: *mut u8, len: u32) {
 /// # Safety
 /// The live `ARRAY` has only dense elements, and room in its length for one more.
 pub unsafe fn push(array: *mut u8, value: *mut u8) {
-    unsafe { write_dense(array, length(array), value) }
+    unsafe { assert!(store_element(array, length(array), value)) }
 }
 
 /// The array's length.

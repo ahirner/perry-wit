@@ -7,6 +7,7 @@ use crate::{
     runtime::Runtime,
     values::is_numeric_type,
 };
+use perry_abi::join::Monotone;
 use perry_abi::layout::numeric::{FLOAT, Integer, Interval};
 use perry_mir::{
     BinaryKind, CompareKind, NumericCastOp, NumericType, integer_domain, integer_type,
@@ -91,7 +92,7 @@ impl FunctionLowering<'_, '_> {
         bounds: Option<Interval>,
     ) -> Value {
         let x = match bounds {
-            Some(range) if range.within(target.register().limits()) => {
+            Some(range) if range.is_subset_of(target.register().limits()) => {
                 let truncate = if target.signed() {
                     NumOpcode::I32TruncSatF64S
                 } else {
@@ -122,7 +123,7 @@ impl FunctionLowering<'_, '_> {
         if target.bits() >= 32 {
             return value;
         }
-        if produced_range(ctx, value).is_some_and(|range| range.within(target.limits())) {
+        if produced_range(ctx, value).is_some_and(|range| range.is_subset_of(target.limits())) {
             return value;
         }
         if target.signed() {
@@ -224,7 +225,7 @@ impl FunctionLowering<'_, '_> {
         match (integer_domain(ctx, source), integer_domain(ctx, target)) {
             (Some(from), Some(to)) if to.bits() == 64 => Ok(self.integer_payload(ctx, value, from)),
             (Some(from), Some(to)) => {
-                if from.limits().within(to.limits()) {
+                if from.limits().is_subset_of(to.limits()) {
                     return Ok(value);
                 }
                 let bits = if from.bits() == 64 {

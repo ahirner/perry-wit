@@ -35,6 +35,7 @@ impl Origins {
         let object = &self.objects[id];
         object.slots.is_none()
             && !object.visibility.exposed()
+            && object.properties != Interest::Waiting
             && !object.calls.contains(&Interest::Waiting)
             && !self.inventories.has_demands(id)
     }
@@ -200,11 +201,10 @@ impl Solver<'_, '_> {
             Origin::Alloc(_) | Origin::Input(_, Port::Function(_)) => self.origin_arm(id).is_some(),
             _ => {
                 let facts = &mut self.facts;
-                if facts.call_interest(id, probe, Interest::Waiting) == Interest::Ready {
+                if facts.interest(id, Interest::Waiting, |o| &mut o.calls[probe as usize])
+                    == Interest::Ready
+                {
                     return Some(Callee::Supplied);
-                }
-                if !matches!(facts.origins.objects[id].name, Origin::Invoke(_)) {
-                    facts.publish(id);
                 }
                 facts.subscriptions.read(reader, Fact::Origin(id));
                 return None;

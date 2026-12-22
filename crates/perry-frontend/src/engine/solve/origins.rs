@@ -130,6 +130,14 @@ struct InvocationInputs {
 
 use slots::{Object, Origin, Visibility};
 impl Origin {
+    fn caller_binding(self) -> bool {
+        matches!(
+            self,
+            Self::Input(_, Port::Parameter(_))
+                | Self::Load(_, Selector::Capture(_) | Selector::Member(Part::Data, _), _)
+        )
+    }
+
     fn identity(self) -> Origin<()> {
         match self {
             Self::Input(owner, port) => Origin::Input(owner, port),
@@ -170,6 +178,7 @@ impl Object {
             name,
             visibility: Visibility::Private,
             calls: [Interest::Idle; 2],
+            properties: Interest::Idle,
             slots: None,
             rev: 0,
         }
@@ -234,7 +243,6 @@ pub(super) struct Origins {
     inventories: inventory::Inventories,
     literals: BitSet,
     exposed_sets: Bitmap,
-    reconfigured: BitSet,
     escaped_accessors: rustc_hash::FxHashSet<Option<NameId>>,
     calls: Keyed<InvocationId, InvocationKey, InvocationInputs, FxBuildHasher>,
 }
@@ -594,14 +602,22 @@ impl Facts {
         slot
     }
 
-    fn call_interest(&mut self, id: OriginId, which: CallProbe, offer: Interest) -> Interest {
-        let state = &mut self.origins.objects[id].calls[which as usize];
-        let changed = state.advance(offer);
-        let delivery = *state;
-        if changed {
-            self.mark(Fact::Origin(id));
+    fn interest(
+        &mut self,
+        id: OriginId,
+        offer: Interest,
+        select: impl FnOnce(&mut Object) -> &mut Interest,
+    ) -> Interest {
+        let state = select(&mut self.origins.objects[id]);
+        if !state.advance(offer) {
+            return *state;
         }
-        delivery
+        if offer == Interest::Waiting && !matches!(self.origins.objects[id].name, Origin::Invoke(_))
+        {
+            self.publish(id);
+        }
+        self.mark(Fact::Origin(id));
+        offer
     }
 
     fn publish(&mut self, id: OriginId) {
@@ -631,6 +647,43 @@ impl Facts {
             }
             _ => {}
         }
+    }
+
+    // Every call context shares the representation emitted at one allocation site.
+    fn storage_owner(&mut self, base: OriginId) -> OriginId {
+        match self.origins.objects[base].name {
+            Origin::Alloc(site) if site.context.is_some() => {
+                self.intern(Origin::Alloc(Site::new(site.owner, site.operation)))
+            }
+            _ => base,
+        }
+    }
+
+    fn require_properties(&mut self, base: OriginId) {
+        let base = self.storage_owner(base);
+        self.interest(base, Interest::Ready, |o| &mut o.properties);
+    }
+
+    // A caller can write through an opaque result or pass it to another function.
+    pub(super) fn array_boundary(&mut self, reader: InstanceId, origin: Provenance) -> bool {
+        self.property_array(reader, origin)
+            || origin.is_open() && self.has_source(reader, DynamicSource::ReconfiguredArray)
+    }
+
+    pub(super) fn property_array(&mut self, reader: InstanceId, origin: Provenance) -> bool {
+        let mut bases = origin.members().walk();
+        while let Some(base) = bases.next(&self.origins.sets) {
+            let base = self.storage_owner(base);
+            let object = &self.origins.objects[base];
+            if object.properties == Interest::Ready {
+                return true;
+            }
+            if object.name.caller_binding() {
+                self.interest(base, Interest::Waiting, |o| &mut o.properties);
+            }
+            self.subscriptions.read(reader, Fact::Origin(base));
+        }
+        false
     }
 
     pub(super) fn write_origin(&mut self, loc: LocId, origin: Provenance) -> bool {

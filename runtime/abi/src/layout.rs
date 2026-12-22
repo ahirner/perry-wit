@@ -36,8 +36,8 @@ pub mod array {
     pub const DATA: u32 = 8;
     /// Nullable hole bitset: bit `index % 8` of byte `index / 8` marks a missing element.
     pub const HOLES: u32 = 12;
-    pub const SLOT: u32 = 8;
-    pub const NUMERIC_SLOT: u32 = size_of::<super::descriptor::NativeValue>() as u32;
+    pub use super::native::{ArrayExtent, Elements, NUMERIC_SLOT, SLOT};
+    const _: () = assert!(size_of::<super::descriptor::NativeValue>() as u32 == NUMERIC_SLOT);
     /// Bytes of a hole bitset covering `capacity` elements.
     pub const fn hole_bytes(capacity: u32) -> u32 {
         capacity.div_ceil(8)
@@ -51,22 +51,9 @@ pub mod array {
         !holes.is_null() && unsafe { *holes.add((index / 8) as usize) } & (1 << (index % 8)) != 0
     }
 
-    const SCALAR_ELEMENTS: u32 = 0;
-    const REFERENCE_ELEMENTS: u32 = 1;
-    pub const NUMERIC_ELEMENTS: u32 = 2;
-
-    /// The element representation of an array, decoded from the `references` flag compiled code
-    /// passes (`*_ELEMENTS`).
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    #[repr(u32)]
-    pub enum Elements {
-        /// Opaque 8-byte slots: `f64`, booleans or fixed-width integers.
-        Scalar = SCALAR_ELEMENTS,
-        /// 8-byte slots holding a reference in the low half, traced precisely.
-        References = REFERENCE_ELEMENTS,
-        /// Opaque 16-byte slots holding a numeric tag and payload.
-        Numeric = NUMERIC_ELEMENTS,
-    }
+    const SCALAR_ELEMENTS: u32 = Elements::Scalar as u32;
+    const REFERENCE_ELEMENTS: u32 = Elements::References as u32;
+    pub const NUMERIC_ELEMENTS: u32 = Elements::Numeric as u32;
 
     impl Elements {
         /// Decode the element kind supplied by generated code.
@@ -76,14 +63,6 @@ pub mod array {
                 REFERENCE_ELEMENTS => Self::References,
                 NUMERIC_ELEMENTS => Self::Numeric,
                 _ => panic!("invalid array element kind"),
-            }
-        }
-
-        /// Bytes per element slot.
-        pub fn stride(self) -> u32 {
-            match self {
-                Self::Scalar | Self::References => SLOT,
-                Self::Numeric => NUMERIC_SLOT,
             }
         }
 
@@ -337,6 +316,7 @@ pub mod roots {
 }
 
 mod native;
+pub use native::{ALLOCATION_HEADER, ALLOCATION_PAGE};
 
 /// Native storage descriptors shared by cause reflection and JSON.
 /// Descriptor references carry absence flags in their low bits.

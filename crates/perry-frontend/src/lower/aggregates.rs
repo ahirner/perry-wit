@@ -153,14 +153,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.jump(ctx, done);
                 self.switch_to(done);
             }
-            self.iterate(
-                ctx,
-                super::control_flow::Input::UndefinedCount(length),
-                |b, ctx, _, index, _, _| {
-                    b.emit(perry_mir::ArrayHoleOp::new(ctx, array, index), ctx);
-                    Ok(())
-                },
-            )?;
+            self.extend_with_holes(ctx, array, length);
         } else {
             single(self, ctx)?;
         }
@@ -255,6 +248,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let number = self.convert_number(ctx, assigned, Intrinsic::JsonToNumber)?;
         let length = self.intrinsic(ctx, Intrinsic::ArraySetLength, vec![array, number]);
+        self.extend_with_holes(ctx, array, length);
+        Ok(())
+    }
+
+    fn extend_with_holes(&mut self, ctx: &mut Context, array: Value, length: Value) {
         let current = self.array_length(ctx, array);
         let grows = self.compare(ctx, CompareKind::Gt, length, current);
         let done = self.enter_case(ctx, grows);
@@ -263,7 +261,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.emit(perry_mir::ArrayHoleOp::new(ctx, array, last), ctx);
         self.jump(ctx, done);
         self.switch_to(done);
-        Ok(())
     }
 
     /// `array.length` as a number.

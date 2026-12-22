@@ -99,7 +99,8 @@ impl<'h> Solver<'h, '_> {
                         pending.extend(writes.iter().copied());
                     }
                 }
-                Write::Local(id) => guards.invalidate_binding(id),
+                Write::Local(id) => guards.invalidate_binding(id, false),
+                Write::Decrement(id) => guards.invalidate_binding(id, true),
                 Write::Reentry | Write::Property(..) => {
                     guards.invalidate_writes(|id, path, tag| {
                         let rebinding = write == Write::Reentry
@@ -146,6 +147,11 @@ impl<'h> Solver<'h, '_> {
     pub(super) fn finish_writes(&mut self, inst: InstanceId, site: ExprIdx, expr: &'h Expr) {
         let write = match expr {
             Expr::LocalSet(..) if self.index.locals.is_release(expr) => return,
+            Expr::Update {
+                id,
+                op: perry_hir::ir::UpdateOp::Decrement,
+                ..
+            } => Some(Write::Decrement(*id)),
             Expr::LocalSet(id, _) | Expr::Update { id, .. } => Some(Write::Local(*id)),
             Expr::StaticFieldSet { .. } => {
                 if let Some((local, _)) = self.index.expressions.static_field(expr) {

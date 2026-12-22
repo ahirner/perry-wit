@@ -32,6 +32,46 @@ console.log('copies', Object.keys(sparse.slice()).join(','), Object.keys(sparse.
   try { Array.prototype.with.call(huge, bound("P", 1) as any, 7); }
   catch (error) { console.log("with-limit", order, (error as Error).name); }
 }
+{
+  const high = Number("4294967294");
+  const sized = new Array<number>(high);
+  const resized: number[] = [7];
+  resized.length = high;
+  console.log("sparse-length", sized.length, 0 in sized, resized.length, resized[0], 1 in resized);
+
+  function write(values: number[], index: number) { values[index] = index + 2; }
+  const jumps: number[] = [];
+  for (let power = 2; power <= 4294967296; power *= 2) write(jumps, power - 2);
+  console.log("sparse-writes", jumps.length, jumps[high], jumps[0], Object.keys(jumps).length);
+  jumps.length = 1;
+  jumps.length = 4;
+  jumps[2] = 9;
+  console.log("sparse-regrow", Object.keys(jumps).join(","), JSON.stringify(jumps), high in jumps);
+
+  const source: number[] = [1];
+  const nested: number[][] = [source];
+  const key = {};
+  const memo = new WeakMap<object, number[]>();
+  function lookup(found: boolean, value: number[] = nested[0]): number[] | null {
+    memo.set(key, value);
+    return found ? memo.get(key)! : null;
+  }
+  const alias = lookup(true)!;
+  alias[high] = 8;
+  console.log("sparse-alias", alias === source, source[high], Array.isArray(lookup(false)));
+
+  function borrow(record: { items: number[] }): number[] { return record.items; }
+  class Box {
+    items: number[];
+    constructor(items: number[]) { this.items = items; }
+    borrow() { return this.items; }
+  }
+  const first = [1], second = [2];
+  const field = borrow({ items: first }), member = new Box(second).borrow();
+  field[high] = 3;
+  member[high] = 4;
+  console.log("sparse-fields", first === field, second === member, first[high], second[high]);
+}
 console.log('materialized', Object.keys([...sparse]).join(','), Object.keys(Array.from(sparse)).join(','));
 console.log('reverse', JSON.stringify(sparse.toReversed()), Object.keys(sparse.toReversed()).join(','));
 console.log('sorted', JSON.stringify(sparse.toSorted((a, b) => (a ?? 0) - (b ?? 0))), Object.keys(sparse.toSorted()).join(','));

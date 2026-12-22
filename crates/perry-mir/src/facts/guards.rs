@@ -393,7 +393,7 @@ impl<'a> GuardedFacts<'a> {
                 derived.fits_exact_number()
             } else {
                 Integer::from_type(ctx, ty).is_some_and(
-                    |domain| matches!(derived, Range::Bounds(interval) if interval.within(domain.limits())),
+                    |domain| matches!(derived, Range::Bounds(interval) if interval.is_subset_of(domain.limits())),
                 )
             };
             if fits {

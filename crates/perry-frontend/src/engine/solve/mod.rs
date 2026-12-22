@@ -40,7 +40,7 @@ use super::types::{
 };
 use crate::{
     Absence, hir_compat,
-    narrowing::{Delivery, Execution, Guards},
+    narrowing::{Delivery, Execution, Guards, IndexBound},
     shapes::{self, Declarations},
 };
 use eval::first_type_var_name;
@@ -503,8 +503,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn alloc_expr_cell(&mut self, inst: InstanceId, expr: &Expr, kind: CellKind) -> Result<Ty> {
         if kind.is_array() && self.array_reconfigured(inst, expr) {
-            self.record_site(inst, expr, SiteResolution::ResultType(Ty::DYNAMIC));
-            return Ok(Ty::DYNAMIC);
+            return Ok(self.array_object(inst, expr));
         }
         let (site, loc, cell) = self.storage_site(inst, expr, kind)?;
         site.resolution = Some(if kind.is_array() {

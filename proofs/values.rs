@@ -4,13 +4,21 @@ use std::hash::{BuildHasher, Hash};
 use vstd::set_lib::lemma_len_subset;
 
 verus! {
+partial_order!(Range, open(crate) self <= r {
+    self is Bottom || r is Unknown || ((self, r) matches (Self::Bounds(a), Self::Bounds(b)) && a.le(b))
+});
 partial_order!(Presence, open(crate) self <= b { (self.present ==> b.present) && self.absent.le(b.absent) });
-broadcast use { crate::bitmap::bit_union, Range::least_hull };
+broadcast use crate::bitmap::bit_union;
 
 impl Outcomes {
     pub(super) closed spec fn permits(self, flag: u8) -> bool { self.0 & flag != 0 }
     pub(super) closed spec fn combined(self, rhs: Self, out: Self) -> bool {
         forall |flag| #[trigger] out.permits(flag) == (self.permits(flag) || rhs.permits(flag))
+    }
+}
+impl Fact {
+    pub(super) open spec fn wide(self) -> bool {
+        self is Numeric || (self matches Fact::Integer(i) && i.domain().0 == 64)
     }
 }
 impl ValueState {
@@ -53,7 +61,6 @@ impl ValueFacts {
             self.reached().len() + out.1 as nat <= z.reached().len() <= endpoints().len(),
             self.range_rank() + (self.range != z.range) as nat <= z.range_rank() <= 3 + endpoints().len(),
     {
-        reveal(endpoints);
         lemma_len_subset(self.reached(), z.reached()); lemma_len_subset(z.reached(), endpoints());
         if let (Range::Bounds(a), Range::Bounds(b)) = (self.range, z.range) {
             if out.1 || self.expanded && a != b {
@@ -63,7 +70,7 @@ impl ValueFacts {
     }
     pub(super) open spec fn fits(self, i: Integer) -> bool {
         self.domain is Bottom || (self.domain is Literal && self.range.le(Range::Bounds(i.range())))
-            || (self.domain matches Fact::Integer(d) && d.range().inside(i.range()))
+            || (self.domain matches Fact::Integer(d) && d.range().le(i.range()))
     }
     pub(super) open spec fn carrier(self, other: Self, chosen: Fact, storage: bool) -> bool {
         &&& chosen matches Fact::Integer(i) ==> self.fits(i) && other.fits(i)
@@ -75,9 +82,7 @@ impl ValueFacts {
     }
 
     pub(super) open spec fn grew(self, input: Self, storage: bool, result: Self, out: (bool, bool)) -> bool {
-        let h = self.range.hull(input.range);
-        let grows = self.range is Bounds && h is Bounds && h != self.range;
-        &&& out.0 == (self != result) && out.1 == (result.range != h)
+        &&& out.0 == (self != result)
         &&& least(self.presence, input.presence, result.presence)
         &&& least(self.regex, input.regex, result.regex)
         &&& self.outcome.combined(input.outcome, result.outcome)
@@ -86,12 +91,16 @@ impl ValueFacts {
         &&& self.range.le(result.range) && input.range.le(result.range)
         &&& forall |i: Integer| #[trigger] result.range.le(Range::Bounds(i.range())) ==
             (self.range.le(Range::Bounds(i.range())) && input.range.le(Range::Bounds(i.range())))
-        &&& result.expanded == (self.expanded || grows)
-        &&& if !grows || !(self.expanded || storage) { result.range == h } else {
-            (self.range, h, result.range) matches (Range::Bounds(old), Range::Bounds(span), Range::Bounds(r))
-                && exists |limits| #[trigger] span.maximal(limits)
-                    && r.lower == if span.lower == old.lower { old.lower } else { limits.lower }
-                    && r.upper == if span.upper == old.upper { old.upper } else { limits.upper }
+        &&& exists |h| #[trigger] least(self.range, input.range, h) && {
+            let grows = self.range is Bounds && h is Bounds && h != self.range;
+            &&& out.1 == (result.range != h)
+            &&& result.expanded == (self.expanded || grows)
+            &&& if !grows || !(self.expanded || storage) { result.range == h } else {
+                (self.range, h, result.range) matches (Range::Bounds(old), Range::Bounds(span), Range::Bounds(r))
+                    && exists |limits| #[trigger] span.maximal(limits)
+                        && r.lower == if span.lower == old.lower { old.lower } else { limits.lower }
+                        && r.upper == if span.upper == old.upper { old.upper } else { limits.upper }
+            }
         }
     }
 }

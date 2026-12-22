@@ -178,6 +178,21 @@ impl Solver<'_, '_> {
         self.annotated_layout(Annotation::View(reader), declared, value, None)
     }
 
+    pub(super) fn array_annotation(&mut self, declared: Ty) -> bool {
+        let present = self.types.strip_nullish(declared).0;
+        let kind = self.types.kind(present);
+        kind.is_array() || matches!(kind, TyKind::Tuple(_))
+    }
+
+    pub(super) fn needs_array_properties(
+        &mut self,
+        reader: InstanceId,
+        declared: Ty,
+        origin: Provenance,
+    ) -> bool {
+        self.array_annotation(declared) && self.facts.property_array(reader, origin)
+    }
+
     pub(super) fn local_storage(
         &mut self,
         inst: InstanceId,
@@ -232,6 +247,9 @@ impl Solver<'_, '_> {
                 Annotation::Local(reader) => Some(reader),
             };
             let (root, stored) = self.facts.read_storage(reader, loc);
+            if stored == Ty::DYNAMIC && self.array_annotation(element) {
+                return value;
+            }
             match annotation {
                 Annotation::View(_) => {
                     let TyKind::Array(source) = self.types.kind(value) else {
@@ -329,7 +347,11 @@ impl Solver<'_, '_> {
         };
         let previous = current.and_then(|ty| self.types.storage_pairs(kind, self.types.kind(ty)));
         let mapped = pairs.map_left(self, declared, previous, |solver, child, source, prior| {
-            solver.annotated_layout(annotation, child, source, prior)
+            if source == Ty::DYNAMIC && solver.array_annotation(child) {
+                source
+            } else {
+                solver.annotated_layout(annotation, child, source, prior)
+            }
         });
         match self.types.tuple_layout(value) {
             Some(loc) => self.types.array_at(mapped, loc),

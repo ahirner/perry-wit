@@ -600,11 +600,17 @@ impl Solver<'_, '_> {
         if accepts_demands {
             self.connect_demands(app.edge, id, base);
         }
+        if self.facts.origins.objects[id].properties == Interest::Waiting
+            && self.facts.array_boundary(caller, base)
+        {
+            self.facts.require_properties(id);
+        }
         for probe in [CallProbe::Known, CallProbe::Opaque] {
             if self.facts.origins.objects[id].calls[probe as usize] == Interest::Waiting
                 && self.can_call(caller, base, probe)
             {
-                self.facts.call_interest(id, probe, Interest::Ready);
+                self.facts
+                    .interest(id, Interest::Ready, |o| &mut o.calls[probe as usize]);
             }
         }
         let class =

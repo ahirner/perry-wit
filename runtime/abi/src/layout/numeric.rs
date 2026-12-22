@@ -1,3 +1,5 @@
+use crate::join::Monotone;
+
 macro_rules! tags {
     ($($name:ident = $value:literal as $raw:ident),+;
         $($ud:ident, $sd:ident => $unsigned:ident = $u:literal, $signed:ident = $s:literal as $int:ident);+ $(;)?) => {
@@ -65,7 +67,7 @@ macro_rules! tags {
 
             #[cfg_attr(verus_keep_ghost, verus_spec(returns self.domain().0))]
             pub fn bits(self) -> u32 {
-                8 << ((self as u8 - Self::U8 as u8) / 2)
+                match self { $(Self::$unsigned | Self::$int => $ud::BITS,)+ }
             }
 
             #[cfg_attr(verus_keep_ghost, verus_spec(returns (self.range().lower < 0)))]
@@ -99,7 +101,7 @@ macro_rules! tags {
                 $(
                     let unsigned = Integer::$unsigned.limits();
                     let signed = Integer::$int.limits();
-                    match (self.within(unsigned), self.within(signed)) {
+                    match (self.is_subset_of(unsigned), self.is_subset_of(signed)) {
                         (true, true) => {
                             let both = Self { lower: unsigned.lower, upper: signed.upper };
                             return (Some(Integer::$unsigned), both);
@@ -124,7 +126,7 @@ tags! {
     u64, i64 => U64 = 12, S64 = 13 as I64;
 }
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interval {
     pub lower: i128,
@@ -143,22 +145,9 @@ impl Interval {
         upper: 9_007_199_254_740_992,
     };
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.span(other)))]
-    pub fn hull(self, other: Self) -> Self {
-        Self {
-            lower: self.lower.min(other.lower),
-            upper: self.upper.max(other.upper),
-        }
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.inside(limits)))]
-    pub fn within(self, limits: Self) -> bool {
-        self.lower >= limits.lower && self.upper <= limits.upper
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.span(domain.range()).best(out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.common(domain.range(), out)))]
     pub fn include(self, domain: Integer) -> Option<Integer> {
-        self.hull(domain.limits()).coverage().0
+        self.join(domain.limits()).coverage().0
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.decides(rhs, less, equal, greater, out)))]
@@ -178,10 +167,20 @@ impl Interval {
         crate::join::consensus(&mut [first, equal, last].into_iter(), None).ok()
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns (Self { lower: value, upper: value })))]
     pub fn point(value: i128) -> Self {
         Self {
             lower: value,
             upper: value,
+        }
+    }
+}
+
+impl Monotone for Interval {
+    fn join(self, other: Self) -> Self {
+        Self {
+            lower: self.lower.min(other.lower),
+            upper: self.upper.max(other.upper),
         }
     }
 }
@@ -208,7 +207,7 @@ impl Integer {
             high >> shift
         }
     }
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.range().span(other.range()).best(out)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.range().common(other.range(), out)))]
     pub fn exact_common(self, other: Self) -> Option<Self> {
         self.limits().include(other)
     }

@@ -228,15 +228,32 @@ impl<'h, 'a> Solver<'h, 'a> {
         if parameters.contains(&Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
         }
-        let ty = declared.unwrap_or_else(|| {
-            if weak {
-                return self.types.named(self.ctx, constructor.name);
+        let ty = if let Some(ty) = declared {
+            if !weak
+                && let TyKind::Generic { base, args } = self.types.kind(ty)
+                && let Some(entry) = kind.entry(self.types.ty_slice(args))
+            {
+                let mut fields = entry.key_value();
+                let fields = &mut fields[..self.types.ty_slice(args).len()];
+                self.projected_fields(
+                    s.inst,
+                    expr,
+                    Selector::COLLECTION.into_iter().zip(&mut *fields),
+                    Self::collection_view,
+                );
+                self.types.generic(base, fields)
+            } else {
+                ty
             }
+        } else if weak {
+            self.types.named(self.ctx, constructor.name)
+        } else {
             let base = shapes::TypeName::new(self.ctx, kind.name().into());
             self.projected_fields(
                 s.inst,
                 expr,
                 Selector::COLLECTION.into_iter().zip(&mut parameters),
+                Self::field_layout,
             );
             let parameters = parameters.map(|t| {
                 if self.types.has_func(t) {
@@ -250,7 +267,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             });
             self.types
                 .generic(base, &parameters[..if kind == Map { 2 } else { 1 }])
-        });
+        };
         let plan = if let Some(input) = input {
             let initializer = self.index.runtime_template(match kind {
                 Map => "initializeMap",

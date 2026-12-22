@@ -267,8 +267,7 @@ unsafe fn grow<const COLLECTIBLE: bool>(array: *mut u8, elements: Elements) {
     let array = array as *mut Array;
     // SAFETY: the caller passes a live array; the new block holds every old element.
     unsafe {
-        let cap = crate::byte_size((*array).cap, 2, 0);
-        resize::<COLLECTIBLE>(array, cap, elements);
+        resize::<COLLECTIBLE>(array, crate::sequence_length((*array).cap, 1), elements);
     }
 }
 
@@ -403,18 +402,15 @@ unsafe fn reserve(array: *mut Array, len: u32, elements: Elements) {
         if (*array).cap >= len {
             return;
         }
-        let cap = len.max(
-            (*array)
-                .cap
-                .saturating_mul(2)
-                .min(u32::MAX / elements.stride()),
-        );
-        resize::<{ cfg!(feature = "collectible") }>(array, cap, elements);
+        resize::<{ cfg!(feature = "collectible") }>(array, len, elements);
     }
 }
 
-unsafe fn resize<const COLLECTIBLE: bool>(array: *mut Array, cap: u32, elements: Elements) {
+unsafe fn resize<const COLLECTIBLE: bool>(array: *mut Array, length: u32, elements: Elements) {
     unsafe {
+        let cap = elements
+            .capacity((*array).cap, length)
+            .unwrap_or_else(|| crate::region::out_of_memory());
         let data = crate::region::resize_buffer::<COLLECTIBLE>(
             (*array).data.cast(),
             elements.bytes((*array).cap),

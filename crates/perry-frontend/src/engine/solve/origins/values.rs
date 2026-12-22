@@ -262,6 +262,9 @@ impl<'h> Solver<'h, '_> {
             } else {
                 continue;
             };
+            if i == 0 && matches!(view.property_call, Some(sites::PropertyCall::Assign)) {
+                self.sparse_array(inst, origin);
+            }
             let value = Value { ty, origin };
             self.bind_value(inst, local, value);
             if let Some(slot) = slot {
@@ -307,6 +310,11 @@ impl<'h> Solver<'h, '_> {
             && let Some(loc) = self.local_location(inst, local)
         {
             self.facts.write_origin(loc, value.origin);
+            if (!self.index.in_runtime(info.owner) || !self.types.fixes_layout(info.declared))
+                && self.needs_array_properties(inst, info.declared, value.origin)
+            {
+                self.write_loc(loc, Ty::DYNAMIC);
+            }
         }
     }
 
@@ -601,6 +609,9 @@ impl<'h> Solver<'h, '_> {
             };
             match mode {
                 CopyMode::Assign => {
+                    if self.affects_array(k) {
+                        self.sparse_array(reader, to);
+                    }
                     self.property_access(site, to, Value::dynamic(to), k, PropertyOp::Set(value));
                 }
                 CopyMode::Define => self.define(site, Value::dynamic(to), k, value),
@@ -1010,6 +1021,12 @@ impl<'h> Solver<'h, '_> {
                     self.remove_member(site.owner, source, k);
                     return Some(Provenance::EMPTY);
                 }
+                if op == JsonReflectDefineProperty
+                    && self.runs_natively(site.owner)
+                    && self.affects_array(k)
+                {
+                    self.sparse_array(site.owner, source.origin);
+                }
                 self.define(site, source, k, self.input_at(site, args.next()?));
                 if op == JsonDefineProperty {
                     object
@@ -1071,7 +1088,7 @@ impl<'h> Solver<'h, '_> {
         {
             let base = Value::dynamic(self.class_origin(reader, class, ClassHome::Constructor));
             let key = self.static_key(class, hir_compat::FieldKey::named(field));
-            return self.member_effect(site, base, key, access, ty);
+            return self.member_effect(site, base, key, access, ty, None);
         }
         if let Some(reference) = hir_compat::Reference::of(expr)
             && reference.writes()
@@ -1087,13 +1104,17 @@ impl<'h> Solver<'h, '_> {
             {
                 let mut result = Provenance::Pending;
                 for key in keys {
-                    let output = self.member_effect(site, base, key, reference.access, ty);
+                    let output = self.member_effect(site, base, key, reference.access, ty, None);
                     result = self.facts.origins.join(result, output);
                 }
                 return result;
             }
             let key = self.property_key(site, base.ty, reference.key);
-            return self.member_effect(site, base, key, reference.access, ty);
+            let index = match reference.key {
+                hir_compat::MemberKey::Computed(expr, _) => Some(expr),
+                hir_compat::MemberKey::Named(..) => None,
+            };
+            return self.member_effect(site, base, key, reference.access, ty, index);
         }
         let append = match expr {
             Expr::ArrayPush {

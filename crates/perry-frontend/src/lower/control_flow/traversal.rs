@@ -21,7 +21,6 @@ pub(crate) enum Input {
     String(Value),
     Slice(Value, Span, Holes),
     Cursor(LiveCursor),
-    UndefinedCount(Value),
 }
 pub(crate) enum ArrayOutput {
     Item(Value),
@@ -77,7 +76,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 LoopBound::Fixed(self.string_length(ctx, *value)),
             ),
             Input::Cursor(cursor) => (self.number(ctx, 0.0), LoopBound::Cursor(*cursor)),
-            Input::UndefinedCount(limit) => (self.number(ctx, 0.0), LoopBound::Fixed(*limit)),
         };
         let index = self.entry_slot(ctx, start.get_type(ctx));
         self.store(ctx, index, start);
@@ -133,10 +131,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Input::Cursor(cursor) => {
                         let entry = cursor.advance(b, ctx, current, next)?;
                         return body(b, ctx, entry, current, next, done);
-                    }
-                    Input::UndefinedCount(_) => {
-                        let ty = void_type(ctx);
-                        b.emit_value(UndefinedOp::with_type(ctx, ty), ctx)
                     }
                 };
                 if let Some((iterator, break_close, rethrow)) = close {

@@ -56,7 +56,7 @@ fn constant_bigint_domain(ctx: &Context, kind: BinaryKind, inputs: [Value; 2]) -
     };
     [Integer::I64, Integer::U64]
         .into_iter()
-        .find(|&domain| a.hull(b).hull(range).within(domain.limits()))
+        .find(|&domain| a.join(b).join(range).is_subset_of(domain.limits()))
 }
 
 fn magnitude(i: Interval) -> Option<Interval> {

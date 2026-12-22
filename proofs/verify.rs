@@ -35,7 +35,7 @@ checked!(pub join {
 mod numeric;
 use numeric::{Integer, Interval};
 checked!(native, "../runtime/abi/src/layout/native.rs");
-checked!(carriers, "../crates/perry-mir/src/facts/carriers.rs", "ranges.rs");
+checked!(carriers { use crate::order::Order; }, "../crates/perry-mir/src/facts/carriers.rs");
 use carriers::{Range, Fact};
 use requirements::Demand;
 checked!(value, "../crates/perry-mir/src/facts/value.rs", "values.rs");

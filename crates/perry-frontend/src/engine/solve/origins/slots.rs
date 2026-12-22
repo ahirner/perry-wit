@@ -356,6 +356,7 @@ impl Monotone for Interest {
 
 pub(super) struct Object {
     pub(super) calls: [Interest; 2],
+    pub(super) properties: Interest,
     pub(super) name: Origin,
     pub(super) visibility: Visibility,
     pub(super) slots: Option<ProjectionId>,

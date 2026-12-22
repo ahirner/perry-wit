@@ -551,10 +551,7 @@ pub(super) fn freeze_array_length(value: Json) {
 }
 
 fn array_member(graph: Json, index: u32) -> Option<Member> {
-    if graph.is_null() {
-        return None;
-    }
-    // SAFETY: a finished property object with its indices in ascending order.
+    // SAFETY: optional finished property object with its indices in ascending order.
     let (i, member) = unsafe { object::last_index(graph, index + 1)? };
     (i == index).then_some(member)
 }

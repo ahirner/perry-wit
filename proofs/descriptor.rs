@@ -68,6 +68,7 @@ impl ArrayState {
 
 pub(super) trait ArrayLengthModel: Sized {
     spec fn state(&self) -> ArrayState;
+    spec fn dense(&self) -> u32;
 }
 
 pub(super) open spec fn deleted(a: ArrayState, b: ArrayState, index: u32, ok: bool) -> bool {

@@ -742,16 +742,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Ok(Ty::BOOLEAN)
             }
             Expr::Sequence(parts) if let Some(items) = hir_compat::const_tuple(parts) => {
-                let slots = self.eval_args(s, items)?;
-                if slots.contains(&Ty::BOTTOM) {
-                    return Ok(Ty::BOTTOM);
-                }
-                for &slot in &slots {
-                    self.mark_escaping_env(slot);
-                }
-                let tuple = self.types.tuple(&slots);
-                self.record_site(s.inst, expr, SiteResolution::ResultType(tuple));
-                Ok(tuple)
+                self.tuple_literal(s, expr, items, None)
             }
             Expr::Sequence(parts) => {
                 let mut last = Ty::VOID;

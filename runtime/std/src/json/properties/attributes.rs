@@ -161,11 +161,15 @@ pub(super) trait ArrayLengthTarget: ArrayLengthModel {
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.state().writable))]
     fn length_writable(&self) -> bool;
 
-    /// An exclusive upper bound on the remaining own elements below `end`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(bound => requires end <= self.state().len,
-        ensures bound <= end, empty_range(self.state().pinned, bound, end),
-            empty_range(self.state().present, bound, end)))]
-    fn prefix_end(&self, end: u32) -> u32;
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.dense()))]
+    fn dense_length(&self) -> u32;
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(last => requires end <= self.state().len,
+        ensures last matches Some(k) ==> k < end,
+        forall |j: u32| #![all_triggers]
+            self.dense() <= j < end && (self.state().present.contains(j)
+            || self.state().pinned.contains(j)) ==> (last matches Some(k) && j <= k)))]
+    fn last_index(&self, end: u32) -> Option<u32>;
 
     /// Attempt to delete own element `index`. Returns `false` if `index` is non-configurable.
     #[cfg_attr(verus_keep_ghost, verus_spec(ok => requires index < old(self).state().len, ensures deleted(old(self).state(), final(self).state(), index, ok)))]
@@ -213,7 +217,15 @@ pub(super) fn array_set_length<T: ArrayLengthTarget>(target: &mut T, patch: Patc
         let mut i = old_len;
         #[cfg_attr(verus_keep_ghost, verus_spec(invariant length == requested, shrink_inv(old(target).state(), target.state(), requested, i), decreases i))]
         while i > requested {
-            let end = target.prefix_end(i);
+            let dense = target.dense_length();
+            let end = if i <= dense {
+                i
+            } else {
+                match target.last_index(i) {
+                    Some(k) => dense.max(k + 1),
+                    None => dense,
+                }
+            };
             if end <= requested {
                 break;
             }

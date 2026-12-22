@@ -38,6 +38,8 @@ struct Chunk {
 }
 
 const HEADER: usize = core::mem::size_of::<Chunk>().next_multiple_of(ALIGN);
+#[cfg(target_arch = "wasm32")]
+const _: () = assert!(HEADER == crate::layout::ALLOCATION_HEADER as usize);
 
 /// A host subtask whose completion settles a promise.
 #[repr(C)]

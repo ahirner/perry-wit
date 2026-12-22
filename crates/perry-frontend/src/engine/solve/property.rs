@@ -65,6 +65,7 @@ pub(super) enum Write {
     Property(Option<OriginId>, Property),
     Reentry,
     Local(LocalId),
+    Decrement(LocalId),
     Call(InvocationId),
 }
 

@@ -1,5 +1,6 @@
 //! Attributes of the `perry` dialect.
 use crate::types::NumericType;
+use perry_abi::join::Monotone;
 use perry_abi::layout::numeric::Interval;
 use pliron::{
     attribute::Attribute,
@@ -178,7 +179,7 @@ impl NumericConstant {
         let scalar = Self::of(ctx, attr)?;
         if let Self::Float(_) = scalar
             && let Some(value) = scalar.integer_literal()
-            && Interval::point(value).within(Interval::CONSECUTIVE_DOUBLES)
+            && Interval::point(value).is_subset_of(Interval::CONSECUTIVE_DOUBLES)
         {
             return Some(Self::Signed(value as i64));
         }

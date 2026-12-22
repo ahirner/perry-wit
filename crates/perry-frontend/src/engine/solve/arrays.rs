@@ -2,14 +2,77 @@
 use super::*;
 
 impl<'h> Solver<'h, '_> {
+    pub(super) fn bound_loop_index(
+        &mut self,
+        init: Option<&Stmt>,
+        condition: Option<&Expr>,
+        step: Option<&Expr>,
+        body: &[Stmt],
+    ) {
+        if let Some(Expr::Compare {
+            op: CompareOp::Lt,
+            left,
+            right,
+            ..
+        }) = condition
+            && let Expr::LocalGet(id) = **left
+            && matches!(
+                self.types.widened(self.operand(left).ty),
+                Ty::NUMBER | Ty::INT32
+            )
+        {
+            if let Expr::PropertyGet {
+                object, property, ..
+            } = &**right
+                && property == "length"
+                && let Some(base) = self.index.expressions.index(object)
+            {
+                self.guards.bound_index(id, IndexBound::Length(base));
+            } else if matches!(
+                **right,
+                Expr::LocalGet(_) | Expr::Integer(_) | Expr::Number(_)
+            ) && matches!(
+                self.types.widened(self.operand(right).ty),
+                Ty::NUMBER | Ty::INT32
+            ) && hir_compat::is_dense_fill(id, init, step, body)
+            {
+                self.guards.bound_index(id, IndexBound::Dense);
+            }
+        } else if let Some(iteration) = self.index.locals.for_of(init)
+            && let Expr::Array(items, _) = iteration.source
+            && self
+                .types
+                .kind(self.operand(iteration.source).ty)
+                .is_array()
+            && items.iter().all(|key| {
+                matches!(key, Expr::Integer(_) | Expr::Number(_))
+                    && hir_compat::tuple_position(key)
+                        .is_none_or(|i| perry_mir::ArrayExtent::Index(Some(i as u32)).dense())
+            })
+        {
+            self.guards
+                .bound_index(iteration.binding, IndexBound::Dense);
+        }
+    }
+
+    pub(super) fn array_position(&self, expr: &Expr, ty: Ty) -> Option<u32> {
+        use activation::Key;
+        hir_compat::tuple_position(expr)
+            .map(|p| p as u32)
+            .or_else(|| match self.key(ty) {
+                Key::Number(n) => n,
+                Key::IndexName(n) => Some(n),
+                _ => None,
+            })
+    }
+
     pub(super) fn sparse_length(&self, expr: &Expr, ty: Ty) -> bool {
-        let n = match (expr, self.types.kind(ty)) {
-            (Expr::Integer(n), _) => *n as f64,
-            (Expr::Number(n), _) => *n,
-            (_, TyKind::NumberLiteral(bits)) => f64::from_bits(bits),
-            _ => return false,
-        };
-        n > f64::from(perry_mir::MAX_DENSE_LENGTH)
+        self.types.alternatives(&ty).iter().any(|&item| {
+            matches!(
+                self.types.widened(item),
+                Ty::NUMBER | Ty::INT32 | Ty::OPEN | Ty::DYNAMIC
+            ) && !perry_mir::ArrayExtent::Length(self.array_position(expr, item)).dense()
+        })
     }
 
     /// Native arrays with compatible element layouts can copy their slots, including holes.
@@ -60,31 +123,40 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// Evaluate an array literal in a declared tuple context without flattening its slots into a
-    /// homogeneous array.
-    fn eval_tuple_literal(
+    pub(super) fn tuple_literal(
         &mut self,
         s: &mut EvalState,
-        elements: &'h [Expr],
-        expected: crate::engine::types::TypeListId,
+        expr: &'h Expr,
+        items: &'h [Expr],
+        expected: Option<crate::engine::types::TypeListId>,
     ) -> Result<Ty> {
-        let mut elem_tys = Vec::with_capacity(elements.len());
-        for (item, position) in elements.iter().zip(self.types.items(expected)) {
-            let slot = self.types[position];
-            let ty = self.eval_expected(s, item, Some(slot))?;
+        let mut slots = Vec::with_capacity(items.len());
+        let boxed = self.array_reconfigured(s.inst, expr);
+        for (i, item) in items.iter().enumerate() {
+            let slot = expected.map(|fields| self.types.ty_slice(fields)[i]);
+            let ty = self.eval_expected(s, item, slot)?;
             if ty == Ty::BOTTOM {
                 return Ok(Ty::BOTTOM);
             }
             self.mark_escaping_env(ty);
-            let stored = if self.types.has_func(slot) && self.types.has_func(ty) {
-                self.types.join(slot, ty)
-            } else {
-                ty
-            };
-            self.store_element(s.inst, item, ty, stored);
-            elem_tys.push(stored);
+            let mut stored = ty;
+            if boxed {
+                self.make_dynamic(ty);
+                self.record_coercion(s.inst, item, ty, Ty::DYNAMIC);
+            } else if let Some(slot) = slot {
+                if self.types.has_func(slot) && self.types.has_func(ty) {
+                    stored = self.types.join(slot, ty);
+                }
+                self.store_element(s.inst, item, ty, stored);
+            }
+            slots.push(stored);
         }
-        Ok(self.types.tuple(&elem_tys))
+        if boxed {
+            return Ok(self.array_object(s.inst, expr));
+        }
+        let ty = self.types.tuple(&slots);
+        self.record_site(s.inst, expr, SiteResolution::ResultType(ty));
+        Ok(ty)
     }
 
     pub(super) fn dynamic_array_site(
@@ -99,8 +171,7 @@ impl<'h> Solver<'h, '_> {
             self.make_dynamic(ty);
             self.record_coercion(inst, item, ty, Ty::DYNAMIC);
         }
-        self.record_site(inst, expr, SiteResolution::ResultType(Ty::DYNAMIC));
-        Ty::DYNAMIC
+        self.array_object(inst, expr)
     }
 
     pub(super) fn array_literal(
@@ -112,7 +183,7 @@ impl<'h> Solver<'h, '_> {
     ) -> Result<Ty> {
         let (element, callable) = match expected.map(|ty| self.types.kind(ty)) {
             Some(TyKind::Tuple(fields)) if elements.len() == self.types.ty_slice(fields).len() => {
-                return self.eval_tuple_literal(s, elements, fields);
+                return self.tuple_literal(s, expr, elements, Some(fields));
             }
             Some(TyKind::Array(item))
                 if self.infers_callable_items(item) && !self.array_reconfigured(s.inst, expr) =>
@@ -228,8 +299,7 @@ impl<'h> Solver<'h, '_> {
                     self.record_coercion(s.inst, e, ty, Ty::DYNAMIC);
                 }
             }
-            self.record_site(s.inst, expr, SiteResolution::ResultType(Ty::DYNAMIC));
-            return Ok(Ty::DYNAMIC);
+            return Ok(self.array_object(s.inst, expr));
         }
         if self.types.has_func(joined) {
             let array = self.tracked_array_storage(s.inst, expr, joined)?;

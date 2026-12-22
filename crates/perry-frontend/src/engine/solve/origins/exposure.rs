@@ -85,9 +85,17 @@ impl Solver<'_, '_> {
 
     fn reconfigure(&mut self, base: OriginId, key: Property) {
         match self.facts.origins.objects[base].name {
-            // Callers share the instruction that allocates the record or array, including its layout.
-            Origin::Alloc(site) => {
+            Origin::Alloc(Site {
+                operation: Operation::External(_),
+                ..
+            }) if self.affects_array(key) => self.facts.require_properties(base),
+            Origin::Alloc(_) => {
                 let affects = match self.allocation_site(base) {
+                    Some(SiteResolution::ResultType(ty))
+                        if matches!(self.types.kind(ty), TyKind::Tuple(_)) =>
+                    {
+                        self.affects_array(key)
+                    }
                     Some(SiteResolution::ResultType(ty)) => {
                         self.types.closed_record(ty).is_some_and(|fields| {
                             self.types
@@ -100,19 +108,18 @@ impl Solver<'_, '_> {
                     _ => false,
                 };
                 if affects {
-                    let allocation = self
-                        .facts
-                        .intern(Origin::Alloc(Site::new(site.owner, site.operation)));
-                    if self.facts.origins.reconfigured.insert(allocation.index()) {
-                        self.facts.mark(Fact::Origin(allocation));
-                    }
+                    self.facts.require_properties(base);
                 }
             }
-            // A boxed callback or first-class reflective builtin can be reached without a direct
-            // edge to its caller.
-            Origin::Input(owner, Port::Parameter(_) | Port::Receiver)
-                if self.instances[owner].invocation.boxed() =>
-            {
+            Origin::Input(owner, Port::Parameter(_) | Port::Receiver) => {
+                let array = self.affects_array(key);
+                if array {
+                    self.facts.require_properties(base);
+                }
+                // Boxed callbacks can be reached without a direct edge to their caller.
+                if !self.instances[owner].invocation.boxed() {
+                    return;
+                }
                 let name = match key {
                     Property::Field(name) => Some(name),
                     _ => None,
@@ -120,7 +127,7 @@ impl Solver<'_, '_> {
                 if self.facts.origins.escaped_accessors.insert(name) {
                     self.facts.mark(Fact::EscapedAccessor(name));
                 }
-                if self.affects_array(key) {
+                if array {
                     self.facts.add_source(DynamicSource::ReconfiguredArray);
                 }
             }
@@ -217,19 +224,26 @@ impl Solver<'_, '_> {
             {
                 solver.reconfigure(base, property);
             }
-            if !solver.facts.write_slot(solver.types, slot, value) {
-                return;
-            }
+            let changed = solver.facts.write_slot(solver.types, slot, value);
             // An erased key and payload invalidate a proof without supplying a layout.
-            if key.overlaps(Member(Data, Property::Element), solver.types)
+            if (changed || solver.types.may_reference(value.ty))
+                && key.overlaps(Member(Data, Property::Element), solver.types)
                 && (key != Member(Data, Property::Any) || value.ty != Ty::DYNAMIC)
                 && let Some(array) = solver.allocation_layout(base)
                 && let Some(loc) = solver.types.array_storage_loc(array)
             {
-                let recursive = matches!(solver.types.kind(array), TyKind::Cell { .. })
-                    && solver.types.kind(value.ty).is_array_cell()
-                    && value.origin == Provenance::one(base);
-                solver.write_cell(loc, if recursive { array } else { value.ty });
+                let (root, stored) = solver.facts.read_layout(loc);
+                if solver.needs_array_properties(owner, stored, value.origin) {
+                    solver.facts.set(root, Ty::DYNAMIC);
+                } else if changed {
+                    let recursive = matches!(solver.types.kind(array), TyKind::Cell { .. })
+                        && solver.types.kind(value.ty).is_array_cell()
+                        && value.origin == Provenance::one(base);
+                    solver.write_cell(loc, if recursive { array } else { value.ty });
+                }
+            }
+            if !changed {
+                return;
             }
             let aliases_field = match key {
                 Member(Data, Property::Index)

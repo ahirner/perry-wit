@@ -6,7 +6,7 @@ verus! {
 broadcast use ascending;
 
 partial_order!(Width, open(crate) self <= b {
-    b is Mixed || ((self, b) matches (Self::Fixed(i), Self::Fixed(j)) && i.range().inside(j.range()))
+    b is Mixed || ((self, b) matches (Self::Fixed(i), Self::Fixed(j)) && i.range().le(j.range()))
 });
 impl Width {
     pub(crate) open spec fn height(self) -> nat { match self { Self::Fixed(i) => i.height(), Self::Mixed => 5 } }

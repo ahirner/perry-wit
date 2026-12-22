@@ -64,7 +64,14 @@ pub(crate) enum Discriminant<'s> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IndexBound {
+    Dense,
+    Length(ExprIdx),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Fact<'s> {
+    Index(IndexBound),
     Tag(Discriminant<'s>, &'s str, bool),
     Array(bool),
     Present(LocalId, Presence),
@@ -399,6 +406,22 @@ impl<'s> Guards<'s> {
             })
     }
 
+    pub(crate) fn bound_index(&mut self, local: LocalId, bound: IndexBound) {
+        self.push(Path::local(local), Fact::Index(bound));
+    }
+
+    pub(crate) fn index_bound(&self, expr: &Expr) -> Option<IndexBound> {
+        let Expr::LocalGet(local) = expr else {
+            return None;
+        };
+        self.facts(&Path::local(*local))
+            .rev()
+            .find_map(|fact| match fact {
+                Fact::Index(limit) => Some(limit),
+                _ => None,
+            })
+    }
+
     pub(crate) fn mark_assigned(&mut self, local: LocalId) {
         if !self.was_assigned(local) {
             self.push(Path::local(local), Fact::Assigned);
@@ -410,11 +433,16 @@ impl<'s> Guards<'s> {
             .any(|fact| matches!(fact, Fact::Assigned))
     }
 
-    /// End the guards on `local`, which is assigned or bound again.
-    pub(crate) fn invalidate_binding(&mut self, local: LocalId) {
+    /// A numeric decrement preserves an upper bound from `i < array.length`.
+    pub(crate) fn invalidate_binding(&mut self, local: LocalId, decrement: bool) {
         self.invalidate(|guard| {
-            (guard.path.root() == local && !matches!(guard.fact, Fact::Assigned))
-                || matches!(guard.fact,Fact::Present(key,_) if key==local)
+            (guard.path.root() == local
+                && match guard.fact {
+                    Fact::Assigned => false,
+                    Fact::Index(IndexBound::Length(_)) => !decrement,
+                    _ => true,
+                })
+                || matches!(guard.fact, Fact::Present(key, _) if key == local)
         });
     }
 

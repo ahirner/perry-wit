@@ -491,7 +491,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else if matches!(view.kind, TemplateKind::ClassConstructor(_)) {
                 // The receiver supplies type arguments. Each construction writes its values
                 // into the same parameter slots and the same rest element cell.
-                if self.types.fixes_layout(declared)
+                if view.class_capture(p_idx).is_some() && self.array_annotation(declared) {
+                    Ty::DYNAMIC
+                } else if self.types.fixes_layout(declared)
                     && (!param.is_rest || matches!(self.types.kind(declared), TyKind::Array(_)))
                 {
                     declared

@@ -219,7 +219,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         self.constrain_slot_layout(inst_id, loc, ty);
-        if !self.types.is_open(storage) || self.types.is_open(existing) {
+        if self.needs_array_properties(inst_id, existing, self.operand(value).origin) {
+            self.facts.set(loc, Ty::DYNAMIC);
+        } else if !self.types.is_open(storage) || self.types.is_open(existing) {
             self.write_joined(inst_id, loc, storage);
         }
         if self

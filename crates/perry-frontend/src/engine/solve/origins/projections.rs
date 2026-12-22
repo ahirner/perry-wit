@@ -527,9 +527,6 @@ impl Solver<'_, '_> {
         use activation::Key;
         match self.key(ty) {
             Key::Name(name) => Some(Property::Field(self.types.intern_name(name.get(self.ctx)))),
-            Key::Number(Some(i)) | Key::IndexName(i) if i >= perry_mir::MAX_DENSE_LENGTH => {
-                Some(Property::Item(i))
-            }
             _ if ty == Ty::SYMBOL => Some(Property::AnySymbol),
             _ => None,
         }
@@ -568,11 +565,7 @@ impl Solver<'_, '_> {
         };
         if let Some(i) = position {
             return match kind {
-                TyKind::Array(_) | TyKind::Cell { .. }
-                    if i < perry_mir::MAX_DENSE_LENGTH as usize =>
-                {
-                    Property::Element
-                }
+                TyKind::Array(_) | TyKind::Cell { .. } => Property::Element,
                 TyKind::ClassInst(_) | TyKind::Object { .. } => {
                     Property::Field(self.types.intern_name(&i.to_string()))
                 }
@@ -663,7 +656,27 @@ impl Solver<'_, '_> {
         answer
     }
 
-    pub(super) fn field_layout(
+    pub(in crate::engine::solve) fn collection_view(
+        &mut self,
+        reader: InstanceId,
+        base: OriginId,
+        key: Selector,
+        declared: Ty,
+    ) -> Ty {
+        if !self.array_annotation(declared) {
+            return declared;
+        }
+        self.facts.subscriptions.read(reader, Fact::Origin(base));
+        if let Some(slot) = self.facts.origins.lookup(base, key) {
+            let item = self.subscribed_value(reader, slot).0;
+            if self.facts.property_array(reader, item.origin) {
+                return Ty::DYNAMIC;
+            }
+        }
+        declared
+    }
+
+    pub(in crate::engine::solve) fn field_layout(
         &mut self,
         reader: InstanceId,
         base: OriginId,
@@ -679,6 +692,7 @@ impl Solver<'_, '_> {
         reader: InstanceId,
         expr: &Expr,
         fields: impl IntoIterator<Item = (Selector, &'a mut Ty)>,
+        project: fn(&mut Self, InstanceId, OriginId, Selector, Ty) -> Ty,
     ) -> Provenance {
         let Some(index) = self.index.expressions.index(expr) else {
             return Provenance::EMPTY;
@@ -688,7 +702,7 @@ impl Solver<'_, '_> {
         });
         for (key, ty) in fields {
             self.for_origins(bases, |solver, base| {
-                *ty = solver.field_layout(reader, base, key, *ty);
+                *ty = project(solver, reader, base, key, *ty);
             });
         }
         bases
@@ -711,28 +725,34 @@ impl Solver<'_, '_> {
         closed.then_some(fields)
     }
 
+    fn array_origin(&mut self, owner: InstanceId, expr: &Expr) -> Option<OriginId> {
+        let index = self.index.expressions.index(expr)?;
+        Some(self.facts.intern(Origin::Alloc(Site::new(
+            owner,
+            Operation::Expression(index),
+        ))))
+    }
+
+    pub(in crate::engine::solve) fn array_object(&mut self, inst: InstanceId, expr: &Expr) -> Ty {
+        if let Some(base) = self.array_origin(inst, expr) {
+            self.facts.require_properties(base);
+        }
+        self.record_site(inst, expr, SiteResolution::ResultType(Ty::DYNAMIC));
+        Ty::DYNAMIC
+    }
+
     pub(in crate::engine::solve) fn array_reconfigured(
         &mut self,
         reader: InstanceId,
         expr: &Expr,
     ) -> bool {
-        let Some(index) = self.index.expressions.index(expr) else {
-            return false;
-        };
-        let allocation = self.facts.intern(Origin::Alloc(Site::new(
-            reader,
-            Operation::Expression(index),
-        )));
-        self.facts
-            .subscriptions
-            .read(reader, Fact::Origin(allocation));
-        if self.facts.origins.reconfigured.contains(allocation.index()) {
-            return true;
-        }
-        self.facts.origins.objects[allocation].visibility.exposed()
-            && self
-                .facts
-                .has_source(reader, DynamicSource::ReconfiguredArray)
+        self.array_origin(reader, expr).is_some_and(|id| {
+            self.facts.property_array(reader, Provenance::one(id))
+                || self.facts.origins.objects[id].visibility.exposed()
+                    && self
+                        .facts
+                        .has_source(reader, DynamicSource::ReconfiguredArray)
+        })
     }
 
     pub(in crate::engine::solve) fn closed_object(
@@ -747,12 +767,13 @@ impl Solver<'_, '_> {
             props
                 .iter_mut()
                 .map(|field| (Member(Data, Property::Field(field.name)), &mut field.ty)),
+            Self::field_layout,
         );
         if !props.is_empty() {
             let origins = &self.facts.origins;
             if origins
                 .ids(bases)
-                .any(|base| origins.reconfigured.contains(base.index()))
+                .any(|base| origins.objects[base].properties == Interest::Ready)
                 || origins
                     .ids(bases)
                     .any(|base| origins.objects[base].visibility.exposed())
@@ -877,6 +898,20 @@ impl Solver<'_, '_> {
         self.observations.operand(source)
     }
 
+    fn bounded_index(&self, base: Provenance, index: &Expr) -> bool {
+        match self.guards.index_bound(index) {
+            Some(IndexBound::Dense) => true,
+            Some(IndexBound::Length(source)) => {
+                self.observations.operand(source).is_some_and(|array| {
+                    self.types.kind(array.ty).is_array()
+                        && matches!(array.origin, Provenance::Known(Members::One(_)))
+                        && array.origin == base
+                })
+            }
+            None => false,
+        }
+    }
+
     pub(super) fn member_effect(
         &mut self,
         site: Site,
@@ -884,6 +919,7 @@ impl Solver<'_, '_> {
         key: Property,
         access: hir_compat::Access,
         ty: Ty,
+        index: Option<&Expr>,
     ) -> Provenance {
         let value = match access {
             hir_compat::Access::Read => {
@@ -899,27 +935,41 @@ impl Solver<'_, '_> {
                 return Provenance::EMPTY;
             }
         };
-        if self.type_may_be_array(base.ty) && self.affects_array(key) {
+        if (self.type_may_be_array(base.ty) || base.ty == Ty::DYNAMIC) && self.affects_array(key) {
             self.record_holes(site.owner, base.origin);
-            let indirect = match key {
-                Property::Item(i) => i >= perry_mir::MAX_DENSE_LENGTH,
+            let runtime = self.index.in_runtime(self.instances[site.owner].template);
+            let sparse = match key {
                 Property::Field(name) if self.types.name_str(name) == "length" => {
                     self.may_be_object(value.ty)
                         || self.types.widened(value.ty) == Ty::STRING
-                        || matches!(access, hir_compat::Access::Assign(expr) if self.sparse_length(expr, value.ty))
+                        || !runtime
+                            && matches!(access, hir_compat::Access::Assign(expr) if self.sparse_length(expr, value.ty))
                 }
-                _ => false,
+                _ => {
+                    let bound = index
+                        .and_then(|expr| self.array_position(expr, self.input_at(site, expr).ty));
+                    !index.is_some_and(|expr| self.bounded_index(base.origin, expr))
+                        && (bound.is_some() || !runtime)
+                        && !perry_mir::ArrayExtent::Index(bound).dense()
+                }
             };
-            if indirect {
-                self.store(
-                    site.owner,
-                    base.origin,
-                    Selector::Reconfigured(key),
-                    Value::scalar(Ty::VOID),
-                );
+            if sparse {
+                if base.origin.is_open() && !runtime {
+                    self.facts.add_source(DynamicSource::ReconfiguredArray);
+                }
+                self.sparse_array(site.owner, base.origin);
             }
         }
         self.property_access(site, base.origin, base, key, PropertyOp::Set(value))
+    }
+
+    pub(super) fn sparse_array(&mut self, owner: InstanceId, array: Provenance) {
+        self.store(
+            owner,
+            array,
+            Selector::Reconfigured(Property::Element),
+            Value::scalar(Ty::VOID),
+        );
     }
 
     pub(super) fn record_holes(&mut self, owner: InstanceId, array: Provenance) {

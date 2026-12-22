@@ -59,7 +59,7 @@ impl Monotone for Range {
     fn join(self, other: Self) -> Self {
         match (self, other) {
             (Self::Bottom, x) | (x, Self::Bottom) => x,
-            (Self::Bounds(a), Self::Bounds(b)) => Self::Bounds(a.hull(b)),
+            (Self::Bounds(a), Self::Bounds(b)) => Self::Bounds(a.join(b)),
             _ => Self::Unknown,
         }
     }
@@ -98,7 +98,7 @@ impl Fact {
     pub(super) fn needs_numeric(self, preserves_integer: bool) -> bool {
         match self {
             Self::Integer(i) => {
-                !preserves_integer && !i.limits().within(Interval::CONSECUTIVE_DOUBLES)
+                !preserves_integer && !i.limits().is_subset_of(Interval::CONSECUTIVE_DOUBLES)
             }
             _ => self == Self::Numeric,
         }
