@@ -13,14 +13,14 @@ pub(crate) open spec fn projection<K, T>(result: Carrier<T>, cases: Seq<(K, Opti
         Some((c.0, c.1.is_some()))
     } else { None })
 }
-pub(crate) open spec fn aligned<T, V>(cases: Seq<(String, Option<T>)>, slots: Map<String, V>) -> Seq<(T, Option<V>)> {
-    cases.filter_map(|c: (String, Option<T>)| match c.1 {
-        None => None,
-        Some(t) => {
-            let present = exists |k: String| #[trigger] slots.contains_key(k) && k@ == c.0@;
-            let name = choose |k: String| #[trigger] slots.contains_key(k) && k@ == c.0@;
-            Some((t, if present { Some(slots[name]) } else { None }))
-        }
+pub(crate) open spec fn aligned<T, V>(
+    cases: Seq<(String, Option<T>)>, slots: Map<String, V>, n: int) -> Seq<(usize, T, V)> {
+    Seq::new(cases.len(), |i: int| i as usize).take(n).filter_map(|i: usize| {
+        let field = cases[i as int];
+        if field.1.is_some() && exists |k: String| #[trigger] slots.contains_key(k) && k@ == field.0@ {
+            let name = choose |k: String| #[trigger] slots.contains_key(k) && k@ == field.0@;
+            Some((i, field.1.unwrap(), slots[name]))
+        } else { None }
     })
 }
 

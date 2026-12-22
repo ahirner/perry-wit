@@ -91,9 +91,7 @@ pub(super) struct Object {
 }
 
 enum Contents {
-    Record(Slots),
-    Cases(TypeHandle, Slots),
-    Promise(CellId),
+    Fields(TypeHandle, Slots),
     Array {
         element: CellId,
         length: Range,
@@ -105,8 +103,8 @@ enum Contents {
 impl Contents {
     fn slots(&self) -> Slots {
         match self {
-            Self::Record(slots) | Self::Cases(_, slots) => *slots,
-            Self::Array { element, .. } | Self::Promise(element) => Slots {
+            Self::Fields(_, slots) => *slots,
+            Self::Array { element, .. } => Slots {
                 start: *element,
                 end: element.0 + 1,
             },
@@ -317,38 +315,28 @@ impl Solver {
 
     fn contents(&mut self, ctx: &Context, ty: TypeHandle, open: bool) -> Result<Contents> {
         let view = ty.deref(ctx);
-        if view.is::<RecordType>() || view.is::<VariantType>() || view.is::<ValueUnionType>() {
-            let start = CellId(self.analysis.heap.cells.len());
-            if let Some(record) = view.downcast_ref::<RecordType>() {
-                for &(_, field) in record.fields()? {
-                    self.heap_cell(field);
-                }
-            } else {
-                let variant = VariantType::of(ctx, ty)?;
-                for (_, field) in variant.payloads() {
-                    self.heap_cell(field);
-                }
-            }
-            let fields = Slots {
-                start,
-                end: self.analysis.heap.cells.len(),
-            };
-            Ok(if view.is::<RecordType>() {
-                Contents::Record(fields)
-            } else {
-                Contents::Cases(ty, fields)
-            })
-        } else if let Some(promise) = view.downcast_ref::<PromiseType>() {
-            Ok(Contents::Promise(self.heap_cell(promise.value())))
-        } else {
-            let array = TypedHandle::<ArrayType>::from_handle(ty, ctx)?;
-            Ok(Contents::Array {
-                element: self.heap_cell(array.deref(ctx).element()),
+        if let Some(array) = view.downcast_ref::<ArrayType>() {
+            return Ok(Contents::Array {
+                element: self.heap_cell(array.element()),
                 length: Range::Bottom,
                 holes: open,
                 readers: Readers::new(),
-            })
+            });
         }
+        let start = CellId(self.analysis.heap.cells.len());
+        if let Some(record) = view.downcast_ref::<RecordType>() {
+            for &(_, field) in record.fields()? {
+                self.heap_cell(field);
+            }
+        } else if let Some(promise) = view.downcast_ref::<PromiseType>() {
+            self.heap_cell(promise.value());
+        } else {
+            for (_, payload) in VariantType::of(ctx, ty)?.payloads() {
+                self.heap_cell(payload);
+            }
+        }
+        let end = self.analysis.heap.cells.len();
+        Ok(Contents::Fields(ty, Slots { start, end }))
     }
 
     /// Recursive references have one finite set of positions. Allocations keep their own facts.
@@ -376,11 +364,7 @@ impl Solver {
         for slot in fields.iter() {
             if let Some(child) = self.recursive_layout(ctx, self.analysis.heap[slot].ty)? {
                 let ty = present_type(ctx, self.analysis.heap[slot].ty);
-                if ty.deref(ctx).is::<VariantType>() || ty.deref(ctx).is::<ValueUnionType>() {
-                    self.bind_cases(ctx, slot, ty, child)?;
-                } else {
-                    self.constrain_layout(slot, Layout::Slots(child))?;
-                }
+                self.bind_fields(ctx, slot, ty, child)?;
             }
         }
         Ok(Some(fields))
@@ -544,13 +528,16 @@ impl Solver {
         Ok(())
     }
 
-    fn bind_cases(
+    fn bind_fields(
         &mut self,
         ctx: &Context,
         cell: CellId,
         ty: TypeHandle,
         fields: Slots,
     ) -> Result<()> {
+        if !ty.deref(ctx).is::<VariantType>() && !ty.deref(ctx).is::<ValueUnionType>() {
+            return self.constrain_layout(cell, Layout::Slots(fields));
+        }
         let variant = VariantType::of(ctx, ty)?;
         for ((tag, _), field) in variant.payloads().zip(fields.iter()) {
             self.bind_case(cell, tag, field)?;
@@ -560,7 +547,7 @@ impl Solver {
 
     fn bind_object(&mut self, ctx: &Context, cell: CellId, object: ObjectId) -> Result<()> {
         match self.analysis.heap[object].contents {
-            Contents::Cases(ty, fields) => self.bind_cases(ctx, cell, ty, fields),
+            Contents::Fields(ty, fields) => self.bind_fields(ctx, cell, ty, fields),
             ref contents => self.constrain_layout(cell, Layout::Slots(contents.slots())),
         }
     }

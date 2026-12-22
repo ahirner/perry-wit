@@ -242,7 +242,7 @@ impl Solver {
                     }
                     let mut aliases = self.aliases(from, reader);
                     while let Some(object) = aliases.next(&self.analysis.heap) {
-                        let Contents::Cases(allocated, fields) =
+                        let Contents::Fields(allocated, fields) =
                             self.analysis.heap[object].contents
                         else {
                             return pliron::verify_err_noloc!(crate::variants::InvalidVariant);

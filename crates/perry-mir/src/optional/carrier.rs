@@ -75,17 +75,17 @@ impl<T: Eq + Structural> Carrier<T> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(out => requires hash_map_inv(slots),
-    ensures out@ == aligned(cases@, slots@)))]
+    ensures out@ == aligned(cases@, slots@, cases.len() as int)))]
 pub(crate) fn payload_layouts<T: Copy, V: Copy>(
     cases: &[(String, Option<T>)],
     slots: &HashMap<String, V>,
-) -> Vec<(T, Option<V>)> {
+) -> Vec<(usize, T, V)> {
     let mut placed = Vec::new();
     #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant
-        placed@ == aligned(cases@.take(it.index@ as int), slots@)))]
-    for (name, payload) in cases {
-        if let Some(ty) = payload {
-            placed.push((*ty, slots.get(name).copied()));
+        placed@ == aligned(cases@, slots@, it.index@ as int)))]
+    for (i, (tag, payload)) in cases.iter().enumerate() {
+        if let (Some(ty), Some(&slot)) = (payload, slots.get(tag)) {
+            placed.push((i, *ty, slot));
         }
     }
     placed
