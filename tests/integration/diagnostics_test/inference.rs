@@ -125,6 +125,11 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
             "requires the runtime to call a guest function",
         ),
         (
+            "export function run(): number { const it = [1].values(); it.map(x => x); return 1; }",
+            "it.map(x => x)",
+            "passing a callback to runtime 'map' requires the runtime to call a guest function",
+        ),
+        (
             "export function run(): number { process.nextTick(() => {}); return 1; }",
             "process.nextTick(() => {})",
             "process.nextTick is not supported",
@@ -156,6 +161,14 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
          export function run():number { const process=new Counter(); return process.nextTick(sum(n=>n+1)); }",
         "shadow.ts",
     )?;
+    let mut installed = crate::core_program::Program::new(
+        "export function run(): number {
+            const it = [2].values(), alias = it;
+            alias.map = function (f) { return f(this.next().value); };
+            return it.map(x => x + 1);
+        }",
+    );
+    assert_eq!(installed.call("run", &[]).0[0].unwrap_f64(), 3.0);
     let array_callback = "function first(f:(n:number)=>number[][]) {return f(3)[0][0];}";
     let source = format!(
         "{array_callback} export function run() {{return first(n => [n].map(x => [x].map(y => y + 3)));}}"

@@ -317,8 +317,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut resolver = Resolver::new(self.ctx, self.decls, self.types);
         let reflective = |id: ClassInstId| classes[id].mode.reflective();
         let TyKind::Union(span) = resolver.types.kind(ty) else {
-            return resolver.boxed_member(ty, reflective)
-                || resolver.types.kind(ty).iterator_view(self.ctx).is_some();
+            return resolver.boxed_member(ty, reflective);
         };
         let members = resolver.types.ty_slice(span).to_vec();
         resolver.union_family(&members, reflective) == UnionFamily::Boxed
@@ -630,12 +629,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::DYNAMIC);
         }
         if self.record_shape(stripped).is_some() {
-            let name = self.types.intern_name(property);
-            if self.has_property(
-                s.inst,
-                self.operand(object).origin,
-                origins::Probe::Field(name),
-            ) {
+            if self.has_field(s.inst, object, property) {
                 self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
                 return Ok(Ty::DYNAMIC);
             }
@@ -734,6 +728,24 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(())
     }
 
+    fn has_field(&mut self, inst: InstanceId, object: &'h Expr, property: &str) -> bool {
+        let name = self.types.intern_name(property);
+        self.has_property(
+            inst,
+            self.operand(object).origin,
+            origins::Probe::Field(name),
+        )
+    }
+
+    fn iterator_member(&mut self, inst: InstanceId, site: &'h Expr, property: &str) -> bool {
+        // Delegation can request a missing method. Other methods need a visible write.
+        self.index
+            .method_template(&[Home::GeneratorPrototype], BuiltinKey::Name(property))
+            .is_some()
+            || hir_compat::member(site)
+                .is_some_and(|(object, _)| self.has_field(inst, object, property))
+    }
+
     pub(super) fn member_type(
         &mut self,
         inst: InstanceId,
@@ -743,7 +755,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         class: Option<ClassInstId>,
     ) -> Result<Option<Ty>> {
         let reflective_class = class.is_some_and(|id| self.reflective_instance(inst, id));
-        let boxed = self.boxed_members(stripped) || reflective_class;
+        let boxed = self.boxed_members(stripped)
+            || reflective_class
+            || self.types.kind(stripped).iterator_view(self.ctx).is_some()
+                && self.iterator_member(inst, site, property);
         if stripped == Ty::OPEN || boxed {
             self.record_site(inst, site, SiteResolution::DynamicMember(None));
         }
