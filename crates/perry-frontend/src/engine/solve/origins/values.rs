@@ -212,7 +212,7 @@ impl<'h> Solver<'h, '_> {
         if matches!(view.property_call, Some(PropertyCall::MapGet)) {
             let receiver = self.receiver_origin(inst);
             let value = self.load(
-                Site::new(inst, Operation::Builtin(Home::MapPrototype, None)),
+                Site::new(inst, Operation::MapValue),
                 receiver,
                 Selector::CollectionValue,
             );

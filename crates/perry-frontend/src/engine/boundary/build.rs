@@ -128,18 +128,22 @@ impl<'h> ModuleIndex<'h> {
             };
             idx.views[tid].js_name = js_name.into();
         }
-        for (home, name, call) in [
-            (Home::ObjectConstructor, "assign", PropertyCall::Assign),
-            (Home::Reflect, "set", PropertyCall::Set),
-            (Home::Reflect, "get", PropertyCall::Get),
-            (Home::MapPrototype, "get", PropertyCall::MapGet),
-            (Home::MapPrototype, "set", PropertyCall::MapSet),
-            (Home::SetPrototype, "add", PropertyCall::SetAdd),
-        ] {
-            if let Some(id) = script_member(&[home], BuiltinKey::Name(name))
-                .and_then(|member| idx.runtime_functions.get(member))
-            {
-                idx.views[*id].property_call = Some(call);
+        for builtin in BUILTINS {
+            let (BuiltinKey::Name(key), BoxedBuiltin::Script(body)) = (builtin.key, builtin.action)
+            else {
+                continue;
+            };
+            let call = match (builtin.home, key) {
+                (Home::ObjectConstructor, "assign") => PropertyCall::Assign,
+                (Home::Reflect, "set") => PropertyCall::Set,
+                (Home::Reflect, "get") => PropertyCall::Get,
+                (Home::MapPrototype | Home::WeakMapPrototype, "get") => PropertyCall::MapGet,
+                (Home::MapPrototype | Home::WeakMapPrototype, "set") => PropertyCall::MapSet,
+                (Home::SetPrototype, "add") => PropertyCall::SetAdd,
+                _ => continue,
+            };
+            if let Some(&id) = idx.runtime_functions.get(body) {
+                idx.views[id].property_call = Some(call);
             }
         }
 

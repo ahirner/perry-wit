@@ -55,6 +55,7 @@ pub(super) enum Operation<H> {
     Recursive,
     Step(ExprIdx),
     Pack(ArgumentPack),
+    MapValue,
     Builtin(H, Option<ExprIdx>),
 }
 

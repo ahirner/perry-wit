@@ -48,11 +48,16 @@ fn property_reads_preserve_identity_effects_and_absence() -> anyhow::Result<()> 
         r#"
         export function indirect(): number {
             const items = [1];
-            function install(xs: any) { xs[Symbol.iterator] = () => [7].values(); }
+            const row: any = { value: { x: 1 } };
+            function install(xs: any, target: any) {
+                target.value = 6;
+                xs[Symbol.iterator] = () => [7].values();
+            }
             const callbacks: any = new WeakMap();
             const key = {};
             callbacks.set(key, install);
-            callbacks.get(key)(items);
+            callbacks.get(key)(items, row);
+            if (row.value !== 6) return -2;
             for (const n of items) return n;
             return -1;
         }
