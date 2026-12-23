@@ -18,6 +18,7 @@ pub(crate) struct Transfer {
 }
 
 impl Transfer {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).accepts(target), old(readers).ready(), ensures old(self).offered(*final(self), target, key), old(self).informs(*old(readers), old(ready)@, *final(self), *final(readers), final(ready)@)))]
     fn offer(
         &mut self,
         target: InventoryId,
@@ -39,6 +40,7 @@ impl Transfer {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).settled(source), old(readers).ready(), ensures old(self).published(*final(self), source, key), old(self).informs(*old(readers), old(ready)@, *final(self), *final(readers), final(ready)@)))]
     pub(super) fn publish(
         &mut self,
         source: InventoryId,
@@ -47,14 +49,18 @@ impl Transfer {
         ready: &mut Worklist,
     ) {
         self.offer(source, key, readers, ready);
-        while let Some((source, key)) = self.jobs.pop() {
-            for i in 0..self.rows[source].consumers.len() {
-                let target = self.rows[source].consumers.read(i);
-                self.offer(target, key, readers, ready);
+        #[cfg_attr(verus_keep_ghost, verus_spec(invariant old(self).draining(*self, source, key), old(self).informs(*old(readers), old(ready)@, *self, *readers, ready@), decreases self.slack()))]
+        while let Some((from, export)) = self.jobs.pop() {
+            proof_decl! { let ghost popped = *self; }
+            #[cfg_attr(verus_keep_ghost, verus_spec(invariant popped.serving(*self, from, export, i as int), old(self).informs(*old(readers), old(ready)@, *self, *readers, ready@)))]
+            for i in 0..self.rows[from].consumers.len() {
+                let target = self.rows[from].consumers.read(i);
+                self.offer(target, export, readers, ready);
             }
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).settled(source), old(self).settled(target), old(readers).ready(), ensures old(self).attached(*final(self), source, target), old(self).informs(*old(readers), old(ready)@, *final(self), *final(readers), final(ready)@)))]
     pub(super) fn subscribe(
         &mut self,
         source: InventoryId,
@@ -63,6 +69,7 @@ impl Transfer {
         ready: &mut Worklist,
     ) {
         if self.rows[source].consumers.insert(target) {
+            #[cfg_attr(verus_keep_ghost, verus_spec(invariant old(self).replaying(*self, source, target, i as int), old(self).informs(*old(readers), old(ready)@, *self, *readers, ready@)))]
             for i in 0..self.rows[source].exports.len() {
                 let key = self.rows[source].exports.read(i);
                 self.publish(target, key, readers, ready);

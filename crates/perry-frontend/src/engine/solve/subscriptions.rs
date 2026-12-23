@@ -15,7 +15,6 @@ pub(super) struct Subscriptions {
     pub(super) cache: HashMap<Provenance, ShapeReads>,
 }
 
-#[derive(Default)]
 pub(super) struct Dependency {
     pub(super) readers: Vec<Reader>,
     pub(super) recent: usize,
@@ -23,8 +22,19 @@ pub(super) struct Dependency {
     pub(super) delivery: Delivery,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(row => ensures row.readers@ == Seq::<Reader>::empty(), row.projected.is_none(), row.delivery == Delivery::Never))]
+fn empty_dependency() -> Dependency {
+    Dependency {
+        readers: Vec::new(),
+        recent: 0,
+        projected: None,
+        delivery: Delivery::Never,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(i => requires ordered(old(readers)@), ensures inserted(old(readers)@, final(readers)@, reader, i)))]
 fn insert_reader(readers: &mut Vec<Reader>, reader: Reader) -> usize {
-    match readers.binary_search_by_key(&reader.priority(), |r| r.priority()) {
+    match readers.binary_search(&reader) {
         Ok(i) => i,
         Err(i) => {
             readers.insert(i, reader);
@@ -34,6 +44,7 @@ fn insert_reader(readers: &mut Vec<Reader>, reader: Reader) -> usize {
 }
 
 impl Subscriptions {
+    #[cfg_attr(verus_keep_ghost, verus_spec(ensures old(self).finished(*final(self))))]
     pub(super) fn finish_evaluation(&mut self) {
         self.cache.clear();
         // Reusing a number can only cause an extra invalidation.
@@ -42,6 +53,7 @@ impl Subscriptions {
     }
 
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.current(owner)))]
     pub(super) fn reader(&self, owner: InstanceId) -> Reader {
         match self.active_site {
             Some(site) if site.0 == owner => Reader::at(site),
@@ -50,11 +62,12 @@ impl Subscriptions {
     }
 
     #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).ready(), ensures old(self).subscribed(*final(self), owner, fact, project, out)))]
     pub(super) fn subscribe(&mut self, owner: InstanceId, fact: Fact, project: bool) -> Delivery {
         let reader = self.reader(owner);
         let evaluation = self.evaluation;
         let (kind, id) = fact.key();
-        let row = materialize(&mut self.rows[kind], id, Dependency::default);
+        let row = materialize(&mut self.rows[kind], id, empty_dependency);
         if row.recent >= row.readers.len() || row.readers[row.recent] != reader {
             row.recent = insert_reader(&mut row.readers, reader);
         }
@@ -64,6 +77,7 @@ impl Subscriptions {
         row.delivery
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).ready(), ensures old(self).announced(*final(self), fact, phase, old(pending)@, final(pending)@)))]
     pub(super) fn announce(
         &mut self,
         pending: &mut Worklist,
@@ -75,7 +89,7 @@ impl Subscriptions {
         let entries = &mut self.rows[kind];
         let row = match phase {
             Some(execution) => {
-                let row = materialize(entries, id, Dependency::default);
+                let row = materialize(entries, id, empty_dependency);
                 if !row.delivery.advance(execution.delivery()) {
                     return;
                 }
@@ -89,6 +103,7 @@ impl Subscriptions {
         if let Some(row) = row {
             let mut current = None;
             let readers = row.readers.as_slice();
+            #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant pending@ =~= old(pending)@.union(readers@.take(it.index@).to_set()), current == retained(active, readers@.take(it.index@).to_set())))]
             for &reader in readers {
                 pending.insert(reader);
                 if active == Some(reader) {

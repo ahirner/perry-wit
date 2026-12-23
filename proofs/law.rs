@@ -1,0 +1,43 @@
+use vstd::prelude::*;
+verus! {
+pub broadcast proof fn pop_push<T>(s: Seq<T>)
+    requires s.len() > 0,
+    ensures (#[trigger] s.subrange(0, s.len() - 1)).push(s.last()) =~= s,
+{}
+
+pub broadcast proof fn any_here<T>(s: Seq<T>, i: int, p: spec_fn(T) -> bool)
+    requires 0 <= i < s.len(),
+    ensures (#[trigger] s.take(i).any(p)) || p(s[i]) ==> s.any(p),
+{
+    if s.take(i).any(p) { let j = choose |j: int| 0 <= j < i && #[trigger] p(s.take(i)[j]); assert(p(s[j])); }
+}
+
+pub open spec fn total<T>(s: Seq<T>, f: spec_fn(T) -> nat) -> nat decreases s.len() {
+    if s.len() == 0 { 0 } else { total(s.drop_last(), f) + f(s.last()) }
+}
+pub broadcast proof fn total_update<T>(s: Seq<T>, i: int, x: T, f: spec_fn(T) -> nat)
+    requires 0 <= i < s.len(),
+    ensures #[trigger] total(s.update(i, x), f) + f(s[i]) == total(s, f) + f(x),
+    decreases s.len(),
+{
+    let z = s.update(i, x);
+    if i == s.len() - 1 { assert(z.drop_last() =~= s.drop_last()); }
+    else { assert(z.drop_last() =~= s.drop_last().update(i, x)); total_update(s.drop_last(), i, x, f); }
+}
+
+pub trait Order: Sized + Structural {
+    spec fn le(self, rhs: Self) -> bool;
+    proof fn ordered(self, b: Self, c: Self)
+        ensures self.le(self), self.le(b) && b.le(self) ==> self == b, self.le(b) && b.le(c) ==> self.le(c);
+}
+pub open spec fn least<T: Order>(a: T, b: T, j: T) -> bool {
+    a.le(j) && b.le(j) && forall |u: T| a.le(u) && b.le(u) ==> #[trigger] j.le(u)
+}
+pub broadcast proof fn dominated<T: Order>(a: T, b: T, j: T)
+    requires #[trigger] least(a, b, j),
+    ensures a.le(b) <==> j == b, b.le(a) <==> j == a,
+{
+    a.ordered(b, j); b.ordered(a, j); j.ordered(a, b); j.ordered(b, a);
+}
+pub broadcast proof fn reflexive<T: Order>(x: T) ensures #[trigger] x.le(x) { x.ordered(x, x); }
+}

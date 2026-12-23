@@ -9,6 +9,7 @@ use crate::engine::types::{NameId, OriginId, OriginSetId, Ty, TyKind, TypeTable,
 use pliron::context::Context;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum CallProbe {
     Known,
     Opaque,
@@ -33,6 +34,7 @@ impl CallProbe {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Probe {
     Field(NameId),
     Method(Property),
@@ -47,6 +49,7 @@ pub(super) enum Inventory {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Part {
     Data,
     Getter,
@@ -54,6 +57,7 @@ pub(super) enum Part {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Property {
     Field(NameId),
     Argument(u32),
@@ -75,6 +79,7 @@ pub(super) enum Write {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Selector {
     Member(Part, Property),
     Reentry,
@@ -107,6 +112,7 @@ pub(super) enum Selector {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Change {
     /// A guest write may shadow a built-in property.
     Protocol,
@@ -128,6 +134,7 @@ pub(super) struct Writer {
 pub(super) struct Changes(Vec<Vec<Edit>>);
 
 impl Changes {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.valid(), old(subs).ready(), finite(rows), ensures self.probed(types, reader, target is Effects, key, rows.remaining(), *old(subs), *final(subs), out)))]
     pub(super) fn probe(
         &self,
         types: &TypeTable,
@@ -140,6 +147,7 @@ impl Changes {
         let residual = matches!(target, Fact::Effects(_));
         let mut reentry = false;
         let mut opaque = false;
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(), scanned(types, residual, key, it.seq().take(it.index@), opaque, reentry)))]
         for (field, _) in rows {
             if key.overlaps(field, types) {
                 if !residual || !field.erases_origin() {
@@ -162,6 +170,7 @@ impl Changes {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(), old(subs).ready(), ensures old(self).installed(*final(self), site, base, local, field, *old(subs), *final(subs), old(jobs)@, final(jobs)@)))]
     pub(super) fn install(
         &mut self,
         site: Writer,
@@ -193,6 +202,7 @@ impl Changes {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).valid(), old(subs).ready(), ensures old(self).recorded(*final(self), kind, key, *old(subs), *final(subs), old(jobs)@, final(jobs)@)))]
     pub(super) fn record(
         &mut self,
         kind: Change,
@@ -209,6 +219,7 @@ impl Changes {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires self.valid(), old(subs).ready(), ensures self.observed(types, kind, key, *old(subs), *final(subs), owner, out)))]
     pub(super) fn observes(
         &self,
         types: &TypeTable,
@@ -228,6 +239,7 @@ impl Changes {
         self.touches(types, kind, key, Some(id))
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == self.known(types, kind, key, name)))]
     fn touches(
         &self,
         types: &TypeTable,
@@ -238,6 +250,7 @@ impl Changes {
         let Some(row) = self.0.get(Fact::Property(name).key().1) else {
             return false;
         };
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant !matched(types, row@.take(it.index@), kind, key)))]
         for &(change, stored) in row {
             if kind == change && stored.overlaps(key, types) {
                 return true;
@@ -248,6 +261,7 @@ impl Changes {
 }
 
 impl Property {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.bucket()))]
     pub(super) fn bucket(self) -> Option<NameId> {
         match self {
             Self::Field(id) | Self::Symbol(id) => Some(id),
@@ -262,6 +276,7 @@ impl Property {
             Self::Any
         }
     }
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns overlap(types, self, other)))]
     pub(super) fn overlaps(self, other: Self, types: &TypeTable) -> bool {
         use Property::*;
         match (self, other) {
@@ -293,6 +308,7 @@ impl Write {
 
 use Part::Data;
 impl Selector {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.erases_origin()))]
     pub(super) fn erases_origin(self) -> bool {
         use Property::*;
         match self {
@@ -303,6 +319,7 @@ impl Selector {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |t: &TypeTable, q: Selector| keyed(q) && #[trigger] sees(t, q, self) ==> out || indexed(q, self)))]
     pub(super) fn answers_other_keys(self) -> bool {
         match self {
             Self::Member(_, key) | Self::Absent(key) | Self::Reconfigured(key) => {
@@ -313,6 +330,7 @@ impl Selector {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns sees(types, self, other)))]
     pub(super) fn overlaps(self, other: Self, types: &TypeTable) -> bool {
         use Selector::*;
         match (self, other) {
@@ -416,6 +434,7 @@ impl Provenance {
 }
 
 impl Property {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.unresolved()))]
     pub(super) fn unresolved(self) -> Self {
         match self {
             Self::Argument(_) => Self::Any,
@@ -464,12 +483,14 @@ impl Selector {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires finite(candidates), ensures exclusive(types, field, candidates.remaining(), out)))]
 pub(super) fn exclusive_data(
     types: &TypeTable,
     field: Property,
     candidates: impl Iterator<Item = (Selector, LocId)>,
 ) -> Option<LocId> {
     let mut slot = None;
+    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(), sole(types, field, it.seq().take(it.index@), slot)))]
     for (selector, id) in candidates {
         match selector {
             Selector::Member(Part::Data, k) if k == field => slot = Some(id),

@@ -1,7 +1,47 @@
-use vstd::prelude::*;
+#![crate_name = "perry"]
+#![feature(proc_macro_hygiene)]
+#![allow(dead_code, unused_imports)]
 
-verus! {
-proof fn smoke(n: nat)
-    ensures n < n + 1,
-{}
+macro_rules! checked {
+    ($name:ident, $($file:literal),+) => {
+        #[vstd::prelude::verus_verify]
+        #[verifier::loop_isolation(false)]
+        mod $name { use vstd::{prelude::*, std_specs::iter::IteratorSpec as _}; $(include!($file);)+ }
+    };
 }
+
+extern crate self as perry_mir;
+extern crate self as pliron;
+use crate as engine;
+use crate as solve;
+
+mod adapters;
+mod law;
+use adapters::*;
+mod types { pub(crate) use crate::{adapters::*, dense::materialize}; }
+use vstd::prelude::verus;
+verus! {
+pub open spec fn work() -> bool { !cfg!(ignore_work) }
+pub open spec fn space() -> bool { !cfg!(ignore_space) }
+}
+
+checked!(join, "../runtime/abi/src/join.rs", "join.rs");
+checked!(execution, "../crates/perry-frontend/src/narrowing/execution.rs", "execution.rs");
+use execution::{Delivery, Execution};
+checked!(events, "../crates/perry-frontend/src/engine/solve/events.rs");
+use events::Reader;
+checked!(property, "../crates/perry-frontend/src/engine/solve/property.rs", "property.rs");
+use property::{Part, Property, Provenance};
+type Key = (Part, Property);
+#[verifier::loop_isolation(false)]
+mod dense {
+    use vstd::{prelude::*, std_specs::iter::IteratorSpec as _};
+    include!("../crates/perry-frontend/src/engine/types/idx/dense.rs");
+    include!("dense.rs");
+}
+checked!(subscriptions, "../crates/perry-frontend/src/engine/solve/subscriptions.rs", "subscriptions.rs");
+type Worklist = adapters::Pending<Reader>;
+mod scheduling { pub(crate) use crate::Worklist; }
+mod sites { pub(crate) use crate::adapters::{Invocation, supplied}; pub(crate) type Actuals<'a> = crate::adapters::Supplied<'a, crate::property::Value>; }
+mod facts { pub(crate) use crate::subscriptions::Subscriptions; }
+checked!(transfer, "../crates/perry-frontend/src/engine/solve/origins/inventory/transfer.rs", "transfer.rs");

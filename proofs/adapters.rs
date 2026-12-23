@@ -1,0 +1,143 @@
+#![verus::trusted]
+use vstd::{prelude::*, std_specs::core::IndexSpecImpl};
+use std::marker::PhantomData;
+
+macro_rules! ids {
+    ($($name:ident)*) => { verus! { $(
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord, StructuralEq)]
+        pub struct $name(pub u32);
+        impl Idx for $name {
+            open spec fn at(self) -> usize { self.0 as usize }
+            fn index(self) -> usize { self.0 as usize }
+        }
+    )* } };
+}
+ids!(ClassId InstanceId InvocationId LocId TemplateId Ty ExprIdx InventoryId NameId OriginId OriginSetId LocalIdx);
+pub type LocalId = u32;
+
+pub type HashMap<K, V> = std::collections::HashMap<K, V>;
+
+verus! {
+global size_of usize == 8;
+
+pub trait Idx: Copy {
+    spec fn at(self) -> usize;
+    #[verifier::when_used_as_spec(at)]
+    fn index(self) -> (i: usize) returns self.at();
+}
+
+#[verifier::reject_recursive_types(I)]
+pub struct IdxVec<I, T> { pub data: Vec<T>, pub key: PhantomData<I> }
+impl<I, T> View for IdxVec<I, T> {
+    type V = Seq<T>;
+    open spec fn view(&self) -> Seq<T> { self.data@ }
+}
+impl<I, T> Default for IdxVec<I, T> {
+    fn default() -> Self { IdxVec { data: Vec::new(), key: PhantomData } }
+}
+impl<I: Idx, T> IndexSpecImpl<I> for IdxVec<I, T> {
+    open spec fn index_req(&self, i: &I) -> bool { i.at() < self@.len() }
+}
+impl<I: Idx, T> std::ops::Index<I> for IdxVec<I, T> {
+    type Output = T;
+    fn index(&self, i: I) -> (out: &T) ensures *out == self@[i.at() as int] { &self.data[i.index()] }
+}
+impl<I: Idx, T> std::ops::IndexMut<I> for IdxVec<I, T> {
+    fn index_mut(&mut self, i: I) -> (out: &mut T)
+        ensures *out == old(self)@[i.at() as int], final(self)@ == old(self)@.update(i.at() as int, *final(out)),
+    { &mut self.data[i.index()] }
+}
+
+pub ghost struct Trace<T> { pub items: Seq<T>, pub offers: nat, pub reads: nat }
+#[verifier::external_body]
+#[verifier::reject_recursive_types(T)]
+pub struct Log<T>(PhantomData<T>);
+impl<T> View for Log<T> { type V = Trace<T>; uninterp spec fn view(&self) -> Trace<T>; }
+impl<T> Default for Log<T> {
+    #[verifier::external_body]
+    fn default() -> (out: Self) ensures out@ == (Trace { items: Seq::<T>::empty(), offers: 0, reads: 0 }) { unimplemented!() }
+}
+impl<T: Copy> Log<T> {
+    #[verifier::external_body]
+    pub fn insert(&mut self, x: T) -> (fresh: bool)
+        ensures fresh == !old(self)@.items.contains(x), final(self)@.items.len() <= usize::MAX,
+            final(self)@ == (Trace {
+                items: if fresh { old(self)@.items.push(x) } else { old(self)@.items },
+                offers: old(self)@.offers + 1, reads: old(self)@.reads }),
+    { unimplemented!() }
+    #[verifier::external_body]
+    pub fn len(&self) -> (n: usize) ensures n == self@.items.len() { unimplemented!() }
+    #[verifier::external_body]
+    pub fn read(&mut self, i: usize) -> (x: T)
+        requires i < old(self)@.items.len(),
+        ensures x == old(self)@.items[i as int],
+            final(self)@ == (Trace { reads: old(self)@.reads + 1, ..old(self)@ }),
+    { unimplemented!() }
+}
+
+#[verifier::external_body]
+#[verifier::reject_recursive_types(T)]
+pub struct Pending<T>(PhantomData<T>);
+impl<T> View for Pending<T> { type V = Set<T>; uninterp spec fn view(&self) -> Set<T>; }
+impl<T> Pending<T> {
+    #[verifier::external_body]
+    pub fn insert(&mut self, job: T) ensures final(self)@ == old(self)@.insert(job) { unimplemented!() }
+}
+
+pub uninterp spec fn before<T>(a: T, b: T) -> bool;
+pub open spec fn ordered<T>(s: Seq<T>) -> bool { forall |i: int, j: int| 0 <= i < j < s.len() ==> before(#[trigger] s[i], #[trigger] s[j]) }
+pub assume_specification<T: Ord>[ <[T]>::binary_search ](s: &[T], x: &T) -> (r: Result<usize, usize>)
+    requires ordered(s@),
+    ensures match r {
+        Ok(i) => i < s@.len() && s@[i as int] == *x,
+        Err(i) => i <= s@.len() && ordered(s@.insert(i as int, *x)),
+    };
+}
+verus! {
+impl Ty { pub const BOTTOM: Self = Ty(0); pub const NEVER: Self = Ty(1); pub const BOOLEAN: Self = Ty(2);
+    pub const STRING: Self = Ty(3); pub const DYNAMIC: Self = Ty(4); }
+pub struct ShapeReads;
+
+#[verifier::external_body]
+pub struct TypeTable;
+#[derive(Clone, Copy)]
+pub enum TyKind { Object { props: u32, index: Option<Ty> }, ClassInst(u32), Literal(u32), Other }
+impl TypeTable {
+    pub uninterp spec fn spelling(&self, name: NameId) -> Seq<u8>;
+    #[verifier::external_body]
+    pub fn bytes(&self, name: NameId) -> (s: &[u8]) ensures s@ == self.spelling(name) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn numeric(&self, name: NameId) -> bool returns numeral(self.spelling(name)) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn kind(&self, ty: Ty) -> TyKind { unimplemented!() }
+    #[verifier::external_body]
+    pub fn intern_symbol(&mut self, ctx: &context::Context, name: u32) -> NameId { unimplemented!() }
+}
+pub uninterp spec fn numeral(key: Seq<u8>) -> bool;
+#[verifier::external_body]
+pub broadcast proof fn interned(t: &TypeTable, a: NameId, b: NameId)
+    ensures #[trigger] t.spelling(a) == #[trigger] t.spelling(b) ==> a == b,
+{}
+pub uninterp spec fn array_position(key: Seq<u8>) -> Option<u32>;
+#[verifier::external_body]
+pub fn array_index(key: &[u8]) -> Option<u32> returns array_position(key@) { unimplemented!() }
+
+#[derive(Clone, Copy)]
+pub struct Supplied<'a, V> { pub args: &'a [V], pub spread: Option<usize> }
+#[derive(Clone, Copy)]
+pub struct Invocation(u8);
+impl Invocation {
+    pub uninterp spec fn native(self, runtime: bool) -> bool;
+    pub uninterp spec fn dispatched(self) -> bool;
+    #[verifier::external_body]
+    pub fn runs_natively(self, runtime: bool) -> bool returns self.native(runtime) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn boxed(self) -> bool returns self.dispatched() { unimplemented!() }
+}
+#[verifier::external_body]
+pub fn supplied<'a, V>(args: &'a [V], spread: Option<usize>) -> (&'a [V], Option<&'a [V]>) { unimplemented!() }
+}
+pub mod sealed { pub(crate) trait MintIdx: super::Idx { fn from_usize(n: usize) -> Self; } }
+pub mod context { use vstd::prelude::*; verus! { pub struct Context; } }
+pub mod origins { pub(crate) use super::ShapeReads; }
+pub mod log { pub(crate) use super::Log; }
