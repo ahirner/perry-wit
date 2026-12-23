@@ -63,6 +63,16 @@ impl<'a, 'h> Resolver<'a, 'h> {
             self.native_base = self.native_base.or(app.native_base);
             return Ok(app);
         }
+        // The first specialization can share the class name. Explicit arguments
+        // apply to the source declaration, whose fields still refer to its parameters.
+        let declaration = match declaration {
+            Declaration::Class(ClassShape::Instance(instance))
+                if !self.types.ty_slice(args).is_empty() =>
+            {
+                Declaration::Class(ClassShape::Source(instance.declaration))
+            }
+            _ => declaration,
+        };
         let bindings = declaration.bind(
             self.ctx,
             base.get(self.ctx),

@@ -724,6 +724,22 @@ console.log(Util.wrap(2)[0], Util.wrap("a")[0] + "!", bn instanceof Box, bs inst
             "before Pair\nPair initialized\nundefined 2\n1 1 1 a\n1 3 box\n2 a! true true 5 a! x 1 a xu 6\n",
         ),
         (
+            "explicit_class_arguments_in_fields_and_parameters",
+            r#"
+class Box<T = string> {
+  value: T;
+  constructor(value: T) { this.value = value; }
+}
+class Store {
+  count: Box<number> = new Box<number>(42);
+}
+function readCount(box: Box<number>) { return box.value + 1; }
+function readText(box: Box<string>) { return box.value.length; }
+console.log(readCount(new Store().count), readText(new Box<string>("okay")));
+"#,
+            "43 4\n",
+        ),
+        (
             "class_and_method_type_parameters_have_separate_scopes",
             r#"
 class Box<T> {
