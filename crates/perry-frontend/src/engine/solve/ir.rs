@@ -63,6 +63,8 @@ impl Receiver {
 pub(crate) struct Instance {
     pub(in crate::engine) activation: LocationSpan,
     pub(crate) is_witness: bool,
+    /// The host can call this instance, so its writes and reads have no caller in the program.
+    pub(crate) hosted: bool,
     pub(crate) list_result: Option<Ty>,
     pub(crate) template: TemplateId,
     pub(crate) receiver: Option<Receiver>,

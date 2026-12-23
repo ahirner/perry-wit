@@ -151,6 +151,7 @@ impl Solver<'_, '_> {
             invocation: inst.invocation,
             runtime: self.index.in_runtime(inst.template),
             constructor: self.index.view(inst.template).kind.constructs_instance(),
+            hosted: inst.hosted,
         };
         self.facts.changes.install(
             site,

@@ -187,10 +187,26 @@ impl Solver<'_, '_> {
     pub(super) fn needs_array_properties(
         &mut self,
         reader: InstanceId,
-        declared: Ty,
-        origin: Provenance,
+        mut declared: Ty,
+        mut origin: Provenance,
     ) -> bool {
-        self.array_annotation(declared) && self.facts.property_array(reader, origin)
+        let mut entered = smallvec::SmallVec::<[Ty; 2]>::new();
+        while !self.array_annotation(declared) {
+            let present = self.types.strip_nullish(declared).0;
+            let entry = shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                .index_signature(present);
+            match entry {
+                Some(entry) if !entered.contains(&entry) => {
+                    entered.push(entry);
+                    let entries =
+                        origins::Selector::Member(origins::Part::Data, origins::Property::Any);
+                    origin = self.read_projection(reader, origin, entries).0;
+                    declared = entry;
+                }
+                _ => return false,
+            }
+        }
+        self.facts.property_array(reader, origin)
     }
 
     pub(super) fn local_storage(

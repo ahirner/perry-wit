@@ -136,7 +136,6 @@ pub struct Invocation(u8);
 impl Invocation {
     pub uninterp spec fn native(self, runtime: bool) -> bool;
     pub uninterp spec fn dispatched(self) -> bool;
-    pub uninterp spec fn hosted(self) -> bool;
     #[verifier::external_body]
     pub fn runs_natively(self, runtime: bool) -> bool returns self.native(runtime) { unimplemented!() }
     #[verifier::external_body]

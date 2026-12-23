@@ -102,9 +102,8 @@ spec fn seen(t: &TypeTable, key: Selector, rows: Seq<Row>) -> bool { rows.any(|r
 spec fn named(t: &TypeTable, residual: bool, key: Selector, rows: Seq<Row>) -> bool {
     rows.any(|r: Row| sees(t, key, r.0) && !(residual && anonymous(r.0)))
 }
-spec fn reentered(rows: Seq<Row>) -> bool { rows.any(|r: Row| r.0 == Selector::Reentry) }
-spec fn scanned(t: &TypeTable, residual: bool, key: Selector, rows: Seq<Row>, opaque: bool, reentry: bool) -> bool {
-    opaque == seen(t, key, rows) && !named(t, residual, key, rows) && reentry == reentered(rows)
+spec fn scanned(t: &TypeTable, residual: bool, key: Selector, rows: Seq<Row>, opaque: bool) -> bool {
+    opaque == seen(t, key, rows) && !named(t, residual, key, rows)
 }
 
 spec fn conflict(t: &TypeTable, kind: Change, q: Property) -> spec_fn(Edit) -> bool { |e: Edit| kind == e.0 && overlap(t, e.1, q) }
@@ -115,7 +114,7 @@ spec fn written(field: Selector) -> Option<Property> {
 }
 /// No call edge carries the write to every body that can hold the object.
 spec fn unlinked(site: Writer, base: Provenance, local: Option<OriginId>) -> bool {
-    let detached = site.invocation.dispatched() || site.constructor || site.invocation.hosted();
+    let detached = site.invocation.dispatched() || site.constructor || site.hosted;
     &&& !site.invocation.native(site.runtime)
     &&& base is Open || (base matches Provenance::Known(m) && !(m is Empty) && local.is_none() && detached)
 }

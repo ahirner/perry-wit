@@ -643,6 +643,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let inst_id = self.instances.push(Instance {
             activation,
             is_witness: witness.is_some(),
+            hosted: false,
             list_result,
             template,
             receiver: param_receiver,

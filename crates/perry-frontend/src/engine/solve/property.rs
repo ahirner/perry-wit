@@ -129,6 +129,7 @@ pub(super) struct Writer {
     pub invocation: Invocation,
     pub runtime: bool,
     pub constructor: bool,
+    pub hosted: bool,
 }
 
 #[derive(Default)]
@@ -146,9 +147,8 @@ impl Changes {
         subs: &mut Subscriptions,
     ) -> Option<CallProbe> {
         let residual = matches!(target, Fact::Effects(_));
-        let mut reentry = false;
         let mut opaque = false;
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(), scanned(types, residual, key, it.seq().take(it.index@), opaque, reentry)))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(), scanned(types, residual, key, it.seq().take(it.index@), opaque)))]
         for (field, _) in rows {
             if key.overlaps(field, types) {
                 if !residual || !field.erases_origin() {
@@ -156,13 +156,10 @@ impl Changes {
                 }
                 opaque = true;
             }
-            reentry |= field == Selector::Reentry;
         }
         if let Selector::Has(name) = key {
-            opaque = opaque
-                || residual
-                    && reentry
-                    && self.observes(types, Change::Indirect, name, subs, reader);
+            opaque =
+                opaque || residual && self.observes(types, Change::Indirect, name, subs, reader);
         }
         if opaque {
             Some(CallProbe::Opaque)
@@ -189,12 +186,12 @@ impl Changes {
         if site.invocation.runs_natively(site.runtime) {
             return;
         }
-        // A direct call substitutes the actual receiver. A boxed function or
-        // constructor can also run without an edge back to this object.
+        // A direct call substitutes the actual receiver. A boxed function, a
+        // constructor or an export can also run without an edge back to this object.
         let escaped = match base {
             Provenance::Open(_) => true,
             Provenance::Known(Members::One(_) | Members::Set(_)) => {
-                local.is_none() && (site.invocation.boxed() || site.constructor)
+                local.is_none() && (site.invocation.boxed() || site.constructor || site.hosted)
             }
             _ => false,
         };

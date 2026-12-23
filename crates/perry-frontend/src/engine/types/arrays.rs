@@ -8,10 +8,10 @@ impl Ty {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures keyed(stored, declared, out)))]
     pub(in crate::engine) fn array_input(self, stored: Ty, declared: bool, callable: bool) -> Ty {
-        if !callable && self.widens_array(declared) {
-            self
-        } else {
+        if callable || stored == Self::DYNAMIC || !self.widens_array(declared) {
             stored
+        } else {
+            self
         }
     }
 }
