@@ -303,6 +303,17 @@ impl Selector {
         }
     }
 
+    /// Whether a stored row can answer a field lookup under another key than its own.
+    pub(super) fn is_computed(self) -> bool {
+        match self {
+            Self::Member(_, key) | Self::Absent(key) | Self::Reconfigured(key) => {
+                !matches!(key, Property::Field(_))
+            }
+            Self::Reentry | Self::Prototype | Self::Own(..) => true,
+            _ => false,
+        }
+    }
+
     pub(super) fn overlaps(self, other: Self, types: &TypeTable) -> bool {
         use Selector::*;
         match (self, other) {

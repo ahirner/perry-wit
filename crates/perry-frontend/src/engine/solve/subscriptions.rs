@@ -15,20 +15,12 @@ pub(super) struct Subscriptions {
     pub(super) cache: HashMap<Provenance, ShapeReads>,
 }
 
+#[derive(Default)]
 pub(super) struct Dependency {
     pub(super) readers: Vec<Reader>,
     pub(super) recent: usize,
     pub(super) projected: Option<u16>,
     pub(super) delivery: Delivery,
-}
-
-fn empty_dependency() -> Dependency {
-    Dependency {
-        readers: Vec::new(),
-        recent: 0,
-        projected: None,
-        delivery: Delivery::Never,
-    }
 }
 
 fn insert_reader(readers: &mut Vec<Reader>, reader: Reader) -> usize {
@@ -62,7 +54,7 @@ impl Subscriptions {
         let reader = self.reader(owner);
         let evaluation = self.evaluation;
         let (kind, id) = fact.key();
-        let row = materialize(&mut self.rows[kind], id, empty_dependency);
+        let row = materialize(&mut self.rows[kind], id, Dependency::default);
         if row.recent >= row.readers.len() || row.readers[row.recent] != reader {
             row.recent = insert_reader(&mut row.readers, reader);
         }
@@ -83,7 +75,7 @@ impl Subscriptions {
         let entries = &mut self.rows[kind];
         let row = match phase {
             Some(execution) => {
-                let row = materialize(entries, id, empty_dependency);
+                let row = materialize(entries, id, Dependency::default);
                 if !row.delivery.advance(execution.delivery()) {
                     return;
                 }

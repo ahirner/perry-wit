@@ -39,18 +39,12 @@ impl Selector {
 }
 
 impl Projection {
+    /// The newest row from `id` on that a lookup of one field cannot reach by its key.
     fn computed(&self, id: ProjectionId, key: Selector) -> Option<ProjectionId> {
-        match key {
-            Selector::Member(_, Property::Field(_))
-            | Selector::Absent(Property::Field(_))
-            | Selector::Reconfigured(Property::Field(_)) => self.indirect,
-            Selector::Member(..)
-            | Selector::Reentry
-            | Selector::Prototype
-            | Selector::Own(..)
-            | Selector::Absent(_)
-            | Selector::Reconfigured(_) => Some(id),
-            _ => self.indirect,
+        if key.is_computed() {
+            Some(id)
+        } else {
+            self.indirect
         }
     }
 }
