@@ -703,15 +703,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             } else if self.inst_superseded.insert(idx) {
                 self.inst_sites[id].0.clear();
-                self.facts.origins.retire_instance(id);
                 retired = true;
             }
         }
         if retired {
-            self.facts.subscriptions.retain(|reader| {
-                let (owner, _) = reader.site(&self.facts.origins);
-                live.contains(owner.index())
-            });
+            self.facts.retire(&live);
         }
         self.facts.include_callbacks(&mut self.worklist);
     }

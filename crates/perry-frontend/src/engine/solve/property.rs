@@ -308,7 +308,7 @@ impl Write {
 
 use Part::Data;
 impl Selector {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.erases_origin()))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns anonymous(self)))]
     pub(super) fn erases_origin(self) -> bool {
         use Property::*;
         match self {
@@ -434,7 +434,7 @@ impl Provenance {
 }
 
 impl Property {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.unresolved()))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns canonical(self)))]
     pub(super) fn unresolved(self) -> Self {
         match self {
             Self::Argument(_) => Self::Any,

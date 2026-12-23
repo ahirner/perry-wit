@@ -1,6 +1,6 @@
 verus! {
-use crate::ordered;
-broadcast use { ordering::fact_unique, ordering::inserts, Seq::<_>::to_set_ensures, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_push_to_set_commute, Seq::<_>::lemma_take_len };
+use crate::{execution::due, law::{Order, least}, ordered};
+broadcast use { ordering::fact_unique, ordering::inserts, crate::law::dominated, Seq::<_>::to_set_ensures, Seq::<_>::lemma_take_succ_push, Seq::<_>::lemma_push_to_set_commute, Seq::<_>::lemma_take_len };
 pub(crate) mod ordering {
     use super::*;
     pub(crate) broadcast proof fn fact_unique(a: Fact, b: Fact)
@@ -24,6 +24,9 @@ pub(super) open spec fn kept(s: Seq<Reader>) -> bool { ordered(s) && (crate::spa
 pub(super) open spec fn inserted(a: Seq<Reader>, b: Seq<Reader>, x: Reader, i: usize) -> bool {
     i < b.len() && b[i as int] == x && kept(b) && b.to_set() =~= a.to_set().insert(x)
 }
+pub(super) open spec fn evaluating(site: (InstanceId, Option<Point>)) -> Reader {
+    match site.1 { Some(Point::Invocation(call)) => Reader::Callback(call), _ => Reader::Body(site.0) }
+}
 pub(super) open spec fn retained(active: Option<Reader>, readers: Set<Reader>) -> Option<Reader> {
     if active matches Some(r) && readers.contains(r) { active } else { None }
 }
@@ -43,14 +46,15 @@ impl Subscriptions {
         self.row(f) matches Some(r) && r.projected == Some(self.evaluation)
     }
     pub(super) open spec fn active(self) -> Option<Reader> {
-        match self.active_site { Some(site) => Some(Reader::at(site)), None => None }
+        match self.active_site { Some(site) => Some(evaluating(site)), None => None }
     }
     pub(super) open spec fn current(self, owner: InstanceId) -> Reader {
-        match self.active_site { Some(site) if site.0 == owner => Reader::at(site), _ => Reader::Body(owner) }
+        match self.active_site { Some(site) if site.0 == owner => evaluating(site), _ => Reader::Body(owner) }
     }
     pub(super) closed spec fn ready(self) -> bool { forall |f: Fact| kept(self.order(#[trigger] f.key())) }
     pub(super) open spec fn finished(self, z: Self) -> bool {
         z.cache@ == Map::<Provenance, ShapeReads>::empty() && z.active_site.is_none() && z.rows == self.rows
+            && (crate::work() ==> z.evaluation != self.evaluation)
     }
     pub(super) open spec fn elsewhere(self, z: Self, f: Fact) -> bool {
         z.ready() && z.active_site == self.active_site && z.evaluation == self.evaluation && forall |g: Fact| g != f ==> #[trigger] z.readers(g) == self.readers(g)
@@ -61,8 +65,11 @@ impl Subscriptions {
         &&& z.readers(f) =~= self.readers(f).insert(self.current(owner))
         &&& z.projected(f) == (project || self.projected(f)) && z.delivery(f) == out && out == self.delivery(f)
     }
-    pub(super) open spec fn announced(self, z: Self, f: Fact, phase: Option<Execution>, a: Set<Reader>, b: Set<Reader>) -> bool {
-        self.elsewhere(z, f) && if phase.is_none() || z.delivery(f) != self.delivery(f) {
+    pub(super) open spec fn announced(self, z: Self, f: Fact, phase: Option<Execution>, a: Set<Reader>, b: Set<Reader>, out: bool) -> bool {
+        &&& self.elsewhere(z, f)
+        &&& match phase { Some(e) => least(self.delivery(f), due(e), z.delivery(f)), None => z.delivery(f) == self.delivery(f) }
+        &&& out == (phase matches Some(e) ==> !due(e).le(self.delivery(f)))
+        &&& if out {
             let kept = retained(self.active(), self.readers(f));
             &&& b =~= a.union(self.readers(f))
             &&& z.readers(f) =~= match kept { Some(r) => set![r], None => set![] }

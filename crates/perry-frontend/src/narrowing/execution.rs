@@ -20,7 +20,7 @@ pub(crate) enum Delivery {
 }
 
 impl Execution {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.delivery()))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns due(self)))]
     pub(crate) fn delivery(self) -> Delivery {
         match self {
             Self::Initial => Delivery::Immediate,
@@ -30,7 +30,7 @@ impl Execution {
 }
 
 impl Delivery {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns execution.delivery().le(self)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns due(execution).le(self)))]
     pub(crate) fn can_change(self, execution: Execution) -> bool {
         execution.delivery().is_subset_of(self)
     }

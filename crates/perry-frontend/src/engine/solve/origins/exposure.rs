@@ -52,7 +52,10 @@ impl Solver<'_, '_> {
         let mut rows = Cursor::All(self.facts.origins.objects[id].slots);
         while let Some((key, slot)) = rows.entry(&self.facts.origins.slots) {
             let value = self.facts.values[slot];
-            pending.push(value.origin.members());
+            let members = value.origin.members();
+            if members != Members::Empty {
+                pending.push(members);
+            }
             self.observe_exposed_slot(key, value.ty);
         }
     }

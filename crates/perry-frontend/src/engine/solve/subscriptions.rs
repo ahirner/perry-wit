@@ -77,13 +77,13 @@ impl Subscriptions {
         row.delivery
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).ready(), ensures old(self).announced(*final(self), fact, phase, old(pending)@, final(pending)@)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).ready(), ensures old(self).announced(*final(self), fact, phase, old(pending)@, final(pending)@, out)))]
     pub(super) fn announce(
         &mut self,
         pending: &mut Worklist,
         fact: Fact,
         phase: Option<Execution>,
-    ) {
+    ) -> bool {
         let active = self.active_site.map(Reader::at);
         let (kind, id) = fact.key();
         let entries = &mut self.rows[kind];
@@ -91,7 +91,7 @@ impl Subscriptions {
             Some(execution) => {
                 let row = materialize(entries, id, empty_dependency);
                 if !row.delivery.advance(execution.delivery()) {
-                    return;
+                    return false;
                 }
                 Some(row)
             }
@@ -119,5 +119,6 @@ impl Subscriptions {
                 }
             }
         }
+        true
     }
 }

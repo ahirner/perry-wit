@@ -22,6 +22,18 @@ impl Property {
     pub(crate) open spec fn positions(self) -> bool {
         self is Any || self is Argument || self is Item || self is Element || self is Index
     }
+    pub(crate) open spec fn wildcard(self) -> bool { self is Any || self is Argument || self is Index || self is AnySymbol }
+}
+pub(crate) open spec fn canonical(k: Property) -> Property { if k is Argument { Property::Any } else { k } }
+pub(crate) proof fn projection(t: &TypeTable, k: Property, name: Name)
+    ensures k.names(t, name) ==> canonical(k).names(t, name), !(canonical(k) is Argument), !(k is Argument) ==> canonical(k) == k,
+{}
+pub(crate) proof fn wildcards(t: &TypeTable, k: Property)
+    requires k.wildcard(),
+    ensures (forall |s: Seq<u8>| k.names(t, Name::Text(s))) || (forall |n: NameId| k.names(t, Name::Symbol(n))),
+{}
+pub(crate) open spec fn anonymous(s: Selector) -> bool {
+    match s { Selector::Member(_, k) | Selector::Own(_, k) | Selector::Enumerated(_, k) => k.wildcard(), _ => false }
 }
 pub(crate) open spec fn meets(t: &TypeTable, a: Property, b: Property) -> bool {
     exists |k: Name| #[trigger] a.names(t, k) && b.names(t, k)
@@ -41,7 +53,7 @@ pub(crate) open spec fn overlap(t: &TypeTable, a: Property, b: Property) -> bool
         if let Property::Symbol(n) = a { assert(a.names(t, Name::Symbol(n))); }
     }
 }
-pub(crate) use naming::{Name, meets, overlap};
+pub(crate) use naming::{Name, anonymous, canonical, meets, overlap};
 
 pub(super) open spec fn sees(t: &TypeTable, query: Selector, stored: Selector) -> bool {
     use Selector::*;
@@ -88,7 +100,7 @@ pub(super) closed spec fn exclusive(t: &TypeTable, field: Property, rows: Seq<Ro
 
 spec fn seen(t: &TypeTable, key: Selector, rows: Seq<Row>) -> bool { rows.any(|r: Row| sees(t, key, r.0)) }
 spec fn named(t: &TypeTable, residual: bool, key: Selector, rows: Seq<Row>) -> bool {
-    rows.any(|r: Row| sees(t, key, r.0) && !(residual && r.0.erases_origin()))
+    rows.any(|r: Row| sees(t, key, r.0) && !(residual && anonymous(r.0)))
 }
 spec fn reentered(rows: Seq<Row>) -> bool { rows.any(|r: Row| r.0 == Selector::Reentry) }
 spec fn scanned(t: &TypeTable, residual: bool, key: Selector, rows: Seq<Row>, opaque: bool, reentry: bool) -> bool {
@@ -105,7 +117,7 @@ impl Changes {
     pub(super) closed spec fn valid(self) -> bool {
         forall |i: int, j: int| 0 <= i < self.0@.len() && 0 <= j < self.0@[i]@.len() ==> {
             let p = (#[trigger] self.0@[i]@[j]).1;
-            Fact::Property(p.bucket()).key().1 == i && p.unresolved() == p
+            Fact::Property(p.bucket()).key().1 == i && canonical(p) == p
         }
     }
     spec fn known(self, t: &TypeTable, kind: Change, q: Property, name: Option<NameId>) -> bool {
@@ -114,21 +126,18 @@ impl Changes {
     pub(super) closed spec fn observed(self, t: &TypeTable, kind: Change, q: Property, a: Subscriptions, b: Subscriptions, owner: InstanceId, out: bool) -> bool {
         &&& b.ready() && b.active_site == a.active_site && b.cache == a.cache
         &&& forall |f: Fact, r: Reader| #[trigger] a.readers(f).contains(r) ==> b.readers(f).contains(r)
-        &&& match q.bucket() {
-            None => out,
-            Some(_) => {
-                &&& out == (self.known(t, kind, q, None) || self.known(t, kind, q, q.bucket()))
-                &&& !out ==> self.awaits(q, b, a.current(owner))
-            }
-        }
+        &&& if q is Field || q is Symbol {
+            &&& out == (self.known(t, kind, q, None) || self.known(t, kind, q, q.bucket()))
+            &&& !out ==> self.awaits(q, b, a.current(owner))
+        } else { out }
     }
     spec fn awaits(self, q: Property, b: Subscriptions, r: Reader) -> bool {
         b.readers(Fact::Property(None)).contains(r) && b.readers(Fact::Property(q.bucket())).contains(r)
     }
     pub(super) closed spec fn recorded(self, z: Self, kind: Change, key: Property, a: Subscriptions, b: Subscriptions, p: Set<Reader>, q: Set<Reader>) -> bool {
-        let e = (kind, key.unresolved());
+        let e = (kind, canonical(key));
         &&& z.valid() && b.ready() && forall |x: Edit| #[trigger] z.holds(x) <==> self.holds(x) || x == e
-        &&& if self.holds(e) { a == b && p == q } else { a.announced(b, Fact::Property(key.bucket()), None, p, q) }
+        &&& if self.holds(e) { a == b && p == q } else { a.announced(b, Fact::Property(key.bucket()), None, p, q, true) }
     }
     pub(super) closed spec fn installed(self, z: Self, site: Writer, base: Provenance, local: Option<OriginId>, field: Selector,
         a: Subscriptions, b: Subscriptions, p: Set<Reader>, q: Set<Reader>) -> bool {
@@ -159,9 +168,9 @@ proof fn installations_are_seen(t: &TypeTable, c: Changes, kind: Change, p: Prop
 
 proof fn installation_wakes(t: &TypeTable, c: Changes, z: Changes, kind: Change, k: Property, q: Property, owner: InstanceId,
     s0: Subscriptions, s1: Subscriptions, s2: Subscriptions, p1: Set<Reader>, p2: Set<Reader>)
-    requires c.valid(), c.observed(t, kind, q, s0, s1, owner, false), c.recorded(z, kind, k, s1, s2, p1, p2), overlap(t, k.unresolved(), q),
-    ensures p2.contains(s0.current(owner)), z.holds((kind, k.unresolved())),
+    requires c.valid(), c.observed(t, kind, q, s0, s1, owner, false), c.recorded(z, kind, k, s1, s2, p1, p2), overlap(t, canonical(k), q),
+    ensures p2.contains(s0.current(owner)), z.holds((kind, canonical(k))),
 {
-    if c.holds((kind, k.unresolved())) { installations_are_seen(t, c, kind, k.unresolved(), q); }
+    if c.holds((kind, canonical(k))) { installations_are_seen(t, c, kind, canonical(k), q); }
 }
 }

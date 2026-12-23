@@ -825,7 +825,9 @@ fn allocation_transfers_follow_new_slots_actuals_and_subscriptions() {
                 .unwrap();
             assert_eq!(s.facts.values[slot].origin, both);
         }
-        s.facts.origins.retire_instance(owner);
+        assert_ne!(s.facts.subscriptions.count(), 0);
+        s.facts.retire(&BitSet::default());
+        assert_eq!(s.facts.subscriptions.count(), 0);
         assert!(s.facts.origins.scopes[owner].transfers.rows.is_empty());
     });
 }

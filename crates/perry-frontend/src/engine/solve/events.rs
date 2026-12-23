@@ -81,7 +81,7 @@ impl Reader {
     }
 
     #[inline]
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns Self::at(site)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns crate::subscriptions::evaluating(site)))]
     pub(super) fn at(site: (InstanceId, Option<Point>)) -> Self {
         match site.1 {
             Some(Point::Invocation(call)) => Self::Callback(call),

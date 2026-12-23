@@ -18,7 +18,7 @@ impl Model {
     }
 }
 
-pub(super) open spec fn exported(k: Key) -> Key { (k.0, k.1.unresolved()) }
+pub(super) open spec fn exported(k: Key) -> Key { (k.0, crate::property::canonical(k.1)) }
 pub(super) open spec fn add<T>(s: Seq<T>, x: T) -> Seq<T> { if s.contains(x) { s } else { s.push(x) } }
 
 impl Row {
@@ -27,6 +27,7 @@ impl Row {
         &&& forall |k: Key| #[trigger] self.keys@.items.contains(k) ==> self.exports@.items.contains(exported(k))
         &&& forall |i: int| 0 <= i < self.consumers@.items.len() ==> (#[trigger] self.consumers@.items[i]).0 < rows
         &&& self.exports@.items.len() <= usize::MAX
+        &&& crate::work() ==> self.keys@.reads == 0 && self.exports@.offers == self.keys@.items.len()
     }
     pub(super) open spec fn reads(self) -> nat { self.consumers@.reads + self.exports@.reads }
 }
@@ -89,6 +90,7 @@ impl Transfer {
         &&& self.settled(s) && self.settled(t) && fresh == !r.consumers@.items.contains(t)
         &&& z.rows@ == self.rows@.update(s.0 as int, q) && z.jobs == self.jobs && q.keys == r.keys && q.exports == r.exports
         &&& q.consumers@.items == add(r.consumers@.items, t) && q.consumers@.reads == r.consumers@.reads
+        &&& q.consumers@.offers == r.consumers@.offers + 1
     }
     pub(super) open spec fn spent(self, z: Self, offers: int, at: InventoryId, left: int) -> bool {
         &&& z.offers() - z.reads() == self.offers() - self.reads() + offers

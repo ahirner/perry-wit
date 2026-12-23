@@ -33,11 +33,11 @@
 | --- | --- | --- | --- |
 | [Key overlap](property.rs) | R2 | Overlap accounts for shared text or symbol names and compatible index positions. Distinct concrete indices stay disjoint. Selector matching respects descriptor parts. A stored selector that can match a different key is reported as such. | The [name adapter](adapters.rs) supplies interned spellings, decimal indices and numeric names. |
 | [Direct reads](../crates/perry-frontend/src/engine/solve/property.rs) | R2 | A direct read requires an exact data slot. A conflicting member, overlapping deletion or reconfiguration, prototype change, integrity constraint or reentry blocks it. | The slot index supplies every relevant candidate. |
-| [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R0 | An unresolved argument must cover every possible name. Concrete keys must retain their identity. | Installation and descriptor transfer both use `Property::unresolved` as their specification of the projected key. |
+| [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R3 | Projection maps an unresolved argument to `Any`, which covers every name. Concrete keys retain their identity. | Installation and descriptor transfer share this [law](property.rs). Substituting actual arguments happens outside it. |
 | [Indirect writes](property.rs) | R3 | A non-native write records its key for open receivers and for nonlocal receivers in boxed calls or constructors. A prototype write covers every key. A fresh entry announces its row. | The solver supplies the writer, origins and locality. The invocation adapter classifies calls. |
 | [Installation lookup](property.rs) | R3 | A concrete lookup tests for an overlap in the shared or named row. A miss subscribes to both. Queries without a named bucket return true. | The change index starts valid and reader lists start sorted and unique. |
 | [Wakeup after a miss](property.rs) | R3 | Recording a change of the same kind immediately after a miss makes the reader pending if the projected key overlaps the query. | Covers one lookup followed by one publication. The solver supplies the update history. |
-| [Method probes](property.rs) | R3 | A match that preserves its origin takes priority over opaque matches. For a residual presence query with reentry and no match, an indirect installation determines the answer. | The contract uses `Selector::erases_origin` to classify matches. The solver supplies candidate rows, traverses prototypes and applies the answer. |
+| [Method probes](property.rs) | R3 | A match that preserves its origin takes priority over opaque matches. For a residual presence query with reentry and no match, an indirect installation determines the answer. | A match loses its origin when its key names every text or every symbol. The solver supplies candidate rows, traverses prototypes and applies the answer. |
 | [Runtime lookup](holder.rs) | R2 | A readable lookup selects the nearest own entry along the permitted chain. A byte view claiming the key stops inheritance. | [Heap reads](adapters.rs) supply ownership and a parent of strictly lower rank. Interpreting an explicit null prototype is part of the adapter. |
 
 ### Scheduling
@@ -48,8 +48,8 @@ A descriptor key pairs a part with a property. A row stores local keys and expor
 | --- | --- | --- | --- |
 | [Fact addresses](subscriptions.rs) | R2 | Distinct facts select distinct rows. The kind and row index fit the table’s address space. | The host has 64-bit `usize`. |
 | [Subscriptions](subscriptions.rs) | R3 | A read registers the current callback or body, including on an absent row. A projected read marks the current evaluation. Both return the previous delivery phase. | Rows start sorted and unique. The caller supplies the active site and fact. |
-| [Phased delivery](subscriptions.rs) | R0 | A phased announcement must store the least join of the previous and incoming delivery phases. | Verus checks the [phase join](execution.rs) separately. The announcement contract leaves the resulting phase unconstrained. |
-| [Notifications](subscriptions.rs) | R3 | An unphased announcement or a change in stored delivery makes all readers pending. Only the active reader stays subscribed. Its current projection triggers a cache clear. | The trigger compares the old and resulting phases. Cache equivalence across evaluations remains open. |
+| [Phased delivery](subscriptions.rs) | R3 | The initial phase requires immediate delivery, later phases queued delivery. An announcement stores the least join of the previous and required delivery and reports whether it notified. | The solver supplies the [execution phase](execution.rs). |
+| [Notifications](subscriptions.rs) | R3 | An unphased announcement, or a phase that the stored delivery does not cover, makes all readers pending. Only the active reader stays subscribed. Its current projection triggers a cache clear. | Cache equivalence across evaluations remains open. |
 | [Reader waves](scheduling.rs) | R2 | Cancellation removes the reader from the live set. Draining returns every live reader once and empties the queue. | The queue starts with coherent marks. The contract covers membership, leaving wave order and callback execution to tests. |
 | [Descriptor closure](transfer.rs) | R3 | From a closed graph, publishing a key or attaching a consumer produces the least closed extension, including cycles and late consumers. Readers of changed inventories become pending. | Rows have stable identities and the job stack starts empty. Closure requires every existing consumer to hold its source’s exports. |
 | [Return demand](requirements.rs) | R3 | A declared integer width keeps the demand and queue unchanged. Otherwise a request takes the least join. Only strict growth adds a result job, and an existing job stays in place. | MIR supplies the signature and current demand. Delivery to return sites lies beyond the queue. |
@@ -61,9 +61,9 @@ For each source i, Qᵢ counts distinct exports and Dᵢ counts distinct consume
 
 | Scope | Level | Bound | Boundary |
 | --- | --- | --- | --- |
-| [Descriptor reads](transfer.rs) | R3 | Export and consumer logs together incur ΔP indexed reads. | The [log adapter](adapters.rs) counts each read. Local-key reads fall outside this total. |
-| [Descriptor offers](transfer.rs) | R3 | Local-key logs receive A + ΔP insertion attempts, including duplicates. | Export and consumer insertion attempts, reader fan-out and collection costs are separate. |
-| [Cache clears](subscriptions.rs) | R3 | An announcement clears the cache only when the active reader projected the announced row in the current evaluation. | Rebuilding cached entries is a separate cost. |
+| [Descriptor reads](transfer.rs) | R3 | Export and consumer logs together incur ΔP indexed reads. | The [log adapter](adapters.rs) counts each read. Local-key logs incur none. |
+| [Descriptor offers](transfer.rs) | R3 | Local-key logs receive A + ΔP insertion attempts, including duplicates. Each distinct local key causes one export attempt, and each attachment one consumer attempt. | Reader fan-out and collection costs are separate. |
+| [Cache clears](subscriptions.rs) | R3 | An announcement clears the cache only when the active reader projected the announced row in the current evaluation. Finishing an evaluation changes its number. | Rebuilding cached entries is a separate cost. |
 | [Operation revisits](requirements.rs) | R2 | An eligible operation enters the queue only if it precedes the first-pass cursor and is absent from the queue. | One dependency per call. The solver determines how often it presents that dependency. |
 
 From empty rows, a constant bound on exports per source gives O(A + L) counted accesses for L distinct links. Context creation, imports and reactivation incur separate costs.
@@ -77,18 +77,9 @@ From empty rows, a constant bound on exports per source gives O(A + L) counted a
 | [Reader queue](scheduling.rs) | R2 | Canceled entries never outnumber live readers after insert, cancel or drain. | The bound counts deque entries in a valid queue. Bitmap storage and retained capacity are separate. |
 | [MIR queue](requirements.rs) | R2 | Each pending job occurs once. A pop removes the first job and releases its membership. | The initial membership set agrees with the queue. |
 
-## Known violations
-
-| Program | Level | Open obligation | Observed failure |
-| --- | --- | --- | --- |
-| [Accumulator](../crates/conformance/cases/accumulator.ts) | R0 | Storage selection must preserve the product when [integer coverage](numeric.rs) finds no fixed carrier. | The positive product wraps to a negative value. |
-| [Destructuring](../crates/conformance/cases/destructuring.ts) | R0 | Array destructuring must use the installed iterator’s result type. | Iteration succeeds, then destructuring throws a `TypeError`. |
-
-The conformance suite compares both with Node and reports them as pending until a repair lists them in [`passing.txt`](../crates/conformance/passing.txt).
-
 ## Mutations
 
-A mutation puts one defect into the function that owns a decision. The last column names the guarantee above that must reject it, or the integration test for a decision outside the proofs. **Survives** marks a defect that the proofs still accept.
+A mutation puts one defect into the function that owns a decision. The last column names the guarantee above that must reject it, or the integration test for a decision outside the proofs.
 
 | Owner | Defect | Must fail |
 | --- | --- | --- |
@@ -96,35 +87,52 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Changes::probe` | Report a match that preserves its origin as opaque | Method probes |
 | `Changes::observes` | Subscribe a miss to the named row only | Installation lookup |
 | `Changes::install` | Ignore prototype writes | Indirect writes |
-| `Property::unresolved` | Return argument keys unchanged | **Survives**, key projection |
+| `Property::unresolved` | Return argument keys unchanged | Key projection |
+| `Property::unresolved` | Map argument keys to the first index | Key projection |
+| `Selector::erases_origin` | Treat `Any` as an identified key | Method probes |
+| `Changes::record` | Add an entry without announcing its row | Wakeup after a miss |
+| `exclusive_data` | Ignore an overlapping deletion | Direct reads |
 | `lookup_holder` | Continue past a byte view that claims the key | Runtime lookup |
 | `lookup_chain` | Stop after the first prototype link | `object_test::property_reads_preserve_identity_effects_and_absence` |
 | `opaque_invocation` | Record the reentry as a write of an unknown value to every data key | `component_test::heterogeneous_variants_keep_only_the_active_payload` |
 | `Transfer::offer` | Export the key without projecting it | Descriptor closure |
 | `Transfer::offer` | Add a key without announcing the inventory | Descriptor closure |
+| `Transfer::offer` | Read back a local key | Descriptor reads, work only |
+| `Transfer::offer` | Insert each export twice | Descriptor offers, work only |
 | `Transfer::publish` | Call `offer` twice in a row for each consumer | Descriptor offers, work only |
 | `Transfer::subscribe` | Skip the first existing export | Descriptor closure |
 | `Transfer::subscribe` | Read each export twice | Descriptor reads, work only |
 | `Subscriptions::announce` | Drop the active reader | Notifications |
 | `Subscriptions::announce` | Keep the cache although the active reader projected the row | Notifications |
 | `Subscriptions::announce` | Clear the cache whenever the active reader stays subscribed | Cache clears, work only |
-| `Subscriptions::announce` | Return from a phased announcement without storing its phase or waking readers | **Survives**, phased delivery |
+| `Subscriptions::announce` | Return from a phased announcement without storing its phase or waking readers | Phased delivery |
+| `Subscriptions::announce` | Return without waking readers of a prototype | Notifications |
+| `Execution::delivery` | Queue the initial phase | Phased delivery |
+| `Subscriptions::finish_evaluation` | Keep the evaluation number | Cache clears, work only |
+| `Fact::key` | Store prototype facts in the origin rows | Fact addresses |
 | `insert_reader` | Insert a reader that is already present | Subscriptions, space only |
 | `Worklist::cancel` | Compact only once every entry is canceled | Reader queue, space only |
+| `Worklist::drain` | Return canceled entries | Reader waves |
 | `Queue::request` | Raise the demand without queuing its job | Return demand |
 | `Queue::revisit` | Queue the operation at the first-pass cursor | Operation revisits, work only |
+| `Queue::revisit` | Ignore a changed demand on a joined promise | Dependency routing |
 | `Queue::pop` | Leave the popped job marked as queued | MIR queue |
 | `deliver_demand` | Deliver no demand to the return sites | `optimization_test::integers::bitwise_operands_compute_in_32_bit_registers` |
 | `Width::join` | Keep the left width when no integer holds both | Monotone updates |
+| `Interval::coverage` | Prefer signed integers | Integer coverage |
+| `Integer::exact_common` | Ignore the left operand’s range | Integer joins |
+| `Absence::refine` | Keep all states after a false loose test | Absence tests |
 | `join_records` | Join the left field type with itself | Record fields |
 | `paired_records` | Pair fields that differ in optionality | Record fields |
 | `Elements::capacity` | Omit the header from the limit | Array capacity |
 | `ArrayExtent::dense` | Accept an unknown extent | Dense arrays |
 | `StringUnit::extend` | Truncate the total to 32 bits before comparing it | String length |
 | `Carrier::select` | Skip cases without a payload | Variant selection |
+| `Carrier::project` | Mark every tag as carrying a payload | Payload projection |
 | `payload_layouts` | Give every payload the first case index | Payload storage |
 | `json_copy::record::project` | Match record fields by position | JSON field plans |
 | `Absent::serialized` | Write an undefined field as null | JSON absence |
+| `Absent::decode` | Read a numeric marker from the payload | Marker decoding |
 | `heap_operation` | For a variant payload read, pair the storage slots with only the admitted payloads, in order | `component_test::variant_payloads_share_numeric_storage_across_tags` |
 | `push_input` | Discard the context type of a written property value | `component_test::named_list_callbacks_preserve_wit_record_fields` |
 
