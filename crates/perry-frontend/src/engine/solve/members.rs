@@ -379,6 +379,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.index.builtin_at(homes, property).map(|_| homes)
     }
 
+    pub(super) fn native_weak_ref(&self, receiver: Ty) -> bool {
+        self.prototypes(self.types.kind(receiver)) == [Home::WeakRefPrototype]
+    }
+
     pub(super) fn native_properties(&self, receiver: Ty) -> bool {
         use perry_mir::ValueKind::*;
         let kind = self.types.kind(receiver);

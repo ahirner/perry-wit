@@ -297,6 +297,8 @@ console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length,
     deref.call(ref) === target, new WeakRef(symbol).deref() === symbol,
     new WeakRef(Symbol.iterator).deref() === Symbol.iterator, new WeakRef(callback).deref() === callback,
     ref instanceof WeakRef, Object.prototype.toString.call(ref));
+  ref.deref = () => undefined;
+  console.log("weak-ref-override", ref.deref(), deref.call(ref) === target);
   for (const invalid of [() => (WeakRef as any)(target), () => new WeakRef(1 as any),
     () => new WeakRef(Symbol.for("registered")),
     () => deref.call(Object.create(WeakRef.prototype))]) {
