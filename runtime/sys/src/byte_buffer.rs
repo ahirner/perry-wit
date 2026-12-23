@@ -10,6 +10,12 @@ pub struct ByteBuffer {
 }
 
 impl ByteBuffer {
+    pub fn detach(&mut self) {
+        self.data = ptr::null_mut();
+        self.len = 0;
+        self.detached = true;
+    }
+
     #[inline]
     pub fn require_attached(&self) -> bool {
         if self.detached {
@@ -120,9 +126,7 @@ pub unsafe fn bytes_transfer(source: *mut u8) -> *mut u8 {
         let result = &mut *result.cast::<Bytes>();
         result.data = result.data.wrapping_add(offset as usize);
         result.len = source.len;
-        owner.data = ptr::null_mut();
-        owner.len = 0;
-        owner.detached = true;
+        owner.detach();
         (result as *mut Bytes).cast()
     }
 }

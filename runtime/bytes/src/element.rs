@@ -5,9 +5,12 @@ use perry_rt_sys::{
 };
 
 macro_rules! elements {
-    ($($kind:ident => $descriptor:ident, $width:literal;)*) => {
+    ($($kind:ident => $descriptor:ident, $family:literal, $width:literal;)*) => {
+        /// The low two bits encode log2(bytes per element). Each numeric
+        /// family has at most one representation of a given width.
+        #[repr(u8)]
         #[derive(Clone, Copy, PartialEq, Eq)]
-        pub enum ElementKind { $($kind,)* }
+        pub enum ElementKind { $($kind = ($family << 2) | u8::ilog2($width) as u8,)* }
 
         impl ElementKind {
             pub fn from_descriptor(code: u32) -> Option<Self> {
@@ -18,25 +21,25 @@ macro_rules! elements {
             }
 
             pub(crate) const fn width(self) -> u32 {
-                match self { $(Self::$kind => $width,)* }
+                1 << (self as u8 & 3)
             }
         }
     };
 }
 
 elements! {
-    Uint8 => JSON_BYTES, 1;
-    Uint8Clamped => JSON_UINT8_CLAMPED_ARRAY, 1;
-    Int8 => JSON_INT8_ARRAY, 1;
-    Uint16 => JSON_UINT16_ARRAY, 2;
-    Int16 => JSON_INT16_ARRAY, 2;
-    Uint32 => JSON_UINT32_ARRAY, 4;
-    Int32 => JSON_INT32_ARRAY, 4;
-    Float16 => JSON_FLOAT16_ARRAY, 2;
-    Float32 => JSON_FLOAT32_ARRAY, 4;
-    Float64 => JSON_FLOAT64_ARRAY, 8;
-    BigInt64 => JSON_BIGINT64_ARRAY, 8;
-    BigUint64 => JSON_BIGUINT64_ARRAY, 8;
+    Int8 => JSON_INT8_ARRAY, 0, 1;
+    Int16 => JSON_INT16_ARRAY, 0, 2;
+    Int32 => JSON_INT32_ARRAY, 0, 4;
+    BigInt64 => JSON_BIGINT64_ARRAY, 0, 8;
+    Uint8 => JSON_BYTES, 1, 1;
+    Uint16 => JSON_UINT16_ARRAY, 1, 2;
+    Uint32 => JSON_UINT32_ARRAY, 1, 4;
+    BigUint64 => JSON_BIGUINT64_ARRAY, 1, 8;
+    Uint8Clamped => JSON_UINT8_CLAMPED_ARRAY, 2, 1;
+    Float16 => JSON_FLOAT16_ARRAY, 2, 2;
+    Float32 => JSON_FLOAT32_ARRAY, 2, 4;
+    Float64 => JSON_FLOAT64_ARRAY, 2, 8;
 }
 
 impl ElementKind {

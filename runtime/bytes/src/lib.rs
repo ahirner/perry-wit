@@ -100,6 +100,38 @@ pub(crate) unsafe extern "C" fn std_buffer_length(buffer: *mut u8) -> f64 {
     unsafe { f64::from((*buffer.cast::<perry_rt_sys::ByteBuffer>()).len) }
 }
 
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_buffer_detached(buffer: &runtime::ByteBuffer) -> bool {
+    buffer.detached
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_buffer_transfer(
+    buffer: &mut runtime::ByteBuffer,
+    size: f64,
+) -> *mut u8 {
+    let Some(len) = runtime::layout::typed_array_bytes(integer(size), 1) else {
+        offset_out_of_bounds();
+        return ptr::null_mut();
+    };
+    if !buffer.require_attached() {
+        return ptr::null_mut();
+    }
+    let view = if len == buffer.len {
+        runtime::bytes_view(len, buffer.data)
+    } else {
+        let copy = zeroed(len);
+        let count = buffer.len.min(len) as usize;
+        // SAFETY: the source is attached and the copy has its own allocation.
+        if count != 0 {
+            unsafe { ptr::copy_nonoverlapping(buffer.data, slice(copy).as_mut_ptr(), count) };
+        }
+        copy
+    };
+    buffer.detach();
+    unsafe { std_bytes_buffer(view) }
+}
+
 /// `new Uint8Array(buffer)` shares an attached buffer without copying its payload.
 ///
 /// # Safety

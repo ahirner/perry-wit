@@ -1281,23 +1281,13 @@ function written<R, V, F, S>(result: R, values: V, length: number, map: F, self:
   return result;
 }
 
-/** The Uint8Array of the values of `source`, each passed through `map` called on `self`. */
-function bytesOf<T, F, S>(source: T, map: F, self: S): Uint8Array {
-  const values = sourceValues(source);
-  const length = lengthOf(values);
-  return written(bytes_new(length), values, length, map, self);
-}
-
 /**
  * %TypedArray%.from of `source` on `receiver`, which `constructor` tells is a constructor, each
  * value passed through `map` on `self`.
  */
 export function typedArrayFrom(receiver: unknown, constructor: unknown, source: unknown, map: unknown, self: unknown): unknown {
   bytesReceiver(receiver, constructor);
-  checkFrom(map);
-  const values = sourceValues(source);
-  const length = lengthOf(values);
-  return written(madeBytes(receiver, "%TypedArray%.from", length), values, length, map, self);
+  return typedFrom(source, map, self, size => madeBytes(receiver, "%TypedArray%.from", size));
 }
 
 /** %TypedArray%.of on `receiver`, which `constructor` tells is a constructor, its arguments in `items`. */

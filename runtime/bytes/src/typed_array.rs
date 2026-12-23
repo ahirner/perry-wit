@@ -175,6 +175,7 @@ impl Elements {
     }
 }
 
+#[inline(never)]
 fn kind(descriptor: u32) -> ElementKind {
     ElementKind::from_descriptor(descriptor).expect("typed array descriptor")
 }

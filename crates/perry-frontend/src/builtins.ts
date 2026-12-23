@@ -31,6 +31,8 @@ declare function bytes_from_base64(text: string, url: boolean, tail: string): Ui
 declare function bytes_set_from_base64(bytes: Uint8Array, text: string, url: boolean, tail: string, counts: number[]): void;
 declare function buffer_new(length: number): ArrayBuffer;
 declare function json_is_view(value: unknown): boolean;
+declare function buffer_transfer(buffer: ArrayBuffer, size: number): ArrayBuffer;
+declare function buffer_detached(buffer: ArrayBuffer): boolean;
 declare function buffer_length(buffer: ArrayBuffer): number;
 declare function data_view_new(buffer: ArrayBuffer, offset: number, length: number | undefined): DataView;
 declare function data_view_buffer(view: DataView): ArrayBuffer;
@@ -157,15 +159,17 @@ export function uint8ArrayNew<T, O, L>(source: T, offset: O, length: L): Uint8Ar
     if (offset === undefined && length === undefined) { return bytes_from_buffer(source); }
     return json_bytes_new(source, toNumber(offset), length === undefined ? undefined : toNumber(length));
   }
-  return bytesOf(source, undefined, undefined);
+  if (json_is_typed_array(source)) {
+    return copyTypedArray(source, bytes_new(json_typed_array_checked_length(source)));
+  }
+  return typedFrom(source, undefined, undefined, size => bytes_new(size));
 }
 export function bytesOfItems(...items: unknown[]): Uint8Array {
   return written(bytes_new(items.length), items, items.length, undefined, undefined);
 }
 export function bytesFrom<T, F, S>(source: T, map: F, self: S): Uint8Array {
   if (map === undefined && representedAs<number[]>(source)) { return bytes_from_array(source); }
-  checkFrom(map);
-  return bytesOf(source, map, self);
+  return typedFrom(source, map, self, size => bytes_new(size));
 }
 export function uint8ArrayCall(): never { throw new TypeError("Constructor Uint8Array requires 'new'"); }
 
@@ -447,6 +451,17 @@ export function bufferByteLength(this: unknown): number {
   return buffer_length(bufferThis(this, "get ArrayBuffer.prototype.byteLength"));
 }
 
+export function bufferDetached(this: unknown): boolean {
+  return buffer_detached(bufferThis(this, "get ArrayBuffer.prototype.detached"));
+}
+export function bufferResizable(this: unknown): boolean {
+  bufferThis(this, "get ArrayBuffer.prototype.resizable");
+  return false;
+}
+export function bufferTransfer(this: unknown, length): ArrayBuffer {
+  const buffer = bufferThis(this, "ArrayBuffer.prototype.transfer");
+  return buffer_transfer(buffer, length === undefined ? buffer_length(buffer) : toNumber(length));
+}
 export function bufferSlice<S, E>(this: unknown, start: S, end: E): ArrayBuffer {
   const bytes = bytes_from_buffer(bufferThis(this, "ArrayBuffer.prototype.slice"));
   return bytes_buffer(typedRange(bytes, start, end, true));
@@ -470,18 +485,13 @@ function viewThis<T>(receiver: T, name: string): DataView {
 export function viewBuffer(this: unknown): ArrayBuffer { return data_view_buffer(viewThis(this, "get DataView.prototype.buffer")); }
 export function viewByteLength(this: unknown): number { return data_view_length(viewThis(this, "get DataView.prototype.byteLength")); }
 export function viewByteOffset(this: unknown): number { return data_view_offset(viewThis(this, "get DataView.prototype.byteOffset")); }
-/**
- * ToNumber of a request index `offset`. ToIndex rejects one that is negative or past 2^53 - 1
- * before `value` converts, which only an object or function can observe; for a primitive the
- * natives check it with the view's bounds.
- */
-function viewIndex<O, V>(offset: O, value: V): number {
+/** ToIndex rejects an invalid offset before a setter converts its value. */
+function viewIndex<O>(offset: O): number {
   const index = numberOr(offset, 0);
-  if ((typeof value === "object" || typeof value === "function") && (index <= -1 || index >= 9007199254740992)) {
-    throw new RangeError(viewBoundsError());
-  }
+  if (index <= -1 || index >= 9007199254740992) throw new RangeError(viewBoundsError());
   return index;
 }
+
 function primitiveThis(receiver: unknown, type: string, method: string): any {
   const value = json_primitive_value(receiver);
   if ((type === "Boolean" && typeof value === "boolean") ||

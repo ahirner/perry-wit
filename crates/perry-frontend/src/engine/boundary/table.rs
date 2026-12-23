@@ -420,7 +420,7 @@ macro_rules! builtins {
                         "export function viewGet", stringify!($element), "(this: unknown, offset, little): ", stringify!($type), " {",
                         "return data_view_get_", stringify!($code), "(viewThis(this, 'DataView.prototype.get", stringify!($element), "'), numberOr(offset, 0), !!little, viewBoundsError()); }\n",
                         "export function viewSet", stringify!($element), "(this: unknown, offset, value, little): void {",
-                        "data_view_set_", stringify!($code), "(viewThis(this, 'DataView.prototype.set", stringify!($element), "'), viewIndex(offset, value), ", stringify!($convert), "(value), !!little, viewBoundsError()); }\n",
+                        "data_view_set_", stringify!($code), "(viewThis(this, 'DataView.prototype.set", stringify!($element), "'), viewIndex(offset), ", stringify!($convert), "(value), !!little, viewBoundsError()); }\n",
                     )*
                 )
             };
@@ -704,6 +704,11 @@ builtins! {
     TypedArrayPrototype, SymbolGetter("toStringTag"), 0, Script("bytesToStringTag");
     ArrayBufferPrototype, Getter("byteLength"), 0, Script("bufferByteLength");
     ArrayBufferPrototype, Name("slice"), 2, Script("bufferSlice");
+    ArrayBufferPrototype, Getter("maxByteLength"), 0, Script("bufferByteLength");
+    ArrayBufferPrototype, Getter("resizable"), 0, Script("bufferResizable");
+    ArrayBufferPrototype, Getter("detached"), 0, Script("bufferDetached");
+    ArrayBufferPrototype, Name("transfer"), 0, Script("bufferTransfer");
+    ArrayBufferPrototype, Name("transferToFixedLength"), 0, Script("bufferTransfer");
     DataViewPrototype, Getter("buffer"), 0, Script("viewBuffer");
     DataViewPrototype, Getter("byteLength"), 0, Script("viewByteLength");
     DataViewPrototype, Getter("byteOffset"), 0, Script("viewByteOffset");

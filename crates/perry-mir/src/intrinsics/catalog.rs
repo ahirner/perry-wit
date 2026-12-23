@@ -327,6 +327,8 @@ macro_rules! intrinsic_catalog {
                 StdBigintToString = "std_bigint_to_string" [BigIntToString = "bigint_to_string" (BigInt, Number) -> (String), Pure, Atomic;];
                 StdBigintDisplay = "std_bigint_display" [BigIntDisplay = "bigint_display" (BigInt) -> (String), Pure, Atomic;];
                 BufferNew = "std_buffer_new" [BufferNew = "buffer_new" (Number) -> (ByteBuffer), Throws, Conservative;];
+                StdBufferDetached = "std_buffer_detached" [BufferDetached = "buffer_detached" (ByteBuffer) -> (Bool), Effectful, None;];
+                StdBufferTransfer = "std_buffer_transfer" [BufferTransfer = "buffer_transfer" (ByteBuffer, Number) -> (ByteBuffer), Throws, Conservative;];
                 StdBufferLength = "std_buffer_length" [BufferLength = "buffer_length" (ByteBuffer) -> (Number), Effectful, None => UnsignedCount;];
                 StdBytesAdopt = "std_bytes_adopt" (I32, I32) -> I32;
                 StdBytesBoundary = "std_bytes_boundary" (I32) -> I32;
