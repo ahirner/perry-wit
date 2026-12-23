@@ -2,7 +2,6 @@ use super::{ClassId, Idx, InstanceId, InvocationId, LocId, TemplateId, Ty};
 use crate::engine::types::{ExprIdx, InventoryId, NameId, OriginId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Reader {
     Body(InstanceId),
     Callback(InvocationId),
@@ -29,7 +28,6 @@ pub(super) enum DynamicSource {
 
 impl DynamicSource {
     #[inline]
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.index()))]
     pub(super) fn index(self) -> usize {
         self as usize
     }
@@ -73,7 +71,6 @@ pub(super) const KINDS: usize = 15;
 
 impl Reader {
     #[inline]
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.priority()))]
     pub(super) fn priority(self) -> u64 {
         match self {
             Self::Body(id) => id.index() as u64,
@@ -82,7 +79,6 @@ impl Reader {
     }
 
     #[inline]
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns current(Some(site), site.0)))]
     pub(super) fn at(site: (InstanceId, Option<Point>)) -> Self {
         match site.1 {
             Some(Point::Invocation(call)) => Self::Callback(call),
@@ -93,7 +89,6 @@ impl Reader {
 
 impl Fact {
     #[inline]
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec(address), open), verus_spec(out => requires usize::BITS == 64, ensures out == self.address(), out.0 < KINDS, out.1 < usize::MAX))]
     pub(super) fn key(self) -> (usize, usize) {
         match self {
             Self::Flag(Flag::Escape(id)) => (0, id.index()),

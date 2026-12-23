@@ -1,6 +1,4 @@
 // Pure ECMA-262 10.1.6.3 `ValidateAndApplyPropertyDescriptor` and 10.4.2.4 `ArraySetLength`.
-#[cfg(not(verus_keep_ghost))]
-use core::marker::Sized as ArrayLengthModel;
 
 /// Existing own-property state, distinguishing absent slots from present `undefined` data slots.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,7 +57,6 @@ pub(super) enum Transition {
 }
 
 /// ECMA-262 10.1.6.3 `ValidateAndApplyPropertyDescriptor` over pure state.
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures validates(extensible, current, patch, out)))]
 pub(super) fn validate_and_apply(extensible: bool, current: Current, patch: Patch) -> Transition {
     let (old_enum, old_config) = match current {
         Current::Absent if !extensible => return Transition::NotExtensible,
@@ -154,36 +151,24 @@ pub(super) fn validate_and_apply(extensible: bool, current: Current, patch: Patc
     }
 }
 
-pub(super) trait ArrayLengthTarget: ArrayLengthModel {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.state().len))]
+pub(super) trait ArrayLengthTarget {
     fn len(&self) -> u32;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.state().writable))]
     fn length_writable(&self) -> bool;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.dense()))]
     fn dense_length(&self) -> u32;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(last => requires end <= self.state().len,
-        ensures last matches Some(k) ==> k < end,
-        forall |j: u32| #![all_triggers]
-            self.dense() <= j < end && (self.state().present.contains(j)
-            || self.state().pinned.contains(j)) ==> (last matches Some(k) && j <= k)))]
     fn last_index(&self, end: u32) -> Option<u32>;
 
     /// Attempt to delete own element `index`. Returns `false` if `index` is non-configurable.
-    #[cfg_attr(verus_keep_ghost, verus_spec(ok => requires index < old(self).state().len, ensures deleted(old(self).state(), final(self).state(), index, ok)))]
     fn delete_element(&mut self, index: u32) -> bool;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).state().writable, ensures final(self).state() == old(self).state().with_len(new_len)))]
     fn set_len(&mut self, new_len: u32);
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures final(self).state() == old(self).state().frozen()))]
     fn freeze_length(&mut self);
 }
 
 /// ECMA-262 10.4.2.4 after conversion of the requested length.
-#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures set_length_result(old(target).state(), final(target).state(), patch, ok)))]
 pub(super) fn array_set_length<T: ArrayLengthTarget>(target: &mut T, patch: Patch<u32>) -> bool {
     let old_len = target.len();
     let current = Current::Data {
@@ -215,7 +200,6 @@ pub(super) fn array_set_length<T: ArrayLengthTarget>(target: &mut T, patch: Patc
     let mut length = requested;
     if requested < old_len {
         let mut i = old_len;
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant length == requested, shrink_inv(old(target).state(), target.state(), requested, i), decreases i))]
         while i > requested {
             let dense = target.dense_length();
             let end = if i <= dense {

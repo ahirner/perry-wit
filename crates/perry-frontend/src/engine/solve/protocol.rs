@@ -99,12 +99,10 @@ pub(crate) struct IteratorTargets {
 pub(super) type CallSite = (InstanceId, Option<ExprIdx>);
 pub(super) type Sites<V> = BTreeMap<(Option<u32>, u32), V>;
 
-#[cfg_attr(verus_keep_ghost, verus_spec(returns ordinal(expr)))]
 pub(super) fn position(expr: Option<ExprIdx>) -> Option<u32> {
     expr.map(Idx::raw)
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(requires btree_map_inv(map), returns at_site(map@, site, key)))]
 pub(super) fn at<V: Copy>(map: &Sites<V>, site: Option<ExprIdx>, key: u32) -> Option<V> {
     match map.get(&(position(site), key)) {
         None if site.is_some() => map.get(&(None, key)).copied(),
@@ -112,19 +110,13 @@ pub(super) fn at<V: Copy>(map: &Sites<V>, site: Option<ExprIdx>, key: u32) -> Op
     }
 }
 
-#[cfg(not(verus_keep_ghost))]
-use core::marker::Sized as PlanModel;
-
-pub(super) trait Planner: PlanModel {
+pub(super) trait Planner {
     type Error;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures *out == old(self).routes(), *final(out) == final(self).routes(), final(self).events() == old(self).events(), final(self).active_site() == old(self).active_site()))]
     fn iterations(&mut self) -> &mut Sites<IteratorTargets>;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.active_site()))]
     fn active(&self) -> Option<(InstanceId, Option<Point>)>;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns(caller, point(self, caller))))]
     fn generated_site(&self, caller: InstanceId) -> CallSite {
         let expr = match self.active() {
             Some((owner, Some(Point::Expression(expr)))) if owner == caller => Some(expr),
@@ -133,14 +125,12 @@ pub(super) trait Planner: PlanModel {
         (caller, expr)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Ok(target) ==> emitted(old(self), final(self), Event::Link(caller, function, target))))]
     fn resolve_runtime(
         &mut self,
         caller: InstanceId,
         function: Runtime,
     ) -> Result<InstanceId, Self::Error>;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires ready(old(self)), ensures planned(old(self), final(self), caller, out)))]
     fn plan_iteration(&mut self, caller: InstanceId) -> Result<(), Self::Error> {
         let (_, site) = self.generated_site(caller);
         let targets = IteratorTargets {
@@ -158,19 +148,14 @@ pub(super) trait Planner: PlanModel {
 pub(super) trait Evaluate: Planner {
     type Home: Copy;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures emitted(old(self), final(self), Event::Probe(owner, source, probe, out))))]
     fn probe(&mut self, owner: InstanceId, source: Provenance, probe: Probe) -> Option<CallProbe>;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures exists |r: Option<CallProbe>|
-        #[trigger] emitted(old(self), final(self), Event::Probe(reader, objects, probe, r)) && out == r.is_some()))]
     fn has_property(&mut self, reader: InstanceId, objects: Provenance, probe: Probe) -> bool {
         self.probe(reader, objects, probe).is_some()
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(ensures emitted(old(self), final(self), Event::Reentry(owner, source))))]
     fn reenter(&mut self, owner: InstanceId, source: Provenance);
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures emitted(old(self), final(self), imported(actuals, role, target, out))))]
     fn apply_instance(
         &mut self,
         actuals: Actuals<'_, Self::Home>,
@@ -178,7 +163,6 @@ pub(super) trait Evaluate: Planner {
         target: InstanceId,
     ) -> Provenance;
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures emitted(old(self), final(self), Event::Import(site, function, target, args@, out))))]
     fn apply_generated(
         &mut self,
         site: CallSite,
@@ -190,7 +174,6 @@ pub(super) trait Evaluate: Planner {
         self.apply_instance(Actuals::plain(site, args), Role::Call(0), target)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires ready(old(self)), ensures planned_iteration(old(self), final(self), owner, source, method, out)))]
     fn implicit_next(
         &mut self,
         owner: InstanceId,

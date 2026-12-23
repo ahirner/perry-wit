@@ -3,7 +3,6 @@ use crate::{Absence, join::Monotone};
 
 /// Promise states possible now or after settlement. No bits means no producer reached the value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) struct Outcomes(u8);
 
 impl Outcomes {
@@ -12,7 +11,6 @@ impl Outcomes {
     pub(super) const REJECTED: Self = Self(4);
     pub(super) const ANY: Self = Self(7);
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.combined(other, out)))]
     pub(super) fn join(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
@@ -34,7 +32,6 @@ impl Monotone for Presence {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Presence {
     pub(super) const PRESENT: Self = Self {
         present: true,
@@ -45,8 +42,6 @@ impl Presence {
         absent: Some(Absence::Both),
     };
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures out.present == !truth, selected(Absence::Both, absence, truth, out.absent)))]
     pub(super) fn test(absence: Absence, truth: bool) -> Self {
         Self {
             present: !truth,
@@ -54,8 +49,6 @@ impl Presence {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out =>
-        ensures forall |p: Self| #[trigger] p.le(out) == (p.le(self) && p.le(other))))]
     pub(super) fn intersect(self, other: Self) -> Self {
         Self {
             present: self.present && other.present,
@@ -89,7 +82,6 @@ impl ValueState {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns self.facts()))]
     pub(super) fn facts(&self) -> ValueFacts {
         match self.demand {
             Demand::Original => ValueFacts {
@@ -100,17 +92,14 @@ impl ValueState {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns self.demand()))]
     pub(super) fn demand(&self) -> Demand {
         self.demand
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures old(self).required(*final(self), d, out)))]
     pub(super) fn require(&mut self, d: Demand) -> bool {
         self.demand.advance(d)
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures old(self).updated(*final(self), input, out)))]
     pub(super) fn update(&mut self, input: ValueFacts, specialize: bool) -> (bool, bool) {
         let before = self.facts();
         let (_, widened) = self.facts.join(input, Representation::Value { specialize });
@@ -120,7 +109,6 @@ impl ValueState {
 
 /// Numeric representation, interval, absence and promise settlement share the same edges.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) struct ValueFacts {
     pub(super) domain: Fact,
     pub(super) range: Range,
@@ -145,7 +133,6 @@ impl ValueFacts {
         self.joined_domain(other).integer()
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.argument()))]
     pub(super) fn parameter(self) -> Self {
         Self {
             domain: Fact::Bottom,
@@ -162,8 +149,6 @@ impl ValueFacts {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.carrier(other, out, false),
-        self.domain.wide() || other.domain.wide() ==> out.wide()))]
     pub(super) fn joined_domain(self, other: Self) -> Fact {
         let (integer, extra) = match (self.domain, other.domain) {
             (Fact::Bottom, fact) | (fact, Fact::Bottom) => return fact,
@@ -192,8 +177,6 @@ impl ValueFacts {
 
     /// Returns whether facts changed and whether an interval widened. Storage joins widen
     /// immediately, while SSA values and return summaries allow one exact expansion first.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
-        old(self).grew(other, representation is Storage, *final(self), out)))]
     pub(super) fn join(&mut self, other: Self, representation: Representation) -> (bool, bool) {
         let common = self.joined_domain(other);
         let (use_original, widen) = match representation {

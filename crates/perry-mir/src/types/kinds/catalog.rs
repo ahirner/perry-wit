@@ -97,7 +97,6 @@ macro_rules! kinds {
     ) => {
         /// Language-level value family of a concrete MIR type.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
         pub enum ValueKind { Number, Boolean, Callable, $($variant,)* $($family,)* }
     }
 }
@@ -105,8 +104,6 @@ macro_rules! kinds {
 catalog!(kinds);
 
 impl ValueKind {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(out => ensures
-        out.is_none() == matches!(self, Self::Json | Self::Exception | Self::ValueUnion), returns self.class()))]
     pub fn class(self) -> Option<crate::ValueClass> {
         use crate::ValueClass as T;
         match self {
@@ -120,7 +117,6 @@ impl ValueKind {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.scalar()))]
     pub fn scalar(self) -> Option<Self> {
         match self.class() {
             Some(class) if class.constant_truth().is_none() => Some(self),

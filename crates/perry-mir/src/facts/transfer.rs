@@ -1,7 +1,7 @@
 use super::{
     Constraint, Demand, Fact, Integer, Interval, MirInteger, Outcomes, Presence, Range,
     Representation, ResultDomain, Solver, ValueFacts, Width, Work, arithmetic_range,
-    comparison_domain, declared, guards::orders, integral, requirements::Returns,
+    comparison_domain, declared, guards::orders, integral,
 };
 use crate::{
     attrs::{BinaryKind, Integral},
@@ -795,21 +795,21 @@ impl Solver {
     }
 }
 
-impl Returns<Value> for Solver {
-    fn demand(&self, child: usize, position: usize) -> Demand {
-        self.analysis.states[child].results[position].demand
-    }
-
-    fn apply(&mut self, child: usize, value: Value, demand: Demand) {
-        #[cfg(test)]
-        {
-            self.analysis.call_work.returns += 1;
-        }
-        self.require(child, value, demand);
-    }
-}
-
 impl Solver {
+    pub(super) fn deliver_demand(&mut self, id: usize, position: usize) {
+        let returns = self.analysis.body(id).returns.clone();
+        if let Some(sites) = returns.get(position) {
+            let demand = self.analysis.states[id].results[position].demand;
+            for &value in sites.iter() {
+                #[cfg(test)]
+                {
+                    self.analysis.call_work.returns += 1;
+                }
+                self.require(id, value, demand);
+            }
+        }
+    }
+
     fn require(&mut self, id: usize, value: Value, demand: Demand) {
         if demand == Demand::None {
             return;

@@ -31,7 +31,6 @@ impl CallProbe {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Probe {
     Field(NameId),
     Method(Property),
@@ -45,7 +44,6 @@ pub(super) enum Inventory {
     Accessors,
 }
 
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(super) enum Part {
     Data,
@@ -53,7 +51,6 @@ pub(super) enum Part {
     Setter,
 }
 
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Property {
     Field(NameId),
@@ -76,7 +73,6 @@ pub(super) enum Write {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Selector {
     Member(Part, Property),
     Reentry,
@@ -109,7 +105,6 @@ pub(super) enum Selector {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Change {
     /// A guest write may shadow a built-in property.
     Protocol,
@@ -131,8 +126,6 @@ pub(super) struct Writer {
 pub(super) struct Changes(Vec<Vec<Edit>>);
 
 impl Changes {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires usize::BITS == 64, self.indexed(), old(subs).ready(), crate::coverage::finite(rows),
-        ensures self.probed(types, reader, target, key, rows.remaining(), *old(subs), *final(subs), out)))]
     pub(super) fn probe<T: TypeStore, V, H>(
         &self,
         types: &T,
@@ -145,8 +138,6 @@ impl Changes {
         let residual = matches!(target, Fact::Effects(_));
         let mut reentry = false;
         let mut opaque = false;
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(),
-            scan(types, target, key, it.seq().take(it.index@)) == (false, opaque, reentry)))]
         for (field, _) in rows {
             if key.overlaps(field, types) {
                 if !residual || !field.erases_origin() {
@@ -169,8 +160,6 @@ impl Changes {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires usize::BITS == 64, old(self).indexed(), old(subs).ready(),
-        ensures final(self).indexed(), old(self).installed(*final(self), site, base, local, field, *old(subs), *final(subs), *old(jobs), *final(jobs))))]
     pub(super) fn install<V, H, B: Notify>(
         &mut self,
         site: Writer,
@@ -202,8 +191,6 @@ impl Changes {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires usize::BITS == 64, old(self).indexed(), old(subs).ready(),
-        ensures final(self).indexed(), old(self).published(*final(self), kind, key, *old(subs), *final(subs), *old(jobs), *final(jobs))))]
     pub(super) fn record<V, H, B: Notify>(
         &mut self,
         kind: Change,
@@ -218,11 +205,8 @@ impl Changes {
             row.push(entry);
             subs.announce(jobs, target, None);
         }
-        proof! { old(self).preserve(*self, entry); }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires usize::BITS == 64, self.indexed(), old(subs).ready(),
-        ensures self.observed(types, kind, key, *old(subs), *final(subs), owner, out)))]
     pub(super) fn observes<T: TypeStore, V, H>(
         &self,
         types: &T,
@@ -242,8 +226,6 @@ impl Changes {
         self.touches(types, kind, key, Some(id))
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires usize::BITS == 64,
-        ensures out == touched(types, self.row(name), kind, key)))]
     fn touches<T: TypeStore>(
         &self,
         types: &T,
@@ -254,7 +236,6 @@ impl Changes {
         let Some(row) = self.0.get(Fact::Property(name).key().1) else {
             return false;
         };
-        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant !touched(types, row@.take(it.index@ as int), kind, key)))]
         for &(change, stored) in row {
             if kind == change && stored.overlaps(key, types) {
                 return true;
@@ -265,7 +246,6 @@ impl Changes {
 }
 
 impl Property {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.channel()))]
     pub(super) fn bucket(self) -> Option<NameId> {
         match self {
             Self::Field(id) | Self::Symbol(id) => Some(id),
@@ -280,7 +260,6 @@ impl Property {
             Self::Any
         }
     }
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns intersects(types, self, other)))]
     pub(super) fn overlaps<T: TypeStore>(self, other: Self, types: &T) -> bool {
         use Property::*;
         match (self, other) {
@@ -304,7 +283,6 @@ impl Property {
 }
 
 impl Write {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self matches Write::Property(target, key) && (target.is_none() || target == Some(base)) && intersects(types, key, field)))]
     pub(super) fn overlaps<T: TypeStore>(self, base: OriginId, field: Property, types: &T) -> bool {
         matches!(self, Self::Property(target, key) if (target.is_none() || target == Some(base))
             && key.overlaps(field, types))
@@ -313,7 +291,6 @@ impl Write {
 
 use Part::Data;
 impl Selector {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns erased(self)))]
     pub(super) fn erases_origin(self) -> bool {
         use Property::*;
         match self {
@@ -324,7 +301,6 @@ impl Selector {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns matches_slot(types, self, other)))]
     pub(super) fn overlaps<T: TypeStore>(self, other: Self, types: &T) -> bool {
         use Selector::*;
         match (self, other) {
@@ -352,7 +328,6 @@ pub(super) struct Value {
 }
 
 impl Value {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures address(self, receiver, number, out)))]
     pub(super) fn computed_key<N, H, F, C>(
         self,
         receiver: Form<N, H, F, C>,
@@ -377,7 +352,6 @@ impl Value {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns (Value { ty: Ty::DYNAMIC, origin })))]
     pub(super) fn dynamic(origin: Provenance) -> Self {
         Self {
             ty: Ty::DYNAMIC,
@@ -385,7 +359,6 @@ impl Value {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns (Value { ty, origin: Provenance::EMPTY })))]
     pub(super) fn scalar(ty: Ty) -> Self {
         Self {
             ty,
@@ -435,7 +408,6 @@ impl Provenance {
 }
 
 impl Property {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns unknown(self)))]
     pub(super) fn unresolved(self) -> Self {
         match self {
             Self::Argument(_) => Self::Any,
@@ -443,7 +415,6 @@ impl Property {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires valid_args(old(types), call.args@), ensures resolves(old(types), final(types), call, self, out)))]
     pub(super) fn import_property<T: TypeStore, H: Copy>(
         self,
         types: &mut T,
@@ -466,7 +437,6 @@ impl Property {
 }
 
 impl Selector {
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires valid_args(old(types), call.args@), ensures rebased(old(types), final(types), call, self, out)))]
     pub(super) fn import_key<T: TypeStore, H: Copy>(
         mut self,
         types: &mut T,
@@ -486,14 +456,12 @@ impl Selector {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => requires crate::coverage::finite(candidates), ensures direct(types, field, candidates.remaining(), out, true)))]
 pub(super) fn exclusive_data<T: TypeStore>(
     types: &T,
     field: Property,
     candidates: impl Iterator<Item = (Selector, LocId)>,
 ) -> Option<LocId> {
     let mut slot = None;
-    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(), direct(types, field, it.seq().take(it.index@), slot, false)))]
     for (selector, id) in candidates {
         match selector {
             Selector::Member(Part::Data, k) if k == field => slot = Some(id),

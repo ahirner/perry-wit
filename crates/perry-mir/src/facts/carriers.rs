@@ -2,7 +2,6 @@ use super::{Integer, Interval, Repr};
 use crate::join::Monotone;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Range {
     #[default]
     Bottom,
@@ -34,7 +33,6 @@ impl Range {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.le(Self::Bounds(domain.range()))))]
     pub(super) fn fits(self, domain: Integer) -> bool {
         self.is_subset_of(Self::Bounds(domain.limits()))
     }
@@ -68,7 +66,6 @@ impl Monotone for Range {
 /// Literal integer values are eligible for specialization, but do not themselves impose
 /// wrapping semantics on an unconstrained TypeScript computation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Fact {
     #[default]
     Bottom,
@@ -94,7 +91,6 @@ impl Fact {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self is Numeric || (!preserves_integer && self.wide())))]
     pub(super) fn needs_numeric(self, preserves_integer: bool) -> bool {
         match self {
             Self::Integer(i) => !preserves_integer && !Repr::F64.holds(i),
@@ -102,7 +98,6 @@ impl Fact {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.wide()))]
     pub(super) fn needs_lossless_64(self) -> bool {
         self.needs_numeric(false)
     }

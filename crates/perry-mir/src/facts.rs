@@ -40,7 +40,7 @@ mod ports;
 mod rewrite;
 use ports::{ArgumentDomain, Contract, ResultDomain};
 mod requirements;
-use requirements::{Argument, Demand, Dependency, Port, Rows, Width, declared};
+use requirements::{Argument, Demand, Dependency, Port, Width, declared};
 mod binding;
 use binding::{Binding, Family, Key, Signature};
 mod transfer;
@@ -198,7 +198,7 @@ struct Body {
     constraints: Box<[Constraint]>,
     dependents: Dependents,
     parameters: ISet<Value>,
-    returns: Rows<Value>,
+    returns: std::rc::Rc<[Box<[Value]>]>,
     wit: Option<Declared>,
     effects: crate::effects::Effects,
     external: bool,
@@ -346,12 +346,10 @@ impl Body {
                 .deref(ctx)
                 .arguments()
                 .collect(),
-            returns: requirements::rows(
-                returns
-                    .into_iter()
-                    .map(|sites| sites.into_iter().collect())
-                    .collect(),
-            ),
+            returns: returns
+                .into_iter()
+                .map(|sites| sites.into_iter().collect())
+                .collect(),
         })
     }
 }
@@ -897,11 +895,7 @@ impl ProgramFacts {
                 }
                 Work::Operation(id, index) => solver.process(ctx, id, index)?,
                 Work::Argument(id, index, position) => solver.argument(ctx, id, index, position)?,
-                Work::ResultDemand(id, position) => {
-                    let body = solver.analysis.body(id);
-                    let pass = body.returns.begin();
-                    requirements::deliver(&mut solver, id, position, pass);
-                }
+                Work::ResultDemand(id, position) => solver.deliver_demand(id, position),
                 Work::OpenObject(object) => solver.open_object(ctx, object)?,
             }
             solver.analysis.constraint_visits += 1;

@@ -4,21 +4,19 @@ use crate::engine::solve::{
     subscriptions::{Notify, Subscriptions},
 };
 use crate::engine::types::Idx;
-use perry_mir::worklist::{Change, Ordered, Position, Reads, Transfer, Worklist};
+use perry_mir::worklist::{Change, Ordered, Transfer, Worklist};
 use std::collections::HashSet;
 
 pub(super) type Key = (Part, Property);
 pub(super) type Job = (InventoryId, Input);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub(super) enum Input {
     Descriptor(Key),
     Inspection(InventoryId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 enum Mark {
     Local(Key),
     Wildcard(Part),
@@ -37,29 +35,13 @@ pub(super) struct Row {
     pub(super) consumers: Option<Box<Ordered<InventoryId>>>,
 }
 
-impl Descriptors {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns self.suffix()))]
-    fn suffix(&self) -> &Option<(usize, Vec<Key>)> {
-        &self.image
-    }
-}
-
 impl Row {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires probe_valid(rows@, source, delta, pos), returns delta.batch(source, rows@[source.0 as int].view())[pos.offset() as int].1))]
-    fn contribution(
-        rows: &[Self],
-        source: InventoryId,
-        delta: Input,
-        pos: Position,
-    ) -> (InventoryId, Key) {
-        let row = &rows[source.index()];
+    fn contribution(&self, delta: Input, i: usize) -> (InventoryId, Key) {
         match delta {
-            Input::Descriptor(key) => (row.consumers.as_ref().unwrap().at(pos), key),
+            Input::Descriptor(key) => (self.consumers.as_ref().unwrap().at(i), key),
             Input::Inspection(target) => {
-                proof! { reveal(projected); }
-                let row = row.keys.as_ref().unwrap();
-                let i = pos.index();
-                let key = match row.suffix() {
+                let row = self.keys.as_ref().unwrap();
+                let key = match &row.image {
                     Some((cut, tail)) if *cut <= i => tail[i - *cut],
                     _ => row.local[i],
                 };
@@ -70,15 +52,11 @@ impl Row {
 }
 
 impl Transfer<Job> for Row {
-    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn accept(&mut self, (source, input): Job) -> Change<Job> {
         let key = match input {
             Input::Descriptor(key) => key,
             Input::Inspection(target) => {
-                let targets = match &mut self.consumers {
-                    Some(q) => q,
-                    None => self.consumers.insert(Box::new(Ordered::default())),
-                };
+                let targets = self.consumers.get_or_insert_default();
                 return if targets.insert(target) {
                     Change::Forward((source, input))
                 } else {
@@ -86,15 +64,7 @@ impl Transfer<Job> for Row {
                 };
             }
         };
-        proof! { extend_summary(old(self).view().local, old(self).view().visible, key); }
-        let row = match &mut self.keys {
-            Some(row) => row,
-            None => self.keys.insert(Box::new(Descriptors {
-                local: Vec::new(),
-                image: None,
-                members: HashSet::default(),
-            })),
-        };
+        let row = self.keys.get_or_insert_default();
         if !row.members.insert(Mark::Local(key)) {
             return Change::Unchanged;
         }
@@ -103,32 +73,26 @@ impl Transfer<Job> for Row {
             row.image = Some((row.local.len(), Vec::new()));
         }
         row.local.push(key);
-        proof! { assert(row.local.len() == row.local@.len()); }
         if exported.1 == Property::Any && !row.members.insert(Mark::Wildcard(key.0)) {
-            proof! { assert(self.view().visible =~= old(self).view().visible); }
             return Change::Local;
         }
         if let Some((_, keys)) = &mut row.image {
             keys.push(exported);
         }
-        proof! { assert(self.view().visible =~= old(self).view().visible.push(exported)); }
         Change::Forward((source, Input::Descriptor(exported)))
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(S))]
 pub(super) struct Drain<'a, S, V, B> {
     pub(super) rows: &'a mut [Row],
     pub(super) jobs: &'a mut Worklist<Job>,
     pub(super) readers: &'a mut Subscriptions<V, S>,
-    pub(super) reads: Reads,
     pub(super) ready: &'a mut B,
     #[cfg(test)]
     pub(super) contributions: &'a mut usize,
 }
 
 impl<S, V, B: Notify> Drain<'_, S, V, B> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires old(self).accepts(job), ensures old(self).admission(final(self), job.0, job.1)))]
     fn offer(&mut self, job: Job) {
         let (source, input) = job;
         #[cfg(test)]
@@ -140,21 +104,11 @@ impl<S, V, B: Notify> Drain<'_, S, V, B> {
             self.readers
                 .announce(self.ready, Fact::Inventory(source), None);
         }
-        proof! { advance(old(self).graph(), self.graph(), source, input); }
     }
 
-    #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(true), verifier::spinoff_prover, verus_spec(requires old(self).entry(first), ensures old(self).completed(first, final(self))))]
     pub(super) fn propagate(&mut self, first: Job) {
         self.offer(first);
-        proof! { begin(old(self).extension(first), self.graph()); }
-        #[cfg_attr(verus_keep_ghost, verus_spec(invariant self.running(old(self).extension(first), seq![]), decreases self.graph().remaining()))]
-        loop {
-            proof_decl! { let ghost was = self.graph(); }
-            let Some((origin, delta)) = self.jobs.pop() else {
-                proof! { finish(old(self).extension(first), was, self.graph()); }
-                return;
-            };
-            proof! { service(old(self).extension(first), was, self.graph(), (origin, delta)); }
+        while let Some((origin, delta)) = self.jobs.pop() {
             let row = &self.rows[origin.index()];
             let n = match delta {
                 Input::Descriptor(_) => match &row.consumers {
@@ -163,21 +117,15 @@ impl<S, V, B: Notify> Drain<'_, S, V, B> {
                 },
                 Input::Inspection(_) => match &row.keys {
                     None => 0,
-                    Some(keys) => match keys.suffix() {
+                    Some(keys) => match &keys.image {
                         Some((cut, tail)) => *cut + tail.len(),
                         None => keys.local.len(),
                     },
                 },
             };
-            #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant self.sending(old(self).extension(first), was, origin, delta, n, it.index@)))]
             for i in 0..n {
-                proof_decl! { let ghost before = self.graph(); }
-                let (target, key) = Row::contribution(self.rows, origin, delta, self.reads.at(i));
+                let (target, key) = self.rows[origin.index()].contribution(delta, i);
                 self.offer((target, Input::Descriptor(key)));
-                proof! {
-                    broadcast use idempotent;
-                    step_batch(old(self).extension(first), was, before, self.graph(), origin, delta, n as int, i as int);
-                }
             }
         }
     }

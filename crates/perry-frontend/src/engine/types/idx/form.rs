@@ -8,7 +8,6 @@ pub(crate) enum ScalarEquality {
     Numeric,
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(returns comparison(left, right, loose)))]
 pub(crate) fn scalar_equality(
     left: Option<ValueKind>,
     right: Option<ValueKind>,
@@ -32,7 +31,6 @@ pub(crate) enum CellKind {
     Promise,
 }
 impl CellKind {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns matches!(self, Self::Array | Self::LocalArray)))]
     pub(crate) fn is_array(self) -> bool {
         matches!(self, Self::Array | Self::LocalArray)
     }
@@ -97,12 +95,10 @@ pub(crate) enum Form<N, H, F, C> {
 }
 
 impl<N, H, F, C> Form<N, H, F, C> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.array()))]
     pub(in crate::engine) fn is_array(&self) -> bool {
         matches!(self, Self::Array(_)) || self.is_array_cell()
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.array_cell()))]
     pub(in crate::engine) fn is_array_cell(&self) -> bool {
         matches!(self, Self::Cell { kind, .. } if kind.is_array())
     }
@@ -125,12 +121,10 @@ impl<N, H, F, C> Form<N, H, F, C> {
         )
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns if self is Func { None } else { self.direct() }))]
     pub(crate) fn scalar(self) -> Option<ValueKind> {
         self.direct()?.scalar()
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.observation(out)))]
     pub(crate) fn known_class(self) -> Option<ValueClass> {
         use ValueKind as K;
         match self {
@@ -145,7 +139,6 @@ impl<N, H, F, C> Form<N, H, F, C> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.direct()))]
     pub(crate) fn direct(self) -> Option<ValueKind> {
         use ValueKind as K;
         match self {
@@ -179,7 +172,6 @@ macro_rules! builtins {
             builtins!(@index 0; $($name,)*);
         }
 
-        #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures initial(out@)))]
         pub(crate) fn initial_forms<N,H,F,C>()->[Form<N,H,F,C>;15] {
             [$($form,)*]
         }

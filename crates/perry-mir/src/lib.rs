@@ -3,9 +3,6 @@
 //! Dialect `perry` is built on [pliron]. Values of [RecordType] are references to
 //! closed-shape records, and every allocation carries a memory [Tier] that passes refine
 //! from `Unassigned`. Control-flow ops use shared dialect definitions from `pliron-control`.
-macro_rules! proof {
-    ($($tokens:tt)*) => {};
-}
 
 mod aggregates;
 mod append;

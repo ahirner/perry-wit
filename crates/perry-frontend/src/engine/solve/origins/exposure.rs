@@ -1,7 +1,6 @@
 //! Exposed storage is indexed in the scope that can name it. Calls substitute
 //! those names before a retained operation can reach the caller's objects.
 use super::*;
-use perry_mir::worklist::read_slice;
 
 mod closure;
 
@@ -40,16 +39,13 @@ impl closure::ExposeTarget for Solver<'_, '_> {
 impl Solver<'_, '_> {
     fn with_exposure_dag<R>(
         &mut self,
-        f: impl FnOnce(&mut closure::OriginDag<'_>, &mut Bitmap, &mut Self) -> R,
+        f: impl FnOnce(&closure::OriginDag<'_>, &mut Bitmap, &mut Self) -> R,
     ) -> R {
         let sets = std::mem::take(&mut self.facts.origins.sets);
         let mut marks = std::mem::take(&mut self.facts.origins.exposed_sets);
         let (nodes, words) = sets.view();
-        let mut dag = closure::OriginDag {
-            nodes: read_slice(nodes),
-            words: read_slice(words),
-        };
-        let out = f(&mut dag, &mut marks, self);
+        let dag = closure::OriginDag { nodes, words };
+        let out = f(&dag, &mut marks, self);
         debug_assert_eq!(self.facts.origins.sets.len(), 0);
         self.facts.origins.sets = sets;
         self.facts.origins.exposed_sets = marks;

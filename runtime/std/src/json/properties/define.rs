@@ -276,9 +276,8 @@ impl ArrayLengthTarget for ArrayTarget {
     }
 }
 
-/// [[DefineOwnProperty]] of an array element or `length` via the verified descriptor and
-/// `ArraySetLength` transitions. Ordinary writable/enumerable/configurable elements stay in the
-/// dense buffer; exceptional descriptors and read-only `length` live in `storage(array)`.
+/// Ordinary array elements stay in the dense buffer. Exceptional descriptors
+/// and read-only `length` live in `storage(array)`.
 fn define_array(
     array: ArrayValue,
     property: Json,

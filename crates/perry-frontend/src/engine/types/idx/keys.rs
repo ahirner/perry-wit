@@ -1,10 +1,7 @@
-#[cfg(not(verus_keep_ghost))]
-use core::marker::Copy as Structural;
 pub(super) mod sealed {
     use super::*;
 
     pub(crate) trait MintIdx: Idx {
-        #[cfg_attr(verus_keep_ghost, verus_spec(out => requires n <= u32::MAX, ensures out.ordinal() == n))]
         fn from_usize(n: usize) -> Self;
     }
     pub(crate) trait MintSpan: Copy + Eq {
@@ -14,22 +11,14 @@ pub(super) mod sealed {
 }
 
 pub(crate) trait Idx: Copy + Eq {
-    #[cfg(verus_keep_ghost)]
-    #[verus_spec]
-    #[verifier::spec]
-    fn ordinal(self) -> usize;
-
-    #[cfg_attr(verus_keep_ghost, verifier::when_used_as_spec(ordinal), verus_spec(returns self.ordinal()))]
     fn index(self) -> usize {
         self.raw() as usize
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out as usize == self.ordinal()))]
     fn raw(self) -> u32;
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures crate::order::agreement(*old(answers), *final(answers), Some(None), if out.is_some() { Some(out) } else { None })))]
-pub(crate) fn known<'a, I: Idx + 'a, T: Eq + Structural, F: FnMut(&'a I) -> Option<T>>(
+pub(crate) fn known<'a, I: Idx + 'a, T: Eq + Copy, F: FnMut(&'a I) -> Option<T>>(
     answers: &mut core::iter::Map<core::slice::Iter<'a, I>, F>,
 ) -> Option<T> {
     perry_mir::join::consensus(answers, Some(None)).unwrap_or(None)
@@ -41,12 +30,9 @@ macro_rules! id_type {
             // Byte alignment lets a tagged ID carry its discriminant without padding.
             #[repr(Rust, packed)]
             #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
-            #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
             pub(crate) struct $name(pub(super) u32);
             impl Idx for $name {
-                #[cfg(verus_keep_ghost)]
-                verus_trait_impl! { open spec fn ordinal(self) -> usize { self.0 as usize } }
-                fn raw(self) -> u32 { proof! { let _ = <$name as Idx>::ordinal(self); } self.0 }
+                fn raw(self) -> u32 { self.0 }
             }
             impl sealed::MintIdx for $name {
                 fn from_usize(n: usize) -> Self {

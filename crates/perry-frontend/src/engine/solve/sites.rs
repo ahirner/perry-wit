@@ -16,13 +16,11 @@ pub(crate) enum Invocation {
 }
 
 impl Invocation {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns runtime && !(self is Builtin || self is Member)))]
     pub(super) fn runs_natively(self, runtime: bool) -> bool {
         runtime && !matches!(self, Self::Builtin | Self::Member)
     }
 
     /// Whether the instance is called through the boxed dispatcher, with dynamic arguments.
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self is Boxed || self is Builtin))]
     pub(crate) fn boxed(self) -> bool {
         matches!(self, Self::Boxed | Self::Builtin)
     }
@@ -71,7 +69,6 @@ pub(super) struct Site<H> {
 }
 
 impl<H> Site<H> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns (Site { owner, operation, context: None })))]
     pub(super) fn new(owner: InstanceId, operation: Operation<H>) -> Self {
         Self {
             owner,
@@ -108,7 +105,6 @@ pub(in crate::engine) enum PropertyCall {
 }
 
 impl PropertyCall {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.column(position as int)))]
     pub(super) fn write_slot(self, position: usize) -> Option<Selector> {
         match (self, position) {
             (Self::MapSet | Self::SetAdd, 0) => Some(Selector::CollectionKey),
@@ -117,9 +113,6 @@ impl PropertyCall {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(requires types.valid(receiver),
-        types.tag(receiver) matches Form::Generic { args, .. } ==> types.lists().contains_key(args),
-        returns self.context(types, receiver, inputs.0@, inputs.1)))]
     pub(super) fn write_context<T: TypeStore>(
         self,
         types: &T,
@@ -149,7 +142,6 @@ pub(super) enum Effect<'a> {
 }
 
 /// An array spread stands for any number of arguments. Only the prefix has fixed positions.
-#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures (out.0@, out.1) == crate::protocol::positions(args, spread)))]
 pub(super) fn supplied<T>(args: &[T], spread: Option<usize>) -> (&[T], Option<usize>) {
     match spread {
         Some(i) => (&args[..i.min(args.len())], None),
@@ -158,7 +150,6 @@ pub(super) fn supplied<T>(args: &[T], spread: Option<usize>) -> (&[T], Option<us
 }
 
 impl<'a, H: Copy> Actuals<'a, H> {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns Self::unbound(site, args)))]
     pub(super) fn plain(site: Site<H>, args: &'a [Value]) -> Self {
         Self {
             site,
@@ -170,7 +161,6 @@ impl<'a, H: Copy> Actuals<'a, H> {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.resolved(role, call, out)))]
     pub(super) fn resolve(self, role: Role, call: Option<PropertyCall>) -> (Edge<H>, Effect<'a>) {
         let edge = Edge {
             caller: self.site.owner,

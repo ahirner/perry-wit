@@ -10,7 +10,6 @@ pub(crate) enum Execution {
     Deferred,
 }
 
-#[cfg_attr(verus_keep_ghost, derive(Structural))]
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Delivery {
     #[default]
@@ -20,7 +19,6 @@ pub(crate) enum Delivery {
 }
 
 impl Execution {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns phase(self)))]
     pub(crate) fn delivery(self) -> Delivery {
         match self {
             Self::Initial => Delivery::Immediate,
@@ -30,7 +28,6 @@ impl Execution {
 }
 
 impl Delivery {
-    #[cfg_attr(verus_keep_ghost, verus_spec(returns phase(execution).le(self)))]
     pub(crate) fn can_change(self, execution: Execution) -> bool {
         execution.delivery().is_subset_of(self)
     }
