@@ -425,10 +425,10 @@ export function weakSetHas<K>(this: unknown, key: K) {
   return weak_has(this, key);
 }
 
-declare function weak_ref_new(target: unknown): WeakRef<object>;
+declare function weak_ref_new(target: unknown, invalidTarget: string): WeakRef<object>;
 declare function weak_ref_deref(receiver: unknown): any;
 
-export function weakRefNew<T>(target: T) { return weak_ref_new(target); }
+export function weakRefNew<T>(target: T) { return weak_ref_new(target, "WeakRef: invalid target"); }
 export function weakRefCall(): never { throw new TypeError("Constructor WeakRef requires 'new'"); }
 
 export function weakRefDeref(this: unknown) {

@@ -291,11 +291,14 @@ console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length,
   const ref: WeakRef<{ value: number }> = new WeakRef(target);
   const deref = WeakRef.prototype.deref;
   const symbol = Symbol("local");
+  const callback = () => target;
   target.value++;
   console.log("weak-ref", ref.deref() === target, ref.deref()?.value,
     deref.call(ref) === target, new WeakRef(symbol).deref() === symbol,
+    new WeakRef(Symbol.iterator).deref() === Symbol.iterator, new WeakRef(callback).deref() === callback,
     ref instanceof WeakRef, Object.prototype.toString.call(ref));
-  for (const invalid of [() => new WeakRef(1 as any), () => new WeakRef(Symbol.for("registered")),
+  for (const invalid of [() => (WeakRef as any)(target), () => new WeakRef(1 as any),
+    () => new WeakRef(Symbol.for("registered")),
     () => deref.call(Object.create(WeakRef.prototype))]) {
     try { invalid(); } catch (error) { console.log("weak-ref-error", error instanceof TypeError); }
   }

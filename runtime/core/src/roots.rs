@@ -610,6 +610,30 @@ pub(crate) extern "C" fn perry_roots_capture(mark: *mut *mut u8) -> *mut u8 {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "ephemerons")]
+    #[test]
+    fn suspending_a_task_releases_its_kept_targets() {
+        use crate::region::*;
+
+        crate::RuntimeInstance::default().enter(|| {
+            let task = perry_task_enter();
+            perry_gc_task_enter();
+            let target = perry_alloc(8);
+            // SAFETY: the task holds the only root until suspension. Its storage stays live.
+            unsafe {
+                *perry_kept_objects() = target;
+                perry_gc_boundary();
+                assert!(roots().heap.allocation_size(target).is_some());
+                perry_task_suspend();
+                perry_gc_boundary();
+                assert!(roots().heap.allocation_size(target).is_none());
+                perry_task_resume(task);
+            }
+            perry_gc_task_leave();
+            perry_task_free();
+        });
+    }
+
     #[test]
     fn growth_preserves_empty_marks_and_the_roots_above_them() {
         let mut stack = RootStack::new();
