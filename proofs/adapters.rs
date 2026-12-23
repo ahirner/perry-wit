@@ -76,12 +76,19 @@ impl<T: Copy> Log<T> {
 }
 
 #[verifier::external_body]
-#[verifier::reject_recursive_types(T)]
-pub struct Pending<T>(PhantomData<T>);
-impl<T> View for Pending<T> { type V = Set<T>; uninterp spec fn view(&self) -> Set<T>; }
-impl<T> Pending<T> {
+pub struct BitSet;
+impl View for BitSet { type V = Set<usize>; uninterp spec fn view(&self) -> Set<usize>; }
+impl Default for BitSet {
     #[verifier::external_body]
-    pub fn insert(&mut self, job: T) ensures final(self)@ == old(self)@.insert(job) { unimplemented!() }
+    fn default() -> (s: Self) ensures s@ == Set::<usize>::empty() { unimplemented!() }
+}
+impl BitSet {
+    #[verifier::external_body]
+    pub fn contains(&self, i: usize) -> bool returns self@.contains(i) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn insert(&mut self, i: usize) -> (fresh: bool) ensures fresh == !old(self)@.contains(i), final(self)@ == old(self)@.insert(i) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn remove(&mut self, i: usize) -> (found: bool) ensures found == old(self)@.contains(i), final(self)@ == old(self)@.remove(i) { unimplemented!() }
 }
 
 pub uninterp spec fn before<T>(a: T, b: T) -> bool;

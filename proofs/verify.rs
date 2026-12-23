@@ -40,8 +40,8 @@ mod dense {
     include!("dense.rs");
 }
 checked!(subscriptions, "../crates/perry-frontend/src/engine/solve/subscriptions.rs", "subscriptions.rs");
-type Worklist = adapters::Pending<Reader>;
-mod scheduling { pub(crate) use crate::Worklist; }
+checked!(scheduling, "../crates/perry-frontend/src/engine/solve/scheduling.rs", "scheduling.rs");
+use scheduling::Worklist;
 mod sites { pub(crate) use crate::adapters::{Invocation, supplied}; pub(crate) type Actuals<'a> = crate::adapters::Supplied<'a, crate::property::Value>; }
 mod facts { pub(crate) use crate::subscriptions::Subscriptions; }
 checked!(transfer, "../crates/perry-frontend/src/engine/solve/origins/inventory/transfer.rs", "transfer.rs");

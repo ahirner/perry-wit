@@ -31,12 +31,13 @@ impl Queue {
         let link = edge.port is Input || edge.port is Output;
         let due = (specialize || !link) && ((data && !(edge.port is Demand || edge.port is Output)) || (demand && !(edge.port is Operand)));
         let earlier = id < started.0 || (id == started.0 && edge.constraint < started.1);
-        let rerun = if due && earlier { Some(Job::Operation(id, edge.constraint)) } else { None };
+        let rerun = |queue: bool| if queue { Some(Job::Operation(id, edge.constraint)) } else { None };
         let argument = match edge.port {
             Port::Input(i, _) if a.facts.shape != b.facts.shape => Some(Job::Argument(id, edge.constraint, i)),
             _ => None,
         };
-        z.sound() && z.jobs() == with(with(self.jobs(), rerun), argument) && out == (due && link)
+        &&& z.sound() && out == (due && link)
+        &&& z.jobs() == with(with(self.jobs(), rerun(due && earlier)), argument) || !crate::work() && z.jobs() == with(with(self.jobs(), rerun(due)), argument)
     }
     pub(super) open spec fn requests(self, z: Self, child: usize, p: usize, domains: Seq<Option<Integer>>, d: Demand, e: Demand, incoming: Demand) -> bool {
         if fixed(domains, p).is_some() { z == self && e == d }

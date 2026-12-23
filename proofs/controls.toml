@@ -253,6 +253,86 @@ find = '(_, COPY_FIELD) => Some(Self::Omitted),'
 replace = '(_, COPY_FIELD) => Some(Self::Null),'
 
 [[control]]
+name = "wildcard-without-part"
+family = "propagation"
+obligation = "semantic"
+origin = "held-out"
+file = "crates/perry-frontend/src/engine/solve/origins/inventory/transfer.rs"
+find = 'let exported = (key.0, key.1.unresolved());'
+replace = '''
+let exported = match key.1.unresolved() {
+            super::Property::Any => (super::Part::Data, super::Property::Any),
+            name => (key.0, name),
+        };'''
+
+[[control]]
+name = "sweep-counts-next-as-seen"
+family = "propagation"
+obligation = "work"
+origin = "held-out"
+file = "crates/perry-mir/src/facts/requirements.rs"
+find = '(id, edge.constraint) < started'
+replace = '(id, edge.constraint) <= started'
+
+[[control]]
+name = "canceled-pinned-by-live"
+family = "propagation"
+obligation = "space"
+origin = "held-out"
+file = "crates/perry-frontend/src/engine/solve/scheduling.rs"
+find = 'self.canceled > self.pending.len() / 2'
+replace = 'self.canceled == self.pending.len()'
+
+[[control]]
+name = "pairing-ignores-optional"
+family = "inclusion"
+obligation = "semantic"
+origin = "held-out"
+file = "crates/perry-frontend/src/engine/types/records.rs"
+find = '''
+left.optional != right.optional
+            || left.readonly != right.readonly'''
+replace = 'left.readonly != right.readonly'
+
+[[control]]
+name = "extent-assumes-word-slots"
+family = "inclusion"
+obligation = "semantic"
+origin = "held-out"
+file = "runtime/abi/src/layout/native.rs"
+find = 'Elements::Numeric.capacity(0, n).is_some()'
+replace = 'Elements::Scalar.capacity(0, n).is_some()'
+
+[[control]]
+name = "latest-absence-wins"
+family = "representation"
+obligation = "semantic"
+origin = "held-out"
+file = "crates/perry-mir/src/optional/carrier.rs"
+find = 'result.absent = result.absent.join(missing);'
+replace = 'if missing.is_some() { result.absent = missing; }'
+
+[[control]]
+name = "undeclared-field-skipped"
+family = "representation"
+obligation = "semantic"
+origin = "held-out"
+file = "crates/perry-mir/src/json_copy/record.rs"
+find = '''
+            dst.iter()
+                .position(
+                    #[cfg_attr(verus_keep_ghost, verus_spec(same => ensures same == (other.0@ == field.0@)))]
+                    |other: &(String, TypeHandle)| -> bool { other.0 == field.0 })?
+'''
+replace = '''
+            let Some(found) = dst.iter()
+                .position(
+                    #[cfg_attr(verus_keep_ghost, verus_spec(same => ensures same == (other.0@ == field.0@)))]
+                    |other: &(String, TypeHandle)| -> bool { other.0 == field.0 }) else { continue };
+            found
+'''
+
+[[control]]
 name = "discard-context-caller"
 family = "representation"
 obligation = "execution"
@@ -313,3 +393,40 @@ test = "optimization_test::integers::bitwise_operands_compute_in_32_bit_register
 file = "crates/perry-mir/src/facts/transfer.rs"
 find = 'let demand = self.analysis.states[id].results[position].demand;'
 replace = 'let demand = Demand::None;'
+
+[[control]]
+name = "chain-first-link"
+family = "property"
+obligation = "execution"
+origin = "held-out"
+test = "object_test::property_reads_preserve_identity_effects_and_absence"
+file = "crates/perry-frontend/src/engine/solve/origins/projections.rs"
+find = 'parents.get(next)'
+replace = 'parents.get(next).filter(|_| false)'
+
+[[control]]
+name = "payload-slots-compacted"
+family = "representation"
+obligation = "execution"
+origin = "held-out"
+test = "component_test::variant_payloads_share_numeric_storage_across_tags"
+file = "crates/perry-mir/src/facts/heap/operations.rs"
+find = '''
+                        for ((tag, _), slot) in storage.payloads().zip(fields.iter()) {
+                            if view
+                                .case(tag)
+                                .is_some_and(|payload| crate::admits_payload(ctx, ty, payload))
+                            {
+                                self.copy_aliases(ctx, slot, to, reader)?;
+                            }
+                        }
+'''
+replace = '''
+                        let admitted = storage.payloads().filter(|(tag, _)| {
+                            view.case(tag)
+                                .is_some_and(|payload| crate::admits_payload(ctx, ty, payload))
+                        });
+                        for (_, slot) in admitted.zip(fields.iter()) {
+                            self.copy_aliases(ctx, slot, to, reader)?;
+                        }
+'''

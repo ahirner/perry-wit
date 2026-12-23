@@ -72,6 +72,14 @@ pub(super) enum Flag {
 pub(super) const KINDS: usize = 15;
 
 impl Reader {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.index()))]
+    pub(super) fn index(self) -> usize {
+        match self {
+            Self::Body(id) => 2 * id.index(),
+            Self::Callback(id) => 2 * id.index() + 1,
+        }
+    }
+
     #[inline]
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns Self::at(site)))]
     pub(super) fn at(site: (InstanceId, Option<Point>)) -> Self {

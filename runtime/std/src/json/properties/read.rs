@@ -163,7 +163,6 @@ pub(crate) extern "C" fn std_json_own_data(value: Json, key: Json) -> Json {
     entry.and_then(Entry::data_value).unwrap_or(null_mut())
 }
 
-// Specialize own-only reads without linking prototype traversal.
 #[inline(always)]
 pub(crate) fn read(value: Json, name: Name, mode: Read) -> Json {
     if tag(value) == SYMBOL && name.bytes() == Some(b"description") {

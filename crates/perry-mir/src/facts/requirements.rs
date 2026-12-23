@@ -117,7 +117,6 @@ impl Queue {
         }
     }
 
-    /// Release the job before the consumer runs, so it can schedule a stronger request.
     #[cfg_attr(verus_keep_ghost, verus_spec(job => requires old(self).sound(), ensures final(self).sound(), match job { Some(j) => old(self).jobs() =~= seq![j] + final(self).jobs(), None => old(self).jobs().len() == 0 && final(self).jobs().len() == 0 }))]
     pub(super) fn pop(&mut self) -> Option<Job> {
         let job = self.pending.pop_front()?;
