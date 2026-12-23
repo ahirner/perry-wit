@@ -31,7 +31,7 @@
 
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
-| [Key overlap](property.rs) | R2 | Overlap accounts for shared text or symbol names and compatible index positions. Distinct concrete indices stay disjoint. Selector matching respects descriptor parts. | The [name adapter](adapters.rs) supplies interned spellings, decimal indices and numeric names. |
+| [Key overlap](property.rs) | R2 | Overlap accounts for shared text or symbol names and compatible index positions. Distinct concrete indices stay disjoint. Selector matching respects descriptor parts. A stored selector that can match a different key is reported as such. | The [name adapter](adapters.rs) supplies interned spellings, decimal indices and numeric names. |
 | [Direct reads](../crates/perry-frontend/src/engine/solve/property.rs) | R2 | A direct read requires an exact data slot. A conflicting member, overlapping deletion or reconfiguration, prototype change, integrity constraint or reentry blocks it. | The slot index supplies every relevant candidate. |
 | [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R0 | An unresolved argument must cover every possible name. Concrete keys must retain their identity. | Installation and descriptor transfer both use `Property::unresolved` as their specification of the projected key. |
 | [Indirect writes](property.rs) | R3 | A non-native write records its key for open receivers and for nonlocal receivers in boxed calls or constructors. A prototype write covers every key. A fresh entry announces its row. | The solver supplies the writer, origins and locality. The invocation adapter classifies calls. |
@@ -63,6 +63,7 @@ For each source i, Qᵢ counts distinct exports and Dᵢ counts distinct consume
 | --- | --- | --- | --- |
 | [Descriptor reads](transfer.rs) | R3 | Export and consumer logs together incur ΔP indexed reads. | The [log adapter](adapters.rs) counts each read. Local-key reads fall outside this total. |
 | [Descriptor offers](transfer.rs) | R3 | Local-key logs receive A + ΔP insertion attempts, including duplicates. | Export and consumer insertion attempts, reader fan-out and collection costs are separate. |
+| [Cache clears](subscriptions.rs) | R3 | An announcement clears the cache only when the active reader projected the announced row in the current evaluation. | Rebuilding cached entries is a separate cost. |
 | [Operation revisits](requirements.rs) | R2 | An eligible operation enters the queue only if it precedes the first-pass cursor and is absent from the queue. | One dependency per call. The solver determines how often it presents that dependency. |
 
 From empty rows, a constant bound on exports per source gives O(A + L) counted accesses for L distinct links. Context creation, imports and reactivation incur separate costs.
@@ -80,21 +81,54 @@ From empty rows, a constant bound on exports per source gives O(A + L) counted a
 
 | Program | Level | Open obligation | Observed failure |
 | --- | --- | --- | --- |
-| [Accumulator](violations/accumulator.ts) | R0 | Storage selection must preserve the product when [integer coverage](numeric.rs) finds no fixed carrier. | The positive product wraps to a negative value. |
-| [Destructuring](violations/destructuring.ts) | R0 | Array destructuring must use the installed iterator’s result type. | Iteration succeeds, then destructuring throws a `TypeError`. |
+| [Accumulator](../crates/conformance/cases/accumulator.ts) | R0 | Storage selection must preserve the product when [integer coverage](numeric.rs) finds no fixed carrier. | The positive product wraps to a negative value. |
+| [Destructuring](../crates/conformance/cases/destructuring.ts) | R0 | Array destructuring must use the installed iterator’s result type. | Iteration succeeds, then destructuring throws a `TypeError`. |
 
-### Replay
+The conformance suite compares both with Node and reports them as pending until a repair lists them in [`passing.txt`](../crates/conformance/passing.txt).
 
-[Replay](replay.py) checks verifier controls by default. `--execution` compiles each [program](violations/) in release mode and runs it in Wasmtime. Each program must finish successfully and match Node’s output byte for byte. Replay runs the integration controls even after a mismatch and exits nonzero if any case fails.
+## Mutations
 
-Use an isolated checkout in `nix develop`. Replay temporarily edits production files for each [mutation](controls.toml). Append control names or program stems such as `accumulator` to select cases.
+A mutation puts one defect into the function that owns a decision. The last column names the guarantee above that must reject it, or the integration test for a decision outside the proofs. **Survives** marks a defect that the proofs still accept.
 
-```sh
-nix shell .#verus -c python3 proofs/replay.py
-python3 proofs/replay.py --execution
-```
+| Owner | Defect | Must fail |
+| --- | --- | --- |
+| `Selector::answers_other_keys` | Answer no for a recorded reentry | Key overlap |
+| `Changes::probe` | Report a match that preserves its origin as opaque | Method probes |
+| `Changes::observes` | Subscribe a miss to the named row only | Installation lookup |
+| `Changes::install` | Ignore prototype writes | Indirect writes |
+| `Property::unresolved` | Return argument keys unchanged | **Survives**, key projection |
+| `lookup_holder` | Continue past a byte view that claims the key | Runtime lookup |
+| `lookup_chain` | Stop after the first prototype link | `object_test::property_reads_preserve_identity_effects_and_absence` |
+| `opaque_invocation` | Record the reentry as a write of an unknown value to every data key | `component_test::heterogeneous_variants_keep_only_the_active_payload` |
+| `Transfer::offer` | Export the key without projecting it | Descriptor closure |
+| `Transfer::offer` | Add a key without announcing the inventory | Descriptor closure |
+| `Transfer::publish` | Call `offer` twice in a row for each consumer | Descriptor offers, work only |
+| `Transfer::subscribe` | Skip the first existing export | Descriptor closure |
+| `Transfer::subscribe` | Read each export twice | Descriptor reads, work only |
+| `Subscriptions::announce` | Drop the active reader | Notifications |
+| `Subscriptions::announce` | Keep the cache although the active reader projected the row | Notifications |
+| `Subscriptions::announce` | Clear the cache whenever the active reader stays subscribed | Cache clears, work only |
+| `Subscriptions::announce` | Return from a phased announcement without storing its phase or waking readers | **Survives**, phased delivery |
+| `insert_reader` | Insert a reader that is already present | Subscriptions, space only |
+| `Worklist::cancel` | Compact only once every entry is canceled | Reader queue, space only |
+| `Queue::request` | Raise the demand without queuing its job | Return demand |
+| `Queue::revisit` | Queue the operation at the first-pass cursor | Operation revisits, work only |
+| `Queue::pop` | Leave the popped job marked as queued | MIR queue |
+| `deliver_demand` | Deliver no demand to the return sites | `optimization_test::integers::bitwise_operands_compute_in_32_bit_registers` |
+| `Width::join` | Keep the left width when no integer holds both | Monotone updates |
+| `join_records` | Join the left field type with itself | Record fields |
+| `paired_records` | Pair fields that differ in optionality | Record fields |
+| `Elements::capacity` | Omit the header from the limit | Array capacity |
+| `ArrayExtent::dense` | Accept an unknown extent | Dense arrays |
+| `StringUnit::extend` | Truncate the total to 32 bits before comparing it | String length |
+| `Carrier::select` | Skip cases without a payload | Variant selection |
+| `payload_layouts` | Give every payload the first case index | Payload storage |
+| `json_copy::record::project` | Match record fields by position | JSON field plans |
+| `Absent::serialized` | Write an undefined field as null | JSON absence |
+| `heap_operation` | For a variant payload read, pair the storage slots with only the admitted payloads, in order | `component_test::variant_payloads_share_numeric_storage_across_tags` |
+| `push_input` | Discard the context type of a written property value | `component_test::named_list_callbacks_preserve_wit_record_fields` |
 
-Verifier replay compares summary verdicts. Inspect the diagnostic to distinguish a violated obligation from resource exhaustion or an unrelated failure.
+Verify the unchanged sources first, then apply one defect in a disposable checkout and leave `proofs/` as it is. The diagnostic must point at the contract of the named guarantee. A timeout decides nothing. A work defect verifies only with `--cfg ignore_work`, and a space defect only with `--cfg ignore_space`. Other rejected defects fail in all three modes. For a named test, run `cargo test --test integration -- --exact NAME` before and after.
 
 ## Verification
 

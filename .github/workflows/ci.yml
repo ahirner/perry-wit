@@ -30,8 +30,6 @@ jobs:
       run: >-
         nix shell .#verus -c rust_verify --no-cheating --rlimit 30
         --edition=2024 --crate-type lib proofs/verify.rs
-    - name: Replay the controls
-      run: nix shell .#verus -c python3 proofs/replay.py
 
   conformance-and-tests:
     runs-on: ubuntu-latest

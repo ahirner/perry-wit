@@ -21,10 +21,10 @@ description: Develop, simplify and review Verus proofs for Perry's
    shared trait contracts.
 5. Bound work, including retries and misses, by distinct inputs,
    dependencies and necessary outputs. Bound space by live data.
-6. Hold the law fixed and mutate the decision itself. Require the
-   intended Verus diagnostic. Timeouts are inconclusive. Try bypassing
-   measured accessors. Cost mutants must preserve results and fail
-   only their bound. Report missed defects before revising.
+6. When a decision, law or adapter changes, replay its README
+   mutations. Mutate the decision, not the law. Require the intended
+   diagnostic. Try bypassing measured accessors. Cost mutants must
+   preserve results. Add missed defects before revising.
 7. Keep execution witnesses. A violation needs a program contradicting
    the law. Repair only when asked.
 8. Delete redundant proofs and reverify. Update README levels and
