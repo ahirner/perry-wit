@@ -914,10 +914,8 @@ impl<'h> Solver<'h, '_> {
         let object = source.origin;
         Some(match op {
             // Views can share bytes while owning different properties.
-            BytesNew | Int32ArrayNew | BytesCopy | Int32ArrayCopy | BytesFromBuffer
-            | Int32ArrayFromBuffer | BytesFromArray | JsonBytesNew | BytesSubarray
-            | Int32ArraySubarray | TextEncode | BytesFromBase64 => self.facts.allocation(site),
             TypedArrayBytes | BytesFillRandom => object,
+            op if op.returns_typed_array() => self.facts.allocation(site),
             JsonArrayPush => {
                 let item = self.spread_element(site, args.next()?);
                 self.mutate(reader, source, Member(Data, Property::Element), item);

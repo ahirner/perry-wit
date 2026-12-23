@@ -327,6 +327,9 @@ pub(crate) fn static_function(class: &str, name: &str) -> Option<&'static str> {
         ("Array", "from") => return Some("arrayFromItems"),
         ("Uint8Array", "from") => return Some("bytesFrom"),
         ("Uint8Array", "of") => return Some("bytesOfItems"),
+        (_, "from" | "of") if perry_hir::ir::typed_array_kind_for_name(class).is_some() => {
+            return typed_array_static(class, name);
+        }
         ("Reflect", "ownKeys") => return None,
         ("Object", "groupBy") => return script_member(Home::statics(class), Name(name)),
         _ => {}
@@ -364,6 +367,8 @@ use std::f64::consts;
 
 macro_rules! builtins {
     (
+        arrays { $( $array:ident, $proto:ident, $ctor:ident, $width:literal, $native:ident; )* }
+        accessors { $( $element:ident, $code:ident, $type:ident, $convert:ident; )* }
         math { $( $method:literal => $op:ident $(($($arg:ident),+))?; )* }
         variadic { $( $name:literal => $fold:ident $(, $spread:ident)?; )* }
         $($rows:tt)*
@@ -371,8 +376,56 @@ macro_rules! builtins {
         pub(super) const BUILTINS: &[Builtin] = builtins! {
             $(Math, Name($method), perry_mir::ValueIntrinsic::$op.kind().arity(), BoxedBuiltin::Numeric(perry_mir::ValueIntrinsic::$op);)*
             $(Math, Name($name), 2, BoxedBuiltin::Numeric(perry_mir::ValueIntrinsic::$fold);)*
+            // The common constructor must be installed before its children.
+            Global, Class(TypedArrayPrototype), 0, Throws("Abstract class TypedArray not directly constructable");
+            $(Global, Class($proto), 3, Script(concat!("new", stringify!($array))), call "typedArrayCall";
+              $ctor, Name("BYTES_PER_ELEMENT"), 0, number($width), also $proto;)*
+            $(DataViewPrototype, Name(concat!("get", stringify!($element))), 1, Script(concat!("viewGet", stringify!($element)));
+              DataViewPrototype, Name(concat!("set", stringify!($element))), 2, Script(concat!("viewSet", stringify!($element)));)*
             $($rows)*
         };
+
+        pub(crate) fn typed_array_constructor(kind: u8) -> Option<&'static str> {
+            $(if perry_hir::ir::typed_array_kind_for_name(stringify!($array)) == Some(kind) {
+                return Some(concat!("new", stringify!($array)));
+            })*
+            None
+        }
+
+        fn typed_array_static(class: &str, method: &str) -> Option<&'static str> {
+            match (class, method) {
+                $((stringify!($array), "from") => Some(concat!("from", stringify!($array))),
+                  (stringify!($array), "of") => Some(concat!("of", stringify!($array))),)*
+                _ => None,
+            }
+        }
+
+        // These bindings supply the concrete return type and intrinsic at the
+        // script boundary. Conversion, iteration and validation live in TypeScript.
+        macro_rules! binary_bindings {
+            () => {
+                concat!(
+                    $(
+                        "declare function ", stringify!($native), "(buffer: ArrayBuffer | undefined, offset: number, length: number | undefined): ", stringify!($array), ";\n",
+                        "export function new", stringify!($array), "(source, offset, length): ", stringify!($array), " {",
+                        "return typedArrayNew(source, offset, length, (b, o, n) => ", stringify!($native), "(b, o, n)); }\n",
+                        "export function from", stringify!($array), "(source, map, self): ", stringify!($array), " {",
+                        "return typedFrom(source, map, self, n => ", stringify!($native), "(undefined, 0, n)); }\n",
+                        "export function of", stringify!($array), "(...items: unknown[]): ", stringify!($array), " {",
+                        "return written(", stringify!($native), "(undefined, 0, items.length), items, items.length, undefined, undefined); }\n",
+                    )*
+                    $(
+                        "declare function data_view_get_", stringify!($code), "(view: DataView, offset: number, little: boolean, outside: string): ", stringify!($type), ";\n",
+                        "declare function data_view_set_", stringify!($code), "(view: DataView, offset: number, value: ", stringify!($type), ", little: boolean, outside: string): void;\n",
+                        "export function viewGet", stringify!($element), "(this: unknown, offset, little): ", stringify!($type), " {",
+                        "return data_view_get_", stringify!($code), "(viewThis(this, 'DataView.prototype.get", stringify!($element), "'), numberOr(offset, 0), !!little, viewBoundsError()); }\n",
+                        "export function viewSet", stringify!($element), "(this: unknown, offset, value, little): void {",
+                        "data_view_set_", stringify!($code), "(viewThis(this, 'DataView.prototype.set", stringify!($element), "'), viewIndex(offset, value), ", stringify!($convert), "(value), !!little, viewBoundsError()); }\n",
+                    )*
+                )
+            };
+        }
+        pub(crate) use binary_bindings;
 
         /// A direct call supplies HIR operands to the operation its boxed row runs.
         pub(crate) fn numeric_call(expr: &perry_hir::ir::Expr)
@@ -411,6 +464,32 @@ macro_rules! builtins {
     };
 }
 builtins! {
+    arrays {
+        Uint8ClampedArray, Uint8ClampedArrayPrototype, Uint8ClampedArrayConstructor, 1.0, uint8_clamped_array_new;
+        Int8Array, Int8ArrayPrototype, Int8ArrayConstructor, 1.0, int8_array_new;
+        Uint16Array, Uint16ArrayPrototype, Uint16ArrayConstructor, 2.0, uint16_array_new;
+        Int16Array, Int16ArrayPrototype, Int16ArrayConstructor, 2.0, int16_array_new;
+        Uint32Array, Uint32ArrayPrototype, Uint32ArrayConstructor, 4.0, uint32_array_new;
+        Int32Array, Int32ArrayPrototype, Int32ArrayConstructor, 4.0, int32_array_new;
+        Float16Array, Float16ArrayPrototype, Float16ArrayConstructor, 2.0, float16_array_new;
+        Float32Array, Float32ArrayPrototype, Float32ArrayConstructor, 4.0, float32_array_new;
+        Float64Array, Float64ArrayPrototype, Float64ArrayConstructor, 8.0, float64_array_new;
+        BigInt64Array, BigInt64ArrayPrototype, BigInt64ArrayConstructor, 8.0, bigint64_array_new;
+        BigUint64Array, BigUint64ArrayPrototype, BigUint64ArrayConstructor, 8.0, biguint64_array_new;
+    }
+    accessors {
+        Uint8, u8, number, toNumber;
+        Int8, i8, number, toNumber;
+        Uint16, u16, number, toNumber;
+        Int16, i16, number, toNumber;
+        Uint32, u32, number, toNumber;
+        Int32, i32, number, toNumber;
+        Float16, f16, number, toNumber;
+        Float32, f32, number, toNumber;
+        Float64, f64, number, toNumber;
+        BigInt64, i64, bigint, elementBigInt;
+        BigUint64, u64, bigint, elementBigInt;
+    }
     math {
         "exp" => MathExp(x);
         "expm1" => MathExpm1(x);
@@ -523,9 +602,9 @@ builtins! {
     Global, Class(ErrorPrototype, "SyntaxError"), 1, Script("syntaxErrorCall");
     ErrorPrototype, Name("toString"), 0, Script("errorPrototypeToString");
     Global, Class(ObjectPrototype), 1, Script("objectCall");
-    // Not a global binding: the constructor of `%TypedArray%.prototype`.
-    Global, Class(TypedArrayPrototype), 0, Throws("Abstract class TypedArray not directly constructable");
     Global, Class(Uint8ArrayPrototype), 3, Script("uint8ArrayNew"), call "uint8ArrayCall";
+    Global, Class(ArrayBufferPrototype), 1, Script("bufferNew"), call "bufferCall";
+    ArrayBufferConstructor, Name("isView"), 1, Script("bufferIsView");
     Global, Class(DataViewPrototype), 1, Script("dataViewNew"), call "dataViewCall";
     Global, Class(URLPrototype), 1, Script("urlNew"), call "urlCall";
     Global, Name("atob"), 1, Script("decodeBase64");
@@ -555,7 +634,7 @@ builtins! {
     StringConstructor, Name("fromCharCode"), 1, Script("fromCharCode");
     StringConstructor, Name("fromCodePoint"), 1, Script("fromCodePoint");
     StringConstructor, Name("raw"), 1, Throws("String.raw is not supported");
-    Uint8ArrayConstructor, Name("BYTES_PER_ELEMENT"), 0, number(1.0);
+    Uint8ArrayConstructor, Name("BYTES_PER_ELEMENT"), 0, number(1.0), also Uint8ArrayPrototype;
     Uint8ArrayConstructor, Name("fromBase64"), 1, Script("bytesFromBase64");
     Uint8ArrayConstructor, Name("fromHex"), 1, Throws("Uint8Array.fromHex is not supported");
     TypedArrayConstructor, Name("of"), 0, Script("typedArrayOfCall");
@@ -612,6 +691,7 @@ builtins! {
     TypedArrayPrototype, Getter("byteOffset"), 0, Script("bytesByteOffset");
     TypedArrayPrototype, Getter("byteLength"), 0, Script("bytesByteLength");
     TypedArrayPrototype, Getter("length"), 0, Script("bytesLength");
+    TypedArrayPrototype, Name("at"), 1, Script("typedAt");
     TypedArrayPrototype, Name("slice"), 2, Script("bytesSlice");
     TypedArrayPrototype, Name("fill"), 1, Script("bytesFill");
     TypedArrayPrototype, Name("subarray"), 2, Script("bytesSubarray");
@@ -627,10 +707,6 @@ builtins! {
     DataViewPrototype, Getter("buffer"), 0, Script("viewBuffer");
     DataViewPrototype, Getter("byteLength"), 0, Script("viewByteLength");
     DataViewPrototype, Getter("byteOffset"), 0, Script("viewByteOffset");
-    DataViewPrototype, Name("getInt32"), 1, Script("viewGetInt32");
-    DataViewPrototype, Name("getUint32"), 1, Script("viewGetUint32");
-    DataViewPrototype, Name("setUint32"), 2, Script("viewSetUint32");
-    DataViewPrototype, Name("setFloat64"), 2, Script("viewSetFloat64");
     BooleanPrototype, Name("valueOf"), 0, Script("booleanValueOf");
     BooleanPrototype, Name("toString"), 0, Script("booleanToString");
     NumberPrototype, Name("valueOf"), 0, Script("numberValueOf");

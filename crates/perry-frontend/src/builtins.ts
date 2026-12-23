@@ -9,8 +9,6 @@ declare function json_error_to_string(error: unknown): string;
 declare function json_primitive_value(value: unknown): any;
 declare function json_bytes_new(source: unknown, offset: unknown, length: unknown): Uint8Array;
 declare function bytes_new(length: number): Uint8Array;
-declare function int32_array_new(length: number): Int32Array;
-declare function int32_array_from_buffer(buffer: ArrayBuffer): Int32Array;
 declare function matchingArrayLayouts(...sources: unknown[]): boolean;
 declare function appendArraySlot<T, V>(array: T, value: V): void;
 declare function copyArraySlots(...sources: unknown[]): unknown[];
@@ -31,15 +29,13 @@ declare function bytes_buffer(bytes: Uint8Array): ArrayBuffer;
 declare function bytes_to_base64(bytes: Uint8Array, url: boolean, omitPadding: boolean): string;
 declare function bytes_from_base64(text: string, url: boolean, tail: string): Uint8Array;
 declare function bytes_set_from_base64(bytes: Uint8Array, text: string, url: boolean, tail: string, counts: number[]): void;
+declare function buffer_new(length: number): ArrayBuffer;
+declare function json_is_view(value: unknown): boolean;
 declare function buffer_length(buffer: ArrayBuffer): number;
 declare function data_view_new(buffer: ArrayBuffer, offset: number, length: number | undefined): DataView;
 declare function data_view_buffer(view: DataView): ArrayBuffer;
 declare function data_view_offset(view: DataView): number;
 declare function data_view_length(view: DataView): number;
-declare function data_view_get_i32(view: DataView, offset: number, little: boolean, outside: string): number;
-declare function data_view_get_u32(view: DataView, offset: number, little: boolean, outside: string): number;
-declare function data_view_set_u32(view: DataView, offset: number, value: number, little: boolean, outside: string): void;
-declare function data_view_set_f64(view: DataView, offset: number, value: number, little: boolean, outside: string): void;
 declare function json_typed_array_bytes(value: unknown): Uint8Array | undefined;
 declare function nativeTypedArray(value: unknown): boolean;
 declare function nativeArrayIterator(value: unknown): boolean;
@@ -50,6 +46,9 @@ declare function json_typed_array_set_from(target: unknown, source: unknown, off
 declare function json_typed_array_join(view: unknown, separator: string): string;
 declare function json_typed_array_checked_length(view: unknown): number;
 declare function json_is_typed_array(view: unknown): boolean;
+declare function json_is_bigint_array(view: unknown): boolean;
+declare function json_to_element_bigint(value: unknown): bigint;
+declare function json_typed_array_bigint_fill(view: unknown, value: bigint, start: number, end: number): void;
 declare function json_typed_array_length(value: unknown): number;
 declare function json_bytes_to_string_tag(value: unknown): unknown;
 declare function string_array_join(values: string[], separator: string): string;
@@ -160,19 +159,6 @@ export function uint8ArrayNew<T, O, L>(source: T, offset: O, length: L): Uint8Ar
   }
   return bytesOf(source, undefined, undefined);
 }
-export function int32ArrayNew<T>(source: T): Int32Array {
-  if (representedAs<number>(source)) { return int32_array_new(source); }
-  if (!isObject(source)) { return int32_array_new(toNumber(source)); }
-  if (source instanceof ArrayBuffer) {
-    if (buffer_length(source) % 4 !== 0) { throw new RangeError("byte length of Int32Array should be a multiple of 4"); }
-    return int32_array_from_buffer(source);
-  }
-  const values = representedAs<number[]>(source) || representedAs<Int32Array>(source)
-    ? source : sourceValues(source);
-  const length = lengthOf(values);
-  return written(int32_array_new(length), values, length, undefined, undefined);
-}
-
 export function bytesOfItems(...items: unknown[]): Uint8Array {
   return written(bytes_new(items.length), items, items.length, undefined, undefined);
 }
@@ -349,7 +335,11 @@ export function bytesSubarray<S, E>(this: unknown, start: S, end: E) { return ty
 
 export function bytesFill<V, S, E>(this: unknown, value: V, start: S, end: E) {
   requireTypedArray(this);
-  json_typed_array_fill(this, toNumber(value), numberOr(start, 0), numberOr(end, Infinity));
+  if (json_is_bigint_array(this)) {
+    json_typed_array_bigint_fill(this, elementBigInt(value), numberOr(start, 0), numberOr(end, Infinity));
+  } else {
+    json_typed_array_fill(this, toNumber(value), numberOr(start, 0), numberOr(end, Infinity));
+  }
   return this;
 }
 export function bytesSet<S, O>(this: unknown, source: S, offset: O): void {
@@ -442,6 +432,10 @@ export function bytesSetFromBase64<T, O>(this: unknown, text: T, options: O): { 
   return { read: counts[0], written: counts[1] };
 }
 
+export function bufferNew(length): ArrayBuffer { return buffer_new(numberOr(length, 0)); }
+export function bufferCall(): never { throw new TypeError("Constructor ArrayBuffer requires 'new'"); }
+export function bufferIsView(value: unknown): boolean { return json_is_view(value); }
+
 function bufferThis<T>(receiver: T, member: string): ArrayBuffer {
   if (!(receiver instanceof ArrayBuffer)) {
     throw new TypeError("Method " + member + " called on incompatible receiver " + shown(receiver));
@@ -464,6 +458,8 @@ export function dataViewNew<B, O, L>(buffer: B, offset: O, length: L): DataView 
 }
 export function dataViewCall(): never { throw new TypeError("Constructor DataView requires 'new'"); }
 
+function viewBoundsError(): string { return "Offset is outside the bounds of the DataView"; }
+
 function viewThis<T>(receiver: T, name: string): DataView {
   if (!(receiver instanceof DataView)) {
     throw new TypeError("Method " + name + " called on incompatible receiver " + shown(receiver));
@@ -482,25 +478,10 @@ export function viewByteOffset(this: unknown): number { return data_view_offset(
 function viewIndex<O, V>(offset: O, value: V): number {
   const index = numberOr(offset, 0);
   if ((typeof value === "object" || typeof value === "function") && (index <= -1 || index >= 9007199254740992)) {
-    throw new RangeError("Offset is outside the bounds of the DataView");
+    throw new RangeError(viewBoundsError());
   }
   return index;
 }
-export function viewGetInt32<O, L>(this: unknown, offset: O, little: L): number {
-  return data_view_get_i32(viewThis(this, "DataView.prototype.getInt32"), numberOr(offset, 0), !!little, "Offset is outside the bounds of the DataView");
-}
-export function viewGetUint32<O, L>(this: unknown, offset: O, little: L): number {
-  return data_view_get_u32(viewThis(this, "DataView.prototype.getUint32"), numberOr(offset, 0), !!little, "Offset is outside the bounds of the DataView");
-}
-export function viewSetUint32<O, V, L>(this: unknown, offset: O, value: V, little: L): void {
-  const view = viewThis(this, "DataView.prototype.setUint32");
-  data_view_set_u32(view, viewIndex(offset, value), toNumber(value), !!little, "Offset is outside the bounds of the DataView");
-}
-export function viewSetFloat64<O, V, L>(this: unknown, offset: O, value: V, little: L): void {
-  const view = viewThis(this, "DataView.prototype.setFloat64");
-  data_view_set_f64(view, viewIndex(offset, value), toNumber(value), !!little, "Offset is outside the bounds of the DataView");
-}
-
 function primitiveThis(receiver: unknown, type: string, method: string): any {
   const value = json_primitive_value(receiver);
   if ((type === "Boolean" && typeof value === "boolean") ||

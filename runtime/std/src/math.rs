@@ -62,24 +62,9 @@ pub(crate) extern "C" fn std_math_fround(x: f64) -> f64 {
     f64::from(x as f32)
 }
 
-/// `Math.f16round`: the nearest half-precision value, ties to even, a multiple of the binade's
-/// quantum, which is 2^-24 below the smallest normal 2^-14. Past the largest finite 65504 it
-/// is infinite.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_math_f16round(x: f64) -> f64 {
-    if x.is_nan() {
-        return x;
-    }
-    let magnitude = x.abs();
-    let binade = ((magnitude.to_bits() >> 52) as i32 - 1023).max(-14);
-    let quantum = f64::from_bits(((binade - 10 + 1023) as u64) << 52);
-    let rounded = libm::rint(magnitude / quantum) * quantum;
-    let rounded = if rounded > 65504.0 {
-        f64::INFINITY
-    } else {
-        rounded
-    };
-    libm::copysign(rounded, x)
+    perry_bytes::f16round(x)
 }
 
 /// `Math.clz32`: the leading zero bits of ToUint32 of `x`.

@@ -1,0 +1,319 @@
+use super::{
+    Bytes, ElementKind, allocate_elements, attached, bigint_bits, index, integer,
+    offset_out_of_bounds, range, runtime, slice, std_bytes_copy,
+};
+use core::ptr;
+use runtime::{Buffer, ByteBuffer, layout::Integer};
+
+impl ElementKind {
+    pub fn view(self, raw: *mut u8) -> Elements {
+        Elements { raw, kind: self }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Elements {
+    pub raw: *mut u8,
+    pub kind: ElementKind,
+}
+
+impl Elements {
+    pub fn length(self) -> u32 {
+        unsafe { runtime::view_bytes(self.raw) }.len() as u32 / self.kind.width()
+    }
+
+    pub fn checked_length(self) -> f64 {
+        if attached(self.raw) {
+            f64::from(self.length())
+        } else {
+            0.0
+        }
+    }
+
+    pub fn subarray(self, start: f64, end: f64) -> *mut u8 {
+        if !attached(self.raw) {
+            return ptr::null_mut();
+        }
+        let (start, end) = range(self.length() as usize, start, end);
+        let width = self.kind.width();
+        // SAFETY: element bounds lie inside the attached source view.
+        unsafe {
+            runtime::bytes_subview(self.raw, start as u32 * width, (end - start) as u32 * width)
+        }
+    }
+
+    pub fn fill_bits(self, bits: u64, start: f64, end: f64) {
+        if !attached(self.raw) {
+            return;
+        }
+        let (start, end) = range(self.length() as usize, start, end);
+        let width = self.kind.width() as usize;
+        let encoded = bits.to_le_bytes();
+        for slot in slice(self.raw)[start * width..end * width].chunks_exact_mut(width) {
+            slot.copy_from_slice(&encoded[..width]);
+        }
+    }
+
+    #[inline(always)]
+    pub fn set_from(self, source: Self, offset: f64) {
+        let Some(target) = (unsafe { Bytes::attached_view(self.raw) }) else {
+            return;
+        };
+        let Some(from) = (unsafe { Bytes::attached_view(source.raw) }) else {
+            return;
+        };
+        let offset = integer(offset);
+        let length = from.len / source.kind.width();
+        let capacity = target.len / self.kind.width();
+        if offset < 0 || offset as u64 + u64::from(length) > u64::from(capacity) {
+            offset_out_of_bounds();
+            return;
+        }
+        if self.kind.bigint() != source.kind.bigint() {
+            runtime::raise_static!(
+                runtime::TYPE_ERROR,
+                "Cannot mix BigInt and other types, use explicit conversions"
+            );
+            return;
+        }
+        let offset = offset as u32;
+        if self.kind == source.kind || self.kind.bigint() {
+            // SAFETY: both ranges are attached and in bounds. They can overlap.
+            unsafe {
+                let to = target
+                    .data
+                    .add(offset as usize * self.kind.width() as usize);
+                ptr::copy(from.data, to, from.len as usize);
+            }
+            return;
+        }
+        let source = if target.owner == from.owner {
+            source.kind.view(std_bytes_copy(source.raw))
+        } else {
+            source
+        };
+        for i in 0..length {
+            if let Some(value) = source.get(i) {
+                self.set(offset + i, value);
+            }
+        }
+    }
+
+    pub fn join(self, separator: &[u8]) -> *mut u8 {
+        if !attached(self.raw) {
+            return ptr::null_mut();
+        }
+        let mut text = Buffer::new();
+        for i in 0..self.length() {
+            if i > 0 {
+                text.extend_from_slice(separator);
+            }
+            let Some(bits) = self.bits(i) else { break };
+            if self.kind.bigint() {
+                let value = self.kind.integer(bits);
+                text.extend_from_slice(runtime::number::format_integer(
+                    value.magnitude,
+                    value.negative != 0,
+                    10,
+                    &mut [0; 66],
+                ));
+            } else if self.kind == ElementKind::Uint8 {
+                let byte = bits as u8;
+                let digits = [byte / 100, byte / 10 % 10, byte % 10].map(|digit| b'0' + digit);
+                let leading = usize::from(byte < 100) + usize::from(byte < 10);
+                text.extend_from_slice(&digits[leading..]);
+            } else {
+                text.extend_from_slice(runtime::number_format(
+                    self.kind.decode(bits),
+                    &mut [0; 40],
+                ));
+            }
+        }
+        unsafe { text.into_string() }
+    }
+
+    fn bits(self, index: u32) -> Option<u64> {
+        let width = self.kind.width() as usize;
+        let start = (index as usize).checked_mul(width)?;
+        let bytes = unsafe { runtime::view_bytes(self.raw) }
+            .get(start..)?
+            .get(..width)?;
+        let mut bits = [0; 8];
+        bits[..width].copy_from_slice(bytes);
+        Some(u64::from_le_bytes(bits))
+    }
+
+    pub fn get(self, index: u32) -> Option<f64> {
+        self.bits(index).map(|bits| self.kind.decode(bits))
+    }
+
+    pub fn get_bigint(self, index: u32) -> Option<*mut Integer> {
+        self.bits(index).map(|bits| self.kind.bigint_value(bits))
+    }
+
+    pub fn set_bits(self, index: u32, bits: u64) {
+        let width = self.kind.width() as usize;
+        let bytes = slice(self.raw);
+        if (index as usize) < bytes.len() / width {
+            let start = index as usize * width;
+            bytes[start..start + width].copy_from_slice(&bits.to_le_bytes()[..width]);
+        }
+    }
+
+    pub fn set(self, index: u32, value: f64) {
+        self.set_bits(index, self.kind.encode(value))
+    }
+
+    pub fn fill(self, value: f64, start: f64, end: f64) {
+        self.fill_bits(self.kind.encode(value), start, end)
+    }
+
+    pub(crate) fn get_number(self, position: f64) -> u64 {
+        index(position)
+            .and_then(|i| self.get(i))
+            .map_or(runtime::UNDEFINED_BITS, f64::to_bits)
+    }
+}
+
+fn kind(descriptor: u32) -> ElementKind {
+    ElementKind::from_descriptor(descriptor).expect("typed array descriptor")
+}
+
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn std_typed_array_new(
+    buffer: *mut ByteBuffer,
+    offset: f64,
+    length: f64,
+    descriptor: u32,
+) -> *mut u8 {
+    let width = kind(descriptor).width();
+    if buffer.is_null() {
+        return allocate_elements(length, width);
+    }
+    let offset = integer(offset);
+    if offset < 0 || offset % i64::from(width) != 0 {
+        offset_out_of_bounds();
+        return ptr::null_mut();
+    }
+    let owner = unsafe { &*buffer };
+    if !owner.require_attached() {
+        return ptr::null_mut();
+    }
+    let remaining = i64::from(owner.len) - offset;
+    let size = if length.to_bits() == runtime::UNDEFINED_BITS {
+        remaining
+    } else {
+        integer(length).saturating_mul(i64::from(width))
+    };
+    if size < 0 || size > remaining || size % i64::from(width) != 0 {
+        offset_out_of_bounds();
+        return ptr::null_mut();
+    }
+    unsafe { runtime::buffer_view(buffer, offset as u32, size as u32) }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_typed_array_subarray(
+    view: *mut u8,
+    start: f64,
+    end: f64,
+    descriptor: u32,
+) -> *mut u8 {
+    kind(descriptor).view(view).subarray(start, end)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_typed_array_length(view: *mut u8, descriptor: u32) -> f64 {
+    f64::from(kind(descriptor).view(view).length())
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_typed_array_checked_length(view: *mut u8, descriptor: u32) -> f64 {
+    kind(descriptor).view(view).checked_length()
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_typed_array_get(view: *mut u8, position: f64, descriptor: u32) -> u64 {
+    kind(descriptor).view(view).get_number(position)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_typed_array_set(
+    view: *mut u8,
+    position: f64,
+    value: f64,
+    descriptor: u32,
+) {
+    if let Some(i) = index(position) {
+        kind(descriptor).view(view).set(i, value);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_typed_array_bigint_get(
+    view: *mut u8,
+    position: f64,
+    descriptor: u32,
+) -> *mut Integer {
+    index(position)
+        .and_then(|i| kind(descriptor).view(view).get_bigint(i))
+        .unwrap_or(ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_typed_array_bigint_set(
+    view: *mut u8,
+    position: f64,
+    value: &Integer,
+    descriptor: u32,
+) {
+    if let Some(i) = index(position) {
+        kind(descriptor).view(view).set_bits(i, bigint_bits(value));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_typed_array_fill(
+    view: *mut u8,
+    value: f64,
+    start: f64,
+    end: f64,
+    descriptor: u32,
+) {
+    kind(descriptor).view(view).fill(value, start, end)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_typed_array_bigint_fill(
+    view: *mut u8,
+    value: &Integer,
+    start: f64,
+    end: f64,
+    descriptor: u32,
+) {
+    kind(descriptor)
+        .view(view)
+        .fill_bits(bigint_bits(value), start, end)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_typed_array_set_from(
+    target: *mut u8,
+    source: *mut u8,
+    offset: f64,
+    descriptor: u32,
+) {
+    let kind = kind(descriptor);
+    kind.view(target).set_from(kind.view(source), offset)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_typed_array_join(
+    view: *mut u8,
+    separator: *mut u8,
+    descriptor: u32,
+) -> *mut u8 {
+    kind(descriptor)
+        .view(view)
+        .join(unsafe { runtime::bytes(separator) })
+}

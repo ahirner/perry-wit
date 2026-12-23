@@ -1250,11 +1250,11 @@ function bytesReceiver(receiver: unknown, constructor: unknown): void {
  */
 function madeBytes(receiver: any, name: string, length: number): any {
   const result: any = new receiver(length);
-  const view = asUint8Array(result);
-  if (view === undefined) {
+  const count = json_typed_array_length(result);
+  if (count < 0) {
     throw new TypeError("Method " + name + " called on incompatible receiver " + shown(result));
   }
-  if (view.length < length) {
+  if (count < length) {
     throw new TypeError("Derived TypedArray constructor created an array which was too small");
   }
   return result;
@@ -1275,7 +1275,8 @@ function sourceValues(source: unknown): any {
 /** `result` with `length` values of `values` written in turn, each passed through `map` on `self`. */
 function written<R, V, F, S>(result: R, values: V, length: number, map: F, self: S, offset: number = 0): R {
   for (let k = 0; k < length; k++) {
-    result[offset + k] = toNumber(map === undefined ? values[k] : Reflect.apply(map, self, [values[k], k]));
+    const value = map === undefined ? values[k] : Reflect.apply(map, self, [values[k], k]);
+    result[offset + k] = json_is_bigint_array(result) ? elementBigInt(value) : toNumber(value);
   }
   return result;
 }

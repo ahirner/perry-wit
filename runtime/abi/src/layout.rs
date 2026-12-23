@@ -403,6 +403,16 @@ pub mod descriptor {
         JSON_PROMISE = 36 => Self::Ref, Opaque;
         JSON_READ_RESULT = 37 => Self::Ref, Opaque;
         JSON_NEVER = 38 => Self::F64, Empty;
+        JSON_UINT8_CLAMPED_ARRAY = 39 => Self::Ref, Opaque;
+        JSON_INT8_ARRAY = 40 => Self::Ref, Opaque;
+        JSON_UINT16_ARRAY = 41 => Self::Ref, Opaque;
+        JSON_INT16_ARRAY = 42 => Self::Ref, Opaque;
+        JSON_UINT32_ARRAY = 43 => Self::Ref, Opaque;
+        JSON_FLOAT16_ARRAY = 44 => Self::Ref, Opaque;
+        JSON_FLOAT32_ARRAY = 45 => Self::Ref, Opaque;
+        JSON_FLOAT64_ARRAY = 46 => Self::Ref, Opaque;
+        JSON_BIGINT64_ARRAY = 47 => Self::Ref, Opaque;
+        JSON_BIGUINT64_ARRAY = 48 => Self::Ref, Opaque;
     }
 
     impl Repr {

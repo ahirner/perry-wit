@@ -388,7 +388,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.decls.unshadowed(name)
                     && matches!(
                         perry_mir::ValueKind::builtin(name.get(self.ctx)),
-                        Some(Bytes | Int32Array | Date | ByteBuffer | DataView | WeakCollection)
+                        Some(k) if k.typed_array().is_some() || matches!(k, Date | ByteBuffer | DataView | WeakCollection)
                     )
             })
     }

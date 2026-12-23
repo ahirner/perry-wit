@@ -230,13 +230,8 @@ fn define_element(
     if !ok {
         return refuse(throw, Message::RedefineProperty, name);
     }
-    if let Some(value) = desc.value {
-        let Some(number) = to_number(value) else {
-            return false;
-        };
-        elements.set(index, number);
-    }
-    true
+    desc.value
+        .is_none_or(|value| view::store_element(elements, index, value).is_some())
 }
 
 pub(super) struct ArrayTarget(pub(super) ArrayValue);

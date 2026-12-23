@@ -127,7 +127,9 @@ pub(crate) fn iterated_element(
             (!elems.is_empty()).then(|| types.union(&elems))
         }
         TyKind::Literal(_) => Some(Ty::STRING),
-        kind if typed_array(ctx, decls, kind).is_some() => Some(Ty::NUMBER),
+        kind if let Some(ops) = typed_array(ctx, decls, kind).and_then(Kind::typed_array) => {
+            Some(if ops.bigint() { Ty::BIGINT } else { Ty::NUMBER })
+        }
         TyKind::Generic { base, args } => {
             let name = base.get(ctx);
             let arguments = types.ty_slice(args);
@@ -586,7 +588,9 @@ pub(crate) fn index_type(
     match types.kind(stripped) {
         TyKind::Dynamic | TyKind::Func(_) => Some(Ty::DYNAMIC),
         TyKind::String => Some(Ty::STRING),
-        kind if typed_array(ctx, decls, kind).is_some() => Some(Ty::NUMBER),
+        kind if let Some(ops) = typed_array(ctx, decls, kind).and_then(Kind::typed_array) => {
+            Some(if ops.bigint() { Ty::BIGINT } else { Ty::NUMBER })
+        }
         TyKind::Generic { .. } | TyKind::Named(_) | TyKind::Object { .. } => {
             shapes::generics::Resolver::new(ctx, decls, types).index_signature(stripped)
         }

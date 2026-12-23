@@ -427,6 +427,22 @@ impl FunctionLowering<'_, '_> {
                 let function = Runtime::for_intrinsic(other).ok_or_else(|| {
                     internal!("intrinsic {} has no runtime lowering", other.name())
                 })?;
+                let mut args = args;
+                if function.params().last() == Some(&W::ElementKind) {
+                    let operation = op.deref(ctx);
+                    let view = if function == Runtime::StdTypedArrayNew {
+                        operation.get_result(0)
+                    } else {
+                        operation.get_operand(0)
+                    };
+                    let ops = perry_mir::ValueKind::of(ctx, view.get_type(ctx))
+                        .and_then(perry_mir::ValueKind::typed_array)
+                        .ok_or_else(|| {
+                            internal!("missing typed array encoding for {intrinsic:?}")
+                        })?;
+                    drop(operation);
+                    args.push(self.i32_const(ctx, ops.descriptor as i32));
+                }
                 let result = self.call_runtime(ctx, function, args);
                 // Runtime results as `number | undefined` come as bits.
                 result.map(|value| {

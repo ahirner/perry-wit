@@ -771,11 +771,11 @@ pub(super) fn write_property(object: Json, key: Json, value: Json, resolve: bool
         && let element @ (ElementKey::Element(_) | ElementKey::Invalid) =
             element_key(name, elements.length())
     {
-        // The value converts before the key is checked, so a BigInt throws at any key.
-        let number = to_number(value)?;
-        if let ElementKey::Element(index) = element {
-            elements.set(index, number);
-        }
+        let index = match element {
+            ElementKey::Element(index) => index,
+            _ => u32::MAX,
+        };
+        view::store_element(elements, index, value)?;
     } else {
         let (target, prior) = target(object, name, Some(Message::AddProperty), private)?;
         let place = (target, key, prior);

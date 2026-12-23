@@ -227,15 +227,8 @@ pub(crate) extern "C" fn std_json_date(value: Json) -> *mut u8 {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_is_view(value: Json) -> bool {
-    view::native_schema(
-        value,
-        &[
-            descriptor::JSON_BYTES,
-            descriptor::JSON_INT32_ARRAY,
-            descriptor::JSON_DATA_VIEW,
-        ],
-    )
-    .is_some()
+    view::typed_elements(value).is_some()
+        || view::native_schema(value, &[descriptor::JSON_DATA_VIEW]).is_some()
 }
 
 /// `util.types.isUint8Array`: the brand of a byte view, whatever its prototype.
@@ -776,7 +769,16 @@ pub(crate) extern "C" fn std_json_is_integer(value: Json) -> bool {
     })
 }
 
-/// The BigInt that `value`, which a `typeof` guard proves to be one, holds.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_to_element_bigint(value: Json) -> *const Integer {
+    if matches!(tag(value), NUMBER | INT64 | UINT64) {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot convert a number to a BigInt");
+        return core::ptr::null();
+    }
+    std_json_to_bigint(value)
+}
+
+/// BigInt(value) also accepts integral numbers.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_to_bigint(value: Json) -> *const crate::integers::Integer {
     if let Some(integer) = bigint(value) {
@@ -1034,6 +1036,9 @@ pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
                 })
             }
             descriptor::EXCEPTION => std_json_from_exception(node(bits as u32)),
+            code if crate::bytes::ElementKind::from_descriptor(code).is_some() => {
+                native_view(bits as u32, address(desc))
+            }
             _ => null_mut(),
         }
     }

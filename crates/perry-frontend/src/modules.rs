@@ -149,6 +149,8 @@ pub(crate) const RUNTIME: (&str, &str) = (
     concat!(
         include_str!("runtime.ts"),
         include_str!("builtins.ts"),
+        crate::engine::boundary::binary_bindings!(),
+        include_str!("builtins/typed_array.ts"),
         include_str!("builtins/array.ts"),
         include_str!("builtins/collections.ts"),
         include_str!("builtins/regex.ts"),

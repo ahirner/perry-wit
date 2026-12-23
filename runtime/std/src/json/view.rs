@@ -574,7 +574,13 @@ pub(super) fn own_element(value: Json, index: u32) -> Option<Json> {
     unsafe {
         let (origin, schema) = (pointer(value, 8), pointer(value, 12));
         if let Some(elements) = elements(origin, word(schema, 0)) {
-            return elements.get(index).map(std_json_from_number);
+            return if elements.kind.bigint() {
+                elements
+                    .get_bigint(index)
+                    .map(|integer| scalar_node(BIGINT, address(integer.cast())))
+            } else {
+                elements.get(index).map(std_json_from_number)
+            };
         }
         let len = array_length(value)?;
         if index >= len {
@@ -591,12 +597,21 @@ pub(super) fn element(value: Json, index: u32) -> Json {
 }
 
 fn elements(origin: *mut u8, schema: u32) -> Option<crate::bytes::Elements> {
-    use crate::bytes::ElementKind;
-    match schema {
-        d::JSON_BYTES => Some(ElementKind::Uint8.view(origin)),
-        d::JSON_INT32_ARRAY => Some(ElementKind::Int32.view(origin)),
-        _ => None,
+    crate::bytes::ElementKind::from_descriptor(schema).map(|kind| kind.view(origin))
+}
+
+pub(super) fn store_element(
+    elements: crate::bytes::Elements,
+    index: u32,
+    value: Json,
+) -> Option<()> {
+    if elements.kind.bigint() {
+        let integer = unsafe { reflection::std_json_to_element_bigint(value).as_ref() }?;
+        elements.set_bits(index, crate::bytes::bigint_bits(integer));
+    } else {
+        elements.set(index, to_number(value)?);
     }
+    Some(())
 }
 
 pub(super) fn typed_elements(value: Json) -> Option<crate::bytes::Elements> {
@@ -648,6 +663,23 @@ pub(crate) extern "C" fn std_json_typed_array_subarray(value: Json, start: f64, 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_typed_array_copy(value: Json) -> Json {
     boxed_view(value, |elements| crate::bytes::std_bytes_copy(elements.raw))
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_is_bigint_array(value: Json) -> bool {
+    typed_elements(value).is_some_and(|elements| elements.kind.bigint())
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_typed_array_bigint_fill(
+    receiver: Json,
+    value: &perry_rt_sys::layout::Integer,
+    start: f64,
+    end: f64,
+) {
+    if let Some(elements) = typed_elements(receiver) {
+        elements.fill_bits(crate::bytes::bigint_bits(value), start, end);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -830,7 +862,9 @@ pub(super) unsafe fn storage<const CREATE: bool>(value: Json) -> *mut u8 {
                 set_word(origin, record::JSON as usize, address(graph));
                 graph
             }
-            d::JSON_BYTES | d::JSON_INT32_ARRAY | d::JSON_DATA_VIEW => {
+            code if code == d::JSON_DATA_VIEW
+                || crate::bytes::ElementKind::from_descriptor(code).is_some() =>
+            {
                 // SAFETY: a byte view or DataView origin is a live `Bytes`.
                 let view = &mut *origin.cast::<perry_rt_sys::Bytes>();
                 if view.properties.is_null() && CREATE {
@@ -857,7 +891,9 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
             d::ARRAY | d::JSON_TUPLE if name == b"length" => {
                 Some(std_json_from_number(f64::from(array_length(value)?)))
             }
-            d::JSON_BYTES | d::JSON_INT32_ARRAY | d::ARRAY | d::JSON_TUPLE => {
+            code if matches!(code, d::ARRAY | d::JSON_TUPLE)
+                || crate::bytes::ElementKind::from_descriptor(code).is_some() =>
+            {
                 own_element(value, array_index(name)?)
             }
             d::JSON_DICTIONARY => {

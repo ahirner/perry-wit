@@ -144,7 +144,20 @@ impl<'a> Member<'a> {
             }
             Self::Typed(index, ops) => {
                 let primitive = b.primitive_operand(ctx, value, "number")?;
-                let stored = b.convert_number(ctx, primitive, Intrinsic::JsonToNumber)?;
+                let stored = if ops.bigint() {
+                    if primitive
+                        .get_type(ctx)
+                        .deref(ctx)
+                        .is::<perry_mir::BigIntType>()
+                    {
+                        primitive
+                    } else {
+                        let json = b.box_json(ctx, primitive)?;
+                        b.intrinsic(ctx, Intrinsic::JsonToElementBigInt, vec![json])
+                    }
+                } else {
+                    b.convert_number(ctx, primitive, Intrinsic::JsonToNumber)?
+                };
                 b.intrinsic_void(ctx, ops.set, vec![object, index, stored]);
             }
             Self::Length => b.set_array_length(ctx, object, value)?,

@@ -11,7 +11,17 @@ macro_rules! catalog {
         /// with `subarray` share the underlying byte buffer.
         Bytes => BytesType("perry.bytes", [Uint8ArrayPrototype]);
 
+        Uint8ClampedArray => Uint8ClampedArrayType("perry.uint8_clamped_array", [Uint8ClampedArrayPrototype]);
+        Int8Array => Int8ArrayType("perry.int8_array", [Int8ArrayPrototype]);
+        Uint16Array => Uint16ArrayType("perry.uint16_array", [Uint16ArrayPrototype]);
+        Int16Array => Int16ArrayType("perry.int16_array", [Int16ArrayPrototype]);
+        Uint32Array => Uint32ArrayType("perry.uint32_array", [Uint32ArrayPrototype]);
         Int32Array => Int32ArrayType("perry.int32_array", [Int32ArrayPrototype]);
+        Float16Array => Float16ArrayType("perry.float16_array", [Float16ArrayPrototype]);
+        Float32Array => Float32ArrayType("perry.float32_array", [Float32ArrayPrototype]);
+        Float64Array => Float64ArrayType("perry.float64_array", [Float64ArrayPrototype]);
+        BigInt64Array => BigInt64ArrayType("perry.bigint64_array", [BigInt64ArrayPrototype]);
+        BigUint64Array => BigUint64ArrayType("perry.biguint64_array", [BigUint64ArrayPrototype]);
 
         Url => UrlType("perry.url", [URLPrototype]);
 
