@@ -746,6 +746,13 @@ fn indexed_writes_link_only_reachable_bigint_conversions() -> Result<()> {
             false,
         ),
         (
+            "const views = [new Uint8Array(1), new Int16Array(1)]; let calls = 0;",
+            "for (const view of views) view[0] = { valueOf() { calls++; return 257; } };",
+            "calls + views[0][0] + views[1][0]",
+            260.0,
+            false,
+        ),
+        (
             "const a: any = new BigUint64Array(1);",
             "Object.defineProperty(a, '0', {value: '18446744073709551618'});",
             "a[0]",

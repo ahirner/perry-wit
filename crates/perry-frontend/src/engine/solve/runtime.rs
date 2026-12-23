@@ -125,14 +125,7 @@ impl<'h> Solver<'h, '_> {
         if boxed {
             self.require_shared(Runtime::OrdinaryGet)?;
         }
-        if self.facts.flags.coerces_indexed_property
-            || boxed
-                && self
-                    .facts
-                    .flags
-                    .homes
-                    .intersects(Homes::of(&[Home::TypedArrayPrototype]))
-        {
+        if self.facts.flags.coerces_indexed_property {
             let target = self.runtime_instance(Runtime::AssignIndexedProperty, None)?;
             self.generated_calls
                 .shared
