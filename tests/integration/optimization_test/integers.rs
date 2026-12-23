@@ -589,10 +589,15 @@ fn bitwise_operands_compute_in_32_bit_registers() -> Result<()> {
             -1.0,
             f64::NEG_INFINITY,
         ),
+        ("return next(x);", 2147483647.0, 2147483648.0),
+        ("return 1 / none(x);", -5.0, f64::NEG_INFINITY),
     ] {
         let core = perry_wit::compile_core(
             &format!(
-                "function low(v:number) {{ return v >>> 0; }} export function run(x:number) {{ {body} }}"
+                "function low(v:number) {{ return v >>> 0; }}
+                 function next(v:number) {{ return (v | 0) + 1; }}
+                 function none(v:number) {{ return (v | 0) * 0; }}
+                 export function run(x:number) {{ {body} }}"
             ),
             "observed-high-bits.ts",
         )?;

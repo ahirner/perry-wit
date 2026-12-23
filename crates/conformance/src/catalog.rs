@@ -346,6 +346,14 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
         "Elisions and indexed deletion; explicit undefined; sparse numeric and reference arrays; exact output bytes and successful exit",
         &["standard-source"],
     ),
+    cli(
+        "ecma.command.accumulator",
+        "Integer products beyond 64 bits beside an unrelated bitwise operation",
+    ),
+    cli(
+        "ecma.command.destructuring",
+        "Array destructuring through an iterator installed on the array",
+    ),
     equiv(
         "ecma.command.text",
         "CLI UTF-8 string formatting, UTF-16 code units and regular expressions",

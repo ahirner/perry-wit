@@ -61,8 +61,14 @@ fn property_reads_preserve_identity_effects_and_absence() -> anyhow::Result<()> 
             for (const n of items) return n;
             return -1;
         }
+        export function inherited(): number {
+            const cell = { n: 1 };
+            const leaf: any = Object.create(Object.create({ cell }));
+            leaf.cell.n = "text";
+            return typeof cell.n === "string" ? 5 : 6;
+        }
         "#,
-        &[("indirect", &[], 7.)],
+        &[("indirect", &[], 7.), ("inherited", &[], 5.)],
     )
 }
 

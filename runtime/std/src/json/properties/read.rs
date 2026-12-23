@@ -1,7 +1,7 @@
-use core::ptr::null_mut;
-use perry_rt_sys::json::{
-    kind::*,
-    member::{ACCESSOR, ENUMERABLE, NATIVE_FIELD},
+use super::{
+    holder::lookup_holder,
+    prototypes::{default_prototype, explicit_prototype},
+    *,
 };
 
 /// A guest graph node. A null pointer represents JavaScript undefined.
@@ -35,6 +35,10 @@ impl Entry {
     pub(super) fn is_error_stack(self) -> bool {
         !self.is_data() && self.attributes & NATIVE_FIELD != 0
     }
+
+    pub(super) fn data_value(self) -> Option<Json> {
+        self.is_data().then(|| member_value(self.slot))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -50,163 +54,138 @@ impl Read {
     }
 }
 
-pub(super) trait Memory<N: Copy> {
-    fn tag(&self, v: Json) -> u32;
-    fn payload(&self, v: Json, write: bool) -> Json;
-    fn key_from(&self, key: Json) -> N;
-    fn named<const L: usize>(&self, n: N, bytes: &[u8; L]) -> bool;
-    fn find(&self, v: Json, n: N) -> Option<Entry>;
-    fn storage(&self, v: Json) -> Json;
-    fn fields(&self, v: Json) -> Json;
-    fn builtin(&self, v: Json, n: N) -> Option<Json>;
-    fn indexed(&self, v: Json, n: N) -> bool;
-    fn link(&self, v: Json) -> Option<Json>;
-    fn intrinsic_parent(&self, v: Json) -> Json;
-
-    fn prototype(&self, v: Json) -> Json {
-        if nullish(self.tag(v)).is_some() {
-            return null_mut();
-        }
-        match self.link(v) {
-            Some(parent) => parent,
-            None => self.intrinsic_parent(v),
-        }
+pub(super) fn prototype(value: Json) -> Json {
+    if nullish(tag(value)).is_some() {
+        return null_mut();
     }
-
-    fn checked(&mut self, v: Json, n: N) -> bool;
-    fn description(&self, v: Json) -> Json;
-    fn error_stack(&self, v: Json, entry: Entry) -> Json;
-    fn key_error(&mut self, v: Json, base: &str, write: bool);
-
-    fn check_key_base(&mut self, value: Json, key: Json, write: bool) {
-        let Some(base) = nullish(self.tag(value)) else {
-            return;
-        };
-        if is_object(self.tag(key)) {
-            self.key_error(value, base, write);
-        }
+    match explicit_prototype(value) {
+        Some(parent) => parent,
+        None => default_prototype(value),
     }
+}
 
-    fn stored_entry(&self, storage: Json, name: N) -> Option<Entry> {
-        let entry = self.find(storage, name)?;
-        if self.tag(entry.slot) == ABSENT {
-            None
+/// An object key can run user code. A nullish base fails before that conversion.
+/// Primitive keys retain the key-specific errors in checked and settable.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_check_key_base(value: Json, key: Json, write: bool) {
+    let Some(base) = nullish(tag(value)) else {
+        return;
+    };
+    if is_object(tag(key)) {
+        let prefix: &[u8] = if write {
+            messages::text(Message::SetProperties).as_str().as_bytes()
         } else {
-            Some(entry)
-        }
-    }
-
-    fn local(&self, value: Json, name: N) -> Option<Entry> {
-        let kind = self.tag(value);
-        let metadata = kind == FUNCTION
-            && (self.named(name, b"length")
-                || self.named(name, b"name")
-                || self.named(name, b"prototype"));
-        let storage = if metadata {
-            self.fields(value)
-        } else {
-            self.storage(value)
+            b"Cannot read properties of "
         };
-        let mut attributes = ENUMERABLE;
-        if let Some(entry) = self.stored_entry(storage, name) {
-            if !matches!(kind, VIEW | ARRAY)
-                || !entry.is_data()
-                || entry.attributes & NATIVE_FIELD == 0
-            {
-                return Some(entry);
-            }
-            attributes = entry.attributes;
-        }
-        let slot = self.builtin(value, name)?;
-        Some(Entry { slot, attributes })
+        let text = crate::runtime::Buffer::join([prefix, base.as_bytes()], b"");
+        // SAFETY: Both parts are UTF-8 strings.
+        perry_rt_sys::raise_string(TYPE_ERROR, unsafe { text.into_string() });
     }
+}
 
-    #[inline(always)]
-    fn lookup_holder(&mut self, value: Json, name: N, inherited: bool) -> Option<(Json, Entry)> {
-        if !self.checked(value, name) {
-            return None;
-        }
-        let mut holder = value;
-        while nullish(self.tag(holder)).is_none() {
-            if let Some(entry) = self.local(holder, name) {
-                return Some((holder, entry));
-            }
-            if !inherited || self.indexed(holder, name) {
-                return None;
-            }
-            holder = self.prototype(holder);
-        }
+pub(super) fn stored_entry(storage: Json, name: Name) -> Option<Entry> {
+    let entry = Entry::member(storage, own(storage, name)?);
+    if tag(entry.slot) == ABSENT {
         None
+    } else {
+        Some(entry)
     }
+}
 
-    fn part(&self, slot: Json, write: bool) -> Json {
-        if self.tag(slot) == MEMBER {
-            self.payload(slot, write)
-        } else if write {
-            null_mut()
-        } else {
-            slot
+pub(super) fn local(value: Json, name: Name) -> Option<Entry> {
+    let kind = tag(value);
+    let metadata = kind == FUNCTION
+        && (name.bytes() == Some(b"length")
+            || name.bytes() == Some(b"name")
+            || name.bytes() == Some(b"prototype"));
+    let storage = if metadata {
+        reflection::function_properties(value, null_mut())
+    } else {
+        existing_storage(value)
+    };
+    let mut attributes = ENUMERABLE;
+    if let Some(entry) = stored_entry(storage, name) {
+        if !matches!(kind, VIEW | ARRAY) || !entry.is_data() || entry.attributes & NATIVE_FIELD == 0
+        {
+            return Some(entry);
         }
+        attributes = entry.attributes;
     }
+    let slot = builtin_property(value, name.bytes()?)?;
+    Some(Entry { slot, attributes })
+}
 
-    fn member_value(&self, slot: Json) -> Json {
-        let value = self.part(slot, false);
-        if matches!(self.tag(value), ABSENT | UNDEFINED) {
-            null_mut()
-        } else {
-            value
-        }
+fn part(slot: Json, offset: usize) -> Json {
+    if tag(slot) == MEMBER {
+        // SAFETY: a `MEMBER` slot holds a value and a setter.
+        unsafe { pointer(slot, offset) }
+    } else if offset == member::SETTER {
+        null_mut()
+    } else {
+        slot
     }
+}
 
-    fn accessor(&self, pair: Json, write: bool) -> Json {
-        if self.tag(pair) != MEMBER {
-            return null_mut();
-        }
-        self.member_value(self.payload(pair, write))
-    }
+/// A slot's value; for an accessor pair, its getter.
+#[unsafe(export_name = "std_json_data")]
+pub(crate) extern "C" fn data(slot: Json) -> Json {
+    part(slot, member::VALUE)
+}
 
-    fn data_value(&self, entry: Entry) -> Option<Json> {
-        if entry.is_data() {
-            Some(self.member_value(entry.slot))
-        } else {
-            None
-        }
-    }
+pub(super) fn setter(slot: Json) -> Json {
+    part(slot, member::SETTER)
+}
 
-    /// A miss leaves key conversion, virtual properties and getter calls to ordinary lookup.
-    fn own_data(&self, value: Json, key: Json) -> Json {
-        if self.tag(value) != OBJECT || !matches!(self.tag(key), STRING | SYMBOL) {
-            return null_mut();
-        }
-        let Some(entry) = self.stored_entry(value, self.key_from(key)) else {
-            return null_mut();
-        };
-        self.data_value(entry).unwrap_or(null_mut())
+pub(crate) fn member_value(slot: Json) -> Json {
+    let value = data(slot);
+    if matches!(tag(value), ABSENT | UNDEFINED) {
+        null_mut()
+    } else {
+        value
     }
+}
 
-    // Specialize own-only reads without linking prototype traversal.
-    #[inline(always)]
-    fn read(&mut self, value: Json, name: N, mode: Read) -> Json {
-        if self.tag(value) == SYMBOL && self.named(name, b"description") {
-            return self.description(value);
-        }
-        let Some((holder, entry)) = self.lookup_holder(value, name, !matches!(mode, Read::Own))
-        else {
-            return null_mut();
-        };
-        if let Some(data) = self.data_value(entry) {
-            data
-        } else if entry.is_error_stack() {
-            self.error_stack(holder, entry)
-        } else if matches!(mode, Read::Resolve) && self.accessor(entry.slot, false).addr() != 0 {
-            entry.slot
-        } else {
-            null_mut()
-        }
+/// The getter (or with `write`, the setter) of an accessor pair a resolved access returned.
+#[unsafe(export_name = "std_json_accessor")]
+pub(crate) extern "C" fn accessor(pair: Json, write: bool) -> Json {
+    if tag(pair) != MEMBER {
+        return null_mut();
     }
+    // SAFETY: a `MEMBER` slot holds a value and a setter.
+    member_value(unsafe { pointer(pair, if write { member::SETTER } else { member::VALUE }) })
+}
 
-    fn property_read(&mut self, value: Json, key: Json, resolve: bool) -> Json {
-        let mode = if resolve { Read::Resolve } else { Read::Data };
-        self.read(value, self.key_from(key), mode)
+/// A miss leaves key conversion, virtual properties and getter calls to ordinary lookup.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_own_data(value: Json, key: Json) -> Json {
+    if tag(value) != OBJECT || !matches!(tag(key), STRING | SYMBOL) {
+        return null_mut();
     }
+    let entry = stored_entry(value, key_from(key));
+    entry.and_then(Entry::data_value).unwrap_or(null_mut())
+}
+
+#[inline(always)]
+pub(crate) fn read(value: Json, name: Name, mode: Read) -> Json {
+    if tag(value) == SYMBOL && name.bytes() == Some(b"description") {
+        return symbols::std_symbol_description(value);
+    }
+    let Some((holder, entry)) = lookup_holder(value, name, !matches!(mode, Read::Own)) else {
+        return null_mut();
+    };
+    if let Some(data) = entry.data_value() {
+        data
+    } else if entry.is_error_stack() {
+        entry.error_stack(holder)
+    } else if matches!(mode, Read::Resolve) && !accessor(entry.slot, false).is_null() {
+        entry.slot
+    } else {
+        null_mut()
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_property_read(value: Json, key: Json, resolve: bool) -> Json {
+    let mode = if resolve { Read::Resolve } else { Read::Data };
+    read(value, key_from(key), mode)
 }

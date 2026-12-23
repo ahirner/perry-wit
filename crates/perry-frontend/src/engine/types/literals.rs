@@ -132,7 +132,7 @@ impl TypeTable {
             self.common(right, |b| {
                 #[cfg(test)]
                 PAIRS.update(|n| n + 1);
-                use super::Form::*;
+                use super::TyKind::*;
                 let equal = match (a, b) {
                     (NumberLiteral(x), NumberLiteral(y)) => {
                         let (x, y) = (f64::from_bits(x), f64::from_bits(y));

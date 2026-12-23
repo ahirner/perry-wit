@@ -564,7 +564,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Computed(index, offset) => {
                 if key.iterated() {
                     let resolved = self.resolve_cell_read(s.inst, receiver);
-                    self.iterated_element_of(s.inst, resolved, object)?;
+                    self.iteration_of(s.inst, resolved, object)?;
                 }
                 self.eval_index(s, site, receiver, index, offset)?
             }

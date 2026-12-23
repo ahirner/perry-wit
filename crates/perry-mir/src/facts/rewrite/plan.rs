@@ -9,8 +9,7 @@ pub(super) struct BodyPlan {
     pub(super) values: Vec<ValuePlan>,
     result_facts: Vec<(Option<Integer>, Option<TypeHandle>)>,
     compares: Vec<(Option<Integer>, bool)>,
-    constrained_bins: Vec<bool>,
-    calls: Vec<(usize, Option<bool>, Option<Integer>)>,
+    calls: Vec<usize>,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -42,7 +41,6 @@ impl ContextPlan {
         let mut changed = false;
         let mut values = Vec::new();
         let mut compares = Vec::new();
-        let mut constrained_bins = Vec::new();
         let mut calls = Vec::new();
         for &constraint in &body.constraints {
             let count = match constraint {
@@ -85,9 +83,6 @@ impl ContextPlan {
             let Constraint::Op { op, kind, .. } = constraint else {
                 continue;
             };
-            if kind.integer_arithmetic().is_some() {
-                constrained_bins.push(state.is_constrained(op.deref(ctx).get_result(0)));
-            }
             if kind == OperationKind::Compare {
                 let inputs = [op.deref(ctx).get_operand(0), op.deref(ctx).get_operand(1)];
                 let domain = comparison_domain(ctx, state, &inputs);
@@ -102,14 +97,7 @@ impl ContextPlan {
             }
             changed |= kind == OperationKind::Intrinsic(crate::Intrinsic::ParseInt)
                 && super::super::domains::const_parsed_int(ctx, op).is_some();
-            if let Some(child) = state.child(op) {
-                let call_res = op.deref(ctx).results().next();
-                calls.push((
-                    child,
-                    call_res.map(|r| state.is_constrained(r)),
-                    call_res.and_then(|r| state.width(r).or_else(|| state.representation(r))),
-                ));
-            }
+            calls.extend(state.child(op));
         }
         let mut arguments = body.signature.deref(ctx).arg_types();
         let mut parameter_layouts = Vec::new();
@@ -157,7 +145,6 @@ impl ContextPlan {
                 result_facts,
                 values,
                 compares,
-                constrained_bins,
                 calls,
             },
             arguments,

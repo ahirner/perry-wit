@@ -40,17 +40,10 @@ impl Selector {
 
 impl Projection {
     fn computed(&self, id: ProjectionId, key: Selector) -> Option<ProjectionId> {
-        match key {
-            Selector::Member(_, Property::Field(_))
-            | Selector::Absent(Property::Field(_))
-            | Selector::Reconfigured(Property::Field(_)) => self.indirect,
-            Selector::Member(..)
-            | Selector::Reentry
-            | Selector::Prototype
-            | Selector::Own(..)
-            | Selector::Absent(_)
-            | Selector::Reconfigured(_) => Some(id),
-            _ => self.indirect,
+        if key.answers_other_keys() {
+            Some(id)
+        } else {
+            self.indirect
         }
     }
 }

@@ -9,7 +9,7 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::pass::AnalysisManager;
 use pliron::result::Result;
-use pliron::r#type::{TypeHandle, Typed, TypedHandle};
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::utils::table::{HMap, HSet};
 use pliron::value::Value;
 
@@ -168,7 +168,7 @@ fn can_rewrite_parse_stringify(
 pub(crate) type TypePair = (TypeHandle, TypeHandle);
 
 mod record;
-pub type CopySlot = record::Transfer<TypeHandle, TypedHandle<RecordType>>;
+pub use record::CopySlot;
 
 pliron::dict_key!(COPY_PLANS, "perry_json_copy_plans");
 type CopyPlans = HMap<TypePair, JsonCopyPlan>;
@@ -267,6 +267,7 @@ impl JsonCopyPlan {
         let source = JsonSchema::of(ctx, src.present)?;
         let target = JsonSchema::of(ctx, dst.present)?;
         let nullable = dst.absent.is_some_and(|a| a.admits(Absent::Null));
+        let contained = |types| Some(CopySlot { types, field: None });
         let mut position = COPY_FIELD;
         let mut slots = Vec::new();
         let mut depth = 1;
@@ -293,7 +294,7 @@ impl JsonCopyPlan {
             (Array(s), Array(t)) => {
                 position = COPY_ELEMENT;
                 self.needs_validation |= !absence(ctx, t).is_some_and(|a| a.admits(Absent::Null));
-                slots.push(Some(CopySlot::payload(s, t)))
+                slots.push(contained((s, t)))
             }
             (
                 Dictionary {
@@ -301,7 +302,7 @@ impl JsonCopyPlan {
                 },
                 Dictionary { entry: t, .. },
             ) if !crate::admits_undefined(ctx, value) => {
-                slots.push(Some(CopySlot::payload(s.into(), t.into())))
+                slots.push(contained((s.into(), t.into())))
             }
             (Variant(s), Variant(t)) if s == t => {
                 let variant = s.deref(ctx);
@@ -313,7 +314,7 @@ impl JsonCopyPlan {
                         {
                             return None;
                         }
-                        Some(CopySlot::payload(ty, ty))
+                        contained((ty, ty))
                     } else {
                         None
                     };

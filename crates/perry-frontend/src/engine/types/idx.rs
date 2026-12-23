@@ -316,9 +316,7 @@ impl TemplateId {
 }
 
 mod form;
-pub(crate) use form::{CellKind, Form, ScalarEquality, initial_forms, scalar_equality};
-
-pub(crate) type TyKind = super::records::Kind<super::TypeTable>;
+pub(crate) use form::{CellKind, INITIAL_KINDS, ScalarEquality, TyKind, scalar_equality};
 
 impl TyKind {
     pub(crate) fn iterator_view(

@@ -1,4 +1,4 @@
-use super::{Form, Ty, TyKind, TypeTable, algebra};
+use super::{Ty, TyKind, TypeTable, algebra};
 use perry_mir::{ValueKind, join::Monotone};
 
 pub(super) fn flatten(types: &TypeTable, out: &mut Vec<Ty>, members: &[Ty]) {
@@ -32,12 +32,12 @@ fn reduce(t: &mut TypeTable, members: &mut Vec<Ty>) -> Ty {
             _ if ty.absence().is_some() => family,
             (Family::Value, true) | (Family::Cell | Family::Promise, false) => return Ty::DYNAMIC,
             (_, false) => Family::Value,
-            (Family::Promise, true) if matches!(kind, Form::Promise(..)) => return Ty::DYNAMIC,
+            (Family::Promise, true) if matches!(kind, TyKind::Promise(..)) => return Ty::DYNAMIC,
             (Family::Promise, true) => family,
-            _ if matches!(kind, Form::Promise(..)) => Family::Promise,
+            _ if matches!(kind, TyKind::Promise(..)) => Family::Promise,
             _ => Family::Cell,
         };
-        if let Form::Regex(shape) = kind {
+        if let TyKind::Regex(shape) = kind {
             regex = regex.join(Some(shape));
             continue;
         }

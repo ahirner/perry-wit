@@ -440,8 +440,8 @@
     "workload": "example: merge_docs",
     "bytes": 137606,
     "core_bytes": 131140,
-    "defined_functions": 262,
-    "helper_functions": 255,
+    "defined_functions": 261,
+    "helper_functions": 254,
     "optimization": {
       "cleanup_rounds": 6,
       "constraint_visits": 276,
@@ -456,17 +456,17 @@
   },
   {
     "workload": "example: merge_task",
-    "bytes": 19431,
-    "core_bytes": 19039,
+    "bytes": 19430,
+    "core_bytes": 19038,
     "defined_functions": 54,
     "helper_functions": 48,
     "optimization": {
       "cleanup_rounds": 6,
-      "constraint_visits": 324,
+      "constraint_visits": 327,
       "numeric_contexts": 5,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
-      "range_widenings": 44,
+      "range_widenings": 45,
       "specializations": 1,
       "summarized_contexts": 0,
       "summarized_heap_sets": 0

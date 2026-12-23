@@ -52,7 +52,7 @@ pub(super) fn rewrite_implementation(
             op,
             &mut expected,
         )?;
-        coerce_operands(ctx, rewriter, analysis, state, original, op, &expected);
+        coerce_operands(ctx, rewriter, op, &expected);
         match kind {
             OperationKind::VariantNew(_) | OperationKind::Alias => {
                 use pliron::common_traits::Verify;
@@ -220,7 +220,7 @@ fn intrinsic_operand_types(
 }
 
 /// Compute the operand types required by the retyped results, callees, and successors of `op`.
-/// Retypes call and await results and marks unconstrained numeric arithmetic.
+/// Retypes call and await results.
 fn operand_types(
     ctx: &mut Context,
     state: &super::super::State,
@@ -349,17 +349,7 @@ fn operand_types(
                 expected[0] = inner_ty;
             }
         }
-        OperationKind::Binary { op: binary, .. } => {
-            let res_ty = result_ty(ctx);
-            expected.fill(res_ty);
-            if res_ty.deref(ctx).is::<crate::types::NumericType>()
-                && let Some(cloned_bin) = Operation::get_op::<BinaryOp>(op, ctx)
-                && binary.is_ring_operation()
-            {
-                let orig_res = original.deref(ctx).get_result(0);
-                cloned_bin.set_unconstrained(ctx, !state.is_constrained(orig_res));
-            }
-        }
+        OperationKind::Binary { .. } => expected.fill(result_ty(ctx)),
         OperationKind::Compare => {
             let inputs = [
                 original.deref(ctx).get_operand(0),
@@ -410,17 +400,13 @@ fn array_element(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
 }
 
 /// Makes every operand of `op` match `expected`: absence constants are re-created in the new
-/// type, anything else is cast (via a widened integer for constrained numeric call arguments).
+/// type, anything else is cast.
 fn coerce_operands(
     ctx: &mut Context,
     rewriter: &mut IRRewriter<DummyListener>,
-    analysis: &ProgramFacts,
-    state: &super::super::State,
-    original: Ptr<Operation>,
     op: Ptr<Operation>,
     expected: &[TypeHandle],
 ) {
-    let result = original.deref(ctx).results().next();
     for (index, &ty) in expected.iter().enumerate() {
         let value = op.deref(ctx).get_operand(index);
         if value.get_type(ctx) == ty {
@@ -435,36 +421,6 @@ fn coerce_operands(
             let replacement = absent.deref(ctx).get_result(0);
             Operation::replace_operand(op, ctx, index, replacement);
             continue;
-        }
-        let mut value = value;
-        if ty.deref(ctx).is::<crate::types::NumericType>()
-            && let Some(child) = state.child(original)
-            && let Some(val_int) = Integer::from_type(ctx, value.get_type(ctx))
-            && analysis
-                .body(child)
-                .parameters
-                .get_index(index)
-                .is_some_and(|&p| analysis.states[child].is_constrained(p))
-            && let Some(orig_res) = result
-        {
-            let widened_int = if !state.is_constrained(orig_res) {
-                val_int.unconstrained()
-            } else if let Some(req_int) = state
-                .width(orig_res)
-                .or_else(|| state.representation(orig_res))
-            {
-                val_int
-                    .exact_common(req_int)
-                    .unwrap_or_else(|| val_int.unconstrained())
-            } else {
-                val_int
-            };
-            if widened_int != val_int {
-                let mid_ty = widened_int.ty(ctx);
-                let mid_cast = NumericCastOp::new(ctx, value, mid_ty);
-                rewriter.insert_operation(ctx, mid_cast.get_operation());
-                value = mid_cast.get_result(ctx);
-            }
         }
         if super::super::heap::aggregate(ctx, value.get_type(ctx))
             || super::super::heap::aggregate(ctx, ty)
