@@ -1,6 +1,8 @@
-"""Apply each control to its production file and compare the verifier's verdict with the record.
+"""Apply each control to its production file and compare the verdict with the record.
 
-usage: replay.py [NAME ...]
+usage: replay.py [--execution] [NAME ...]
+
+--execution runs the integration tests of the controls outside the proofs instead of the verifier.
 """
 import subprocess
 import sys
@@ -20,6 +22,14 @@ def verifies(*flags):
     return verdict.endswith(" 0 errors")
 
 
+def test_passes(name):
+    command = ["cargo", "test", "--locked", "--test", "integration", "--", "--exact", name]
+    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+    if "running 1 test" not in result.stdout:
+        sys.exit(f"{name} did not run:\n{result.stderr[-2000:]}")
+    return result.returncode == 0
+
+
 def replay(control):
     path = ROOT / control["file"]
     source = path.read_text()
@@ -27,6 +37,8 @@ def replay(control):
         return "does not apply"
     try:
         path.write_text(source.replace(control["find"], control["replace"]))
+        if "test" in control:
+            return "accepted" if test_passes(control["test"]) else "rejected"
         if verifies():
             return "accepted"
         for cost, flag in MASKS.items():
@@ -37,13 +49,14 @@ def replay(control):
     return "rejected"
 
 
-names = set(sys.argv[1:])
+execution = "--execution" in sys.argv
+names = set(sys.argv[1:]) - {"--execution"}
 controls = tomllib.loads((ROOT / "proofs/controls.toml").read_text())["control"]
-if not verifies():
+if not execution and not verifies():
     sys.exit("the unchanged sources do not verify")
 failed = False
 for control in controls:
-    if names and control["name"] not in names:
+    if execution != ("test" in control) or names and control["name"] not in names:
         continue
     outcome = replay(control)
     failed |= outcome != "rejected"

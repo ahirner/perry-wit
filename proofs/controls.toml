@@ -251,3 +251,65 @@ origin = "field-null"
 file = "runtime/abi/src/layout/native.rs"
 find = '(_, COPY_FIELD) => Some(Self::Omitted),'
 replace = '(_, COPY_FIELD) => Some(Self::Null),'
+
+[[control]]
+name = "discard-context-caller"
+family = "representation"
+obligation = "execution"
+origin = "discard-context-caller"
+test = "component_test::named_list_callbacks_preserve_wit_record_fields"
+file = "crates/perry-frontend/src/engine/solve/calls.rs"
+find = 'return call.write_context(self.types, receiver, inputs);'
+replace = '''
+call.write_context(self.types, receiver, inputs);
+                return None;'''
+
+[[control]]
+name = "drop-context-adapter"
+family = "representation"
+obligation = "execution"
+origin = "drop-context-adapter"
+test = "collection_test::typed_record_fields_constrain_empty_arrays_through_aliases"
+file = "crates/perry-frontend/src/engine/types/mod.rs"
+find = '!self.is_open(ty) && !self.annotates_function(ty)'
+replace = 'false && !self.is_open(ty)'
+
+[[control]]
+name = "hidden-local"
+family = "property"
+obligation = "execution"
+origin = "hidden-local"
+test = "object_test::property_reads_preserve_identity_effects_and_absence"
+file = "crates/perry-frontend/src/engine/solve/origins/exposure.rs"
+find = 'constructor: self.index.view(inst.template).kind.constructs_instance(),'
+replace = 'constructor: false,'
+
+[[control]]
+name = "clobber-at-source"
+family = "property"
+obligation = "execution"
+origin = "clobber-at-source"
+test = "component_test::heterogeneous_variants_keep_only_the_active_payload"
+file = "crates/perry-frontend/src/engine/solve/origins/apply.rs"
+find = 'self.apply_residual(reader, Selector::Reentry, unknown);'
+replace = 'self.apply_residual(reader, Member(Data, crate::engine::solve::property::Property::Any), unknown);'
+
+[[control]]
+name = "drop-field"
+family = "representation"
+obligation = "execution"
+origin = "drop-field"
+test = "component_test::variant_payloads_share_numeric_storage_across_tags"
+file = "crates/perry-mir/src/facts/heap/specialize.rs"
+find = '.map(|(i, t, slot)| (i, self.child(slot, t)))'
+replace = '.filter(|_| false).map(|(i, t, slot)| (i, self.child(slot, t)))'
+
+[[control]]
+name = "lost-demand"
+family = "propagation"
+obligation = "execution"
+origin = "lost-demand"
+test = "optimization_test::integers::bitwise_operands_compute_in_32_bit_registers"
+file = "crates/perry-mir/src/facts/transfer.rs"
+find = 'let demand = self.analysis.states[id].results[position].demand;'
+replace = 'let demand = Demand::None;'

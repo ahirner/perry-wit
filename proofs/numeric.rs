@@ -27,6 +27,7 @@ impl Interval {
         }
     }
 }
+proof fn accumulator_has_no_register() ensures (Interval { lower: 1, upper: 36472996377170786403 }).narrowest(None) {}
 pub open spec fn common(a: Integer, b: Integer, out: Option<Integer>) -> bool {
     match out {
         Some(x) => a.range().le(x.range()) && b.range().le(x.range())
