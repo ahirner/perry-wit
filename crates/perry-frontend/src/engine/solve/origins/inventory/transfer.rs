@@ -5,7 +5,6 @@ use crate::engine::types::IdxVec;
 #[derive(Default)]
 pub(super) struct Row {
     pub(super) keys: Log<Key>,
-    /// The keys as another frame names them. An argument has no name there.
     exports: Log<Key>,
     consumers: Log<InventoryId>,
 }
@@ -56,7 +55,6 @@ impl Transfer {
         }
     }
 
-    /// Keys exported during the replay reach the new consumer as jobs.
     pub(super) fn subscribe(
         &mut self,
         source: InventoryId,

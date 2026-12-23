@@ -384,8 +384,7 @@ enum ElementKey {
     Property,
 }
 
-/// Whether `name` selects an element of the byte view `value`, present or not.
-fn is_element(value: Json, name: Name) -> bool {
+fn names_view_element(value: Json, name: Name) -> bool {
     view::typed_array_length(value)
         .is_some_and(|length| !matches!(element_key(name, length), ElementKey::Property))
 }

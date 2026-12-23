@@ -98,7 +98,6 @@ pub(super) enum Job {
     OpenObject(ObjectId),
 }
 
-/// A FIFO queue that holds each job at most once.
 #[derive(Default)]
 pub(super) struct Queue {
     pending: VecDeque<Job>,
@@ -112,7 +111,7 @@ impl Queue {
         }
     }
 
-    /// Release the job before it runs, so that it can be scheduled again.
+    /// Release the job before the consumer runs, so it can schedule a stronger request.
     pub(super) fn pop(&mut self) -> Option<Job> {
         let job = self.pending.pop_front()?;
         self.queued.remove(&job);

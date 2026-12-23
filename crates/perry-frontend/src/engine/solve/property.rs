@@ -303,8 +303,7 @@ impl Selector {
         }
     }
 
-    /// Whether a stored row can answer a field lookup under another key than its own.
-    pub(super) fn is_computed(self) -> bool {
+    pub(super) fn answers_other_keys(self) -> bool {
         match self {
             Self::Member(_, key) | Self::Absent(key) | Self::Reconfigured(key) => {
                 !matches!(key, Property::Field(_))

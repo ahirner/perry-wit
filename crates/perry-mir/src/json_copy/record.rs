@@ -7,7 +7,6 @@ pub struct CopySlot {
     pub field: Option<(TypedHandle<RecordType>, usize)>,
 }
 
-/// The source of each target field, matched by name, or by position in a tuple.
 pub(super) fn project(
     src: &[(String, TypeHandle)],
     dst: &[(String, TypeHandle)],

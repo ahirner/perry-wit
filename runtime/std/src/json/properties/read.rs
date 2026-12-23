@@ -35,7 +35,6 @@ impl Entry {
         !self.is_data() && self.attributes & NATIVE_FIELD != 0
     }
 
-    /// The value as a property read sees it, unless a getter supplies it.
     pub(super) fn data_value(self) -> Option<Json> {
         self.is_data().then(|| member_value(self.slot))
     }
@@ -54,7 +53,6 @@ impl Read {
     }
 }
 
-/// The next object that a property lookup on `value` visits.
 pub(super) fn prototype(value: Json) -> Json {
     if nullish(tag(value)).is_some() {
         return null_mut();
@@ -114,7 +112,6 @@ fn local(value: Json, name: Name) -> Option<Entry> {
     Some(Entry { slot, attributes })
 }
 
-/// The first holder of `name` on the prototype chain of `value`, as the chain is now.
 #[inline(always)]
 pub(super) fn lookup_holder(value: Json, name: Name, inherited: bool) -> Option<(Json, Entry)> {
     if !checked(value, Access::Read(name)) {
@@ -125,7 +122,7 @@ pub(super) fn lookup_holder(value: Json, name: Name, inherited: bool) -> Option<
         if let Some(entry) = local(holder, name) {
             return Some((holder, entry));
         }
-        if !inherited || is_element(holder, name) {
+        if !inherited || names_view_element(holder, name) {
             return None;
         }
         holder = prototype(holder);

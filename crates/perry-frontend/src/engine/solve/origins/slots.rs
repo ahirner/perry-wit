@@ -39,9 +39,8 @@ impl Selector {
 }
 
 impl Projection {
-    /// The newest row from `id` on that a lookup of one field cannot reach by its key.
     fn computed(&self, id: ProjectionId, key: Selector) -> Option<ProjectionId> {
-        if key.is_computed() {
+        if key.answers_other_keys() {
             Some(id)
         } else {
             self.indirect

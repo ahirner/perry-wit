@@ -2,8 +2,6 @@ use indexmap::IndexSet;
 use rustc_hash::FxBuildHasher;
 use std::hash::Hash;
 
-/// An ordered set that grows while its consumers read it by position. Reads are exclusive, so
-/// that a proof can count them.
 pub(super) struct Log<T>(IndexSet<T, FxBuildHasher>);
 
 impl<T> Default for Log<T> {

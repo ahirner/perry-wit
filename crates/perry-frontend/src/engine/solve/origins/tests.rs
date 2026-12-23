@@ -255,7 +255,6 @@ fn descriptor_derivations_survive_late_consumers_cycles_and_evictions() {
                 s.connect_demands(edge, target, source);
             }
             assert_eq!(s.inspect_properties(owner, late, kind).keys, keys);
-            // One per write, then one per edge.
             assert_eq!(
                 s.facts.origins.inventories.transfer.offers - before,
                 4 * count

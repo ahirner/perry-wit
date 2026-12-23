@@ -3,8 +3,6 @@
 use super::*;
 
 impl Solver<'_, '_> {
-    /// Close exposure over the storage that `bases` reach. Each object and each set node
-    /// expands once per program.
     #[inline]
     pub(in crate::engine::solve) fn expose(&mut self, bases: Provenance) {
         let mut pending = Vec::new();
