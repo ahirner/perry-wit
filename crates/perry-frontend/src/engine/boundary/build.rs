@@ -90,6 +90,7 @@ impl<'h> ModuleIndex<'h> {
             }
         }
         let mut scan = ScanCtx {
+            globals: Default::default(),
             locations,
             decls: &decls,
             static_uses: Vec::new(),
@@ -250,6 +251,7 @@ impl<'h> ModuleIndex<'h> {
             }
         }
 
+        idx.global_keys = scan.globals.keys(&idx);
         let mut references = idx.views.filled(BTreeSet::new());
         for (template, id, access, forward) in scan.external_uses {
             let Some(local) = idx.local_idx(id) else {

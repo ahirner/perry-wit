@@ -323,7 +323,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             // A global binding reaches its homes; the global object as a receiver reaches none,
             // and the runtime module's uses of a binding reach what its values do.
-            self.facts.flags.homes.insert(Homes::binding(name));
+            if name == "globalThis"
+                && let Some(site) = self.index.expressions.index(expr)
+                && let Some(names) = self.index.global_keys.get(&site)
+            {
+                for &key in names {
+                    self.global_binding(s.inst, key)?;
+                }
+            } else {
+                self.facts.flags.homes.insert(Homes::binding(name));
+            }
         }
         if hir_compat::redundant_brand(expr) {
             return Ok(Ty::VOID);

@@ -300,6 +300,37 @@ export function run(n: number) {{
 }
 
 #[test]
+fn named_global_receivers_keep_the_constructor_and_calls_can_expose_this() -> Result<()> {
+    let named = r#"
+export function run(x: number) {
+    let root: any;
+    const View = (root = globalThis).Uint16Array;
+    const a = new View([x]);
+    return root.Uint16Array === View ? Number(a[0]) : -1;
+}
+"#;
+    let core = perry_wit::compile_core(named, "named-global.ts")?;
+    let names = crate::world::function_names(&core)?;
+    assert!(!names.contains(&"std_bigint_array_new"));
+    assert_eq!(Program::from_wasm(core).number("run", -5.0), 65531.0);
+
+    let called = r#"
+export function run(x: number) {
+    const root: any = globalThis;
+    root.pick = function (this: any, key: string) { return this[key]; };
+    const View = root.pick("Int8Array");
+    return Number(new View([x])[0]);
+}
+"#;
+    let component = compile(called, "func(x: f64) -> f64")?.component.unwrap();
+    let engine = wasmtime::Engine::default();
+    let (mut store, instance) = crate::world::instantiate(&engine, &component.stripped)?;
+    let run = instance.get_typed_func::<(f64,), (f64,)>(&mut store, "run")?;
+    assert_eq!(run.call(&mut store, (250.0,))?, (-6.0,));
+    Ok(())
+}
+
+#[test]
 fn typed_array_operations_keep_native_operands() -> Result<()> {
     let source = r#"
 export function run(n: number) {

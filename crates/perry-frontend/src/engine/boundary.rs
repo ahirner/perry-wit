@@ -288,6 +288,7 @@ pub(super) enum GenericOwner {
 pub(crate) struct ModuleIndex<'h> {
     pub(super) type_slots: HashMap<(GenericOwner, crate::shapes::TypeName), usize>,
     pub(super) expressions: super::plans::Expressions<'h>,
+    pub(super) global_keys: FxHashMap<ExprIdx, Vec<&'h str>>,
     pub(crate) views: IdxVec<TemplateId, TemplateView<'h>>,
     runtime_functions: HashMap<&'h str, TemplateId>,
     pub(super) functions: Vec<Option<TemplateId>>,
@@ -653,6 +654,7 @@ impl LocalInfo {
 }
 
 struct ScanCtx<'h, 'a> {
+    globals: scan::GlobalReceivers<'h>,
     locations: &'a hir_compat::Locations<'a>,
     static_uses: Vec<(ExprIdx, &'h str, &'h str)>,
     static_home: Option<&'h str>,
