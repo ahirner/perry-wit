@@ -41,6 +41,10 @@ try { view.getFloat64(9); } catch (e) { console.log("offset", e instanceof Range
 
 const mapped = Uint16Array.from([1, 2, 3], value => value * 5);
 console.log("statics", mapped.at(-1), Float32Array.of(1, 2, -3).join());
+let conversions = 0;
+const objects: any[] = [{ valueOf() { conversions++; return "257"; } }];
+raw.set(objects);
+console.log("coercion", raw[0], BigUint64Array.from(objects).join(), conversions);
 const visits = Uint32Array.of(1, 2);
 visits.forEach((value, i, array) => {
   if (i === 0) array.buffer.transfer();

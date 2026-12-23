@@ -166,7 +166,12 @@ impl FunctionLowering<'_, '_> {
             let (kind, width) = JsonSchema::scalar_descriptor(ctx, ty).ok_or_else(|| {
                 unsupported!("unsupported native cause field type {}", ty.disp(ctx))
             })?;
-            self.state.bigint_values |= kind == descriptor::JSON_BIGINT;
+            self.state.bigint_values |= matches!(
+                kind,
+                descriptor::JSON_BIGINT
+                    | descriptor::JSON_BIGINT64_ARRAY
+                    | descriptor::JSON_BIGUINT64_ARRAY
+            );
             let detail = match kind {
                 descriptor::JSON_OPAQUE => {
                     let class = perry_mir::ValueKind::of(ctx, ty)

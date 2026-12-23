@@ -654,9 +654,7 @@ fn wit_integer_results_preserve_intermediate_comparisons() -> Result<()> {
     Ok(())
 }
 
-/// A JSON value is a BigInt only when the program boxes or throws one, which converting one to a
-/// string does not; otherwise dynamic order and arithmetic link their variants without BigInt
-/// support.
+/// A boxed BigInt array can supply operands even without a BigInt literal.
 #[test]
 fn dynamic_operators_link_bigint_support_when_a_json_value_can_be_one() -> Result<()> {
     for (setup, condition, bigint) in [
@@ -673,6 +671,11 @@ fn dynamic_operators_link_bigint_support_when_a_json_value_can_be_one() -> Resul
         (
             "const values: any[] = [1n, 2];",
             "values[0] < values[1]",
+            true,
+        ),
+        (
+            "const values: any[] = [new BigUint64Array(1), []];",
+            "values[x - 2][0] < x",
             true,
         ),
         (
@@ -706,6 +709,62 @@ fn dynamic_operators_link_bigint_support_when_a_json_value_can_be_one() -> Resul
         assert_eq!(results.first().and_then(Val::f64), Some(2.0), "{setup}");
         assert!(
             results.get(1).is_none_or(|status| status.i32() == Some(0)),
+            "{setup}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn indexed_writes_link_only_reachable_bigint_conversions() -> Result<()> {
+    for (setup, write, read, expected, bigint) in [
+        (
+            "const a: number[] = []; a.push(x);",
+            "Object.defineProperty(a, '0', {value: x + 65536});",
+            "a[0]",
+            65548.0,
+            false,
+        ),
+        (
+            "const a: any = new Int16Array(1);",
+            "Object.defineProperty(a, '0', {value: x + 65536});",
+            "a[0]",
+            12.0,
+            false,
+        ),
+        (
+            "const a: any = new BigUint64Array(1);",
+            "Object.defineProperty(a, '0', {value: '18446744073709551618'});",
+            "a[0]",
+            2.0,
+            true,
+        ),
+        (
+            "const a = new DataView(new ArrayBuffer(8));",
+            "a.setBigUint64(0, '18446744073709551618');",
+            "a.getUint8(7)",
+            2.0,
+            true,
+        ),
+    ] {
+        let source =
+            format!("export function run(x: number) {{ {setup} {write} return Number({read}); }}");
+        let core = perry_wit::compile_core(&source, "indexed-writes.ts")?;
+        let names = crate::world::function_names(&core)?;
+        for conversion in [
+            "std_bigint_from_number",
+            "std_bigint_parse",
+            "std_json_to_element_bigint",
+        ] {
+            assert_eq!(names.contains(&conversion), bigint, "{setup} {conversion}");
+        }
+        if !bigint {
+            assert!(!names.contains(&"std_bigint_to_number"), "{setup}");
+            assert!(!names.contains(&"std_bigint_compare"), "{setup}");
+        }
+        assert_eq!(
+            Program::from_wasm(core).number("run", 12.0),
+            expected,
             "{setup}"
         );
     }

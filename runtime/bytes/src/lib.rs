@@ -10,8 +10,9 @@ mod data_view;
 mod element;
 mod typed_array;
 use core::ptr;
-pub use element::{ElementKind, bigint_bits, f16round};
+pub use element::{bigint_bits, f16round};
 use perry_rt_sys as runtime;
+use perry_rt_sys::layout::ElementKind;
 use perry_rt_sys::{
     ARRAY_DATA, RANGE_ERROR, alloc, bytes as string_bytes,
     number::{Number, integer, relative},
@@ -258,35 +259,36 @@ pub extern "C" fn std_bytes_copy(bytes: *mut u8) -> *mut u8 {
 /// `bytes[index]`: the bits of a number, or of `undefined` (an `f64` sNaN payload).
 #[unsafe(no_mangle)]
 pub extern "C" fn std_bytes_get(bytes: *mut u8, position: f64) -> u64 {
-    ElementKind::Uint8.view(bytes).get_number(position)
+    Elements::bytes(bytes).get_number(position)
 }
 
 /// `bytes.join(separator)`: the decimal digits of each byte, with `separator` between them.
+///
+/// # Safety
+/// `bytes` is a live byte view and `separator` is a live string.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_bytes_join(bytes: *mut u8, separator: *mut u8) -> *mut u8 {
-    ElementKind::Uint8
-        .view(bytes)
-        .join(unsafe { string_bytes(separator) })
+pub unsafe extern "C" fn std_bytes_join(bytes: *mut u8, separator: *mut u8) -> *mut u8 {
+    Elements::bytes(bytes).join(unsafe { string_bytes(separator) })
 }
 
 /// Write `bytes[index] = value`, ignoring out-of-bounds indices per typed-array semantics.
 #[unsafe(no_mangle)]
 pub extern "C" fn std_bytes_set(bytes: *mut u8, position: f64, value: f64) {
     if let Some(i) = index(position) {
-        ElementKind::Uint8.view(bytes).set(i, value);
+        Elements::bytes(bytes).set(i, value);
     }
 }
 
 /// Validate the typed-array receiver before capturing its iteration length.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_bytes_checked_length(bytes: *mut u8) -> f64 {
-    ElementKind::Uint8.view(bytes).checked_length()
+    Elements::bytes(bytes).checked_length()
 }
 
 /// `bytes.length` and `bytes.byteLength`.
 #[unsafe(no_mangle)]
 pub extern "C" fn std_bytes_length(bytes: *mut u8) -> f64 {
-    f64::from(ElementKind::Uint8.view(bytes).length())
+    f64::from(Elements::bytes(bytes).length())
 }
 
 fn range(length: usize, start: f64, end: f64) -> (usize, usize) {
@@ -297,21 +299,17 @@ fn range(length: usize, start: f64, end: f64) -> (usize, usize) {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_bytes_subarray(view: *mut u8, start: f64, end: f64) -> *mut u8 {
-    ElementKind::Uint8.view(view).subarray(start, end)
+    Elements::bytes(view).subarray(start, end)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn std_bytes_set_from(target: *mut u8, source: *mut u8, offset: f64) {
-    ElementKind::Uint8
-        .view(target)
-        .set_from(ElementKind::Uint8.view(source), offset)
+    Elements::bytes(target).set_from(Elements::bytes(source), offset)
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_bytes_fill(view: *mut u8, value: f64, start: f64, end: f64) {
-    ElementKind::Uint8
-        .view(view)
-        .fill_bits(u64::from(to_uint8(value)), start, end);
+pub extern "C" fn std_bytes_fill(view: *mut u8, value: f64, start: f64, end: f64) {
+    Elements::bytes(view).fill_bits(u64::from(to_uint8(value)), start, end);
 }
 
 /// `new TextEncoder().encode(text)`.

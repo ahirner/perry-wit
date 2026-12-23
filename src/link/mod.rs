@@ -162,11 +162,31 @@ pub(crate) fn link_helpers_with(
     ]);
     let tags = user_prototypes || links(&["std_json_install_to_string_tag"]);
     let unpaired = links(&["perry_string_surrogate"]);
-    for (_, callee) in &mut helper_imports {
-        let name = entry_alias(callee.1, user_prototypes, tags);
-        if name != callee.1 {
-            *callee = (LibraryId::for_entry(name)?, name);
+    // Host byte lists can supply Uint8Array. All other views originate in a
+    // guest constructor, including copies and subarrays of those views.
+    let element_variant = if links(&["std_bigint_array_new"]) {
+        None
+    } else if links(&["std_typed_array_new"]) {
+        Some("_number_views")
+    } else {
+        Some("_byte_views")
+    };
+    // Std reexports the complete bytes library. Reuse its code and static
+    // data when a program already needs dynamic values.
+    let uses_std = helper_imports
+        .iter()
+        .any(|(_, (id, _))| *id == LibraryId::Std);
+    let library = |id| match id {
+        LibraryId::Bytes if uses_std => LibraryId::Std,
+        _ => id,
+    };
+    for (_, (id, name)) in &mut helper_imports {
+        let alias = entry_alias(name, user_prototypes, tags);
+        if alias != *name {
+            *id = LibraryId::for_entry(alias)?;
+            *name = alias;
         }
+        *id = library(*id);
     }
 
     struct PreparedLibrary<'a> {
@@ -200,6 +220,11 @@ pub(crate) fn link_helpers_with(
                 let mut lib = Library::parse(id.for_memory(collectible, weak))?;
                 if !unpaired {
                     lib.specialize_exports("_utf8")?;
+                }
+                if id == LibraryId::Std
+                    && let Some(suffix) = element_variant
+                {
+                    lib.specialize_exports(suffix)?;
                 }
                 let type_indices = vec![None; lib.module.types.len()];
                 slot.insert(PreparedLibrary {
@@ -235,7 +260,7 @@ pub(crate) fn link_helpers_with(
             }
             if module == HELPER_MODULE {
                 let name = entry_alias(name, user_prototypes, tags);
-                let callee = (LibraryId::for_entry(name)?, name);
+                let callee = (library(LibraryId::for_entry(name)?), name);
                 pending.insert(schedule(callee));
                 prep.helper_calls.push((orig, callee));
                 continue;

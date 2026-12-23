@@ -37,6 +37,7 @@ macro_rules! objects {
                 }
             }
 
+            #[inline(always)]
             pub const fn name(self) -> &'static str {
                 match self {
                     Self::Global => "",
@@ -56,8 +57,13 @@ macro_rules! objects {
 
             /// Instance lookup and the runtime traverse the same inheritance edges.
             pub fn prototype_parent(name: &[u8]) -> Option<&'static str> {
+                // Share one comparison across all class names in the guest.
+                #[inline(never)]
+                fn named(name: &[u8], class: &str) -> bool {
+                    name == class.as_bytes()
+                }
                 $($(
-                    if name == $name.as_bytes() {
+                    if named(name, $name) {
                         return Some(Self::$parent.name());
                     }
                 )?)*

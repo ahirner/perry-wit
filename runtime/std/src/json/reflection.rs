@@ -703,13 +703,14 @@ pub(super) fn object_string(value: Json, check_proto: bool) -> *mut u8 {
     }
 }
 
-/// A binary arithmetic operator on two values; `integer` applies it to two BigInts.
+/// The compiler supplies an integer operator only if a boxed operand can be a BigInt.
+#[inline(always)]
 fn arithmetic(
     left: Json,
     right: Json,
     float: impl Fn(f64, f64) -> f64,
     concat: bool,
-    integer: impl Fn(&Integer, &Integer) -> Json,
+    integer: Option<extern "C" fn(&Integer, &Integer) -> *mut Integer>,
 ) -> *mut u8 {
     // `+` converts with the default hint, which for a Date is the string hint.
     let (left, right) = (primitive(left, concat), primitive(right, concat));
@@ -724,16 +725,17 @@ fn arithmetic(
         }
         return result.into_string();
     }
-    match (bigint(left), bigint(right)) {
-        (Some(a), Some(b)) => integer(a, b),
-        (None, None) => unsafe {
-            std_json_from_number(float(std_json_to_number(left), std_json_to_number(right)))
-        },
-        _ => {
-            perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot mix BigInt and other types");
-            null_mut()
+    if let Some(integer) = integer {
+        match (bigint(left), bigint(right)) {
+            (Some(a), Some(b)) => return scalar_node(BIGINT, integer(a, b) as u32),
+            (None, None) => {}
+            _ => {
+                perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::MixedBigInt));
+                return null_mut();
+            }
         }
     }
+    unsafe { std_json_from_number(float(std_json_to_number(left), std_json_to_number(right))) }
 }
 
 /// Each operator has a variant for programs without BigInt values (see [std_json_order_numeric]).
@@ -741,14 +743,12 @@ macro_rules! arithmetic {
     ($($name:ident, $numeric:ident, $float:expr, $integer:path, $concat:expr;)*) => {$(
         #[unsafe(no_mangle)]
         pub(crate) extern "C" fn $name(left: Json, right: Json) -> *mut u8 {
-            arithmetic(left, right, $float, $concat, |a, b| {
-                scalar_node(BIGINT, $integer(a, b) as u32)
-            })
+            arithmetic(left, right, $float, $concat, Some($integer))
         }
 
         #[unsafe(no_mangle)]
         pub(crate) extern "C" fn $numeric(left: Json, right: Json) -> *mut u8 {
-            arithmetic(left, right, $float, $concat, |_, _| unreachable!("a BigInt operand"))
+            arithmetic(left, right, $float, $concat, None)
         }
     )*};
 }
@@ -772,7 +772,7 @@ pub(crate) extern "C" fn std_json_is_integer(value: Json) -> bool {
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_to_element_bigint(value: Json) -> *const Integer {
     if matches!(tag(value), NUMBER | INT64 | UINT64) {
-        perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot convert a number to a BigInt");
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::NumberToBigInt));
         return core::ptr::null();
     }
     std_json_to_bigint(value)
@@ -835,9 +835,8 @@ pub(crate) extern "C" fn std_json_order(left: Json, right: Json) -> f64 {
     })
 }
 
-/// [std_json_order] without BigInt support. The compiler imports it in place of
-/// [std_json_order] when the program neither boxes nor throws a BigInt, so no JSON value is
-/// one; the same holds for the `_numeric` arithmetic operators.
+/// Like the `_numeric` arithmetic operators, this replaces [std_json_order] when
+/// no boxed value, thrown value or typed array element can supply a BigInt.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_order_numeric(left: Json, right: Json) -> f64 {
     order(left, right, |_, _| unreachable!("a BigInt operand"))
@@ -862,10 +861,10 @@ pub(crate) extern "C" fn std_json_strict_equal(left: Json, right: Json) -> u32 {
             Some(ValueClass::Boolean) => word(left, 8) == word(right, 8),
             Some(ValueClass::String) => perry_rt_sys::string_order(left, right).is_eq(),
             Some(ValueClass::BigInt) => {
-                crate::integers::std_bigint_compare(
-                    &*pointer(left, 8).cast(),
-                    &*pointer(right, 8).cast(),
-                ) == 0
+                // Magnitudes have no leading limbs beyond the two inline words.
+                let a = &*pointer(left, 8).cast::<Integer>();
+                let b = &*pointer(right, 8).cast::<Integer>();
+                a.negative == b.negative && a.limbs() == b.limbs()
             }
             Some(ValueClass::Object | ValueClass::Function | ValueClass::Symbol) => {
                 identity(left) == identity(right)
@@ -1036,7 +1035,7 @@ pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
                 })
             }
             descriptor::EXCEPTION => std_json_from_exception(node(bits as u32)),
-            code if crate::bytes::ElementKind::from_descriptor(code).is_some() => {
+            code if perry_rt_sys::layout::ElementKind::from_descriptor(code).is_some() => {
                 native_view(bits as u32, address(desc))
             }
             _ => null_mut(),

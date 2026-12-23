@@ -8,6 +8,7 @@
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, ResultType, Signature, Ty, TypePattern};
 use crate::types::{ArrayType, JsonType, OptionalType};
+use perry_abi::layout::ElementKind;
 use pliron::{
     builtin::types::IntegerType,
     common_traits::Verify,
@@ -56,7 +57,7 @@ impl TypePattern for Operand {
 
 /// Native operations on a typed array's numeric elements.
 pub struct TypedArrayOps {
-    pub descriptor: u32,
+    pub element: ElementKind,
     pub get: ValueIntrinsic,
     pub set: VoidIntrinsic,
     pub length: ValueIntrinsic,
@@ -70,22 +71,18 @@ pub struct TypedArrayOps {
 
 impl TypedArrayOps {
     pub fn bigint(&self) -> bool {
-        self.get == ValueIntrinsic::TypedArrayBigIntGet
+        self.element.bigint()
     }
     const fn new(home: crate::BuiltinHome, subarray: Intrinsic, copy: Intrinsic) -> Self {
-        let bigint = matches!(
-            home,
-            crate::BuiltinHome::BigInt64ArrayPrototype
-                | crate::BuiltinHome::BigUint64ArrayPrototype
-        );
+        let element = ElementKind::from_descriptor(home.descriptor()).unwrap();
         Self {
-            descriptor: home.descriptor(),
-            get: if bigint {
+            element,
+            get: if element.bigint() {
                 ValueIntrinsic::TypedArrayBigIntGet
             } else {
                 ValueIntrinsic::TypedArrayGet
             },
-            set: if bigint {
+            set: if element.bigint() {
                 VoidIntrinsic::TypedArrayBigIntSet
             } else {
                 VoidIntrinsic::TypedArraySet
@@ -125,7 +122,7 @@ macro_rules! typed_arrays {
                 use Intrinsic::*;
                 Some(match self {
                     Self::Bytes => &TypedArrayOps {
-                        descriptor: perry_abi::layout::descriptor::JSON_BYTES,
+                        element: ElementKind::Uint8,
                         get: ValueIntrinsic::BytesGet,
                         set: VoidIntrinsic::BytesSet,
                         length: ValueIntrinsic::BytesLength,

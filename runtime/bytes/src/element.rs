@@ -1,53 +1,23 @@
 use perry_rt_sys::{
     alloc,
-    layout::{Integer, bigint, descriptor as d},
+    layout::{ElementKind, Integer, bigint},
     number::Number,
 };
 
-macro_rules! elements {
-    ($($kind:ident => $descriptor:ident, $family:literal, $width:literal;)*) => {
-        /// The low two bits encode log2(bytes per element). Each numeric
-        /// family has at most one representation of a given width.
-        #[repr(u8)]
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        pub enum ElementKind { $($kind = ($family << 2) | u8::ilog2($width) as u8,)* }
-
-        impl ElementKind {
-            pub fn from_descriptor(code: u32) -> Option<Self> {
-                match code {
-                    $(d::$descriptor => Some(Self::$kind),)*
-                    _ => None,
-                }
-            }
-
-            pub(crate) const fn width(self) -> u32 {
-                1 << (self as u8 & 3)
-            }
-        }
-    };
+pub(crate) trait ElementCodec {
+    fn view(self, raw: *mut u8) -> crate::Elements;
+    fn encode(self, value: f64) -> u64;
+    fn decode(self, bits: u64) -> f64;
+    fn integer(self, bits: u64) -> Integer;
+    fn bigint_value(self, bits: u64) -> *mut Integer;
 }
 
-elements! {
-    Int8 => JSON_INT8_ARRAY, 0, 1;
-    Int16 => JSON_INT16_ARRAY, 0, 2;
-    Int32 => JSON_INT32_ARRAY, 0, 4;
-    BigInt64 => JSON_BIGINT64_ARRAY, 0, 8;
-    Uint8 => JSON_BYTES, 1, 1;
-    Uint16 => JSON_UINT16_ARRAY, 1, 2;
-    Uint32 => JSON_UINT32_ARRAY, 1, 4;
-    BigUint64 => JSON_BIGUINT64_ARRAY, 1, 8;
-    Uint8Clamped => JSON_UINT8_CLAMPED_ARRAY, 2, 1;
-    Float16 => JSON_FLOAT16_ARRAY, 2, 2;
-    Float32 => JSON_FLOAT32_ARRAY, 2, 4;
-    Float64 => JSON_FLOAT64_ARRAY, 2, 8;
-}
-
-impl ElementKind {
-    pub fn bigint(self) -> bool {
-        matches!(self, Self::BigInt64 | Self::BigUint64)
+impl ElementCodec for ElementKind {
+    fn view(self, raw: *mut u8) -> crate::Elements {
+        crate::Elements { raw, kind: self }
     }
 
-    pub(crate) fn encode(self, value: f64) -> u64 {
+    fn encode(self, value: f64) -> u64 {
         match self {
             Self::Uint8Clamped => libm::rint(value.clamp(0.0, 255.0)) as u64,
             Self::Float16 => u64::from(half_bits(value)),
@@ -57,7 +27,7 @@ impl ElementKind {
         }
     }
 
-    pub(crate) fn decode(self, bits: u64) -> f64 {
+    fn decode(self, bits: u64) -> f64 {
         match self {
             Self::Uint8 | Self::Uint8Clamped => f64::from(bits as u8),
             Self::Int8 => f64::from(bits as i8),
@@ -76,7 +46,7 @@ impl ElementKind {
         }
     }
 
-    pub(crate) fn integer(self, bits: u64) -> Integer {
+    fn integer(self, bits: u64) -> Integer {
         let negative = self == Self::BigInt64 && (bits as i64) < 0;
         Integer {
             magnitude: if negative { bits.wrapping_neg() } else { bits },
@@ -85,7 +55,7 @@ impl ElementKind {
         }
     }
 
-    pub(crate) fn bigint_value(self, bits: u64) -> *mut Integer {
+    fn bigint_value(self, bits: u64) -> *mut Integer {
         let result = alloc(bigint::SIZE).cast::<Integer>();
         // SAFETY: fresh storage for the inline magnitude, with no trailing limbs.
         unsafe { result.write(self.integer(bits)) };

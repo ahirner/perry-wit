@@ -127,6 +127,7 @@ impl Runtime {
             };
         }
         match self {
+            Self::StdJsonNumberCall if !bigint_values => Self::StdJsonToNumber.name(),
             Self::JsonOrder if !bigint_values => "std_json_order_numeric",
             Self::JsonAdd if !bigint_values => "std_json_add_numeric",
             Self::JsonSub if !bigint_values => "std_json_sub_numeric",

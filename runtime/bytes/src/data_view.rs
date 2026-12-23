@@ -1,4 +1,5 @@
 use super::{Bytes, ElementKind, RANGE_ERROR, attached, bigint_bits, integer, runtime};
+use crate::element::ElementCodec;
 use runtime::layout::Integer;
 
 fn word<const N: usize>(view: *mut u8, offset: f64, message: *mut u8) -> Option<*mut [u8; N]> {

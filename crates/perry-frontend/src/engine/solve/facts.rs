@@ -59,6 +59,12 @@ impl ProgramFlags {
     pub(crate) fn error_views(&self) -> bool {
         self.homes.intersects(Homes::of(&[Home::ErrorPrototype]))
     }
+    pub(crate) fn bigint_array_views(&self) -> bool {
+        self.homes.intersects(Homes::of(&[
+            Home::BigInt64ArrayPrototype,
+            Home::BigUint64ArrayPrototype,
+        ]))
+    }
     pub(in crate::engine) fn observes_integrity(&self) -> bool {
         self.mutates_dynamic || self.shows_descriptors || self.tests_integrity
     }

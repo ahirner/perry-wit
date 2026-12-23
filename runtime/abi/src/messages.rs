@@ -18,6 +18,8 @@ messages! {
     NotDate => "this is not a Date object.",
     InvalidTypedArrayIndex => "Invalid typed array index",
     RedefineProperty => "Cannot redefine property: ",
+    MixedBigInt => "Cannot mix BigInt and other types, use explicit conversions",
+    NumberToBigInt => "Cannot convert a number to a BigInt",
     BigIntToNumber => "Cannot convert a BigInt value to a number",
     DeleteProperty => "Cannot delete property",
     AssignReadOnly => "Cannot assign to read only property",

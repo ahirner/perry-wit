@@ -3,13 +3,13 @@ use super::{
     offset_out_of_bounds, range, runtime, slice, std_bytes_copy,
 };
 use core::ptr;
-use runtime::{Buffer, ByteBuffer, layout::Integer};
+use runtime::{
+    Buffer, ByteBuffer,
+    layout::Integer,
+    messages::{self, Message},
+};
 
-impl ElementKind {
-    pub fn view(self, raw: *mut u8) -> Elements {
-        Elements { raw, kind: self }
-    }
-}
+use crate::element::ElementCodec;
 
 #[derive(Clone, Copy)]
 pub struct Elements {
@@ -18,6 +18,10 @@ pub struct Elements {
 }
 
 impl Elements {
+    pub fn bytes(raw: *mut u8) -> Self {
+        ElementKind::Uint8.view(raw)
+    }
+
     pub fn length(self) -> u32 {
         unsafe { runtime::view_bytes(self.raw) }.len() as u32 / self.kind.width()
     }
@@ -70,10 +74,7 @@ impl Elements {
             return;
         }
         if self.kind.bigint() != source.kind.bigint() {
-            runtime::raise_static!(
-                runtime::TYPE_ERROR,
-                "Cannot mix BigInt and other types, use explicit conversions"
-            );
+            runtime::raise(runtime::TYPE_ERROR, messages::text(Message::MixedBigInt));
             return;
         }
         let offset = offset as u32;
@@ -175,19 +176,26 @@ impl Elements {
     }
 }
 
-#[inline(never)]
-fn kind(descriptor: u32) -> ElementKind {
-    ElementKind::from_descriptor(descriptor).expect("typed array descriptor")
-}
-
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_typed_array_new(
     buffer: *mut ByteBuffer,
     offset: f64,
     length: f64,
-    descriptor: u32,
+    kind: ElementKind,
 ) -> *mut u8 {
-    let width = kind(descriptor).width();
+    unsafe { new_view(buffer, offset, length, kind.width()) }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn std_bigint_array_new(
+    buffer: *mut ByteBuffer,
+    offset: f64,
+    length: f64,
+) -> *mut u8 {
+    unsafe { new_view(buffer, offset, length, ElementKind::BigInt64.width()) }
+}
+
+unsafe fn new_view(buffer: *mut ByteBuffer, offset: f64, length: f64, width: u32) -> *mut u8 {
     if buffer.is_null() {
         return allocate_elements(length, width);
     }
@@ -218,24 +226,28 @@ pub(crate) extern "C" fn std_typed_array_subarray(
     view: *mut u8,
     start: f64,
     end: f64,
-    descriptor: u32,
+    kind: ElementKind,
 ) -> *mut u8 {
-    kind(descriptor).view(view).subarray(start, end)
+    kind.view(view).subarray(start, end)
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_typed_array_length(view: *mut u8, descriptor: u32) -> f64 {
-    f64::from(kind(descriptor).view(view).length())
+pub(crate) extern "C" fn std_typed_array_length(view: *mut u8, kind: ElementKind) -> f64 {
+    f64::from(kind.view(view).length())
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_typed_array_checked_length(view: *mut u8, descriptor: u32) -> f64 {
-    kind(descriptor).view(view).checked_length()
+pub(crate) extern "C" fn std_typed_array_checked_length(view: *mut u8, kind: ElementKind) -> f64 {
+    kind.view(view).checked_length()
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_typed_array_get(view: *mut u8, position: f64, descriptor: u32) -> u64 {
-    kind(descriptor).view(view).get_number(position)
+pub(crate) extern "C" fn std_typed_array_get(
+    view: *mut u8,
+    position: f64,
+    kind: ElementKind,
+) -> u64 {
+    kind.view(view).get_number(position)
 }
 
 #[unsafe(no_mangle)]
@@ -243,10 +255,10 @@ pub(crate) extern "C" fn std_typed_array_set(
     view: *mut u8,
     position: f64,
     value: f64,
-    descriptor: u32,
+    kind: ElementKind,
 ) {
     if let Some(i) = index(position) {
-        kind(descriptor).view(view).set(i, value);
+        kind.view(view).set(i, value);
     }
 }
 
@@ -254,10 +266,10 @@ pub(crate) extern "C" fn std_typed_array_set(
 pub(crate) extern "C" fn std_typed_array_bigint_get(
     view: *mut u8,
     position: f64,
-    descriptor: u32,
+    kind: ElementKind,
 ) -> *mut Integer {
     index(position)
-        .and_then(|i| kind(descriptor).view(view).get_bigint(i))
+        .and_then(|i| kind.view(view).get_bigint(i))
         .unwrap_or(ptr::null_mut())
 }
 
@@ -266,10 +278,10 @@ pub(crate) extern "C" fn std_typed_array_bigint_set(
     view: *mut u8,
     position: f64,
     value: &Integer,
-    descriptor: u32,
+    kind: ElementKind,
 ) {
     if let Some(i) = index(position) {
-        kind(descriptor).view(view).set_bits(i, bigint_bits(value));
+        kind.view(view).set_bits(i, bigint_bits(value));
     }
 }
 
@@ -279,9 +291,9 @@ pub(crate) extern "C" fn std_typed_array_fill(
     value: f64,
     start: f64,
     end: f64,
-    descriptor: u32,
+    kind: ElementKind,
 ) {
-    kind(descriptor).view(view).fill(value, start, end)
+    kind.view(view).fill(value, start, end)
 }
 
 #[unsafe(no_mangle)]
@@ -290,11 +302,9 @@ pub(crate) extern "C" fn std_typed_array_bigint_fill(
     value: &Integer,
     start: f64,
     end: f64,
-    descriptor: u32,
+    kind: ElementKind,
 ) {
-    kind(descriptor)
-        .view(view)
-        .fill_bits(bigint_bits(value), start, end)
+    kind.view(view).fill_bits(bigint_bits(value), start, end)
 }
 
 #[unsafe(no_mangle)]
@@ -302,9 +312,8 @@ pub(crate) extern "C" fn std_typed_array_set_from(
     target: *mut u8,
     source: *mut u8,
     offset: f64,
-    descriptor: u32,
+    kind: ElementKind,
 ) {
-    let kind = kind(descriptor);
     kind.view(target).set_from(kind.view(source), offset)
 }
 
@@ -312,9 +321,7 @@ pub(crate) extern "C" fn std_typed_array_set_from(
 pub(crate) extern "C" fn std_typed_array_join(
     view: *mut u8,
     separator: *mut u8,
-    descriptor: u32,
+    kind: ElementKind,
 ) -> *mut u8 {
-    kind(descriptor)
-        .view(view)
-        .join(unsafe { runtime::bytes(separator) })
+    kind.view(view).join(unsafe { runtime::bytes(separator) })
 }

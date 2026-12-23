@@ -171,8 +171,8 @@ pub(crate) struct ModuleState<'e> {
     pub(crate) uses_fetch: bool,
     /// `json()` of a body: events also settle the bodies read to their end.
     pub(crate) uses_json_bodies: bool,
-    /// Whether a JSON value can be a BigInt: some function boxes or throws one. Without one,
-    /// the JSON operators import their variants without BigInt support.
+    /// Boxing or throwing a BigInt, or boxing a view of BigInt elements,
+    /// enables the JSON operators with BigInt support.
     pub(crate) bigint_values: bool,
     /// Whether an error can become a dynamic value ([perry_mir::error_views]).
     pub(crate) error_views: bool,

@@ -1276,7 +1276,9 @@ function sourceValues(source: unknown): any {
 function written<R, V, F, S>(result: R, values: V, length: number, map: F, self: S, offset: number = 0): R {
   for (let k = 0; k < length; k++) {
     const value = map === undefined ? values[k] : Reflect.apply(map, self, [values[k], k]);
-    result[offset + k] = json_is_bigint_array(result) ? elementBigInt(value) : toNumber(value);
+    result[offset + k] = typeof value === "object" || typeof value === "function"
+      ? primitive(value, "number")
+      : value;
   }
   return result;
 }

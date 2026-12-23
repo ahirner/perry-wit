@@ -371,6 +371,8 @@ macro_rules! intrinsic_catalog {
                     Float16ArrayNew = "float16_array_new" (OptByteBuffer, Number, OptNumber) -> (Float16Array), Throws, Conservative;
                     Float32ArrayNew = "float32_array_new" (OptByteBuffer, Number, OptNumber) -> (Float32Array), Throws, Conservative;
                     Float64ArrayNew = "float64_array_new" (OptByteBuffer, Number, OptNumber) -> (Float64Array), Throws, Conservative;
+                ];
+                StdBigIntArrayNew = "std_bigint_array_new" (I32, F64, F64) [
                     BigInt64ArrayNew = "bigint64_array_new" (OptByteBuffer, Number, OptNumber) -> (BigInt64Array), Throws, Conservative;
                     BigUint64ArrayNew = "biguint64_array_new" (OptByteBuffer, Number, OptNumber) -> (BigUint64Array), Throws, Conservative;
                 ];

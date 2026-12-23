@@ -441,7 +441,7 @@ impl FunctionLowering<'_, '_> {
                             internal!("missing typed array encoding for {intrinsic:?}")
                         })?;
                     drop(operation);
-                    args.push(self.i32_const(ctx, ops.descriptor as i32));
+                    args.push(self.i32_const(ctx, ops.element as i32));
                 }
                 let result = self.call_runtime(ctx, function, args);
                 // Runtime results as `number | undefined` come as bits.
