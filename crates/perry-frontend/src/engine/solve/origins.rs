@@ -236,7 +236,6 @@ pub(super) struct Origins {
     images: FxHashMap<(EdgeId, OriginId), LocId>,
     slot_owners: IdxVec<LocId, Option<OriginId>>,
     load_targets: FxHashMap<(EdgeId, OriginId), OriginId>,
-    pub(super) prototypes_checked: Option<(Reader, u16, bool)>,
     inventories: inventory::Inventories,
     literals: BitSet,
     exposed_sets: Bitmap,
@@ -286,7 +285,6 @@ fn same_origin_identity(name: Origin, key: Origin<()>) -> bool {
 
 impl Origins {
     pub(super) fn retire_instance(&mut self, id: InstanceId) {
-        self.prototypes_checked = None;
         self.scopes[id].transfers = Default::default();
     }
 
@@ -576,7 +574,6 @@ impl Facts {
                 Target::Named(id) => self.origins.owner(self.origins.objects[id].name),
                 Target::Residual(owner) => owner,
             };
-            self.origins.prototypes_checked = None;
             self.subscriptions.announce(
                 &mut self.pending,
                 Fact::Prototypes(owner),
