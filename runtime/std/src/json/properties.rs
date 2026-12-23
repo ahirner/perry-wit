@@ -17,67 +17,8 @@ pub(super) use prototypes::{ancestors, has_null_prototype, inherited_element, ob
 use prototypes::{builtin_prototype, prototype_value};
 use view::ArrayValue;
 
-use read::Memory;
-pub(crate) use read::{ERROR_STACK, Entry, Json, Read};
-
-struct Store;
-
-impl<'a> Memory<Name<'a>> for Store {
-    fn tag(&self, value: Json) -> u32 {
-        tag(value)
-    }
-    fn payload(&self, slot: Json, write: bool) -> Json {
-        // SAFETY: part and accessor ask only for slots tagged MEMBER.
-        unsafe { pointer(slot, if write { member::SETTER } else { member::VALUE }) }
-    }
-    fn key_from(&self, key: Json) -> Name<'a> {
-        key_from(key)
-    }
-    fn named<const L: usize>(&self, name: Name, text: &[u8; L]) -> bool {
-        name.bytes() == Some(text)
-    }
-    fn find(&self, storage: Json, name: Name) -> Option<Entry> {
-        own(storage, name).map(|member| Entry::member(storage, member))
-    }
-    fn storage(&self, value: Json) -> Json {
-        existing_storage(value)
-    }
-    fn fields(&self, value: Json) -> Json {
-        reflection::function_properties(value, null_mut())
-    }
-    fn builtin(&self, value: Json, name: Name) -> Option<Json> {
-        builtin_property(value, name.bytes()?)
-    }
-    fn indexed(&self, value: Json, name: Name) -> bool {
-        view::typed_array_length(value)
-            .is_some_and(|length| !matches!(element_key(name, length), ElementKey::Property))
-    }
-    fn link(&self, value: Json) -> Option<Json> {
-        prototypes::explicit_prototype(value)
-    }
-    fn intrinsic_parent(&self, value: Json) -> Json {
-        prototypes::default_prototype(value)
-    }
-    fn key_error(&mut self, _value: Json, base: &str, write: bool) {
-        let prefix: &[u8] = if write {
-            messages::text(Message::SetProperties).as_str().as_bytes()
-        } else {
-            b"Cannot read properties of "
-        };
-        let text = crate::runtime::Buffer::join([prefix, base.as_bytes()], b"");
-        // SAFETY: Both parts are UTF-8 strings.
-        perry_rt_sys::raise_string(TYPE_ERROR, unsafe { text.into_string() });
-    }
-    fn checked(&mut self, value: Json, name: Name) -> bool {
-        checked(value, Access::Read(name))
-    }
-    fn description(&self, value: Json) -> Json {
-        symbols::std_symbol_description(value)
-    }
-    fn error_stack(&self, holder: Json, entry: Entry) -> Json {
-        entry.error_stack(holder)
-    }
-}
+pub(crate) use read::{ERROR_STACK, Entry, Json, Read, accessor, data, member_value, read};
+use read::{lookup_holder, setter, std_json_property_read, stored_entry};
 
 impl Entry {
     pub(super) fn member(object: Json, member: Member) -> Self {
@@ -284,20 +225,6 @@ pub(crate) extern "C" fn std_json_generator_properties(index: u32, asynchronous:
 
 use object::new_object;
 
-/// A slot's value; for an accessor pair, its getter.
-#[unsafe(export_name = "std_json_data")]
-pub(super) extern "C" fn data(slot: Json) -> Json {
-    Store.part(slot, false)
-}
-
-fn setter(slot: Json) -> Json {
-    Store.part(slot, true)
-}
-
-pub(super) fn member_value(value: Json) -> Json {
-    Store.member_value(value)
-}
-
 pub(super) fn materialized(data: Json) -> Json {
     NonNull::new(data).map_or_else(|| new_node(UNDEFINED), NonNull::as_ptr)
 }
@@ -455,6 +382,12 @@ enum ElementKey {
     Invalid,
     /// An ordinary property name.
     Property,
+}
+
+/// Whether `name` selects an element of the byte view `value`, present or not.
+fn is_element(value: Json, name: Name) -> bool {
+    view::typed_array_length(value)
+        .is_some_and(|length| !matches!(element_key(name, length), ElementKey::Property))
 }
 
 /// The element `key` names on a byte view of `length` elements.
@@ -642,7 +575,7 @@ fn write_array(array: ArrayValue, key: ArrayKey, value: Json, frozen: Option<Mes
                     value: Some(length),
                 },
             };
-            if !attributes::array_set_length(&mut define::ArrayTarget(array), patch) {
+            if !attributes::array_set_length(array, patch) {
                 if frozen.is_some() {
                     let msg = if array_length_writable(array.value()) {
                         Message::DeleteProperty
@@ -661,20 +594,11 @@ fn write_array(array: ArrayValue, key: ArrayKey, value: Json, frozen: Option<Mes
 /// The property `name` of `value` or of its nearest prototype that has one.
 /// A present property can hold the null pointer used to represent undefined.
 pub(super) fn lookup(value: Json, name: Name) -> Option<Entry> {
-    Store
-        .lookup_holder(value, name, true)
-        .map(|(_, entry)| entry)
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_own_data(value: Json, key: Json) -> Json {
-    Store.own_data(value, key)
+    lookup_holder(value, name, true).map(|(_, entry)| entry)
 }
 
 pub(super) fn own_entry(value: Json, name: Name) -> Option<Entry> {
-    Store
-        .lookup_holder(value, name, false)
-        .map(|(_, entry)| entry)
+    lookup_holder(value, name, false).map(|(_, entry)| entry)
 }
 
 /// A reconfigured element replaces its dense slot. An accessor shadows the prototype
@@ -685,8 +609,8 @@ pub(super) fn stored_element(array: Json, index: u32) -> Option<Json> {
         return None;
     }
     let mut buf = [0; 10];
-    let entry = Store.stored_entry(graph, Name::from_bytes(index_bytes(index, &mut buf)))?;
-    Some(Store.data_value(entry).unwrap_or(null_mut()))
+    let entry = stored_entry(graph, Name::from_bytes(index_bytes(index, &mut buf)))?;
+    Some(entry.data_value().unwrap_or(null_mut()))
 }
 
 #[unsafe(no_mangle)]
@@ -719,7 +643,7 @@ pub(super) fn write_property(object: Json, key: Json, value: Json, resolve: bool
     if !settable(object, name) {
         return None;
     }
-    let found = Store.lookup_holder(object, name, true);
+    let found = lookup_holder(object, name, true);
     let private =
         found.is_some_and(|(holder, entry)| holder == object && entry.attributes & PRIVATE != 0);
     if let Some((_, entry)) = found
@@ -742,7 +666,7 @@ pub(super) fn write_property(object: Json, key: Json, value: Json, resolve: bool
         }
         && attributes & (READ_ONLY | ACCESSOR) != 0
     {
-        if resolve && !entry.is_data() && !Store.accessor(entry.slot, true).is_null() {
+        if resolve && !entry.is_data() && !accessor(entry.slot, true).is_null() {
             return Some(entry.slot);
         }
         // Node's setter of a built-in member names the key in a template, which throws when it
@@ -785,23 +709,6 @@ pub(super) fn write_property(object: Json, key: Json, value: Json, resolve: bool
         return store_own(object, place, value, null_mut(), attributes).then_some(value);
     }
     Some(value)
-}
-
-/// An object key can run user code. A nullish base fails before that conversion.
-/// Primitive keys retain the key-specific errors in checked and settable.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_check_key_base(value: Json, key: Json, write: bool) {
-    Store.check_key_base(value, key, write);
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_property_read(value: Json, key: Json, resolve: bool) -> Json {
-    Store.property_read(value, key, resolve)
-}
-
-#[inline(always)]
-pub(super) fn read(value: Json, name: Name, mode: Read) -> Json {
-    Store.read(value, name, mode)
 }
 
 /// A property that Error.prototype.toString reads.
@@ -866,7 +773,7 @@ fn builtin_chain_field(view: Json, field: ErrorField) -> Option<Json> {
 /// compute them. `None` after a raise.
 fn own_error_field(holder: Json, field: ErrorField) -> Option<Option<Json>> {
     let storage = existing_storage(holder);
-    let entry = Store.stored_entry(storage, Name::from_bytes(field.key()));
+    let entry = stored_entry(storage, Name::from_bytes(field.key()));
     let computed = match entry {
         Some(entry) => !entry.is_data() || entry.attributes & NATIVE_FIELD != 0,
         None => tag(holder) == FUNCTION && matches!(field, ErrorField::Name),
@@ -876,12 +783,6 @@ fn own_error_field(holder: Json, field: ErrorField) -> Option<Option<Json>> {
         return None;
     }
     Some(entry.map(Entry::value))
-}
-
-/// The getter (or with `write`, the setter) of an accessor pair a resolved access returned.
-#[unsafe(export_name = "std_json_accessor")]
-pub(crate) extern "C" fn accessor(pair: Json, write: bool) -> Json {
-    Store.accessor(pair, write)
 }
 
 /// A private name is an own symbol. Diagnostics show its lexical spelling.
