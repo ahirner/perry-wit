@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{parsed::ParsedModule, wasm_err};
+use super::{implementations::Implementations, parsed::ParsedModule, wasm_err};
 use perry_codegen::{BoxedElements, RuntimeFeatures};
 use perry_wit_diagnostics::{Diagnostic, Result, bail_internal, ensure_internal, internal};
 use wasm_encoder::Instruction;
@@ -157,7 +157,7 @@ pub(crate) enum Global {
 pub(crate) struct Library<'a> {
     pub(super) module: ParsedModule<'a>,
     pub(crate) exports: BTreeMap<&'a str, u32>,
-    pub(super) specializations: BTreeMap<u32, u32>,
+    pub(super) implementations: Implementations,
     pub(crate) globals: Vec<Global>,
     pub(crate) data: Vec<(u32, &'a [u8])>,
     pub(crate) data_size: u32,
@@ -221,7 +221,7 @@ impl<'a> Library<'a> {
                 match op {
                     Op::Call { function_index } if (*function_index as usize) < imported => {}
                     Op::Call { function_index } => {
-                        let callee = self.implementation(*function_index) as usize - imported;
+                        let callee = self.implementations.of(*function_index) as usize - imported;
                         if callee >= self.module.bodies.len() {
                             return None;
                         }
@@ -363,7 +363,7 @@ impl<'a> Library<'a> {
         let mut library = Self {
             module: ParsedModule::parse(bytes)?,
             exports: BTreeMap::new(),
-            specializations: BTreeMap::new(),
+            implementations: Implementations::default(),
             globals: vec![],
             data: vec![],
             data_size: 0,
@@ -572,10 +572,6 @@ impl<'a> Library<'a> {
         Ok(library)
     }
 
-    fn implementation(&self, index: u32) -> u32 {
-        self.specializations.get(&index).copied().unwrap_or(index)
-    }
-
     /// Calls to a generic helper and its selected variant share a function index.
     pub(super) fn specialize_exports(&mut self, features: &RuntimeFeatures) -> Result<()> {
         // User prototypes can hold indexed properties and conversion methods.
@@ -617,9 +613,10 @@ impl<'a> Library<'a> {
                 signature(original)? == signature(variant)?,
                 "specialization {name} has a different signature"
             );
-            if let Some(previous) = self.specializations.insert(original, variant) {
-                ensure_internal!(previous == variant, "conflicting specialization {name}");
-            }
+            ensure_internal!(
+                self.implementations.select(original, variant),
+                "conflicting specialization {name}"
+            );
         }
         Ok(())
     }
@@ -644,11 +641,10 @@ impl<'a> Library<'a> {
                 .filter(|f| !folded_initializers.contains(f)),
         );
         let mut reachable = BTreeSet::new();
-        while let Some(function) = pending.pop() {
-            let function = self.implementation(function);
-            if selected.contains(&function) || !reachable.insert(function) {
+        while let Some(call) = pending.pop() {
+            let Some(function) = self.implementations.visit(call, selected, &mut reachable) else {
                 continue;
-            }
+            };
             if function < self.module.imports.len() as u32 {
                 continue;
             }

@@ -21,6 +21,15 @@ pub broadcast proof fn any_here<T>(s: Seq<T>, i: int, p: spec_fn(T) -> bool)
     if s.take(i).any(p) { let j = choose |j: int| 0 <= j < i && #[trigger] p(s.take(i)[j]); assert(p(s[j])); }
 }
 
+pub open spec fn projected<T>(stored: Set<T>, p: spec_fn(T) -> T) -> bool { forall |x: T| #[trigger] stored.contains(x) ==> p(x) == x }
+pub open spec fn disjoint_classes<T>(s: Set<T>, t: Set<T>, p: spec_fn(T) -> T) -> bool {
+    forall |a: T, b: T| #[trigger] s.contains(a) && #[trigger] t.contains(b) && p(a) == p(b) ==> a == b
+}
+pub broadcast proof fn stored_once<T>(s: Set<T>, t: Set<T>, p: spec_fn(T) -> T)
+    requires projected(s, p), projected(t, p),
+    ensures #[trigger] disjoint_classes(s, t, p),
+{}
+
 pub open spec fn total<T>(s: Seq<T>, f: spec_fn(T) -> nat) -> nat decreases s.len() {
     if s.len() == 0 { 0 } else { total(s.drop_last(), f) + f(s.last()) }
 }
