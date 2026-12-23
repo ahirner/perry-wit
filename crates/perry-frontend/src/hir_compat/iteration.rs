@@ -132,7 +132,7 @@ fn compared_bool(expr: &Expr) -> Option<(&Expr, bool)> {
     }
 }
 
-pub(crate) fn definition(stmt: &Stmt) -> Option<(LocalId, &Expr)> {
+fn definition(stmt: &Stmt) -> Option<(LocalId, &Expr)> {
     match stmt {
         Stmt::Let {
             id,

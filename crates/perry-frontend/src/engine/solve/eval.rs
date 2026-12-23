@@ -840,7 +840,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let ty = solver.element_read(inst, source, ty, elem);
                         let origin =
                             solver.bind_keys(lidx, source, origins::KeySource::Element(inst));
-                        Ok(Value { ty, origin })
+                        Ok(Value::new(ty, origin))
                     })?;
                     self.bind_value(inst, lidx, item);
                     self.write_local_value(s, lidx, item.ty)?;
@@ -862,10 +862,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Stmt::Throw(e) => {
                 let value = self.eval_expr(s, e)?;
                 let reason = self.caught_reason(value).unwrap_or(value);
-                self.raise_value(Value {
-                    ty: reason,
-                    origin: self.operand(e).origin,
-                });
+                self.raise_value(Value::new(reason, self.operand(e).origin));
                 self.record_throw(s, e, value)?;
                 return Ok(0);
             }
@@ -1039,8 +1036,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.guards.condition(cond, true);
                 }
                 self.bound_loop_index(
-                    s.inst,
-                    stmt,
                     init.as_deref().or(previous),
                     condition.as_ref(),
                     update.as_ref(),
@@ -1049,6 +1044,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let flow = self.eval_stmts(s, body)?;
                 self.guards.truncate(mark);
                 if let Some(upd) = update {
+                    if let Some(condition) = condition {
+                        self.limit_step(s.inst, stmt, condition, upd);
+                    }
                     self.eval_expr(s, upd)?;
                     self.guards.truncate(mark);
                 }
@@ -1108,14 +1106,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 self.observe_exception(reason);
                             }
                             let value = self.types.caught_value(reason);
-                            self.bind_value(
-                                s.inst,
-                                lidx,
-                                Value {
-                                    ty: value,
-                                    origin: thrown.origin,
-                                },
-                            );
+                            self.bind_value(s.inst, lidx, Value::new(value, thrown.origin));
                             self.write_local_value(s, lidx, value)?;
                         }
                     }

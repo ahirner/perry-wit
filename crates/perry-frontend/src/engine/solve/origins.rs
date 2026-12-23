@@ -691,6 +691,14 @@ impl Facts {
         true
     }
 
+    pub(super) fn widen_range(&mut self, loc: LocId, range: Range) {
+        let next = self.values[loc].range.widen(range);
+        if next != self.values[loc].range {
+            self.values[loc].range = next;
+            self.mark(Fact::Storage(loc));
+        }
+    }
+
     fn write_slot(&mut self, types: &mut TypeTable, slot: LocId, value: Value) -> bool {
         let old = self.values[slot];
         self.write(types, slot, value.ty);

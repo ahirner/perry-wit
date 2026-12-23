@@ -37,7 +37,7 @@ mod iteration;
 pub(crate) use iteration::selected_operand;
 mod methods;
 pub(crate) use iteration::{
-    Availability, Binding, Iteration, Locals, RecordExpr, definition, is_dense_fill, tuple_position,
+    Availability, Binding, Iteration, Locals, RecordExpr, is_dense_fill, tuple_position,
 };
 mod streams;
 mod timers;

@@ -23,6 +23,7 @@ mod methods;
 mod origins;
 mod promises;
 mod protocol;
+mod ranges;
 mod runtime;
 mod sites;
 mod subscriptions;
@@ -40,7 +41,7 @@ use super::types::{
 };
 use crate::{
     Absence, hir_compat,
-    narrowing::{Counter, Delivery, Execution, Guards, IndexBound},
+    narrowing::{Delivery, Execution, Guards, IndexBound},
     shapes::{self, Declarations},
 };
 use eval::first_type_var_name;
@@ -55,6 +56,7 @@ use perry_hir::{
     ir::{BinaryOp, CompareOp, Expr, LogicalOp, Stmt, UpdateOp},
     types::{LocalId, Type as HirType},
 };
+use perry_mir::Range;
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
 use property::{Change, Property};
@@ -362,7 +364,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         if index.locations.is_empty() {
             facts.alloc(Ty::VOID);
         } else {
-            facts.alloc_locations(std::iter::repeat_n(Ty::BOTTOM, index.locations.len()));
+            let module =
+                facts.alloc_locations(std::iter::repeat_n(Ty::BOTTOM, index.locations.len()));
+            facts.expect_bindings(module.locations());
         }
         if hir.sparse_arrays {
             facts.add_source(DynamicSource::SparseArrays);

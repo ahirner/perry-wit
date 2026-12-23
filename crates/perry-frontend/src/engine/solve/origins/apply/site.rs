@@ -32,7 +32,7 @@ impl<'h> Solver<'h, '_> {
                     _ => self.load(site, value.origin, Member(Data, Property::Element)),
                 };
                 let ty = element.unwrap_or(Ty::DYNAMIC);
-                values.push(Value { ty, origin });
+                values.push(Value::new(ty, origin));
             }
         }
         (values, spread)

@@ -1428,3 +1428,36 @@ fn growing_source_sets_deliver_only_changed_members() {
         });
     }
 }
+
+#[test]
+fn a_write_needs_a_property_only_if_the_range_of_its_key_leaves_the_dense_indices() {
+    let writes = |loops: &str| {
+        let source = format!("const a: number[] = []; const n = 250000; {loops}");
+        inspect(&source, |s, init| {
+            let array = binding(s, init, "a").origin;
+            s.facts.property_array(init, array)
+        })
+    };
+    for dense in [
+        "for (let i = 0; i < n; i++) a[i] = i + 1;",
+        "for (let i = 0; i < n; i = (i + 1) | 0) a[i] = i + 1;",
+        "let i = 0; while (i <= n) { a[i] = i + 1; i += 2; }",
+        "for (let i = 2; i < n; i++) for (let j = i * i; j < n; j += i) a[j] = i;",
+        "for (let y = 0; y < 300; y++) for (let x = 0; x < 300; x++) a[y * 300 + x] = y;",
+        "for (let i = n; i > 0; i--) a[i - 1] = i;",
+        "for (let i = 0; i < n; i++) a[i % 7] = a[i & 15] = i;",
+    ] {
+        assert!(!writes(dense), "{dense}");
+    }
+    for sparse in [
+        "for (let i = -1; i < n; i++) a[i] = i + 1;",
+        "for (let i = 0; i < n; i += 0.5) a[i] = i + 1;",
+        "for (let i = 0; i < 1e9; i++) a[i] = i + 1;",
+        "for (let i = 0; i < n; i++) { a[i] = i + 1; if (i > 5) i = -9; }",
+        "for (let i = 0; i < n; i++) a[i - 1] = i;",
+        "for (let i = -5; i < n; i++) a[i % 7] = i;",
+        "let i = 0; const jump = () => { i = -1; }; while (i < n) { a[i] = i + 1; jump(); }",
+    ] {
+        assert!(writes(sparse), "{sparse}");
+    }
+}

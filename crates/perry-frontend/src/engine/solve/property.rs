@@ -6,6 +6,7 @@ use super::{
     sites::{Actuals, Invocation},
 };
 use crate::engine::types::{NameId, OriginId, OriginSetId, Ty, TyKind, TypeTable, materialize};
+use perry_mir::Range;
 use pliron::context::Context;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -355,9 +356,18 @@ impl Selector {
 pub(super) struct Value {
     pub(super) ty: Ty,
     pub(super) origin: Provenance,
+    pub(super) range: Range,
 }
 
 impl Value {
+    pub(super) fn new(ty: Ty, origin: Provenance) -> Self {
+        Self {
+            ty,
+            origin,
+            range: Range::Unknown,
+        }
+    }
+
     pub(super) fn computed_key(self, receiver: TyKind, number: bool) -> Option<Property> {
         match (self.ty, self.origin) {
             (Ty::BOTTOM, _) => None,
@@ -372,24 +382,15 @@ impl Value {
     }
 
     pub(super) fn pending(ty: Ty) -> Self {
-        Self {
-            ty,
-            origin: Provenance::Pending,
-        }
+        Self::new(ty, Provenance::Pending)
     }
 
     pub(super) fn dynamic(origin: Provenance) -> Self {
-        Self {
-            ty: Ty::DYNAMIC,
-            origin,
-        }
+        Self::new(Ty::DYNAMIC, origin)
     }
 
     pub(super) fn scalar(ty: Ty) -> Self {
-        Self {
-            ty,
-            origin: Provenance::EMPTY,
-        }
+        Self::new(ty, Provenance::EMPTY)
     }
 }
 

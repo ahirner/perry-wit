@@ -4,8 +4,6 @@ use super::*;
 impl<'h> Solver<'h, '_> {
     pub(super) fn bound_loop_index(
         &mut self,
-        inst: InstanceId,
-        stmt: &'h Stmt,
         init: Option<&Stmt>,
         condition: Option<&Expr>,
         step: Option<&Expr>,
@@ -37,26 +35,9 @@ impl<'h> Solver<'h, '_> {
             ) && matches!(
                 self.types.widened(self.operand(right).ty),
                 Ty::NUMBER | Ty::INT32
-            ) {
-                let limit = self
-                    .array_position(right, self.operand(right).ty)
-                    .and_then(|limit| limit.checked_add(u32::from(*op == CompareOp::Le)));
-                let counter = if hir_compat::is_dense_fill(id, init, step, body) {
-                    Counter::Fill
-                } else if let Some((local, start)) = init.and_then(hir_compat::definition)
-                    && local == id
-                    && self.is_whole(start, None)
-                    && let Some(step) = step
-                    && self.is_whole(step, Some(id))
-                    && self.only_step_assigns(inst, stmt, id, step)
-                {
-                    Counter::Index
-                } else {
-                    Counter::Number
-                };
-                if let Some(bound) = IndexBound::of_counter(counter, limit) {
-                    self.guards.bound_index(id, bound);
-                }
+            ) && hir_compat::is_dense_fill(id, init, step, body)
+            {
+                self.guards.bound_index(id, IndexBound::Dense);
             }
         } else if let Some(iteration) = self.index.locals.for_of(init)
             && let Expr::Array(items, _) = iteration.source
@@ -68,34 +49,11 @@ impl<'h> Solver<'h, '_> {
                 .iter()
                 .all(|key| matches!(key, Expr::Integer(_) | Expr::Number(_)))
         {
-            let positions = items.iter().map(hir_compat::tuple_position);
-            let counter = if positions.clone().all(|position| position.is_some()) {
-                Counter::Index
-            } else {
-                Counter::Number
-            };
-            let limit = positions.flatten().max().map_or(0, |last| last as u32 + 1);
-            if let Some(bound) = IndexBound::of_items(counter, Some(limit)) {
-                self.guards.bound_index(iteration.binding, bound);
-            }
-        }
-    }
-
-    /// Whether `expr` is a nonnegative integer, given that `counter` is one.
-    fn is_whole(&self, expr: &Expr, counter: Option<LocalId>) -> bool {
-        match expr {
-            Expr::Update { id, op, .. } => *op == UpdateOp::Increment && counter == Some(*id),
-            Expr::LocalSet(id, value) => counter == Some(*id) && self.is_whole(value, counter),
-            Expr::Binary {
-                op: BinaryOp::Add | BinaryOp::Mul,
-                left,
-                right,
-                ..
-            } => self.is_whole(left, counter) && self.is_whole(right, counter),
-            Expr::LocalGet(id) if counter == Some(*id) => true,
-            _ => {
-                self.array_position(expr, self.operand(expr).ty).is_some()
-                    || self.guards.index_bound(expr) == Some(IndexBound::Dense)
+            let last = items.iter().filter_map(hir_compat::tuple_position).max();
+            let length = last.map_or(0, |last| last as u32 + 1);
+            if perry_mir::ArrayExtent::Length(Some(length)).dense() {
+                self.guards
+                    .bound_index(iteration.binding, IndexBound::Dense);
             }
         }
     }

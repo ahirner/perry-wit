@@ -3,7 +3,7 @@
 use super::origins::Property;
 use super::*;
 use crate::engine::types::ExprIdx;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Bound};
 
 type PendingWrites = indexmap::IndexSet<Write, rustc_hash::FxBuildHasher>;
 
@@ -143,38 +143,26 @@ impl<'h> Solver<'h, '_> {
         );
     }
 
-    /// Whether no other expression in the loop assigns the local that `step` advances.
-    pub(super) fn only_step_assigns(
+    pub(super) fn limit_step(
         &mut self,
         inst: InstanceId,
         stmt: &'h Stmt,
-        local: LocalId,
+        condition: &'h Expr,
         step: &Expr,
-    ) -> bool {
+    ) {
+        self.guards.limits_of(condition);
         let expressions = &self.index.expressions;
         let (Some(sites), Some(step)) = (
             expressions.write_ranges.get(&std::ptr::from_ref(stmt)),
             expressions.index(step),
         ) else {
-            return false;
+            return;
         };
-        self.facts
-            .subscriptions
-            .read(inst, Fact::Writes(Reader::Body(inst)));
-        let captured = self
-            .index
-            .locals
-            .row(local)
-            .is_none_or(|info| info.captured());
-        !captured
-            && self
-                .writes
-                .range((inst, Point::Expression(sites.start))..(inst, Point::Expression(sites.end)))
-                .filter(|((_, point), _)| *point != Point::Expression(step))
-                .all(|(_, writes)| {
-                    !writes.contains(&Write::Local(local))
-                        && !writes.contains(&Write::Decrement(local))
-                })
+        let (start, step, end) = [sites.start, step, sites.end]
+            .map(|site| (inst, Point::Expression(site)))
+            .into();
+        self.invalidate_at(inst, start..step);
+        self.invalidate_at(inst, (Bound::Excluded(step), Bound::Excluded(end)));
     }
 
     pub(super) fn finish_writes(&mut self, inst: InstanceId, site: ExprIdx, expr: &'h Expr) {

@@ -139,7 +139,7 @@ pub use perry_abi::json::{
 };
 pub use perry_abi::layout::array::ArrayExtent;
 pub use perry_abi::layout::exception::error_statuses;
-pub use perry_abi::layout::numeric::Interval;
+pub use perry_abi::layout::numeric::{Integer, Interval};
 pub use perry_abi::layout::range::{Operator, Range};
 /// The node flags of the integrity levels `Object.preventExtensions`, `Object.seal` and
 /// `Object.freeze` raise an object to.

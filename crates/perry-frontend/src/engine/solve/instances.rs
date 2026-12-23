@@ -633,6 +633,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             format!("{}_instance_{emitted_func_id}", view.raw_name())
         };
         let activation = self.facts.alloc_locations(local_slots.into_iter());
+        self.facts
+            .expect_bindings(activation.locations().skip(view.params.len()));
         if invocation.boxed() {
             for loc in activation.locations().take(view.params.len()) {
                 if self.facts[loc] == Ty::DYNAMIC {

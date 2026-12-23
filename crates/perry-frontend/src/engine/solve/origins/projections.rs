@@ -869,10 +869,8 @@ impl Solver<'_, '_> {
                 }
                 let base = self.input_at(site, object);
                 let key = self.property_key(site, base.ty, key)?;
-                return Some(Value {
-                    ty,
-                    origin: self.property_access(site, base.origin, base, key, PropertyOp::Own),
-                });
+                let origin = self.property_access(site, base.origin, base, key, PropertyOp::Own);
+                return Some(Value::new(ty, origin));
             }
             hir_compat::MemberKey::Named(name, _) => name,
         };
@@ -933,7 +931,12 @@ impl Solver<'_, '_> {
                     let position = index
                         .and_then(|expr| self.array_position(expr, self.input_at(site, expr).ty));
                     let bound = index.and_then(|expr| self.index_bound(base.origin, expr));
-                    (position.is_some() || !runtime) && IndexBound::needs_property(bound, position)
+                    let key = match (position, index) {
+                        (Some(position), _) => Range::point(position.into()),
+                        (None, Some(expr)) => self.input_at(site, expr).range,
+                        (None, None) => Range::Unknown,
+                    };
+                    (position.is_some() || !runtime) && IndexBound::needs_property(bound, key)
                 }
             };
             if sparse {

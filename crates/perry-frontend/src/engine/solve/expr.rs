@@ -1090,11 +1090,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                 object,
             }
             | Expr::ObjectHasOwn(object, key) => self.eval_presence(s, expr, object, key),
-            Expr::Update { id, .. } => {
+            Expr::Update { id, op, .. } => {
                 let prev = self.eval_local_get(s, *id, None)?;
                 let updated = self.coerce_numeric(s.inst, prev)?;
                 if let Some(lidx) = self.index.local_idx(*id) {
-                    self.bind_value(s.inst, lidx, Value::scalar(updated));
+                    let stepped = Value {
+                        range: self.stepped_range(s.inst, *id, *op),
+                        ..Value::scalar(updated)
+                    };
+                    self.bind_value(s.inst, lidx, stepped);
                     if !self.index.locals.rows[lidx].flags.is_explicit() {
                         self.write_local_value(s, lidx, updated)?;
                     }

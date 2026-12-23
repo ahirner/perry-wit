@@ -668,10 +668,7 @@ impl Solver<'_, '_> {
                             caller,
                             dest,
                             Selector::Fulfilled,
-                            Value {
-                                ty: plan.value(),
-                                origin,
-                            },
+                            Value::new(plan.value(), origin),
                         );
                     }
                     Settler::Reject(_) => self.store(caller, dest, Selector::Rejected, value),

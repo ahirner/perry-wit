@@ -153,3 +153,19 @@ function cachedKeys(input: any, tags: any) {
   return go("all");
 }
 console.log("cached-keys", cachedKeys(JSON.parse('{"a":1,"b":2}'), JSON.parse('["keys","keys"]')).join(","));
+function describeKeys(values: number[]) { return [values.length, Object.keys(values).join(",")].join(":"); }
+const belowZero: number[] = [], byHalves: number[] = [], rewound: number[] = [], strided: number[] = [], wrapped: number[] = [], shifted: number[] = [];
+for (let i = -1; i < 2; i++) belowZero[i] = 7;
+for (let i = 0; i < 2; i += 0.5) byHalves[i] = i;
+for (let i = 0, turns = 0; i < 3; i++) { rewound[i] = i; if (turns++ < 2) i = -1.5; }
+for (let i = 2; i * i < 20; i++) for (let j = i * i; j < 20; j = j + i) strided[j] = i;
+for (let i = 2147483646; i < 2147483650; i++) wrapped[i | 0] = wrapped[i % 4] = i;
+let position = 2;
+while (position >= -1) { shifted[position--] = position; shifted[position & 5] = 9; }
+console.log("counted-keys", describeKeys(belowZero), describeKeys(byHalves), describeKeys(rewound), describeKeys(strided), describeKeys(wrapped.slice(0, 4)), Object.keys(wrapped).length, describeKeys(shifted));
+const boxedSlots: any[] = [1, "text", undefined, , 5];
+for (const key of [0, 2, 3, 4, 5]) boxedSlots[key] = (boxedSlots[key] ?? 10) + 1;
+const frozenSlots: any[] = Object.freeze([1, "text"]) as any;
+let refused = "";
+try { for (let i = 0; i * i < 2; i++) frozenSlots[i] = 3; } catch (error) { refused = (error as Error).name; }
+console.log("boxed-slots", JSON.stringify(boxedSlots), JSON.stringify(frozenSlots), refused);
