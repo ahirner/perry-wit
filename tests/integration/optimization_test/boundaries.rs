@@ -331,6 +331,40 @@ export function run(x: number) {
 }
 
 #[test]
+fn dynamic_array_writes_only_coerce_objects_when_a_view_can_receive_them() -> Result<()> {
+    for (setup, read, coerces) in [
+        ("const a: any = JSON.parse('[0]');", "a[0].value", false),
+        (
+            "class View extends Int16Array {} const a = new View(1);",
+            "a[0]",
+            true,
+        ),
+    ] {
+        let source = format!(
+            r#"
+export function run(x: number) {{
+    {setup}
+    a[0] = {{ value: x, valueOf() {{ return x + 1; }} }};
+    return Number({read});
+}}
+"#
+        );
+        let core = perry_wit::compile_core(&source, "indexed-object.ts")?;
+        let names = crate::world::function_names(&core)?;
+        assert_eq!(
+            names.contains(&"std_json_is_element_key"),
+            coerces,
+            "{setup}"
+        );
+        assert_eq!(
+            Program::from_wasm(core).number("run", 5.0),
+            if coerces { 6.0 } else { 5.0 }
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn typed_array_operations_keep_native_operands() -> Result<()> {
     let source = r#"
 export function run(n: number) {

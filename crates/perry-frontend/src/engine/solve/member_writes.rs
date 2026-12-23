@@ -32,21 +32,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let typed = |ty| builtins::typed_array(self.ctx, self.decls, self.types.kind(ty)).is_some();
         let native_element = typed(receiver) && self.is_index(key_type) && property.is_none();
-        if !native_element
-            && self.may_be_object(ty)
-            && !self.runs_natively(s.inst)
-            && (receiver == Ty::DYNAMIC
-                || self
-                    .types
-                    .alternatives(&receiver)
-                    .iter()
-                    .copied()
-                    .any(typed)
-                || self.may_name(key_type, |name| name == "length")
-                    && self.type_may_be_array(receiver))
-        {
-            self.facts.flags.coerces_indexed_property = true;
-            self.make_dynamic(ty);
+        if !native_element && self.may_be_object(ty) && !self.runs_natively(s.inst) {
+            let dynamic = receiver == Ty::DYNAMIC;
+            let length = self.may_name(key_type, |name| name == "length")
+                && (dynamic || self.type_may_be_array(receiver));
+            let receivers = self.types.alternatives(&receiver);
+            if length || receivers.iter().copied().any(typed) {
+                self.facts.flags.coerces_indexed_property = true;
+                self.make_dynamic(ty);
+            } else if dynamic {
+                self.facts.flags.assigns_object_to_dynamic = true;
+            }
         }
         if native_element || key.name() == Some("length") && self.type_may_be_array(receiver) {
             self.convert_to_primitive(s.inst, ty)?;

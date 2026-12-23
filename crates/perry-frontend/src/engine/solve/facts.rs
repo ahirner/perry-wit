@@ -46,6 +46,7 @@ pub(crate) struct ProgramFlags {
     pub(super) mutates_dynamic: bool,
     pub(super) shows_descriptors: bool,
     pub(super) coerces_indexed_property: bool,
+    pub(super) assigns_object_to_dynamic: bool,
     pub(super) tests_integrity: bool,
 }
 
