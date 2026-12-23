@@ -207,8 +207,4 @@ impl Integer {
     pub fn exact_common(self, other: Self) -> Option<Self> {
         self.limits().include(other)
     }
-
-    pub fn unconstrained(self) -> Self {
-        if self.signed() { Self::I64 } else { Self::U64 }
-    }
 }

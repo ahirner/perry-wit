@@ -380,10 +380,7 @@ impl FunctionLowering<'_, '_> {
                 return self.cast_value(ctx, Carriers::Scalar(quotient), float, ty);
             }
         };
-        let widen = Operation::get_op::<perry_mir::BinaryOp>(op, ctx)
-            .is_some_and(|op| op.is_unconstrained(ctx));
-        let widen = self.i32_const(ctx, i32::from(widen));
-        Ok(self.tagged_call(ctx, function, vec![at, a, bt, b, widen]))
+        Ok(self.tagged_call(ctx, function, vec![at, a, bt, b]))
     }
 
     pub(super) fn tagged_call(
