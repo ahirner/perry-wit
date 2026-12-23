@@ -1,4 +1,5 @@
 use super::{
+    holder::lookup_holder,
     prototypes::{default_prototype, explicit_prototype},
     *,
 };
@@ -91,7 +92,7 @@ pub(super) fn stored_entry(storage: Json, name: Name) -> Option<Entry> {
     }
 }
 
-fn local(value: Json, name: Name) -> Option<Entry> {
+pub(super) fn local(value: Json, name: Name) -> Option<Entry> {
     let kind = tag(value);
     let metadata =
         kind == FUNCTION && matches!(name.bytes(), Some(b"length" | b"name" | b"prototype"));
@@ -110,24 +111,6 @@ fn local(value: Json, name: Name) -> Option<Entry> {
     }
     let slot = builtin_property(value, name.bytes()?)?;
     Some(Entry { slot, attributes })
-}
-
-#[inline(always)]
-pub(super) fn lookup_holder(value: Json, name: Name, inherited: bool) -> Option<(Json, Entry)> {
-    if !checked(value, Access::Read(name)) {
-        return None;
-    }
-    let mut holder = value;
-    while nullish(tag(holder)).is_none() {
-        if let Some(entry) = local(holder, name) {
-            return Some((holder, entry));
-        }
-        if !inherited || names_view_element(holder, name) {
-            return None;
-        }
-        holder = prototype(holder);
-    }
-    None
 }
 
 fn part(slot: Json, offset: usize) -> Json {

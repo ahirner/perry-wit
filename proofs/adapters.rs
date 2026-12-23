@@ -85,12 +85,12 @@ impl<T> Pending<T> {
 }
 
 pub uninterp spec fn before<T>(a: T, b: T) -> bool;
-pub open spec fn ordered<T>(s: Seq<T>) -> bool { forall |i: int, j: int| 0 <= i < j < s.len() ==> before(#[trigger] s[i], #[trigger] s[j]) }
+pub open spec fn ordered<T>(s: Seq<T>) -> bool { forall |i: int, j: int| 0 <= i < j < s.len() ==> #[trigger] s[i] == #[trigger] s[j] || before(s[i], s[j]) }
 pub assume_specification<T: Ord>[ <[T]>::binary_search ](s: &[T], x: &T) -> (r: Result<usize, usize>)
     requires ordered(s@),
     ensures match r {
         Ok(i) => i < s@.len() && s@[i as int] == *x,
-        Err(i) => i <= s@.len() && ordered(s@.insert(i as int, *x)),
+        Err(i) => i <= s@.len() && !s@.contains(*x) && ordered(s@.insert(i as int, *x)),
     };
 }
 verus! {
@@ -191,3 +191,34 @@ pub struct TypedHandle<T>(pub T);
 }
 pub type TypePair = (TypeHandle, TypeHandle);
 pub mod r#type { pub use super::{TypeHandle, TypedHandle}; }
+pub mod heap_reads {
+    use vstd::prelude::*;
+    pub(crate) use self as read;
+    verus! {
+    pub type Json = usize;
+    pub type Name = u32;
+    #[derive(Clone, Copy)]
+    pub struct Entry { pub slot: Json, pub attributes: u32 }
+    pub enum Access { Read(Name) }
+    pub uninterp spec fn live(v: Json) -> bool;
+    pub uninterp spec fn rank(v: Json) -> nat;
+    pub uninterp spec fn own(v: Json, n: Name) -> Option<Entry>;
+    pub uninterp spec fn parent(v: Json) -> Json;
+    pub uninterp spec fn view_element(v: Json, n: Name) -> bool;
+    pub uninterp spec fn readable(v: Json, n: Name) -> bool;
+    pub uninterp spec fn kind(v: Json) -> u32;
+    pub uninterp spec fn absent(kind: u32) -> bool;
+    #[verifier::external_body]
+    pub fn tag(v: Json) -> (t: u32) ensures t == kind(v), absent(t) == !live(v) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn nullish(t: u32) -> (name: Option<&'static str>) ensures name.is_some() == absent(t) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn checked(v: Json, access: Access) -> bool returns readable(v, access->Read_0) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn local(v: Json, n: Name) -> Option<Entry> returns own(v, n) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn names_view_element(v: Json, n: Name) -> bool returns view_element(v, n) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn prototype(v: Json) -> (p: Json) requires live(v) ensures p == parent(v), rank(p) < rank(v) { unimplemented!() }
+    }
+}

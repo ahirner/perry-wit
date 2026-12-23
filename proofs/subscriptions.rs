@@ -20,8 +20,9 @@ pub(crate) mod ordering {
     }
 }
 
+pub(super) open spec fn kept(s: Seq<Reader>) -> bool { ordered(s) && (crate::space() ==> s.no_duplicates()) }
 pub(super) open spec fn inserted(a: Seq<Reader>, b: Seq<Reader>, x: Reader, i: usize) -> bool {
-    i < b.len() && b[i as int] == x && ordered(b) && b.to_set() =~= a.to_set().insert(x)
+    i < b.len() && b[i as int] == x && kept(b) && b.to_set() =~= a.to_set().insert(x)
 }
 pub(super) open spec fn retained(active: Option<Reader>, readers: Set<Reader>) -> Option<Reader> {
     if active matches Some(r) && readers.contains(r) { active } else { None }
@@ -47,7 +48,7 @@ impl Subscriptions {
     pub(super) open spec fn current(self, owner: InstanceId) -> Reader {
         match self.active_site { Some(site) if site.0 == owner => Reader::at(site), _ => Reader::Body(owner) }
     }
-    pub(super) closed spec fn ready(self) -> bool { forall |f: Fact| ordered(self.order(#[trigger] f.key())) }
+    pub(super) closed spec fn ready(self) -> bool { forall |f: Fact| kept(self.order(#[trigger] f.key())) }
     pub(super) open spec fn finished(self, z: Self) -> bool {
         z.cache@ == Map::<Provenance, ShapeReads>::empty() && z.active_site.is_none() && z.rows == self.rows
     }

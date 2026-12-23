@@ -32,7 +32,7 @@ fn empty_dependency() -> Dependency {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_spec(i => requires ordered(old(readers)@), ensures inserted(old(readers)@, final(readers)@, reader, i)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(i => requires kept(old(readers)@), ensures inserted(old(readers)@, final(readers)@, reader, i)))]
 fn insert_reader(readers: &mut Vec<Reader>, reader: Reader) -> usize {
     match readers.binary_search(&reader) {
         Ok(i) => i,

@@ -1,5 +1,6 @@
 mod attributes;
 mod define;
+mod holder;
 mod prototypes;
 pub(super) mod read;
 
@@ -17,8 +18,9 @@ pub(super) use prototypes::{ancestors, has_null_prototype, inherited_element, ob
 use prototypes::{builtin_prototype, prototype_value};
 use view::ArrayValue;
 
+use holder::lookup_holder;
 pub(crate) use read::{ERROR_STACK, Entry, Json, Read, accessor, data, member_value, read};
-use read::{lookup_holder, setter, std_json_property_read, stored_entry};
+use read::{setter, std_json_property_read, stored_entry};
 
 impl Entry {
     pub(super) fn member(object: Json, member: Member) -> Self {

@@ -1,0 +1,253 @@
+[[control]]
+name = "untouched"
+family = "property"
+obligation = "semantic"
+origin = "untouched"
+file = "crates/perry-frontend/src/engine/solve/property.rs"
+find = 'Self::Reentry | Self::Prototype | Self::Own(..) => true,'
+replace = 'Self::Prototype | Self::Own(..) => true,'
+
+[[control]]
+name = "drop-known"
+family = "property"
+obligation = "semantic"
+origin = "drop-known"
+file = "crates/perry-frontend/src/engine/solve/property.rs"
+find = 'return Some(CallProbe::Known);'
+replace = 'return Some(CallProbe::Opaque);'
+
+[[control]]
+name = "no-wide-watcher"
+family = "property"
+obligation = "semantic"
+origin = "no-wide-watcher"
+file = "crates/perry-frontend/src/engine/solve/property.rs"
+find = 'subs.subscribe(owner, Fact::Property(None), false);'
+replace = ''
+
+[[control]]
+name = "holder-restarts"
+family = "property"
+obligation = "semantic"
+file = "runtime/std/src/json/properties/holder.rs"
+find = 'holder = prototype(holder);'
+replace = 'holder = prototype(value);'
+
+[[control]]
+name = "holder-ignores-view"
+family = "property"
+obligation = "semantic"
+file = "runtime/std/src/json/properties/holder.rs"
+find = 'if !inherited || names_view_element(holder, name) {'
+replace = 'if !inherited {'
+
+[[control]]
+name = "drop-delivery"
+family = "propagation"
+obligation = "semantic"
+origin = "drop-delivery"
+file = "crates/perry-frontend/src/engine/solve/origins/inventory/transfer.rs"
+find = 'self.offer(target, export, readers, ready);'
+replace = 'self.offer(from, export, readers, ready);'
+
+[[control]]
+name = "drop-late"
+family = "propagation"
+obligation = "semantic"
+origin = "transfer/drop"
+file = "crates/perry-frontend/src/engine/solve/origins/inventory/transfer.rs"
+find = 'self.publish(target, key, readers, ready);'
+replace = 'if i != 0 { self.publish(target, key, readers, ready); }'
+
+[[control]]
+name = "silent-offer"
+family = "propagation"
+obligation = "semantic"
+file = "crates/perry-frontend/src/engine/solve/origins/inventory/transfer.rs"
+find = 'readers.announce(ready, Fact::Inventory(target), None);'
+replace = ''
+
+[[control]]
+name = "duplicate"
+family = "propagation"
+obligation = "work"
+origin = "transfer/duplicate"
+file = "crates/perry-frontend/src/engine/solve/origins/inventory/transfer.rs"
+find = 'self.offer(target, export, readers, ready);'
+replace = 'self.offer(target, export, readers, ready); self.offer(target, export, readers, ready);'
+
+[[control]]
+name = "reread"
+family = "propagation"
+obligation = "work"
+origin = "transfer/reread"
+file = "crates/perry-frontend/src/engine/solve/origins/inventory/transfer.rs"
+find = 'let key = self.rows[source].exports.read(i);'
+replace = 'let _ = self.rows[source].exports.read(i); let key = self.rows[source].exports.read(i);'
+
+[[control]]
+name = "lost-reader"
+family = "propagation"
+obligation = "semantic"
+origin = "lost-reader"
+file = "crates/perry-frontend/src/engine/solve/subscriptions.rs"
+find = 'current = Some(reader);'
+replace = 'current = None;'
+
+[[control]]
+name = "stale"
+family = "propagation"
+obligation = "semantic"
+origin = "stale"
+file = "crates/perry-frontend/src/engine/solve/subscriptions.rs"
+find = 'if row.projected == Some(self.evaluation) {'
+replace = 'if row.projected.is_none() {'
+
+[[control]]
+name = "overclear"
+family = "propagation"
+obligation = "work"
+origin = "overclear"
+file = "crates/perry-frontend/src/engine/solve/subscriptions.rs"
+find = 'if row.projected == Some(self.evaluation) {'
+replace = 'if true {'
+
+[[control]]
+name = "duplicate-reader"
+family = "propagation"
+obligation = "space"
+origin = "retain-inactive"
+file = "crates/perry-frontend/src/engine/solve/subscriptions.rs"
+find = '''
+        Ok(i) => i,
+        Err(i) => {'''
+replace = '        Ok(i) | Err(i) => {'
+
+[[control]]
+name = "request-drops-job"
+family = "propagation"
+obligation = "semantic"
+origin = "lost-demand"
+file = "crates/perry-mir/src/facts/requirements.rs"
+find = '''
+            self.insert(Job::ResultDemand(child, position));
+'''
+replace = ''
+
+[[control]]
+name = "request-ignores-advance"
+family = "propagation"
+obligation = "semantic"
+origin = "reload"
+file = "crates/perry-mir/src/facts/requirements.rs"
+find = 'declared(domains, position).is_none() && demand.advance(incoming)'
+replace = '{ let _ = demand.advance(incoming); declared(domains, position).is_none() }'
+
+[[control]]
+name = "queue-keeps-membership"
+family = "propagation"
+obligation = "semantic"
+file = "crates/perry-mir/src/facts/requirements.rs"
+find = '''
+        self.queued.remove(&job);
+'''
+replace = ''
+
+[[control]]
+name = "record-ignore-right"
+family = "inclusion"
+obligation = "semantic"
+origin = "transfer/ignore-right"
+file = "crates/perry-frontend/src/engine/types/records.rs"
+find = 'field.ty = types.join(left, field.ty);'
+replace = 'field.ty = types.join(left, left);'
+
+[[control]]
+name = "width-keeps-left"
+family = "inclusion"
+obligation = "semantic"
+file = "crates/perry-mir/src/facts/requirements.rs"
+find = 'None => Self::Mixed,'
+replace = 'None => Self::Fixed(a),'
+
+[[control]]
+name = "header"
+family = "inclusion"
+obligation = "semantic"
+origin = "header"
+file = "runtime/abi/src/layout/native.rs"
+find = '/ ALLOCATION_PAGE * ALLOCATION_PAGE - ALLOCATION_HEADER;'
+replace = '/ ALLOCATION_PAGE * ALLOCATION_PAGE;'
+
+[[control]]
+name = "unknown"
+family = "inclusion"
+obligation = "semantic"
+origin = "unknown"
+file = "runtime/abi/src/layout/native.rs"
+find = 'matches!(self.slots(), Some(n) if Elements::Numeric.capacity(0, n).is_some())'
+replace = 'match self.slots() { Some(n) => Elements::Numeric.capacity(0, n).is_some(), None => true }'
+
+[[control]]
+name = "slot-width"
+family = "inclusion"
+obligation = "semantic"
+file = "runtime/abi/src/layout/native.rs"
+find = 'Self::Numeric => NUMERIC_SLOT,'
+replace = 'Self::Numeric => SLOT,'
+
+[[control]]
+name = "narrow-string"
+family = "inclusion"
+obligation = "semantic"
+origin = "narrow-string"
+file = "runtime/abi/src/layout/native.rs"
+find = 'if total > limit as u64 {'
+replace = 'if (total as u32) > limit {'
+
+[[control]]
+name = "drop-index"
+family = "representation"
+obligation = "semantic"
+origin = "drop-index"
+file = "crates/perry-mir/src/optional/carrier.rs"
+find = 'placed.push((i, *ty, slot));'
+replace = 'placed.push((0, *ty, slot));'
+
+[[control]]
+name = "select-skips-undefined"
+family = "representation"
+obligation = "semantic"
+file = "crates/perry-mir/src/optional/carrier.rs"
+find = 'None => Some(Absence::Undefined),'
+replace = 'None => None,'
+
+[[control]]
+name = "field-order"
+family = "representation"
+obligation = "semantic"
+origin = "field-order"
+file = "crates/perry-mir/src/json_copy/record.rs"
+find = 'if tuple || i < dst.len() && field.0 == dst[i].0 {'
+replace = 'if tuple || i < dst.len() {'
+
+[[control]]
+name = "field-duplicate"
+family = "representation"
+obligation = "semantic"
+file = "crates/perry-mir/src/json_copy/record.rs"
+find = '''
+        if slots[j].is_some() {
+            return None;
+        }
+'''
+replace = ''
+
+[[control]]
+name = "field-null"
+family = "representation"
+obligation = "semantic"
+origin = "field-null"
+file = "runtime/abi/src/layout/native.rs"
+find = '(_, COPY_FIELD) => Some(Self::Omitted),'
+replace = '(_, COPY_FIELD) => Some(Self::Null),'

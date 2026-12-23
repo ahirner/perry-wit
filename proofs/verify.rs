@@ -73,3 +73,7 @@ use absence::Absence;
 checked!(carrier, "../crates/perry-mir/src/optional/carrier.rs", "carrier.rs");
 checked!(record, "../crates/perry-mir/src/json_copy/record.rs", "record.rs");
 checked!(records, "../crates/perry-frontend/src/engine/types/records.rs", "records.rs");
+mod properties {
+    use crate::adapters::heap_reads::*;
+    checked!(holder, "../runtime/std/src/json/properties/holder.rs", "holder.rs");
+}
