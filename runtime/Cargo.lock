@@ -181,6 +181,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "perry-bigint"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "num-bigint",
+ "num-traits",
+ "perry-rt-sys",
+]
+
+[[package]]
 name = "perry-bytes"
 version = "0.1.0"
 dependencies = [
@@ -190,6 +200,13 @@ dependencies = [
 
 [[package]]
 name = "perry-decimal"
+version = "0.1.0"
+dependencies = [
+ "perry-rt-sys",
+]
+
+[[package]]
+name = "perry-decoder"
 version = "0.1.0"
 dependencies = [
  "perry-rt-sys",
@@ -275,8 +292,7 @@ version = "0.1.0"
 dependencies = [
  "arrayvec",
  "libm",
- "num-bigint",
- "num-traits",
+ "perry-bigint",
  "perry-bytes",
  "perry-rt-sys",
 ]

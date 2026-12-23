@@ -27,10 +27,10 @@ macro_rules! libraries {
                     (LibraryId::Runtime, include!(concat!(env!("OUT_DIR"), "/runtime/runtime-ephemerons.wasm.exports"))),
                     $((LibraryId::$variant, include!(concat!(env!("OUT_DIR"), "/runtime/", $file, ".exports"))),)*
                 ];
-                // std reexports bytes, and its bigint feature reexports both.
+                // Prefer the standalone byte helpers over their reexports in std.
                 EXPORTS.iter().filter(|(_, names)| names.binary_search(&entry).is_ok())
                     .map(|&(id, _)| id)
-                    .min_by_key(|id| match id { Self::BigInt => 2, Self::Std => 1, _ => 0 })
+                    .min_by_key(|id| *id == Self::Std)
                     .ok_or_else(|| internal!("unknown helper entry {entry}"))
             }
 
@@ -49,6 +49,7 @@ libraries! {
     Strings => "strings.wasm",
     Regex => "regex.wasm",
     Bytes => "bytes.wasm",
+    Decoder => "decoder.wasm",
     Fs => "fs.wasm",
     Web => "web.wasm",
     Base64 => "base64.wasm",

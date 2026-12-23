@@ -1,4 +1,4 @@
-//! Byte views and UTF-8 codecs.
+//! Buffer storage, byte views and typed arrays.
 //!
 //! Views share a detachable owner, subarrays preserve offsets, and transfer reuses the payload.
 #![no_std]
@@ -7,7 +7,6 @@
 extern crate std;
 
 mod data_view;
-mod decoder;
 mod element;
 mod typed_array;
 use core::ptr;
