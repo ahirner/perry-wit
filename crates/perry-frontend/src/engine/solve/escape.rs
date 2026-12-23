@@ -707,8 +707,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             dst_ty,
             &self.index.capture_free_templates,
             &self.facts.escaping,
-        ) && !matches!(expr, Expr::Conditional { .. } | Expr::Logical { .. })
-        {
+        ) {
+            // A runtime choice converts both arms. A folded choice forwards a single value.
+            if matches!(expr, Expr::Conditional { .. } | Expr::Logical { .. }) {
+                let selected = self
+                    .index
+                    .expressions
+                    .index(expr)
+                    .and_then(|site| self.inst_sites[inst_id].get(site)?.resolution);
+                if !matches!(selected, Some(SiteResolution::Selected(_))) {
+                    return;
+                }
+            }
             self.record_conversion(inst_id, expr, conversion);
         }
     }
