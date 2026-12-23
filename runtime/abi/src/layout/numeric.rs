@@ -92,7 +92,7 @@ macro_rules! tags {
 
         impl Interval {
             /// The narrowest matching integer and the largest interval preserving all matches.
-            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.narrowest(out.0)))]
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.narrowest(out.0), self.enveloped(out.1)))]
             pub fn coverage(self) -> (Option<Integer>, Self) {
                 $(
                     let unsigned = Integer::$unsigned.limits();

@@ -467,7 +467,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if spread {
             self.require_layout(target, ty);
             let source = self.resolve_cell_read(inst, ty);
-            if let Some(element) = self.iterated_element_of(inst, source, value)? {
+            if let Some(element) = self.iteration_of(inst, source, value)?.element() {
                 self.infer_element_write(target, &[element]);
             }
         } else {
@@ -834,7 +834,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let value = solver.tuple_elements(inst, source, value.ty);
                         let ty = solver.resolve_cell_read(inst, value);
                         let elem = solver
-                            .iterated_element_of(inst, ty, source)?
+                            .iteration_of(inst, ty, source)?
+                            .element()
                             .unwrap_or(Ty::OPEN);
                         let ty = solver.element_read(inst, source, ty, elem);
                         let origin =

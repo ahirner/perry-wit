@@ -66,7 +66,7 @@ impl Subscriptions {
         &&& z.projected(f) == (project || self.projected(f)) && z.delivery(f) == out && out == self.delivery(f)
     }
     pub(super) open spec fn announced(self, z: Self, f: Fact, phase: Option<Execution>, a: Set<Reader>, b: Set<Reader>, out: bool) -> bool {
-        &&& self.elsewhere(z, f)
+        &&& self.elsewhere(z, f) && z.projected(f) == self.projected(f)
         &&& match phase { Some(e) => least(self.delivery(f), due(e), z.delivery(f)), None => z.delivery(f) == self.delivery(f) }
         &&& out == (phase matches Some(e) ==> !due(e).le(self.delivery(f)))
         &&& if out {

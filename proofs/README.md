@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | [Least joins](law.rs) | R1 | A least upper bound equals one operand exactly when that operand covers the other. | Each domain supplies a partial order. |
 | [Monotone updates](../runtime/abi/src/join.rs) | R2 | `is_subset_of` tests the order. `advance` stores the least join and reports whether the value changed. | Checked instances include intervals, integers, absence, delivery phases, widths, demand and their optional forms. |
-| [Integer coverage](numeric.rs) | R2 | Coverage selects the narrowest fitting 8, 16, 32 or 64-bit integer, preferring unsigned for nonnegative intervals. It returns `None` exactly when none fits. | The contract covers the selected type. The widening envelope and its use by MIR remain open. |
+| [Integer coverage](numeric.rs) | R2 | Coverage selects the narrowest fitting 8, 16, 32 or 64-bit integer, preferring unsigned for nonnegative intervals. It returns `None` exactly when none fits. The envelope is the largest interval that stays inside every integer range containing the input. | The use of the envelope by MIR widening remains open. |
 | [Integer joins](numeric.rs) | R2 | `exact_common` returns the least integer range containing both domains when one exists. The wrapping order places `U64` above every integer. | The caller chooses between value preservation and wrapping. |
 | [Record fields](records.rs) | R3 | Pairing matches names, optionality and mutability on equal-length records. Joining passes both field types to the table and rebuilds the record in left-field order. | The [type table](adapters.rs) supplies compatibility, recursive joins and interning. Completeness of pairing assumes distinct names on the right. |
 | [Absence tests](absence.rs) | R2 | A branch retains exactly the admitted states consistent with its test. Strict tests group omitted values with `undefined`. Loose tests also include `null`. | MIR supplies the input states and the branch outcome. |
@@ -49,7 +49,7 @@ A descriptor key pairs a part with a property. A row stores local keys and expor
 | [Fact addresses](subscriptions.rs) | R2 | Distinct facts select distinct rows. The kind and row index fit the table’s address space. | The host has 64-bit `usize`. |
 | [Subscriptions](subscriptions.rs) | R3 | A read registers the current callback or body, including on an absent row. A projected read marks the current evaluation. Both return the previous delivery phase. | Rows start sorted and unique. The caller supplies the active site and fact. |
 | [Phased delivery](subscriptions.rs) | R3 | The initial phase requires immediate delivery, later phases queued delivery. An announcement stores the least join of the previous and required delivery and reports whether it notified. | The solver supplies the [execution phase](execution.rs). |
-| [Notifications](subscriptions.rs) | R3 | An unphased announcement, or a phase that the stored delivery does not cover, makes all readers pending. Only the active reader stays subscribed. Its current projection triggers a cache clear. | Cache equivalence across evaluations remains open. |
+| [Notifications](subscriptions.rs) | R3 | An unphased announcement, or a phase that the stored delivery does not cover, makes all readers pending. Only the active reader stays subscribed. Its current projection triggers a cache clear and outlives every announcement. | Cache equivalence across evaluations remains open. |
 | [Reader waves](scheduling.rs) | R2 | Cancellation removes the reader from the live set. Draining returns every live reader once and empties the queue. | The queue starts with coherent marks. The contract covers membership, leaving wave order and callback execution to tests. |
 | [Descriptor closure](transfer.rs) | R3 | From a closed graph, publishing a key or attaching a consumer produces the least closed extension, including cycles and late consumers. Readers of changed inventories become pending. | Rows have stable identities and the job stack starts empty. Closure requires every existing consumer to hold its source’s exports. |
 | [Return demand](requirements.rs) | R3 | A declared integer width keeps the demand and queue unchanged. Otherwise a request takes the least join. Only strict growth adds a result job, and an existing job stays in place. | MIR supplies the signature and current demand. Delivery to return sites lies beyond the queue. |
@@ -57,16 +57,16 @@ A descriptor key pairs a part with a property. A row stores local keys and expor
 
 ## Time complexity
 
-For each source i, Qᵢ counts distinct exports and Dᵢ counts distinct consumers. Each export goes to each consumer, giving P = Σᵢ (Qᵢ × Dᵢ) deliveries. Across completed calls, ΔP counts newly enabled deliveries. A counts external calls to `publish`, including repeated inputs.
+For each source i, Qᵢ counts distinct exports and Dᵢ counts distinct consumers. Each export goes to each consumer, giving P = Σᵢ (Qᵢ × Dᵢ) deliveries. Across completed calls, ΔP counts newly enabled deliveries. A counts external calls to `publish` and S counts calls to `subscribe`, including repeated inputs.
 
 | Scope | Level | Bound | Boundary |
 | --- | --- | --- | --- |
 | [Descriptor reads](transfer.rs) | R3 | Export and consumer logs together incur ΔP indexed reads. | The [log adapter](adapters.rs) counts each read. Local-key logs incur none. |
-| [Descriptor offers](transfer.rs) | R3 | Local-key logs receive A + ΔP insertion attempts, including duplicates. Each distinct local key causes one export attempt, and each attachment one consumer attempt. | Reader fan-out and collection costs are separate. |
+| [Descriptor offers](transfer.rs) | R3 | Local-key logs receive A + ΔP insertion attempts, including duplicates. Each distinct local key causes one export attempt. Consumer logs receive S attempts. | Reader fan-out and collection costs are separate. |
 | [Cache clears](subscriptions.rs) | R3 | An announcement clears the cache only when the active reader projected the announced row in the current evaluation. Finishing an evaluation changes its number. | Rebuilding cached entries is a separate cost. |
 | [Operation revisits](requirements.rs) | R2 | An eligible operation enters the queue only if it precedes the first-pass cursor and is absent from the queue. | One dependency per call. The solver determines how often it presents that dependency. |
 
-From empty rows, a constant bound on exports per source gives O(A + L) counted accesses for L distinct links. Context creation, imports and reactivation incur separate costs.
+The counted accesses total O(A + S + ΔP). From empty rows, a constant bound on exports per source reduces this to O(A + S). Context creation, imports and reactivation incur separate costs.
 
 ## Space complexity
 
@@ -101,12 +101,15 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Transfer::offer` | Insert each export twice | Descriptor offers, work only |
 | `Transfer::publish` | Call `offer` twice in a row for each consumer | Descriptor offers, work only |
 | `Transfer::subscribe` | Skip the first existing export | Descriptor closure |
+| `Transfer::subscribe` | Insert an existing consumer again | Descriptor offers, work only |
+| `Transfer::subscribe` | Insert a new consumer twice | Descriptor offers, work only |
 | `Transfer::subscribe` | Read each export twice | Descriptor reads, work only |
 | `Subscriptions::announce` | Drop the active reader | Notifications |
 | `Subscriptions::announce` | Keep the cache although the active reader projected the row | Notifications |
 | `Subscriptions::announce` | Clear the cache whenever the active reader stays subscribed | Cache clears, work only |
 | `Subscriptions::announce` | Return from a phased announcement without storing its phase or waking readers | Phased delivery |
 | `Subscriptions::announce` | Return without waking readers of a prototype | Notifications |
+| `Subscriptions::announce` | Forget the active projection when the stored delivery already covers the phase | Notifications |
 | `Execution::delivery` | Queue the initial phase | Phased delivery |
 | `Subscriptions::finish_evaluation` | Keep the evaluation number | Cache clears, work only |
 | `Fact::key` | Store prototype facts in the origin rows | Fact addresses |
@@ -120,6 +123,8 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `deliver_demand` | Deliver no demand to the return sites | `optimization_test::integers::bitwise_operands_compute_in_32_bit_registers` |
 | `Width::join` | Keep the left width when no integer holds both | Monotone updates |
 | `Interval::coverage` | Prefer signed integers | Integer coverage |
+| `Interval::coverage` | Return the input as its envelope | Integer coverage |
+| `Interval::coverage` | Use the unsigned range as the envelope where a signed integer also fits | Integer coverage |
 | `Integer::exact_common` | Ignore the left operand’s range | Integer joins |
 | `Absence::refine` | Keep all states after a false loose test | Absence tests |
 | `join_records` | Join the left field type with itself | Record fields |

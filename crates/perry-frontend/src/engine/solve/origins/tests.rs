@@ -22,6 +22,13 @@ pub(super) fn inspect<R>(
     let resources = std::mem::take(&mut source.resources);
     let mut solver = Solver::new(&ctx, &source, &index, &decls, &mut types);
     let (init, _) = solver.infer(exports, resources).unwrap();
+    for id in solver.instances.ids() {
+        let scope = &solver.facts.origins.scopes[id];
+        assert!(
+            scope.transfers.is_empty() || !solver.inst_superseded.contains(id.index()),
+            "a retired instance keeps its transfers"
+        );
+    }
     check(&mut solver, init)
 }
 

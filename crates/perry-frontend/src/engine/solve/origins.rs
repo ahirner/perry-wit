@@ -284,6 +284,10 @@ fn same_origin_identity(name: Origin, key: Origin<()>) -> bool {
 }
 
 impl Origins {
+    pub(super) fn retire_instance(&mut self, id: InstanceId) {
+        self.scopes[id].transfers = Default::default();
+    }
+
     pub(super) fn sizes(&self) -> [usize; 5] {
         [
             self.objects.len(),
@@ -430,17 +434,6 @@ impl Reader {
 }
 
 impl Facts {
-    pub(super) fn retire(&mut self, live: &BitSet) {
-        for id in self.origins.scopes.ids() {
-            if !live.contains(id.index()) {
-                self.origins.scopes[id].transfers = Default::default();
-            }
-        }
-        let origins = &self.origins;
-        self.subscriptions
-            .retain(|reader| live.contains(reader.site(origins).0.index()));
-    }
-
     pub(super) fn include_callbacks(&self, work: &mut Worklist) {
         if work.is_empty() {
             return;

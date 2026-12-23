@@ -19,6 +19,9 @@ impl Integer {
     }
 }
 impl Interval {
+    pub open spec fn enveloped(self, out: Self) -> bool {
+        forall |w: Self| #[trigger] w.le(out) <==> forall |c: Integer| self.le(#[trigger] c.range()) ==> w.le(c.range())
+    }
     pub open spec fn narrowest(self, out: Option<Integer>) -> bool {
         match out {
             Some(x) => self.le(x.range()) && (self.lower < 0) == (x.range().lower < 0)
@@ -27,11 +30,9 @@ impl Interval {
         }
     }
 }
-proof fn accumulator_has_no_register() ensures (Interval { lower: 1, upper: 36472996377170786403 }).narrowest(None) {}
 pub open spec fn common(a: Integer, b: Integer, out: Option<Integer>) -> bool {
     match out {
-        Some(x) => a.range().le(x.range()) && b.range().le(x.range())
-            && forall |y: Integer| a.range().le(#[trigger] y.range()) && b.range().le(y.range()) ==> x.range().le(y.range()),
+        Some(x) => forall |y: Integer| x.range().le(#[trigger] y.range()) <==> a.range().le(y.range()) && b.range().le(y.range()),
         None => forall |y: Integer| !(a.range().le(#[trigger] y.range()) && b.range().le(y.range())),
     }
 }

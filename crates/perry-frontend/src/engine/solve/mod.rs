@@ -60,6 +60,7 @@ use pliron::context::Context;
 use property::{Change, Property};
 pub(crate) use protocol::{IteratorTargets, Runtime};
 pub(crate) use runtime::GeneratedCalls;
+use runtime::Iteration;
 use rustc_hash::FxHashMap as HashMap;
 pub(crate) use sites::Invocation;
 pub(super) use sites::PropertyCall;
@@ -703,11 +704,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             } else if self.inst_superseded.insert(idx) {
                 self.inst_sites[id].0.clear();
+                self.facts.origins.retire_instance(id);
                 retired = true;
             }
         }
         if retired {
-            self.facts.retire(&live);
+            let origins = &self.facts.origins;
+            self.facts
+                .subscriptions
+                .retain(|reader| live.contains(reader.site(origins).0.index()));
         }
         self.facts.include_callbacks(&mut self.worklist);
     }
