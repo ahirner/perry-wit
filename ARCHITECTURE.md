@@ -75,6 +75,8 @@ An origin names an allocation, an input, a deferred read or a call outcome. An o
 
 An array can share its element layout with another array and still have different holes. Deletions, elisions and writes that can extend the length contribute possible absences to the array's origin. Iteration queries those absences through the same call substitutions as a field read.
 
+Each value also carries the range of integers that it can hold. Assignments, arguments and returned values join their range into the target, and a comparison narrows a binding until its next write. Exports, callbacks and boxed calls supply no range, so their parameters can hold any number. An array keeps properties only if the range of a written key leaves the dense indices. The [propagation law](proofs/README.md) covers these joins.
+
 A local that saves an unknown object gives it a stable name without proving freshness. Reads project known members and keep an open result for unknown ones. Exposure follows stored references, including later additions. Every exposed object sees the same residual writes in its scope. Looking up one method on an unknown receiver therefore needs no scan of unrelated exposed objects.
 
 A closure refers to the bindings it captures, including module bindings. An unknown call can retain the callee, receiver and arguments. Following their references exposes the captured values and any later replacements. A sibling closure can still keep other bindings private.
