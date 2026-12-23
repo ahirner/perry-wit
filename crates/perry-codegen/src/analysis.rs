@@ -12,7 +12,7 @@ use pliron::{
     r#type::TypeHandle,
 };
 
-/// Collect functions reachable from boundary exports and module initialization, preserving
+/// Collect functions reachable from exports, initialization and cleanup jobs, preserving
 /// source order for deterministic dispatch IDs.
 pub(crate) fn reachable_functions(
     ctx: &Context,

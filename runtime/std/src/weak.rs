@@ -23,9 +23,23 @@ pub(crate) struct Collection {
     pub(crate) is_set: bool,
 }
 
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_can_be_held_weakly(key: *mut u8) -> bool {
+    crate::json::is_object(key) || crate::json::unregistered_symbol(key)
+}
+
 fn identity(key: *mut u8) -> Option<*mut u8> {
-    (crate::json::is_object(key) || crate::json::unregistered_symbol(key))
-        .then(|| crate::json::identity(key))
+    std_can_be_held_weakly(key).then(|| crate::json::identity(key))
+}
+
+/// # Safety
+/// Every word in `value` must be a strong pointer or null.
+unsafe fn alloc_pointers<T>(value: T) -> *mut T {
+    unsafe {
+        let link = alloc_shaped(size_of::<T>() as u32, POINTERS).cast::<T>();
+        link.write(value);
+        link
+    }
 }
 
 fn keep_alive(key: *mut u8) {
@@ -38,11 +52,7 @@ fn keep_alive(key: *mut u8) {
     if kept.entry(key).is_none() {
         kept.insert(key, ptr::null_mut(), |entry| {
             // SAFETY: every field of a kept entry is a strong pointer or null.
-            unsafe {
-                let link = alloc_shaped(size_of::<Entry>() as u32, POINTERS).cast::<Entry>();
-                link.write(entry);
-                link
-            }
+            unsafe { alloc_pointers(entry) }
         });
     }
 }

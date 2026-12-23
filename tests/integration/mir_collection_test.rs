@@ -37,13 +37,18 @@ fn finalization_keeps_holdings_and_runs_once_after_the_last_strong_owner_disappe
 const owners = [{ id: 1 }];
 const reference = new WeakRef(owners[0]);
 let total = 0;
-const registry = new FinalizationRegistry<{ amount: number }>(held => {
+const registry = new FinalizationRegistry<{ amount: number }>(function(this: unknown, held) {
+    if (this !== undefined || arguments.length !== 1) throw new Error("wrong callback arguments");
     if (reference.deref() !== undefined) throw new Error("target still live");
     total += held.amount;
     queueMicrotask(() => { total++; });
 });
 export async function run(step: number): Promise<number> {
-    if (step === 0) registry.register(owners[0], { amount: 41 }, owners[0]);
+    if (step === 0) {
+        const discarded = new FinalizationRegistry<number>(n => { total += n; });
+        discarded.register(owners[0], 100);
+        registry.register(owners[0], { amount: 41 }, discarded);
+    }
     if (step === 1) owners.length = 0;
     await 0;
     return total;
@@ -62,20 +67,28 @@ export async function run(step: number): Promise<number> {
 }
 
 #[test]
-fn finalization_can_cancel_another_ready_cell_during_cleanup() {
+fn finalization_can_cancel_pending_cells_and_defer_new_registrations_during_cleanup() {
     let mut program = Program::checked(
         r#"
-const token = {};
+const token = Symbol("shared");
 let calls = 0;
 const registry = new FinalizationRegistry<number>(amount => {
     calls += registry.unregister(token) ? amount : 100;
     throw new Error("cleanup");
 });
+const other = new FinalizationRegistry<number>(amount => {
+    calls += amount;
+    if (amount === 2) {
+        const next = {};
+        other.register(next, 1, next);
+    }
+});
 export function run(step: number): number {
     if (step === 0) {
         const target = {};
-        registry.register(target, 42, token);
-        registry.register(target, 42, token);
+        registry.register(target, 40, token);
+        registry.register(target, 40, token);
+        other.register(target, 2, token);
     }
     return calls;
 }
@@ -85,7 +98,8 @@ export function run(step: number): number {
     program.stress_collection(true);
     assert_eq!(program.throwing("run", 0.0), (0.0, 0));
     assert_eq!(program.throwing("run", 1.0), (42.0, 0));
-    assert_eq!(program.throwing("run", 2.0), (42.0, 0));
+    assert_eq!(program.throwing("run", 2.0), (43.0, 0));
+    assert_eq!(program.throwing("run", 3.0), (43.0, 0));
 }
 
 #[test]

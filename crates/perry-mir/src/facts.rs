@@ -111,7 +111,7 @@ impl Declared {
     }
 }
 
-/// Functions the host or the runtime enters: exports, the module initializer and `main`.
+/// Entry points the host or runtime can reach without an incoming MIR call.
 fn is_entry(ctx: &Context, function: &FuncOp) -> bool {
     let name = function.get_symbol_name(ctx);
     crate::calls::is_exported(ctx, function)

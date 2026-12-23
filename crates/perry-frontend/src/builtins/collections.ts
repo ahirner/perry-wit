@@ -1,7 +1,9 @@
 declare function json_has_brand(value: unknown, name: string): boolean;
+declare function json_object_to_string_plain(value: unknown): string;
 
 function incompatibleCollection<T>(receiver: T, member: string): never {
-  throw new TypeError("Method " + member + " called on incompatible receiver " + shown(receiver));
+  const label = isObject(receiver) ? json_object_to_string_plain(receiver) : String(receiver);
+  throw new TypeError("Method " + member + " called on incompatible receiver " + label);
 }
 
 export function initializeMap<I>(this: unknown, entries: I): void {
@@ -436,6 +438,7 @@ export function weakRefDeref(this: unknown) {
   return weak_ref_deref(this);
 }
 
+declare function can_be_held_weakly(value: unknown): boolean;
 declare function finalization_new(callback: unknown): FinalizationRegistry<unknown>;
 declare function finalization_register(registry: unknown, target: unknown, held: unknown, token: unknown): void;
 declare function finalization_unregister(registry: unknown, token: unknown): boolean;
@@ -448,10 +451,17 @@ export function finalizationRegistryCall(): never {
   throw new TypeError("Constructor FinalizationRegistry requires 'new'");
 }
 
+function requireUnregisterToken(token: unknown): void {
+  if (!can_be_held_weakly(token)) throw new TypeError("Invalid unregisterToken ('" + String(token) + "')");
+}
+
 export function finalizationRegister(this: unknown, target: unknown, held: unknown, token: unknown = undefined): void {
   if (!json_has_brand(this, "FinalizationRegistry")) {
     return incompatibleCollection(this, "FinalizationRegistry.prototype.register");
   }
+  if (!can_be_held_weakly(target)) throw new TypeError("FinalizationRegistry.prototype.register: invalid target");
+  if (target === held) throw new TypeError("FinalizationRegistry.prototype.register: target and holdings must not be same");
+  if (token !== undefined) requireUnregisterToken(token);
   finalization_register(this, target, held, token);
 }
 
@@ -459,5 +469,6 @@ export function finalizationUnregister(this: unknown, token: unknown): boolean {
   if (!json_has_brand(this, "FinalizationRegistry")) {
     return incompatibleCollection(this, "FinalizationRegistry.prototype.unregister");
   }
+  requireUnregisterToken(token);
   return finalization_unregister(this, token);
 }

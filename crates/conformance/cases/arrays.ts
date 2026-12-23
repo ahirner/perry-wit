@@ -323,6 +323,8 @@ console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length,
   const target = {};
   const token = Symbol("group");
   const unregister = FinalizationRegistry.prototype.unregister;
+  const impostor = Object.create(registry);
+  Object.defineProperty(impostor, Symbol.toStringTag, { get() { throw new Error("read tag"); } });
   console.log("registry", Object.prototype.toString.call(registry),
     registry.register(target, "first", token), registry.register(Symbol("local"), "second", token),
     registry.register(target, "third", target), unregister.call(registry, token),
@@ -330,8 +332,8 @@ console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length,
   for (const invalid of [() => (FinalizationRegistry as any)(() => {}),
     () => new FinalizationRegistry(0 as any), () => registry.register(Symbol.for("key"), "value"),
     () => registry.register(target, target as any), () => registry.register(target, "value", null as any),
-    () => registry.unregister(0 as any), () => unregister.call(Object.create(registry), target)]) {
-    try { invalid(); } catch (error) { console.log("registry-error", error instanceof TypeError); }
+    () => registry.unregister(Symbol.for("registered")), () => unregister.call(impostor, target)]) {
+    try { invalid(); } catch (error) { console.log("registry-error", error instanceof TypeError, (error as Error).message); }
   }
 }
 const original = { a: 1, nested: [2, 3] };
