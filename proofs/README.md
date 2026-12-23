@@ -52,3 +52,16 @@ perry-wit violations/accumulator.ts --wit ../wit -o accumulator.wasm && wasmtime
 Each entry in `controls.toml` replaces one fragment of a production file. `replay.py` requires the verifier to reject it. Without work obligations, the work controls must verify and all others fail. The same holds for space. `origin` names the archived mutation that a control adapts to the current representation.
 
 Three archived mutations have no direct counterpart. Transfer returns no scratch buffer, so `retain-inactive` became `duplicate-reader`. Return sites are plain reads, so `reload` became `request-ignores-advance`. Exports are a separate log, so forwarding raw keys from an input is a type-correct edit only in `offer`, where it breaks the export law instead of the work bound.
+
+## Held-out defects
+
+Twelve defects and 18 programs were written against `1c9f5411` by a separate agent and stayed sealed until the laws at `0174d4f8` were final. The defects were replayed on those laws before any revision.
+
+| Outcome | Defects |
+| --- | --- |
+| Rejected with the expected obligation | `wildcard-without-part`, `pairing-ignores-optional`, `extent-assumes-word-slots`, `latest-absence-wins`, `undeclared-field-skipped` |
+| Rejected as semantic, expected as work | `sweep-counts-next-as-seen` |
+| Verified, existing tests fail | `canceled-pinned-by-live` (one unit test), `null-link-defaults` (15 tests do not terminate) |
+| Verified, all tests pass | `chain-first-link`, `payload-slots-compacted`, `iterator-receiver-unexposed`, `retired-transfers-survive` |
+
+The programs behave as on `1c9f5411`. Thirteen match Node, one throws because the parsed JSON does not match its declared type, and four are rejected at compile time.
