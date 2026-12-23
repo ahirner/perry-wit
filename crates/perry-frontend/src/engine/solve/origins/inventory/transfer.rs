@@ -1,15 +1,13 @@
-use super::{InventoryId, Key, PropertySet};
+use super::{InventoryId, Key, log::Log};
 use crate::engine::solve::{Worklist, events::Fact, facts::Subscriptions};
 use crate::engine::types::IdxVec;
-use indexmap::IndexSet;
-use rustc_hash::FxBuildHasher;
 
 #[derive(Default)]
 pub(super) struct Row {
-    pub(super) keys: PropertySet,
+    pub(super) keys: Log<Key>,
     /// The keys as another frame names them. An argument has no name there.
-    exports: PropertySet,
-    consumers: IndexSet<InventoryId, FxBuildHasher>,
+    exports: Log<Key>,
+    consumers: Log<InventoryId>,
 }
 
 #[derive(Default)]
@@ -52,7 +50,7 @@ impl Transfer {
         self.offer(source, key, readers, ready);
         while let Some((source, key)) = self.jobs.pop() {
             for i in 0..self.rows[source].consumers.len() {
-                let target = self.rows[source].consumers[i];
+                let target = self.rows[source].consumers.read(i);
                 self.offer(target, key, readers, ready);
             }
         }
@@ -68,7 +66,7 @@ impl Transfer {
     ) {
         if self.rows[source].consumers.insert(target) {
             for i in 0..self.rows[source].exports.len() {
-                let key = self.rows[source].exports[i];
+                let key = self.rows[source].exports.read(i);
                 self.publish(target, key, readers, ready);
             }
         }

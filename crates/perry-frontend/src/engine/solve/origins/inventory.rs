@@ -3,6 +3,7 @@ use super::*;
 use crate::engine::types::InventoryId;
 
 mod graph;
+mod log;
 mod transfer;
 use transfer::{Row, Transfer};
 
@@ -87,7 +88,7 @@ impl Solver<'_, '_> {
                 self.facts
                     .subscriptions
                     .project(reader, Fact::Inventory(id));
-                keys.extend(&self.facts.origins.inventories.transfer.rows[id].keys);
+                keys.extend(self.facts.origins.inventories.transfer.rows[id].keys.iter());
             }
             let entry = self.facts.subscriptions.cache.entry(bases).or_default();
             entry.inventory[i] = Some(keys.into_iter().collect());

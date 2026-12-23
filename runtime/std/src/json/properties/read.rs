@@ -169,7 +169,8 @@ pub(crate) extern "C" fn accessor(pair: Json, write: bool) -> Json {
     if tag(pair) != MEMBER {
         return null_mut();
     }
-    member_value(if write { setter(pair) } else { data(pair) })
+    // SAFETY: a `MEMBER` slot holds a value and a setter.
+    member_value(unsafe { pointer(pair, if write { member::SETTER } else { member::VALUE }) })
 }
 
 /// A miss leaves key conversion, virtual properties and getter calls to ordinary lookup.
