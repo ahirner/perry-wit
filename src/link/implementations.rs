@@ -1,10 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Functions with a selected variant, and the variant itself, mapped to the body they run.
+/// Functions with a selected variant, and the variant itself, mapped to that variant.
 #[derive(Default)]
 pub(crate) struct Implementations(pub(super) BTreeMap<u32, u32>);
 
 impl Implementations {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires self.sound(), returns self.runs(function)))]
+    pub(super) fn of(&self, function: u32) -> u32 {
+        self.0.get(&function).copied().unwrap_or(function)
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(out => requires old(self).sound(), ensures out ==> old(self).selected(*final(self), generic, variant)))]
     pub(super) fn select(&mut self, generic: u32, variant: u32) -> bool {
         self.assign(variant, variant) && self.assign(generic, variant)
@@ -25,8 +30,9 @@ impl Implementations {
         linked: &BTreeSet<u32>,
         reachable: &mut BTreeSet<u32>,
     ) -> Option<u32> {
-        if !linked.contains(&call) && reachable.insert(call) {
-            Some(call)
+        let function = self.of(call);
+        if !linked.contains(&function) && reachable.insert(function) {
+            Some(function)
         } else {
             None
         }
