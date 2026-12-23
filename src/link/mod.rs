@@ -23,6 +23,7 @@ use wasmparser::Validator;
 
 pub(crate) mod canonical;
 mod data_relocations;
+mod implementations;
 pub(crate) mod libraries;
 mod parsed;
 mod signatures;
@@ -359,11 +360,6 @@ pub(crate) fn link_helpers_with(
             prep.helper_defined_indices
                 .insert(orig, current_helper_func_idx);
             current_helper_func_idx += 1;
-        }
-        for (&original, &variant) in &prep.lib.specializations {
-            if let Some(&index) = prep.helper_defined_indices.get(&variant) {
-                prep.helper_defined_indices.insert(original, index);
-            }
         }
         for entry in &prep.entries {
             let orig_idx = prep

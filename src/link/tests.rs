@@ -4,18 +4,16 @@ mod json;
 mod memory;
 mod time;
 
-pub(super) const FULL_RUNTIME: perry_codegen::RuntimeFeatures = perry_codegen::RuntimeFeatures {
-    error_views: true,
-    boxed_elements: perry_codegen::BoxedElements::All,
-    user_prototypes: true,
-    builtin_tags: true,
-    unpaired_surrogates: true,
-};
-
 pub(super) fn unlinked(wasm: Vec<u8>) -> perry_codegen::Unlinked {
     perry_codegen::Unlinked {
         wasm,
-        features: FULL_RUNTIME,
+        features: perry_codegen::RuntimeFeatures {
+            error_views: true,
+            boxed_elements: perry_codegen::BoxedElements::All,
+            user_prototypes: true,
+            builtin_tags: true,
+            unpaired_surrogates: true,
+        },
     }
 }
 
