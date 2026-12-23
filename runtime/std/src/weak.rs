@@ -1,7 +1,7 @@
 use crate::json::tag;
 use core::{ptr, slice};
 use perry_rt_sys::{
-    TYPE_ERROR, alloc_zeroed,
+    TYPE_ERROR, alloc_shaped, alloc_zeroed,
     ephemeron::Entry,
     json::{
         FROZEN, NODE_FLAGS, NON_EXTENSIBLE, SEALED,
@@ -11,6 +11,8 @@ use perry_rt_sys::{
     messages::{self, Message},
     object, raise_static,
 };
+
+const POINTERS: &[u32] = &[size_of::<*mut Entry>() as u32, 1, 0];
 
 #[repr(C)]
 pub(crate) struct Collection {
@@ -34,10 +36,12 @@ fn keep_alive(key: *mut u8) {
     let kept = unsafe { &mut *rooted_table(slot) };
     if kept.entry(key).is_none() {
         kept.insert(key, ptr::null_mut(), |entry| {
-            // Trace the key unconditionally until the task drops this table.
-            let link = object!(Entry; key, next);
-            unsafe { link.write(entry) };
-            link
+            // SAFETY: every field of a kept entry is a strong pointer or null.
+            unsafe {
+                let link = alloc_shaped(size_of::<Entry>() as u32, POINTERS).cast::<Entry>();
+                link.write(entry);
+                link
+            }
         });
     }
 }
@@ -150,9 +154,8 @@ impl Collection {
         } else {
             unsafe { slice::from_raw_parts(self.buckets, self.capacity) }
         };
-        const STRIDE: usize = size_of::<*mut Entry>();
-        self.buckets =
-            unsafe { alloc_zeroed((capacity * STRIDE) as u32, &[STRIDE as u32, 1, 0]).cast() };
+        let bytes = capacity * size_of::<*mut Entry>();
+        self.buckets = unsafe { alloc_zeroed(bytes as u32, POINTERS).cast() };
         self.capacity = capacity;
         self.count = 0;
         for &head in previous {
