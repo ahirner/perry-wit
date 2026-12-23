@@ -120,6 +120,13 @@ pub fn alloc(size: u32) -> *mut u8 {
     unsafe { imports::perry_alloc(size) }
 }
 
+pub fn new_integer(bits: u64, signed: bool) -> *mut layout::Integer {
+    let result = alloc(layout::bigint::SIZE).cast::<layout::Integer>();
+    // SAFETY: fresh storage for the inline magnitude, with no trailing limbs.
+    unsafe { result.write(layout::Integer::from_bits(bits, signed)) };
+    result
+}
+
 /// Copy bytes into fresh task storage.
 pub fn copy_bytes(bytes: &[u8]) -> &'static mut [u8] {
     let len = bytes.len();

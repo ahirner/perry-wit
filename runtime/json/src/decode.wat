@@ -1,22 +1,21 @@
 ;; Descriptor decoding is atomic: allocations do not collect, and the caller owns the safepoint.
-;; Decode returns payload bits, delayed failure/status, and a NumericType tag.
+;; Decode returns payload bits and a delayed failure/status.
 ;; Input sections are selected before parsing; mode carries the native-copy plan address.
 (module
   (import "env" "memory" (memory 0))
   (import "__perry_helper" "perry_alloc_shaped" (func $allocate (param i32 i32) (result i32)))
-  (import "__perry_helper" "perry_store_slot" (func $store (param i32 i32 i64 i32)))
   (import "__perry_helper" "perry_absent_bits" (func $absent-bits (param i32 i32) (result i64)))
   @input.NATIVE@
-  (import "__perry_helper" "perry_array_slot" (func $slot (param i32 i32 i32) (result i32)))
+  (import "__perry_helper" "perry_array_slot" (func $slot (param i32 i32) (result i32)))
   (import "__perry_helper" "perry_field_present" (func $field-present (param i32 i32) (result i32)))
-  (import "__perry_helper" "perry_copy_value" (func $copy-value (param i32 i32 i64 i32 i32) (result i32)))
+  (import "__perry_helper" "perry_copy_value" (func $copy-value (param i32 i32 i64 i32) (result i32)))
   @input.END_NATIVE@
   (import "__perry_helper" "perry_status" (func $status (result i32)))
   (import "__perry_helper" "perry_exception_new" (func $exception (param i32 i32 i64) (result i32)))
   (import "__perry_helper" "perry_exception_raise" (func $raise (param i32) (result i32)))
   (import "__perry_helper" "perry_string_compare" (func $string-compare (param i32 i32) (result i32)))
   (import "__perry_helper" "perry_array_new_typed" (func $array-new (param i32 i32) (result i32)))
-  (import "__perry_helper" "perry_append_slot" (func $append (param i32 i32 i64 i32)))
+  (import "__perry_helper" "perry_append_slot" (func $append (param i32 i32 i64)))
   (import "__perry_helper" "perry_array_hole" (func $array-hole (param i32 i32 i32)))
   (import "__perry_helper" "std_json_data" (func $graph-data (param i32) (result i32)))
   (import "__perry_helper" "std_json_snapshot" (func $graph-snapshot (param i32) (result i32)))
@@ -57,14 +56,13 @@
   (func $metadata (param $schema i32) (result i32)
     (i32.add (local.get $schema) (i32.add (i32.const 8) (i32.mul (i32.load offset=4 (local.get $schema)) (i32.const 12)))))
 
-  (func $missing (param $schema i32) (param $omitted i32) (result i64 i32 i32)
-    (local $tag i32)
+  (func $missing (param $schema i32) (param $omitted i32) (result i64 i32)
     (if (i32.and (local.get $schema) (i32.const @descriptor.ABSENCE_MASK@))
       (then
-        (local.set $tag (select (i32.const @numeric.OMITTED@) (i32.const @numeric.UNDEFINED@) (local.get $omitted)))
-        (return (call $absent-bits (local.get $schema) (local.get $tag))
-          (i32.eqz (i32.and (local.get $schema) (i32.const @descriptor.UNDEFINED_ALLOWED@))) (local.get $tag))))
-    (i64.const 0) (i32.ne (i32.load (local.get $schema)) (i32.const @descriptor.JSON_VALUE@)) (i32.const 0))
+        (return (call $absent-bits (local.get $schema)
+            (select (i32.const @descriptor.OMITTED_REF@) (i32.const @descriptor.UNDEFINED_REF@) (local.get $omitted)))
+          (i32.eqz (i32.and (local.get $schema) (i32.const @descriptor.UNDEFINED_ALLOWED@))))))
+    (i64.const 0) (i32.ne (i32.load (local.get $schema)) (i32.const @descriptor.JSON_VALUE@)))
 
   (func $record-new (param $schema i32) (param $flags i32) (result i32)
     (local $metadata i32) (local $object i32)
@@ -79,10 +77,10 @@
     (i32.add (local.get $schema) (i32.add (i32.const @descriptor.FIELDS@) (i32.mul (local.get $index) (i32.const @descriptor.FIELD_SIZE@)))))
 
   (func $record (param $schema i32) (param $source i32) (param $mode i32) (param $first i32) (param $tuple i32)
-    (result i64 i32 i32)
+    (result i64 i32)
     (local $count i32) (local $metadata i32) (local $table i32) (local $object i32) (local $errors i32)
     (local $index i32) (local $field i32) (local $child i32) (local $slot i32) (local $plan i32)
-    (local $bits i64) (local $tag i32) (local $failed i32) (local $remaining i32) (local $residue i32)
+    (local $bits i64) (local $failed i32) (local $remaining i32) (local $residue i32)
     (local $input i32) (local $entry i32) (local $source-schema i32) (local $present i32)
     (local.set $count (i32.load offset=4 (local.get $schema)))
     (local.set $metadata (call $metadata (local.get $schema)))
@@ -95,8 +93,8 @@
         (local.set $field (call $field (local.get $schema) (local.get $index)))
         (local.set $child (i32.load offset=@descriptor.FIELD_SCHEMA@ (local.get $field)))
         (call $missing (local.get $child) (i32.const 1))
-        local.set $tag local.set $failed local.set $bits
-        (call $store (local.get $child) (i32.add (local.get $object) (i32.load offset=@descriptor.FIELD_OFFSET@ (local.get $field))) (local.get $bits) (local.get $tag))
+        local.set $failed local.set $bits
+        (i64.store (i32.add (local.get $object) (i32.load offset=@descriptor.FIELD_OFFSET@ (local.get $field))) (local.get $bits))
         (if (i32.eqz (local.get $tuple))
           (then (i32.store8 (i32.add (local.get $errors) (local.get $index)) (local.get $failed))))
         (local.set $index (i32.add (local.get $index) (i32.const 1)))
@@ -113,9 +111,9 @@
               (then
                 (local.set $field (call $field (local.get $schema) (local.get $index)))
                 (local.set $child (i32.load offset=@descriptor.FIELD_SCHEMA@ (local.get $field)))
-                (call $decode (local.get $child) (i64.extend_i32_u (local.get $source)) (local.get $mode) (i32.const 0) (i32.const 1))
-                local.set $tag local.set $failed local.set $bits
-                (call $store (local.get $child) (i32.add (local.get $object) (i32.load offset=@descriptor.FIELD_OFFSET@ (local.get $field))) (local.get $bits) (local.get $tag))
+                (call $decode (local.get $child) (i64.extend_i32_u (local.get $source)) (local.get $mode) (i32.const 1))
+                local.set $failed local.set $bits
+                (i64.store (i32.add (local.get $object) (i32.load offset=@descriptor.FIELD_OFFSET@ (local.get $field))) (local.get $bits))
                 (local.set $slot (i32.add (local.get $errors) (local.get $index)))
                 (local.set $remaining (i32.add (i32.sub (local.get $remaining) (i32.load8_u (local.get $slot))) (local.get $failed)))
                 (i32.store8 (local.get $slot) (local.get $failed)))
@@ -125,7 +123,7 @@
             (br $members)))
         (call $cursor-record (local.get $source) (local.get $object))
         (call $cursor-consume (local.get $source) (i32.const 125))
-        (return (i64.extend_i32_u (local.get $object)) (i32.ne (local.get $remaining) (i32.const 0)) (i32.const 0))))
+        (return (i64.extend_i32_u (local.get $object)) (i32.ne (local.get $remaining) (i32.const 0)))))
     @input.END_CURSOR@
     (local.set $index (i32.const 0))
     (block $fields-done
@@ -133,20 +131,20 @@
         (br_if $fields-done (i32.ge_u (local.get $index) (local.get $count)))
         (local.set $field (call $field (local.get $schema) (local.get $index)))
         (local.set $child (i32.load offset=@descriptor.FIELD_SCHEMA@ (local.get $field)))
-        (block $decoded (result i64 i32 i32)
+        (block $decoded (result i64 i32)
           @input.NATIVE@
           (local.set $entry (i32.add (local.get $mode) (i32.add (i32.const 8) (i32.mul (local.get $index) (i32.const 8)))))
           (local.set $plan (i32.load (local.get $entry)))
           (if (i32.eqz (local.get $plan)) (then (call $missing (local.get $child) (i32.const 1)) (br $decoded)))
           (call $decode (local.get $child) (i64.extend_i32_u (i32.add (local.get $source) (i32.load offset=4 (local.get $entry))))
-            (local.get $plan) (i32.const 0)
+            (local.get $plan)
             (select (i32.const @descriptor.COPY_ELEMENT@) (i32.const @descriptor.COPY_FIELD@) (local.get $tuple)))
           (br $decoded)
           @input.END_NATIVE@
           @input.CURSOR@
           (if (i32.eq (call $cursor-byte (local.get $source)) (i32.const 93))
             (then (call $missing (local.get $child) (i32.const 0)) (br $decoded)))
-          (call $decode (local.get $child) (i64.extend_i32_u (local.get $source)) (local.get $mode) (i32.const 0) (i32.const 2))
+          (call $decode (local.get $child) (i64.extend_i32_u (local.get $source)) (local.get $mode) (i32.const 2))
           (if (i32.eq (call $cursor-byte (local.get $source)) (i32.const 44))
             (then (call $cursor-consume (local.get $source) (i32.const 44))))
           (br $decoded)
@@ -155,17 +153,17 @@
           (if (local.get $tuple)
             (then (local.set $input (call $graph-element (local.get $source) (local.get $first))))
             (else (local.set $input (call $graph-field (local.get $source) (i32.load (local.get $field))))))
-          (call $decode (local.get $child) (i64.extend_i32_u (local.get $input)) (local.get $mode) (i32.const 0) (i32.const 0))
+          (call $decode (local.get $child) (i64.extend_i32_u (local.get $input)) (local.get $mode) (i32.const 0))
           (br $decoded)
           @input.END_GRAPH@
-          (i64.const 0) (i32.const 0) (i32.const 0))
-        local.set $tag local.set $failed local.set $bits
+          (i64.const 0) (i32.const 0))
+        local.set $failed local.set $bits
         @input.IMMEDIATE@
         (if (local.get $failed)
-          (then (return (i64.const 0) (local.get $failed) (i32.const 0))))
+          (then (return (i64.const 0) (local.get $failed))))
         @input.END_IMMEDIATE@
         (local.set $remaining (i32.or (local.get $remaining) (local.get $failed)))
-        (call $store (local.get $child) (i32.add (local.get $object) (i32.load offset=@descriptor.FIELD_OFFSET@ (local.get $field))) (local.get $bits) (local.get $tag))
+        (i64.store (i32.add (local.get $object) (i32.load offset=@descriptor.FIELD_OFFSET@ (local.get $field))) (local.get $bits))
         @input.GRAPH@
         (if (local.get $tuple)
           (then (local.set $first (i32.add (local.get $first) (i32.const 1)))))
@@ -210,31 +208,30 @@
       (else (call $record-retain (local.get $object) (local.get $source) (local.get $table) (local.get $count))))
     @input.END_GRAPH@
     @input.END_PARSED@
-    (i64.extend_i32_u (local.get $object)) (local.get $remaining) (i32.const 0))
+    (i64.extend_i32_u (local.get $object)) (local.get $remaining))
 
   @input.GRAPH@
   (func (export "json_array_append") (param $array i32) (param $schema i32) (param $value i32) (result i32)
-    (local $bits i64) (local $failed i32) (local $tag i32)
-    (call $decode (i32.load offset=4 (local.get $schema)) (i64.extend_i32_u (local.get $value)) (i32.const 0) (i32.const 0) (i32.const 0))
-    local.set $tag local.set $failed local.set $bits
+    (local $bits i64) (local $failed i32)
+    (call $decode (i32.load offset=4 (local.get $schema)) (i64.extend_i32_u (local.get $value)) (i32.const 0) (i32.const 0))
+    local.set $failed local.set $bits
     (if (i32.eqz (local.get $failed))
-      (then (call $append (local.get $array) (i32.load offset=8 (local.get $schema)) (local.get $bits) (local.get $tag))))
+      (then (call $append (local.get $array) (i32.load offset=8 (local.get $schema)) (local.get $bits))))
     (local.get $failed))
   @input.END_GRAPH@
 
   (func $array (param $schema i32) (param $source i32) (param $mode i32) (param $first i32) (param $dictionary i32)
-    (result i64 i32 i32)
+    (result i64 i32)
     (local $child i32) (local $elements i32) (local $array i32) (local $keys i32) (local $index i32)
-    (local $plan i32) (local $source-elements i32)
+    (local $plan i32)
     (local $slot i32) (local $key i32) (local $object i32) (local $value-schema i32)
-    (local $bits i64) (local $tag i32) (local $failed i32) (local $errors i32) (local $length i32)
+    (local $bits i64) (local $failed i32) (local $errors i32) (local $length i32)
     (local $position i32) (local $count i32)
     (local.set $child (i32.load offset=4 (local.get $schema)))
     (local.set $elements (i32.load offset=8 (local.get $schema)))
     (local.set $array (call $array-new (i32.const 0) (local.get $elements)))
     @input.NATIVE@
     (local.set $plan (i32.load offset=8 (local.get $mode)))
-    (local.set $source-elements (i32.load offset=8 (i32.and (i32.load offset=4 (local.get $mode)) (i32.const @descriptor.SCHEMA_MASK@))))
     @input.END_NATIVE@
     @input.GRAPH@
     (if (local.get $dictionary)
@@ -266,9 +263,9 @@
         (loop $item
           (block $read
             @input.NATIVE@
-            (local.set $slot (call $slot (local.get $source) (local.get $index) (local.get $source-elements)))
-            (call $decode (local.get $child) (i64.extend_i32_u (local.get $slot)) (local.get $plan) (i32.const 0) (i32.const @descriptor.COPY_ELEMENT@))
-            local.set $tag local.set $failed local.set $bits
+            (local.set $slot (call $slot (local.get $source) (local.get $index)))
+            (call $decode (local.get $child) (i64.extend_i32_u (local.get $slot)) (local.get $plan) (i32.const @descriptor.COPY_ELEMENT@))
+            local.set $failed local.set $bits
             (br $read)
             @input.END_NATIVE@
             @input.GRAPH@
@@ -276,14 +273,13 @@
               (then
                 (local.set $key (i32.load (i32.add (i32.load offset=@array.DATA@ (local.get $keys)) (i32.mul (local.get $index) (i32.const 8)))))
                 (call $decode (local.get $value-schema) (i64.extend_i32_u (call $graph-field (local.get $source) (local.get $key)))
-                  (local.get $mode) (i32.const 0) (i32.const 0))
-                local.set $tag local.set $failed local.set $bits
-                (if (local.get $failed) (then (return (i64.const 0) (local.get $failed) (i32.const 0))))
+                  (local.get $mode) (i32.const 0))
+                local.set $failed local.set $bits
+                (if (local.get $failed) (then (return (i64.const 0) (local.get $failed))))
                 (local.set $object (call $record-new (local.get $child) (i32.const 0)))
                 (i64.store offset=@record.HEADER@ (local.get $object) (i64.extend_i32_u (local.get $key)))
-                (call $store (local.get $value-schema) (i32.add (local.get $object) (i32.load offset=@descriptor.DICTIONARY_VALUE_OFFSET@ (local.get $child))) (local.get $bits) (local.get $tag))
+                (i64.store (i32.add (local.get $object) (i32.load offset=@descriptor.DICTIONARY_VALUE_OFFSET@ (local.get $child))) (local.get $bits))
                 (local.set $bits (i64.extend_i32_u (local.get $object)))
-                (local.set $tag (i32.const 0))
                 (br $read)))
             ;; A snapshot marks holes `ABSENT`; the decoded array keeps them as holes.
             (if (i32.eqz (i32.load (local.get $index)))
@@ -293,14 +289,14 @@
                 (br $head)))
             @input.END_GRAPH@
             @input.PARSED@
-            (call $decode (local.get $child) (i64.extend_i32_u (local.get $index)) (local.get $mode) (i32.const 0) (i32.const 0))
-            local.set $tag local.set $failed local.set $bits
+            (call $decode (local.get $child) (i64.extend_i32_u (local.get $index)) (local.get $mode) (i32.const 0))
+            local.set $failed local.set $bits
             @input.END_PARSED@)
           @input.IMMEDIATE@
-          (if (local.get $failed) (then (return (i64.const 0) (local.get $failed) (i32.const 0))))
+          (if (local.get $failed) (then (return (i64.const 0) (local.get $failed))))
           @input.END_IMMEDIATE@
           (local.set $errors (i32.or (local.get $errors) (local.get $failed)))
-          (call $append (local.get $array) (local.get $elements) (local.get $bits) (local.get $tag))
+          (call $append (local.get $array) (local.get $elements) (local.get $bits))
           @input.CURSOR@
           (br_if $done (i32.eq (call $cursor-byte (local.get $source)) (i32.const 93)))
           (call $cursor-consume (local.get $source) (i32.const 44))
@@ -318,7 +314,7 @@
     @input.CURSOR@
     (call $cursor-consume (local.get $source) (i32.const 93))
     @input.END_CURSOR@
-    (i64.extend_i32_u (local.get $array)) (local.get $errors) (i32.const 0))
+    (i64.extend_i32_u (local.get $array)) (local.get $errors))
 
   (func $case (param $schema i32) (param $name i32) (result i32)
     (local $index i32) (local $case i32)
@@ -341,7 +337,7 @@
     (i32.store offset=@variant.JSON@ (local.get $object) (local.get $residue))
     (i64.extend_i32_u (local.get $object)))
 
-  (func $variant (param $schema i32) (param $source i32) (param $mode i32) (result i64 i32 i32)
+  (func $variant (param $schema i32) (param $source i32) (param $mode i32) (result i64 i32)
     (local $metadata i32) (local $table i32) (local $case i32) (local $cached i32) (local $position i32)
     (local $child i32) (local $bits i64) (local $failed i32) (local $tag i32) (local $residue i32)
     (local $key i32) (local $saved i32) (local $plan i32) (local $input i32)
@@ -367,8 +363,8 @@
                 (if (local.get $case) (then (local.set $child (i32.load offset=4 (local.get $case)))))))
             (if (local.get $child)
               (then
-                (call $decode (local.get $child) (i64.extend_i32_u (local.get $source)) (local.get $mode) (i32.const 0) (i32.const 1))
-                drop local.set $failed local.set $bits
+                (call $decode (local.get $child) (i64.extend_i32_u (local.get $source)) (local.get $mode) (i32.const 1))
+                local.set $failed local.set $bits
                 (local.set $cached (local.get $case)))
               (else
                 (call $cursor-extra (local.get $source))
@@ -387,12 +383,12 @@
                 (if (local.get $position)
                   (then
                     (local.set $saved (call $cursor-seek (local.get $source) (local.get $position)))
-                    (call $decode (local.get $child) (i64.extend_i32_u (local.get $source)) (local.get $mode) (i32.const 0) (i32.const 1))
-                    drop local.set $failed local.set $bits
+                    (call $decode (local.get $child) (i64.extend_i32_u (local.get $source)) (local.get $mode) (i32.const 1))
+                    local.set $failed local.set $bits
                     (drop (call $cursor-seek (local.get $source) (local.get $saved))))
                   (else
                     (call $missing (local.get $child) (i32.const 0))
-                    drop local.set $failed local.set $bits)))))
+                    local.set $failed local.set $bits)))))
           (else (local.set $bits (i64.const 0)) (local.set $failed (i32.const 0)))))
       (else (local.set $failed (i32.const 1))))
     (local.set $residue (call $cursor-graph (local.get $source)))
@@ -405,11 +401,11 @@
     @input.GRAPH@
     (local.set $tag (call $graph-string (call $graph-member (local.get $source) (i32.load (local.get $table)) (i32.const 0))))
     (local.set $failed (call $status))
-    (if (local.get $failed) (then (return (i64.const 0) (local.get $failed) (i32.const 0))))
+    (if (local.get $failed) (then (return (i64.const 0) (local.get $failed))))
     @input.END_GRAPH@
     (local.set $case (call $case (local.get $schema) (local.get $tag)))
     (if (i32.eqz (local.get $case))
-      (then (return (i64.const 0) (i32.const @descriptor.VARIANT_TAG@) (i32.const 0))))
+      (then (return (i64.const 0) (i32.const @descriptor.VARIANT_TAG@))))
     (local.set $child (i32.load offset=4 (local.get $case)))
     (if (local.get $child)
       (then
@@ -421,49 +417,48 @@
         @input.END_NATIVE@
         @input.GRAPH@
         (local.set $bits (i64.extend_i32_u (call $graph-member (local.get $source) (i32.load offset=8 (local.get $table)) (i32.const 0))))
-        (local.set $tag (i32.const 0))
         @input.END_GRAPH@
-        (call $decode (local.get $child) (local.get $bits) (local.get $plan) (local.get $tag) (i32.const @descriptor.COPY_FIELD@))
-        drop local.set $failed local.set $bits
-        (if (local.get $failed) (then (return (i64.const 0) (local.get $failed) (i32.const 0))))))
+        (call $decode (local.get $child) (local.get $bits) (local.get $plan) (i32.const @descriptor.COPY_FIELD@))
+        local.set $failed local.set $bits
+        (if (local.get $failed) (then (return (i64.const 0) (local.get $failed))))))
     @input.GRAPH@
     (local.set $residue (local.get $source))
     @input.END_GRAPH@
     @input.END_IMMEDIATE@
-    (if (local.get $failed) (then (return (i64.const 0) (local.get $failed) (i32.const 0))))
+    (if (local.get $failed) (then (return (i64.const 0) (local.get $failed))))
     (call $variant-object (i32.load (local.get $metadata)) (i32.load (local.get $case)) (local.get $bits)
       (select (i32.wrap_i64 (local.get $bits)) (i32.const 0) (i32.load offset=8 (local.get $case))) (local.get $residue))
-    (i32.const 0) (i32.const 0))
+    (i32.const 0))
 
-  (func $decode (param $schema i32) (param $bits i64) (param $mode i32) (param $tag i32) (param $position i32)
-    (result i64 i32 i32)
-    (local $source i32) (local $kind i32) (local $flags i32) (local $null i32) (local $failed i32)
+  (func $decode (param $schema i32) (param $bits i64) (param $mode i32) (param $position i32)
+    (result i64 i32)
+    (local $source i32) (local $kind i32) (local $flags i32) (local $null i32) (local $failed i32) (local $absent i32)
     (local $result i32) (local $first i32) (local $array i32) (local $open i32) (local $origin i32)
     (local $count i32) (local $index i32) (local $entry i32) (local $child i32) (local $child-kind i32) (local $byte i32) (local $matches i32)
     (local.set $source (i32.wrap_i64 (local.get $bits)))
     @input.GRAPH@
     (local.set $source (call $graph-data (local.get $source)))
     (local.set $bits (i64.extend_i32_u (local.get $source)))
-    (local.set $tag (i32.const @numeric.OMITTED@))
+    (local.set $absent (i32.const @descriptor.OMITTED_REF@))
     (if (local.get $source)
       (then (if (i32.or (i32.eqz (i32.load (local.get $source)))
           (i32.eq (i32.load (local.get $source)) (i32.const @kind.UNDEFINED@)))
         (then
           (local.set $source (i32.const 0))
-          (local.set $tag (i32.const @numeric.UNDEFINED@))))))
+          (local.set $absent (i32.const @descriptor.UNDEFINED_REF@))))))
     ;; A typed object already in the target layout is the result itself, as in JavaScript.
     (if (local.get $source)
       (then
         (local.set $origin (call $graph-origin (local.get $source) (local.get $schema)))
-        (if (local.get $origin) (then (return (i64.extend_i32_u (local.get $origin)) (i32.const 0) (i32.const 0))))))
+        (if (local.get $origin) (then (return (i64.extend_i32_u (local.get $origin)) (i32.const 0))))))
     @input.END_GRAPH@
     @input.NATIVE@
     ;; The root arrives in registers. Children use slot addresses. A hole has no slot.
     (local.set $result (i32.load (local.get $mode)))
-    (local.set $failed (call $copy-value (local.get $schema) (local.get $mode) (local.get $bits) (local.get $tag) (local.get $position)))
+    (local.set $failed (call $copy-value (local.get $schema) (local.get $mode) (local.get $bits) (local.get $position)))
     (if (i32.ne (local.get $failed) (i32.const @descriptor.COPY_CHILDREN@))
-      (then (return (i64.load offset=@descriptor.VALUE_BITS@ (local.get $result)) (local.get $failed) (i32.load offset=@descriptor.VALUE_TAG@ (local.get $result)))))
-    (local.set $source (i32.load offset=@descriptor.VALUE_BITS@ (local.get $result)))
+      (then (return (i64.load (local.get $result)) (local.get $failed))))
+    (local.set $source (i32.load (local.get $result)))
     @input.END_NATIVE@
     (local.set $flags (i32.and (local.get $schema) (i32.const @descriptor.ABSENCE_MASK@)))
     (local.set $schema (i32.and (local.get $schema) (i32.const @descriptor.SCHEMA_MASK@)))
@@ -472,7 +467,7 @@
     (if (local.get $flags)
       (then
         (if (i32.and (i32.and (i32.eqz (local.get $mode)) (i32.eqz (local.get $source))) (i32.and (local.get $flags) (i32.const @descriptor.UNDEFINED_ALLOWED@)))
-          (then (return (call $absent-bits (local.get $schema) (local.get $tag)) (i32.const 0) (local.get $tag))))
+          (then (return (call $absent-bits (local.get $schema) (local.get $absent)) (i32.const 0))))
         @input.CURSOR@
         (local.set $null (i32.eq (call $cursor-byte (local.get $source)) (i32.const 110)))
         @input.END_CURSOR@
@@ -484,14 +479,14 @@
             @input.CURSOR@
             (call $cursor-discard (local.get $source))
             @input.END_CURSOR@
-            (return (call $absent-bits (local.get $schema) (i32.const @numeric.NULL@)) (i32.const 0) (i32.const @numeric.NULL@))))
+            (return (call $absent-bits (local.get $schema) (i32.const @descriptor.NULL_REF@)) (i32.const 0))))
     ))
     (block $aggregate
       (block $scalar (result i64)
         (block $value (block $string (block $boolean
         (block $unsigned (block $signed (block $number
           (block $invalid (br_table @descriptor.DECODERS@ $invalid (local.get $kind)))
-          (return (i64.const 0) (i32.const @descriptor.TYPE_MISMATCH@) (i32.const 0)))
+          (return (i64.const 0) (i32.const @descriptor.TYPE_MISMATCH@)))
           (br $scalar (i64.reinterpret_f64 (call $@input.MODE@-number (local.get $source)))))
           (br $scalar (call $@input.MODE@-i64 (local.get $source))))
           (br $scalar (call $@input.MODE@-u64 (local.get $source))))
@@ -499,11 +494,11 @@
           (br $scalar (i64.extend_i32_u (call $@input.MODE@-string (local.get $source)))))
         @input.CURSOR@
         (i64.extend_i32_u (call $cursor-value (local.get $source))))
-      (return (call $cursor-failed (local.get $source)) (i32.const 0)))
+      (return (call $cursor-failed (local.get $source))))
         @input.END_CURSOR@
         @input.GRAPH@
         (i64.extend_i32_u (local.get $source)))
-      (return (call $status) (i32.const 0)))
+      (return (call $status)))
         @input.END_GRAPH@
     (if (i32.eq (local.get $kind) (i32.const @descriptor.JSON_VALUE_UNION@))
       (then
@@ -531,28 +526,28 @@
           @input.END_CURSOR@
           (if (local.get $matches)
             (then
-              (call $decode (local.get $child) (local.get $bits) (local.get $mode) (local.get $tag) (local.get $position))
-              drop local.set $failed local.set $bits
-              (if (local.get $failed) (then (return (i64.const 0) (local.get $failed) (i32.const 0))))
+              (call $decode (local.get $child) (local.get $bits) (local.get $mode) (local.get $position))
+              local.set $failed local.set $bits
+              (if (local.get $failed) (then (return (i64.const 0) (local.get $failed))))
               (return (call $variant-object
                 (i32.load (i32.add (local.get $schema) (i32.add (i32.const 8) (i32.mul (local.get $count) (i32.const 12)))))
                 (i32.load (local.get $entry)) (local.get $bits)
                 (select (i32.wrap_i64 (local.get $bits)) (i32.const 0) (i32.load offset=8 (local.get $entry)))
-                (i32.const 0)) (i32.const 0) (i32.const 0))))
+                (i32.const 0)) (i32.const 0))))
           (local.set $entry (i32.add (local.get $entry) (i32.const 12)))
           (local.set $index (i32.add (local.get $index) (i32.const 1)))
           (br $union-cases)))
         @input.CURSOR@
         (call $cursor-discard (local.get $source))
         @input.END_CURSOR@
-        (return (i64.const 0) (i32.const 1) (i32.const 0))))
+        (return (i64.const 0) (i32.const 1))))
     @input.END_PARSED@
     (local.set $array (i32.or (i32.eq (local.get $kind) (i32.const @descriptor.ARRAY@)) (i32.eq (local.get $kind) (i32.const @descriptor.JSON_TUPLE@))))
     (local.set $first (local.get $source))
     @input.CURSOR@
     (local.set $open (select (i32.const 91) (i32.const 123) (local.get $array)))
     (if (i32.ne (call $cursor-byte (local.get $source)) (local.get $open))
-      (then (call $cursor-discard (local.get $source)) (return (i64.const 0) (i32.const 1) (i32.const 0))))
+      (then (call $cursor-discard (local.get $source)) (return (i64.const 0) (i32.const 1))))
     (call $cursor-consume (local.get $source) (local.get $open))
     @input.END_CURSOR@
     @input.IMMEDIATE@
@@ -562,7 +557,7 @@
       (then (drop (call $graph-length (local.get $source))) (local.set $first (i32.const 0)))
       (else (call $graph-object (local.get $source))))
     (local.set $failed (call $status))
-    (if (local.get $failed) (then (return (i64.const 0) (local.get $failed) (i32.const 0))))
+    (if (local.get $failed) (then (return (i64.const 0) (local.get $failed))))
     @input.END_GRAPH@
     @input.END_IMMEDIATE@
     (if (i32.or (i32.eq (local.get $kind) (i32.const @descriptor.RECORD@)) (i32.eq (local.get $kind) (i32.const @descriptor.JSON_TUPLE@)))
@@ -572,15 +567,14 @@
     (call $array (local.get $schema) (local.get $source) (local.get $mode) (local.get $first) (i32.eq (local.get $kind) (i32.const @descriptor.JSON_DICTIONARY@))))
 
   (func (export "json_descriptor_@input.NAME@") (param $schema i32) (param $bits i64) (param $mode i32)
-    (param $tag i32) (param $position i32) (param $out i32) (result i32)
+    (param $position i32) (param $out i32) (result i32)
     (local $failed i32)
-    (call $decode (local.get $schema) (local.get $bits) (local.get $mode) (local.get $tag) (local.get $position))
-    local.set $tag local.set $failed local.set $bits
+    (call $decode (local.get $schema) (local.get $bits) (local.get $mode) (local.get $position))
+    local.set $failed local.set $bits
     (if (i32.lt_s (local.get $failed) (i32.const 0))
       (then
         (local.set $failed (call $raise (call $exception (i32.const @exception.TYPE_ERROR@) (i32.const @exception.TAG_STRING@)
-              (i64.extend_i32_u (i32.load (i32.add (local.get $out) (i32.sub (i32.const @array.NUMERIC_SLOT@) (i32.mul (i32.add (local.get $failed) (i32.const 1)) (i32.const 4)))))))))))
-    (i64.store offset=@descriptor.VALUE_BITS@ (local.get $out) (local.get $bits))
-    (i32.store offset=@descriptor.VALUE_TAG@ (local.get $out) (local.get $tag))
+              (i64.extend_i32_u (i32.load (i32.add (local.get $out) (i32.sub (i32.const @array.SLOT@) (i32.mul (i32.add (local.get $failed) (i32.const 1)) (i32.const 4)))))))))))
+    (i64.store (local.get $out) (local.get $bits))
     (local.get $failed))
 )

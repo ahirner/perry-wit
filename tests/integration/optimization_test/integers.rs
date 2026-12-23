@@ -292,27 +292,15 @@ fn perry_types_and_wit_sdk_integer_aliases_enforce_wrapping_and_width_widening()
 }
 
 #[test]
-fn exact_64_bit_integers_and_parse_int_preserve_precision() -> Result<()> {
-    // Exact parseInt values in aggregates, comparisons, helpers, runtime text/radix and JSON
-    // are the `ecma.aggregate.specialization` contract; this checks lexical edge cases,
-    // overflow, 64-bit remainder, Math intrinsics, multiplication and alias identity.
+fn wide_integers_cross_boundaries_and_helpers() -> Result<()> {
     let mut program = Program::from_wasm(
         compile(
             r#"
 import type { u64, s64 } from "perry:types";
 interface Packet { id: u64; delta: s64 }
 type ArithRec = { v: number; opt?: number };
-interface Cell { value: number }
-interface Node { value: number; next?: Node }
 function id(x: u64) { return x; }
 function makeArith(x: number): ArithRec { return { v: x * 2, opt: x * 3 }; }
-function choose(flag: number) { return flag > 0 ? "9007199254740993" : "7"; }
-function chooseU64Odd(flag: number) { return flag > 0 ? "18446744073709551615" : "7"; }
-function chooseU64Even(flag: number) { return flag > 0 ? "18446744073709551614" : "6"; }
-function relation(a: number, b: number) {
-    return (a === b ? 1 : 0) + (a !== b ? 2 : 0) + (a < b ? 4 : 0) +
-        (a <= b ? 8 : 0) + (a > b ? 16 : 0) + (a >= b ? 32 : 0);
-}
 export function run(rawId: u64, delta: s64, u: number) {
     const input: Packet = { id: id(rawId), delta };
     const parsed = JSON.parse<Packet>(JSON.stringify(input));
@@ -330,57 +318,8 @@ export function run(rawId: u64, delta: s64, u: number) {
         JSON.stringify(parsed.id) === "9007199254740993";
     return ok && parsed.id === rawId && parsed.delta === delta ? 1 : 0;
 }
-export function parse(flag: number) {
-    const s = choose(flag);
-    const a = parseInt("9007199254740993");
-    const mul = JSON.stringify(a * 2) === "18014398509481986";
-    const overflow = Number.isNaN(parseInt("18446744073709551616"));
-    const nonJsWs = Number.isNaN(parseInt("\u008510"));
-    const u64OddRem = parseInt(chooseU64Odd(flag)) % 2;
-    const u64EvenRem = parseInt(chooseU64Even(flag)) % 2;
-    const numRem =
-        (parseInt(s) % 10) === 3 &&
-        JSON.stringify(u64OddRem) === "1" &&
-        u64EvenRem === 0 &&
-        !Object.is(u64EvenRem, -0);
-    const numMath =
-        JSON.stringify(Math.trunc(parseInt(s)) + 1) === "9007199254740994" &&
-        JSON.stringify(Math.abs(parseInt("-9007199254740993")) + 1) === "9007199254740994" &&
-        JSON.stringify(Math.max(parseInt(s), 10) + 1) === "9007199254740994";
-    const exactVal = parseInt(s);
-    const rounded = parseFloat(flag > 0 ? "9007199254740992" : "0.5");
-    const minimum = parseInt(flag > 0 ? "-9223372036854775808" : "-7");
-    const minimumFloat = parseFloat(flag > 0 ? "-9223372036854775808" : "-7.5");
-    const maximum = parseInt(chooseU64Odd(flag));
-    const unordered = parseInt(flag > 0 ? "bad" : "1");
-    const ordering = relation(exactVal, rounded) === 50 && relation(rounded, exactVal) === 14 &&
-        relation(exactVal, exactVal) === 41 && relation(minimum, minimumFloat) === 41 &&
-        relation(maximum, 18446744073709551616) === 14 && relation(exactVal, Infinity) === 14 &&
-        relation(unordered, exactVal) === 2 && relation(exactVal, unordered) === 2;
-    const zero = parseFloat(flag > 0 ? "0" : "1.5");
-    const negativeZero = -zero;
-    const extrema = Object.is(Math.min(zero, negativeZero), -0) && Object.is(Math.min(negativeZero, zero), -0) &&
-        Object.is(Math.max(zero, negativeZero), 0) && Object.is(Math.max(negativeZero, zero), 0) &&
-        Math.max(exactVal, rounded) === exactVal && Math.min(rounded, exactVal) === rounded &&
-        Number.isNaN(Math.min(unordered, exactVal)) && Number.isNaN(Math.max(exactVal, unordered));
-    const magnitude = JSON.stringify(Math.abs(minimum)) === "9223372036854775808" &&
-        Object.is(minimum % -1, -0) && Object.is(minimum % 2, -0);
-    const aliasSelf: Node = { value: exactVal };
-    aliasSelf.next = aliasSelf;
-    const sharedCell: Cell = { value: exactVal };
-    const sharedPair: Cell[] = [sharedCell].concat([sharedCell]);
-    sharedPair[0].value = 1.5;
-    const aliasIdentity =
-        aliasSelf.next === aliasSelf &&
-        (aliasSelf.next?.value ?? 0) === exactVal &&
-        sharedPair[1].value === 1.5;
-    if (!ordering) return 2;
-    if (!extrema) return 3;
-    if (!magnitude) return 4;
-    return mul && overflow && nonJsWs && numRem && numMath && aliasIdentity ? 1 : 0;
-}
 "#,
-            "func(raw-id:u64,delta:s64,u:u32)->s32; export parse: func(flag:s32)->s32",
+            "func(raw-id:u64,delta:s64,u:u32)->s32",
         )?
         .core,
     );
@@ -393,9 +332,7 @@ export function parse(flag: number) {
         ],
     );
     assert_eq!(res[0].unwrap_i32(), 1);
-    assert_eq!(program.call("parse", &[Val::I32(1)]).0[0].unwrap_i32(), 1);
 
-    // Specialized aggregate results (records and lists with perry.numeric fields/elements) lower cleanly across WIT boundaries.
     let wit_src = r#"
         package test:numeric-boundary;
         world test {
@@ -529,7 +466,7 @@ fn bitwise_operands_compute_in_32_bit_registers() -> Result<()> {
     )?;
     let mut program = Program::from_wasm(compiled.core);
     let max = [Val::I32(-1), Val::I32(-1)];
-    assert_eq!(program.call("run", &max).0[0].i32(), Some(1));
+    assert_eq!(program.call("run", &max).0[0].i32(), Some(0));
 
     // A truncating use leaves the product exact for uses that read its high bits.
     for (body, wit, expected) in [
@@ -608,19 +545,19 @@ fn bitwise_operands_compute_in_32_bit_registers() -> Result<()> {
 }
 
 #[test]
-fn integer_multiplication_preserves_wrapping_before_bitwise_conversion() -> Result<()> {
+fn integer_multiplication_rounds_before_bitwise_conversion() -> Result<()> {
     for (body, a, b, expected) in [
         (
             "return ((a >>> 0) * (b >>> 0)) | 0;",
             4294967295.0,
             4294967295.0,
-            1.0,
+            0.0,
         ),
         (
             "const p = (a >>> 0) + (b | 0); return (p * p) | 0;",
             4294967295.0,
             0.0,
-            1.0,
+            0.0,
         ),
         (
             "const values = [(a >>> 0) * (b >>> 0), -1.5, NaN, Infinity]; \
@@ -628,7 +565,7 @@ fn integer_multiplication_preserves_wrapping_before_bitwise_conversion() -> Resu
              return bytes[0] + bytes[1] + bytes[2] + bytes[3];",
             4294967295.0,
             4294967295.0,
-            255.0,
+            254.0,
         ),
     ] {
         let core = perry_wit::compile_core(

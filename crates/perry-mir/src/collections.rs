@@ -328,9 +328,10 @@ impl JsonBoxOp {
             JsonBoxing::Reference
         } else if Ty::Bool.matches(ctx, ty)
             || (Ty::Number.matches(ctx, input)
-                && matches!(value.defining_op().and_then(|op| crate::facts::constant(ctx, op)),
-                    Some(crate::attrs::NumericConstant::Float(bits))
-                    if perry_abi::json::shared_integer(f64::from_bits(bits)).is_some()))
+                && value
+                    .defining_op()
+                    .and_then(|op| crate::facts::number_literal(ctx, op))
+                    .is_some_and(|number| perry_abi::json::shared_integer(number).is_some()))
         {
             JsonBoxing::Shared
         } else {

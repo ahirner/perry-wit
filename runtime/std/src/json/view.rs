@@ -10,13 +10,8 @@ use perry_rt_sys::layout::{ElementKind, array, descriptor as d, record, variant}
 pub(super) mod collections;
 
 fn read_slot(origin: *mut u8, offset: u32, schema: *mut u8) -> *mut u8 {
-    let d::NativeValue { bits, tag } = unsafe {
-        d::NativeValue::read(
-            origin.add(offset as usize),
-            d::header(address(schema)).1.elements(),
-        )
-    };
-    reflection::box_slot(bits, tag, schema)
+    let bits = unsafe { *origin.add(offset as usize).cast::<u64>() };
+    reflection::box_slot(bits, schema)
 }
 
 unsafe fn field_descriptor(schema: *mut u8, index: u32) -> *mut u8 {
@@ -64,35 +59,26 @@ pub(super) fn store_field(view: Json, index: u32, value: Json) -> bool {
         let entry = field_descriptor(pointer(view, 12), index);
         let at = slot_address(pointer(view, 8), pointer(view, 12), index);
         let schema = word(entry, d::FIELD_SCHEMA as usize);
-        let Some((repr, bits)) = slot_bits(schema, value) else {
+        let Some(bits) = slot_bits(schema, value) else {
             return false;
         };
-        bits.write(at, repr.elements());
+        at.cast::<u64>().write(bits);
     }
     true
 }
 
 /// The bits of `value` in a slot of the schema `desc` describes; none when the slot's
 /// representation cannot hold `value`.
-fn slot_bits(desc: u32, value: Json) -> Option<(d::Repr, d::NativeValue)> {
+fn slot_bits(desc: u32, value: Json) -> Option<u64> {
     let schema = node(desc & d::SCHEMA_MASK as u32);
     // SAFETY: a schema descriptor names a live schema node.
     let (kind, repr) = unsafe { d::header(desc) };
-    let absent = d::Absent::from_json(tag(value));
-    if repr == d::Repr::Numeric {
-        let (tag, bits) = match absent {
-            Some(missing) => (missing.tag(), 0),
-            None => json_number(value)?.into_numeric(),
-        };
-        return Some((repr, d::NativeValue { tag, bits }));
-    }
-    let bits = match absent {
+    match d::Absent::from_json(tag(value)) {
         Some(missing) if missing.allowed(desc) => missing.bits(repr).map(d::Sentinel::payload),
         Some(d::Absent::Omitted) if kind == d::JSON_VALUE => Some(0),
         _ if kind == d::JSON_VALUE_UNION => union_slot(schema, value),
         _ => word_bits(schema, value),
-    };
-    Some((repr, d::NativeValue::word(bits?)))
+    }
 }
 
 /// The single-word payload of a concrete native slot or value-union case.
@@ -100,10 +86,13 @@ fn word_bits(schema: *mut u8, value: Json) -> Option<u64> {
     let tag = tag(value);
     // SAFETY: the compiler supplies a live schema descriptor.
     match unsafe { word(schema, 0) } {
-        d::NUMBER => json_number(value).map(|number| number.as_f64().to_bits()),
+        d::NUMBER => json_number(value).map(f64::to_bits),
         d::BOOLEAN => (tag == BOOLEAN).then(|| u64::from(std_json_truthy(value))),
         d::STRING => (tag == STRING).then(|| u64::from(address(value))),
         d::JSON_VALUE => Some(u64::from(address(value))),
+        kind @ (d::SIGNED_INT | d::UNSIGNED_INT) => {
+            reflection::bigint(value).and_then(|integer| exact_bits(integer, kind == d::SIGNED_INT))
+        }
         _ => {
             let origin = std_json_native_origin(value, address(schema));
             (!origin.is_null()).then_some(u64::from(address(origin)))
@@ -270,7 +259,7 @@ impl ArrayValue {
                 ..
             } => (origin, elements, element),
         };
-        let Some((_, bits)) = slot_bits(element, value) else {
+        let Some(bits) = slot_bits(element, value) else {
             return false;
         };
         // SAFETY: a live compiled array of the representation `elements`, which the hole
@@ -279,11 +268,10 @@ impl ArrayValue {
             if index >= word(origin, array::LEN as usize) {
                 perry_rt_sys::array_hole(origin, index, elements);
             }
-            let elements = array::Elements::decode(elements);
-            bits.write(
-                pointer(origin, array::DATA as usize).add((index * elements.stride()) as usize),
-                elements,
-            );
+            pointer(origin, array::DATA as usize)
+                .cast::<u64>()
+                .add(index as usize)
+                .write(bits);
             let holes = pointer(origin, array::HOLES as usize);
             if !holes.is_null() {
                 *holes.add((index / 8) as usize) &= !(1 << (index % 8));
@@ -298,10 +286,9 @@ impl ArrayValue {
 fn indexed_slot(origin: *mut u8, schema: *mut u8, index: u32) -> Option<*mut u8> {
     unsafe {
         if word(schema, 0) == d::ARRAY {
-            let stride = array::Elements::decode(word(schema, 8)).stride();
             let data = pointer(origin, array::DATA as usize);
             return array_present(origin, index)
-                .then(|| read_slot(data, index * stride, pointer(schema, 4)));
+                .then(|| read_slot(data, index * array::SLOT, pointer(schema, 4)));
         }
         if index < word(schema, 4) {
             return Some(field(origin, schema, index));
@@ -368,14 +355,11 @@ pub(crate) extern "C" fn std_json_promise_origin(value: Json) -> *mut u8 {
 pub(crate) unsafe extern "C" fn std_json_promise_value(value: Json) -> Json {
     unsafe {
         let payload = pointer(pointer(value, 12), 4);
-        let slot = pointer(value, 8).add(perry_rt_sys::layout::promise::VALUE as usize);
-        let (_, repr) = d::header(address(payload));
-        let slot = if repr == d::Repr::Numeric {
-            pointer(slot, 0)
-        } else {
-            slot
-        };
-        read_slot(slot, 0, payload)
+        read_slot(
+            pointer(value, 8),
+            perry_rt_sys::layout::promise::VALUE,
+            payload,
+        )
     }
 }
 
@@ -628,7 +612,7 @@ pub(super) fn store_element(elements: Elements, index: u32, value: Json) -> Opti
         return store_number(elements, index, value);
     }
     let integer = unsafe { reflection::std_json_to_element_bigint(value).as_ref() }?;
-    elements.set_bits(index, crate::bytes::bigint_bits(integer));
+    elements.set_bits(index, integer.bits());
     Some(())
 }
 
@@ -705,7 +689,7 @@ pub(crate) extern "C" fn std_json_typed_array_bigint_fill(
     end: f64,
 ) {
     if let Some(elements) = typed_elements(receiver) {
-        elements.fill_bits(crate::bytes::bigint_bits(value), start, end);
+        elements.fill_bits(value.bits(), start, end);
     }
 }
 
@@ -1181,7 +1165,7 @@ pub(super) fn write_numeric_array(text: &mut Buffer, value: Json) -> bool {
             }
             if array_present(pointer(value, 8), i) {
                 let n = f64::from_bits(*array.data.add(i as usize));
-                writer::append_number(text, Number::Float(n));
+                writer::append_number(text, n);
             } else {
                 text.extend_from_slice(b"null");
             }

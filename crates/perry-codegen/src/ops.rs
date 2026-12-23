@@ -3,7 +3,7 @@
 use crate::{
     function::FunctionLowering,
     module::StaticTable,
-    repr::{Carriers, Repr, i32_type, repr, slot_kind},
+    repr::{Repr, i32_type, repr, slot_kind},
     runtime::Runtime,
 };
 use perry_abi::layout::cell;
@@ -208,16 +208,6 @@ impl FunctionLowering<'_, '_> {
             let attr = constant
                 .get_attr_builtin_constant_value(ctx)
                 .ok_or_else(|| Diagnostic::internal("constant without value"))?;
-            if let Some(constant) = attr.downcast_ref::<perry_mir::NumericConstant>() {
-                let (tag, bits) = constant.number().into_numeric();
-                drop(attr);
-                let value = Carriers::Numeric {
-                    tag: self.i32_const(ctx, tag),
-                    payload: self.i64_const(ctx, bits),
-                };
-                self.define_value(ctx, op, value);
-                return Ok(());
-            }
             let value = if let Some(double) = attr.downcast_ref::<FPDoubleAttr>() {
                 let value = f64::from(double.clone());
                 drop(attr);
@@ -243,31 +233,28 @@ impl FunctionLowering<'_, '_> {
         }
         if Operation::get_op::<UndefOp>(op, ctx).is_some() {
             let ty = op.deref(ctx).get_result(0).get_type(ctx);
-            let value = crate::values::carriers(ctx, ty)?.try_map(|ty| Ok(self.zero(ctx, ty)))?;
-            self.define_value(ctx, op, value);
+            let ty = crate::repr::wasm_type(ctx, ty)?;
+            let value = self.zero(ctx, ty);
+            self.define(ctx, op, value);
             return Ok(());
         }
         if let Some(binary) = Operation::get_op::<MirBinaryOp>(op, ctx) {
             let value = self.binary(ctx, op, binary.kind(ctx))?;
-            self.define_value(ctx, op, value);
+            self.define(ctx, op, value);
             return Ok(());
         }
         if let Some(compare) = Operation::get_op::<MirCompareOp>(op, ctx) {
             let ty = op.deref(ctx).get_operand(0).get_type(ctx);
             let kind = compare.kind(ctx);
-            let value = if repr(ctx, ty)? == Repr::Numeric {
-                self.numeric_comparison(ctx, op, kind)?
-            } else {
-                let values = [self.operand(ctx, op, 0)?, self.operand(ctx, op, 1)?];
-                self.compare_payload(ctx, ty, kind, values, Some(op))?
-            };
+            let values = [self.operand(ctx, op, 0)?, self.operand(ctx, op, 1)?];
+            let value = self.compare_payload(ctx, ty, kind, values, Some(op))?;
             self.define(ctx, op, value);
             return Ok(());
         }
         if Operation::get_op::<NumericCastOp>(op, ctx).is_some() {
             let target = op.deref(ctx).get_result(0).get_type(ctx);
             let value = self.cast_operand(ctx, op, 0, target)?;
-            self.define_value(ctx, op, value);
+            self.define(ctx, op, value);
             return Ok(());
         }
         if Operation::get_op::<MirBrOp>(op, ctx).is_some() {
@@ -300,7 +287,7 @@ impl FunctionLowering<'_, '_> {
                 let dest = self.blocks[&op.deref(ctx).get_successor(succ)];
                 let mut args = Vec::new();
                 for value in cond_br.successor_operands(ctx, succ) {
-                    args.extend(self.mapped_value(ctx, value)?.iter());
+                    args.push(self.mapped(ctx, value)?);
                 }
                 Ok((dest, args))
             };
@@ -417,7 +404,7 @@ impl FunctionLowering<'_, '_> {
             let promise = self.operand(ctx, op, 0)?;
             let ty = op.deref(ctx).get_result(0).get_type(ctx);
             let value = self.load_promise_value(ctx, promise, ty)?;
-            self.define_value(ctx, op, value);
+            self.define(ctx, op, value);
             return Ok(());
         }
         if Operation::is_op::<perry_mir::AsyncResultOp>(op, ctx) {

@@ -4,7 +4,7 @@ mod decode;
 use crate::{
     function::FunctionLowering,
     module::StaticTable,
-    repr::{Carriers, optional_inner, repr},
+    repr::{optional_inner, repr},
     runtime::Runtime,
 };
 use perry_abi::layout::descriptor::{
@@ -126,11 +126,6 @@ impl FunctionLowering<'_, '_> {
             };
             let mut words = vec![kind, variant.cases().len() as u32];
             for (name, payload) in variant.cases() {
-                ensure_internal!(
-                    payload.map(|ty| repr(ctx, ty)).transpose()?
-                        != Some(crate::repr::Repr::Numeric),
-                    "tagged numeric variant payload exceeds its native slot"
-                );
                 let name = self.state.data.string(name);
                 let child = payload
                     .map(|ty| self.layout_descriptor(ctx, ty))
@@ -175,7 +170,8 @@ impl FunctionLowering<'_, '_> {
                 };
                 self.state.boxed_elements = self.state.boxed_elements.max(required);
             }
-            self.state.bigint_values |= kind == descriptor::JSON_BIGINT;
+            self.state.bigint_values |= kind == descriptor::JSON_BIGINT
+                || matches!(kind, descriptor::SIGNED_INT | descriptor::UNSIGNED_INT) && width == 64;
             let detail = match kind {
                 descriptor::JSON_OPAQUE => {
                     let class = perry_mir::ValueKind::of(ctx, ty)
@@ -201,46 +197,39 @@ impl FunctionLowering<'_, '_> {
         }
     }
 
-    pub(super) fn json_carrier_bits(
+    pub(super) fn json_bits(
         &mut self,
         ctx: &mut Context,
         ty: TypeHandle,
-        value: Carriers<pliron::value::Value>,
-    ) -> (pliron::value::Value, pliron::value::Value) {
-        match value {
-            Carriers::Numeric { tag, payload } => (payload, tag),
-            Carriers::Scalar(value) => {
-                let bits = if let Some(domain) = perry_mir::integer_domain(ctx, ty) {
-                    self.integer_payload(ctx, value, domain)
-                } else {
-                    self.slot_bits(ctx, value)
-                };
-                (bits, self.i32_const(ctx, 0))
-            }
+        value: pliron::value::Value,
+    ) -> pliron::value::Value {
+        match perry_mir::integer_domain(ctx, ty) {
+            Some(domain) => self.integer_payload(ctx, value, domain),
+            None => self.slot_bits(ctx, value),
         }
     }
 
     pub(super) fn json_stringify(&mut self, ctx: &mut Context, op: Ptr<Operation>) -> Result<()> {
         let input = op.deref(ctx).get_operand(0);
         let ty = input.get_type(ctx);
-        let value = self.mapped_value(ctx, input)?;
+        let value = self.mapped(ctx, input)?;
         if let Some(boxing) = Operation::get_op::<perry_mir::JsonBoxOp>(op, ctx)
             && boxing.boxing(ctx) == perry_mir::JsonBoxing::Reference
         {
             let value = self.read_slot(ctx, ty, value)?;
-            self.define_value(ctx, op, value);
+            self.define(ctx, op, value);
             return Ok(());
         }
         let schema = self.layout_descriptor(ctx, ty)?;
         let schema = self.i32_const(ctx, schema as i32);
-        let (bits, tag) = self.json_carrier_bits(ctx, ty, value);
+        let bits = self.json_bits(ctx, ty, value);
         let stringify = Operation::is_op::<perry_mir::JsonStringifyOp>(op, ctx);
         let runtime = if stringify {
             Runtime::StdJsonStringify
         } else {
             Runtime::StdJsonBox
         };
-        let result = self.runtime(ctx, runtime, vec![bits, tag, schema]);
+        let result = self.runtime(ctx, runtime, vec![bits, schema]);
         if stringify {
             let status = self.runtime(ctx, Runtime::Status, vec![]);
             self.throw_status_if(ctx, status, status);

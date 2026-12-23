@@ -1,12 +1,11 @@
 //! Records, arrays and variants: allocation, field and element access.
 use crate::{
     function::FunctionLowering,
-    repr::{Carriers, Repr, optional_inner, repr, slot_kind},
+    repr::{Repr, optional_inner, repr, slot_kind},
     runtime::Runtime,
-    values::is_numeric_type,
 };
 use indexmap::IndexMap;
-use perry_abi::layout::{array as layout, descriptor, record, variant};
+use perry_abi::layout::{array as layout, record, variant};
 use perry_mir::{
     Absent, AllocOp, ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayLenOp, ArrayNewOp,
     ArrayPresentOp, ArrayPushOp, ArraySetOp, ArrayStoreOp, ArrayTruncateOp, ArrayType,
@@ -105,7 +104,7 @@ impl RecordLayouts {
                         ty: *ty,
                         repr: repr(ctx, *ty)?,
                     };
-                    size += field.repr.elements().stride();
+                    size += layout::SLOT;
                     Ok((name.clone(), field))
                 })
                 .collect::<Result<_>>()?;
@@ -154,24 +153,10 @@ impl FunctionLowering<'_, '_> {
         addr: Value,
         offset: u32,
         ty: TypeHandle,
-        value: Carriers<Value>,
+        value: Value,
     ) -> Result<()> {
-        match value {
-            Carriers::Scalar(v) => {
-                let kind = slot_kind(ctx, ty)?;
-                self.store(ctx, kind, addr, offset, v);
-            }
-            Carriers::Numeric { tag, payload } => {
-                self.store(ctx, MemKind::I32, addr, offset + descriptor::VALUE_TAG, tag);
-                self.store(
-                    ctx,
-                    MemKind::I64,
-                    addr,
-                    offset + descriptor::VALUE_BITS,
-                    payload,
-                );
-            }
-        }
+        let kind = slot_kind(ctx, ty)?;
+        self.store(ctx, kind, addr, offset, value);
         Ok(())
     }
 
@@ -182,16 +167,9 @@ impl FunctionLowering<'_, '_> {
         addr: Value,
         offset: u32,
         ty: TypeHandle,
-    ) -> Result<Carriers<Value>> {
-        if is_numeric_type(ctx, ty) {
-            let tag = self.load(ctx, MemKind::I32, addr, offset + descriptor::VALUE_TAG);
-            let payload = self.load(ctx, MemKind::I64, addr, offset + descriptor::VALUE_BITS);
-            Ok(Carriers::Numeric { tag, payload })
-        } else {
-            let kind = slot_kind(ctx, ty)?;
-            let raw = self.load(ctx, kind, addr, offset);
-            Ok(Carriers::Scalar(raw))
-        }
+    ) -> Result<Value> {
+        let kind = slot_kind(ctx, ty)?;
+        Ok(self.load(ctx, kind, addr, offset))
     }
 
     pub(crate) fn array_concat(
@@ -289,7 +267,7 @@ impl FunctionLowering<'_, '_> {
             self.record_header(ctx, object, order);
             for field in layout.fields.values() {
                 let operand = op.deref(ctx).get_operand(field.index as usize);
-                let value = self.mapped_value(ctx, operand)?;
+                let value = self.mapped(ctx, operand)?;
                 self.store_slot_value(ctx, object, field.offset, field.ty, value)?;
             }
             self.define(ctx, op, object);
@@ -301,7 +279,7 @@ impl FunctionLowering<'_, '_> {
             let object = self.mapped(ctx, record)?;
             let value = self.load_slot_value(ctx, object, offset, ty)?;
             let value = self.read_slot(ctx, ty, value)?;
-            self.define_value(ctx, op, value);
+            self.define(ctx, op, value);
             return Ok(true);
         }
         if let Some(present) = Operation::get_op::<FieldPresentOp>(op, ctx) {
@@ -324,7 +302,7 @@ impl FunctionLowering<'_, '_> {
             let val_opd = op.deref(ctx).get_operand(1);
             let RecordField { offset, ty, .. } = self.field_slot(ctx, record, &set.field(ctx))?;
             let object = self.mapped(ctx, record)?;
-            let value = self.mapped_value(ctx, val_opd)?;
+            let value = self.mapped(ctx, val_opd)?;
             if set.updates_order(ctx) {
                 let (table, count) = self.json_field_table(ctx, record.get_type(ctx))?;
                 let table = self.i32_const(ctx, table as i32);
@@ -355,12 +333,11 @@ impl FunctionLowering<'_, '_> {
                 let mut slots = Vec::with_capacity(count);
                 for index in 0..count {
                     let operand = op.deref(ctx).get_operand(index);
-                    slots.push(self.mapped_value(ctx, operand)?);
+                    slots.push(self.mapped(ctx, operand)?);
                 }
                 let data = self.load(ctx, MemKind::I32, array, layout::DATA);
-                let stride = repr(ctx, element)?.elements().stride();
                 for (index, slot) in slots.into_iter().enumerate() {
-                    self.store_slot_value(ctx, data, stride * index as u32, element, slot)?;
+                    self.store_slot_value(ctx, data, layout::SLOT * index as u32, element, slot)?;
                 }
                 let len = self.i32_const(ctx, count as i32);
                 self.store(ctx, MemKind::I32, array, layout::LEN, len);
@@ -477,23 +454,23 @@ impl FunctionLowering<'_, '_> {
                 self.define(ctx, op, ok);
                 return Ok(true);
             }
-            let address = self.element_address(ctx, array, slot, element)?;
+            let address = self.element_address(ctx, array, slot);
             let loaded = self.load_slot_value(ctx, address, 0, element)?;
             let target = op.deref(ctx).get_result(0).get_type(ctx);
             if optional_inner(ctx, element).is_some() {
                 self.check_optional_cast(ctx, loaded, element, target)?;
             }
             let undefined = self.absent_value(ctx, target, Absent::Undefined)?;
-            let value = self.select_carriers(ctx, ok, loaded, undefined)?;
-            self.define_value(ctx, op, value);
+            let value = self.select(ctx, ok, loaded, undefined);
+            self.define(ctx, op, value);
             return Ok(true);
         }
         if Operation::get_op::<ArrayAtOp>(op, ctx).is_some() {
             let element = Self::element_type(ctx, op.deref(ctx).get_operand(0))?;
             let operands = self.operands(ctx, op)?;
-            let address = self.element_address(ctx, operands[0], operands[1], element)?;
+            let address = self.element_address(ctx, operands[0], operands[1]);
             let value = self.load_slot_value(ctx, address, 0, element)?;
-            self.define_value(ctx, op, value);
+            self.define(ctx, op, value);
             return Ok(true);
         }
         if perry_mir::is_any::<(ArrayPushOp, ArrayStoreOp, ArraySetOp)>(ctx, op) {
@@ -503,7 +480,7 @@ impl FunctionLowering<'_, '_> {
             let sparse = !self.state.program_facts.array_is_dense(ctx, array_operand);
             let push = Operation::is_op::<ArrayPushOp>(op, ctx);
             let stored = op.deref(ctx).get_operand(if push { 1 } else { 2 });
-            let value = self.mapped_value(ctx, stored)?;
+            let value = self.mapped(ctx, stored)?;
             if push {
                 self.push(ctx, array, value, element, sparse)?;
             } else {
@@ -531,16 +508,6 @@ impl FunctionLowering<'_, '_> {
             return Ok(true);
         }
         Ok(false)
-    }
-
-    pub(super) fn select_carriers(
-        &mut self,
-        ctx: &mut Context,
-        cond: Value,
-        a: Carriers<Value>,
-        b: Carriers<Value>,
-    ) -> Result<Carriers<Value>> {
-        Ok(a.zip(b)?.map(|(av, bv)| self.select(ctx, cond, av, bv)))
     }
 
     /// Whether slot `index` of `array` holds an element rather than a hole.
@@ -622,20 +589,11 @@ impl FunctionLowering<'_, '_> {
         }
     }
 
-    /// Address of element `index` in array storage `data` holding `element` slots.
-    pub(crate) fn slot_address(
-        &mut self,
-        ctx: &mut Context,
-        data: Value,
-        index: Value,
-        element: TypeHandle,
-    ) -> Result<Value> {
-        let shift = self.i32_const(
-            ctx,
-            repr(ctx, element)?.elements().stride().trailing_zeros() as i32,
-        );
+    /// Address of element `index` in array storage `data`.
+    pub(crate) fn slot_address(&mut self, ctx: &mut Context, data: Value, index: Value) -> Value {
+        let shift = self.i32_const(ctx, layout::SLOT.trailing_zeros() as i32);
         let offset = self.num(ctx, NumOpcode::I32Shl, vec![index, shift]);
-        Ok(self.num(ctx, NumOpcode::I32Add, vec![data, offset]))
+        self.num(ctx, NumOpcode::I32Add, vec![data, offset])
     }
 
     /// Append `value` to `array`, growing it through the runtime when full.
@@ -643,7 +601,7 @@ impl FunctionLowering<'_, '_> {
         &mut self,
         ctx: &mut Context,
         array: Value,
-        value: Carriers<Value>,
+        value: Value,
         element: TypeHandle,
         sparse: bool,
     ) -> Result<()> {
@@ -655,9 +613,6 @@ impl FunctionLowering<'_, '_> {
         if self.state.collectible {
             let references = self.i32_const(ctx, elem_kind as i32);
             self.runtime_void(ctx, Runtime::ArrayGrowCollectible, vec![array, references]);
-        } else if elem_kind == layout::Elements::Numeric {
-            let references = self.i32_const(ctx, elem_kind as i32);
-            self.runtime_void(ctx, Runtime::ArrayGrowTyped, vec![array, references]);
         } else {
             self.runtime_void(ctx, Runtime::ArrayGrow, vec![array]);
         }
@@ -670,16 +625,9 @@ impl FunctionLowering<'_, '_> {
         Ok(())
     }
 
-    /// Address of element `index` of `array`, whose storage holds `element` slots.
-    fn element_address(
-        &mut self,
-        ctx: &mut Context,
-        array: Value,
-        index: Value,
-        element: TypeHandle,
-    ) -> Result<Value> {
+    fn element_address(&mut self, ctx: &mut Context, array: Value, index: Value) -> Value {
         let data = self.load(ctx, MemKind::I32, array, layout::DATA);
-        self.slot_address(ctx, data, index, element)
+        self.slot_address(ctx, data, index)
     }
 
     fn store_element(
@@ -688,10 +636,10 @@ impl FunctionLowering<'_, '_> {
         array: Value,
         index: Value,
         element: TypeHandle,
-        value: Carriers<Value>,
+        value: Value,
         sparse: bool,
     ) -> Result<()> {
-        let address = self.element_address(ctx, array, index, element)?;
+        let address = self.element_address(ctx, array, index);
         self.store_slot_value(ctx, address, 0, element, value)?;
         if sparse {
             self.hole_byte(ctx, array, index, None, |b, ctx, bit| {

@@ -39,7 +39,7 @@ fn brand(value: Json) -> &'static [u8] {
             SYMBOL => return b"Symbol",
             BOOLEAN => return b"Boolean",
             BIGINT => return b"BigInt",
-            NUMBER | INT64 | UINT64 => return b"Number",
+            NUMBER => return b"Number",
             FUNCTION => return b"Function",
             ARRAY => return b"Array",
             EXCEPTION => return b"Error",

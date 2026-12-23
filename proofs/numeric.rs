@@ -1,10 +1,6 @@
 use crate::law::{Order, least};
 verus! {
 broadcast use { crate::law::dominated, crate::law::reflexive };
-impl vstd::std_specs::convert::TryFromSpecImpl<i32> for Tag {
-    open spec fn obeys_try_from_spec() -> bool { false }
-    open spec fn try_from_spec(n: i32) -> Result<Self, i32> { arbitrary() }
-}
 impl Integer {
     pub open spec fn height(self) -> nat {
         match self { Self::U8 | Self::I8 => 1, Self::U16 | Self::I16 => 2, Self::U32 | Self::I32 => 3, Self::U64 | Self::I64 => 4 }

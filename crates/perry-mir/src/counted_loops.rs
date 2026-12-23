@@ -3,7 +3,7 @@
 //! Each counter exits at max(0, bound), provided its representation can hold the trip count.
 use crate::{
     ArrayLenOp, ArrayNewOp, ArrayPushOp, ArraySetOp, BinaryKind, BinaryOp, BrOp, CompareKind,
-    CompareOp, CondBrOp, Intrinsic, IntrinsicOp, NumericCastOp, NumericConstant, StringLenOp,
+    CompareOp, CondBrOp, Intrinsic, IntrinsicOp, NumericCastOp, StringLenOp,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -31,10 +31,10 @@ use pliron::{
 fn literal(ctx: &Context, value: Value) -> Option<u64> {
     let op = Operation::get_op::<ConstantOp>(value.defining_op()?, ctx)?;
     let attr = op.get_attr_builtin_constant_value(ctx)?;
-    NumericConstant::from_scalar(ctx, &**attr)?
-        .integer()?
-        .try_into()
-        .ok()
+    let value = crate::attrs::Integral::of(ctx, &**attr)?.literal()?;
+    use perry_abi::{join::Monotone as _, layout::numeric::Interval};
+    let exact = Interval::point(value).is_subset_of(Interval::CONSECUTIVE_DOUBLES);
+    value.try_into().ok().filter(|_| exact)
 }
 
 struct EmptyLoop {

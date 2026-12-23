@@ -14,9 +14,9 @@
 use crate::{
     function::FunctionLowering,
     module::ModuleState,
-    repr::{Repr, i32_type, repr, slot_kind},
+    repr::{Repr, i32_type, repr, slot_kind, wasm_type},
     runtime::Runtime,
-    values::{self, Carriers},
+    values,
 };
 use perry_abi::layout::promise as promises;
 use perry_mir::AwaitOp;
@@ -42,7 +42,7 @@ pub(crate) struct Frame {
     pub(crate) mir: FuncOp,
     pub(crate) frame: Value,
     /// Frame slot offset and access of each MIR value kept in the frame.
-    pub(crate) slots: HashMap<Value, Carriers<(u32, MemKind)>>,
+    pub(crate) slots: HashMap<Value, (u32, MemKind)>,
     /// Slots proven empty along the current path through the step function.
     pub(crate) cleared: HashSet<Value>,
     /// Continuation block of each `await`, in state order (state = index + 1).
@@ -94,7 +94,7 @@ pub(crate) fn lower(
     let entry = mir.get_entry_block(ctx);
 
     // Frame layout: parameters first, then every other value live across an await.
-    let mut slots: HashMap<Value, Carriers<(u32, MemKind)>> = HashMap::new();
+    let mut slots: HashMap<Value, (u32, MemKind)> = HashMap::new();
     let mut offset = SLOTS;
     let mut pointers = state.collectible.then(|| vec![PROMISE, AWAITED]);
     let mut alloc_slot = |ty| {
@@ -103,25 +103,22 @@ pub(crate) fn lower(
         {
             pointers.push(offset);
         }
-        values::carriers(ctx, ty)?.try_map(|wasm_ty| {
-            let slot = (offset, slot_kind(ctx, wasm_ty)?);
-            offset += 8;
-            Ok((slot, wasm_ty))
-        })
+        let wasm_ty = wasm_type(ctx, ty)?;
+        let slot = (offset, slot_kind(ctx, ty)?);
+        offset += 8;
+        Ok((slot, wasm_ty))
     };
     let mut wasm_params = Vec::with_capacity(mir_params.len());
     let mut param_slots = Vec::with_capacity(mir_params.len());
     for (param, ty) in entry.deref(ctx).arguments().zip(mir_params) {
-        let carriers = alloc_slot(ty)?;
-        slots.insert(param, carriers.map(|(slot, _)| slot));
-        for (slot, wasm_ty) in carriers.iter() {
-            param_slots.push(slot);
-            wasm_params.push(wasm_ty);
-        }
+        let (slot, wasm_ty) = alloc_slot(ty)?;
+        slots.insert(param, slot);
+        param_slots.push(slot);
+        wasm_params.push(wasm_ty);
     }
     for value in live_across_awaits(ctx, mir, state.live) {
         if let std::collections::hash_map::Entry::Vacant(slot) = slots.entry(value) {
-            slot.insert(alloc_slot(value.get_type(ctx))?.map(|(entry, _)| entry));
+            slot.insert(alloc_slot(value.get_type(ctx))?.0);
         }
     }
     let frame_size = offset;
@@ -272,29 +269,9 @@ impl FunctionLowering<'_, '_> {
         }
     }
 
-    /// Pack a MIR value into the promise's eight-byte slot, boxing register pairs.
     pub(crate) fn promise_value_bits(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        let ty = value.get_type(ctx);
-        let value = self.mapped_value(ctx, value)?;
-        self.pack_promise_carriers(ctx, ty, value)
-    }
-
-    pub(crate) fn pack_promise_carriers(
-        &mut self,
-        ctx: &mut Context,
-        ty: TypeHandle,
-        value: Carriers<Value>,
-    ) -> Result<Value> {
-        let slot = match value {
-            Carriers::Scalar(value) => value,
-            Carriers::Numeric { .. } => {
-                let size = self.i32_const(ctx, perry_abi::layout::array::NUMERIC_SLOT as i32);
-                let boxed = self.alloc(ctx, size);
-                self.store_slot_value(ctx, boxed, 0, ty, value)?;
-                boxed
-            }
-        };
-        Ok(self.slot_bits(ctx, slot))
+        let value = self.mapped(ctx, value)?;
+        Ok(self.slot_bits(ctx, value))
     }
 
     pub(crate) fn load_promise_value(
@@ -302,13 +279,8 @@ impl FunctionLowering<'_, '_> {
         ctx: &mut Context,
         promise: Value,
         ty: TypeHandle,
-    ) -> Result<Carriers<Value>> {
-        if values::is_numeric_type(ctx, ty) {
-            let boxed = self.load(ctx, MemKind::I32, promise, promises::VALUE);
-            self.load_slot_value(ctx, boxed, 0, ty)
-        } else {
-            self.load_slot_value(ctx, promise, promises::VALUE, ty)
-        }
+    ) -> Result<Value> {
+        self.load_slot_value(ctx, promise, promises::VALUE, ty)
     }
 
     /// `await promise` inside a step function.
@@ -350,7 +322,7 @@ impl FunctionLowering<'_, '_> {
         }
         let ty = op.deref(ctx).get_result(0).get_type(ctx);
         let value = self.load_promise_value(ctx, promise, ty)?;
-        self.define_value(ctx, op, value);
+        self.define(ctx, op, value);
         Ok(())
     }
 

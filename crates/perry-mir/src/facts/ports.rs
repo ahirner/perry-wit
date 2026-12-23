@@ -14,14 +14,13 @@ pub(super) enum ResultDomain {
 pub(super) enum ArgumentDomain {
     Original,
     Integer(Integer),
-    Numeric,
 }
 
 impl ArgumentDomain {
     pub(super) fn integer(self) -> Option<Integer> {
         match self {
             Self::Integer(integer) => Some(integer),
-            Self::Original | Self::Numeric => None,
+            Self::Original => None,
         }
     }
 }
@@ -106,9 +105,6 @@ impl Contract<'_> {
             return ArgumentDomain::Integer(width);
         }
         let facts = state.facts();
-        if !self.asynchronous && kind != Promise && facts.domain.needs_numeric(kind != Optional) {
-            return ArgumentDomain::Numeric;
-        }
         let base = match kind {
             Promise | Optional => return ArgumentDomain::Original,
             BigInt => Integer::I64,

@@ -1,17 +1,14 @@
-//! Lower numeric conversions, semantic widths and lossless tagged alternatives.
+//! Lower numeric conversions and semantic widths.
 mod math;
 
 use crate::{
     function::FunctionLowering,
-    repr::{Carriers, Repr, repr},
+    repr::{Repr, repr},
     runtime::Runtime,
-    values::is_numeric_type,
 };
 use perry_abi::join::Monotone;
-use perry_abi::layout::numeric::{FLOAT, Integer, Interval};
-use perry_mir::{
-    BinaryKind, CompareKind, NumericCastOp, NumericType, integer_domain, integer_type,
-};
+use perry_abi::layout::numeric::{Integer, Interval};
+use perry_mir::{BinaryKind, CompareKind, NumericCastOp, integer_domain, integer_type};
 use perry_wit_diagnostics::{Result, bail_internal, ensure_internal};
 use pliron::{
     builtin::{attributes::IntegerAttr, ops::ConstantOp, types::FP64Type},
@@ -181,10 +178,10 @@ impl FunctionLowering<'_, '_> {
         op: Ptr<Operation>,
         index: usize,
         target: TypeHandle,
-    ) -> Result<Carriers<Value>> {
+    ) -> Result<Value> {
         let operand = op.deref(ctx).get_operand(index);
         let source = operand.get_type(ctx);
-        let value = self.mapped_value(ctx, operand)?;
+        let value = self.mapped(ctx, operand)?;
         if source.deref(ctx).is::<FP64Type>()
             && let Some(domain) = integer_domain(ctx, target)
         {
@@ -194,14 +191,9 @@ impl FunctionLowering<'_, '_> {
                 }
                 _ => self.state.program_facts.integral_interval(ctx, operand),
             };
-            return Ok(Carriers::Scalar(self.number_to_integer(
-                ctx,
-                value.scalar()?,
-                domain,
-                bounds,
-            )));
+            return Ok(self.number_to_integer(ctx, value, domain, bounds));
         }
-        self.cast_value(ctx, value, source, target)
+        self.numeric_cast(ctx, value, source, target)
     }
 
     pub(super) fn numeric_cast(
@@ -259,141 +251,16 @@ impl FunctionLowering<'_, '_> {
         }
     }
 
-    pub(super) fn cast_value(
-        &mut self,
-        ctx: &mut Context,
-        value: Carriers<Value>,
-        source: TypeHandle,
-        target: TypeHandle,
-    ) -> Result<Carriers<Value>> {
-        if source == target || (is_numeric_type(ctx, source) && is_numeric_type(ctx, target)) {
-            return Ok(value);
-        }
-        if is_numeric_type(ctx, target) {
-            let (tag, payload) = self.tag_scalar(ctx, value.scalar()?, source)?;
-            return Ok(Carriers::Numeric { tag, payload });
-        }
-        let value = match value {
-            Carriers::Scalar(value) => self.numeric_cast(ctx, value, source, target)?,
-            Carriers::Numeric { tag, payload } => self.untag_numeric(ctx, tag, payload, target)?,
-        };
-        Ok(Carriers::Scalar(value))
-    }
-
-    /// The tag and payload of operand `index`, tagging a fixed-width or float operand.
-    pub(super) fn numeric_operand(
-        &mut self,
-        ctx: &mut Context,
-        op: Ptr<Operation>,
-        index: usize,
-    ) -> Result<(Value, Value)> {
-        let operand = op.deref(ctx).get_operand(index);
-        let source = operand.get_type(ctx);
-        let value = self.mapped_value(ctx, operand)?;
-        if is_numeric_type(ctx, source) {
-            value.numeric()
-        } else {
-            self.tag_scalar(ctx, value.scalar()?, source)
-        }
-    }
-
-    /// Tag and payload of `value`, whose `source` type is a fixed-width integer, a float or an
-    /// optional float.
-    fn tag_scalar(
-        &mut self,
-        ctx: &mut Context,
-        value: Value,
-        source: TypeHandle,
-    ) -> Result<(Value, Value)> {
-        if let Some(states) = perry_mir::absence(ctx, source) {
-            let float = self.i32_const(ctx, FLOAT);
-            let mut tag = float;
-            for &marker in states.sentinels() {
-                let matches = self.is_sentinel(ctx, value.into(), source, marker)?;
-                let marker = self.i32_const(ctx, marker.tag());
-                tag = self.select(ctx, matches, marker, tag);
-            }
-            let absent = self.num(ctx, NumOpcode::I32Ne, vec![tag, float]);
-            let float_bits = self.num(ctx, NumOpcode::I64ReinterpretF64, vec![value]);
-            let zero = self.i64_const(ctx, 0);
-            let payload = self.select(ctx, absent, zero, float_bits);
-            return Ok((tag, payload));
-        }
-        let (tag, payload) = if let Some(domain) = integer_domain(ctx, source) {
-            (domain.tag(), self.integer_payload(ctx, value, domain))
-        } else {
-            (
-                FLOAT,
-                self.num(ctx, NumOpcode::I64ReinterpretF64, vec![value]),
-            )
-        };
-        Ok((self.i32_const(ctx, tag), payload))
-    }
-
-    fn untag_numeric(
-        &mut self,
-        ctx: &mut Context,
-        tag: Value,
-        payload: Value,
-        target: TypeHandle,
-    ) -> Result<Value> {
-        if repr(ctx, target)? == Repr::F64 {
-            let optional =
-                self.i32_const(ctx, i32::from(perry_mir::absence(ctx, target).is_some()));
-            return Ok(self.runtime(ctx, Runtime::NumberFloat, vec![tag, payload, optional]));
-        }
-        let float = self.num(ctx, NumOpcode::F64ReinterpretI64, vec![payload]);
-        let float = self.numeric_cast(ctx, float, FP64Type::get(ctx).into(), target)?;
-        let integer =
-            self.numeric_cast(ctx, payload, integer_type(ctx, Integer::I64).into(), target)?;
-        let float_tag = self.i32_const(ctx, FLOAT);
-        let is_float = self.num(ctx, NumOpcode::I32Eq, vec![tag, float_tag]);
-        Ok(self.select(ctx, is_float, float, integer))
-    }
-
     pub(super) fn binary(
         &mut self,
         ctx: &mut Context,
         op: Ptr<Operation>,
         kind: BinaryKind,
-    ) -> Result<Carriers<Value>> {
+    ) -> Result<Value> {
         let ty = op.deref(ctx).get_result(0).get_type(ctx);
-        if !ty.deref(ctx).is::<NumericType>() {
-            let operands = self.operands(ctx, op)?;
-            let divisor = crate::repr::nonzero_i32_constant(ctx, op.deref(ctx).get_operand(1));
-            return self
-                .scalar_binary(ctx, kind, ty, operands, divisor)
-                .map(Carriers::Scalar);
-        }
-        let (at, a) = self.numeric_operand(ctx, op, 0)?;
-        let (bt, b) = self.numeric_operand(ctx, op, 1)?;
-        let function = match kind {
-            BinaryKind::Add => Runtime::NumberAdd,
-            BinaryKind::Sub => Runtime::NumberSub,
-            BinaryKind::Mul => Runtime::NumberMul,
-            BinaryKind::Rem => Runtime::NumberRem,
-            BinaryKind::Div => {
-                let float = FP64Type::get(ctx).into();
-                let a = self.untag_numeric(ctx, at, a, float)?;
-                let b = self.untag_numeric(ctx, bt, b, float)?;
-                let quotient = self.num(ctx, NumOpcode::F64Div, vec![a, b]);
-                return self.cast_value(ctx, Carriers::Scalar(quotient), float, ty);
-            }
-        };
-        Ok(self.tagged_call(ctx, function, vec![at, a, bt, b]))
-    }
-
-    pub(super) fn tagged_call(
-        &mut self,
-        ctx: &mut Context,
-        function: Runtime,
-        mut args: Vec<Value>,
-    ) -> Carriers<Value> {
-        let slot = self.numeric_result_slot(ctx);
-        args.push(slot);
-        let tag = self.runtime(ctx, function, args);
-        let payload = self.load(ctx, MemKind::I64, slot, 0);
-        Carriers::Numeric { tag, payload }
+        let operands = self.operands(ctx, op)?;
+        let divisor = crate::repr::nonzero_i32_constant(ctx, op.deref(ctx).get_operand(1));
+        self.scalar_binary(ctx, kind, ty, operands, divisor)
     }
 
     fn scalar_binary(
@@ -526,22 +393,6 @@ impl FunctionLowering<'_, '_> {
             vec![order, zero]
         };
         self.num(ctx, comparison_opcode(kind, Some(Integer::I32)), values)
-    }
-
-    pub(super) fn numeric_comparison(
-        &mut self,
-        ctx: &mut Context,
-        op: Ptr<Operation>,
-        kind: CompareKind,
-    ) -> Result<Value> {
-        let (left, right) = (op.deref(ctx).get_operand(0), op.deref(ctx).get_operand(1));
-        let (at, ap) = self.mapped_value(ctx, left)?.numeric()?;
-        let (bt, bp) = self.mapped_value(ctx, right)?.numeric()?;
-        let relation = self.runtime(ctx, Runtime::NumberRelation, vec![at, ap, bt, bp]);
-        let mask = self.i32_const(ctx, kind.accepted_relations());
-        let selected = self.num(ctx, NumOpcode::I32And, vec![relation, mask]);
-        let zero = self.i32_const(ctx, 0);
-        Ok(self.num(ctx, NumOpcode::I32Ne, vec![selected, zero]))
     }
 
     pub(super) fn apply_integer_sign(

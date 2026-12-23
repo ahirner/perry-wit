@@ -105,11 +105,11 @@ async fn integer_domains_survive_async_frames_and_result_slots() -> Result<()> {
             .call_async(&mut store, ("9007199254740993",))
             .await?
             .0,
-        r#"[{"n":9007199254740993},{"n":9007199254740993}]"#
+        r#"[{"n":9007199254740992},{"n":9007199254740992}]"#
     );
     let parsed = instance.get_typed_func::<(&str,), (f64,)>(&mut store, "parsed")?;
     assert_eq!(parsed.call_async(&mut store, ("38",)).await?.0, 38.0);
-    for (index, expected) in [(0, "9007199254740993"), (1, "0.5"), (2, "0.25")] {
+    for (index, expected) in [(0, "9007199254740992"), (1, "0.5"), (2, "0.25")] {
         assert_eq!(run.call_async(&mut store, (index,)).await?.0, expected);
         let number = expected.parse::<f64>()?;
         assert_eq!(all.call_async(&mut store, (index,)).await?.0, number);

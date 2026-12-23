@@ -728,7 +728,7 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
     ),
     equiv(
         "ecma.aggregate.specialization",
-        "Orthogonal aggregate layout specialization across recursive shapes, exact 64-bit parseInt, origin scaling, and WIT boundaries",
+        "Orthogonal aggregate layout specialization across recursive shapes, parseInt beyond 2^53, origin scaling, and WIT boundaries",
         ECMA262,
         "Product of flat/nested/self-recursive/mutually-recursive/array-bearing records, multi-field/list/option WIT exports, float/NaN/-0.0/int-arith/wide-parseInt value sources, branch joins, shared helpers, array concat/spread, and >32-origin summarization",
         &[

@@ -15,13 +15,8 @@ pub(crate) unsafe extern "C" fn std_bigint_parse(data: *const u8, len: usize) ->
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_bigint_number_order(value: &Integer, tag: i32, bits: u64) -> f64 {
-    let Ok(tag) = runtime::layout::numeric::Tag::try_from(tag) else {
-        perry_rt_sys::raise_static!(runtime::TYPE_ERROR, "Invalid numeric tag");
-        return f64::NAN;
-    };
-    order_number(value, runtime::number::Number::from_numeric(tag, bits))
-        .map_or(f64::NAN, |order| f64::from(order as i8))
+pub(crate) extern "C" fn std_bigint_number_order(value: &Integer, number: f64) -> f64 {
+    order_number(value, number).map_or(f64::NAN, |order| f64::from(order as i8))
 }
 
 fn bigint(value: &Integer) -> BigInt {
@@ -71,18 +66,15 @@ fn parse_digits(input: &[u8]) -> Option<&'static mut Integer> {
     Some(store(if negative { -value } else { value }))
 }
 
-fn order_number(integer: &Integer, number: runtime::number::Number) -> Option<Ordering> {
-    use runtime::number::Number::*;
-    let value = bigint(integer);
-    Some(match number {
-        Signed(n) => value.cmp(&n.into()),
-        Unsigned(n) => value.cmp(&n.into()),
-        Float(n) if n.is_nan() => return None,
-        Float(n) if n.is_infinite() => 0.0f64.partial_cmp(&n)?,
-        Float(n) => value
-            .cmp(&BigInt::from_f64(n)?)
-            .then_with(|| libm::trunc(n).total_cmp(&n)),
-    })
+fn order_number(integer: &Integer, number: f64) -> Option<Ordering> {
+    if !number.is_finite() {
+        return 0.0f64.partial_cmp(&number);
+    }
+    Some(
+        bigint(integer)
+            .cmp(&BigInt::from_f64(number)?)
+            .then_with(|| libm::trunc(number).total_cmp(&number)),
+    )
 }
 
 #[unsafe(no_mangle)]

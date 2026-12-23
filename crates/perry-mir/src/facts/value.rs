@@ -1,4 +1,4 @@
-use super::{Demand, Fact, Integer, Range};
+use super::{Demand, Fact, Integer, Range, Repr};
 use crate::{Absence, join::Monotone};
 
 /// Promise states possible now or after settlement. No bits means no producer reached the value.
@@ -100,9 +100,9 @@ impl ValueState {
         self.demand.advance(d)
     }
 
-    pub(super) fn update(&mut self, input: ValueFacts, specialize: bool) -> (bool, bool) {
+    pub(super) fn update(&mut self, input: ValueFacts) -> (bool, bool) {
         let before = self.facts();
-        let (_, widened) = self.facts.join(input, Representation::Value { specialize });
+        let (_, widened) = self.facts.join(input, Representation::Value);
         (before != self.facts(), widened)
     }
 }
@@ -121,7 +121,7 @@ pub(super) struct ValueFacts {
 
 #[derive(Clone, Copy)]
 pub(super) enum Representation {
-    Value { specialize: bool },
+    Value,
     Storage,
 }
 
@@ -152,14 +152,7 @@ impl ValueFacts {
     pub(super) fn joined_domain(self, other: Self) -> Fact {
         let (integer, extra) = match (self.domain, other.domain) {
             (Fact::Bottom, fact) | (fact, Fact::Bottom) => return fact,
-            (Fact::Numeric, _) | (_, Fact::Numeric) => return Fact::Numeric,
-            (Fact::Original, fact) | (fact, Fact::Original) => {
-                return if fact.needs_lossless_64() {
-                    Fact::Numeric
-                } else {
-                    Fact::Original
-                };
-            }
+            (Fact::Original, _) | (_, Fact::Original) => return Fact::Original,
             (Fact::Literal, Fact::Literal) => return Fact::Literal,
             (Fact::Literal, Fact::Integer(i)) => (i, self.range),
             (Fact::Integer(i), Fact::Literal) => (i, other.range),
@@ -167,10 +160,10 @@ impl ValueFacts {
         };
         match extra {
             Range::Bottom => Fact::Integer(integer),
-            Range::Unknown => Fact::Numeric,
+            Range::Unknown => Fact::Original,
             Range::Bounds(interval) => match interval.include(integer) {
                 Some(domain) => Fact::Integer(domain),
-                None => Fact::Numeric,
+                None => Fact::Original,
             },
         }
     }
@@ -179,20 +172,15 @@ impl ValueFacts {
     /// immediately, while SSA values and return summaries allow one exact expansion first.
     pub(super) fn join(&mut self, other: Self, representation: Representation) -> (bool, bool) {
         let common = self.joined_domain(other);
-        let (use_original, widen) = match representation {
-            Representation::Value { specialize } => {
-                (!specialize && common == Fact::Numeric, self.expanded)
+        let (domain, widen) = match (representation, common) {
+            (Representation::Value, _) => (common, self.expanded),
+            (Representation::Storage, Fact::Integer(integer)) if !Repr::F64.holds(integer) => {
+                (Fact::Original, true)
             }
-            // A common integer can be wider than every input (e.g. I32 and U32).
-            Representation::Storage => (
-                common.needs_lossless_64()
-                    && !self.domain.needs_lossless_64()
-                    && !other.domain.needs_lossless_64(),
-                true,
-            ),
+            (Representation::Storage, _) => (common, true),
         };
         let before = *self;
-        self.domain = if use_original { Fact::Original } else { common };
+        self.domain = domain;
         self.presence = self.presence.join(other.presence);
         self.regex = self.regex.join(other.regex);
         self.outcome = self.outcome.join(other.outcome);

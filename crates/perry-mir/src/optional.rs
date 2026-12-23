@@ -9,7 +9,7 @@ mod carrier;
 use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OptionalPayload, OutputContract, ResultType, Ty};
 use crate::{attrs::Absence, types::OptionalType};
-pub(crate) use carrier::{Carrier, payload_layouts};
+pub(crate) use carrier::Carrier;
 use perry_abi::layout::descriptor::Absent;
 use pliron::{
     builtin::attributes::UnitAttr,
@@ -164,13 +164,11 @@ op_schema! {
     pub ToNumberOp(value) -> infallible;
     name = "perry.to_number";
     format = "$0 ` : ` type($0)";
-    constructors { pub new(value: Value) => explicit(Ty::Number.get(ctx)); }
-    prepare(_this) { let source = inner(ctx, value, "perry.to_number")?; }
-    result(ctx, source: TypeHandle): impl OutputContract = Accepts(move |ctx: &Context, ty| {
-        (source == Ty::Number.get(ctx) || source == crate::types::NumericType::get(ctx).into())
-            && ty == source
-    });
+    constructors { pub new(value: Value) => infer(); }
+    result(ctx): Ty = Ty::Number;
     error = OptionalErr::Result("perry.to_number");
+    check_before inner(ctx, value, "perry.to_number")? == Ty::Number.get(ctx)
+        => OptionalErr::Result("perry.to_number");
 }
 
 op_schema! {

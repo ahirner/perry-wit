@@ -308,7 +308,7 @@ export function mixed(x:number) {
  const parsed:Mixed=JSON.parse('{"inner":{"n":0.5},"values":[0.5],"optional":null,"optional":0.5}');
  const copy:Mixed=JSON.parse(JSON.stringify(native));
  const selected=x===0?native:parsed;
- const expected=x===0?'{"inner":{"n":9007199254740993},"values":[9007199254740993],"optional":9007199254740993}':'{"inner":{"n":0.5},"values":[0.5],"optional":0.5}';
+ const expected=x===0?'{"inner":{"n":9007199254740992},"values":[9007199254740992],"optional":9007199254740992}':'{"inner":{"n":0.5},"values":[0.5],"optional":0.5}';
  if(JSON.stringify(selected)!==expected)return 1;
  copy.inner.n=7;
  if(native.inner.n===7)return 2;

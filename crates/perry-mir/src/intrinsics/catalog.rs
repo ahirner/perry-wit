@@ -10,9 +10,7 @@ macro_rules! intrinsic_catalog {
             inline {
                 PrintOut = "print_out" (String) -> (), Effectful, Conservative;
                 PrintErr = "print_err" (String) -> (), Effectful, Conservative;
-                NumberToString = "number_to_string" (Numeric) -> (String), Pure, Atomic => NumberOnly;
-                NumberInspect = "number_inspect" (Number) -> (String), Pure, Atomic => NumberOnly;
-                NumberToStringRadix = "number_to_string_radix" (Numeric, Number) -> (String), Pure, Atomic => NumberOnly;
+                NumberToString = "number_to_string" (Number) -> (String), Pure, Atomic => NumberOnly;
                 MathSign = "math_sign" (Number) -> (Number), Pure, None;
                 MathFloor = "math_floor" (Number) -> (Number), Pure, None => Round;
                 MathCeil = "math_ceil" (Number) -> (Number), Pure, None => Round;
@@ -30,11 +28,10 @@ macro_rules! intrinsic_catalog {
                 ShiftRightUnsigned = "shift_right_unsigned" (NumberOrInteger, NumberOrInteger) -> (NumberOrInteger), Pure, None => UnsignedCount;
                 MathMin = "math_min" (Number, Number) -> (Number), Pure, None => Min;
                 MathMax = "math_max" (Number, Number) -> (Number), Pure, None => Max;
-                ParseInt = "parse_int" (String, Numeric) -> (Numeric), Pure, None => NumberOnly;
-                NumberIsNaN = "number_is_nan" (Numeric) -> (Bool), Pure, None => Predicate;
-                NumberIsFinite = "number_is_finite" (Numeric) -> (Bool), Pure, None => Predicate;
-                NumberIsInteger = "number_is_integer" (Numeric) -> (Bool), Pure, None => Predicate;
-                NumberIsSafeInteger = "number_is_safe_integer" (Numeric) -> (Bool), Pure, None => Predicate;
+                NumberIsNaN = "number_is_nan" (Number) -> (Bool), Pure, None => Predicate;
+                NumberIsFinite = "number_is_finite" (Number) -> (Bool), Pure, None => Predicate;
+                NumberIsInteger = "number_is_integer" (Number) -> (Bool), Pure, None => Predicate;
+                NumberIsSafeInteger = "number_is_safe_integer" (Number) -> (Bool), Pure, None => Predicate;
                 DateFromTime = "date_from_time" (Number) -> (Date), Effectful, Conservative;
                 DateTime = "date_time" (Date) -> (Number), Effectful, None;
                 DateParse = "date_parse" (String) -> (Number), Throws, None;
@@ -106,14 +103,7 @@ macro_rules! intrinsic_catalog {
                 ArrayExtendIndex = "perry_array_extend_index" (I32, I32, I32);
                 ArrayHole = "perry_array_hole" (I32, I32, I32);
                 ArrayConcat = "perry_array_concat" (I32, I32, I32, I32) -> I32;
-                NumberAdd = "perry_number_add" (I32, I64, I32, I64, I32) -> I32;
-                NumberSub = "perry_number_sub" (I32, I64, I32, I64, I32) -> I32;
-                NumberMul = "perry_number_mul" (I32, I64, I32, I64, I32) -> I32;
-                NumberRem = "perry_number_rem" (I32, I64, I32, I64, I32) -> I32;
-                NumberFloat = "perry_number_float" (I32, I64, I32) -> F64;
-                NumberAbs = "perry_number_abs" (I32, I64, I32) -> I32;
-                NumberExtremum = "perry_number_extremum" (I32, I64, I32, I64, I32, I32) -> I32;
-                NumberRelation = "perry_number_relation" (I32, I64, I32, I64) -> I32;
+
                 F64Rem = "perry_f64_rem" (F64, F64) -> F64;
                 InstanceEnter = "perry_instance_enter" () -> I32;
                 TaskEnter = "perry_task_enter" () -> I32;
@@ -256,17 +246,15 @@ macro_rules! intrinsic_catalog {
                 FsUnlink = "fs_unlink" [FsUnlink = "fs_unlink" (String) -> (PromiseVoid), Effectful, Conservative;];
                 FsWriteBytes = "fs_write_bytes" [FsWriteBytes = "fs_write_bytes" (String, Bytes) -> (PromiseVoid), Effectful, Conservative;];
                 FsWriteText = "fs_write_text" [FsWriteText = "fs_write_text" (String, String) -> (PromiseVoid), Effectful, Conservative;];
-                StdJsonStringify = "std_json_stringify" (I64, I32, I32) -> I32;
-                JsonDescriptorGraph = "json_descriptor_decode_graph" (I32, I64, I32, I32, I32, I32) -> I32;
-                JsonDescriptorCursor = "json_descriptor_decode_cursor" (I32, I64, I32, I32, I32, I32) -> I32;
-                JsonDescriptorCopy = "json_descriptor_copy" (I32, I64, I32, I32, I32, I32) -> I32;
+                StdJsonStringify = "std_json_stringify" (I64, I32) -> I32;
+                JsonDescriptorGraph = "json_descriptor_decode_graph" (I32, I64, I32, I32, I32) -> I32;
+                JsonDescriptorCursor = "json_descriptor_decode_cursor" (I32, I64, I32, I32, I32) -> I32;
+                JsonDescriptorCopy = "json_descriptor_copy" (I32, I64, I32, I32, I32) -> I32;
                 JsonCursorBegin = "json_cursor_begin" (I32) -> I32;
                 JsonCursorFinish = "json_cursor_finish" (I32, I32);
                 JsonParseString = "json_parse_string" [JsonParse = "json_parse" (String) -> (Json), Throws, Atomic;];
                 ArrayGrowCollectible = "perry_array_grow_collectible" (I32, I32);
                 ArrayNewCollectible = "perry_array_new_collectible" (I32, I32) -> I32;
-                ArrayGrowTyped = "perry_array_grow_typed" (I32, I32);
-                ArrayNewTyped = "perry_array_new_typed" (I32, I32) -> I32;
                 CabiRelease = "perry_cabi_release" (I32);
                 ForeignCancelled = "perry_foreign_cancelled" () -> I32;
                 ForeignRegister = "perry_foreign_register" (I32, I32, I64);
@@ -338,7 +326,7 @@ macro_rules! intrinsic_catalog {
                 StdBytesCopy = "std_bytes_copy" [BytesCopy = "bytes_copy" (Bytes) -> (Bytes), Throws, Conservative;];
                 StdBytesFill = "std_bytes_fill" [BytesFill = "bytes_fill" (Bytes, Number, Number, Number) -> (), Throws, Conservative;];
                 StdBytesFillRandom = "std_bytes_fill_random" [BytesFillRandom = "bytes_fill_random" (Bytes) -> (Bytes), Effectful, None;];
-                StdBytesFromArray = "std_bytes_from_array" [BytesFromArray = "bytes_from_array" (NumericArray) -> (Bytes), Effectful, Conservative;];
+                StdBytesFromArray = "std_bytes_from_array" [BytesFromArray = "bytes_from_array" (NumberArray) -> (Bytes), Effectful, Conservative;];
                 StdBytesFromBuffer = "std_bytes_from_buffer" [
                     BytesFromBuffer = "bytes_from_buffer" (ByteBuffer) -> (Bytes), Throws, Conservative;
                 ];
@@ -444,7 +432,7 @@ macro_rules! intrinsic_catalog {
                 StdDateJson = "std_date_json" [DateJson = "date_json" (Date) -> (NullString), Effectful, Conservative;];
                 StdDateText = "std_date_text" [DateText = "date_text" (Date, Number, String, String) -> (String), Throws, Conservative;];
                 StdJsonDate = "std_json_date" [JsonDate = "json_date" (Json) -> (Date), Throws, Conservative;];
-                StdJsonBox = "std_json_box" (I64, I32, I32) -> I32;
+                StdJsonBox = "std_json_box" (I64, I32) -> I32;
                 NumberSameValue = "std_number_same_value" [NumberSameValue = "number_same_value" (Number, Number, Bool) -> (Bool), Pure, None;];
                 JsonSameValue = "std_json_same_value" [JsonSameValue = "json_same_value" (Json, Json, Bool) -> (Bool), Pure, None;];
                 JsonAdd = "std_json_add" [JsonAdd = "json_add" (Json, Json) -> (Json), Throws, Conservative;];
@@ -555,13 +543,11 @@ macro_rules! intrinsic_catalog {
                 StdMathClz32 = "std_math_clz32" [MathClz32 = "math_clz32" (Number) -> (Number), Pure, None;];
                 StdMathF16round = "std_math_f16round" [MathF16round = "math_f16round" (Number) -> (Number), Pure, None;];
                 StdMathFround = "std_math_fround" [MathFround = "math_fround" (Number) -> (Number), Pure, None;];
-                StdMathHypot = "std_math_hypot" [MathHypot = "math_hypot" (FloatOrTaggedArray) -> (Number), Pure, None;];
-                StdMathHypotNumeric = "std_math_hypot_numeric" (I32) -> F64;
-                StdNumberToString = "std_number_to_string" (I32, I64) -> I32;
-                StdNumberInspect = "std_number_inspect" (I32, I64) -> I32;
-                StdNumberToStringRadix = "std_number_to_string_radix" (I32, I64, F64) -> I32;
+                StdMathHypot = "std_math_hypot" [MathHypot = "math_hypot" (NumberArray) -> (Number), Pure, None;];
+                StdNumberInspect = "std_number_inspect" [NumberInspect = "number_inspect" (Number) -> (String), Pure, Atomic => NumberOnly;];
+                StdNumberToStringRadix = "std_number_to_string_radix" [NumberToStringRadix = "number_to_string_radix" (Number, Number) -> (String), Pure, Atomic => NumberOnly;];
                 StdParseFloat = "std_parse_float" [ParseFloat = "parse_float" (String) -> (Number), Pure, None => NumberOnly;];
-                StdParseInt = "std_parse_int" (I32, I32, I64, I32) -> I32;
+                StdParseInt = "std_parse_int" [ParseInt = "parse_int" (String, Number) -> (Number), Pure, None => NumberOnly;];
                 StdRandomUuid = "std_random_uuid" [RandomUuid = "random_uuid" () -> (String), Effectful, Conservative;];
                 RegexCompile = "std_regex_compile" [RegexCompile = "regex_compile" (String, String) -> (Regex), Throws, Atomic;];
                 RegexClone = "std_regex_clone" [RegexClone = "regex_clone" (Regex) -> (Regex), Effectful, Atomic;];

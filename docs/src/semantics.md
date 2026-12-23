@@ -98,8 +98,8 @@ Keeping `u8`..`s32` as `number` in generated `.d.ts` files lets guest code use s
 Each numeric SSA value carries an optional integer type (width, signedness) and a value interval `[min, max]`.
 `ProgramFacts` propagates ranges forward through arithmetic, branches and calls (including recursion), and propagates required register widths and observation requirements backward through the same worklist to a fixed point [[1]](#ref-1).
 
-- **Register selection**: Refined integers whose interval fits in 32 bits lower to `i32`. Wider refined integers lower to `i64`. Unrefined values stay in `f64`.
-- **Bitwise results**: `&`, `|`, `^`, `~`, `<<`, `>>`, and `Math.imul` produce `s32` values and `>>>` produces `u32`, lowering to `i32` instructions even for unrefined `f64` operands (converted via `ToInt32`). When every consumer needs only the low bits, feeding refined arithmetic such as `(a * b) | 0` on `u32` values stays in `i32`, preserving integer wrapping (`a = b = 4294967295` yields `1`, whereas JavaScript rounds before truncating and yields `0`). Uses observing the full value widen to a larger register when overflow is possible, leaving bitwise consumers to truncate at their own use.
+- **Register selection**: Refined integers whose interval fits in 32 bits lower to `i32`. Wider refined integers within ±2<sup>53</sup> lower to `i64`. Every other `number` stays in `f64`, so results beyond ±2<sup>53</sup> round as in JavaScript.
+- **Bitwise results**: `&`, `|`, `^`, `~`, `<<`, `>>`, and `Math.imul` produce `s32` values and `>>>` produces `u32`, lowering to `i32` instructions even for unrefined `f64` operands (converted via `ToInt32`). When every consumer needs only the low bits and the exact result lies within ±2<sup>53</sup>, feeding refined arithmetic such as `(a + b) | 0` on `u32` values stays in `i32`. A product of two `u32` values can round, so `(a * b) | 0` multiplies in `f64` first (`a = b = 4294967295` yields `0`). Uses observing the full value widen to a larger register when overflow is possible, leaving bitwise consumers to truncate at their own use.
 - **Register-width intermediates**: Required widths stay at register size (32 or 64 bits) during computation. Narrowing to 8 or 16 bits happens only at the WIT boundary.
 - **Literals**: An integer literal adopts a required width only when its value fits. Larger literals stay in `f64` until converted at the boundary.
 - **Loops**: At a join point, an interval may grow once before widening to the bounds of its register type, or to unbounded endpoints for unrefined numbers. A counter or sum that outgrows its register while its range still expands becomes an `f64` when a use observes its full value.
@@ -145,13 +145,13 @@ Compiling this pair with `--core-only` emits:
 {{#include numerics-wat.md}}
 
 - **`combine-delta`**: The export adapter `$wit_combine_delta` masks `base` (`i32.and`) and sign-extends `delta` (`i32.extend8_s`). The sum lies in `-128..=382`, so the body adds directly in `i32`.
-- **`scale-bytes`**: The product of two `u32` values is below 2<sup>64</sup>, so `i64.mul` computes it exactly. Converting that exact product to `f64` rounds once, matching JavaScript floating-point multiplication. `/` is floating-point division, so the division stays in `f64`.
+- **`scale-bytes`**: The product of two `u32` values can exceed 2<sup>53</sup>, so `f64.mul` rounds it as JavaScript does. `/` is floating-point division, so the division stays in `f64`.
 
 ### Boundary Conversion
 
 - **Incoming `u8`..`s16`**: The export adapter masks `u8` and `u16` arguments and sign-extends `s8` and `s16` arguments.
 - **Outgoing `u8`..`s32`**: Values convert with JavaScript typed-array semantics (`ToUint8` through `ToInt32`), truncating toward zero, mapping `NaN` and `±Infinity` to `0`, and wrapping modulo 2<sup>N</sup>. Integer and `f64` code paths produce identical results.
-- **`u64`, `s64` (`bigint`)**: A direct WIT import argument also accepts a `number` literal whose value is a safe integer in the declared range. Out-of-range `bigint` returns trap at the boundary. Inside guest code, `+`, `-`, unary `-`, comparisons and `toString()` support arbitrary width. `*`, `/`, `%` and `BigInt(number)` require 64-bit operands.
+- **`u64`, `s64` (`bigint`)**: A direct WIT import argument also accepts a `number` literal whose value is a safe integer in the declared range. Out-of-range `bigint` returns trap at the boundary. Inside guest code, `+`, `-`, unary `-`, comparisons and `toString()` support arbitrary width. `*`, `/`, `%` and `BigInt(number)` require 64-bit operands. `JSON.parse` and `JSON.stringify` read and write record fields declared as `u64` or `s64` with all their digits, where Node throws `TypeError`.
 
 ```wit check=boundaries
 package example:boundaries@0.1.0;

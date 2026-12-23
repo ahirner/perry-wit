@@ -1,6 +1,6 @@
 use super::*;
 use crate::{engine::types::Rebinding, narrowing::Side};
-use perry_mir::{Integer, NumericConstant, Operator, join::Monotone};
+use perry_mir::{Integer, Operator, join::Monotone};
 
 impl<'h> Solver<'h, '_> {
     pub(super) fn expression_range(&mut self, reader: InstanceId, expr: &Expr, ty: Ty) -> Range {
@@ -131,9 +131,7 @@ impl<'h> Solver<'h, '_> {
 }
 
 fn constant_range(bits: u64) -> Range {
-    NumericConstant::Float(bits)
-        .integer_literal()
-        .map_or(Range::Unknown, Range::point)
+    perry_mir::integer_literal(f64::from_bits(bits)).map_or(Range::Unknown, Range::point)
 }
 
 fn binary_range(op: BinaryOp, left: Range, right: Range) -> Range {

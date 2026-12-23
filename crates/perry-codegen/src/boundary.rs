@@ -9,9 +9,8 @@ use crate::{
     function::FunctionLowering,
     host::{EffectHost, Foreign, ValueHost},
     module::ModuleState,
-    repr::{Carriers, Repr, i32_type, repr, wasm_type},
+    repr::{Repr, i32_type, repr, wasm_type},
     runtime::Runtime,
-    values::is_numeric_type,
 };
 use perry_abi::layout::{array as layout, string as strings};
 use perry_contract::types::{Integer, Scalar};
@@ -321,23 +320,6 @@ fn expect_number(ctx: &Context, mir_ty: TypeHandle, scalar: Scalar) -> Result<()
     Ok(())
 }
 
-pub(super) fn scalar_mir_type(ctx: &mut Context, mir_ty: TypeHandle) -> TypeHandle {
-    if mir_ty.deref(ctx).is::<perry_mir::NumericType>() {
-        return FP64Type::get(ctx).into();
-    }
-    if let Some(optional) = perry_mir::typed::<perry_mir::OptionalType>(ctx, mir_ty) {
-        let (value, absence) = {
-            let opt = optional.deref(ctx);
-            (opt.value(), opt.absence())
-        };
-        if value.deref(ctx).is::<perry_mir::NumericType>() {
-            let f64_ty = FP64Type::get(ctx).into();
-            return perry_mir::OptionalType::get_with(ctx, f64_ty, absence).into();
-        }
-    }
-    mir_ty
-}
-
 fn scalar_memory(scalar: Scalar) -> MemKind {
     match scalar {
         Scalar::Bool | Scalar::Integer(Integer::U8) => MemKind::I32U8,
@@ -434,9 +416,7 @@ impl FunctionLowering<'_, '_> {
         raw: Value,
     ) -> Result<Value> {
         let opcode = match scalar {
-            Scalar::Integer(domain)
-                if matches!(repr(ctx, mir)?, Repr::Integer(_) | Repr::Numeric) =>
-            {
+            Scalar::Integer(domain) if matches!(repr(ctx, mir)?, Repr::Integer(_)) => {
                 let source = perry_mir::integer_type(ctx, domain).into();
                 let value = self.normalize_integer(ctx, raw, domain);
                 return self.numeric_cast(ctx, value, source, mir);
@@ -508,11 +488,8 @@ impl FunctionLowering<'_, '_> {
                 let mut values = Vec::with_capacity(slots.len());
                 for ((_, abi), slot) in record.fields.iter().zip(slots) {
                     let field = self.state.wit_slots.fields[slot];
-                    let mir = scalar_mir_type(ctx, field.ty);
-                    values.push((
-                        field,
-                        self.lift_abi(ctx, &abi.ty, mir, source.at(abi.offset))?,
-                    ));
+                    let value = self.lift_abi(ctx, &abi.ty, field.ty, source.at(abi.offset))?;
+                    values.push((field, value));
                 }
                 self.build_record(ctx, layout, values)
             }
@@ -570,14 +547,12 @@ impl FunctionLowering<'_, '_> {
         len: Value,
     ) -> Result<Value> {
         let element_mir = list_element_type(ctx, mir_ty)?;
-        let lift_mir = scalar_mir_type(ctx, element_mir);
         let array = self.new_array(ctx, len, element_mir)?;
         let data = self.load(ctx, MemKind::I32, array, layout::DATA);
         self.list_elements(ctx, element, ptr, len, |b, ctx, i, source| {
-            let value = b.lift_abi(ctx, element, lift_mir, Canonical::Memory(source, 0))?;
-            let carriers = b.cast_value(ctx, Carriers::Scalar(value), lift_mir, element_mir)?;
-            let slot = b.slot_address(ctx, data, i, element_mir)?;
-            b.store_slot_value(ctx, slot, 0, element_mir, carriers)?;
+            let value = b.lift_abi(ctx, element, element_mir, Canonical::Memory(source, 0))?;
+            let slot = b.slot_address(ctx, data, i);
+            b.store_slot_value(ctx, slot, 0, element_mir, value)?;
             Ok(())
         })?;
         self.store(ctx, MemKind::I32, array, layout::LEN, len);
@@ -604,9 +579,7 @@ impl FunctionLowering<'_, '_> {
         let order = self.record_order(field_count, Some(&order));
         self.record_header(ctx, object, order);
         for (field, value) in values {
-            let source = scalar_mir_type(ctx, field.ty);
-            let carriers = self.cast_value(ctx, Carriers::Scalar(value), source, field.ty)?;
-            self.store_slot_value(ctx, object, field.offset, field.ty, carriers)?;
+            self.store_slot_value(ctx, object, field.offset, field.ty, value)?;
         }
         Ok(object)
     }
@@ -616,22 +589,21 @@ impl FunctionLowering<'_, '_> {
         ctx: &mut Context,
         scalar: Scalar,
         mir: TypeHandle,
-        value: Carriers<Value>,
+        value: Value,
     ) -> Result<Value> {
         match scalar {
-            Scalar::Bool => value.scalar(),
+            Scalar::Bool => Ok(value),
             Scalar::Integer(domain) => {
-                if matches!(repr(ctx, mir)?, Repr::Integer(_) | Repr::Numeric) {
+                if matches!(repr(ctx, mir)?, Repr::Integer(_)) {
                     if domain.bits() == 64
                         && perry_mir::integer_domain(ctx, mir)
                             .is_some_and(|source| source.bits() == 64 && source != domain)
                     {
-                        self.check_integer_signedness(ctx, value.scalar()?);
+                        self.check_integer_signedness(ctx, value);
                     }
                     let target = perry_mir::integer_type(ctx, domain).into();
-                    return self.cast_value(ctx, value, mir, target)?.scalar();
+                    return self.numeric_cast(ctx, value, mir, target);
                 }
-                let value = value.scalar()?;
                 if domain.bits() == 64 {
                     return self.lower_integer(ctx, domain.signed(), mir, value);
                 }
@@ -639,14 +611,12 @@ impl FunctionLowering<'_, '_> {
                 Ok(self.int32_bits(ctx, value, domain, None))
             }
             Scalar::F32 | Scalar::F64 => {
-                let number =
-                    if perry_mir::integer_domain(ctx, mir).is_some() || is_numeric_type(ctx, mir) {
-                        self.cast_value(ctx, value, mir, FP64Type::get(ctx).into())?
-                            .scalar()?
-                    } else {
-                        expect_number(ctx, mir, scalar)?;
-                        value.scalar()?
-                    };
+                let number = if perry_mir::integer_domain(ctx, mir).is_some() {
+                    self.numeric_cast(ctx, value, mir, FP64Type::get(ctx).into())?
+                } else {
+                    expect_number(ctx, mir, scalar)?;
+                    value
+                };
                 Ok(if scalar == Scalar::F32 {
                     self.num(ctx, NumOpcode::F32DemoteF64, vec![number])
                 } else {
@@ -685,7 +655,7 @@ impl FunctionLowering<'_, '_> {
         let bytes = self.num(ctx, NumOpcode::I32Mul, vec![len, stride]);
         let buffer = self.alloc(ctx, bytes);
         self.list_elements(ctx, element, buffer, len, |b, ctx, i, target| {
-            let slot = b.slot_address(ctx, data, i, element_mir)?;
+            let slot = b.slot_address(ctx, data, i);
             let item = b.load_slot_value(ctx, slot, 0, element_mir)?;
             let mut done = None;
             if b.state.program_facts.has_array_holes() {
@@ -740,7 +710,6 @@ impl FunctionLowering<'_, '_> {
                 );
                 self.state.uses_streams = true;
                 self.state.uses_outbound_streams = true;
-                let value = value.scalar()?;
                 let tracked =
                     self.i32_const(ctx, i32::from(self.boundary_tx.stream_mark.is_some()));
                 let handle = self.runtime(ctx, Runtime::WebReadableLower, vec![value, tracked]);
@@ -766,7 +735,6 @@ impl FunctionLowering<'_, '_> {
                 target.write(self, ctx, MemKind::I32, 0, handle);
             }
             AbiKind::String | AbiKind::List(_) => {
-                let value = value.scalar()?;
                 let (data, len) = match &ty.kind {
                     AbiKind::List(element)
                         if element.kind != AbiKind::Scalar(Scalar::Integer(Integer::U8))
@@ -786,7 +754,6 @@ impl FunctionLowering<'_, '_> {
                 target.write(self, ctx, MemKind::I32, 4, len);
             }
             AbiKind::Record(record) => {
-                let value = value.scalar()?;
                 let layout = self.state.record_layouts.boundary_record(ctx, mir_ty)?;
                 let slots = self.state.wit_slots.bind(ctx, layout, record)?;
                 for ((_, field_ty), slot) in record.fields.iter().zip(slots) {
@@ -801,14 +768,14 @@ impl FunctionLowering<'_, '_> {
                 }
             }
             AbiKind::Flags(flags) => {
-                self.lower_flags(ctx, flags, mir_ty, value.scalar()?, target)?;
+                self.lower_flags(ctx, flags, mir_ty, value, target)?;
             }
             AbiKind::Scalar(scalar) => {
                 let raw = self.lower_scalar(ctx, *scalar, mir_ty, value)?;
                 target.write(self, ctx, scalar_memory(*scalar), 0, raw);
             }
             AbiKind::Resource { key, owned } => {
-                let raw = self.lower_resource(ctx, *key, *owned, mir_ty, value.scalar()?)?;
+                let raw = self.lower_resource(ctx, *key, *owned, mir_ty, value)?;
                 target.write(self, ctx, MemKind::I32, 0, raw);
             }
             _ => bail_internal!("expected a non-sum WIT type"),

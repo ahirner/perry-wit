@@ -1,9 +1,8 @@
-use super::numeric::{self, Integer, Interval};
+use super::numeric::{Integer, Interval};
 use crate::join::Monotone;
 use crate::json::Absent;
 
 pub const SLOT: u32 = 8;
-pub const NUMERIC_SLOT: u32 = 2 * SLOT;
 
 /// Wasm32 heap pages round allocations up after the two-word header.
 pub const ALLOCATION_PAGE: u32 = 1024;
@@ -43,36 +42,9 @@ pub enum Elements {
     Scalar = 0,
     /// A traced pointer in the low word.
     References = 1,
-    /// A numeric tag and its payload.
-    Numeric = 2,
 }
 
-impl Elements {
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.stride()))]
-    pub fn stride(self) -> u32 {
-        match self {
-            Self::Scalar | Self::References => SLOT,
-            Self::Numeric => NUMERIC_SLOT,
-        }
-    }
-
-    /// The largest allocation fits a signed pointer offset after either allocator adds metadata.
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.allocates(current, length, out)))]
-    pub fn capacity(self, current: u32, length: u32) -> Option<u32> {
-        let bytes = i32::MAX as u32 / ALLOCATION_PAGE * ALLOCATION_PAGE - ALLOCATION_HEADER;
-        let limit = bytes / self.stride();
-        let available = Interval {
-            lower: 0,
-            upper: limit as i128,
-        };
-        if !Interval::point(length as i128).is_subset_of(available) {
-            return None;
-        }
-        Some(length.max(current.saturating_mul(2).min(limit)))
-    }
-}
-
-/// The upper bound on a requested length or last index, before choosing a slot layout.
+/// The upper bound on a requested length or last index.
 pub enum ArrayExtent {
     Length(Option<u32>),
     Index(Option<u32>),
@@ -91,7 +63,22 @@ impl ArrayExtent {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(returns self.bounded()))]
     pub fn dense(self) -> bool {
-        matches!(self.slots(), Some(n) if Elements::Numeric.capacity(0, n).is_some())
+        matches!(self.slots(), Some(n) if Self::capacity(0, n).is_some())
+    }
+
+    /// The largest allocation fits a signed pointer offset after either allocator adds metadata.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures allocates(current, length, out)))]
+    pub fn capacity(current: u32, length: u32) -> Option<u32> {
+        let bytes = i32::MAX as u32 / ALLOCATION_PAGE * ALLOCATION_PAGE - ALLOCATION_HEADER;
+        let limit = bytes / SLOT;
+        let available = Interval {
+            lower: 0,
+            upper: limit as i128,
+        };
+        if !Interval::point(length as i128).is_subset_of(available) {
+            return None;
+        }
+        Some(length.max(current.saturating_mul(2).min(limit)))
     }
 
     /// An overwrite keeps the prefix, an append grows it once, and a gap needs a property.
@@ -104,20 +91,17 @@ impl ArrayExtent {
     }
 }
 
-/// A native value occupies one word, or a numeric tag and its payload.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Repr {
     F64,
     Bool,
     Ref,
     Integer(Integer),
-    Numeric,
 }
 
 pub enum Sentinel {
     FloatBits(u64),
     Word(i32),
-    Tag(i32),
 }
 
 impl Sentinel {
@@ -126,7 +110,6 @@ impl Sentinel {
         match self {
             Self::FloatBits(bits) => bits,
             Self::Word(word) => word as u64,
-            Self::Tag(_) => 0,
         }
     }
 }
@@ -152,7 +135,6 @@ impl Repr {
         match self {
             Self::Integer(target) => domain.limits().is_subset_of(target.limits()),
             Self::F64 => domain.limits().is_subset_of(Interval::CONSECUTIVE_DOUBLES),
-            Self::Numeric => true,
             Self::Ref | Self::Bool => false,
         }
     }
@@ -172,22 +154,8 @@ impl Absent {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.tag()))]
-    pub const fn tag(self) -> i32 {
-        numeric::UNDEFINED + self as i32
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |a: Self| (out == Some(a)) <==> tag == #[trigger] a.tag()))]
-    pub fn from_tag(tag: i32) -> Option<Self> {
-        if tag < numeric::UNDEFINED {
-            None
-        } else {
-            Self::from_offset((tag - numeric::UNDEFINED) as u64)
-        }
-    }
-
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns Self::from_offset(offset)))]
-    fn from_offset(offset: u64) -> Option<Self> {
+    pub fn from_offset(offset: u64) -> Option<Self> {
         match offset {
             0 => Some(Self::Undefined),
             1 => Some(Self::Null),
@@ -196,12 +164,10 @@ impl Absent {
         }
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |a: Self| (out == Some(a)) == #[trigger] a.stored(repr, bits, tag)))]
-    pub(super) fn decode(repr: Repr, bits: u64, tag: i32) -> Option<Self> {
-        match Self::Undefined.bits(repr)? {
-            Sentinel::Tag(_) => Self::from_tag(tag),
-            base => Self::from_offset(bits.wrapping_sub(base.payload())),
-        }
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |a: Self| (out == Some(a)) == #[trigger] a.stored(repr, bits)))]
+    pub(super) fn decode(repr: Repr, bits: u64) -> Option<Self> {
+        let base = Self::Undefined.bits(repr)?.payload();
+        Self::from_offset(bits.wrapping_sub(base))
     }
 
     #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.bits(repr)))]
@@ -210,7 +176,6 @@ impl Absent {
             Repr::F64 => Some(Sentinel::FloatBits(UNDEFINED_BITS + self as u64)),
             Repr::Bool => Some(Sentinel::Word(UNDEFINED_BOOL + self as i32)),
             Repr::Ref => Some(Sentinel::Word(self as i32)),
-            Repr::Numeric => Some(Sentinel::Tag(self.tag())),
             Repr::Integer(_) => None,
         }
     }

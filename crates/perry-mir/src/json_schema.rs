@@ -49,7 +49,6 @@ impl JsonSchema {
         use perry_abi::layout::descriptor as d;
         let kind = match Self::of(ctx, ty) {
             Some(Self::Boolean) => d::BOOLEAN,
-            Some(Self::Number) if ty.deref(ctx).is::<crate::NumericType>() => d::JSON_NUMERIC,
             Some(Self::Number) => d::NUMBER,
             Some(Self::Empty) => d::JSON_NEVER,
             Some(Self::Integer(domain)) => {
@@ -107,17 +106,7 @@ impl JsonSchema {
                         && (usage != Usage::Cursor
                             || matches!(record.kind(), RecordKind::Object | RecordKind::Tuple))
                 }
-                Some(Self::ValueUnion(_)) => true,
-                Some(Self::Variant(variant)) => {
-                    // Variant payload storage has one scalar slot, unlike record/array slots.
-                    !variant.deref(ctx).cases().iter().any(|(_, payload)| {
-                        payload.is_some_and(|p| {
-                            crate::present_type(ctx, p)
-                                .deref(ctx)
-                                .is::<crate::NumericType>()
-                        })
-                    })
-                }
+                Some(Self::ValueUnion(_) | Self::Variant(_)) => true,
                 None if usage == Usage::Cursor => false,
                 None => {
                     use perry_abi::layout::descriptor as d;
@@ -138,7 +127,7 @@ impl JsonSchema {
             Self::Value
         } else if definition.is::<crate::NeverType>() {
             Self::Empty
-        } else if definition.is::<FP64Type>() || definition.is::<crate::NumericType>() {
+        } else if definition.is::<FP64Type>() {
             Self::Number
         } else if Ty::Bool.matches(ctx, ty) {
             Self::Boolean

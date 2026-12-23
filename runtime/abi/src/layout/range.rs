@@ -260,10 +260,15 @@ impl Range {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.computes_numbers(domain, observed, out)))]
     pub fn number_register(self, domain: Integer, observed: ObservedBits) -> Option<Integer> {
-        match (observed, self) {
-            (ObservedBits::Low, _) => Some(domain),
-            (ObservedBits::All, Self::Bounds(results)) => results.include(domain),
-            (ObservedBits::All, _) => None,
+        let Self::Bounds(results) = self else {
+            return None;
+        };
+        if !results.is_subset_of(Interval::CONSECUTIVE_DOUBLES) {
+            return None;
+        }
+        match observed {
+            ObservedBits::Low => Some(domain),
+            ObservedBits::All => results.include(domain),
         }
     }
 

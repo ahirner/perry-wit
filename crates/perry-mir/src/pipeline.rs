@@ -336,7 +336,6 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     if cfg!(any(test, debug_assertions)) {
         verify_operation(root, ctx)?;
     }
-    crate::facts::verify_lossless_operations(root, ctx)?;
     Ok(analyses)
 }
 

@@ -1154,7 +1154,7 @@ fn variant_payloads_share_numeric_storage_across_tags() -> Result<()> {
         "#,
     )?;
     let data = Sample::Data(Series { values: vec![3.25] });
-    let wide = "9007199254740993";
+    let wide = "9007199254740992";
     component.check("adjust", (&data, wide), &format!("3.25,{wide}"))?;
     component.check("adjust", (&Sample::Empty, wide), &wide.to_owned())?;
     component.check("extended", ("abc",), &"3,0.5".to_owned())?;

@@ -4,7 +4,7 @@ use crate::{
     exceptions::caught,
     optional::{IsAbsentOp, ToNumberOp, ToStringOp, UnwrapOp, WrapOp},
     scalar::{CompareOp, NumericCastOp},
-    types::{BigIntType, NumericType, StringType},
+    types::{BigIntType, StringType},
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -199,12 +199,6 @@ impl NumericCastOp {
     }
 
     fn bypass(&self, ctx: &Context, target: TypeHandle) -> Option<Value> {
-        if self.result_type(ctx).deref(ctx).is::<NumericType>() {
-            let input = self.get_operand(ctx);
-            return (crate::optional_value(ctx, input.get_type(ctx)).is_none()
-                && crate::optional_value(ctx, target).is_none())
-            .then_some(input);
-        }
         let (input, source) = self.exact_integer(ctx)?;
         let target = crate::typed::<IntegerType>(ctx, target)?.deref(ctx);
         let source = source.deref(ctx);

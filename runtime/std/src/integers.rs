@@ -8,9 +8,8 @@ pub(crate) fn parse(input: &[u8]) -> Option<&'static Integer> {
     unsafe { arithmetic::std_bigint_parse(input.as_ptr(), input.len()).as_ref() }
 }
 
-pub(crate) fn compare_number(value: &Integer, number: runtime::number::Number) -> Option<Ordering> {
-    let (tag, bits) = number.into_numeric();
-    arithmetic::std_bigint_number_order(value, tag, bits).partial_cmp(&0.0)
+pub(crate) fn compare_number(value: &Integer, number: f64) -> Option<Ordering> {
+    arithmetic::std_bigint_number_order(value, number).partial_cmp(&0.0)
 }
 
 pub(crate) use arithmetic::{
@@ -89,7 +88,7 @@ mod arithmetic {
     #[cfg_attr(target_arch = "wasm32", link(wasm_import_module = "__perry_helper"))]
     unsafe extern "C" {
         pub(super) fn std_bigint_parse(input: *const u8, len: usize) -> *const Integer;
-        pub(super) safe fn std_bigint_number_order(value: &Integer, tag: i32, bits: u64) -> f64;
+        pub(super) safe fn std_bigint_number_order(value: &Integer, number: f64) -> f64;
         pub(crate) safe fn std_bigint_from_number(value: f64) -> *mut Integer;
         pub(crate) safe fn std_bigint_add(a: &Integer, b: &Integer) -> *mut Integer;
         pub(crate) safe fn std_bigint_sub(a: &Integer, b: &Integer) -> *mut Integer;

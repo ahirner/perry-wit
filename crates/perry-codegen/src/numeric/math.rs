@@ -1,6 +1,5 @@
-//! Scalar and tagged Math share operation selection and integer interpretation.
-use crate::runtime::Runtime;
-use crate::{function::FunctionLowering, repr::Carriers};
+//! Lower Math and bitwise intrinsics.
+use crate::function::FunctionLowering;
 use perry_abi::layout::numeric::Integer;
 use perry_mir::{CompareKind, Intrinsic};
 use perry_wit_diagnostics::Result;
@@ -18,7 +17,7 @@ impl FunctionLowering<'_, '_> {
         ctx: &mut Context,
         op: Ptr<Operation>,
         intrinsic: Intrinsic,
-    ) -> Result<Option<Carriers<Value>>> {
+    ) -> Result<Option<Value>> {
         let opcode = match intrinsic {
             Intrinsic::MathImul => NumOpcode::I32Mul,
             Intrinsic::BitAnd => NumOpcode::I32And,
@@ -38,7 +37,7 @@ impl FunctionLowering<'_, '_> {
         let mut args = Vec::with_capacity(2);
         let count = op.deref(ctx).get_num_operands();
         for index in 0..count {
-            args.push(self.cast_operand(ctx, op, index, integer_ty)?.scalar()?);
+            args.push(self.cast_operand(ctx, op, index, integer_ty)?);
         }
         if intrinsic == Intrinsic::BitNot {
             args.push(self.i32_const(ctx, -1));
@@ -46,12 +45,7 @@ impl FunctionLowering<'_, '_> {
         // Wasm shifts mask their count to five bits, as JavaScript requires.
         let bits = self.num(ctx, opcode, args);
         let result_ty = op.deref(ctx).get_result(0).get_type(ctx);
-        Ok(Some(self.cast_value(
-            ctx,
-            Carriers::Scalar(bits),
-            integer_ty,
-            result_ty,
-        )?))
+        Ok(Some(self.numeric_cast(ctx, bits, integer_ty, result_ty)?))
     }
 
     pub(crate) fn numeric_intrinsic(
@@ -59,7 +53,7 @@ impl FunctionLowering<'_, '_> {
         ctx: &mut Context,
         op: Ptr<Operation>,
         intrinsic: Intrinsic,
-    ) -> Result<Option<Carriers<Value>>> {
+    ) -> Result<Option<Value>> {
         let opcode = match intrinsic {
             Intrinsic::MathFloor => Some(NumOpcode::F64Floor),
             Intrinsic::MathCeil => Some(NumOpcode::F64Ceil),
@@ -72,74 +66,39 @@ impl FunctionLowering<'_, '_> {
         };
         let ty = op.deref(ctx).get_result(0).get_type(ctx);
         let lhs = op.deref(ctx).get_operand(0);
-        let value = self.mapped_value(ctx, lhs)?;
+        let value = self.mapped(ctx, lhs)?;
         let extremum = matches!(intrinsic, Intrinsic::MathMin | Intrinsic::MathMax);
-        let (float, tagged) = match value {
-            Carriers::Scalar(value) => {
-                if let Some(domain) = perry_mir::integer_domain(ctx, ty) {
-                    let result = if intrinsic == Intrinsic::MathAbs && domain.signed() {
-                        let zero = self.zero(ctx, value.get_type(ctx));
-                        let negative =
-                            self.scalar_comparison(ctx, CompareKind::Lt, ty, value, zero)?;
-                        let magnitude = self.apply_integer_sign(ctx, value, negative);
-                        self.normalize_integer(ctx, magnitude, domain)
-                    } else if extremum {
-                        let rhs = self.operand(ctx, op, 1)?;
-                        let less = self.scalar_comparison(ctx, CompareKind::Lt, ty, value, rhs)?;
-                        let (a, b) = if intrinsic == Intrinsic::MathMin {
-                            (value, rhs)
-                        } else {
-                            (rhs, value)
-                        };
-                        self.select(ctx, less, a, b)
+        if let Some(domain) = perry_mir::integer_domain(ctx, ty) {
+            return Ok(Some(
+                if intrinsic == Intrinsic::MathAbs && domain.signed() {
+                    let zero = self.zero(ctx, value.get_type(ctx));
+                    let negative = self.scalar_comparison(ctx, CompareKind::Lt, ty, value, zero)?;
+                    let magnitude = self.apply_integer_sign(ctx, value, negative);
+                    self.normalize_integer(ctx, magnitude, domain)
+                } else if extremum {
+                    let rhs = self.operand(ctx, op, 1)?;
+                    let less = self.scalar_comparison(ctx, CompareKind::Lt, ty, value, rhs)?;
+                    let (a, b) = if intrinsic == Intrinsic::MathMin {
+                        (value, rhs)
                     } else {
-                        value
+                        (rhs, value)
                     };
-                    return Ok(Some(Carriers::Scalar(result)));
-                }
-                (value, None)
-            }
-            Carriers::Numeric { tag, payload } => {
-                if extremum {
-                    let rhs = op.deref(ctx).get_operand(1);
-                    let (rt, rp) = self.mapped_value(ctx, rhs)?.numeric()?;
-                    let min = self.i32_const(ctx, i32::from(intrinsic == Intrinsic::MathMin));
-                    return Ok(Some(self.tagged_call(
-                        ctx,
-                        Runtime::NumberExtremum,
-                        vec![tag, payload, rt, rp, min],
-                    )));
-                }
-                if intrinsic == Intrinsic::MathAbs {
-                    return Ok(Some(self.tagged_call(
-                        ctx,
-                        Runtime::NumberAbs,
-                        vec![tag, payload],
-                    )));
-                }
-                let float = self.num(ctx, NumOpcode::F64ReinterpretI64, vec![payload]);
-                (float, Some((tag, payload)))
-            }
-        };
-        let float = match opcode {
+                    self.select(ctx, less, a, b)
+                } else {
+                    value
+                },
+            ));
+        }
+        Ok(Some(match opcode {
             Some(opcode) => {
                 let operands = if extremum {
-                    vec![float, self.operand(ctx, op, 1)?]
+                    vec![value, self.operand(ctx, op, 1)?]
                 } else {
-                    vec![float]
+                    vec![value]
                 };
                 self.num(ctx, opcode, operands)
             }
-            None => self.round_half_up(ctx, float),
-        };
-        let Some((tag, payload)) = tagged else {
-            return Ok(Some(Carriers::Scalar(float)));
-        };
-        let float_bits = self.num(ctx, NumOpcode::I64ReinterpretF64, vec![float]);
-        let is_float = self.num(ctx, NumOpcode::I32Eqz, vec![tag]);
-        Ok(Some(Carriers::Numeric {
-            tag,
-            payload: self.select(ctx, is_float, float_bits, payload),
+            None => self.round_half_up(ctx, value),
         }))
     }
 

@@ -377,8 +377,8 @@ impl Intrinsic {
         self.policy().effect == ServiceEffect::Throws
     }
 
-    /// `Math.floor`, `ceil`, `trunc`, `round`, `abs`, `min` and `max`: an integer (or lossless
-    /// numeric) operand type carries over to the result.
+    /// `Math.floor`, `ceil`, `trunc`, `round`, `abs`, `min` and `max`: an integer
+    /// operand type carries over to the result.
     pub(crate) fn preserves_integers(self) -> bool {
         matches!(
             self.policy().numeric,
@@ -484,8 +484,7 @@ impl OutputContract for Intrinsic {
             return false;
         };
         self.preserves_integers()
-            && (result.deref(ctx).is::<IntegerType>()
-                || result.deref(ctx).is::<crate::types::NumericType>())
+            && result.deref(ctx).is::<IntegerType>()
             && (Signature {
                 inputs: std::iter::repeat_n(result, inputs.len()),
                 outputs: [result],

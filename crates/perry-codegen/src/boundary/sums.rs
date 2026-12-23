@@ -108,11 +108,11 @@ impl AbiType {
     }
 }
 
-type CompletionPayload = Option<(TypeHandle, Carriers<Value>)>;
+type CompletionPayload = Option<(TypeHandle, Value)>;
 
 #[derive(Clone, Copy)]
 pub(super) enum BoundaryValue<T = TypeHandle> {
-    Native(T, Carriers<Value>),
+    Native(T, Value),
     Returned(CompletionPayload),
     Thrown(CompletionPayload),
 }
@@ -197,7 +197,7 @@ impl<'e> FunctionLowering<'_, 'e> {
         ctx: &mut Context,
         result: &AbiType,
         exception: Value,
-    ) -> Result<Option<(TypeHandle, Carriers<Value>)>> {
+    ) -> Result<Option<(TypeHandle, Value)>> {
         use perry_abi::layout::exception as exception_layout;
         let Some([_, err]) = result.result_payloads() else {
             bail_internal!("completion requires a WIT result");
@@ -234,7 +234,7 @@ impl<'e> FunctionLowering<'_, 'e> {
                 .map(|(key, value)| Ok((layout.field(ctx, key)?, value)))
                 .collect::<Result<_>>()?;
             let value = self.build_record(ctx, layout, fields)?;
-            return Ok(Some((record.into(), Carriers::Scalar(value))));
+            return Ok(Some((record.into(), value)));
         }
         let (expected, mir, kind) = match &err.kind {
             AbiKind::String | AbiKind::Sum(SumLayout::Enum(..)) => (
@@ -267,7 +267,7 @@ impl<'e> FunctionLowering<'_, 'e> {
         let matches = self.num(ctx, NumOpcode::I32Eq, vec![tag, expected]);
         self.trap_unless(ctx, matches, true);
         let value = self.load(ctx, kind, exception, exception_layout::VALUE);
-        Ok(Some((mir, Carriers::Scalar(value))))
+        Ok(Some((mir, value)))
     }
     pub(super) fn sum_switch<T>(
         &mut self,
@@ -363,7 +363,7 @@ impl<'e> FunctionLowering<'_, 'e> {
             NativeSum::Enum => unreachable!("enums lift directly from the tag table"),
             NativeSum::Optional { mir, missing, .. } => match payload {
                 Some((_, value)) => Ok(value),
-                None => self.absent_value(ctx, *mir, *missing)?.scalar(),
+                None => self.absent_value(ctx, *mir, *missing),
             },
             NativeSum::Result(fields) => {
                 let layout = fields.layout;
@@ -386,8 +386,7 @@ impl<'e> FunctionLowering<'_, 'e> {
                             codes::CONTRACT_MISMATCH,
                             "inactive result field {name} must admit undefined"
                         );
-                        let field_lift = scalar_mir_type(ctx, field.ty);
-                        self.undefined(ctx, field_lift)?
+                        self.undefined(ctx, field.ty)?
                     };
                     values.push((*field, value));
                 }
@@ -496,8 +495,7 @@ impl<'e> FunctionLowering<'_, 'e> {
             vec![result],
             |b, ctx, case, (name, abi)| {
                 let payload = if let Some(abi) = abi {
-                    let payload_mir = sum.payload(ctx, case, name, &abi.ty)?.mir;
-                    let lift_mir = scalar_mir_type(ctx, payload_mir);
+                    let lift_mir = sum.payload(ctx, case, name, &abi.ty)?.mir;
                     let dead_result_payload = matches!(sum, NativeSum::Result(_))
                         && !b.state.opaque_records.contains(&mir)
                         && !abi.ty.has_handles()
@@ -514,7 +512,7 @@ impl<'e> FunctionLowering<'_, 'e> {
                     } else {
                         b.lift_abi(ctx, &abi.ty, lift_mir, payload_source)?
                     };
-                    Some((payload_mir, value))
+                    Some((lift_mir, value))
                 } else {
                     None
                 };
@@ -528,7 +526,7 @@ impl<'e> FunctionLowering<'_, 'e> {
         ctx: &mut Context,
         wit: &SumLayout,
         sum: &NativeSum<'_>,
-        value: Carriers<Value>,
+        value: Value,
     ) -> Result<Value> {
         Ok(match sum {
             NativeSum::Optional { mir, .. } => {
@@ -537,12 +535,11 @@ impl<'e> FunctionLowering<'_, 'e> {
             }
             NativeSum::Result(layout) => {
                 let field = layout.tag;
-                let ok = self.load(ctx, MemKind::I32, value.scalar()?, field.offset);
+                let ok = self.load(ctx, MemKind::I32, value, field.offset);
                 self.num(ctx, NumOpcode::I32Eqz, vec![ok])
             }
             NativeSum::Variant(_) | NativeSum::Enum => {
                 let names = wit.cases().map(|(name, _)| name).enumerate();
-                let value = value.scalar()?;
                 if let NativeSum::Variant(variant) = sum {
                     let live: Vec<_> = names
                         .filter(|(_, name)| variant.deref(ctx).case(name).is_some())
@@ -560,12 +557,12 @@ impl<'e> FunctionLowering<'_, 'e> {
         &mut self,
         ctx: &mut Context,
         payload: NativePayload,
-        value: Carriers<Value>,
-    ) -> Result<(TypeHandle, Carriers<Value>)> {
+        value: Value,
+    ) -> Result<(TypeHandle, Value)> {
         let Some((offset, field)) = payload.slot else {
             return Ok((payload.mir, value));
         };
-        let value = self.load_slot_value(ctx, value.scalar()?, offset, field)?;
+        let value = self.load_slot_value(ctx, value, offset, field)?;
         if payload.mir != field {
             let absent = self.absence_test(ctx, value, field, Absence::Both)?;
             self.trap_if(ctx, absent);

@@ -1,13 +1,13 @@
 //! Numeric domains and range operations used by the compositional solver.
 use super::{Fact, Integer, Interval, Operator, Presence, Range, Solver, State};
 use crate::{
-    attrs::{BinaryKind, Integral, NumericConstant},
+    attrs::{BinaryKind, Integral},
     integers::BigIntConstOp,
     join::Monotone,
 };
 use pliron::{
     builtin::{
-        attributes::IntegerAttr,
+        attributes::{FPDoubleAttr, IntegerAttr},
         ops::ConstantOp,
         types::{IntegerType, Signedness},
     },
@@ -66,8 +66,8 @@ impl MirInteger for Integer {
     }
 }
 
-pub(super) fn const_parsed_int(ctx: &Context, op: Ptr<Operation>) -> Option<NumericConstant> {
-    use perry_abi::number::{Number, parse_integer};
+pub(super) fn const_parsed_int(ctx: &Context, op: Ptr<Operation>) -> Option<f64> {
+    use perry_abi::number::parse_integer;
     if crate::intrinsics::intrinsic_of(ctx, op) != Some(crate::intrinsics::Intrinsic::ParseInt) {
         return None;
     }
@@ -75,27 +75,21 @@ pub(super) fn const_parsed_int(ctx: &Context, op: Ptr<Operation>) -> Option<Nume
     let string = operation.get_operand(0).defining_op()?;
     let string = Operation::get_op::<crate::collections::StringConstOp>(string, ctx)?;
     let text = string.get_attr_perry_string_value(ctx)?;
-    let radix = constant(ctx, operation.get_operand(1).defining_op()?)?;
-    Some(match parse_integer(text.as_ref(), radix.number()) {
-        Number::Signed(value) => NumericConstant::Signed(value),
-        Number::Unsigned(value) => NumericConstant::Unsigned(value),
-        Number::Float(value) => NumericConstant::Float(value.to_bits()),
-    })
+    let radix = number_literal(ctx, operation.get_operand(1).defining_op()?)?;
+    Some(parse_integer(text.as_ref(), radix))
 }
 
 pub(super) fn integral(ctx: &Context, op: Ptr<Operation>) -> Option<Integral> {
     if let Some(parsed) = const_parsed_int(ctx, op) {
-        return parsed.integer().map(Integral::Literal);
+        return Integral::of_number(parsed);
     }
     if let Some(constant) = Operation::get_op::<BigIntConstOp>(op, ctx) {
         return Some(Integral::Literal(constant.magnitude(ctx)? as i128));
     }
     let attr = Operation::get_op::<ConstantOp>(op, ctx)?.get_attr_builtin_constant_value(ctx)?;
-    let number = NumericConstant::of(ctx, &**attr)?;
-    if attr.is::<IntegerAttr>() {
-        number.integer().map(Integral::Bound)
-    } else {
-        number.integral()
+    match Integral::of(ctx, &**attr)? {
+        Integral::Literal(value) if attr.is::<IntegerAttr>() => Some(Integral::Bound(value)),
+        integral => Some(integral),
     }
 }
 
@@ -140,10 +134,9 @@ pub(crate) fn literal(ctx: &Context, op: Ptr<Operation>) -> Option<u64> {
     }
 }
 
-/// The value of a `builtin.constant` op.
-pub(crate) fn constant(ctx: &Context, op: Ptr<Operation>) -> Option<NumericConstant> {
+pub(crate) fn number_literal(ctx: &Context, op: Ptr<Operation>) -> Option<f64> {
     let attr = Operation::get_op::<ConstantOp>(op, ctx)?.get_attr_builtin_constant_value(ctx)?;
-    NumericConstant::of(ctx, &**attr)
+    Some(f64::from(attr.downcast_ref::<FPDoubleAttr>()?.clone()))
 }
 
 impl Solver {
@@ -161,32 +154,23 @@ impl Solver {
         if state.preserves_original(result) {
             return Fact::Original;
         }
-        let (mut has_numeric, mut has_original, mut wide, mut negative) =
-            (false, false, false, false);
+        let (mut has_original, mut negative) = (false, false);
         let mut common_int: Option<Integer> = None;
         for v in inputs {
             let fact = state.fact(v);
             negative |= !matches!(state.range(v), Range::Bounds(i) if i.lower >= 0);
             match fact {
                 Fact::Bottom => return Fact::Bottom,
-                Fact::Numeric => has_numeric = true,
                 Fact::Original => has_original = true,
-                Fact::Integer(int) => {
-                    wide |= fact.needs_lossless_64();
-                    common_int = common_int.join(Some(int));
-                }
+                Fact::Integer(int) => common_int = common_int.join(Some(int)),
                 Fact::Literal => {}
             }
-        }
-        let specialize = self.analysis.keys[id].specialize;
-        if specialize && (has_numeric || (has_original && wide)) {
-            return Fact::Numeric;
         }
         if has_original {
             return Fact::Original;
         }
-        if !specialize {
-            return if !has_numeric && common_int.is_none() {
+        if !self.analysis.keys[id].specialize {
+            return if common_int.is_none() {
                 Fact::Literal
             } else {
                 Fact::Original

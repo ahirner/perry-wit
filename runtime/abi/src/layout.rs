@@ -9,7 +9,6 @@ pub mod record {
     pub const JSON: u32 = 4;
     pub const HEADER: u32 = 8;
     pub const SLOT: u32 = super::array::SLOT;
-    pub const NUMERIC_SLOT: u32 = super::array::NUMERIC_SLOT;
 
     pub const fn field(index: usize) -> u32 {
         HEADER + SLOT * index as u32
@@ -81,8 +80,7 @@ pub mod array {
     pub const DATA: u32 = 8;
     /// Nullable hole bitset: bit `index % 8` of byte `index / 8` marks a missing element.
     pub const HOLES: u32 = 12;
-    pub use super::native::{ArrayExtent, Elements, NUMERIC_SLOT, SLOT};
-    const _: () = assert!(size_of::<super::descriptor::NativeValue>() as u32 == NUMERIC_SLOT);
+    pub use super::native::{ArrayExtent, Elements, SLOT};
     /// Bytes of a hole bitset covering `capacity` elements.
     pub const fn hole_bytes(capacity: u32) -> u32 {
         capacity.div_ceil(8)
@@ -98,7 +96,6 @@ pub mod array {
 
     const SCALAR_ELEMENTS: u32 = Elements::Scalar as u32;
     const REFERENCE_ELEMENTS: u32 = Elements::References as u32;
-    pub const NUMERIC_ELEMENTS: u32 = Elements::Numeric as u32;
 
     impl Elements {
         /// Decode the element kind supplied by generated code.
@@ -106,14 +103,8 @@ pub mod array {
             match references {
                 SCALAR_ELEMENTS => Self::Scalar,
                 REFERENCE_ELEMENTS => Self::References,
-                NUMERIC_ELEMENTS => Self::Numeric,
                 _ => panic!("invalid array element kind"),
             }
-        }
-
-        /// `u64` words per element slot.
-        pub fn words(self) -> usize {
-            (self.stride() / SLOT) as usize
         }
     }
 }
@@ -429,7 +420,6 @@ pub mod descriptor {
         SIGNED_INT = 8 => Self::integer(width, true), Signed;
         UNSIGNED_INT = 9 => Self::integer(width, false), Unsigned;
         JSON_VALUE = 10 => Self::Ref, Value;
-        JSON_NUMERIC = 11 => Self::Numeric, Number;
         JSON_TUPLE = 12 => Self::Ref, Aggregate;
         JSON_VARIANT = 13 => Self::Ref, Aggregate;
         JSON_DICTIONARY = 15 => Self::Ref, Aggregate;
@@ -470,17 +460,29 @@ pub mod descriptor {
 
         pub fn elements(self) -> Elements {
             match self {
-                Self::Numeric => Elements::Numeric,
                 Self::Ref => Elements::References,
                 Self::Bool | Self::F64 | Self::Integer(_) => Elements::Scalar,
             }
         }
 
-        fn normalize(self, bits: u64) -> u64 {
+        pub fn normalize(self, bits: u64) -> u64 {
             match self {
-                Self::F64 | Self::Numeric => bits,
+                Self::F64 => bits,
                 Self::Ref | Self::Bool => bits as u32 as u64,
                 Self::Integer(domain) => domain.normalize(bits),
+            }
+        }
+
+        pub fn absence(self, bits: u64, flags: u32) -> Option<Absent> {
+            Absent::decode(self, bits).filter(|missing| missing.allowed(flags))
+        }
+
+        pub fn number(self, bits: u64) -> Option<f64> {
+            match self {
+                Self::F64 => Some(f64::from_bits(bits)),
+                Self::Integer(domain) if domain.signed() => Some(bits as i64 as f64),
+                Self::Integer(_) => Some(bits as f64),
+                Self::Ref | Self::Bool => None,
             }
         }
     }
@@ -493,78 +495,13 @@ pub mod descriptor {
         (kind, Repr::decode(kind, detail))
     }
 
-    /// Tagged numeric slots and decoder results share this layout.
-    /// Other slots contain just the payload.
-    #[repr(C)]
-    #[derive(Copy, Clone)]
-    pub struct NativeValue {
-        pub tag: i32,
-        pub bits: u64,
-    }
-
-    pub const VALUE_TAG: u32 = core::mem::offset_of!(NativeValue, tag) as u32;
-    pub const VALUE_BITS: u32 = core::mem::offset_of!(NativeValue, bits) as u32;
-
-    impl NativeValue {
-        pub const fn word(bits: u64) -> Self {
-            Self {
-                bits,
-                tag: super::numeric::FLOAT,
-            }
-        }
-
-        /// # Safety
-        /// The address holds a live slot for the supplied representation.
-        pub unsafe fn read(at: *const u8, elements: Elements) -> Self {
-            unsafe {
-                if elements == Elements::Numeric {
-                    at.cast::<Self>().read_unaligned()
-                } else {
-                    Self::word(at.cast::<u64>().read_unaligned())
-                }
-            }
-        }
-
-        /// # Safety
-        /// The address is writable for the supplied representation.
-        pub unsafe fn write(self, at: *mut u8, elements: Elements) {
-            unsafe {
-                if elements == Elements::Numeric {
-                    at.cast::<Self>().write_unaligned(self);
-                } else {
-                    at.cast::<u64>().write_unaligned(self.bits);
-                }
-            }
-        }
-        pub fn normalized(self, repr: Repr) -> Self {
-            Self {
-                bits: repr.normalize(self.bits),
-                ..self
-            }
-        }
-
-        pub fn absence(self, repr: Repr, flags: u32) -> Option<Absent> {
-            Absent::decode(repr, self.bits, self.tag)
-                .filter(|missing| repr == Repr::Numeric || missing.allowed(flags))
-        }
-
-        pub fn number(self, repr: Repr) -> Option<crate::number::Number> {
-            use super::numeric::Tag;
-            let tag = match repr {
-                Repr::F64 => Tag::Float,
-                Repr::Integer(domain) => domain.kind(),
-                Repr::Numeric => Tag::try_from(self.tag).ok()?,
-                Repr::Ref | Repr::Bool => return None,
-            };
-            Some(crate::number::Number::from_numeric(tag, self.bits))
-        }
-    }
-
     pub const UNDEFINED_ALLOWED: u32 = 1;
     pub const NULL_ALLOWED: u32 = 2;
     pub const ABSENCE_MASK: u32 = UNDEFINED_ALLOWED | NULL_ALLOWED;
     pub const SCHEMA_MASK: i32 = !(ABSENCE_MASK as i32);
+    pub const UNDEFINED_REF: i32 = Absent::Undefined as i32;
     pub const NULL_REF: i32 = Absent::Null as i32;
+    pub const OMITTED_REF: i32 = Absent::Omitted as i32;
 
     impl Absent {
         pub fn number(self) -> f64 {
@@ -611,11 +548,6 @@ pub mod descriptor {
     pub const FIELD_OFFSET: u32 = 8;
     pub const DICTIONARY_VALUE_SCHEMA: u32 = FIELDS + FIELD_SIZE + FIELD_SCHEMA;
     pub const DICTIONARY_VALUE_OFFSET: u32 = FIELDS + FIELD_SIZE + FIELD_OFFSET;
-
-    const _: () = {
-        assert!(super::numeric::NULL == Absent::Null.tag());
-        assert!(super::numeric::OMITTED == Absent::Omitted.tag());
-    };
 }
 
 #[path = "layout/regex.rs"]
@@ -625,6 +557,7 @@ pub mod numeric;
 pub mod range;
 
 /// Signed magnitude with higher little-endian words following the inline magnitude.
+#[derive(PartialEq)]
 #[repr(C)]
 pub struct Integer {
     pub negative: u32,
@@ -647,6 +580,23 @@ pub mod cell {
 }
 
 impl Integer {
+    pub fn from_bits(bits: u64, signed: bool) -> Self {
+        let negative = signed && (bits as i64) < 0;
+        Self {
+            magnitude: if negative { bits.wrapping_neg() } else { bits },
+            negative: u32::from(negative),
+            extra_len: 0,
+        }
+    }
+
+    pub fn bits(&self) -> u64 {
+        if self.negative == 0 {
+            self.magnitude
+        } else {
+            self.magnitude.wrapping_neg()
+        }
+    }
+
     pub fn is_zero(&self) -> bool {
         self.magnitude == 0 && self.extra_len == 0
     }

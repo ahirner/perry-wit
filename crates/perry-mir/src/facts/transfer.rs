@@ -1,7 +1,7 @@
 use super::{
     Constraint, Demand, Fact, Integer, Interval, MirInteger, ObservedBits, Outcomes, Presence,
-    Range, Representation, ResultDomain, Solver, ValueFacts, Width, Work, arithmetic_range,
-    comparison_domain, declared, guards::orders, integral,
+    Range, Representation, Solver, ValueFacts, Width, Work, arithmetic_range, comparison_domain,
+    declared, guards::orders, integral,
 };
 use crate::{
     attrs::{BinaryKind, Integral},
@@ -150,7 +150,7 @@ impl Solver {
     pub(super) fn update(&mut self, id: usize, value: Value, incoming: ValueFacts) {
         let entry = self.analysis.states[id].values.entry(value).or_default();
         let before = *entry;
-        let (changed, widened) = entry.update(incoming, self.analysis.keys[id].specialize);
+        let (changed, widened) = entry.update(incoming);
         self.analysis.range_widenings += usize::from(widened);
         if changed {
             let after = *entry;
@@ -322,7 +322,6 @@ impl Solver {
                 let state = &self.analysis.states[id];
                 let fact = match (state.fact(input), state.width(result)) {
                     (Fact::Integer(integer), _) | (_, Some(integer)) => Fact::Integer(integer),
-                    (Fact::Numeric, None) if self.analysis.keys[id].specialize => Fact::Numeric,
                     _ => Fact::Original,
                 };
                 let range = match range(self, input) {
@@ -390,30 +389,12 @@ impl Solver {
                 (Fact::Integer(integer), Range::of(Some(integer)))
             }
             BuiltinContract::Predicate => return None,
-            BuiltinContract::NumberOnly => {
-                let numeric = if self.analysis.keys[id].specialize {
-                    Fact::Numeric
-                } else {
-                    Fact::Original
-                };
-                if intrinsic != Intrinsic::ParseInt {
-                    (Fact::Original, Range::Unknown)
-                } else if let Some(parsed) = super::domains::const_parsed_int(ctx, op) {
-                    match parsed.integer() {
-                        Some(value) => {
-                            let fact = if value as f64 as i128 == value {
-                                Fact::Literal
-                            } else {
-                                numeric
-                            };
-                            (fact, Range::Bounds(Interval::point(value)))
-                        }
-                        None => (Fact::Original, Range::Unknown),
-                    }
-                } else {
-                    (numeric, Range::Unknown)
+            BuiltinContract::NumberOnly => match integral(ctx, op) {
+                Some(Integral::Literal(value)) => {
+                    (Fact::Literal, Range::Bounds(Interval::point(value)))
                 }
-            }
+                _ => (Fact::Original, Range::Unknown),
+            },
         })
     }
 
@@ -439,9 +420,6 @@ impl Solver {
                     let (a, b) = (state.fact(from), state.fact(to));
                     if a == Fact::Original
                         || b == Fact::Original
-                        || (a != Fact::Bottom
-                            && b != Fact::Bottom
-                            && (a == Fact::Numeric) != (b == Fact::Numeric))
                         || a.integer().zip(b.integer()).is_some_and(|(x, y)| x != y)
                     {
                         self.require(id, to, Demand::Original);
@@ -566,11 +544,9 @@ impl Solver {
                     body.external,
                 );
                 self.require(id, value, demand);
-                let specialize =
-                    self.analysis.keys[id].specialize && required != ResultDomain::Original;
                 let (updated, widened) = self.analysis.states[id].results[position]
                     .facts
-                    .join(incoming, Representation::Value { specialize });
+                    .join(incoming, Representation::Value);
                 changed |= updated;
                 self.analysis.range_widenings += usize::from(widened);
             }
@@ -701,21 +677,13 @@ impl Solver {
         ) {
             let lhs = operation.get_operand(0);
             let rhs = operation.get_operand(1);
-            let fact = if self.analysis.keys[id].specialize
-                && (self.analysis.states[id].fact(lhs).needs_lossless_64()
-                    || self.analysis.states[id].fact(rhs).needs_lossless_64())
-            {
-                Fact::Numeric
-            } else {
-                Fact::Original
-            };
             let range = arithmetic_range(
                 BinaryKind::Rem,
                 self.analysis.states[id].range(lhs),
                 self.analysis.states[id].range(rhs),
                 None,
             );
-            return ValueFacts::numeric(fact, range);
+            return ValueFacts::numeric(Fact::Original, range);
         }
         if kind == OperationKind::Intrinsic(Intrinsic::BigIntNegate) {
             let domain = self.analysis.keys[id]

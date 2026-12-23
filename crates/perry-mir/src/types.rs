@@ -114,9 +114,7 @@ pub(crate) fn is_reference(ctx: &Context, ty: TypeHandle) -> bool {
         return is_reference(ctx, inner);
     }
     let ty = ty.deref(ctx);
-    !ty.is::<pliron::builtin::types::FP64Type>()
-        && !ty.is::<pliron::builtin::types::IntegerType>()
-        && !ty.is::<NumericType>()
+    !ty.is::<pliron::builtin::types::FP64Type>() && !ty.is::<pliron::builtin::types::IntegerType>()
 }
 
 /// Field names of a TypeScript tagged result, in WIT case order.

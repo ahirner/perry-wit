@@ -136,8 +136,7 @@ impl super::TyKind {
     fn fits_int32(self) -> bool {
         match self {
             Self::Int32 => true,
-            Self::NumberLiteral(bits) => perry_mir::NumericConstant::Float(bits)
-                .integer_literal()
+            Self::NumberLiteral(bits) => perry_mir::integer_literal(f64::from_bits(bits))
                 .is_some_and(|n| i32::try_from(n).is_ok()),
             _ => false,
         }

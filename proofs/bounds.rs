@@ -7,7 +7,7 @@ mod writes {
     use crate::{law::Cases, native::allocatable};
     pub(crate) ghost struct Write { pub(crate) dense_prefix: u32, pub(crate) integer_key: Option<int> }
     pub(crate) open spec fn needs_property() -> Cases<Write> {
-        |w: Write| w.integer_key matches Some(i) ==> i < 0 || w.dense_prefix < i && !allocatable((i + 1) * 16)
+        |w: Write| w.integer_key matches Some(i) ==> i < 0 || w.dense_prefix < i && !allocatable((i + 1) * 8)
     }
     pub(crate) open spec fn admitted(bound: Option<IndexBound>) -> Cases<Write> {
         |w: Write| match bound {

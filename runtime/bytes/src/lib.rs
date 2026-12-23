@@ -10,12 +10,12 @@ mod data_view;
 mod element;
 mod typed_array;
 use core::ptr;
-pub use element::{bigint_bits, f16round};
+pub use element::f16round;
 use perry_rt_sys as runtime;
 use perry_rt_sys::layout::ElementKind;
 use perry_rt_sys::{
     ARRAY_DATA, RANGE_ERROR, alloc, bytes as string_bytes,
-    number::{Number, integer, relative},
+    number::{integer, relative, to_int32},
 };
 pub use typed_array::Elements;
 
@@ -200,7 +200,7 @@ pub(crate) extern "C" fn std_data_view_length(view: *mut u8) -> f64 {
 }
 
 fn to_uint8(value: f64) -> u8 {
-    Number::Float(value).to_int32() as u8
+    to_int32(value) as u8
 }
 
 fn index(position: f64) -> Option<u32> {

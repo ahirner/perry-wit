@@ -6,7 +6,7 @@ use crate::{
     root_frame::RootFrame,
     runtime::Runtime,
 };
-use perry_abi::layout::{array, roots as root_stack};
+use perry_abi::layout::roots as root_stack;
 use perry_mir::{AsyncCallOp, CallOp, PlironResultExt as _, RecordType};
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::bail_internal;
@@ -621,8 +621,7 @@ impl FunctionLowering<'_, '_> {
                 (!live.contains(value)
                     && repr(ctx, value.get_type(ctx)).is_ok_and(|kind| kind == Repr::Ref)
                     && frame.cleared.insert(*value))
-                .then(|| slot.scalar().ok().map(|(offset, _)| offset))
-                .flatten()
+                .then_some(slot.0)
             })
             .collect();
         dead.sort_unstable();
@@ -701,15 +700,10 @@ impl FunctionLowering<'_, '_> {
         capacity: Value,
         element: TypeHandle,
     ) -> Result<Value> {
-        let elements = repr(ctx, element)?.elements();
-        let allocator = if self.state.collectible {
-            Runtime::ArrayNewCollectible
-        } else if elements == array::Elements::Numeric {
-            Runtime::ArrayNewTyped
-        } else {
+        if !self.state.collectible {
             return Ok(self.runtime(ctx, Runtime::ArrayNew, vec![capacity]));
-        };
-        let kind = self.i32_const(ctx, elements as i32);
-        Ok(self.runtime(ctx, allocator, vec![capacity, kind]))
+        }
+        let kind = self.i32_const(ctx, repr(ctx, element)?.elements() as i32);
+        Ok(self.runtime(ctx, Runtime::ArrayNewCollectible, vec![capacity, kind]))
     }
 }

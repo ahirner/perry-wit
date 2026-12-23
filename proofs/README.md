@@ -15,6 +15,7 @@
 | [Range joins](range.rs) | R2 | The target of a join contains the values of both ranges. | A growing end moves to a fixed list of larger ends, which bounds the number of joins. |
 | [Range comparisons](range.rs) | R2 | A comparison between two bounded values keeps exactly the integers that satisfy it. | A bounded value is never NaN. |
 | [Rounded ranges](range.rs) | R2 | Integers within 2^53 keep their bounds. An end beyond 2^53 becomes open. | Rounding to a double moves no integer across 2^53. |
+| [Integer registers](range.rs) | R2 | An integer register computes a number only if rounding to a double keeps every possible result. If all bits are observed, the register also holds every result and both operands. A bounded result that qualifies gets one. | MIR supplies the range of the result, the domain of the operands and the observed bits. |
 | [Record fields](records.rs) | R3 | Pairing matches names, optionality and mutability on equal-length records. Joining passes both field types to the table and rebuilds the record in left-field order. | The [type table](adapters.rs) supplies compatibility, recursive joins and interning. Completeness of pairing assumes distinct names on the right. |
 | [Absence tests](absence.rs) | R2 | A branch retains exactly the admitted states consistent with its test. Strict tests group omitted values with `undefined`. Loose tests also include `null`. | MIR supplies the input states and the branch outcome. |
 
@@ -22,16 +23,15 @@
 
 | Scope | Level | Guarantee | Boundary |
 | --- | --- | --- | --- |
-| [Array capacity](native.rs) | R2 | A request succeeds exactly when it fits a signed 32-bit offset after an 8-byte header and rounding to 1,024 bytes. Capacity covers the request and at least doubles when possible. | Slots occupy 8 or 16 bytes. The allocator supplies the memory. |
-| [Dense arrays](../runtime/abi/src/layout/native.rs) | R2 | A known length or last index plus one qualifies exactly when 16-byte slots fit. Unknown extents fail. Overwrites keep the dense prefix, appends extend it by one, and gaps or `u32::MAX` require another path. | The frontend supplies bounds. The property store supplies the prefix and handles sparse writes. |
+| [Array capacity](native.rs) | R2 | A request succeeds exactly when it fits a signed 32-bit offset after an 8-byte header and rounding to 1,024 bytes. Capacity covers the request and at least doubles when possible. | Slots occupy 8 bytes. The allocator supplies the memory. |
+| [Dense arrays](../runtime/abi/src/layout/native.rs) | R2 | A known length or last index plus one qualifies exactly when its slots fit. Unknown extents fail. Overwrites keep the dense prefix, appends extend it by one, and gaps or `u32::MAX` require another path. | The frontend supplies bounds. The property store supplies the prefix and handles sparse writes. |
 | [Index bounds](bounds.rs) | R2 | A write calls for a property exactly when the range of its key contains a number that no dense allocation holds. Negative, fractional and unknown keys do. | The solver joins every value that a binding receives into its range. Below an array’s own length and in a loop over constant keys, a key outside the indices throws `RangeError`. |
 | [String length](native.rs) | R2 | `prefix + count × width` succeeds exactly through 1,073,741,823 bytes or 536,870,888 UTF-16 units. | Callers supply the spans, repetition count and unit. |
 | [Variant selection](carrier.rs) | R2 | Selected cases must agree on the present type. The least carrier includes every required absence. Empty cases require `undefined`. | The caller supplies surviving tags, lawful equality and a finite iterator. |
 | [Payload projection](carrier.rs) | R2 | Projection lists admitted tags in order and preserves whether each carries a payload. | The caller supplies the carrier and cases. |
-| [Payload storage](carrier.rs) | R2 | A payload with a matching slot keeps its original case index, type and slot in declaration order. | Heap analysis supplies the slot map. Alias propagation and emitted dispatch have separate obligations. |
 | [JSON field plans](record.rs) | R2 | Each source field in a successful plan maps to a target by name or tuple index. Every populated slot identifies its source and both types. | Target-only fields, conversions and recursive plans require separate checks. |
 | [JSON absence](../crates/perry-mir/src/attrs/absence.rs) | R3 | Schema admission requires every possible marker to have an allowed [serialized form](native.rs). Null survives. Undefined and omitted values yield omission in objects, null in arrays and no text at the root. | The caller supplies the position and marker sets. Codec execution and numeric conversion remain open. |
-| [Marker decoding](native.rs) | R2 | Decoding recognizes a marker exactly when its tag or payload matches the representation’s encoding. | The encoding comes from `Absent::bits`. Memory access and generated tests remain outside the check. |
+| [Marker decoding](native.rs) | R2 | Decoding recognizes a marker exactly when its bits match the representation’s encoding. | The encoding comes from `Absent::bits`. Memory access and generated tests remain outside the check. |
 
 ### Property observations
 
@@ -137,6 +137,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Range::combine_signed_words` | Clear the sign for `\|` and `^` as for `&` | Arithmetic ranges |
 | `Range::below` | Ignore the limit | Range comparisons |
 | `Range::widen` | Keep a lower end that the next value passes | Range joins |
+| `Range::number_register` | Accept a truncated result beyond 2^53 | Integer registers |
 | `Absence::refine` | Keep all states after a false loose test | Absence tests |
 | `join_records` | Join the left field type with itself | Record fields |
 | `paired_records` | Pair fields that differ in optionality | Record fields |
@@ -149,10 +150,9 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `StringUnit::extend` | Truncate the total to 32 bits before comparing it | String length |
 | `Carrier::select` | Skip cases without a payload | Variant selection |
 | `Carrier::project` | Mark every tag as carrying a payload | Payload projection |
-| `payload_layouts` | Give every payload the first case index | Payload storage |
 | `json_copy::record::project` | Match record fields by position | JSON field plans |
 | `Absent::serialized` | Write an undefined field as null | JSON absence |
-| `Absent::decode` | Read a numeric marker from the payload | Marker decoding |
+| `Absent::decode` | Compare only the low word of a double | Marker decoding |
 | `heap_operation` | For a variant payload read, pair the storage slots with only the admitted payloads, in order | `component_test::variant_payloads_share_numeric_storage_across_tags` |
 | `push_input` | Discard the context type of a written property value | `component_test::named_list_callbacks_preserve_wit_record_fields` |
 

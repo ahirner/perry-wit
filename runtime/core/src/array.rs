@@ -1,9 +1,8 @@
-//! Typed arrays with optional hole storage and 8-byte or 16-byte element slots.
+//! Typed arrays with optional hole storage and 8-byte element slots.
 //!
 //! Layout, read and written inline by compiled code: `len: u32` at 0, `cap: u32` at 4,
-//! `data: u32` at 8 and a nullable hole bitset at 12 ([`HOLES`]). Elements are scalars,
-//! a 32-bit reference in the low half of a slot, or a
-//! numeric tag and payload (see [`Elements`]).
+//! `data: u32` at 8 and a nullable hole bitset at 12 ([`HOLES`]). Elements are scalars or
+//! a 32-bit reference in the low half of a slot (see [`Elements`]).
 //! Every array maintains `cap >= 1`, so compiled code can read slot 0 unconditionally and
 //! select the result with branch-free bounds checks. Growth doubles capacity and preserves
 //! live elements. Collectible arrays release old storage through tracing, while proven
@@ -22,23 +21,14 @@ const _: () = {
     assert!(core::mem::offset_of!(Array, holes) == HOLES as usize);
 };
 
-trait ElementStorage {
-    fn bytes(self, cap: u32) -> u32;
-    fn shape(self) -> *const u32;
+fn slot_bytes(cap: u32) -> u32 {
+    crate::byte_size(cap, SLOT, 0)
 }
 
-impl ElementStorage for Elements {
-    /// Compute the byte size of `cap` slots, trapping if it exceeds the 32-bit address space.
-    fn bytes(self, cap: u32) -> u32 {
-        crate::byte_size(cap, self.stride(), 0)
-    }
-
-    /// The element shape of a collectible array: precise reference slots or opaque numbers.
-    fn shape(self) -> *const u32 {
-        match self {
-            Self::References => REFERENCE_SLOTS.as_ptr(),
-            Self::Scalar | Self::Numeric => core::ptr::null(),
-        }
+fn shape(elements: Elements) -> *const u32 {
+    match elements {
+        Elements::References => REFERENCE_SLOTS.as_ptr(),
+        Elements::Scalar => core::ptr::null(),
     }
 }
 
@@ -134,36 +124,22 @@ unsafe fn concat_holes(
 
 /// A JSON copy visits every index. A hole has no source slot.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn perry_array_slot(
-    array: &Array,
-    index: u32,
-    elements: u32,
-) -> *const u64 {
+pub(crate) unsafe extern "C" fn perry_array_slot(array: &Array, index: u32) -> *const u64 {
     unsafe {
         if is_hole(array.holes, index) {
             return core::ptr::null();
         }
-        array
-            .data
-            .add(index as usize * Elements::decode(elements).words())
+        array.data.add(index as usize)
     }
 }
 
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn perry_append_slot(
-    array: *mut Array,
-    elements: u32,
-    bits: u64,
-    tag: i32,
-) {
-    use crate::layout::descriptor::NativeValue;
+pub(crate) unsafe extern "C" fn perry_append_slot(array: *mut Array, elements: u32, bits: u64) {
     unsafe {
-        let elements = Elements::decode(elements);
         let index = (*array).len;
         let len = crate::sequence_length(index, 1);
-        reserve(array, len, elements);
-        let slot = (*array).data.add(index as usize * elements.words());
-        NativeValue { bits, tag }.write(slot.cast(), elements);
+        reserve(array, len, Elements::decode(elements));
+        (*array).data.add(index as usize).write(bits);
         if !(*array).holes.is_null() {
             set_hole((*array).holes, index, false);
         }
@@ -207,11 +183,10 @@ unsafe fn prepare_slot(array: *mut Array, index: u32, elements: Elements, hole: 
             for slot in start..holes_end {
                 set_hole((*array).holes, slot, true);
             }
-            let words = elements.words();
             core::ptr::write_bytes(
-                (*array).data.add(start as usize * words),
+                (*array).data.add(start as usize),
                 0,
-                (holes_end - start) as usize * words,
+                (holes_end - start) as usize,
             );
         }
         (*array).len = len;
@@ -248,7 +223,7 @@ fn allocate<const COLLECTIBLE: bool>(capacity: u32, elements: Elements) -> *mut 
         };
         let array =
             alloc(core::mem::size_of::<Array>() as u32, ARRAY_SHAPE.as_ptr()).cast::<Array>();
-        let data = alloc(elements.bytes(cap), elements.shape()).cast();
+        let data = alloc(slot_bytes(cap), shape(elements)).cast();
         array.write(Array {
             len: 0,
             cap,
@@ -343,7 +318,6 @@ pub(crate) unsafe extern "C" fn perry_array_concat_many(
 ) -> *mut u8 {
     let elements = Elements::decode(references);
     unsafe {
-        let words = elements.words();
         let reuse = if candidate_count == 0 {
             &[]
         } else {
@@ -351,7 +325,7 @@ pub(crate) unsafe extern "C" fn perry_array_concat_many(
         };
         let sources = core::slice::from_raw_parts(sources, count as usize);
         let len = total_len(sources.iter().map(|&a| a.cast::<Array>().cast_const()));
-        elements.bytes(len.max(MIN_CAPACITY));
+        slot_bytes(len.max(MIN_CAPACITY));
         let mut selected = None;
         for (index, &array) in sources.iter().enumerate() {
             if reuse.contains(&(index as u32))
@@ -383,14 +357,13 @@ pub(crate) unsafe extern "C" fn perry_array_concat_many(
                 .sum::<usize>();
             core::ptr::copy(
                 (*target).data,
-                (*target).data.add(prefix * words),
-                (*target).len as usize * words,
+                (*target).data.add(prefix),
+                (*target).len as usize,
             );
         }
         copy_segments(
             target,
             len,
-            words,
             sources.iter().map(|&a| a.cast::<Array>().cast_const()),
         )
     }
@@ -408,15 +381,14 @@ unsafe fn reserve(array: *mut Array, len: u32, elements: Elements) {
 
 unsafe fn resize<const COLLECTIBLE: bool>(array: *mut Array, length: u32, elements: Elements) {
     unsafe {
-        let cap = elements
-            .capacity((*array).cap, length)
+        let cap = ArrayExtent::capacity((*array).cap, length)
             .unwrap_or_else(|| crate::region::out_of_memory());
         let data = crate::region::resize_buffer::<COLLECTIBLE>(
             (*array).data.cast(),
-            elements.bytes((*array).cap),
-            elements.bytes(cap),
-            elements.bytes((*array).len),
-            elements.shape(),
+            slot_bytes((*array).cap),
+            slot_bytes(cap),
+            slot_bytes((*array).len),
+            shape(elements),
         )
         .cast::<u64>();
         (*array).data = data;
@@ -437,11 +409,10 @@ pub(crate) unsafe extern "C" fn perry_array_extend(
 ) {
     let elements = Elements::decode(references);
     unsafe {
-        let words = elements.words();
         let (target, source) = (target.cast::<Array>(), source.cast::<Array>());
         let (before, added) = ((*target).len, (*source).len);
         let len = crate::sequence_length(before, added);
-        elements.bytes(len);
+        slot_bytes(len);
         reserve(target, len, elements);
         if !(*source).holes.is_null() && (*target).holes.is_null() {
             (*target).holes = hole_storage((*target).cap);
@@ -452,8 +423,8 @@ pub(crate) unsafe extern "C" fn perry_array_extend(
         }
         core::ptr::copy(
             (*source).data,
-            (*target).data.add(before as usize * words),
-            added as usize * words,
+            (*target).data.add(before as usize),
+            added as usize,
         );
         (*target).len = len;
     }
@@ -475,7 +446,6 @@ unsafe fn total_len(sources: impl IntoIterator<Item = *const Array>) -> u32 {
 unsafe fn copy_segments(
     target: *mut Array,
     len: u32,
-    words: usize,
     sources: impl IntoIterator<Item = *const Array>,
 ) -> *mut u8 {
     unsafe {
@@ -483,11 +453,7 @@ unsafe fn copy_segments(
         for source in sources {
             let count = (*source).len as usize;
             if source != target {
-                core::ptr::copy_nonoverlapping(
-                    (*source).data,
-                    (*target).data.add(offset * words),
-                    count * words,
-                );
+                core::ptr::copy_nonoverlapping((*source).data, (*target).data.add(offset), count);
             }
             offset += count;
         }
@@ -501,7 +467,6 @@ pub(crate) unsafe extern "C" fn perry_array_concat_segments(
     segments: *mut u8,
     references: u32,
 ) -> *mut u8 {
-    let words = Elements::decode(references).words();
     unsafe {
         let segments = &*segments.cast::<Array>();
         let sources = core::slice::from_raw_parts(segments.data, segments.len as usize)
@@ -510,7 +475,7 @@ pub(crate) unsafe extern "C" fn perry_array_concat_segments(
         let len = total_len(sources.clone());
         let result = perry_array_new_typed(len, references).cast::<Array>();
         (*result).holes = concat_holes(sources.clone(), (*result).cap);
-        copy_segments(result, len, words, sources)
+        copy_segments(result, len, sources)
     }
 }
 

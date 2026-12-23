@@ -41,7 +41,7 @@ use pliron::{
     op::{Op, op_cast},
     operation::Operation,
     result::Result,
-    r#type::{TypeHandle, Typed},
+    r#type::Typed,
     value::Value,
 };
 
@@ -50,10 +50,6 @@ pub(crate) struct Slot(usize);
 
 impl Slot {
     pub(crate) const FIRST: Self = Self(0);
-    pub(crate) fn field_type(self, ctx: &Context, base: TypeHandle) -> Option<TypeHandle> {
-        let record = crate::typed::<RecordType>(ctx, base)?;
-        record.deref(ctx).fields().ok()?.get(self.0).map(|p| p.1)
-    }
     pub(crate) fn index(self) -> usize {
         self.0
     }

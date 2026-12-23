@@ -148,7 +148,7 @@ pub(crate) fn export(
         if b.state.collectible && repr(ctx, ty)? == Repr::Ref {
             b.runtime(ctx, Runtime::GcPin, vec![value]);
         }
-        Some((ty, Carriers::Scalar(value)))
+        Some((ty, value))
     } else {
         None
     };
@@ -418,7 +418,7 @@ fn async_export(
                     let inner_mir = mir_ty.unwrap_or_else(|| perry_mir::void_type(ctx));
                     let promise_mir: TypeHandle =
                         perry_mir::PromiseType::get(ctx, inner_mir).into();
-                    Some((promise_mir, Carriers::Scalar(promise)))
+                    Some((promise_mir, promise))
                 } else if let Some(mir_ty) = mir_ty {
                     let value =
                         b.load_slot_value(ctx, promise, perry_abi::layout::promise::VALUE, mir_ty)?;
@@ -586,7 +586,7 @@ fn async_export(
                 .lower_return(
                     ctx,
                     ty,
-                    BoundaryValue::Native(promise_mir, Carriers::Scalar(promise)),
+                    BoundaryValue::Native(promise_mir, promise),
                     indirect,
                 )
                 .map_err(|error| {

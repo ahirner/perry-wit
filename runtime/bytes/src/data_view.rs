@@ -1,4 +1,4 @@
-use super::{Bytes, ElementKind, RANGE_ERROR, attached, bigint_bits, integer, runtime};
+use super::{Bytes, ElementKind, RANGE_ERROR, attached, integer, runtime};
 use crate::element::ElementCodec;
 use runtime::layout::Integer;
 
@@ -77,7 +77,7 @@ pub(crate) extern "C" fn std_data_view_get_i64(
     message: *mut u8,
 ) -> *mut Integer {
     read::<8>(view, offset, little, message).map_or(core::ptr::null_mut(), |bits| {
-        ElementKind::BigInt64.bigint_value(bits)
+        perry_rt_sys::new_integer(bits, true)
     })
 }
 
@@ -89,7 +89,7 @@ pub(crate) extern "C" fn std_data_view_get_u64(
     message: *mut u8,
 ) -> *mut Integer {
     read::<8>(view, offset, little, message).map_or(core::ptr::null_mut(), |bits| {
-        ElementKind::BigUint64.bigint_value(bits)
+        perry_rt_sys::new_integer(bits, false)
     })
 }
 
@@ -101,5 +101,5 @@ pub(crate) extern "C" fn std_data_view_set_bigint(
     little: u32,
     message: *mut u8,
 ) {
-    write::<8>(view, offset, bigint_bits(value), little, message)
+    write::<8>(view, offset, value.bits(), little, message)
 }
