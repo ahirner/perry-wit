@@ -10,6 +10,9 @@
 | [Monotone updates](../runtime/abi/src/join.rs) | R2 | `is_subset_of` tests the order. `advance` stores the least join and reports whether the value changed. | Checked instances include intervals, integers, absence, delivery phases, widths, demand and their optional forms. |
 | [Integer coverage](numeric.rs) | R2 | Coverage selects the narrowest fitting 8, 16, 32 or 64-bit integer, preferring unsigned for nonnegative intervals. It returns `None` exactly when none fits. The envelope is the largest interval that stays inside every integer range containing the input. | The use of the envelope by MIR widening remains open. |
 | [Integer joins](numeric.rs) | R2 | `exact_common` returns the least integer range containing both domains when one exists. The wrapping order places `U64` above every integer. | The caller chooses between value preservation and wrapping. |
+| [Arithmetic ranges](range.rs) | R2 | The range of a result contains the result of every pair of operands. For `+`, `-` and `×` on bounded operands no smaller range does. An operand outside the domain of `%`, a bit operation or a shift leaves the result unbounded. | One [law](law.rs) covers every operator: an operation that is monotone in each argument takes its extremes at the corners of the operand ranges. |
+| [Range comparisons](range.rs) | R2 | A comparison between two bounded values keeps exactly the integers that satisfy it. | A bounded value is never NaN. |
+| [Rounded ranges](range.rs) | R2 | Integers within 2^53 keep their bounds. An end beyond 2^53 becomes open. | Rounding to a double moves no integer across 2^53. |
 | [Record fields](records.rs) | R3 | Pairing matches names, optionality and mutability on equal-length records. Joining passes both field types to the table and rebuilds the record in left-field order. | The [type table](adapters.rs) supplies compatibility, recursive joins and interning. Completeness of pairing assumes distinct names on the right. |
 | [Absence tests](absence.rs) | R2 | A branch retains exactly the admitted states consistent with its test. Strict tests group omitted values with `undefined`. Loose tests also include `null`. | MIR supplies the input states and the branch outcome. |
 
@@ -128,6 +131,10 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Interval::coverage` | Return the input as its envelope | Integer coverage |
 | `Interval::coverage` | Use the unsigned range as the envelope where a signed integer also fits | Integer coverage |
 | `Integer::exact_common` | Ignore the left operand’s range | Integer joins |
+| `Operator::hull` | Join two opposite corners only | Arithmetic ranges |
+| `Operator::corner` | Accept a negative or infinite left operand of `%` | Arithmetic ranges |
+| `Range::combine_signed_words` | Clear the sign for `\|` and `^` as for `&` | Arithmetic ranges |
+| `Range::below` | Ignore the limit | Range comparisons |
 | `Absence::refine` | Keep all states after a false loose test | Absence tests |
 | `join_records` | Join the left field type with itself | Record fields |
 | `paired_records` | Pair fields that differ in optionality | Record fields |

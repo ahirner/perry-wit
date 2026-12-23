@@ -42,8 +42,23 @@ pub broadcast proof fn total_update<T>(s: Seq<T>, i: int, x: T, f: spec_fn(T) ->
 pub type Cases<T> = spec_fn(T) -> bool;
 pub open spec fn covers<T>(fact: Cases<T>, cases: Cases<T>) -> bool { forall |x: T| #[trigger] cases(x) ==> fact(x) }
 pub open spec fn raises<T>(cases: Cases<T>, question: Cases<T>) -> bool { exists |x: T| #[trigger] cases(x) && question(x) }
-/// An inferred fact raises a question only if a case that it stands for does.
 pub open spec fn warranted<T>(fact: Cases<T>, cases: Cases<T>, question: Cases<T>) -> bool { raises(fact, question) ==> raises(cases, question) }
+
+pub open spec fn between(a: int, x: int, b: int) -> bool { a <= x <= b || b <= x <= a }
+pub open spec fn monotone_in_each_argument(f: spec_fn(int, int) -> int) -> bool {
+    &&& forall |a: int, x: int, b: int, y: int| between(a, x, b) ==> #[trigger] between(f(a, y), f(x, y), f(b, y))
+    &&& forall |x: int, a: int, y: int, b: int| between(a, y, b) ==> #[trigger] between(f(x, a), f(x, y), f(x, b))
+}
+pub proof fn corners_bound_box(f: spec_fn(int, int) -> int, a: (int, int), b: (int, int), x: int, y: int)
+    requires monotone_in_each_argument(f), a.0 <= x <= a.1, b.0 <= y <= b.1,
+    ensures
+        f(a.0, b.0) <= f(x, y) || f(a.0, b.1) <= f(x, y) || f(a.1, b.0) <= f(x, y) || f(a.1, b.1) <= f(x, y),
+        f(x, y) <= f(a.0, b.0) || f(x, y) <= f(a.0, b.1) || f(x, y) <= f(a.1, b.0) || f(x, y) <= f(a.1, b.1),
+{
+    assert(between(f(a.0, y), f(x, y), f(a.1, y)));
+    assert(between(f(a.0, b.0), f(a.0, y), f(a.0, b.1)));
+    assert(between(f(a.1, b.0), f(a.1, y), f(a.1, b.1)));
+}
 
 pub trait Order: Sized + Structural {
     spec fn le(self, rhs: Self) -> bool;

@@ -48,6 +48,8 @@ checked!(transfer, "../crates/perry-frontend/src/engine/solve/origins/inventory/
 
 checked!(numeric, "../runtime/abi/src/layout/numeric.rs", "numeric.rs");
 use numeric::{Integer, Interval};
+checked!(range, "../runtime/abi/src/layout/range.rs", "range.rs");
+use range::Range;
 mod heap { pub(crate) type ObjectId = u32; }
 mod value {
     use crate::requirements::Demand;

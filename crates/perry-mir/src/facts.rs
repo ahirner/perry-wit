@@ -28,10 +28,11 @@ use std::collections::BTreeSet;
 
 mod carriers;
 mod domains;
-use carriers::{Fact, Range};
+use carriers::Fact;
 use perry_abi::layout::{
     descriptor::Repr,
     numeric::{Integer, Interval},
+    range::{Operator, Range},
 };
 pub(crate) mod guards;
 mod heap;

@@ -1,5 +1,5 @@
 //! Numeric domains and range operations used by the compositional solver.
-use super::{Fact, Integer, Interval, Presence, Range, Solver, State};
+use super::{Fact, Integer, Interval, Operator, Presence, Range, Solver, State};
 use crate::{
     attrs::{BinaryKind, Integral, NumericConstant},
     integers::BigIntConstOp,
@@ -112,75 +112,14 @@ pub(super) fn arithmetic_range(
     rhs: Range,
     domain: Option<Integer>,
 ) -> Range {
-    let (a, b) = match (lhs, rhs) {
-        (Range::Bottom, _) | (_, Range::Bottom) => return Range::Bottom,
-        (Range::Bounds(a), Range::Bounds(b)) => (a, b),
+    let operator = match kind {
+        BinaryKind::Add => Operator::Add,
+        BinaryKind::Sub => Operator::Sub,
+        BinaryKind::Mul => Operator::Mul,
+        _ if lhs == Range::Bottom || rhs == Range::Bottom => return Range::Bottom,
         _ => return Range::of(domain),
     };
-    let b = if kind == BinaryKind::Sub {
-        Interval {
-            lower: negate_end(b.upper),
-            upper: negate_end(b.lower),
-        }
-    } else {
-        b
-    };
-    let interval = match kind {
-        BinaryKind::Add | BinaryKind::Sub
-            if domain.is_none()
-                && ((a.lower == i128::MIN && b.upper == i128::MAX)
-                    || (a.upper == i128::MAX && b.lower == i128::MIN)) =>
-        {
-            // Opposite infinities can produce NaN, which branch comparisons cannot bound.
-            return Range::Unknown;
-        }
-        BinaryKind::Add | BinaryKind::Sub => Interval {
-            lower: add_end(a.lower, b.lower, i128::MIN),
-            upper: add_end(a.upper, b.upper, i128::MAX),
-        },
-        _ if domain.is_none()
-            && [a.lower, a.upper, b.lower, b.upper]
-                .iter()
-                .any(|&bound| bound == i128::MIN || bound == i128::MAX) =>
-        {
-            return Range::Unknown;
-        }
-        BinaryKind::Mul => {
-            let [Some(ll), Some(lu), Some(ul), Some(uu)] = [
-                a.lower.checked_mul(b.lower),
-                a.lower.checked_mul(b.upper),
-                a.upper.checked_mul(b.lower),
-                a.upper.checked_mul(b.upper),
-            ] else {
-                return Range::of(domain);
-            };
-            Interval {
-                lower: ll.min(lu).min(ul).min(uu),
-                upper: ll.max(lu).max(ul).max(uu),
-            }
-        }
-        _ => return Range::Unknown,
-    };
-    Range::Bounds(interval).clamp(domain)
-}
-
-/// The sum of two interval ends. Without a domain, `unbounded` (`i128::MIN` for lower ends,
-/// `i128::MAX` for upper ends) stands for no bound and absorbs any addend.
-fn add_end(a: i128, b: i128, unbounded: i128) -> i128 {
-    if a == unbounded || b == unbounded {
-        unbounded
-    } else {
-        a.saturating_add(b)
-    }
-}
-
-/// The negation of an interval end, mapping each unbounded end to the opposite one.
-fn negate_end(end: i128) -> i128 {
-    match end {
-        i128::MIN => i128::MAX,
-        i128::MAX => i128::MIN,
-        end => -end,
-    }
+    lhs.combine(operator, rhs).clamp(domain)
 }
 
 pub(super) fn comparison_domain(

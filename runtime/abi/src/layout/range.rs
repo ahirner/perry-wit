@@ -1,0 +1,333 @@
+use super::numeric::{Integer, Interval};
+use crate::join::Monotone;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub enum Range {
+    #[default]
+    Bottom,
+    Bounds(Interval),
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
+pub enum Operator {
+    Add,
+    Sub,
+    Mul,
+    Rem,
+    And,
+    Or,
+    Xor,
+    Shr,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(returns end == floor() || end == ceiling()))]
+fn is_open_end(end: i128) -> bool {
+    end == i128::MIN || end == i128::MAX
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Operator {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(i) ==> {
+        &&& self.within(x as int, y as int)
+        &&& around(self, i, x, y) && forall |j: Interval| #[trigger] around(self, j, x, y) ==> i.le(j)
+    }))]
+    fn corner(self, x: i128, y: i128) -> Option<Interval> {
+        let words = 0 <= x && x <= i32::MAX as i128 && 0 <= y && y <= i32::MAX as i128;
+        let (lower, upper) = match self {
+            Self::Add => {
+                let sum = sum(x, y)?;
+                (sum, sum)
+            }
+            Self::Sub => {
+                let sum = sum(x, negate(y))?;
+                (sum, sum)
+            }
+            Self::Mul => {
+                let product = product(x, y)?;
+                (product, product)
+            }
+            Self::Rem if x >= 0 && x != i128::MAX && y >= 1 => {
+                (0, if y == i128::MAX || x < y { x } else { y - 1 })
+            }
+            Self::And if words => (0, if x < y { x } else { y }),
+            Self::Or if words => (if x < y { y } else { x }, x + y),
+            Self::Xor if words => (0, x + y),
+            Self::Shr if words && y < 32 => (0, x),
+            _ => return None,
+        };
+        Some(Interval { lower, upper })
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(i) ==> least_around_corners(self, a, b, i) && self.within_corners(a, b)))]
+    fn hull(self, a: Interval, b: Interval) -> Option<Interval> {
+        let (low, high) = (
+            self.corner(a.lower, b.lower)?,
+            self.corner(a.upper, b.upper)?,
+        );
+        let (rise, fall) = (
+            self.corner(a.lower, b.upper)?,
+            self.corner(a.upper, b.lower)?,
+        );
+        Some(low.join(high).join(rise.join(fall)))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(i) ==> covers(i.values(), self.results(a.values(), b.values())) && least_around_results(self, a, b, i) && self.within_box(a, b)))]
+    pub fn image(self, a: Interval, b: Interval) -> Option<Interval> {
+        match self.hull(a, b) {
+            Some(Interval::FULL) => None,
+            hull => hull,
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(v) ==> v == absorbing_sum(x as int, y as int)))]
+fn sum(x: i128, y: i128) -> Option<i128> {
+    match (is_open_end(x), is_open_end(y)) {
+        (true, true) if x != y => None,
+        (true, _) => Some(x),
+        (_, true) => Some(y),
+        _ => Some(match x.checked_add(y) {
+            Some(sum) => sum,
+            None if x < 0 => i128::MIN,
+            None => i128::MAX,
+        }),
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(returns opposite_end(end as int) as i128))]
+fn negate(end: i128) -> i128 {
+    match end {
+        i128::MIN => i128::MAX,
+        i128::MAX => i128::MIN,
+        end => -end,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out matches Some(v) ==> v == absorbing_product(x as int, y as int)))]
+fn product(x: i128, y: i128) -> Option<i128> {
+    match (is_open_end(x) || is_open_end(y), x == 0 || y == 0) {
+        (true, true) => None,
+        (false, true) => Some(0),
+        (is_open, false) => match x.checked_mul(y) {
+            Some(product) if !is_open => Some(product),
+            _ if (x < 0) == (y < 0) => Some(i128::MAX),
+            _ => Some(i128::MIN),
+        },
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Range {
+    const WIDENING_ENDS: [i128; 4] = [
+        1 << 26,
+        u32::MAX as i128,
+        Interval::CONSECUTIVE_DOUBLES.upper,
+        i128::MAX,
+    ];
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns Self::Bounds(Interval { lower: value, upper: value })))]
+    pub fn point(value: i128) -> Self {
+        Self::Bounds(Interval::point(value))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns (match self { Self::Bounds(i) => Some(i), _ => None })))]
+    pub fn interval(self) -> Option<Interval> {
+        match self {
+            Self::Bounds(interval) => Some(interval),
+            Self::Bottom | Self::Unknown => None,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |v: int| #[trigger] out.values()(v) <==> self.values()(v) && other.values()(v)))]
+    pub fn intersect(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Bottom, _) | (_, Self::Bottom) => Self::Bottom,
+            (Self::Unknown, range) | (range, Self::Unknown) => range,
+            (Self::Bounds(a), Self::Bounds(b)) => {
+                let lower = if a.lower < b.lower { b.lower } else { a.lower };
+                let upper = if a.upper < b.upper { a.upper } else { b.upper };
+                if lower <= upper {
+                    Self::Bounds(Interval { lower, upper })
+                } else {
+                    Self::Bottom
+                }
+            }
+        }
+    }
+
+    pub fn fits(self, domain: Integer) -> bool {
+        self.is_subset_of(Self::Bounds(domain.limits()))
+    }
+
+    pub fn fits_exact_number(self) -> bool {
+        self.is_subset_of(Self::Bounds(Interval::CONSECUTIVE_DOUBLES))
+    }
+
+    pub fn of(domain: Option<Integer>) -> Self {
+        Self::Unknown.clamp(domain)
+    }
+
+    pub fn clamp(self, domain: Option<Integer>) -> Self {
+        match domain {
+            Some(width) if !self.fits(width) => Self::Bounds(width.limits()),
+            _ => self,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+        covers(out.values(), operator.results(self.values(), rhs.values())),
+        out is Bottom ==> self is Bottom || rhs is Bottom,
+        out is Bounds ==> (self matches Self::Bounds(a) && rhs matches Self::Bounds(b) && operator.within_box(a, b))))]
+    pub fn combine(self, operator: Operator, rhs: Self) -> Self {
+        match (self, rhs) {
+            (Self::Bottom, _) | (_, Self::Bottom) => Self::Bottom,
+            (Self::Bounds(a), Self::Bounds(b)) => match operator.image(a, b) {
+                Some(image) => Self::Bounds(image),
+                None => Self::Unknown,
+            },
+            _ => Self::Unknown,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires operator.is_bitwise(), ensures covers(out.values(), operator.signed_words(self.values(), rhs.values()))))]
+    pub fn combine_signed_words(self, operator: Operator, rhs: Self) -> Self {
+        let nonnegative = Self::Bounds(Interval {
+            lower: 0,
+            upper: i32::MAX as i128,
+        });
+        let (a, b) = (
+            self.is_subset_of(nonnegative),
+            rhs.is_subset_of(nonnegative),
+        );
+        let mask_clears_sign = matches!(operator, Operator::And) && (a || b);
+        let left = if a || !mask_clears_sign {
+            self
+        } else {
+            nonnegative
+        };
+        let right = if b || !mask_clears_sign {
+            rhs
+        } else {
+            nonnegative
+        };
+        match left.combine(operator, right) {
+            Self::Unknown => Self::Bounds(Integer::I32.limits()),
+            range => range,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self is Bounds && bound is Bounds ==> forall |v: int| #[trigger] out.values()(v) <==> self.values()(v) && bound.admits_below(v, strict), !(self is Bounds && bound is Bounds) ==> out == self))]
+    pub fn below(self, bound: Self, strict: bool) -> Self {
+        let (Self::Bounds(_), Self::Bounds(Interval { upper, .. })) = (self, bound) else {
+            return self;
+        };
+        let upper = if strict && !is_open_end(upper) {
+            upper - 1
+        } else {
+            upper
+        };
+        self.intersect(Self::Bounds(Interval {
+            lower: i128::MIN,
+            upper,
+        }))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self is Bounds && bound is Bounds ==> forall |v: int| #[trigger] out.values()(v) <==> self.values()(v) && bound.admits_above(v, strict), !(self is Bounds && bound is Bounds) ==> out == self))]
+    pub fn above(self, bound: Self, strict: bool) -> Self {
+        let (Self::Bounds(_), Self::Bounds(Interval { lower, .. })) = (self, bound) else {
+            return self;
+        };
+        let lower = if strict && !is_open_end(lower) {
+            lower + 1
+        } else {
+            lower
+        };
+        self.intersect(Self::Bounds(Interval {
+            lower,
+            upper: i128::MAX,
+        }))
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |v: int, double: int| self.values()(v) && #[trigger] rounds_to(v, double) ==> out.values()(double)))]
+    pub fn rounded_to_double(self) -> Self {
+        let Self::Bounds(Interval { lower, upper }) = self else {
+            return self;
+        };
+        let exact = Interval::CONSECUTIVE_DOUBLES;
+        Self::Bounds(Interval {
+            lower: if lower < exact.lower {
+                i128::MIN
+            } else if lower > exact.upper {
+                exact.upper
+            } else {
+                lower
+            },
+            upper: if upper > exact.upper {
+                i128::MAX
+            } else if upper < exact.lower {
+                exact.lower
+            } else {
+                upper
+            },
+        })
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(final_ => ensures self.le(final_), next.le(final_)))]
+    pub fn widen(self, next: Self) -> Self {
+        match (self, self.join(next)) {
+            (Self::Bounds(old), Self::Bounds(joined)) => Self::Bounds(Interval {
+                lower: if joined.lower < old.lower {
+                    Self::step_down(joined.lower)
+                } else {
+                    joined.lower
+                },
+                upper: if joined.upper > old.upper {
+                    Self::step_up(joined.upper)
+                } else {
+                    joined.upper
+                },
+            }),
+            (_, joined) => joined,
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures end <= out))]
+    fn step_up(end: i128) -> i128 {
+        let [first, second, third, last] = Self::WIDENING_ENDS;
+        if end <= first {
+            first
+        } else if end <= second {
+            second
+        } else if end <= third {
+            third
+        } else {
+            last
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out <= end))]
+    fn step_down(end: i128) -> i128 {
+        if end >= 0 {
+            0
+        } else if end >= -1 {
+            -1
+        } else if end >= Interval::CONSECUTIVE_DOUBLES.lower {
+            Interval::CONSECUTIVE_DOUBLES.lower
+        } else {
+            i128::MIN
+        }
+    }
+}
+
+impl Monotone for Range {
+    fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Bottom, x) | (x, Self::Bottom) => x,
+            (Self::Bounds(a), Self::Bounds(b)) => Self::Bounds(a.join(b)),
+            _ => Self::Unknown,
+        }
+    }
+}

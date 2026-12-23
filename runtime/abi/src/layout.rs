@@ -622,6 +622,7 @@ pub mod descriptor {
 pub mod regex;
 
 pub mod numeric;
+pub mod range;
 
 /// Signed magnitude with higher little-endian words following the inline magnitude.
 #[repr(C)]

@@ -1,0 +1,223 @@
+use crate::law::{Cases, Order, between, corners_bound_box, covers, least, monotone_in_each_argument};
+pub use brackets::*;
+verus! {
+broadcast use { crate::law::dominated, crate::law::reflexive, brackets::image_covers_results, brackets::exact_results_include_corners, brackets::signed, brackets::results_cover_signed_words, brackets::corners_bound_operands };
+impl Order for Range {
+    open spec fn le(self, b: Self) -> bool {
+        match (self, b) { (Self::Bottom, _) | (_, Self::Unknown) => true, (Self::Bounds(x), Self::Bounds(y)) => x.le(y), _ => false }
+    }
+    proof fn ordered(self, b: Self, c: Self) {}
+}
+mod brackets {
+    use super::*;
+    pub open spec fn floor() -> int { i128::MIN as int }
+    pub open spec fn ceiling() -> int { i128::MAX as int }
+    pub open spec fn finite(v: int) -> bool { floor() < v < ceiling() }
+    pub open spec fn modeled(v: int) -> bool { -ceiling() < v < ceiling() }
+    pub open spec fn capped(v: int) -> int { if v < floor() { floor() } else if v > ceiling() { ceiling() } else { v } }
+    pub open spec fn absorbing_sum(x: int, y: int) -> int {
+        if x <= floor() || y <= floor() { floor() } else if x >= ceiling() || y >= ceiling() { ceiling() } else { capped(x + y) }
+    }
+    pub open spec fn opposite_end(v: int) -> int { if v <= floor() { ceiling() } else if v >= ceiling() { floor() } else { -v } }
+    pub open spec fn absorbing_product(x: int, y: int) -> int {
+        if x == 0 || y == 0 { 0 } else if finite(x) && finite(y) { capped(x * y) } else if (x < 0) == (y < 0) { ceiling() } else { floor() }
+    }
+    pub open spec fn signed_operands(x: int, y: int) -> bool { true }
+    pub open spec fn as_signed_word(v: int) -> i32 { (v % 0x1_0000_0000) as u32 as i32 }
+    pub open spec fn smaller(x: int, y: int) -> int { if x < y { x } else { y } }
+    pub open spec fn rounds_to(v: int, double: int) -> bool {
+        let exact = Interval::CONSECUTIVE_DOUBLES;
+        if v < exact.lower { double <= exact.lower } else if v > exact.upper { exact.upper <= double } else { double == v }
+    }
+    impl Interval {
+        pub open spec fn values(self) -> Cases<int> { |v: int| (self.lower == floor() || self.lower <= v) && (self.upper == ceiling() || v <= self.upper) }
+        pub open spec fn bounded(self) -> bool { self.lower <= self.upper && modeled(self.lower as int) && modeled(self.upper as int) }
+    }
+    impl Range {
+        pub open spec fn values(self) -> Cases<int> {
+            match self { Self::Bottom => |v: int| false, Self::Bounds(i) => i.values(), Self::Unknown => |v: int| true }
+        }
+        pub open spec fn admits_below(self, v: int, strict: bool) -> bool {
+            self matches Self::Bounds(i) && (i.upper == ceiling() || v < i.upper || v == i.upper && (!strict || i.upper == floor()))
+        }
+        pub open spec fn admits_above(self, v: int, strict: bool) -> bool {
+            self matches Self::Bounds(i) && (i.lower == floor() || i.lower < v || v == i.lower && (!strict || i.lower == ceiling()))
+        }
+    }
+    impl Operator {
+        pub open spec fn applies(self, x: int, y: int) -> bool { modeled(x) && modeled(y) && self.within(x, y) }
+        pub open spec fn is_bitwise(self) -> bool { self is And || self is Or || self is Xor }
+        pub open spec fn within_box(self, a: Interval, b: Interval) -> bool {
+            forall |x: int, y: int| a.values()(x) && b.values()(y) ==> #[trigger] self.within(x, y)
+        }
+        pub open spec fn within_corners(self, a: Interval, b: Interval) -> bool {
+            self.within(a.lower as int, b.lower as int) && self.within(a.upper as int, b.upper as int)
+        }
+        pub open spec fn within(self, x: int, y: int) -> bool {
+            match self {
+                Self::Add | Self::Sub | Self::Mul => true,
+                Self::Rem => 0 <= x < ceiling() && 1 <= y,
+                _ => 0 <= x < 0x8000_0000 && 0 <= y < 0x8000_0000 && (self is Shr ==> y < 32),
+            }
+        }
+        pub open spec fn exact(self, x: int, y: int) -> int {
+            let (a, b) = (x as u32, y as u32);
+            match self {
+                Self::Add => x + y, Self::Sub => x - y, Self::Mul => x * y, Self::Rem => x % y,
+                Self::And => (a & b) as int, Self::Or => (a | b) as int, Self::Xor => (a ^ b) as int, Self::Shr => (a >> b) as int,
+            }
+        }
+        pub open spec fn least(self) -> spec_fn(int, int) -> int {
+            match self {
+                Self::Add => |x: int, y: int| absorbing_sum(x, y), Self::Sub => |x: int, y: int| absorbing_sum(x, opposite_end(y)), Self::Mul => |x: int, y: int| absorbing_product(x, y),
+                Self::Or => |x: int, y: int| if x < y { y } else { x },
+                _ => |x: int, y: int| 0,
+            }
+        }
+        pub open spec fn greatest(self) -> spec_fn(int, int) -> int {
+            match self {
+                Self::Or | Self::Xor => |x: int, y: int| x + y,
+                Self::And => |x: int, y: int| smaller(x, y),
+                Self::Rem => |x: int, y: int| if y >= ceiling() { x } else { smaller(x, y - 1) },
+                Self::Shr => |x: int, y: int| x,
+                _ => self.least(),
+            }
+        }
+        pub open spec fn signed_words(self, a: Cases<int>, b: Cases<int>) -> Cases<int> {
+            |r: int| exists |x: int, y: int| #[trigger] signed_operands(x, y) && a(x) && b(y) && r == self.on_words(as_signed_word(x), as_signed_word(y))
+        }
+        pub open spec fn on_words(self, x: i32, y: i32) -> int {
+            match self { Self::And => (x & y) as int, Self::Or => (x | y) as int, _ => (x ^ y) as int }
+        }
+        pub open spec fn results(self, a: Cases<int>, b: Cases<int>) -> Cases<int> {
+            |r: int| exists |x: int, y: int| #[trigger] self.applies(x, y) && a(x) && b(y) && r == self.exact(x, y)
+        }
+    }
+    pub open spec fn around(op: Operator, i: Interval, x: i128, y: i128) -> bool { i.lower <= op.least()(x as int, y as int) && op.greatest()(x as int, y as int) <= i.upper }
+    pub open spec fn cornered(op: Operator, a: Interval, b: Interval, i: Interval) -> bool {
+        around(op, i, a.lower, b.lower) && around(op, i, a.lower, b.upper) && around(op, i, a.upper, b.lower) && around(op, i, a.upper, b.upper)
+    }
+    pub open spec fn least_around_results(op: Operator, a: Interval, b: Interval, i: Interval) -> bool {
+        op.least() == op.greatest() && a.bounded() && b.bounded() ==>
+            forall |j: Interval| #[trigger] covers(j.values(), op.results(a.values(), b.values())) ==> i.le(j)
+    }
+    pub broadcast proof fn image_covers_results(op: Operator, a: Interval, b: Interval, i: Interval)
+        requires cornered(op, a, b, i),
+        ensures #[trigger] covers(i.values(), op.results(a.values(), b.values())),
+    {
+        products_are_monotone_in_each_argument();
+        assert(monotone_in_each_argument(op.least()) && monotone_in_each_argument(op.greatest()));
+        assert forall |x: int, y: int| #[trigger] op.applies(x, y) && a.values()(x) && b.values()(y) implies i.values()(op.exact(x, y)) by {
+            corners_bound_box(op.least(), (a.lower as int, a.upper as int), (b.lower as int, b.upper as int), x, y);
+            corners_bound_box(op.greatest(), (a.lower as int, a.upper as int), (b.lower as int, b.upper as int), x, y);
+            brackets_hold(op, x, y);
+        }
+    }
+    pub open spec fn low_bits(v: int) -> int { (as_signed_word(v) as u32 & 0x7fff_ffff) as int }
+    proof fn signed_word_operands(op: Operator, x: int, y: int)
+        requires op.is_bitwise(),
+        ensures
+            0 <= low_bits(x) < 0x8000_0000, 0 <= low_bits(y) < 0x8000_0000,
+            0 <= x < 0x8000_0000 && 0 <= y < 0x8000_0000 ==> op.on_words(as_signed_word(x), as_signed_word(y)) == op.exact(x, y),
+            op is And && 0 <= y < 0x8000_0000 ==> op.on_words(as_signed_word(x), as_signed_word(y)) == op.exact(low_bits(x), y),
+            op is And && 0 <= x < 0x8000_0000 ==> op.on_words(as_signed_word(x), as_signed_word(y)) == op.exact(x, low_bits(y)),
+    {
+        let (p, q) = (as_signed_word(x), as_signed_word(y));
+        let (a, b) = (p as u32, q as u32);
+        assert((a & 0x7fff_ffff) < 0x8000_0000 && (b & 0x7fff_ffff) < 0x8000_0000) by (bit_vector);
+        assert(p >= 0 && q >= 0 ==> (p & q) >= 0 && (p | q) >= 0 && (p ^ q) >= 0) by (bit_vector);
+        assert((p & q) as u32 == a & b && (p | q) as u32 == a | b && (p ^ q) as u32 == a ^ b) by (bit_vector) requires a == p as u32, b == q as u32;
+        assert(q >= 0 ==> (p & q) >= 0 && (a & b) == ((a & 0x7fff_ffff) & b)) by (bit_vector) requires b == q as u32;
+        assert(p >= 0 ==> (p & q) >= 0 && (a & b) == (a & (b & 0x7fff_ffff))) by (bit_vector) requires a == p as u32;
+    }
+    pub open spec fn nonnegative_words() -> Range { Range::Bounds(Interval { lower: 0, upper: i32::MAX as i128 }) }
+    pub broadcast proof fn results_cover_signed_words(op: Operator, a: Range, b: Range, left: Range, right: Range, fact: Cases<int>)
+        requires
+            op.is_bitwise(), #[trigger] covers(fact, op.results(left.values(), right.values())),
+            (left matches Range::Bounds(l) && right matches Range::Bounds(r) && op.within_box(l, r)),
+            a == left || op is And && left == nonnegative_words(),
+            b == right || op is And && right == nonnegative_words(),
+            a == left || b == right,
+        ensures #[trigger] covers(fact, op.signed_words(a.values(), b.values())),
+    {
+        assert forall |v: int| #[trigger] op.signed_words(a.values(), b.values())(v) implies fact(v) by {
+            let (x, y) = choose |x: int, y: int| #[trigger] signed_operands(x, y) && a.values()(x) && b.values()(y) && v == op.on_words(as_signed_word(x), as_signed_word(y));
+            signed_word_operands(op, x, y);
+            let p = if a == left { x } else { low_bits(x) };
+            let q = if b == right { y } else { low_bits(y) };
+            assert(op.within(p, q));
+            assert(op.applies(p, q));
+            assert(op.results(left.values(), right.values())(v));
+        }
+    }
+    proof fn brackets_hold(op: Operator, x: int, y: int)
+        requires op.applies(x, y),
+        ensures op.least()(x, y) <= capped(op.exact(x, y)) <= op.greatest()(x, y),
+    {
+        match op {
+            Operator::Add | Operator::Sub => {}
+            Operator::Mul => signed(x, y),
+            Operator::Rem => { vstd::arithmetic::div_mod::lemma_mod_bound(x, y); vstd::arithmetic::div_mod::lemma_mod_decreases(x as nat, y as nat); }
+            _ => {
+                let (a, b) = (x as u32, y as u32);
+                assert(a < 0x8000_0000 && b < 0x8000_0000 ==> {
+                    &&& a <= (a | b) && b <= (a | b) && (a | b) <= add(a, b) && (a ^ b) <= add(a, b)
+                    &&& (a & b) <= a && (a & b) <= b && (b < 32 ==> (a >> b) <= a)
+                }) by (bit_vector);
+            }
+        }
+    }
+    proof fn products_are_monotone_in_each_argument() ensures monotone_in_each_argument(|x: int, y: int| absorbing_product(x, y)) {
+        assert forall |a: int, x: int, b: int, y: int| between(a, x, b) implies #[trigger] between(absorbing_product(a, y), absorbing_product(x, y), absorbing_product(b, y)) by {
+            ordered(a, x, y); ordered(x, b, y); ordered(b, x, y); ordered(x, a, y);
+        }
+        assert forall |x: int, a: int, y: int, b: int| between(a, y, b) implies #[trigger] between(absorbing_product(x, a), absorbing_product(x, y), absorbing_product(x, b)) by {
+            ordered(a, y, x); ordered(y, b, x); ordered(b, y, x); ordered(y, a, x);
+            vstd::arithmetic::mul::lemma_mul_is_commutative(x, a);
+            vstd::arithmetic::mul::lemma_mul_is_commutative(x, y);
+            vstd::arithmetic::mul::lemma_mul_is_commutative(x, b);
+        }
+    }
+    proof fn ordered(a: int, x: int, y: int)
+        ensures a <= x ==> if y < 0 { absorbing_product(x, y) <= absorbing_product(a, y) } else { absorbing_product(a, y) <= absorbing_product(x, y) },
+    {
+        assert(a <= x ==> if y < 0 { x * y <= a * y } else { a * y <= x * y }) by (nonlinear_arith);
+        signed(a, y);
+        signed(x, y);
+    }
+    pub broadcast proof fn signed(x: int, y: int)
+        ensures if x == 0 || y == 0 { #[trigger] (x * y) == 0 } else if (x < 0) == (y < 0) { x * y > 0 } else { x * y < 0 },
+    {
+        assert(if x == 0 || y == 0 { x * y == 0 } else if (x < 0) == (y < 0) { x * y > 0 } else { x * y < 0 }) by (nonlinear_arith);
+    }
+    pub broadcast proof fn corners_bound_operands(op: Operator, a: Interval, b: Interval)
+        requires op.within_corners(a, b),
+        ensures #[trigger] op.within_box(a, b),
+    {}
+    pub open spec fn least_around_corners(op: Operator, a: Interval, b: Interval, i: Interval) -> bool {
+        cornered(op, a, b, i) && forall |j: Interval| #[trigger] cornered(op, a, b, j) ==> i.le(j)
+    }
+    pub broadcast proof fn exact_results_include_corners(op: Operator, a: Interval, b: Interval, j: Interval)
+        requires
+            op.least() == op.greatest(), a.bounded(), b.bounded(), op.within_box(a, b),
+            #[trigger] covers(j.values(), op.results(a.values(), b.values())),
+        ensures cornered(op, a, b, j),
+    {
+        corner_is_a_result(op, a, b, a.lower, b.lower, j);
+        corner_is_a_result(op, a, b, a.lower, b.upper, j);
+        corner_is_a_result(op, a, b, a.upper, b.lower, j);
+        corner_is_a_result(op, a, b, a.upper, b.upper, j);
+    }
+    proof fn corner_is_a_result(op: Operator, a: Interval, b: Interval, x: i128, y: i128, j: Interval)
+        requires
+            op.least() == op.greatest(), a.bounded(), b.bounded(), op.within_box(a, b), a.values()(x as int), b.values()(y as int),
+            x == a.lower || x == a.upper, y == b.lower || y == b.upper, covers(j.values(), op.results(a.values(), b.values())),
+        ensures around(op, j, x, y),
+    {
+        assert(op.within(x as int, y as int));
+        brackets_hold(op, x as int, y as int);
+        assert(op.applies(x as int, y as int));
+        assert(op.results(a.values(), b.values())(op.exact(x as int, y as int)));
+    }
+}
+}

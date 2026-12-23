@@ -34,22 +34,14 @@ pub(crate) struct Order {
 }
 
 impl Order {
-    pub(super) fn constrain(&self, value: Value, range: Range, bound: Interval) -> Range {
-        let gap = i128::from(self.strict);
-        let interval = if value == self.smaller {
-            Interval {
-                lower: i128::MIN,
-                upper: bound.upper.saturating_sub(gap),
-            }
+    pub(super) fn constrain(&self, value: Value, range: Range, bound: Range) -> Range {
+        if value == self.smaller {
+            range.below(bound, self.strict)
         } else if value == self.larger {
-            Interval {
-                lower: bound.lower.saturating_add(gap),
-                upper: i128::MAX,
-            }
+            range.above(bound, self.strict)
         } else {
-            return range;
-        };
-        range.intersect(Range::Bounds(interval))
+            range
+        }
     }
 }
 
@@ -408,9 +400,7 @@ impl<'a> GuardedFacts<'a> {
                 } else {
                     order.smaller
                 };
-                if let Range::Bounds(bound) = self.facts.range(ctx, other) {
-                    range = order.constrain(value, range, bound);
-                }
+                range = order.constrain(value, range, self.facts.range(ctx, other));
             }
         }
         self.cache.insert((block, value), range);

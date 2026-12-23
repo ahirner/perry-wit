@@ -252,7 +252,7 @@ impl Solver {
             else {
                 continue;
             };
-            *range = order.constrain(input, *range, bound);
+            *range = order.constrain(input, *range, Range::Bounds(bound));
         }
         ranges
     }
