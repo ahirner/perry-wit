@@ -286,6 +286,20 @@ console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length,
     box.set.delete(key), set.has(key), box.map instanceof WeakMap, box.map instanceof WeakSet,
     box.map[Symbol.toStringTag], box.set[Symbol.toStringTag], errors.join(","));
 }
+{
+  const target = { value: 1 };
+  const ref: WeakRef<{ value: number }> = new WeakRef(target);
+  const deref = WeakRef.prototype.deref;
+  const symbol = Symbol("local");
+  target.value++;
+  console.log("weak-ref", ref.deref() === target, ref.deref()?.value,
+    deref.call(ref) === target, new WeakRef(symbol).deref() === symbol,
+    ref instanceof WeakRef, Object.prototype.toString.call(ref));
+  for (const invalid of [() => new WeakRef(1 as any), () => new WeakRef(Symbol.for("registered")),
+    () => deref.call(Object.create(WeakRef.prototype))]) {
+    try { invalid(); } catch (error) { console.log("weak-ref-error", error instanceof TypeError); }
+  }
+}
 const original = { a: 1, nested: [2, 3] };
 const cloned = structuredClone(original);
 original.a = 99;
