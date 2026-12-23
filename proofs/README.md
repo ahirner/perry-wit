@@ -34,10 +34,10 @@
 | [Key overlap](property.rs) | R2 | Overlap accounts for shared text or symbol names and compatible index positions. Distinct concrete indices stay disjoint. Selector matching respects descriptor parts. A stored selector that can match a different key is reported as such. | The [name adapter](adapters.rs) supplies interned spellings, decimal indices and numeric names. |
 | [Direct reads](../crates/perry-frontend/src/engine/solve/property.rs) | R2 | A direct read requires an exact data slot. A conflicting member, overlapping deletion or reconfiguration, prototype change, integrity constraint or reentry blocks it. | The slot index supplies every relevant candidate. |
 | [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R3 | Projection maps an unresolved argument to `Any`, which covers every name. Concrete keys retain their identity. | Installation and descriptor transfer share this [law](property.rs). Substituting actual arguments happens outside it. |
-| [Indirect writes](property.rs) | R3 | A non-native write records its key for open receivers and for nonlocal receivers in boxed calls or constructors. A prototype write covers every key. A fresh entry announces its row. | The solver supplies the writer, origins and locality. The invocation adapter classifies calls. |
+| [Indirect writes](property.rs) | R3 | A non-native write records its key for open receivers. For nonlocal receivers it does so in every body that can run without a call edge: boxed calls, constructors and host entries. A prototype write covers every key. A fresh entry announces its row. | The solver supplies the writer, origins and locality. The invocation adapter classifies calls. |
 | [Installation lookup](property.rs) | R3 | A concrete lookup tests for an overlap in the shared or named row. A miss subscribes to both. Queries without a named bucket return true. | The change index starts valid and reader lists start sorted and unique. |
-| [Wakeup after a miss](property.rs) | R3 | Recording a change of the same kind immediately after a miss makes the reader pending if the projected key overlaps the query. | Covers one lookup followed by one publication. The solver supplies the update history. |
-| [Method probes](property.rs) | R3 | A match that preserves its origin takes priority over opaque matches. For a residual presence query with reentry and no match, an indirect installation determines the answer. | A match loses its origin when its key names every text or every symbol. The solver supplies candidate rows, traverses prototypes and applies the answer. |
+| [Lasting denials](property.rs) | R3 | A reader told that nothing changed a key runs again once any body without a call edge writes an overlapping key. This holds after any history of lookups and publications. | The solver must pose the query as residual for every object that other bodies can hold. The representation of arrays has no such law yet. |
+| [Method probes](property.rs) | R3 | A match that preserves its origin takes priority over opaque matches. For a residual presence query without a match, an indirect installation determines the answer. | A match loses its origin when its key names every text or every symbol. The solver supplies candidate rows, traverses prototypes and applies the answer. |
 | [Runtime lookup](holder.rs) | R2 | A readable lookup selects the nearest own entry along the permitted chain. A byte view claiming the key stops inheritance. | [Heap reads](adapters.rs) supply ownership and a parent of strictly lower rank. Interpreting an explicit null prototype is part of the adapter. |
 
 ### Scheduling
@@ -87,10 +87,12 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Changes::probe` | Report a match that preserves its origin as opaque | Method probes |
 | `Changes::observes` | Subscribe a miss to the named row only | Installation lookup |
 | `Changes::install` | Ignore prototype writes | Indirect writes |
+| `Changes::install` | Ignore writes of bodies that the host enters | Indirect writes |
+| `Changes::probe` | Consult the index only after a reentry | Method probes |
 | `Property::unresolved` | Return argument keys unchanged | Key projection |
 | `Property::unresolved` | Map argument keys to the first index | Key projection |
 | `Selector::erases_origin` | Treat `Any` as an identified key | Method probes |
-| `Changes::record` | Add an entry without announcing its row | Wakeup after a miss |
+| `Changes::record` | Add an entry without announcing its row | Lasting denials |
 | `exclusive_data` | Ignore an overlapping deletion | Direct reads |
 | `lookup_holder` | Continue past a byte view that claims the key | Runtime lookup |
 | `lookup_chain` | Stop after the first prototype link | `object_test::property_reads_preserve_identity_effects_and_absence` |
