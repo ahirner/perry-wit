@@ -60,6 +60,17 @@ pub proof fn corners_bound_box(f: spec_fn(int, int) -> int, a: (int, int), b: (i
     assert(between(f(a.1, b.0), f(a.1, y), f(a.1, b.1)));
 }
 
+pub open spec fn reached<S>(start: Cases<S>, step: spec_fn(S, S) -> bool, steps: nat) -> Cases<S> decreases steps {
+    |s: S| if steps == 0 { start(s) } else { exists |p: S| #[trigger] reached(start, step, (steps - 1) as nat)(p) && step(p, s) }
+}
+pub proof fn closed_fact_covers_reachable<S>(fact: Cases<S>, start: Cases<S>, step: spec_fn(S, S) -> bool, steps: nat)
+    requires covers(fact, start), forall |p: S, s: S| fact(p) && #[trigger] step(p, s) ==> fact(s),
+    ensures covers(fact, reached(start, step, steps)),
+    decreases steps,
+{
+    if steps > 0 { closed_fact_covers_reachable(fact, start, step, (steps - 1) as nat); }
+}
+
 pub trait Order: Sized + Structural {
     spec fn le(self, rhs: Self) -> bool;
     proof fn ordered(self, b: Self, c: Self)

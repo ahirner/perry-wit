@@ -39,9 +39,32 @@ impl<'h> Solver<'h, '_> {
             } if matches!(self.types.widened(ty), Ty::NUMBER | Ty::INT32) => {
                 binary_range(*op, self.operand(left).range, self.operand(right).range)
             }
+            Expr::Call { .. } if matches!(self.types.widened(ty), Ty::NUMBER | Ty::INT32) => {
+                self.returned_range(reader, expr)
+            }
             _ => Range::Unknown,
         };
         self.type_range(ty).intersect(computed)
+    }
+
+    fn returned_range(&mut self, reader: InstanceId, call: &Expr) -> Range {
+        let resolution = self
+            .index
+            .expressions
+            .index(call)
+            .and_then(|site| self.inst_sites[reader].get(site)?.resolution);
+        let (Some(SiteResolution::Call(target)) | Some(SiteResolution::Forward { target, .. })) =
+            resolution
+        else {
+            return Range::Unknown;
+        };
+        let Some(FunctionTarget::Direct(callee) | FunctionTarget::Closure(callee)) =
+            target.callee()
+        else {
+            return Range::Unknown;
+        };
+        let loc = self.instances[callee].return_loc;
+        self.subscribed_value(reader, loc).0.range
     }
 
     fn type_range(&self, ty: Ty) -> Range {
@@ -84,6 +107,16 @@ impl<'h> Solver<'h, '_> {
                     Side::Above => range.above(bound, limit.strict),
                 }
             })
+    }
+
+    pub(super) fn receive_ranges(&mut self, target: InstanceId, supplied: &[Range]) {
+        let instance = &self.instances[target];
+        let params = self.index.view(instance.template).params;
+        for (i, (loc, param)) in instance.activation.locations().zip(params).enumerate() {
+            let range = supplied.get(i).filter(|_| !param.is_rest);
+            self.facts
+                .widen_range(loc, range.copied().unwrap_or(Range::Unknown));
+        }
     }
 
     pub(super) fn stepped_range(&mut self, reader: InstanceId, id: LocalId, op: UpdateOp) -> Range {

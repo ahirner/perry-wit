@@ -167,6 +167,7 @@ struct InstanceReq<'a> {
     receiver: Option<Receiver>,
     capture_owner: CaptureOwner,
     args: &'a [Ty],
+    ranges: &'a [Range],
     explicit_type_args: &'a [Ty],
     call_byte_offset: u32,
     caller: Option<InstanceId>,
@@ -184,6 +185,7 @@ impl<'a> InstanceReq<'a> {
             receiver: None,
             capture_owner: CaptureOwner::None,
             args,
+            ranges: &[],
             explicit_type_args: &[],
             call_byte_offset: 0,
             caller,
@@ -200,6 +202,10 @@ impl<'a> InstanceReq<'a> {
     }
     fn type_args(mut self, t: &'a [Ty]) -> Self {
         self.explicit_type_args = t;
+        self
+    }
+    fn ranges(mut self, ranges: &'a [Range]) -> Self {
+        self.ranges = ranges;
         self
     }
     fn given(mut self, count: Option<usize>) -> Self {

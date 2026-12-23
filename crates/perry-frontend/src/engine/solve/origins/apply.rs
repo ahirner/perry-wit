@@ -80,7 +80,11 @@ impl Solver<'_, '_> {
         Ok((target, result.ty))
     }
 
-    pub(super) fn subscribed_value(&mut self, reader: InstanceId, loc: LocId) -> (Value, Delivery) {
+    pub(in crate::engine::solve) fn subscribed_value(
+        &mut self,
+        reader: InstanceId,
+        loc: LocId,
+    ) -> (Value, Delivery) {
         let delivery = self.facts.subscriptions.read(reader, Fact::Storage(loc));
         (self.facts.values[loc], delivery)
     }

@@ -691,6 +691,11 @@ impl Facts {
         true
     }
 
+    pub(super) fn flow(&mut self, loc: LocId, value: Value) {
+        self.write_origin(loc, value.origin);
+        self.widen_range(loc, value.range);
+    }
+
     pub(super) fn widen_range(&mut self, loc: LocId, range: Range) {
         let next = self.values[loc].range.widen(range);
         if next != self.values[loc].range {

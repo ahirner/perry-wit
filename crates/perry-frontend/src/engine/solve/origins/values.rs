@@ -217,7 +217,7 @@ impl<'h> Solver<'h, '_> {
                 Selector::CollectionValue,
             );
             self.facts
-                .write_origin(self.instances[inst].return_loc, value);
+                .flow(self.instances[inst].return_loc, Value::dynamic(value));
         }
         if let Some(ArgumentsUse::Object(id)) = view.arguments
             && let Some(local) = self.index.local_idx(id)
@@ -305,8 +305,7 @@ impl<'h> Solver<'h, '_> {
         if info.owner == self.instances[inst].template
             && let Some(loc) = self.local_location(inst, local)
         {
-            self.facts.write_origin(loc, value.origin);
-            self.facts.widen_range(loc, value.range);
+            self.facts.flow(loc, value);
             if (!self.index.in_runtime(info.owner) || !self.types.fixes_layout(info.declared))
                 && self.needs_array_properties(inst, info.declared, value.origin)
             {

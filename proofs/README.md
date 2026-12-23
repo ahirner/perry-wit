@@ -11,6 +11,8 @@
 | [Integer coverage](numeric.rs) | R2 | Coverage selects the narrowest fitting 8, 16, 32 or 64-bit integer, preferring unsigned for nonnegative intervals. It returns `None` exactly when none fits. The envelope is the largest interval that stays inside every integer range containing the input. | The use of the envelope by MIR widening remains open. |
 | [Integer joins](numeric.rs) | R2 | `exact_common` returns the least integer range containing both domains when one exists. The wrapping order places `U64` above every integer. | The caller chooses between value preservation and wrapping. |
 | [Arithmetic ranges](range.rs) | R2 | The range of a result contains the result of every pair of operands. For `+`, `-` and `×` on bounded operands no smaller range does. An operand outside the domain of `%`, a bit operation or a shift leaves the result unbounded. | One [law](law.rs) covers every operator: an operation that is monotone in each argument takes its extremes at the corners of the operand ranges. |
+| [Propagation](law.rs) | R1 | A fact that holds for every initial value and survives every step holds for every value that the steps reach. | For ranges, each assignment, argument and return is a step. A `flow` joins the value into its target. The solver supplies a flow for every step. |
+| [Range joins](range.rs) | R2 | The target of a join contains the values of both ranges. | A growing end moves to a fixed list of larger ends, which bounds the number of joins. |
 | [Range comparisons](range.rs) | R2 | A comparison between two bounded values keeps exactly the integers that satisfy it. | A bounded value is never NaN. |
 | [Rounded ranges](range.rs) | R2 | Integers within 2^53 keep their bounds. An end beyond 2^53 becomes open. | Rounding to a double moves no integer across 2^53. |
 | [Record fields](records.rs) | R3 | Pairing matches names, optionality and mutability on equal-length records. Joining passes both field types to the table and rebuilds the record in left-field order. | The [type table](adapters.rs) supplies compatibility, recursive joins and interning. Completeness of pairing assumes distinct names on the right. |
@@ -134,6 +136,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `Operator::corner` | Accept a negative or infinite left operand of `%` | Arithmetic ranges |
 | `Range::combine_signed_words` | Clear the sign for `\|` and `^` as for `&` | Arithmetic ranges |
 | `Range::below` | Ignore the limit | Range comparisons |
+| `Range::widen` | Keep a lower end that the next value passes | Range joins |
 | `Absence::refine` | Keep all states after a false loose test | Absence tests |
 | `join_records` | Join the left field type with itself | Record fields |
 | `paired_records` | Pair fields that differ in optionality | Record fields |
@@ -141,6 +144,7 @@ A mutation puts one defect into the function that owns a decision. The last colu
 | `ArrayExtent::dense` | Accept an unknown extent | Dense arrays |
 | `IndexBound::needs_property` | Ignore the lower end of the key range | Index bounds |
 | `Solver::local_range` | Ignore the comparisons that limit a local | `a_write_needs_a_property_only_if_the_range_of_its_key_leaves_the_dense_indices` |
+| `Solver::receive_ranges` | Leave a parameter without a supplied argument unchanged | `a_write_needs_a_property_only_if_the_range_of_its_key_leaves_the_dense_indices` |
 | `Solver::local_range` | Track a local that a closure rebinds | `a_write_needs_a_property_only_if_the_range_of_its_key_leaves_the_dense_indices` |
 | `StringUnit::extend` | Truncate the total to 32 bits before comparing it | String length |
 | `Carrier::select` | Skip cases without a payload | Variant selection |

@@ -275,7 +275,7 @@ impl Range {
         })
     }
 
-    #[cfg_attr(verus_keep_ghost, verus_spec(final_ => ensures self.le(final_), next.le(final_)))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(final_ => ensures self.le(final_), next.le(final_), covers(final_.values(), self.values()), covers(final_.values(), next.values())))]
     pub fn widen(self, next: Self) -> Self {
         match (self, self.join(next)) {
             (Self::Bounds(old), Self::Bounds(joined)) => Self::Bounds(Interval {

@@ -262,7 +262,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let returned = match (s.has_return_value, falls_through) {
             (true, true) => {
-                self.facts.write_origin(return_loc, Provenance::EMPTY);
+                self.facts.flow(return_loc, Value::scalar(Ty::VOID));
                 self.types.join(s.returned, Ty::VOID)
             }
             (true, false) => s.returned,
@@ -769,7 +769,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_coerced(s, value, Ty::DYNAMIC)?;
                 let origin = self.step_result(s.inst, value);
                 self.facts
-                    .write_origin(self.instances[s.inst].return_loc, origin);
+                    .flow(self.instances[s.inst].return_loc, Value::dynamic(origin));
                 s.has_return_value = true;
                 s.returned = Ty::DYNAMIC;
                 exits = sequence(exits, RETURN);
@@ -889,15 +889,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Some(e) => self.eval_operand(s, e, declared)?,
                     None => Value::scalar(Ty::VOID),
                 };
-                let (mut ty, origin) = if self.index.view(self.instances[s.inst].template).is_async
+                let returned = if self.index.view(self.instances[s.inst].template).is_async
                     && let Some(expr) = value
                 {
-                    self.async_result(s.inst, expr, returned, *offset)?
+                    let (ty, origin) = self.async_result(s.inst, expr, returned, *offset)?;
+                    Value::new(ty, origin)
                 } else {
-                    (returned.ty, returned.origin)
+                    returned
                 };
-                self.facts
-                    .write_origin(self.instances[s.inst].return_loc, origin);
+                self.facts.flow(self.instances[s.inst].return_loc, returned);
+                let mut ty = returned.ty;
                 if let TemplateKind::ClassConstructor(class) =
                     self.index.view(self.instances[s.inst].template).kind
                 {
