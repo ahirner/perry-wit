@@ -26,11 +26,15 @@ use pliron::{
     builtin::{op_interfaces::SymbolOpInterface, ops::FuncOp, types::FunctionType},
     context::{Context, Ptr},
     identifier::Identifier,
+    op::Op,
     operation::Operation,
     r#type::{TypeHandle, Typed},
     value::Value,
 };
-use pliron_wasm::attrs::{MemKind, NumOpcode};
+use pliron_wasm::{
+    attrs::{MemKind, NumOpcode},
+    ops::CallOp,
+};
 use std::collections::{HashMap, HashSet};
 
 /// Frame header: dispatch kind, resume state, result promise, awaited promise.
@@ -255,17 +259,30 @@ impl FunctionLowering<'_, '_> {
     pub(crate) fn drain_jobs(&mut self, ctx: &mut Context) {
         self.state.drains_jobs = true;
         self.call_void(ctx, DRAIN, vec![]);
+        if let Some(cleanup) = self.state.finalization_job.clone() {
+            // Caught throws still add a status result to a synchronous helper.
+            let results = self
+                .state
+                .may_throw(&cleanup)
+                .then(|| i32_type(ctx))
+                .into_iter()
+                .collect();
+            let call = CallOp::new(ctx, cleanup, vec![], results);
+            self.insert(ctx, call.get_operation());
+            self.call_void(ctx, DRAIN, vec![]);
+        }
     }
 
     pub(crate) fn finish_sync_jobs(&mut self, ctx: &mut Context, name: &Identifier) {
-        if [name, &Identifier::new(perry_mir::INITIALIZER)]
-            .into_iter()
-            .any(|id| {
-                self.state
-                    .program_facts
-                    .effects(id)
-                    .is_some_and(|f| f.effects.may_suspend)
-            })
+        if self.state.finalization_job.is_some()
+            || [name, &Identifier::new(perry_mir::INITIALIZER)]
+                .into_iter()
+                .any(|id| {
+                    self.state
+                        .program_facts
+                        .effects(id)
+                        .is_some_and(|f| f.effects.may_suspend)
+                })
         {
             self.drain_jobs(ctx);
             self.runtime_void(ctx, Runtime::TaskCloseSet, vec![]);

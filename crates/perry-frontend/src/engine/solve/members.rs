@@ -379,8 +379,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.index.builtin_at(homes, property).map(|_| homes)
     }
 
-    pub(super) fn native_weak_ref(&self, receiver: Ty) -> bool {
-        self.prototypes(self.types.kind(receiver)) == [Home::WeakRefPrototype]
+    pub(super) fn shadowable_methods(&self, receiver: Ty) -> bool {
+        matches!(
+            self.prototypes(self.types.kind(receiver)),
+            [Home::WeakRefPrototype | Home::FinalizationRegistryPrototype]
+        )
     }
 
     pub(super) fn native_properties(&self, receiver: Ty) -> bool {
@@ -400,6 +403,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 | DataView
                                 | WeakCollection
                                 | WeakRef
+                                | FinalizationRegistry
                         )
                     )
             })

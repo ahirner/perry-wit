@@ -435,3 +435,29 @@ export function weakRefDeref(this: unknown) {
   if (!json_has_brand(this, "WeakRef")) { return incompatibleCollection(this, "WeakRef.prototype.deref"); }
   return weak_ref_deref(this);
 }
+
+declare function finalization_new(callback: unknown): FinalizationRegistry<unknown>;
+declare function finalization_register(registry: unknown, target: unknown, held: unknown, token: unknown): void;
+declare function finalization_unregister(registry: unknown, token: unknown): boolean;
+
+export function finalizationRegistryNew(callback: unknown) {
+  if (typeof callback !== "function") throw new TypeError("FinalizationRegistry: cleanup must be callable");
+  return finalization_new(callback);
+}
+export function finalizationRegistryCall(): never {
+  throw new TypeError("Constructor FinalizationRegistry requires 'new'");
+}
+
+export function finalizationRegister(this: unknown, target: unknown, held: unknown, token: unknown = undefined): void {
+  if (!json_has_brand(this, "FinalizationRegistry")) {
+    return incompatibleCollection(this, "FinalizationRegistry.prototype.register");
+  }
+  finalization_register(this, target, held, token);
+}
+
+export function finalizationUnregister(this: unknown, token: unknown): boolean {
+  if (!json_has_brand(this, "FinalizationRegistry")) {
+    return incompatibleCollection(this, "FinalizationRegistry.prototype.unregister");
+  }
+  return finalization_unregister(this, token);
+}

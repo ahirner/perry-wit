@@ -26,7 +26,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             hir_compat::MemberKey::Named(name, _) => (self.native_properties(receiver)
                 && !(name == "length" && self.type_may_be_array(receiver))
-                && (self.native_weak_ref(receiver)
+                && (self.shadowable_methods(receiver)
                     || self.builtin_member(receiver, name).is_none()))
             .then_some(Ty::DYNAMIC),
         };

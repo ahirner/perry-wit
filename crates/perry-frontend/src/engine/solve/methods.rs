@@ -270,13 +270,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         self.check_timer_member(stripped, byte_offset)?;
 
-        let weak_ref = self.native_weak_ref(stripped);
-        if (self.native_sequence(stripped) || weak_ref) && !self.runs_natively(s.inst) {
+        let shadowable = self.shadowable_methods(stripped);
+        if (self.native_sequence(stripped) || shadowable) && !self.runs_natively(s.inst) {
             use origins::Probe;
             let field = self.types.intern_name(name);
             let origin = self.operand(object).origin;
             if self.has_property(s.inst, origin, Probe::Prototype(field))
-                || weak_ref
+                || shadowable
                     && self.has_property(s.inst, origin, Probe::Method(Property::Field(field)))
             {
                 return self.eval_dynamic_method(s, call, object, stripped, name);

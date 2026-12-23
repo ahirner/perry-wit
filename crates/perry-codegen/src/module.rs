@@ -150,6 +150,7 @@ pub(crate) struct ModuleState<'e> {
     pub(crate) foreign_transfers: Vec<&'e boundary::Import>,
     /// Async functions in dispatch-kind order.
     pub(crate) async_functions: Vec<Identifier>,
+    pub(crate) finalization_job: Option<Identifier>,
     pub(crate) drains_jobs: bool,
     /// Whether any function writes console output (finish and callbacks then drive it).
     pub(crate) uses_io: bool,
@@ -341,6 +342,10 @@ pub(crate) fn lower(
         resources: &resources,
         foreign_transfers: Vec::new(),
         async_functions,
+        finalization_job: functions
+            .iter()
+            .find(|f| perry_mir::is_finalization_job(ctx, f))
+            .map(|f| f.get_symbol_name(ctx)),
         drains_jobs: false,
         uses_io: false,
         reports_rejection: false,

@@ -134,6 +134,8 @@ pub(crate) struct Runtime {
     free: [*mut Chunk; CLASSES],
     #[cfg(feature = "collectible")]
     properties: *mut u8,
+    #[cfg(feature = "ephemerons")]
+    finalizers: perry_abi::ephemeron::Finalizers,
 }
 
 impl Runtime {
@@ -143,6 +145,12 @@ impl Runtime {
             free: [ptr::null_mut(); CLASSES],
             #[cfg(feature = "collectible")]
             properties: ptr::null_mut(),
+            #[cfg(feature = "ephemerons")]
+            finalizers: perry_abi::ephemeron::Finalizers {
+                registries: ptr::null_mut(),
+                ready: ptr::null_mut(),
+                collected: false,
+            },
         }
     }
 }
@@ -625,6 +633,14 @@ pub extern "C" fn perry_ephemeron() -> *mut perry_abi::ephemeron::Entry {
 pub extern "C" fn perry_kept_objects() -> *mut *mut u8 {
     #[cfg(feature = "ephemerons")]
     return &raw mut current().kept_objects;
+    #[cfg(not(feature = "ephemerons"))]
+    return ptr::null_mut();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn perry_finalizers() -> *mut perry_abi::ephemeron::Finalizers {
+    #[cfg(feature = "ephemerons")]
+    return &raw mut runtime().finalizers;
     #[cfg(not(feature = "ephemerons"))]
     return ptr::null_mut();
 }

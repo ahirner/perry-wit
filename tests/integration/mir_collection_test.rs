@@ -31,6 +31,64 @@ export async function run(step: number): Promise<number> {
 }
 
 #[test]
+fn finalization_keeps_holdings_and_runs_once_after_the_last_strong_owner_disappears() {
+    let mut program = Program::checked(
+        r#"
+const owners = [{ id: 1 }];
+const reference = new WeakRef(owners[0]);
+let total = 0;
+const registry = new FinalizationRegistry<{ amount: number }>(held => {
+    if (reference.deref() !== undefined) throw new Error("target still live");
+    total += held.amount;
+    queueMicrotask(() => { total++; });
+});
+export async function run(step: number): Promise<number> {
+    if (step === 0) registry.register(owners[0], { amount: 41 }, owners[0]);
+    if (step === 1) owners.length = 0;
+    await 0;
+    return total;
+}
+"#,
+        "finalization.ts",
+    );
+    program.stress_collection(true);
+    for (step, expected) in [0.0, 0.0, 42.0, 42.0].into_iter().enumerate() {
+        assert_eq!(
+            program.throwing("run", step as f64),
+            (expected, 0),
+            "step {step}"
+        );
+    }
+}
+
+#[test]
+fn finalization_can_cancel_another_ready_cell_during_cleanup() {
+    let mut program = Program::checked(
+        r#"
+const token = {};
+let calls = 0;
+const registry = new FinalizationRegistry<number>(amount => {
+    calls += registry.unregister(token) ? amount : 100;
+    throw new Error("cleanup");
+});
+export function run(step: number): number {
+    if (step === 0) {
+        const target = {};
+        registry.register(target, 42, token);
+        registry.register(target, 42, token);
+    }
+    return calls;
+}
+"#,
+        "unregister.ts",
+    );
+    program.stress_collection(true);
+    assert_eq!(program.throwing("run", 0.0), (0.0, 0));
+    assert_eq!(program.throwing("run", 1.0), (42.0, 0));
+    assert_eq!(program.throwing("run", 2.0), (42.0, 0));
+}
+
+#[test]
 fn missing_destructured_fields_apply_defaults_on_closed_records() {
     let mut program = Program::new(
         "export function run(n: number) { const item = {n}; const {a = 3} = item; const {b = 5, ...rest} = item; return a + b + rest.n; }",

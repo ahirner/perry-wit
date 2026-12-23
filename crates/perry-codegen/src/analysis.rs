@@ -27,7 +27,10 @@ pub(crate) fn reachable_functions(
                 .iter()
                 .any(|export| export.function == name.as_ref()),
         };
-        (exported || name.as_ref() == perry_mir::INITIALIZER).then_some(name)
+        (exported
+            || name.as_ref() == perry_mir::INITIALIZER
+            || perry_mir::is_finalization_job(ctx, function))
+        .then_some(name)
     })
 }
 

@@ -192,6 +192,10 @@ macro_rules! intrinsic_catalog {
                 WeakDelete = "std_weak_delete" [WeakDelete = "weak_delete" (WeakCollection, Json) -> (Bool), Effectful, None;];
                 WeakRefNew = "std_weak_ref_new" [WeakRefNew = "weak_ref_new" (Json, String) -> (WeakRef), Throws, Conservative;];
                 WeakRefDeref = "std_weak_ref_deref" [WeakRefDeref = "weak_ref_deref" (WeakRef) -> (Json), Effectful, Conservative;];
+                FinalizationNew = "std_finalization_new" [FinalizationNew = "finalization_new" (Json) -> (FinalizationRegistry), Effectful, Conservative;];
+                FinalizationRegister = "std_finalization_register" [FinalizationRegister = "finalization_register" (FinalizationRegistry, Json, Json, Json) -> (), Throws, Conservative;];
+                FinalizationUnregister = "std_finalization_unregister" [FinalizationUnregister = "finalization_unregister" (FinalizationRegistry, Json) -> (Bool), Throws, Conservative;];
+                FinalizationNext = "std_finalization_next" [FinalizationNext = "finalization_next" (Bool) -> (Json), Effectful, Conservative;];
                 JsonCreate = "std_json_create" [JsonCreate = "json_create" (Json) -> (Json), Throws, Conservative;];
                 JsonCreateWith = "std_json_create_with" [JsonCreateWith = "json_create_with" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonDefineProperties = "std_json_define_properties" [JsonDefineProperties = "json_define_properties" (Json, Json) -> (Json), Throws, Conservative;];

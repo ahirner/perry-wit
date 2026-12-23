@@ -198,6 +198,15 @@ pub fn is_exported(ctx: &Context, function: &FuncOp) -> bool {
     function_meta(ctx, function).exported
 }
 
+/// Called by the host at a job boundary, even without an explicit call in guest code.
+pub fn set_finalization_job(ctx: &mut Context, function: &FuncOp) {
+    update_meta(ctx, function, |m| m.finalization_job = true);
+}
+
+pub fn is_finalization_job(ctx: &Context, function: &FuncOp) -> bool {
+    function_meta(ctx, function).finalization_job
+}
+
 /// Mark `function` as a specialized implementation entry created by ProgramFacts.
 pub(crate) fn set_specialized_entry(ctx: &mut Context, function: &FuncOp) {
     update_meta(ctx, function, |m| m.specialized_entry = true);

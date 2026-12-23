@@ -17,7 +17,8 @@ impl Scope {
                     ..
                 }
             )
-        }) || state.memory_checks
+        }) || state.finalization_job.is_some()
+            || state.memory_checks
             || state.count_roots
             || state
                 .program_facts

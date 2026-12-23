@@ -1,3 +1,4 @@
+mod finalization;
 use crate::json::tag;
 use core::{ptr, slice};
 use perry_rt_sys::{

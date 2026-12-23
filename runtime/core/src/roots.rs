@@ -292,6 +292,13 @@ impl Roots {
             if !table.is_null() {
                 self.snapshot.push(table);
             }
+            // SAFETY: this collection has exclusive access to the instance's queues.
+            let finalizers = unsafe { &mut *crate::region::perry_finalizers() };
+            if !finalizers.registries.is_null() {
+                self.snapshot
+                    .extend([finalizers.registries.cast(), finalizers.ready]);
+                finalizers.collected = true;
+            }
         }
         self.stack.copy_since(ptr::null_mut(), &mut self.snapshot);
         // SAFETY: compiled module cells are static, pointer-typed storage.

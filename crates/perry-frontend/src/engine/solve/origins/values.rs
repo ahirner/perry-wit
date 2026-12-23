@@ -916,7 +916,9 @@ impl<'h> Solver<'h, '_> {
             // Views can share bytes while owning different properties.
             BytesNew | Int32ArrayNew | BytesCopy | Int32ArrayCopy | BytesFromBuffer
             | Int32ArrayFromBuffer | BytesFromArray | JsonBytesNew | BytesSubarray
-            | Int32ArraySubarray | TextEncode | BytesFromBase64 => self.facts.allocation(site),
+            | Int32ArraySubarray | TextEncode | BytesFromBase64 | FinalizationNew => {
+                self.facts.allocation(site)
+            }
             TypedArrayBytes | BytesFillRandom => object,
             WeakRefNew => {
                 let reference = self.facts.allocation(site);

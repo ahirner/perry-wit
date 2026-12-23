@@ -30,6 +30,7 @@ mod imports {
         fn perry_property_table() -> *mut *mut u8;
         fn perry_ephemeron() -> *mut crate::ephemeron::Entry;
         fn perry_kept_objects() -> *mut *mut u8;
+        fn perry_finalizers() -> *mut crate::ephemeron::Finalizers;
     );
     crate::wasm_imports!("__perry_helper" => perry_runtime::string;
         fn perry_string_adopt_counted(data: *mut u8, len: u32, scalars: u32) -> *mut u8;
@@ -410,6 +411,12 @@ pub fn weak_entry(entry: ephemeron::Entry) -> *mut ephemeron::Entry {
 pub fn kept_objects() -> *mut *mut u8 {
     // SAFETY: the runtime supplies the current task's slot or null for a bounded region.
     unsafe { imports::perry_kept_objects() }
+}
+
+#[allow(unused_unsafe)]
+pub fn finalizers() -> *mut ephemeron::Finalizers {
+    // SAFETY: this service returns the active instance's queues or null for a bounded region.
+    unsafe { imports::perry_finalizers() }
 }
 
 /// The runtime's root for the weak table of native object properties.
