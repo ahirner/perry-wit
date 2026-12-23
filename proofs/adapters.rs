@@ -141,3 +141,20 @@ pub mod sealed { pub(crate) trait MintIdx: super::Idx { fn from_usize(n: usize) 
 pub mod context { use vstd::prelude::*; verus! { pub struct Context; } }
 pub mod origins { pub(crate) use super::ShapeReads; }
 pub mod log { pub(crate) use super::Log; }
+verus! {
+#[verifier::external_body]
+#[verifier::reject_recursive_types(T)]
+pub struct HSet<T>(PhantomData<T>);
+impl<T> View for HSet<T> { type V = Set<T>; uninterp spec fn view(&self) -> Set<T>; }
+impl<T> Default for HSet<T> {
+    #[verifier::external_body]
+    fn default() -> (s: Self) ensures s@ == Set::<T>::empty() { unimplemented!() }
+}
+impl<T> HSet<T> {
+    #[verifier::external_body]
+    pub fn insert(&mut self, x: T) -> (fresh: bool) ensures fresh == !old(self)@.contains(x), final(self)@ == old(self)@.insert(x) { unimplemented!() }
+    #[verifier::external_body]
+    pub fn remove(&mut self, x: &T) -> (found: bool) ensures found == old(self)@.contains(*x), final(self)@ == old(self)@.remove(*x) { unimplemented!() }
+}
+}
+pub mod utils { pub mod table { pub use super::super::HSet; } }

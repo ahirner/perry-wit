@@ -45,6 +45,7 @@ macro_rules! tags {
 
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[repr(u8)]
+        #[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
         pub enum Integer { $($unsigned = $u, $int = $s,)+ }
 
         impl Integer {
@@ -69,6 +70,7 @@ macro_rules! tags {
                 matches!(self.kind().integer_signed(), Some(true))
             }
 
+            #[cfg_attr(verus_keep_ghost, verus_spec(returns self.range()))]
             pub fn limits(self) -> Interval {
                 match self {
                     $(Self::$unsigned => Interval { lower: 0, upper: $ud::MAX as i128 },
@@ -89,6 +91,7 @@ macro_rules! tags {
 
         impl Interval {
             /// The narrowest matching integer and the largest interval preserving all matches.
+            #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.narrowest(out.0)))]
             pub fn coverage(self) -> (Option<Integer>, Self) {
                 $(
                     let unsigned = Integer::$unsigned.limits();
@@ -119,6 +122,7 @@ tags! {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, derive(StructuralEq))]
 pub struct Interval {
     pub lower: i128,
     pub upper: i128,
@@ -135,10 +139,12 @@ impl Interval {
         upper: 9_007_199_254_740_992,
     };
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures exists |j: Interval| #[trigger] least(self, domain.range(), j) && j.narrowest(out)))]
     pub fn include(self, domain: Integer) -> Option<Integer> {
         self.join(domain.limits()).coverage().0
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(external))]
     pub fn compare(self, rhs: Self, less: bool, equal: bool, greater: bool) -> Option<bool> {
         if self.upper < rhs.lower {
             return Some(less);
@@ -185,6 +191,7 @@ impl Integer {
         self.kind() as i32
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(external))]
     pub fn normalize(self, bits: u64) -> u64 {
         let shift = 64 - self.bits();
         let high = bits << shift;
@@ -194,6 +201,7 @@ impl Integer {
             high >> shift
         }
     }
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures common(self, other, out)))]
     pub fn exact_common(self, other: Self) -> Option<Self> {
         self.limits().include(other)
     }

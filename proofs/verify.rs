@@ -45,3 +45,22 @@ mod scheduling { pub(crate) use crate::Worklist; }
 mod sites { pub(crate) use crate::adapters::{Invocation, supplied}; pub(crate) type Actuals<'a> = crate::adapters::Supplied<'a, crate::property::Value>; }
 mod facts { pub(crate) use crate::subscriptions::Subscriptions; }
 checked!(transfer, "../crates/perry-frontend/src/engine/solve/origins/inventory/transfer.rs", "transfer.rs");
+
+checked!(numeric, "../runtime/abi/src/layout/numeric.rs", "numeric.rs");
+use numeric::{Integer, Interval};
+mod heap { pub(crate) type ObjectId = u32; }
+mod value {
+    use crate::requirements::Demand;
+    use vstd::prelude::*;
+    verus! {
+    #[derive(Clone, Copy, PartialEq, Eq, StructuralEq)]
+    pub(crate) struct ValueFacts { pub(crate) domain: u64, pub(crate) shape: u64 }
+    impl ValueFacts { pub(crate) fn parameter(self) -> Self returns (ValueFacts { domain: 0, ..self }) { Self { domain: 0, ..self } } }
+    pub(crate) struct ValueState { pub(crate) facts: ValueFacts, pub(crate) demand: Demand }
+    impl ValueState {
+        pub(crate) fn facts(&self) -> ValueFacts returns self.facts { self.facts }
+        pub(crate) fn demand(&self) -> Demand returns self.demand { self.demand }
+    }
+    }
+}
+checked!(requirements, "../crates/perry-mir/src/facts/requirements.rs", "requirements.rs");

@@ -5,6 +5,15 @@ pub broadcast proof fn pop_push<T>(s: Seq<T>)
     ensures (#[trigger] s.subrange(0, s.len() - 1)).push(s.last()) =~= s,
 {}
 
+pub broadcast proof fn tail_contains<T>(s: Seq<T>, x: T)
+    requires s.len() > 0, s.no_duplicates(),
+    ensures #[trigger] s.subrange(1, s.len() as int).contains(x) <==> s.contains(x) && x != s[0],
+{
+    let t = s.subrange(1, s.len() as int);
+    if s.contains(x) && x != s[0] { assert(t[s.index_of(x) - 1] == x); }
+    if t.contains(x) { assert(s[t.index_of(x) + 1] == x); }
+}
+
 pub broadcast proof fn any_here<T>(s: Seq<T>, i: int, p: spec_fn(T) -> bool)
     requires 0 <= i < s.len(),
     ensures (#[trigger] s.take(i).any(p)) || p(s[i]) ==> s.any(p),
