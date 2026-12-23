@@ -547,26 +547,7 @@ impl<'h> Solver<'h, '_> {
         }
         Ok(())
     }
-}
 
-impl Planner for Solver<'_, '_> {
-    type Error = Diagnostic;
-
-    fn iterations(&mut self) -> &mut Sites<IteratorTargets> {
-        &mut self.generated_calls.iterations
-    }
-    fn active(&self) -> Option<(InstanceId, Option<Point>)> {
-        self.facts.subscriptions.active_site
-    }
-    fn resolve_runtime(&mut self, caller: InstanceId, function: Runtime) -> Result<InstanceId> {
-        let target = self.runtime_instance(function, Some(caller))?;
-        let reason = self.callee_throws(caller, target);
-        self.raise_type(reason);
-        Ok(target)
-    }
-}
-
-impl Solver<'_, '_> {
     pub(super) fn runtime_instance(
         &mut self,
         function: Runtime,

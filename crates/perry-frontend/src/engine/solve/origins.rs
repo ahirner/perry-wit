@@ -15,10 +15,7 @@ pub(super) use super::property::{
 
 type PropertySet = indexmap::IndexSet<(Part, Property), FxBuildHasher>;
 
-use super::sites::{ArgumentPack, Role};
-type Operation = sites::Operation<Home>;
-type Site = sites::Site<Home>;
-type Edge = sites::Edge<Home>;
+use super::sites::{ArgumentPack, Edge, Operation, Role, Site};
 
 mod apply;
 mod exposure;

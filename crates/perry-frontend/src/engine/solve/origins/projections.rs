@@ -579,7 +579,16 @@ impl Solver<'_, '_> {
         })
     }
 
-    pub(super) fn presence(
+    pub(in crate::engine::solve) fn has_property(
+        &mut self,
+        reader: InstanceId,
+        objects: Provenance,
+        probe: Probe,
+    ) -> bool {
+        self.presence(reader, objects, probe).is_some()
+    }
+
+    pub(in crate::engine::solve) fn presence(
         &mut self,
         reader: InstanceId,
         objects: Provenance,

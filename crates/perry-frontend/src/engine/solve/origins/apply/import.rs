@@ -624,7 +624,7 @@ impl Solver<'_, '_> {
             let key = orig_key.import_key(self.types, self.ctx, app.actuals);
             if let Selector::Lookup(probe) = key {
                 cacheable = false;
-                if let Some(found) = self.probe(caller, base, probe) {
+                if let Some(found) = self.presence(caller, base, probe) {
                     self.facts.write(self.types, slot, found.evidence());
                 }
                 continue;

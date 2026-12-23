@@ -1,4 +1,4 @@
-use super::{BitSet, Idx, Reader, subscriptions::Notify};
+use super::{BitSet, Idx, Reader};
 use std::collections::VecDeque;
 
 impl Reader {
@@ -22,15 +22,13 @@ pub(super) struct Worklist {
     canceled: usize,
 }
 
-impl Notify for Worklist {
-    fn insert(&mut self, job: Reader) {
+impl Worklist {
+    pub(super) fn insert(&mut self, job: Reader) {
         if self.marks.insert(job.index()) {
             self.pending.push_back(job);
         }
     }
-}
 
-impl Worklist {
     pub(super) fn is_empty(&self) -> bool {
         self.pending.is_empty()
     }

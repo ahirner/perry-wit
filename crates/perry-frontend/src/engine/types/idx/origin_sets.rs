@@ -32,11 +32,6 @@ impl OriginSets {
     }
 
     #[inline]
-    pub(in crate::engine) fn view(&self) -> (&[OriginNode], &[OriginWord]) {
-        (&self.nodes.data, &self.words)
-    }
-
-    #[inline]
     pub(in crate::engine) fn node(&self, id: OriginSetId) -> OriginNode {
         self.nodes[id]
     }

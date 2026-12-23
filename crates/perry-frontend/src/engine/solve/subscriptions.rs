@@ -1,27 +1,22 @@
 use super::{
-    Delivery, Execution, InstanceId, Provenance, Reader,
+    Delivery, Execution, HashMap, InstanceId, Provenance, Reader, Worklist,
     events::{Fact, KINDS, Point},
+    origins::ShapeReads,
 };
 use crate::engine::types::materialize;
 use perry_mir::join::Monotone;
 
-type Memo<V, H> = std::collections::HashMap<Provenance, V, H>;
-
-pub(super) trait Notify {
-    fn insert(&mut self, reader: Reader);
-}
-
 #[derive(Default)]
-pub(super) struct Subscriptions<V, H> {
+pub(super) struct Subscriptions {
     pub(super) active_site: Option<(InstanceId, Option<Point>)>,
     pub(super) rows: [Vec<Dependency>; KINDS],
     pub(super) evaluation: u16,
     pub(super) changed: bool,
-    pub(super) cache: Memo<V, H>,
+    pub(super) cache: HashMap<Provenance, ShapeReads>,
 }
 
-pub(super) struct Dependency<R = Vec<Reader>> {
-    pub(super) readers: R,
+pub(super) struct Dependency {
+    pub(super) readers: Vec<Reader>,
     pub(super) recent: usize,
     pub(super) projected: Option<u16>,
     pub(super) delivery: Delivery,
@@ -46,7 +41,7 @@ fn insert_reader(readers: &mut Vec<Reader>, reader: Reader) -> usize {
     }
 }
 
-impl<V, H> Subscriptions<V, H> {
+impl Subscriptions {
     pub(super) fn finish_evaluation(&mut self) {
         self.cache.clear();
         // Reusing a number can only cause an extra invalidation.
@@ -77,9 +72,9 @@ impl<V, H> Subscriptions<V, H> {
         row.delivery
     }
 
-    pub(super) fn announce<B: Notify>(
+    pub(super) fn announce(
         &mut self,
-        pending: &mut B,
+        pending: &mut Worklist,
         fact: Fact,
         phase: Option<Execution>,
     ) {

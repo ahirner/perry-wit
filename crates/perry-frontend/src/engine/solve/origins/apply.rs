@@ -7,7 +7,7 @@ mod site;
 use import::Application;
 pub(super) use import::{Substitutions, Transfers};
 
-type Actuals<'a> = sites::Actuals<'a, Home>;
+use sites::Actuals;
 
 impl<'a> Actuals<'a> {
     fn arguments(self, args: &'a [Value], spread: Option<usize>) -> Self {
@@ -281,7 +281,7 @@ impl Solver<'_, '_> {
         }
     }
 
-    fn opaque_invocation(
+    pub(in crate::engine::solve) fn opaque_invocation(
         &mut self,
         reader: InstanceId,
         inputs: impl IntoIterator<Item = Provenance>,
@@ -547,20 +547,8 @@ impl Solver<'_, '_> {
         )
         .unwrap_or(Provenance::EMPTY)
     }
-}
 
-impl Evaluate for Solver<'_, '_> {
-    type Home = Home;
-
-    fn probe(&mut self, owner: InstanceId, source: Provenance, probe: Probe) -> Option<CallProbe> {
-        self.presence(owner, source, probe)
-    }
-
-    fn reenter(&mut self, owner: InstanceId, source: Provenance) {
-        self.opaque_invocation(owner, [source]);
-    }
-
-    fn apply_instance(
+    pub(in crate::engine::solve) fn apply_instance(
         &mut self,
         actuals: Actuals<'_>,
         role: Role,

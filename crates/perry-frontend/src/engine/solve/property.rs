@@ -1,10 +1,12 @@
 use super::{
     InstanceId, InvocationId, LocId, LocalId, LocalIdx,
     events::Fact,
+    facts::Subscriptions,
+    scheduling::Worklist,
     sites::{Actuals, Invocation},
-    subscriptions::{Notify, Subscriptions},
 };
-use crate::engine::types::{Form, NameId, OriginId, OriginSetId, Ty, TypeStore, materialize};
+use crate::engine::types::{NameId, OriginId, OriginSetId, Ty, TyKind, TypeTable, materialize};
+use pliron::context::Context;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum CallProbe {
@@ -126,14 +128,14 @@ pub(super) struct Writer {
 pub(super) struct Changes(Vec<Vec<Edit>>);
 
 impl Changes {
-    pub(super) fn probe<T: TypeStore, V, H>(
+    pub(super) fn probe(
         &self,
-        types: &T,
+        types: &TypeTable,
         reader: InstanceId,
         target: Fact,
         key: Selector,
         rows: impl Iterator<Item = (Selector, LocId)>,
-        subs: &mut Subscriptions<V, H>,
+        subs: &mut Subscriptions,
     ) -> Option<CallProbe> {
         let residual = matches!(target, Fact::Effects(_));
         let mut reentry = false;
@@ -160,14 +162,14 @@ impl Changes {
         }
     }
 
-    pub(super) fn install<V, H, B: Notify>(
+    pub(super) fn install(
         &mut self,
         site: Writer,
         base: Provenance,
         local: Option<OriginId>,
         field: Selector,
-        subs: &mut Subscriptions<V, H>,
-        jobs: &mut B,
+        subs: &mut Subscriptions,
+        jobs: &mut Worklist,
     ) {
         let key = match field {
             Selector::Member(_, key) => key,
@@ -191,12 +193,12 @@ impl Changes {
         }
     }
 
-    pub(super) fn record<V, H, B: Notify>(
+    pub(super) fn record(
         &mut self,
         kind: Change,
         key: Property,
-        subs: &mut Subscriptions<V, H>,
-        jobs: &mut B,
+        subs: &mut Subscriptions,
+        jobs: &mut Worklist,
     ) {
         let target = Fact::Property(key.bucket());
         let row = materialize(&mut self.0, target.key().1, Vec::new);
@@ -207,12 +209,12 @@ impl Changes {
         }
     }
 
-    pub(super) fn observes<T: TypeStore, V, H>(
+    pub(super) fn observes(
         &self,
-        types: &T,
+        types: &TypeTable,
         kind: Change,
         key: Property,
-        subs: &mut Subscriptions<V, H>,
+        subs: &mut Subscriptions,
         owner: InstanceId,
     ) -> bool {
         let Some(id) = key.bucket() else {
@@ -226,9 +228,9 @@ impl Changes {
         self.touches(types, kind, key, Some(id))
     }
 
-    fn touches<T: TypeStore>(
+    fn touches(
         &self,
-        types: &T,
+        types: &TypeTable,
         kind: Change,
         key: Property,
         name: Option<NameId>,
@@ -260,7 +262,7 @@ impl Property {
             Self::Any
         }
     }
-    pub(super) fn overlaps<T: TypeStore>(self, other: Self, types: &T) -> bool {
+    pub(super) fn overlaps(self, other: Self, types: &TypeTable) -> bool {
         use Property::*;
         match (self, other) {
             (Any, _)
@@ -283,7 +285,7 @@ impl Property {
 }
 
 impl Write {
-    pub(super) fn overlaps<T: TypeStore>(self, base: OriginId, field: Property, types: &T) -> bool {
+    pub(super) fn overlaps(self, base: OriginId, field: Property, types: &TypeTable) -> bool {
         matches!(self, Self::Property(target, key) if (target.is_none() || target == Some(base))
             && key.overlaps(field, types))
     }
@@ -301,7 +303,7 @@ impl Selector {
         }
     }
 
-    pub(super) fn overlaps<T: TypeStore>(self, other: Self, types: &T) -> bool {
+    pub(super) fn overlaps(self, other: Self, types: &TypeTable) -> bool {
         use Selector::*;
         match (self, other) {
             (Enumerated(..), Member(..) | Reentry) | (Member(Data, _) | Own(Data, _), Reentry) => {
@@ -328,17 +330,13 @@ pub(super) struct Value {
 }
 
 impl Value {
-    pub(super) fn computed_key<N, H, F, C>(
-        self,
-        receiver: Form<N, H, F, C>,
-        number: bool,
-    ) -> Option<Property> {
+    pub(super) fn computed_key(self, receiver: TyKind, number: bool) -> Option<Property> {
         match (self.ty, self.origin) {
             (Ty::BOTTOM, _) => None,
             (Ty::STRING, Provenance::Parameter(i)) => Some(Property::Argument(i)),
-            _ if matches!(receiver, Form::Object { index: Some(_), .. }) => Some(Property::Index),
+            _ if matches!(receiver, TyKind::Object { index: Some(_), .. }) => Some(Property::Index),
             _ if number => Some(Property::Element),
-            _ if matches!(receiver, Form::Object { .. } | Form::ClassInst(_)) => {
+            _ if matches!(receiver, TyKind::Object { .. } | TyKind::ClassInst(_)) => {
                 Some(Property::Index)
             }
             _ => Some(Property::Any),
@@ -415,19 +413,19 @@ impl Property {
         }
     }
 
-    pub(super) fn import_property<T: TypeStore, H: Copy>(
+    pub(super) fn import_property(
         self,
-        types: &mut T,
-        ctx: &T::Context,
-        call: Actuals<'_, H>,
+        types: &mut TypeTable,
+        ctx: &Context,
+        call: Actuals<'_>,
     ) -> Self {
         let Self::Argument(index) = self else {
             return self;
         };
         let (fixed, _) = super::sites::supplied(call.args, call.spread);
         if let Some(value) = fixed.get(index as usize) {
-            match (types.inspect(value.ty), value.origin) {
-                (Form::Literal(name), _) => return Self::Field(types.intern_symbol(ctx, name)),
+            match (types.kind(value.ty), value.origin) {
+                (TyKind::Literal(name), _) => return Self::Field(types.intern_symbol(ctx, name)),
                 (_, Provenance::Parameter(j)) => return Self::Argument(j),
                 _ => {}
             }
@@ -437,11 +435,11 @@ impl Property {
 }
 
 impl Selector {
-    pub(super) fn import_key<T: TypeStore, H: Copy>(
+    pub(super) fn import_key(
         mut self,
-        types: &mut T,
-        ctx: &T::Context,
-        call: Actuals<'_, H>,
+        types: &mut TypeTable,
+        ctx: &Context,
+        call: Actuals<'_>,
     ) -> Self {
         let key = match &mut self {
             Self::Member(_, k) => k,
@@ -456,8 +454,8 @@ impl Selector {
     }
 }
 
-pub(super) fn exclusive_data<T: TypeStore>(
-    types: &T,
+pub(super) fn exclusive_data(
+    types: &TypeTable,
     field: Property,
     candidates: impl Iterator<Item = (Selector, LocId)>,
 ) -> Option<LocId> {

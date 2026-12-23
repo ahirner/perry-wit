@@ -2,7 +2,10 @@ use super::{
     BoxedId, InstanceId, InvocationId, LocId, LocalIdx, Provenance, Runtime, Value,
     property::{Property, Selector},
 };
-use crate::engine::types::{EdgeId, ExprIdx, Form, Ty, TypeStore};
+use crate::engine::{
+    boundary::Home,
+    types::{EdgeId, ExprIdx, Ty, TyKind, TypeTable},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Invocation {
@@ -33,7 +36,7 @@ pub(super) enum ArgumentPack {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) enum Operation<H> {
+pub(super) enum Operation {
     Expression(ExprIdx),
     Pair(ExprIdx),
     Results(ExprIdx),
@@ -48,7 +51,7 @@ pub(super) enum Operation<H> {
     Step(ExprIdx),
     Pack(ArgumentPack),
     MapValue,
-    Builtin(H, Option<ExprIdx>),
+    Builtin(Home, Option<ExprIdx>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -62,14 +65,14 @@ pub(super) enum Role {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) struct Site<H> {
+pub(super) struct Site {
     pub(super) owner: InstanceId,
-    pub(super) operation: Operation<H>,
+    pub(super) operation: Operation,
     pub(super) context: Option<(EdgeId, Option<EdgeId>)>,
 }
 
-impl<H> Site<H> {
-    pub(super) fn new(owner: InstanceId, operation: Operation<H>) -> Self {
+impl Site {
+    pub(super) fn new(owner: InstanceId, operation: Operation) -> Self {
         Self {
             owner,
             operation,
@@ -78,20 +81,14 @@ impl<H> Site<H> {
     }
 }
 
-#[derive(Copy)]
-pub(super) struct Actuals<'a, H: Copy> {
-    pub(super) site: Site<H>,
+#[derive(Clone, Copy)]
+pub(super) struct Actuals<'a> {
+    pub(super) site: Site,
     pub(super) receiver: Provenance,
     pub(super) function: Provenance,
     pub(super) reject: Option<Provenance>,
     pub(super) args: &'a [Value],
     pub(super) spread: Option<usize>,
-}
-
-impl<H: Copy> Clone for Actuals<'_, H> {
-    fn clone(&self) -> Self {
-        *self
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -113,15 +110,15 @@ impl PropertyCall {
         }
     }
 
-    pub(super) fn write_context<T: TypeStore>(
+    pub(super) fn write_context(
         self,
-        types: &T,
+        types: &TypeTable,
         receiver: Ty,
         inputs: &(Vec<Ty>, Option<usize>),
     ) -> Option<Ty> {
         let position = supplied(&inputs.0, inputs.1).1?;
         self.write_slot(position)?;
-        let Form::Generic { args, .. } = types.inspect(receiver) else {
+        let TyKind::Generic { args, .. } = types.kind(receiver) else {
             return None;
         };
         types.literal_context(*types.ty_slice(args).get(position)?)
@@ -129,9 +126,9 @@ impl PropertyCall {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) struct Edge<H> {
+pub(super) struct Edge {
     pub(super) caller: InstanceId,
-    pub(super) operation: Operation<H>,
+    pub(super) operation: Operation,
     pub(super) role: Role,
 }
 
@@ -149,8 +146,8 @@ pub(super) fn supplied<T>(args: &[T], spread: Option<usize>) -> (&[T], Option<us
     }
 }
 
-impl<'a, H: Copy> Actuals<'a, H> {
-    pub(super) fn plain(site: Site<H>, args: &'a [Value]) -> Self {
+impl<'a> Actuals<'a> {
+    pub(super) fn plain(site: Site, args: &'a [Value]) -> Self {
         Self {
             site,
             args,
@@ -161,7 +158,7 @@ impl<'a, H: Copy> Actuals<'a, H> {
         }
     }
 
-    pub(super) fn resolve(self, role: Role, call: Option<PropertyCall>) -> (Edge<H>, Effect<'a>) {
+    pub(super) fn resolve(self, role: Role, call: Option<PropertyCall>) -> (Edge, Effect<'a>) {
         let edge = Edge {
             caller: self.site.owner,
             operation: self.site.operation,

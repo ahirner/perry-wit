@@ -36,7 +36,7 @@ use super::builtins;
 use super::types::{
     BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
     InstanceId, InvocationId, LocId, LocalIdx, LocationSpan, ObjectProp, Pool, Rebinding,
-    TemplateId, Ty, TyKind, TypeContext, TypeStore, TypeTable, field_storage,
+    TemplateId, Ty, TyKind, TypeContext, TypeTable, field_storage,
 };
 use crate::{
     Absence, hir_compat,
@@ -58,7 +58,6 @@ use perry_hir::{
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
 use property::{Change, Property};
-use protocol::{Evaluate, Planner};
 pub(crate) use protocol::{IteratorTargets, Runtime};
 pub(crate) use runtime::GeneratedCalls;
 use rustc_hash::FxHashMap as HashMap;
@@ -256,7 +255,6 @@ mod scheduling;
 use events::Reader;
 
 use scheduling::Worklist;
-use subscriptions::Notify;
 
 struct Solver<'h, 'a> {
     exception_displays: ExceptionDisplays,
