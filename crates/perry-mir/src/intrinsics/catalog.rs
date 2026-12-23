@@ -201,7 +201,7 @@ macro_rules! intrinsic_catalog {
                 JsonCreateWith = "std_json_create_with" [JsonCreateWith = "json_create_with" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonDefineProperties = "std_json_define_properties" [JsonDefineProperties = "json_define_properties" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonObjectToString = "std_json_object_to_string" [JsonObjectToString = "json_object_to_string" (Json) -> (String), Throws, None;];
-                JsonObjectToStringPlain = "std_json_object_to_string_plain" [JsonObjectToStringPlain = "json_object_to_string_plain" (Json) -> (String), Pure, Atomic;];
+                JsonReceiverLabel = "std_json_receiver_label" [JsonReceiverLabel = "json_receiver_label" (Json) -> (String), Effectful, Atomic;];
                 JsonGetPrototype = "std_json_get_prototype" [JsonGetPrototype = "json_get_prototype" (Json) -> (Json), Throws, None;];
                 JsonSetPrototype = "std_json_set_prototype" [JsonSetPrototype = "json_set_prototype" (Json, Json) -> (Json), Throws, None;];
                 JsonLinkPrototype = "std_json_link_prototype" [JsonLinkPrototype = "json_link_prototype" (Json, Json) -> (), Throws, None;];

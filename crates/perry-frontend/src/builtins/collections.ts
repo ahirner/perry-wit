@@ -1,8 +1,8 @@
 declare function json_has_brand(value: unknown, name: string): boolean;
-declare function json_object_to_string_plain(value: unknown): string;
+declare function json_receiver_label(value: unknown): string;
 
 function incompatibleCollection<T>(receiver: T, member: string): never {
-  const label = isObject(receiver) ? json_object_to_string_plain(receiver) : String(receiver);
+  const label = isObject(receiver) ? json_receiver_label(receiver) : String(receiver);
   throw new TypeError("Method " + member + " called on incompatible receiver " + label);
 }
 

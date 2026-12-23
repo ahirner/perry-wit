@@ -332,7 +332,8 @@ console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length,
   for (const invalid of [() => (FinalizationRegistry as any)(() => {}),
     () => new FinalizationRegistry(0 as any), () => registry.register(Symbol.for("key"), "value"),
     () => registry.register(target, target as any), () => registry.register(target, "value", null as any),
-    () => registry.unregister(Symbol.for("registered")), () => unregister.call(impostor, target)]) {
+    () => registry.unregister(Symbol.for("registered")), () => unregister.call(impostor, target),
+    () => unregister.call(Object.create({ [Symbol.toStringTag]: "Custom" }), target)]) {
     try { invalid(); } catch (error) { console.log("registry-error", error instanceof TypeError, (error as Error).message); }
   }
 }

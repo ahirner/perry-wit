@@ -66,40 +66,51 @@ pub(crate) extern "C" fn std_json_bytes_to_string_tag(value: Json) -> Json {
     }
 }
 
+fn stored_tag(value: Json, symbol: Json) -> Option<(Json, Entry)> {
+    // SAFETY: the installed Symbol.toStringTag is a live symbol.
+    let name = unsafe { Name::of(symbol) };
+    ancestors(value).find_map(|holder| {
+        let entry = Store.stored_entry(existing_storage(holder), name)?;
+        Some((holder, entry))
+    })
+}
+
+/// Error messages use data tags without calling getters, including the ones Node
+/// installs on frozen prototypes.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_receiver_label(value: Json) -> *mut u8 {
+    let symbol = TO_STRING_TAG.load(Relaxed);
+    if !symbol.is_null()
+        && let Some((holder, entry)) = stored_tag(value, symbol)
+        && !is_override(holder, entry.attributes)
+        && let Some(label) = Store.data_value(entry)
+        && tag(label) == STRING
+    {
+        // SAFETY: the label is a UTF-8 string.
+        return unsafe { class_text(string_bytes(label)).into_string() };
+    }
+    object_to_string(value, false)
+}
+
 #[inline(always)]
 pub(in crate::json) fn object_to_string(value: Json, check_proto: bool) -> *mut u8 {
     let mut has_tag_registry = false;
     let mut builtin_bytes_tag = false;
-    let custom: Option<*mut u8> = if check_proto && !value.is_null() && is_object(value) {
-        let sym = TO_STRING_TAG.load(Relaxed);
-        if !sym.is_null() {
-            has_tag_registry = true;
-            let name = unsafe { Name::of(sym) };
-            let mut found = None;
-            for holder in ancestors(value) {
-                let storage = existing_storage(holder);
-                if let Some(entry) = Store.stored_entry(storage, name) {
-                    if let Some(tag_val) = Store.data_value(entry) {
-                        found = (tag(tag_val) == STRING).then_some(tag_val);
-                    } else {
-                        let getter = TYPED_ARRAY_TAG_GETTER.load(Relaxed);
-                        if !getter.is_null()
-                            && entry.value() == getter
-                            && view::typed_array_length(value).is_some()
-                        {
-                            builtin_bytes_tag = true;
-                        }
-                    }
-                    break;
-                }
+    let mut custom = None;
+    if check_proto && !value.is_null() && is_object(value) {
+        let symbol = TO_STRING_TAG.load(Relaxed);
+        has_tag_registry = !symbol.is_null();
+        if has_tag_registry && let Some((_, entry)) = stored_tag(value, symbol) {
+            if let Some(tag_val) = Store.data_value(entry) {
+                custom = (tag(tag_val) == STRING).then_some(tag_val);
+            } else {
+                let getter = TYPED_ARRAY_TAG_GETTER.load(Relaxed);
+                builtin_bytes_tag = !getter.is_null()
+                    && entry.value() == getter
+                    && view::typed_array_length(value).is_some();
             }
-            found
-        } else {
-            None
         }
-    } else {
-        None
-    };
+    }
     let tag_bytes = if builtin_bytes_tag {
         brand(value)
     } else if let Some(tag_val) = custom {

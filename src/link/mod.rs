@@ -95,7 +95,9 @@ fn entry_alias(name: &str, user_prototypes: bool, tags: bool) -> &str {
         "std_json_for_in_keys" if !user_prototypes => "std_json_for_in_keys_own",
         "std_json_array_join" if !user_prototypes => "std_json_array_join_own",
         "std_json_iterator_next" if !user_prototypes => "std_json_iterator_next_own",
-        "std_json_object_to_string" if !tags => "std_json_object_to_string_plain",
+        "std_json_object_to_string" | "std_json_receiver_label" if !tags => {
+            "std_json_object_to_string_plain"
+        }
         "std_json_display" if !tags => "std_json_display_plain",
         "std_json_string" if !tags => "std_json_string_plain",
         "std_json_to_number" if !tags => "std_json_to_number_plain",
