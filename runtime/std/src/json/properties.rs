@@ -635,7 +635,19 @@ pub(crate) extern "C" fn std_json_property_write(
     value: Json,
     resolve: bool,
 ) -> Json {
+    if overwrite_unrestricted_dense_element(object, key, value) {
+        return value;
+    }
     write_property(object, key, value, resolve).unwrap_or(value)
+}
+
+fn overwrite_unrestricted_dense_element(object: Json, key: Json, value: Json) -> bool {
+    dense_element(object, key).is_some_and(|(index, _)| {
+        existing_storage(object).is_null()
+            && crate::weak::integrity(object) == Integrity::Extensible
+            // SAFETY: a live ARRAY whose dense prefix contains the index.
+            && unsafe { object::store_element(object, index, element_value(value)) }
+    })
 }
 
 /// Returns the assigned value or the setter slot, and None after a raise.

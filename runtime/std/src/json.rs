@@ -390,6 +390,14 @@ fn array_slot(value: Json, index: u32) -> Option<Json> {
     (tag(data(element)) != ABSENT).then_some(element)
 }
 
+fn dense_element(array: Json, key: Json) -> Option<(u32, Json)> {
+    if tag(array) != ARRAY {
+        return None;
+    }
+    let index = perry_rt_sys::json::numeric_index(json_number(key)?.as_f64())?;
+    Some((index, array_slot(array, index)?))
+}
+
 fn own_array_element(value: Json, index: u32) -> Option<Json> {
     array_slot(value, index)
         .map(member_value)
