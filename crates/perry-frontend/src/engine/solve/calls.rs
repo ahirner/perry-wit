@@ -1051,7 +1051,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let element = if mode == ArgumentMode::Indexed {
                         self.types.listed(present)
                     } else {
-                        self.iterated_element_of(s.inst, present, expr)?
+                        self.iteration_of(s.inst, present, expr)?.element()
                     }
                     .unwrap_or(Ty::OPEN);
                     let element = if target.is_none_or(|ty| self.types.may_be_undefined(ty)) {

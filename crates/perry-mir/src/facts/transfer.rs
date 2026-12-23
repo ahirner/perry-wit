@@ -275,24 +275,24 @@ impl Solver {
             && let Some(integer) = fact.integer()
             && matches!(self.analysis.states[id].usage(result), Demand::Observed(_))
         {
-            let fits_register = exact.fits(integer);
             let may_produce_negative_zero = kind == BinaryKind::Mul
                 && matches!((lhs, rhs), (Range::Bounds(a), Range::Bounds(b))
                     if (a.lower < 0 && b.lower <= 0 && b.upper >= 0)
                         || (b.lower < 0 && a.lower <= 0 && a.upper >= 0));
-            if may_produce_negative_zero || (!fits_register && !self.analysis.keys[id].specialize) {
-                if inputs.iter().any(|&input| {
-                    let facts = self.analysis.states[id].value(input);
-                    facts.domain.needs_numeric(facts.range.fits_exact_number())
-                }) {
-                    fact = Fact::Numeric;
-                } else {
-                    self.require(id, result, Demand::Original);
-                    fact = Fact::Original;
-                }
-            } else if !fits_register {
-                let widened = exact.interval().and_then(|i| i.include(integer));
-                fact = Fact::Integer(widened.unwrap_or_else(|| integer.unconstrained()));
+            let state = &self.analysis.states[id];
+            let settled = |domain| {
+                domain == integer
+                    || state.fact(result) == Fact::Integer(domain)
+                    || !inputs.iter().any(|&input| state.value(input).expanded)
+            };
+            let register = exact
+                .interval()
+                .filter(|_| !may_produce_negative_zero)
+                .and_then(|range| range.include(integer))
+                .filter(|&domain| settled(domain));
+            fact = register.map_or(Fact::Original, Fact::Integer);
+            if register.is_none() {
+                self.require(id, result, Demand::Original);
             }
         }
         let range = arithmetic_range(kind, lhs, rhs, fact.integer());

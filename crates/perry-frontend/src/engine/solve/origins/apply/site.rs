@@ -349,6 +349,9 @@ impl<'h> Solver<'h, '_> {
             DynamicMember(inherited) => {
                 let reference = hir_compat::Reference::of(expr).filter(|r| !r.writes())?;
                 let receiver = self.input_at(site, reference.object);
+                if reference.key.iterated() {
+                    return Some(self.iterator_item(site, receiver, None));
+                }
                 let key = self.property_key(site, receiver.ty, reference.key)?;
                 Some(self.member_origin(site, receiver, key, inherited))
             }

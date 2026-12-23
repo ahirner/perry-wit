@@ -1,4 +1,5 @@
-use super::{CasesId, ClassInstId, LocId, PropertiesId, Ty, TypeListId};
+use super::{CasesId, ClassInstId, FuncIdentity, LocId, PropertiesId, Ty, TypeListId};
+use crate::{shapes::TypeName, source::ClassId};
 use perry_mir::{Absent, RegexShape, ValueClass, ValueKind};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -40,7 +41,7 @@ impl CellKind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) enum Form<N, H, F, C> {
+pub(crate) enum TyKind {
     Bottom,
     Open,
     Dynamic,
@@ -56,10 +57,10 @@ pub(crate) enum Form<N, H, F, C> {
     String,
     Symbol,
     Timer,
-    Named(N),
-    Literal(N),
+    Named(TypeName),
+    Literal(TypeName),
     Regex(RegexShape),
-    WitCarrier(H),
+    WitCarrier(pliron::r#type::TypeHandle),
     Variant(CasesId),
     Signature {
         params: PropertiesId,
@@ -67,7 +68,7 @@ pub(crate) enum Form<N, H, F, C> {
         is_async: bool,
         is_generator: bool,
     },
-    TypeVar(N),
+    TypeVar(TypeName),
     Array(Ty),
     Cell {
         loc: LocId,
@@ -82,19 +83,19 @@ pub(crate) enum Form<N, H, F, C> {
     Tuple(TypeListId),
     Union(TypeListId),
     Generic {
-        base: N,
+        base: TypeName,
         args: TypeListId,
     },
     Object {
         props: PropertiesId,
         index: Option<Ty>,
     },
-    Func(F),
-    ClassConstructor(C),
+    Func(FuncIdentity),
+    ClassConstructor(ClassId),
     ClassInst(ClassInstId),
 }
 
-impl<N, H, F, C> Form<N, H, F, C> {
+impl TyKind {
     pub(in crate::engine) fn is_array(&self) -> bool {
         matches!(self, Self::Array(_)) || self.is_array_cell()
     }
@@ -103,7 +104,7 @@ impl<N, H, F, C> Form<N, H, F, C> {
         matches!(self, Self::Cell { kind, .. } if kind.is_array())
     }
 
-    pub(crate) fn function(self) -> Option<F> {
+    pub(crate) fn function(self) -> Option<FuncIdentity> {
         match self {
             Self::Func(f) => Some(f),
             _ => None,
@@ -172,26 +173,24 @@ macro_rules! builtins {
             builtins!(@index 0; $($name,)*);
         }
 
-        pub(crate) fn initial_forms<N,H,F,C>()->[Form<N,H,F,C>;15] {
-            [$($form,)*]
-        }
+        pub(crate) const INITIAL_KINDS: [TyKind; 15] = [$($form,)*];
     }
 }
 
 builtins! {
-    BOTTOM => Form::Bottom,
-    OPEN => Form::Open,
-    DYNAMIC => Form::Dynamic,
-    NEVER => Form::Never,
-    VOID => Form::Void,
-    NULL => Form::Null,
-    BOOLEAN => Form::Boolean,
-    NUMBER => Form::Number,
-    INT32 => Form::Int32,
-    BIGINT => Form::BigInt,
-    STRING => Form::String,
-    SYMBOL => Form::Symbol,
-    TIMER => Form::Timer,
-    BOXED_REASON => Form::BoxedReason,
-    DYNAMIC_ARRAY => Form::Array(Ty::DYNAMIC),
+    BOTTOM => TyKind::Bottom,
+    OPEN => TyKind::Open,
+    DYNAMIC => TyKind::Dynamic,
+    NEVER => TyKind::Never,
+    VOID => TyKind::Void,
+    NULL => TyKind::Null,
+    BOOLEAN => TyKind::Boolean,
+    NUMBER => TyKind::Number,
+    INT32 => TyKind::Int32,
+    BIGINT => TyKind::BigInt,
+    STRING => TyKind::String,
+    SYMBOL => TyKind::Symbol,
+    TIMER => TyKind::Timer,
+    BOXED_REASON => TyKind::BoxedReason,
+    DYNAMIC_ARRAY => TyKind::Array(Ty::DYNAMIC),
 }

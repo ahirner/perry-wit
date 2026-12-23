@@ -1,4 +1,4 @@
-use super::{NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeStore, TypeTable};
+use super::{NameId, ObjectProp, PropertiesId, Ty, TyKind, TypeTable};
 
 /// Pool handles let consumers intern types between successive pairs.
 pub(in crate::engine) struct ChildPairs<T = TyKind> {
@@ -45,7 +45,7 @@ impl TyKind {
 
 impl ChildPairs {
     pub(in crate::engine) fn new(left: TyKind, right: TyKind) -> Option<Self> {
-        use crate::engine::types::Form::*;
+        use crate::engine::types::TyKind::*;
         match (left, right) {
             (Array(_), Array(_))
             | (Promise(..), Promise(..))
@@ -288,7 +288,6 @@ fn unmatched_parameters_never_consume_a_result() {
 
 #[test]
 fn record_pairs_match_names_and_keep_unmatched_fields_separate_from_indexes() {
-    use super::TypeStore;
     let mut types = TypeTable::new();
     let id = types.property("id", Ty::NUMBER, false);
     let label = types.property("label", Ty::STRING, true);

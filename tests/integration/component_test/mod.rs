@@ -1123,6 +1123,7 @@ fn variant_payloads_share_numeric_storage_across_tags() -> Result<()> {
             variant wider { annotation(string), empty, data(series), mirror(series) }
             export parsed: func(text: string) -> sample;
             export adjust: func(input: sample, text: string) -> string;
+            export extended: func(text: string) -> string;
         }"#
     );
     let mut component = Instance::compile(
@@ -1141,12 +1142,22 @@ fn variant_payloads_share_numeric_storage_across_tags() -> Result<()> {
             const out: Sample = { tag: "mirror", val: { values } };
             return show(out);
         }
+        function wrap(text: string, values: number[]): Wider {
+            return text ? { tag: "mirror", val: { values } } : { tag: "annotation", val: text };
+        }
+        export function extended(text: string): string {
+            const values = [text.length];
+            const view = wrap(text, values);
+            if (view.tag === "mirror") view.val.values.push(0.5);
+            return values.join(",");
+        }
         "#,
     )?;
     let data = Sample::Data(Series { values: vec![3.25] });
     let wide = "9007199254740993";
     component.check("adjust", (&data, wide), &format!("3.25,{wide}"))?;
     component.check("adjust", (&Sample::Empty, wide), &wide.to_owned())?;
+    component.check("extended", ("abc",), &"3,0.5".to_owned())?;
     component.check(
         "parsed",
         ("1",),

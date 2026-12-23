@@ -19,6 +19,7 @@ pub enum StringUnit {
 }
 
 impl StringUnit {
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == held(prefix + count * width, self)))]
     pub fn extend(self, prefix: usize, count: u64, width: usize) -> Option<u32> {
         let total = count
             .checked_mul(width as u64)?
@@ -47,6 +48,7 @@ pub enum Elements {
 }
 
 impl Elements {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.stride()))]
     pub fn stride(self) -> u32 {
         match self {
             Self::Scalar | Self::References => SLOT,
@@ -55,6 +57,7 @@ impl Elements {
     }
 
     /// The largest allocation fits a signed pointer offset after either allocator adds metadata.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures self.allocates(current, length, out)))]
     pub fn capacity(self, current: u32, length: u32) -> Option<u32> {
         let bytes = i32::MAX as u32 / ALLOCATION_PAGE * ALLOCATION_PAGE - ALLOCATION_HEADER;
         let limit = bytes / self.stride();
@@ -75,7 +78,9 @@ pub enum ArrayExtent {
     Index(Option<u32>),
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl ArrayExtent {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns self.slots()))]
     fn slots(self) -> Option<u32> {
         match self {
             Self::Length(n) => n,
@@ -84,11 +89,13 @@ impl ArrayExtent {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns self.bounded()))]
     pub fn dense(self) -> bool {
         matches!(self.slots(), Some(n) if Elements::Numeric.capacity(0, n).is_some())
     }
 
     /// An overwrite keeps the prefix, an append grows it once, and a gap needs a property.
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == (if index > end || index == u32::MAX { None } else if index == end { Some((end + 1) as u32) } else { Some(end) })))]
     pub fn after_write(end: u32, index: u32) -> Option<u32> {
         if index > end {
             return None;
@@ -114,6 +121,7 @@ pub enum Sentinel {
 }
 
 impl Sentinel {
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.payload()))]
     pub fn payload(self) -> u64 {
         match self {
             Self::FloatBits(bits) => bits,
@@ -151,7 +159,9 @@ impl Repr {
 pub const UNDEFINED_BITS: u64 = 0x7ff0_0000_0000_0001;
 pub const UNDEFINED_BOOL: i32 = 2;
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Absent {
+    #[cfg_attr(verus_keep_ghost, verus_spec(returns encoded(self, position)))]
     pub fn serialized(self, position: i32) -> Option<Self> {
         match (self.class(), position) {
             (crate::json::ValueClass::Null, _) | (_, COPY_ELEMENT) => Some(Self::Null),
@@ -160,10 +170,12 @@ impl Absent {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.tag()))]
     pub const fn tag(self) -> i32 {
         numeric::UNDEFINED + self as i32
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |a: Self| (out == Some(a)) <==> tag == #[trigger] a.tag()))]
     pub fn from_tag(tag: i32) -> Option<Self> {
         if tag < numeric::UNDEFINED {
             None
@@ -172,6 +184,7 @@ impl Absent {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec), verus_spec(returns Self::from_offset(offset)))]
     fn from_offset(offset: u64) -> Option<Self> {
         match offset {
             0 => Some(Self::Undefined),
@@ -181,6 +194,7 @@ impl Absent {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures forall |a: Self| (out == Some(a)) == #[trigger] a.stored(repr, bits, tag)))]
     pub(super) fn decode(repr: Repr, bits: u64, tag: i32) -> Option<Self> {
         match Self::Undefined.bits(repr)? {
             Sentinel::Tag(_) => Self::from_tag(tag),
@@ -188,6 +202,7 @@ impl Absent {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_verify(dual_spec, open), verus_spec(returns self.bits(repr)))]
     pub fn bits(self, repr: Repr) -> Option<Sentinel> {
         match repr {
             Repr::F64 => Some(Sentinel::FloatBits(UNDEFINED_BITS + self as u64)),

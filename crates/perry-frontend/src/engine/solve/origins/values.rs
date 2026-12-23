@@ -1294,7 +1294,12 @@ impl<'h> Solver<'h, '_> {
         if let Some(record) = self.index.locals.expression(expr) {
             use hir_compat::RecordExpr::*;
             return match record {
-                Value(value) | Payload(_, value) | RequireObject(value) | RestAppend(value, _) => {
+                Payload(_, value) => {
+                    let source = self.input_at(site, value).origin;
+                    self.implicit_next(reader, source, self.iterator_key);
+                    source
+                }
+                Value(value) | RequireObject(value) | RestAppend(value, _) => {
                     self.input_at(site, value).origin
                 }
                 _ => Provenance::EMPTY,

@@ -10,7 +10,9 @@ pub(crate) struct Carrier<T> {
     pub absent: Option<Absence>,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<T: Eq + Copy> Carrier<T> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(requires exact::<T>(), returns admitted(Some(self.present), self.absent, payload)))]
     pub(crate) fn admits_payload(self, payload: Option<Self>) -> bool {
         match payload {
             Some(case) => self.present == case.present && case.absent.is_subset_of(self.absent),
@@ -18,11 +20,13 @@ impl<T: Eq + Copy> Carrier<T> {
         }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires exact::<T>(), finite(cases), ensures out@ == projection(self, cases.remaining())))]
     pub(crate) fn project<K>(self, cases: impl Iterator<Item = (K, Option<Self>)>) -> Vec<(K, bool)>
     where
         T: Copy,
     {
         let mut tags = Vec::new();
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(), tags@ == projection(self, it.seq().take(it.index@ as int))))]
         for (tag, ty) in cases {
             if self.admits_payload(ty) {
                 tags.push((tag, ty.is_some()));
@@ -31,6 +35,7 @@ impl<T: Eq + Copy> Carrier<T> {
         tags
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(out => requires exact::<T>(), finite(cases), tags matches Some(t) ==> hash_set_inv(t) && obeys_key_model::<K>(), ensures selected(tags, cases.remaining(), cases.remaining().len() as int, out)))]
     pub(crate) fn select<K: Eq + Hash>(
         tags: Option<&HashSet<K>>,
         cases: impl Iterator<Item = (K, Option<Self>)>,
@@ -39,6 +44,7 @@ impl<T: Eq + Copy> Carrier<T> {
             present: None,
             absent: None,
         };
+        #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant it.iter.obeys_prophetic_iter_laws(), selected(tags, it.seq(), it.index@ as int, Some(result))))]
         for (tag, payload) in cases {
             if matches!(tags, Some(allowed) if !allowed.contains(&tag)) {
                 continue;
@@ -59,11 +65,13 @@ impl<T: Eq + Copy> Carrier<T> {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(out => requires hash_map_inv(slots), ensures out@ == placements(cases@, slots@, cases.len() as int)))]
 pub(crate) fn payload_layouts<T: Copy, V: Copy>(
     cases: &[(String, Option<T>)],
     slots: &HashMap<String, V>,
 ) -> Vec<(usize, T, V)> {
     let mut placed = Vec::new();
+    #[cfg_attr(verus_keep_ghost, verus_spec(it => invariant placed@ == placements(cases@, slots@, it.index@ as int)))]
     for (i, (tag, payload)) in cases.iter().enumerate() {
         if let (Some(ty), Some(&slot)) = (payload, slots.get(tag)) {
             placed.push((i, *ty, slot));

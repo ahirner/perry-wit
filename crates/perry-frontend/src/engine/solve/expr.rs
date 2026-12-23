@@ -359,13 +359,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                 hir_compat::RecordExpr::Payload(_, inner) => {
                     let ty = self.eval_expr(s, inner)?;
                     let resolved = self.resolve_cell_read(s.inst, ty);
-                    if self.iterated_element_of(s.inst, resolved, inner)?.is_none()
-                        && resolved != Ty::OPEN
-                    {
-                        self.record_coercion(s.inst, inner, ty, Ty::DYNAMIC);
-                        return Ok(Ty::DYNAMIC);
+                    match self.iteration_of(s.inst, resolved, inner)? {
+                        Iteration::Protocol(_) => Ok(Ty::DYNAMIC),
+                        Iteration::Native(None) if resolved != Ty::OPEN => {
+                            self.record_coercion(s.inst, inner, ty, Ty::DYNAMIC);
+                            Ok(Ty::DYNAMIC)
+                        }
+                        Iteration::Native(_) => Ok(ty),
                     }
-                    Ok(ty)
                 }
                 hir_compat::RecordExpr::RequireObject(inner) => {
                     let ty = self.eval_expr(s, inner)?;
@@ -378,7 +379,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 hir_compat::RecordExpr::Close { source, done, .. } => {
                     let src_ty = self.eval_expr(s, source)?;
                     let resolved = self.resolve_cell_read(s.inst, src_ty);
-                    self.iterated_element_of(s.inst, resolved, source)?;
+                    self.iteration_of(s.inst, resolved, source)?;
                     self.eval_expr(s, done)?;
                     Ok(Ty::VOID)
                 }

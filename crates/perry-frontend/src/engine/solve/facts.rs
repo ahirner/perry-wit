@@ -1,5 +1,6 @@
 use super::origins::{Property, ShapeReads};
 use super::property::Changes;
+pub(super) use super::subscriptions::Subscriptions;
 use super::*;
 use std::ops::Index;
 
@@ -523,8 +524,6 @@ impl Index<LocId> for Facts {
         &self.values[self.resolve(loc).0].ty
     }
 }
-
-pub(super) type Subscriptions = subscriptions::Subscriptions<ShapeReads, rustc_hash::FxBuildHasher>;
 
 impl Subscriptions {
     pub(super) fn check_reader(&self, reader: InstanceId) {

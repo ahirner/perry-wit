@@ -1,0 +1,152 @@
+# Compiler guarantees
+
+**R0** states a specification. Verus proves **R1** for a model, **R2** for an executable operation and **R3** for connected producers and consumers. **R4** covers the entire path to the observable result. Each level applies to one claim. Tests, mutations and measurements provide separate evidence.
+
+## Correctness
+
+| Scope | Level | Guarantee | Boundary |
+| --- | --- | --- | --- |
+| [Least joins](law.rs) | R1 | A least upper bound equals one operand exactly when that operand covers the other. | Each domain supplies a partial order. |
+| [Monotone updates](../runtime/abi/src/join.rs) | R2 | `is_subset_of` tests the order. `advance` stores the least join and reports whether the value changed. | Checked instances include intervals, integers, absence, delivery phases, widths, demand and their optional forms. |
+| [Integer coverage](numeric.rs) | R2 | Coverage selects the narrowest fitting 8, 16, 32 or 64-bit integer, preferring unsigned for nonnegative intervals. It returns `None` exactly when none fits. The envelope is the largest interval that stays inside every integer range containing the input. | The use of the envelope by MIR widening remains open. |
+| [Integer joins](numeric.rs) | R2 | `exact_common` returns the least integer range containing both domains when one exists. The wrapping order places `U64` above every integer. | The caller chooses between value preservation and wrapping. |
+| [Record fields](records.rs) | R3 | Pairing matches names, optionality and mutability on equal-length records. Joining passes both field types to the table and rebuilds the record in left-field order. | The [type table](adapters.rs) supplies compatibility, recursive joins and interning. Completeness of pairing assumes distinct names on the right. |
+| [Absence tests](absence.rs) | R2 | A branch retains exactly the admitted states consistent with its test. Strict tests group omitted values with `undefined`. Loose tests also include `null`. | MIR supplies the input states and the branch outcome. |
+
+### Representation
+
+| Scope | Level | Guarantee | Boundary |
+| --- | --- | --- | --- |
+| [Array capacity](native.rs) | R2 | A request succeeds exactly when it fits a signed 32-bit offset after an 8-byte header and rounding to 1,024 bytes. Capacity covers the request and at least doubles when possible. | Slots occupy 8 or 16 bytes. The allocator supplies the memory. |
+| [Dense arrays](../runtime/abi/src/layout/native.rs) | R2 | A known length or last index plus one qualifies exactly when 16-byte slots fit. Unknown extents fail. Overwrites keep the dense prefix, appends extend it by one, and gaps or `u32::MAX` require another path. | The frontend supplies bounds. The property store supplies the prefix and handles sparse writes. |
+| [String length](native.rs) | R2 | `prefix + count × width` succeeds exactly through 1,073,741,823 bytes or 536,870,888 UTF-16 units. | Callers supply the spans, repetition count and unit. |
+| [Variant selection](carrier.rs) | R2 | Selected cases must agree on the present type. The least carrier includes every required absence. Empty cases require `undefined`. | The caller supplies surviving tags, lawful equality and a finite iterator. |
+| [Payload projection](carrier.rs) | R2 | Projection lists admitted tags in order and preserves whether each carries a payload. | The caller supplies the carrier and cases. |
+| [Payload storage](carrier.rs) | R2 | A payload with a matching slot keeps its original case index, type and slot in declaration order. | Heap analysis supplies the slot map. Alias propagation and emitted dispatch have separate obligations. |
+| [JSON field plans](record.rs) | R2 | Each source field in a successful plan maps to a target by name or tuple index. Every populated slot identifies its source and both types. | Target-only fields, conversions and recursive plans require separate checks. |
+| [JSON absence](../crates/perry-mir/src/attrs/absence.rs) | R3 | Schema admission requires every possible marker to have an allowed [serialized form](native.rs). Null survives. Undefined and omitted values yield omission in objects, null in arrays and no text at the root. | The caller supplies the position and marker sets. Codec execution and numeric conversion remain open. |
+| [Marker decoding](native.rs) | R2 | Decoding recognizes a marker exactly when its tag or payload matches the representation’s encoding. | The encoding comes from `Absent::bits`. Memory access and generated tests remain outside the check. |
+
+### Property observations
+
+| Scope | Level | Guarantee | Boundary |
+| --- | --- | --- | --- |
+| [Key overlap](property.rs) | R2 | Overlap accounts for shared text or symbol names and compatible index positions. Distinct concrete indices stay disjoint. Selector matching respects descriptor parts. A stored selector that can match a different key is reported as such. | The [name adapter](adapters.rs) supplies interned spellings, decimal indices and numeric names. |
+| [Direct reads](../crates/perry-frontend/src/engine/solve/property.rs) | R2 | A direct read requires an exact data slot. A conflicting member, overlapping deletion or reconfiguration, prototype change, integrity constraint or reentry blocks it. | The slot index supplies every relevant candidate. |
+| [Key projection](../crates/perry-frontend/src/engine/solve/property.rs) | R3 | Projection maps an unresolved argument to `Any`, which covers every name. Concrete keys retain their identity. | Installation and descriptor transfer share this [law](property.rs). Substituting actual arguments happens outside it. |
+| [Indirect writes](property.rs) | R3 | A non-native write records its key for open receivers and for nonlocal receivers in boxed calls or constructors. A prototype write covers every key. A fresh entry announces its row. | The solver supplies the writer, origins and locality. The invocation adapter classifies calls. |
+| [Installation lookup](property.rs) | R3 | A concrete lookup tests for an overlap in the shared or named row. A miss subscribes to both. Queries without a named bucket return true. | The change index starts valid and reader lists start sorted and unique. |
+| [Wakeup after a miss](property.rs) | R3 | Recording a change of the same kind immediately after a miss makes the reader pending if the projected key overlaps the query. | Covers one lookup followed by one publication. The solver supplies the update history. |
+| [Method probes](property.rs) | R3 | A match that preserves its origin takes priority over opaque matches. For a residual presence query with reentry and no match, an indirect installation determines the answer. | A match loses its origin when its key names every text or every symbol. The solver supplies candidate rows, traverses prototypes and applies the answer. |
+| [Runtime lookup](holder.rs) | R2 | A readable lookup selects the nearest own entry along the permitted chain. An inherited lookup that misses a numeric key on a typed array stops there and identifies that array. | [Heap reads](adapters.rs) supply ownership and a parent of strictly lower rank. Interpreting an explicit null prototype is part of the adapter. |
+
+### Scheduling
+
+A descriptor key pairs a part with a property. A row stores local keys and exports their projections. Projection keeps the part and maps argument properties to `Any`.
+
+| Scope | Level | Guarantee | Boundary |
+| --- | --- | --- | --- |
+| [Fact addresses](subscriptions.rs) | R2 | Distinct facts select distinct rows. The kind and row index fit the table’s address space. | The host has 64-bit `usize`. |
+| [Subscriptions](subscriptions.rs) | R3 | A read registers the current callback or body, including on an absent row. A projected read marks the current evaluation. Both return the previous delivery phase. | Rows start sorted and unique. The caller supplies the active site and fact. |
+| [Phased delivery](subscriptions.rs) | R3 | The initial phase requires immediate delivery, later phases queued delivery. An announcement stores the least join of the previous and required delivery and reports whether it notified. | The solver supplies the [execution phase](execution.rs). |
+| [Notifications](subscriptions.rs) | R3 | An unphased announcement, or a phase that the stored delivery does not cover, makes all readers pending. Only the active reader stays subscribed. Its current projection triggers a cache clear and outlives every announcement. | Cache equivalence across evaluations remains open. |
+| [Reader waves](scheduling.rs) | R2 | Cancellation removes the reader from the live set. Draining returns every live reader once and empties the queue. | The queue starts with coherent marks. The contract covers membership, leaving wave order and callback execution to tests. |
+| [Descriptor closure](transfer.rs) | R3 | From a closed graph, publishing a key or attaching a consumer produces the least closed extension, including cycles and late consumers. Readers of changed inventories become pending. | Rows have stable identities and the job stack starts empty. Closure requires every existing consumer to hold its source’s exports. |
+| [Return demand](requirements.rs) | R3 | A declared integer width keeps the demand and queue unchanged. Otherwise a request takes the least join. Only strict growth adds a result job, and an existing job stays in place. | MIR supplies the signature and current demand. Delivery to return sites lies beyond the queue. |
+| [Dependency routing](requirements.rs) | R2 | Operation revisits depend on the port, visible change, specialization and first-pass position. A change in the parameter-visible shape schedules the input argument. | [The verifier](verify.rs) models `ValueState` as two opaque facts and a demand. MIR constructs the dependencies and the before and after states. |
+
+## Time complexity
+
+For each source i, Qᵢ counts distinct exports and Dᵢ counts distinct consumers. Each export goes to each consumer, giving P = Σᵢ (Qᵢ × Dᵢ) deliveries. Across completed calls, ΔP counts newly enabled deliveries. A counts external calls to `publish` and S counts calls to `subscribe`, including repeated inputs.
+
+| Scope | Level | Bound | Boundary |
+| --- | --- | --- | --- |
+| [Descriptor reads](transfer.rs) | R3 | Export and consumer logs together incur ΔP indexed reads. | The [log adapter](adapters.rs) counts each read. Local-key logs incur none. |
+| [Descriptor offers](transfer.rs) | R3 | Local-key logs receive A + ΔP insertion attempts, including duplicates. Each distinct local key causes one export attempt. Consumer logs receive S attempts. | Reader fan-out and collection costs are separate. |
+| [Cache clears](subscriptions.rs) | R3 | An announcement clears the cache only when the active reader projected the announced row in the current evaluation. Finishing an evaluation changes its number. | Rebuilding cached entries is a separate cost. |
+| [Operation revisits](requirements.rs) | R2 | An eligible operation enters the queue only if it precedes the first-pass cursor and is absent from the queue. | One dependency per call. The solver determines how often it presents that dependency. |
+
+The counted accesses total O(A + S + ΔP). From empty rows, a constant bound on exports per source reduces this to O(A + S). Context creation, imports and reactivation incur separate costs.
+
+## Space complexity
+
+| Scope | Level | Live logical records | Boundary |
+| --- | --- | --- | --- |
+| [Descriptor rows](transfer.rs) | R2 | Each row stores distinct local keys, Qᵢ distinct exports and Dᵢ distinct consumers. | The count covers log entries. Allocated capacity and peak scratch space remain open. |
+| [Subscriptions](subscriptions.rs) | R2 | Each fact stores at most one entry per reader. | Insertion preserves an initially ordered, duplicate-free list. |
+| [Reader queue](scheduling.rs) | R2 | Canceled entries never outnumber live readers after insert, cancel or drain. | The bound counts deque entries in a valid queue. Bitmap storage and retained capacity are separate. |
+| [MIR queue](requirements.rs) | R2 | Each pending job occurs once. A pop removes the first job and releases its membership. | The initial membership set agrees with the queue. |
+
+## Mutations
+
+A mutation puts one defect into the function that owns a decision. The last column names the guarantee above that must reject it, or the integration test for a decision outside the proofs.
+
+| Owner | Defect | Must fail |
+| --- | --- | --- |
+| `Selector::answers_other_keys` | Answer no for a recorded reentry | Key overlap |
+| `Changes::probe` | Report a match that preserves its origin as opaque | Method probes |
+| `Changes::observes` | Subscribe a miss to the named row only | Installation lookup |
+| `Changes::install` | Ignore prototype writes | Indirect writes |
+| `Property::unresolved` | Return argument keys unchanged | Key projection |
+| `Property::unresolved` | Map argument keys to the first index | Key projection |
+| `Selector::erases_origin` | Treat `Any` as an identified key | Method probes |
+| `Changes::record` | Add an entry without announcing its row | Wakeup after a miss |
+| `exclusive_data` | Ignore an overlapping deletion | Direct reads |
+| `lookup_holder` | Skip a typed array that claims the key or report the receiver in its place | Runtime lookup |
+| `lookup_chain` | Stop after the first prototype link | `object_test::property_reads_preserve_identity_effects_and_absence` |
+| `opaque_invocation` | Record the reentry as a write of an unknown value to every data key | `component_test::heterogeneous_variants_keep_only_the_active_payload` |
+| `Transfer::offer` | Export the key without projecting it | Descriptor closure |
+| `Transfer::offer` | Add a key without announcing the inventory | Descriptor closure |
+| `Transfer::offer` | Read back a local key | Descriptor reads, work only |
+| `Transfer::offer` | Insert each export twice | Descriptor offers, work only |
+| `Transfer::publish` | Call `offer` twice in a row for each consumer | Descriptor offers, work only |
+| `Transfer::subscribe` | Skip the first existing export | Descriptor closure |
+| `Transfer::subscribe` | Insert an existing consumer again | Descriptor offers, work only |
+| `Transfer::subscribe` | Insert a new consumer twice | Descriptor offers, work only |
+| `Transfer::subscribe` | Read each export twice | Descriptor reads, work only |
+| `Subscriptions::announce` | Drop the active reader | Notifications |
+| `Subscriptions::announce` | Keep the cache although the active reader projected the row | Notifications |
+| `Subscriptions::announce` | Clear the cache whenever the active reader stays subscribed | Cache clears, work only |
+| `Subscriptions::announce` | Return from a phased announcement without storing its phase or waking readers | Phased delivery |
+| `Subscriptions::announce` | Return without waking readers of a prototype | Notifications |
+| `Subscriptions::announce` | Forget the active projection when the stored delivery already covers the phase | Notifications |
+| `Execution::delivery` | Queue the initial phase | Phased delivery |
+| `Subscriptions::finish_evaluation` | Keep the evaluation number | Cache clears, work only |
+| `Fact::key` | Store prototype facts in the origin rows | Fact addresses |
+| `insert_reader` | Insert a reader that is already present | Subscriptions, space only |
+| `Worklist::cancel` | Compact only once every entry is canceled | Reader queue, space only |
+| `Worklist::drain` | Return canceled entries | Reader waves |
+| `Queue::request` | Raise the demand without queuing its job | Return demand |
+| `Queue::revisit` | Queue the operation at the first-pass cursor | Operation revisits, work only |
+| `Queue::revisit` | Ignore a changed demand on a joined promise | Dependency routing |
+| `Queue::pop` | Leave the popped job marked as queued | MIR queue |
+| `deliver_demand` | Deliver no demand to the return sites | `optimization_test::integers::bitwise_operands_compute_in_32_bit_registers` |
+| `Width::join` | Keep the left width when no integer holds both | Monotone updates |
+| `Interval::coverage` | Prefer signed integers | Integer coverage |
+| `Interval::coverage` | Return the input as its envelope | Integer coverage |
+| `Interval::coverage` | Use the unsigned range as the envelope where a signed integer also fits | Integer coverage |
+| `Integer::exact_common` | Ignore the left operand’s range | Integer joins |
+| `Absence::refine` | Keep all states after a false loose test | Absence tests |
+| `join_records` | Join the left field type with itself | Record fields |
+| `paired_records` | Pair fields that differ in optionality | Record fields |
+| `Elements::capacity` | Omit the header from the limit | Array capacity |
+| `ArrayExtent::dense` | Accept an unknown extent | Dense arrays |
+| `StringUnit::extend` | Truncate the total to 32 bits before comparing it | String length |
+| `Carrier::select` | Skip cases without a payload | Variant selection |
+| `Carrier::project` | Mark every tag as carrying a payload | Payload projection |
+| `payload_layouts` | Give every payload the first case index | Payload storage |
+| `json_copy::record::project` | Match record fields by position | JSON field plans |
+| `Absent::serialized` | Write an undefined field as null | JSON absence |
+| `Absent::decode` | Read a numeric marker from the payload | Marker decoding |
+| `heap_operation` | For a variant payload read, pair the storage slots with only the admitted payloads, in order | `component_test::variant_payloads_share_numeric_storage_across_tags` |
+| `push_input` | Discard the context type of a written property value | `component_test::named_list_callbacks_preserve_wit_record_fields` |
+
+Verify the unchanged sources first, then apply one defect in a disposable checkout and leave `proofs/` as it is. The diagnostic must point at the contract of the named guarantee. A timeout decides nothing. A work defect verifies only with `--cfg ignore_work`, and a space defect only with `--cfg ignore_space`. Other rejected defects fail in all three modes. For a named test, run `cargo test --test integration -- --exact NAME` before and after.
+
+## Verification
+
+Run the [Verus crate](verify.rs) from the repository root. It includes production Rust under `cfg(verus_keep_ghost)`. Cargo builds those operations without the annotations. [Trusted adapters](adapters.rs) model collections, binary search, compiler tables, calls and heap reads on a 64-bit host. [CI](../.github/workflows/ci.yml) supplies the [pinned verifier](verus.nix) through `nix shell .#verus -c`.
+
+```sh
+rust_verify --no-cheating --rlimit 30 --edition=2024 --crate-type lib proofs/verify.rs
+```

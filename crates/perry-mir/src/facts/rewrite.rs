@@ -150,7 +150,7 @@ impl Retyping {
         known_kind: Option<OperationKind>,
     ) -> Self {
         use crate::intrinsics::Intrinsic;
-        let mut rule = if value.get_type(ctx).deref(ctx).is::<OptionalType>() {
+        let rule = if value.get_type(ctx).deref(ctx).is::<OptionalType>() {
             Self::Numeric
         } else {
             Self::Scalar
@@ -177,15 +177,17 @@ impl Retyping {
         if !intrinsic.preserves_integers() {
             return Self::Keep;
         }
-        for input in op.deref(ctx).operands() {
-            if state.representation(input).is_none() {
-                if state.fact(input) == Fact::Numeric {
-                    return Self::Numeric;
-                }
-                rule = Self::Keep;
-            }
+        if op
+            .deref(ctx)
+            .operands()
+            .all(|input| state.representation(input).is_some())
+        {
+            rule
+        } else if state.fact(value) == Fact::Numeric {
+            Self::Numeric
+        } else {
+            Self::Keep
         }
-        rule
     }
 }
 

@@ -45,7 +45,6 @@ mod types;
 mod unwraps;
 mod variants;
 mod views;
-pub mod worklist;
 
 #[cfg(test)]
 mod tests;

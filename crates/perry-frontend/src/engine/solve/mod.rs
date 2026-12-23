@@ -36,7 +36,7 @@ use super::builtins;
 use super::types::{
     BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
     InstanceId, InvocationId, LocId, LocalIdx, LocationSpan, ObjectProp, Pool, Rebinding,
-    TemplateId, Ty, TyKind, TypeContext, TypeStore, TypeTable, field_storage,
+    TemplateId, Ty, TyKind, TypeContext, TypeTable, field_storage,
 };
 use crate::{
     Absence, hir_compat,
@@ -58,9 +58,9 @@ use perry_hir::{
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
 use property::{Change, Property};
-use protocol::{Evaluate, Planner};
 pub(crate) use protocol::{IteratorTargets, Runtime};
 pub(crate) use runtime::GeneratedCalls;
+use runtime::Iteration;
 use rustc_hash::FxHashMap as HashMap;
 pub(crate) use sites::Invocation;
 pub(super) use sites::PropertyCall;
@@ -256,7 +256,6 @@ mod scheduling;
 use events::Reader;
 
 use scheduling::Worklist;
-use subscriptions::Notify;
 
 struct Solver<'h, 'a> {
     exception_displays: ExceptionDisplays,
@@ -710,10 +709,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         if retired {
-            self.facts.subscriptions.retain(|reader| {
-                let (owner, _) = reader.site(&self.facts.origins);
-                live.contains(owner.index())
-            });
+            let origins = &self.facts.origins;
+            self.facts
+                .subscriptions
+                .retain(|reader| live.contains(reader.site(origins).0.index()));
         }
         self.facts.include_callbacks(&mut self.worklist);
     }

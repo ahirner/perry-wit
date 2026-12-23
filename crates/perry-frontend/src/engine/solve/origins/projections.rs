@@ -45,20 +45,8 @@ impl Solver<'_, '_> {
     }
 
     pub(super) fn lookup_chain(&mut self, reader: InstanceId, bases: Provenance) -> Provenance {
-        let active = self.facts.subscriptions.reader(reader);
-        let eval = self.facts.subscriptions.evaluation;
-        let dynamic = match self.facts.origins.prototypes_checked {
-            Some((r, e, d)) if r == active && e == eval => d,
-            _ => {
-                let d = self
-                    .facts
-                    .subscriptions
-                    .project(reader, Fact::Prototypes(reader))
-                    != Delivery::Never;
-                self.facts.origins.prototypes_checked = Some((active, eval, d));
-                d
-            }
-        };
+        let subscriptions = &mut self.facts.subscriptions;
+        let dynamic = subscriptions.project(reader, Fact::Prototypes(reader)) != Delivery::Never;
         if !dynamic {
             if !self.index.has_class_inheritance {
                 return bases;
@@ -579,7 +567,16 @@ impl Solver<'_, '_> {
         })
     }
 
-    pub(super) fn presence(
+    pub(in crate::engine::solve) fn has_property(
+        &mut self,
+        reader: InstanceId,
+        objects: Provenance,
+        probe: Probe,
+    ) -> bool {
+        self.presence(reader, objects, probe).is_some()
+    }
+
+    pub(in crate::engine::solve) fn presence(
         &mut self,
         reader: InstanceId,
         objects: Provenance,
